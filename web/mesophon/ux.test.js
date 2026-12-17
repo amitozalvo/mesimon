@@ -9131,11 +9131,14 @@ async function longNoteWalk(context, engine, size) {
 }
 
 // Jump to latest is drawn over the conversation (T-1888, the person's
-// design): it takes no room, so showing or hiding it moves no row, open hand
-// or none; the box's bottom edge fades while there is more below and never
-// at the end. With a hand's editor open the pill was a row of its own: the
-// box lost its height when it showed, and keeping the bottom edge on that
-// resize moved every row up under the reader, and down again when it hid.
+// design): it takes no room, so showing or hiding it moves no row; the box's
+// bottom edge fades while there is more below and never at the end. The
+// person saw the jump on a ticket with an open hand: here three are up, the
+// hands bar over the field, each hand inline in the chat. With the hands up
+// and none answered nothing moved; with a hand's answer open the pill was a
+// row of its own, the box lost its height when it showed, and keeping the
+// bottom edge on that resize moved every row up under the reader (48 px),
+// and down again when it hid.
 async function pillOverWalk(context, size) {
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
@@ -9169,7 +9172,8 @@ async function pillOverWalk(context, size) {
       assert.equal(after.height, before.height, `${what}: the conversation keeps its height`);
     };
     for (const open of [false, true]) {
-      const where = open ? "with a hand open" : "with no hand open";
+      const where = open ? "with a hand's answer open" : "with the hands up";
+      assert(await page.locator("#hand-bar-main").isVisible(), `the hands bar shows ${where}`);
       if (open) {
         const row = page.locator('#chat [data-hand="reviewer"]');
         await row.getByRole("button", { name: "Answer", exact: true }).click();

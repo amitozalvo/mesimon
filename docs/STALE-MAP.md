@@ -64095,7 +64095,10 @@ while any hand's editor was open (`.output-body:has(.decision-open) #latest { po
 so the answer's Send was never under it. Showing it took 48 px from the conversation's box, and
 `keepAtEnd` (`viewport.js`), which keeps a scrolled-up list's bottom edge on a resize, moved every
 row up 48 px under the reader; hiding it moved them down again. On WebKit the box growing as the
-pill hid pulled a reader at the end back off it, so the pill never left.
+pill hid pulled a reader at the end back off it, so the pill never left. The person's own note
+("the jump to latest issue is when there is an open hand on the ticket") is this: the cause is the
+pill, and only beside a hand whose answer is open. The hands bar is outside the box, and the walk's
+leg with three hands up, the bar shown and none answered moved nothing.
 
 **What changed.** The row rule is gone: the pill is always drawn over the box (`position: absolute`,
 as it was without a hand) and takes no room. While it shows, the box's bottom 72 px fade with a
