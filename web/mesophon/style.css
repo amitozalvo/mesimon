@@ -2900,10 +2900,16 @@ select {
    conversation's bottom edge fades under it. The mask is the box's own, so
    the pane shows through on every theme. Both follow what is below
    (`data-more`, `markMore` in transcript.js), not only the store's word on
-   following: nothing below, nothing shown. A control scrolled to by focus
-   stops clear of the pill (`PILL_CUT` in transcript.js). */
+   following: nothing below, nothing shown. Over a hand's control the pill
+   hides and the fade stays (below). */
 .output-body:has(> .chat:not([data-more="true"])) > #latest {
   display: none;
+}
+/* Over a hand's control the pill is hidden, the fade kept (T-1888, the
+   person's choice): its place is still read (`coversHand`), so no layout
+   and no row moves. */
+.output-body:has(> .chat[data-covers="true"]) > #latest {
+  visibility: hidden;
 }
 .output-body:has(> #latest:not([hidden])) > .chat[data-more="true"] {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);

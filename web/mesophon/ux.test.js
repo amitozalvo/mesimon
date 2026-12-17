@@ -9201,12 +9201,13 @@ async function pillOverWalk(context, size) {
       assert.equal(await chat.evaluate(n => n.clientHeight), height, `Jump to latest keeps the height ${where}`);
       assert(!(await fade()), `no fade after Jump to latest ${where}`);
     }
-    // A control under the pill (T-1888): the pill is drawn over it, so a
-    // tap there is the pill's, on both axes; the reader scrolls the row up
-    // past it. A tap on the hand's field, or Tab from it to Send, holds the
-    // field and Send above the pill. A decision's Send is at the right, as
-    // the pill is. Where a tap lands is read from the tap itself, taken
-    // before any button acts on it.
+    // A hand's control in the pill's strip (T-1888, the person's choice):
+    // the pill hides there and the fade stays, so a tap on the control is
+    // the control's, on both axes, and no row moves as the pill hides or
+    // comes back. With only messages in the strip the pill shows and a tap
+    // on it goes to the end. Where a tap lands is read from the tap itself,
+    // taken before any button acts on it. A decision's Send is at the right,
+    // as the pill is.
     const lane = page.locator('#chat [data-hand="lane"]');
     await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: "QA", exact: true }).check();
@@ -9231,36 +9232,49 @@ async function pillOverWalk(context, size) {
       const el = document.elementFromPoint(x, y);
       return el?.closest("#latest") ? "latest" : el?.closest("button")?.textContent.trim() || el?.tagName;
     }, p);
-    const cover = async () => {
-      await chat.evaluate(n => {
+    // Scrolls so Send's foot stands `above` px over the box's foot, and
+    // checks that the rows stay where that scroll put them.
+    const sendAt = async (above, what) => {
+      const before = await chat.evaluate((n, above) => {
         const b = [...n.querySelectorAll('[data-hand="lane"] button')].find(el => el.textContent.trim() === "Send");
-        n.scrollTop += b.getBoundingClientRect().bottom - (n.getBoundingClientRect().bottom - 12);
+        n.scrollTop += b.getBoundingClientRect().bottom - (n.getBoundingClientRect().bottom - above);
         n.dispatchEvent(new WheelEvent("wheel"));
-      });
+        return { top: b.getBoundingClientRect().top, height: n.clientHeight };
+      }, above);
       await settle();
-      assert(await jump.isVisible(), "the pill shows over Send");
+      await settle();
+      const after = await send.evaluate(b => ({ top: b.getBoundingClientRect().top, height: b.closest("#chat").clientHeight }));
+      assert(Math.abs(after.top - before.top) <= 1, `${what}: no row moves (${before.top} → ${after.top})`);
+      assert.equal(after.height, before.height, `${what}: the conversation keeps its height`);
     };
+    const pillShown = () => jump.evaluate(el => !!el.getClientRects().length && getComputedStyle(el).visibility === "visible");
     await page.evaluate(() => document.activeElement?.blur());
-    await cover();
-    assert.equal(await hit(await centre(send)), "latest", "Send under the pill is covered");
-    assert.equal(await tapAt(await centre(send)), "latest", "a tap on a covered Send is the pill's");
+    await sendAt(140, "Send above the strip");
+    assert(await pillShown(), "the pill shows with no control in its strip");
+    await sendAt(12, "Send in the strip");
+    assert(!(await pillShown()), "the pill hides over Send");
+    assert(await fade(), "the fade stays while the pill hides");
+    assert.equal(await hit(await centre(send)), "Send", "Send in the strip is Send's");
+    assert.equal(await tapAt(await centre(send)), "Send", "a tap on Send in the strip is Send's");
     await page.screenshot({ path: path.join(output, size + "-pill-over-send.png"), animations: "disabled" });
     await tapAt(await centre(note));
     await settle();
     assert(await note.evaluate(el => el === document.activeElement), "the tap focused the note");
-    assert.equal(await hit(await centre(send)), "Send", "a tap on the note holds Send above the pill");
-    assert.equal(await tapAt(await centre(send)), "Send", "then a tap on Send is Send's");
-    await note.focus();
-    await cover();
-    assert.equal(await hit(await centre(send)), "latest", "scrolled under the pill again");
-    // Safari's Tab stops at fields; Option+Tab reaches buttons.
-    await page.keyboard.press(context.browser().browserType().name() === "webkit" ? "Alt+Tab" : "Tab");
-    await settle();
-    assert.equal(await page.evaluate(() => document.activeElement?.textContent.trim()), "Send", "Tab reached Send");
-    assert.equal(await hit(await centre(send)), "Send", "Tab to Send holds it above the pill");
+    assert.equal(await tapAt(await centre(send)), "Send", "with the note focused a tap on Send is Send's");
     await page.evaluate(() => document.activeElement?.blur());
-    await jump.click();
+    await sendAt(140, "Send out of the strip again");
+    assert(await pillShown(), "the pill comes back once no control is in its strip");
+    // Only messages in the strip: far up the conversation, above every hand.
+    await chat.evaluate(n => { n.scrollTop = 200; n.dispatchEvent(new WheelEvent("wheel")); });
+    await settle();
+    assert(await pillShown(), "the pill shows over messages");
+    assert.equal(await hit(await centre(jump)), "latest", "the pill over messages is the pill's");
+    const p = await centre(jump);
+    if (size === "phone") await page.touchscreen.tap(p.x, p.y);
+    else await page.mouse.click(p.x, p.y);
     await until(page, () => document.querySelector("#latest").hidden);
+    await settle();
+    assert((await offEnd()) < 24, "a tap on the pill over messages goes to the end");
     // At the end a new row is followed, the hand still open.
     await page.evaluate(() => {
       const f = fixture, last = f.transcript.at(-1);

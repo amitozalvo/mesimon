@@ -805,10 +805,11 @@ function Decision({ store, ticket, hand, questionShown }) {
     ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} onClick=${()=>store.openDecision(ticket,hand)}>
       ${reviewLabel[actions[0]] || (actions[0] === "clarify" ? "Clarify…" : "Answer")}</button>`}
     ${open && html`<section class="decision-open hand-editor" onMouseDown=${e => {
-        // Keep the keyboard and chat in place until Send receives the click.
-        const field = document.activeElement;
-        if (e.target.closest("button.btn-pri") && field?.matches("input,textarea") &&
-            e.currentTarget.contains(field)) e.preventDefault();
+        // Keep the keyboard and chat in place until the button receives the
+        // click. A press that moved the focus onto a button (Chromium does)
+        // held the editor in view (`holdDecision`) and scrolled the button
+        // from under the press, so the click missed it (T-1888).
+        if (e.target.closest("button")) e.preventDefault();
       }} onFocusIn=${() => {
         if (store.entry?.handAt !== hand.id) store.showHand(hand.id, "answer");
       }} onKeyDown=${e => {
@@ -1096,8 +1097,31 @@ function markMore(node, entry, live) {
   const more = String(node.scrollHeight - node.clientHeight - node.scrollTop > 2 || !!entry.chatPendingTail ||
     ((!live || !!entry.chatAway) && entry.chatFollowing === false));
   if (node.dataset.more !== more) node.dataset.more = more;
+  const covers = String(more === "true" && coversHand(node));
+  if (node.dataset.covers !== covers) node.dataset.covers = covers;
 }
-const pillOver = chat => chat.dataset.more === "true" && !!chat.parentElement?.querySelector(":scope > #latest:not([hidden])");
+
+// What on a hand can be tapped (T-1888): its buttons, fields, options and
+// links. Rows, pictures and code are not.
+const HAND_CONTROLS = "[data-hand] :is(button, input, textarea, select, a[href], label)";
+
+// Whether Jump to latest would stand over one of a hand's controls (T-1888,
+// the person's choice over moving the pill aside or leaving it): then it is
+// hidden (style.css), never moved, and the fade alone says there is more.
+// The pill is hidden by `visibility`, so its place is still read.
+function coversHand(node) {
+  const pill = node.parentElement?.querySelector(":scope > #latest:not([hidden])");
+  if (!pill?.getClientRects().length) return false;
+  const p = pill.getBoundingClientRect(), box = node.getBoundingClientRect(), slop = 4;
+  for (const el of node.querySelectorAll(HAND_CONTROLS)) {
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height || r.bottom <= box.top || r.top >= box.bottom) continue;
+    if (r.right > p.left - slop && r.left < p.right + slop && r.bottom > p.top - slop && r.top < p.bottom + slop) return true;
+  }
+  return false;
+}
+const pillOver = chat => chat.dataset.more === "true" && chat.dataset.covers !== "true" &&
+  !!chat.parentElement?.querySelector(":scope > #latest:not([hidden])");
 
 function holdDecision(chat) {
   if (!chat) return;

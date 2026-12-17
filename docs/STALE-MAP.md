@@ -64114,17 +64114,26 @@ its rows). Below is what the box can still scroll to; a page waiting beside the 
 reader kept scrolled up will have again (T-1599 S1). A hand pinned at the end, or a conversation
 that fits once the keyboard is down, has nothing below: no pill, no fade over the last row.
 
-**A control under the pill.** While scrolled up, the pill covers a strip at the box's foot, 56 px
-high at the right, and that strip is faded. A control there is covered on both axes: a tap on it is
-the pill's (Jump to latest), on both engines. The reader reaches it by scrolling it up past the pill
-(about 57 px). A tap on a hand's own field (the decision's note, an answer's words), or Tab to Send
-from it (Option+Tab on Safari), holds the field and Send above the pill: `holdDecision` subtracts
-`PILL_CUT` while it shows. Nothing else is held clear of it: a hand's Answer, its options, Clarify,
-Close and a proposal's buttons are reached by scrolling. Keeping the pill off a hand's controls
-(the pill stepping aside or hiding over them) is a design choice for the person, not taken here.
-At the end the pill is hidden, so the tail's Send is never under it. Tapping Jump with the keyboard
-up misses on the first tap on main too (the composer comes back on blur and the box loses 69 px):
-not this change, recorded for the Remote Control walk.
+**A hand's control under the pill: the pill hides (the person's decision, 2026-12-17).** Round 2
+left the pill over a control (a tap on a covered Send was Jump's; Answer, options, Clarify, Close
+and a proposal's buttons had no protection). The person chose "Hide the pill over a hand's
+buttons", over moving the pill aside or leaving it. `markMore` also marks `data-covers`
+(`coversHand`) when any tappable thing on a hand (`[data-hand]` buttons, fields, options, links,
+labels) stands in the pill's own rect, 4 px of slop, read on the same render, scroll and resize;
+the pill is then `visibility: hidden`, so its place is still read, nothing lays out again and no row
+moves. It comes back once no hand control is in its strip. The fade stays whenever there is more
+below, pill or not: then it is the only sign of more. Message rows, pictures and code keep the pill
+over them. **New words while it hides:** nothing else in the page tells of them (`chatUnread` only
+changes the pill's words, `detail.js`; the hands bar is hands, the header is the ticket), so the
+plainest road: the pill shows "New words" whenever it covers no control, and otherwise the fade
+says there is more. No new indicator. A page waiting below a hand pinned at the end with its
+controls in the strip is reached by scrolling up a little, which brings the pill back.
+**A press on an editor's button keeps the focus where it is.** With the pill gone from over Send,
+the walk's real click on Send missed on Chromium: the press moved the focus onto the button, focus
+entering the answer held the whole hand in view (`resumeEditor` → `holdDecision`), and Send moved
+42 px from under the press, so the click landed on the editor's section. WebKit does not focus a
+button on a press. The editor's `onMouseDown` already kept the focus for Send beside a focused
+field; it now does so for any of its buttons.
 
 **Refuted.** A row for the pill only while a hand is open, holding the reader's row by hand through
 the resize: the box would still change height under the reader, and the person's design says the
@@ -64138,10 +64147,11 @@ word, so a conversation that fit after the keyboard closed had its last reply fa
 
 - **Checks:** `decision` flow. `pillOverWalk`: a long chat with three hands up and the bar shown, once
   with no answer open and once with one open: a watched row's place and the box's height across the
-  pill showing, hiding and Jump; the fade scrolled up and none at the end; a decision's Send scrolled
-  under the pill, read by `elementFromPoint` and by a real tap (touch on the phone, a click on the
-  desktop), both the pill's; then a real tap on the note and Tab (Option+Tab on WebKit) to Send each
-  leave Send's own centre Send's; a new row at the tail followed with no pill or fade.
+  pill showing, hiding and Jump; the fade scrolled up and none at the end; a decision's Send
+  scrolled into the strip: the pill hides, the fade stays, no row moves, `elementFromPoint` and a
+  real tap (touch on the phone, a click on the desktop) land on Send, also with the note focused by a
+  real tap; Send scrolled out: the pill is back; only messages in the strip: the pill shows and a
+  real tap on it goes to the end; a new row at the tail followed with no pill or fade.
   `pinnedBurstWalk` (round 2, B1): a real wheel 800 px up, the bar's newer step pins the last hand
   at the end, twelve replies in one update leave a page waiting; Jump shows "New words", and a tap
   shows Burst 11 at the end. `fadeFitsWalk` (round 2, B2, phone): the keyboard closed under a reader
