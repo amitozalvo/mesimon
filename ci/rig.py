@@ -468,6 +468,10 @@ def calls(rows):
     return [Call(b.get("name"), b.get("id"), b.get("input") or {}, results.get(b.get("id"))) for b in uses]
 
 
+# `check_ticket` names a local `calls`; this is the transcript's.
+transcript_calls = calls
+
+
 def keyed_calls(rows, tool, key):
     """The results of every `tool` call in a transcript whose input names
     `key` (T-1089): a worker's keyed reach for another ticket."""
@@ -5091,7 +5095,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 check(c, len(record.get("shared", [])) == 2, str(record.get("shared")))
             elif name == "hand_detail":
                 check(c, *person_hands.judge_detail(
-                    arg, self.ticket(board, tid), rec["id"], person_hands.detail_calls(calls(rows))))
+                    arg, self.ticket(board, tid), rec["id"], person_hands.detail_calls(transcript_calls(rows))))
             elif name == "person_hand":
                 evidence = person_answer_evidence if arg in person_hands.ANSWERS else person_hand_evidence
                 attempts, reply = evidence(arg, rows)
