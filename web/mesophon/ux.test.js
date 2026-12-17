@@ -4146,11 +4146,11 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await until(page, (sleep) => [...document.querySelectorAll("#chat .chat-tool")].some((r) => r.textContent.includes(sleep)), sleep);
     const [callKey] = await drawnAs();
     assert(callKey && callKey !== "live", `the call's row: ${callKey}`);
-    await agent({ doing: sleep, since: Date.now() - 60000 });
+    await agent({ doing: sleep, doing_row: { conversation: "conversation-a", at: Number(callKey.split(":").at(-1).split(".")[0]), n: 0 } });
     await until(page, (sleep) => document.querySelector("#chat .chat-doing")?.textContent.includes(sleep), sleep);
     await frames();
     assert.deepEqual(await drawnAs(), [`${callKey}*`], "a running call is its own row, with the live row's dot");
-    await agent({ doing: "thinking" });
+    await agent({ doing: "thinking", doing_row: undefined });
     await until(page, () => document.querySelector("#chat .chat-thinking"));
     await frames();
     assert.deepEqual(await drawnAs(), [callKey], "and once it finished, the same row alone");
@@ -4193,11 +4193,13 @@ async function arriveFlow(browser, engineName, size, viewport) {
 
 // One tool call, one row (T-1904). Claude writes a call as it begins and
 // the host's live step is read from the same record, so the call is a row
-// and the live step at once. A confirmed pair is drawn as one in the row's
-// place (the row takes the dot, the live row keeps its line, empty); no row
-// leaves, nothing moves, no arrival replays, and where the pair is not
-// certain (another provider, a newer page waiting, two calls in a record,
-// an older call) both are drawn, as before.
+// and the live step at once. The host names the step's row (`doing_row`);
+// when that row is the last thing drawn before the live line the two are
+// one in the row's place (the row takes the dot, the live row keeps its
+// line, empty): no row leaves, nothing moves, the height is the unnamed
+// page's, no arrival replays. Otherwise (no name, another record named,
+// anything between them) both are drawn, as before, and the running call's
+// words are at the end of the chat.
 async function oneCallFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "no-preference", serviceWorkers: "block" });
   await context.addInitScript(fixture);
@@ -4234,7 +4236,9 @@ async function oneCallFlow(browser, engineName, size, viewport) {
         ...Array.from({ length: replies }, (_, i) => ({ at: i * 10, ms: now - 1000, kind: i % 2 ? "reply" : "prompt", text: words[i] })),
         ...tail.map((row, i) => ({ at: (replies + i) * 10, ms: now, ...row })),
       ];
-      Object.assign(fixture.tickets[0].agent, { state: "working", provider: "claude", doing: "thinking", since: now - 60000, live: undefined });
+      Object.assign(fixture.tickets[0].agent, { state: "working", provider: "claude", doing: "thinking", doing_row: undefined,
+        since: now - 60000, live: undefined, hands: [] });
+      delete fixture.tickets[0].hand;
       fixture.update();
     }, { name, tail, replies, words: Array.from({ length: replies }, (_, i) => words(i)) });
     // The newest row's key, or its fold's.
@@ -4297,6 +4301,24 @@ async function oneCallFlow(browser, engineName, size, viewport) {
   };
   const sleep = "Bash sleep 25";
   let c;
+  // The host's step, naming the row it was read from.
+  const step = (text, at, n = 0, conversation = c) => agent({ doing: text, doing_row: { conversation, at, n } });
+  const stepShown = (text) => until(page, (text) => document.querySelector("#chat .chat-doing")?.textContent.includes(text), text);
+  // The lines with `text` a reader at the end has in view.
+  const seen = (text) => chat.evaluate((n, text) => {
+    const box = n.getBoundingClientRect();
+    return [...n.querySelectorAll(".chat-row")].filter((el) => {
+      const r = el.getBoundingClientRect();
+      return getComputedStyle(el).visibility !== "hidden" && el.textContent.includes(text) && r.bottom > box.top && r.top < box.bottom;
+    }).map((el) => el.classList.contains("chat-doing") ? "live" : el.dataset.rowKey);
+  }, text);
+  const atEnd = () => until(page, () => { const n = document.querySelector("#chat"); return n.scrollHeight - n.clientHeight - n.scrollTop < 2; });
+  // The transcript's answers held from now: what is pushed waits.
+  const hold = async () => {
+    await page.evaluate(() => { fixture.transcriptHold = true; });
+    await until(page, () => fixture.heldTranscript.length > 0);
+  };
+  const release = () => page.evaluate(() => { fixture.transcriptHold = false; fixture.releaseTranscript(); });
   const same = (a, b, what) => {
     assert.deepEqual(b.rows, a.rows, `${what}: every row keeps its key and its place`);
     assert.equal(b.doing, a.doing, `${what}: the live row's line stays`);
@@ -4314,11 +4336,12 @@ async function oneCallFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Start."));
 
     // The reviewer's first: two calls folded, opened, a reader 32 px above
-    // the end; the step names the newest. Nothing moves, Jump stays, and
-    // back at thinking nothing moves again and nothing arrives again.
+    // the end; the step names the newest. Nothing moves, Jump stays, the
+    // height is the unnamed page's (main's picture), and back at thinking
+    // nothing moves again and nothing arrives again.
     await kase("reader-32", async () => {
       c = await start([{ kind: "tool", text: "Read main.rs" }, { kind: "tool", text: sleep }]);
-      await chat.locator(".chat-run").click();
+      await chat.locator(".chat-run").evaluate((el) => el.click());
       await until(page, (sleep) => [...document.querySelectorAll("#chat .chat-tool")].some((el) => el.textContent.includes(sleep)), sleep);
       await read(32);
       const call = `${c}|tool:70.0`;
@@ -4326,14 +4349,23 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       assert.deepEqual(before.shown, [call], "the call's row");
       assert(before.end >= 30 && before.latest, `a reader above the end: ${before.end}`);
       await watch();
-      await agent({ doing: sleep });
-      await until(page, () => document.querySelector("#chat .chat-doing:not(.chat-thinking)"));
+      await step(sleep, 70);
+      await stepShown(sleep);
       await frames();
       const running = await snap(sleep);
       same(before, running, "the step starts");
       assert.deepEqual(running.shown, [`${call}*`], "one row for the running call: its own, with the dot");
       assert(await kept(call), "the row's element stayed");
-      await agent({ doing: "thinking" });
+      const height = await chat.evaluate((n) => n.scrollHeight);
+      await agent({ doing_row: undefined });
+      await frames();
+      const unnamed = await snap(sleep);
+      same(running, unnamed, "unnamed (main's picture)");
+      assert.deepEqual(unnamed.shown, [call, "live"], "unnamed, both");
+      assert.equal(await chat.evaluate((n) => n.scrollHeight), height, "the height is main's");
+      await step(sleep, 70);
+      await frames();
+      await agent({ doing: "thinking", doing_row: undefined });
       await until(page, () => document.querySelector("#chat .chat-thinking"));
       await frames();
       const after = await snap(sleep);
@@ -4343,8 +4375,8 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       assert.equal(await page.evaluate(() => window.arrivals), 0, "nothing arrived again");
     });
 
-    // The reviewer's second: a reader 130 px up, the same call's words on an
-    // older row, and a newer page waiting with the second call: both drawn.
+    // The reviewer's second: a reader 130 px up, the same words on an older
+    // row, and a newer page waiting with the named call: both drawn.
     await kase("newer-page", async () => {
       c = await start([{ kind: "tool", text: "Read live.rs" }], 7);
       await read(130);
@@ -4354,8 +4386,8 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await frames();
       const waiting = await snap("Read live.rs");
       await watch();
-      await agent({ doing: "Read live.rs" });
-      await until(page, () => document.querySelector("#chat .chat-doing:not(.chat-thinking)"));
+      await step("Read live.rs", 180);
+      await stepShown("Read live.rs");
       await frames();
       const older = await snap("Read live.rs");
       same(waiting, older, "a newer page waits");
@@ -4364,11 +4396,12 @@ async function oneCallFlow(browser, engineName, size, viewport) {
     });
 
     // The same command again after words: the first stays finished; the
-    // second, once it lands, is the running row.
+    // second, once it lands, is the running row; a third, its record held
+    // back, leaves the second finished.
     await kase("same-command", async () => {
       c = await start([{ kind: "tool", text: sleep }, { kind: "reply", text: "Slept. Again." }]);
-      await agent({ doing: sleep });
-      await until(page, () => document.querySelector("#chat .chat-doing:not(.chat-thinking)"));
+      await step(sleep, 80);
+      await stepShown(sleep);
       await frames();
       assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, "live"], "the step before its row: both");
       await read(60);
@@ -4381,46 +4414,174 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       assert.deepEqual(again.shown, [`${c}|tool:60.0`, `${c}|tool:80.0*`], "the second call's row is the running one");
       assert.deepEqual(again.rows.slice(0, second.rows.length), second.rows, "nothing above moved");
       assert(await kept(`${c}|tool:60.0`));
-      // Its record held back: the step stays on the last call until it lands.
-      await page.evaluate(() => { fixture.transcriptHold = true; });
+      await hold();
       await push([{ kind: "reply", text: "Slept twice." }, { kind: "tool", text: sleep }]);
+      await step(sleep, 100);
       await frames();
-      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:80.0*`]);
-      await page.evaluate(() => { fixture.transcriptHold = false; fixture.releaseTranscript(); });
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:80.0`, "live"], "a finished call never keeps the dot");
+      await release();
       await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${c}|tool:100.0`);
       await frames();
       assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:80.0`, `${c}|tool:100.0*`]);
     });
 
-    // Parallel calls in one record: Claude's step names the first, the page
-    // cannot tell which row: all drawn.
+    // Round 2's first: the same command run again in a new turn while the
+    // transcript's answer is held. The finished call never takes the dot.
+    await kase("held-again", async () => {
+      c = await start([{ kind: "tool", text: sleep }]);
+      await step(sleep, 60);
+      await stepShown(sleep);
+      await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      await hold();
+      await push([{ kind: "reply", text: "Finished." }]);
+      await agent({ state: "idle", doing: undefined, doing_row: undefined, since: Date.now() });
+      await frames();
+      await push([{ kind: "prompt", text: "Again, please." }]);
+      await agent({ state: "working", doing: "thinking", since: Date.now() });
+      await push([{ kind: "tool", text: sleep }]);
+      await step(sleep, 90);
+      await stepShown(sleep);
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, "live"], "no dot on the finished call");
+      await release();
+      await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${c}|tool:90.0`);
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:90.0*`]);
+    });
+
+    // After `/clear`: the new conversation's step never lights the old one's
+    // row, before its page or after.
+    await kase("clear", async () => {
+      c = await start([{ kind: "tool", text: sleep }]);
+      await step(sleep, 60);
+      await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      await hold();
+      const fresh = `${c}-cleared`;
+      await page.evaluate(({ fresh, sleep }) => {
+        fixture.conversation = fresh;
+        fixture.transcript = [{ at: 0, ms: Date.now(), kind: "notice", text: "conversation cleared" },
+          { at: 10, ms: Date.now(), kind: "prompt", text: "Sleep again." }, { at: 20, ms: Date.now(), kind: "tool", text: sleep }];
+      }, { fresh, sleep });
+      await agent({ since: Date.now() });
+      await step(sleep, 20, 0, fresh);
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, "live"], "the old conversation's call stays finished");
+      await release();
+      await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${fresh}|tool:20.0`);
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${fresh}|tool:20.0*`]);
+    });
+
+    // A reconnect with a later spell and a new call whose row has not come:
+    // the old call stays finished.
+    await kase("reconnect-later", async () => {
+      c = await start([{ kind: "tool", text: sleep }]);
+      await step(sleep, 60);
+      await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      await hold();
+      await push([{ kind: "reply", text: "Once more." }, { kind: "tool", text: sleep }]);
+      await page.evaluate(({ sleep, c }) => {
+        Object.assign(fixture.tickets[0].agent, { since: Date.now(), doing: sleep, doing_row: { conversation: c, at: 80, n: 0 } });
+        window.links = new Set();
+        const shell = document.querySelector("#shell");
+        new MutationObserver(() => window.links.add(shell.dataset.link)).observe(shell, { attributeFilter: ["data-link"] });
+        fixture.channel().close();
+      }, { sleep, c });
+      await until(page, () => window.links.size > 0 && document.querySelector("#shell").dataset.link === "live");
+      await stepShown(sleep);
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, "live"], "back, the finished call has no dot");
+      await release();
+    });
+
+    // A different step seen in between, then the same words again: the
+    // older call never takes the dot.
+    await kase("step-between", async () => {
+      c = await start([{ kind: "tool", text: sleep }]);
+      await hold();
+      await push([{ kind: "tool", text: "Read notes.md" }]);
+      await step("Read notes.md", 70);
+      await stepShown("Read notes.md");
+      await push([{ kind: "reply", text: "Noted." }, { kind: "tool", text: sleep }]);
+      await step(sleep, 90);
+      await stepShown(sleep);
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, "live"], "no dot on the older call");
+      await release();
+    });
+
+    // A sent bubble under the running call: the call's words stay at the
+    // end of the chat (the live line), never only on a row scrolled away.
+    await kase("bubble", async () => {
+      c = await start([{ kind: "tool", text: sleep }]);
+      await step(sleep, 60);
+      await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      const said = `Consider this too. ${"Here is another line to review. ".repeat(40)}`.trim();
+      await page.locator("#prompt").fill(said);
+      await page.locator("#send").click();
+      await chat.locator(".chat-ghost").waitFor();
+      await atEnd();
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, "live"], "no dot over the bubble");
+      assert((await seen(sleep)).includes("live"), "the running call's words at the end");
+      await push([{ kind: "prompt", text: said }]);
+      await until(page, () => !document.querySelector("#chat .chat-ghost"));
+    });
+
+    // Three hands drawn under the running call: the same.
+    await kase("hands", async () => {
+      c = await start([{ kind: "tool", text: sleep }]);
+      await step(sleep, 60);
+      await until(page, () => document.querySelector("#chat .chat-tool-live"));
+      await page.evaluate(() => {
+        const now = Date.now();
+        const reason = (i) => `Question ${i}: ${"which of the two widths should the narrow label keep? ".repeat(6)}`;
+        fixture.tickets[0].agent.hands = [1, 2, 3].map((i) => ({ id: `t1904-h${i}`, ms: now + i * 1000, reason: reason(i) }));
+        fixture.tickets[0].hand = { reason: reason(1), more: 2 };
+        fixture.update();
+      });
+      await until(page, () => document.querySelectorAll("#chat [data-hand]").length >= 3);
+      await atEnd();
+      await frames();
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, "live"], "no dot over the hands");
+      assert((await seen(sleep)).includes("live"), "the running call's words at the end");
+    });
+
+    // Parallel calls in one record: Claude names the first, which is not the
+    // last thing drawn, so both; a named call that is the last is one row.
     await kase("parallel", async () => {
       c = await start([{ kind: "reply", text: "Two at once." }]);
       await page.evaluate(() => {
         const at = fixture.transcript.at(-1).at + 10;
-        fixture.transcript.push({ at, ms: Date.now(), kind: "tool", text: "Read a.rs" }, { at, ms: Date.now(), kind: "tool", text: "Read a.rs" });
+        fixture.transcript.push({ at, ms: Date.now(), kind: "tool", text: "Read a.rs" }, { at, ms: Date.now(), kind: "tool", text: "Read b.rs" });
       });
       await until(page, () => document.querySelector("#chat .chat-run"));
-      await chat.locator(".chat-run").click();
+      await chat.locator(".chat-run").evaluate((el) => el.click());
       await until(page, () => document.querySelectorAll("#chat .chat-tool").length === 2);
       await frames();
-      const parallel = await snap("Read a.rs");
-      await agent({ doing: "Read a.rs" });
-      await until(page, () => document.querySelector("#chat .chat-doing:not(.chat-thinking)"));
+      const parallel = await snap("Read");
+      await step("Read a.rs", 70, 0);
+      await stepShown("Read a.rs");
       await frames();
-      const both = await snap("Read a.rs");
-      same(parallel, both, "parallel calls");
-      assert.deepEqual(both.shown, [`${c}|tool:70.0`, `${c}|tool:70.1`, "live"]);
+      const first = await snap("Read a.rs");
+      same(parallel, first, "the first of two named");
+      assert.deepEqual(first.shown, [`${c}|tool:70.0`, "live"], "the first call is not the last drawn: both");
+      await step("Read b.rs", 70, 1);
+      await stepShown("Read b.rs");
+      await frames();
+      const last = await snap("Read b.rs");
+      same(parallel, last, "the second of two named");
+      assert.deepEqual(last.shown, [`${c}|tool:70.1*`], "a named parallel call, the last drawn: one row");
     });
 
-    // Another provider's step is read elsewhere than its rows: both drawn.
+    // Another provider's step comes unnamed: both drawn.
     for (const provider of ["codex", "agy"]) await kase(provider, async () => {
       c = await start([{ kind: "tool", text: "Write notes.md" }]);
       await agent({ provider });
       await frames();
       const other = await snap("Write notes.md");
-      await agent({ doing: "Write notes.md" });
-      await until(page, () => document.querySelector("#chat .chat-doing:not(.chat-thinking)"));
+      await agent({ doing: "Write notes.md", doing_row: undefined });
+      await stepShown("Write notes.md");
       await frames();
       const drawn = await snap("Write notes.md");
       same(other, drawn, provider);
@@ -4431,8 +4592,8 @@ async function oneCallFlow(browser, engineName, size, viewport) {
     // the row is the running one and the live row gives way, in place.
     await kase("step-first", async () => {
       c = await start([{ kind: "reply", text: "Reading it." }]);
-      await agent({ doing: "Read b.rs" });
-      await until(page, () => document.querySelector("#chat .chat-doing:not(.chat-thinking)"));
+      await step("Read b.rs", 70);
+      await stepShown("Read b.rs");
       await frames();
       const first = await snap("Read b.rs");
       assert.deepEqual(first.shown, ["live"]);
@@ -4452,7 +4613,8 @@ async function oneCallFlow(browser, engineName, size, viewport) {
         const now = Date.now();
         fixture.conversation = "one-call-cold";
         fixture.transcript = [{ at: 0, ms: now - 1000, kind: "prompt", text: "Sleep." }, { at: 10, ms: now, kind: "tool", text: sleep }];
-        Object.assign(fixture.tickets[0].agent, { state: "working", provider: "claude", doing: sleep, since: now - 60000 });
+        Object.assign(fixture.tickets[0].agent, { state: "working", provider: "claude", doing: sleep, since: now - 60000,
+          doing_row: { conversation: "one-call-cold", at: 10, n: 0 } });
         fixture.update();
       }, sleep);
       await page.locator('.ticket[data-id="ticket-0"]').click();
@@ -4465,8 +4627,8 @@ async function oneCallFlow(browser, engineName, size, viewport) {
     // away, where it stood, nothing arriving again.
     await kase("back", async () => {
       c = await start([{ kind: "tool", text: sleep }]);
-      await agent({ doing: sleep });
-      await until(page, () => document.querySelector("#chat .chat-doing:not(.chat-thinking)"));
+      await step(sleep, 60);
+      await stepShown(sleep);
       await frames();
       const call = `${c}|tool:60.0`;
       const steady = await snap(sleep);

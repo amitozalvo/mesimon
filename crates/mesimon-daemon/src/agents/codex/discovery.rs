@@ -265,6 +265,7 @@ pub fn read_preview(path: &Path) -> Option<super::super::AgentPreview> {
         said_ms: None,
         step: None,
         thought: false,
+        activity_row: None,
     })
 }
 

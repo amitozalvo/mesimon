@@ -3,7 +3,7 @@
 //! "What the agent said" is `adopt::assistant_text`'s word: a text block, or
 //! the progress note a Claude 5 model writes before a tool call (T-604).
 
-use crate::agents::transcript::{read_bytes, seal, settle, whole_lines, SEAL_BYTES};
+use crate::agents::transcript::{read_bytes, seal, settle, whole_lines_at, SEAL_BYTES};
 use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 use mesimon_core::adopt::{
     assistant_text, is_compact_summary, is_interrupt, narration, peer_said, record_ms,
@@ -94,13 +94,15 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
         let buf = read_bytes(path, from, len)?;
         let (sealed, appended) = buf.split_at((mark.at - from) as usize);
         if seal(sealed) == mark.seal {
-            let (text, whole) = whole_lines(appended, false);
-            let tail = walk(&text);
+            let (text, whole, skipped) = whole_lines_at(appended, false);
+            let tail = walk(&text, skipped.map(|s| mark.at + s));
             let preview = if tail.assistant.is_some() || tail.prompt.is_some() {
                 tail.preview()
             } else {
+                let ours = tail.activity.is_some();
                 AgentPreview {
-                    step: if tail.activity.is_some() { tail.step } else { prior.preview.step },
+                    step: if ours { tail.step } else { prior.preview.step },
+                    activity_row: if ours { tail.activity_row } else { prior.preview.activity_row },
                     activity: tail.activity.or_else(|| prior.preview.activity.clone()),
                     ..prior.preview.clone()
                 }
@@ -113,10 +115,10 @@ pub(super) fn preview_after(path: &Path, prior: Option<&PreviewRead>) -> Option<
     for window in [TAIL_BYTES, TAIL_BYTES_MAX, TAIL_BYTES_DEEP] {
         let start = len.saturating_sub(window);
         let buf = read_bytes(path, start, len)?;
-        let (text, whole) = whole_lines(&buf, start > 0);
+        let (text, whole, skipped) = whole_lines_at(&buf, start > 0);
         // The deep walk repeats the shallow one from EOF, so it re-finds the
         // same newest tool call and simply reaches further back.
-        let tail = walk(&text);
+        let tail = walk(&text, skipped.map(|s| start + s));
         // The deep read is for a walk that ran out of window, not for one that
         // stopped where it meant to: the tool call and the `last-prompt` latch
         // both ride near EOF by construction.
@@ -147,6 +149,8 @@ struct Tail {
     activity: Option<AgentActivity>,
     /// The kind of `activity`'s call (T-1467).
     step: Option<StepKind>,
+    /// The row `activity`'s call is (T-1904).
+    activity_row: Option<crate::agents::RecordRow>,
 }
 
 impl Tail {
@@ -163,15 +167,24 @@ impl Tail {
             said_ms: self.said_ms,
             step: self.step,
             thought: false,
+            activity_row: self.activity_row,
         }
     }
 }
 
 /// Reverse-walk `text`'s records; the first hit of each kind is the latest
-/// write, so an assistant reply ends the walk immediately.
-fn walk(text: &str) -> Tail {
+/// write, so an assistant reply ends the walk immediately. `base` is the
+/// file offset `text` begins at, where its bytes are the file's: the step's
+/// record is then named by its row (T-1904).
+fn walk(text: &str, base: Option<u64>) -> Tail {
     let mut tail = Tail::default();
-    for line in text.lines().rev() {
+    let mut lines = Vec::new();
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        lines.push((offset, line.trim_end_matches('\n').trim_end_matches('\r')));
+        offset += line.len();
+    }
+    for (offset, line) in lines.into_iter().rev() {
         if line.trim().is_empty() {
             continue;
         }
@@ -193,6 +206,7 @@ fn walk(text: &str) -> Tail {
         if tail.activity.is_none() {
             tail.activity = tool_activity(&v).map(AgentActivity::Tool);
             tail.step = tool_step(&v);
+            tail.activity_row = base.and_then(|b| call_row(b + offset as u64, &v));
         }
         // A message from the user ends the walk. Whatever the agent said
         // below it answers an older question — showing that reply next to a
@@ -222,6 +236,17 @@ fn walk(text: &str) -> Tail {
         }
     }
     tail
+}
+
+/// The row of the call `tool_activity` names in the record at `at` (T-1904):
+/// the record's first call row, whose words are the step's. `None` for a
+/// call with no row (a subagent's record, a label that says nothing).
+fn call_row(at: u64, v: &Value) -> Option<crate::agents::RecordRow> {
+    let step = mesimon_core::mesophon::step_line(&tool_activity(v)?)?;
+    let rows = rows(at, v);
+    let n = rows.iter().position(|r| r.kind == RowKind::Tool)?;
+    let n = u32::try_from(n).ok()?;
+    (rows[n as usize].text == step).then_some(crate::agents::RecordRow { at, n })
 }
 
 /// What one record shows on a phone's transcript (T-626): the person's
@@ -500,6 +525,42 @@ mod tests {
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
     }
 
+    /// T-1904: the step's record is named by its file offset and its place
+    /// among the record's rows, through a read that starts mid-file and one
+    /// that reads only what was appended, with words of several bytes a
+    /// character before it; and it is the row the transcript page draws.
+    #[test]
+    fn the_step_names_the_row_it_was_read_from() {
+        let p = tmp("named");
+        let head = format!("{}{}", reply("u1", "déjà vu — the reply"), tool_noise(90));
+        std::fs::write(&p, &head).unwrap();
+        let pk = latest_preview(&p).expect("peek");
+        let first = reply("u1", "déjà vu — the reply").len() as u64;
+        assert_eq!(pk.activity_row, Some(crate::agents::RecordRow { at: first, n: 0 }), "found past the first window");
+        // A call after words in its record, appended: read from the mark.
+        let read = preview_after(&p, None).unwrap();
+        let call = "{\"uuid\":\"a2\",\"type\":\"assistant\",\"message\":{\"content\":[\
+             {\"type\":\"text\",\"text\":\"Then the next.\"},\
+             {\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/ü.rs\"}}]}}\n";
+        std::fs::write(&p, format!("{head}{call}")).unwrap();
+        let next = preview_after(&p, Some(&read)).unwrap();
+        assert_eq!(next.preview.activity, Some(AgentActivity::Tool("Read ü.rs".into())));
+        let named = next.preview.activity_row.expect("named");
+        assert_eq!(named, crate::agents::RecordRow { at: head.len() as u64, n: 1 });
+        // Read afresh, the same.
+        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(named));
+        // The page's row at those parts is the step.
+        let page = crate::agents::transcript::page(&p, Default::default(), rows).unwrap();
+        let row = page.rows.iter().filter(|r| r.at == named.at).nth(named.n as usize).unwrap();
+        assert_eq!((row.kind, row.text.as_str()), (RowKind::Tool, "Read ü.rs"));
+        // A subagent's call has no row: not named.
+        let side = "{\"uuid\":\"s1\",\"isSidechain\":true,\"type\":\"assistant\",\"message\":{\"content\":[\
+             {\"type\":\"tool_use\",\"name\":\"Read\",\"input\":{\"file_path\":\"/repo/s.rs\"}}]}}\n";
+        std::fs::write(&p, format!("{head}{call}{side}")).unwrap();
+        assert_eq!(latest_preview(&p).unwrap().activity_row, None);
+        std::fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
     #[test]
     fn a_reply_buried_under_tool_traffic_still_shows() {
         // The dogfood report (2026-08-31): a live session's card peeked blank
@@ -508,7 +569,7 @@ mod tests {
         std::fs::write(&p, format!("{}{}", reply("u1", "the reply"), tool_noise(80))).unwrap();
         let len = std::fs::metadata(&p).unwrap().len();
         assert!(
-            walk(&whole_lines(&read_bytes(&p, len - TAIL_BYTES, len).unwrap(), true).0)
+            walk(&whole_lines_at(&read_bytes(&p, len - TAIL_BYTES, len).unwrap(), true).0, None)
                 .assistant
                 .is_none(),
             "fixture must actually bury the reply past the first window"

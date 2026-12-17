@@ -1309,6 +1309,13 @@ pub struct Agent {
     /// browser never keeps it with the remembered board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
+    /// The conversation row `doing` was read from (T-1904), where the host
+    /// knows it for certain: the conversation's rows draw the call and its
+    /// live step as one by it. Absent where the step is not read from the
+    /// record its row is (a Codex preview, an agy write with no row), and
+    /// from an older host; a page then draws both. Live only, like `doing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing_row: Option<StepRow>,
     /// The first line of the agent's latest reply. Live only, like `doing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
@@ -1389,6 +1396,17 @@ pub fn reply_line(text: &str) -> Option<String> {
 pub fn step_line(step: &str) -> Option<String> {
     let flat = crate::text::scrub_text(&step.replace(['\n', '\t'], " "));
     crate::text::nonblank(crate::text::cap_bytes(&flat, LINE_MAX_BYTES))
+}
+
+/// Which conversation row a live step is (T-1904): the parts its row is
+/// known by on a transcript page, the page's `conversation`, the record's
+/// offset (`TranscriptRow::at`) and the row's place among that record's
+/// rows (0 for the first), so one record's several calls are told apart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepRow {
+    pub conversation: String,
+    pub at: u64,
+    pub n: u32,
 }
 
 /// One row of a transcript page (T-626).
@@ -2466,6 +2484,7 @@ mod tests {
                 promptable: true,
                 since: None,
                 doing: None,
+                doing_row: None,
                 said: None,
                 live: None,
                 tier: None,

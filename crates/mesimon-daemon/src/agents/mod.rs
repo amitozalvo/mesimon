@@ -30,6 +30,20 @@ pub struct AgentPreview {
     /// spoken to the person (T-1536).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub thought: bool,
+    /// The transcript row `activity`'s call is (T-1904), where the adapter
+    /// read the step from that very record: its offset and its place among
+    /// the record's rows. `None` where it cannot say (another provider, a
+    /// read whose bytes are not the file's, a call with no row).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_row: Option<RecordRow>,
+}
+
+/// A transcript row by its record (T-1904): the record's byte offset, as
+/// `TranscriptRow::at`, and the row's place among that record's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordRow {
+    pub at: u64,
+    pub n: u32,
 }
 
 /// A record dated this close before the live words is the block they were
@@ -503,6 +517,7 @@ mod tests {
             said_ms: ms,
             step: None,
             thought: false,
+            activity_row: None,
         };
         // Nothing said yet, or an older reply, or the turn's own prompt:
         // the live words, over the file's step and key.

@@ -700,9 +700,10 @@ pub(super) struct TranscriptRead {
 /// read, as one key.
 const ESCAPE_QUIET: Duration = Duration::from_millis(500);
 /// What a phone is told an agent is doing and saying (T-497, T-1476): its
-/// step, its latest reply's first line, and the words heard live that the
-/// file does not hold yet.
-type AgentWords = (Option<String>, Option<String>, Option<String>);
+/// step and the conversation row it is where that is certain (T-1904), its
+/// latest reply's first line, and the words heard live that the file does
+/// not hold yet.
+type AgentWords = (Option<String>, Option<api::StepRow>, Option<String>, Option<String>);
 /// An agent's step and latest reply line, read from its transcript, and the
 /// file's length and mtime when read: a browser asks for the board every two
 /// seconds, and a transcript is re-read only when it changed.
@@ -7117,7 +7118,7 @@ impl Daemon {
             let mut trimmed = false;
             for agent in tickets.iter_mut().flat_map(card_agents) {
                 if agent.doing.is_some() || agent.said.is_some() || agent.live.is_some() {
-                    (agent.doing, agent.said, agent.live) = (None, None, None);
+                    (agent.doing, agent.doing_row, agent.said, agent.live) = (None, None, None, None);
                     trimmed = true;
                 }
             }
@@ -7448,7 +7449,7 @@ impl Daemon {
         &self,
         t: &Ticket,
         s: &SessionRecord,
-        (doing, said, live): AgentWords,
+        (doing, doing_row, said, live): AgentWords,
     ) -> api::Agent {
         let hands = phone_hands(t, s);
         let startup_notice = if s.on_repository_trust() {
@@ -7460,6 +7461,7 @@ impl Daemon {
             tier: Some(Self::launched_tier(s)),
             since: s.state_changed_at,
             doing,
+            doing_row,
             said,
             live,
             dialog: self.control_dialog_of(s).map(phone_dialog),
@@ -7721,8 +7723,8 @@ impl Daemon {
     /// the mod heard that the file does not hold yet (T-1476). Re-read only
     /// when the file's length or mtime moved.
     fn control_words(&self, s: &SessionRecord) -> AgentWords {
-        let Some(path) = self.control_preview_path(s) else { return (None, None, None) };
-        let Ok(meta) = std::fs::metadata(path) else { return (None, None, None) };
+        let Some(path) = self.control_preview_path(s) else { return (None, None, None, None) };
+        let Ok(meta) = std::fs::metadata(path) else { return (None, None, None, None) };
         let mtime_ms = meta.modified().ok().and_then(mesimon_core::clock::epoch_ms).unwrap_or(0);
         let mut words = self.control.words.borrow_mut();
         let fresh = words.get(path).is_some_and(|w| w.len == meta.len() && w.mtime_ms == mtime_ms);
@@ -7750,7 +7752,21 @@ impl Daemon {
             .as_ref()
             .filter(|_| said != w.read.preview.text)
             .and_then(|heard| api::live_words(&heard.text));
-        (w.doing.clone().filter(|_| working), said.as_deref().and_then(api::reply_line), live)
+        let doing = w.doing.clone().filter(|_| working);
+        // The step's row (T-1904): named only where the step was read from
+        // the very file the conversation's rows are (Claude's transcript),
+        // by the parts its row is known by there.
+        let doing_row = (s.kind == mesimon_core::board::SessionKind::Claude
+            && s.transcript_path.as_deref() == Some(path)
+            && doing.as_deref().is_some_and(|d| d != "thinking"))
+        .then_some(w.read.preview.activity_row)
+        .flatten()
+        .map(|r| api::StepRow {
+            conversation: crate::agents::transcript::conversation(path),
+            at: r.at,
+            n: r.n,
+        });
+        (doing, doing_row, said.as_deref().and_then(api::reply_line), live)
     }
     fn control_target(&self, ticket: &str, session: &str) -> Option<uuid::Uuid> {
         let ticket = ulid::Ulid::from_string(ticket).ok()?;
@@ -13870,6 +13886,7 @@ mod tests {
                     promptable: false,
                     since: None,
                     doing: None,
+                    doing_row: None,
                     said: None,
                     live: None,
                     tier: None,
@@ -18675,6 +18692,109 @@ Question 2/2: Crust?
 }
 
 #[cfg(test)]
+mod t1904_tests {
+    use super::*;
+    use mesimon_core::board::SessionKind;
+
+    /// A working agent on a card, its step read from `path`, and the
+    /// phone's board answer for it.
+    fn board_agent(d: &mut Daemon, kind: SessionKind, path: &std::path::Path) -> api::Agent {
+        let ticket = d.board.sessions[0].ticket;
+        if d.board.tickets.iter().all(|t| t.id != ticket) {
+            let t = super::super::queued_person_push_tests::worker_ticket(ticket, "IN PROGRESS", "a0");
+            d.board.tickets.push(t);
+        }
+        let rec = &mut d.board.sessions[0];
+        rec.kind = kind;
+        rec.transcript_path = Some(path.display().to_string());
+        rec.state = SessionState::Running;
+        let (Reply::Board { tickets, .. }, _) = d.control_board() else { panic!("board") };
+        tickets.into_iter().find_map(|t| t.agent).expect("the card's agent")
+    }
+
+    /// T-1904: a Claude step is named by the conversation row it was read
+    /// from, by the very parts the transcript page's row carries
+    /// (conversation, record offset, place in the record), the first call
+    /// of a record with several; Codex's and agy's steps are never named.
+    #[test]
+    fn a_claude_step_names_its_row_and_no_other_provider_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let path = dir.path().join("claude.jsonl");
+        let prompt = serde_json::json!({"type":"user","uuid":"u","timestamp":"2026-12-18T10:00:00Z",
+            "message":{"role":"user","content":"Sleep, then read."}});
+        let call = |uuid: &str, blocks: serde_json::Value| serde_json::json!({"type":"assistant","uuid":uuid,
+            "timestamp":"2026-12-18T10:00:01Z","message":{"role":"assistant","content":blocks}});
+        let sleep = serde_json::json!({"type":"tool_use","id":"t1","name":"Bash",
+            "input":{"command":"sleep 25","description":"Sleep for 25 seconds"}});
+        let read = |id: &str, file: &str| serde_json::json!({"type":"tool_use","id":id,"name":"Read",
+            "input":{"file_path":format!("/repo/{file}")}});
+        // Words and the call in one record: the call is the record's second row.
+        let one = call("a1", serde_json::json!([{"type":"text","text":"Waiting first."}, sleep]));
+        std::fs::write(&path, format!("{prompt}\n{one}\n")).unwrap();
+        let at = (prompt.to_string().len() + 1) as u64;
+        let agent = board_agent(&mut d, SessionKind::Claude, &path);
+        assert_eq!(agent.doing.as_deref(), Some("Sleep for 25 seconds"));
+        let named = agent.doing_row.clone().expect("a Claude step is named");
+        assert_eq!((named.at, named.n), (at, 1));
+        // The named parts are the row's own, as the page that draws it has them.
+        let page = |path: &std::path::Path| {
+            let Some(api::Reply::Transcript { conversation, rows, .. }) = crate::agents::read_transcript_reply(
+                SessionKind::Claude, path, crate::agents::transcript::Ask::default(), None) else { panic!("page") };
+            (conversation, rows)
+        };
+        let row_of = |rows: &[api::TranscriptRow], named: &api::StepRow| {
+            rows.iter().filter(|r| r.at == named.at).nth(named.n as usize).cloned().expect("the named row")
+        };
+        let (conversation, rows) = page(&path);
+        assert_eq!(named.conversation, conversation);
+        let row = row_of(&rows, &named);
+        assert_eq!((row.kind, row.text.as_str()), (api::RowKind::Tool, "Sleep for 25 seconds"));
+
+        // Two calls in one record: the step is the first, and so is the row.
+        let two = call("a2", serde_json::json!([read("t2", "a.rs"), read("t3", "b.rs")]));
+        std::fs::write(&path, format!("{prompt}\n{one}\n{two}\n")).unwrap();
+        let agent = board_agent(&mut d, SessionKind::Claude, &path);
+        let named = agent.doing_row.clone().expect("named");
+        let (_, rows) = page(&path);
+        assert_eq!(named.at, (format!("{prompt}\n{one}\n").len()) as u64);
+        assert_eq!(named.n, 0);
+        assert_eq!(row_of(&rows, &named).text, "Read a.rs");
+        assert_eq!(agent.doing.as_deref(), Some("Read a.rs"));
+
+        // Idle: no step, no row.
+        d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        let (Reply::Board { tickets, .. }, _) = d.control_board() else { panic!("board") };
+        let idle = tickets.into_iter().find_map(|t| t.agent).unwrap();
+        assert!(idle.doing.is_none() && idle.doing_row.is_none());
+
+        // agy: its step is read from its own history, never named.
+        let agy = dir.path().join("agy.jsonl");
+        let mid = serde_json::json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE",
+            "created_at": "2026-12-18T10:00:10Z", "thinking": "Reading.",
+            "tool_calls": [{"name": "read_file", "args": {"Path": "/repo/src/live.rs"}}]});
+        std::fs::write(&agy, format!("{mid}\n")).unwrap();
+        let agent = board_agent(&mut d, SessionKind::Agy, &agy);
+        assert_eq!(agent.doing.as_deref(), Some("read_file live.rs"));
+        assert_eq!(agent.doing_row, None, "agy's step is never named");
+
+        // Codex: its normalized preview, even one carrying a row, is never named.
+        let preview = dir.path().join("codex-preview.json");
+        std::fs::write(&preview, serde_json::json!({"text": null, "activity": {"Tool": "Run cargo test"},
+            "activity_row": {"at": 0, "n": 0}}).to_string()).unwrap();
+        d.board.sessions[0].agent_preview_path = Some(preview.display().to_string());
+        let agent = board_agent(&mut d, SessionKind::Codex, &preview);
+        assert_eq!(agent.doing.as_deref(), Some("Run cargo test"));
+        assert_eq!(agent.doing_row, None, "Codex's step is never named");
+
+        // An older page reads the board without the field; a step not named
+        // sends none.
+        let quiet = serde_json::to_value(&agent).unwrap();
+        assert!(quiet.get("doing_row").is_none(), "{quiet}");
+    }
+}
+
+#[cfg(test)]
 mod t1476_tests {
     use super::*;
 
@@ -18719,7 +18839,7 @@ mod t1476_tests {
             at_ms: now_ms(),
         });
         let rec = d.board.sessions[0].clone();
-        let (_, said, live) = d.control_words(&rec);
+        let (_, _, said, live) = d.control_words(&rec);
         assert_eq!(said.as_deref(), Some("Reading the code."));
         assert_eq!(live.as_deref(), Some("Reading the code.\n\nThen the fix."));
         // The file catches up: the same words, now the file's.
@@ -18728,7 +18848,7 @@ mod t1476_tests {
             format!("{}\n{}\n", reply("older words"), reply("Reading the code.\n\nThen the fix.")),
         )
         .unwrap();
-        let (_, said, live) = d.control_words(&rec);
+        let (_, _, said, live) = d.control_words(&rec);
         assert_eq!(said.as_deref(), Some("Reading the code."));
         assert_eq!(live, None, "the file holds them");
     }

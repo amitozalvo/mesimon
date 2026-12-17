@@ -64396,71 +64396,100 @@ form's scope carries the ticket.
 T-1890's live walk (N2) saw "Sleep for 25 seconds" twice while a real Claude worker ran
 `sleep 25`: once as a finished row, once as the live row.
 
-**The cause is on the page, not the daemon.** Claude Code appends a call's `tool_use` record
-when the call starts. This session's own transcript showed it 8 s into a 20 s `sleep`, with no
-result yet. The daemon builds both things from that one record with the same label
-(`adopt::tool_label` through `step_line`): the transcript row, and `doing`. `doing` is the
-preview's activity, the newest `tool_use` walking back from the tail (`claude/history.rs`). So
-on main, a real Claude turn draws any long enough call twice. The scripted stand-in agent
-writes no record mid-call, which is why the sandbox walk never showed it.
+**The cause.** Claude Code appends a call's `tool_use` record when the call starts. This
+session's own transcript showed it 8 s into a 20 s `sleep`, with no result yet. The daemon
+builds both things from that one record with the same label (`adopt::tool_label` through
+`step_line`): the transcript row, and `doing`. `doing` is the preview's activity, the newest
+`tool_use` walking back from the tail (`claude/history.rs`). So on main, a real Claude turn
+draws any long enough call twice. The scripted stand-in agent writes no record mid-call, which
+is why the sandbox walk never showed it.
 
-**Change: one row, drawn in the recorded row's place.** A confirmed pair is one row
-(`liveCall`, `Row running`, `Doing given` in `transcript.js`; `.chat-doing-given` in `style.css`):
-- The recorded row keeps its key, its element and its place, and takes the live row's dot
-  (`chat-tool-live`).
-- The separate live row keeps its line, hidden (`visibility: hidden`, `aria-hidden`).
-- So the page's geometry is main's at every moment: no row leaves the list, nothing moves
-  when the step starts, changes or ends, and no arrival replays.
-- The cost is one empty line under the running call. Leaving that line out would shrink the
-  list by one line on every step change: a reader near the end would be clamped, and a
-  follower's rows would move.
-- A recorded row folded inside a closed run is not drawn, so the live row keeps its words
-  there, as on main.
+**Change: the host says which row the step is.**
+- **Daemon.** Claude's preview walk now notes the byte offset of the record its step came from,
+  and that call's place among the record's rows (`AgentPreview::activity_row`, `call_row`,
+  `transcript::whole_lines_at`). That works for a read from the file's start, one from
+  mid-file and one of appended bytes only. It names nothing when the read's bytes are not the
+  file's (replaced invalid UTF-8) or when the call has no row (a subagent's record).
+- **The board answer.** The phone's `Agent` carries a new optional field,
+  `doing_row: StepRow { conversation, at, n }`, `#[serde(default)]`: the page conversation, the
+  record offset and the row's place, which are the parts the page builds the row's key from.
+  `control_words` sends it only for a Claude session whose step was read from the very file
+  the conversation's rows come from (`transcript_path`). Codex's normalized preview, agy's
+  history and a "thinking" step send none. `fit_board` drops it with the other words.
+- **The relay** passes the board through sealed. It sees routing metadata and ciphertext only
+  (`mesimon-relay/relay/src/web.rs`), so it neither reads nor refuses the field.
+- **`server.rs` itself did not change.** The daemon's changes are in `server/mesophon.rs`,
+  `agents/{mod,transcript,claude/history,codex/discovery}.rs` and `core/mesophon.rs`, plus
+  two TUI struct literals.
+- **Page.** `namedKey` builds the row's key from `doing_row`. The two are drawn as one only
+  when that key is the last row drawn before the live line. "Last" means:
+  - no reply, hand, said line or act after it;
+  - no sent bubble (`ghostsOf`);
+  - no words being written (`live`);
+  - no dialog, permission, trust card or pane review (`drawsAttention`, now shared with
+    `Attention`);
+  - no newer page waiting (`chatPendingTail`);
+  - not inside a folded run.
 
-**What counts as confirmed.** The wire names the step by its words alone. It carries no record
-offset and no call id. So a pair is merged only when all of these hold:
-- The agent is Claude. Codex's step is read from a normalized preview, not the rollout its
-  rows come from, and agy's can name a second write that has no row.
-- The row is the newest row of the newest page held: no newer page waiting
-  (`chatPendingTail`), and no live words (`live`) after it.
-- It is the only call in its record. Claude names a record's first call, and the page cannot
-  tell which of a parallel record's rows that is.
-- It has the same words.
-- Its record is dated at or after the agent's `since`, or the same pair was already confirmed
-  on this page. That carries it through a dialog or the turn's held end.
-
-Otherwise both are drawn, as on main.
-
-**Left open:** two identical calls in a row with no row between. The daemon's `doing` does not
-change between them, so the page cannot see the second start until its row lands. Until then
-the first call carries the dot. To be sure, the daemon would send the step's record offset
-beside `doing` (the `at` its rows carry). The page would then merge only `row.at === doing_at`
-and drop the word, turn and provider guards. That change is not made here.
+  Then the row keeps its key, element and place and takes the dot (`chat-tool-live`), and
+  the live line keeps its height, hidden (`chat-doing-given`). During the turn's held end
+  (`THOUGHT_HOLD_MS`) the held step keeps the name that came with it. In every other case
+  both are drawn, as on main.
+- **Mixed versions** fall back to main's picture. A new page with an older host gets no
+  `doing_row` and draws both. An older page ignores the field.
+- **Claude's parallel calls.** Claude names the first call of a record. When a later call of
+  the same record is drawn after it, the named row is not the last, so both are drawn.
 
 **Refuted, first approach (330a965d):** leaving the newest row out of the list while the step
-matched it by words. Astra's cold review (HOLD, note on T-1493) found two faults on both
-engines:
-- **The list moved.** Removing a row before grouping also removed an open fold's header. A
-  reader 32 px above the end was moved 25 px and lost Jump to latest, and the return to
-  thinking moved the list 57 px.
-- **A finished call disappeared.** The match was by words alone, with no turn, freshness,
-  newer-page or record check. A newer page waiting with a second `Read live.rs` hid the first,
-  finished one from the page being read.
+matched it by words. Astra's cold review (HOLD) found two faults on both engines:
+- **The list moved.** Removing a row before grouping also removed an open fold's header, moved
+  a reader 32 px above the end by 25 px and cleared Jump to latest.
+- **A finished call disappeared.** It could vanish from the page being read when a newer page
+  waited with a call of the same words.
 
-The row's key also left the rendered list, so the arrival animation replayed on its return.
+The key left the list, so the arrival animation replayed on its return.
+
+**Refuted, second approach (bd7238e8):** the geometry was right (main's at every moment, which
+this one keeps), but which record the step was came from a guess: words, provider, the
+only-call-in-its-record rule, `ms >= since`, and a page memory of the last confirmed pair.
+Round 2 (HOLD) found two faults:
+- **A finished call took the dot again.** This happened with the same command run again while
+  the transcript's answer was held, after `/clear`, on a reconnect with a later `since`, and
+  when a different step was seen in between. Words cannot say which record the step is.
+- **The call vanished from the end.** With a sent bubble or three hands under the call, the
+  dot sat on a row scrolled out of view and the live line was blank.
+
+The decision (the crown's, 2026-12-18): stop guessing and have the host name the record.
 
 - **Checks:**
-  - New `one-call` flow, nine cases, each red on 330a965d on both engines, phone and desktop,
-    and green now:
-    - the reviewer's 32 px reader (positions, end distance, Jump, element kept, no arrivals);
-    - the newer page waiting;
-    - the same command again (and its record held back);
-    - parallel calls in one record;
-    - Codex and agy;
-    - the step before its row;
-    - a cold open mid-call;
-    - the connection checked and back.
-  - The `arrive` case asserts the dot on the row.
-  - `arrive`, `scroll`, `hands`, `decision` and the full `node ux.test.js` matrix run once;
-    state and asset tests 331/331.
-  - No live rig walk: see the ticket's Walk note.
+  - **Daemon unit tests.** `t1904_tests::a_claude_step_names_its_row_and_no_other_provider_does`
+    runs at the board answer:
+    - Claude names `(conversation, at, n)`, and they equal the transcript page's row;
+    - a parallel record names its first call;
+    - idle names nothing;
+    - agy and Codex name nothing, even a Codex preview that carries a row.
+
+    `the_step_names_the_row_it_was_read_from` covers a mid-file read past the first window,
+    an appended read, multibyte words, the page's own row and a subagent's call (unnamed).
+  - **`one-call` flow, 15 cases.** Each new case was red on bd7238e8 in Chromium and WebKit,
+    phone and desktop:
+    - held-again, clear, reconnect-later and step-between (the dot never on a finished call);
+    - bubble and hands (the running call's words in view at the end);
+    - a named parallel call;
+    - reader-32 with an unnamed step, whose scroll height and positions equal the named
+      one's (main's picture).
+
+    The nine earlier cases stay: same-command, newer-page, parallel, codex, agy, step-first,
+    cold, back and reader-32.
+  - **Other checks:**
+    - `cargo ut` 5353/0;
+    - `cargo build --workspace`;
+    - `agents agy_e2e::` 79, `agents provider_e2e::` 60, `board mesophon_multihost_e2e::` 1;
+    - state and asset tests 331/331;
+    - the full `node ux.test.js` matrix once, which covers `arrive`, `scroll`, `hands`,
+      `decision`, `shelf` and `one-call`. Its one red was `decision` on WebKit phone, at
+      T-1888's "Send above the strip: no row moves". No flow there names a step, so it draws
+      main's picture. It passed alone, and the WebKit phone cell then ran whole, 34/34.
+  - **No full workspace suite is owed after merge.** The diff touches none of the listed files:
+    `server.rs` is unchanged, and the board answer is a wire reply, not a state file.
+  - **No live rig walk:** see the ticket's Walk note.

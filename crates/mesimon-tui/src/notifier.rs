@@ -1305,6 +1305,7 @@ mod tests {
             said_ms: None,
             step: None,
             thought: false,
+            activity_row: None,
         };
         std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
         let rig = rig(on());
@@ -1345,6 +1346,7 @@ mod tests {
             said_ms: None,
             step: None,
             thought: false,
+            activity_row: None,
         };
         std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
         let mut board = r.board.lock().unwrap();

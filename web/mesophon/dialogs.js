@@ -138,6 +138,11 @@ function TimeLeft({ at }) {
   return html`<span class="time-left">${m > 99 ? `${Math.floor(m / 60)}h` : `${m}:${String(left % 60).padStart(2, "0")}`} left</span>`;
 }
 
+// Whether the attention section draws anything for this agent: what stands
+// between the conversation's rows and its live line (T-1904).
+export const drawsAttention = (agent) => !!(agent?.pane_review || agent?.permission || agent?.dialog ||
+  agent?.trust || agent?.dialog_omitted || agent?.permission_refusal);
+
 export function Attention({ store, ticket, entry, live }) {
   const permission = ticket?.agent?.permission;
   const dialog = ticket?.agent?.dialog;
@@ -145,7 +150,7 @@ export function Attention({ store, ticket, entry, live }) {
   const omitted = ticket?.agent?.dialog_omitted;
   const refusal = ticket?.agent?.permission_refusal;
   if (ticket?.agent?.pane_review) return html`<section id="attention" class="attention" aria-label="Plan review"><p class="attention-note">Review in agy's pane.</p></section>`;
-  if (!permission && !dialog && !trust && !omitted && !refusal) return html`<section id="attention" hidden></section>`;
+  if (!drawsAttention(ticket?.agent)) return html`<section id="attention" hidden></section>`;
   // An answer on its way, never a prompt queued for the turn (T-568).
   const busy = answerBusy(entry);
   const off = !live || busy;

@@ -171,6 +171,7 @@ impl PeekCache {
             said_ms: file.said_ms,
             step: None,
             thought: file.thought,
+            activity_row: None,
         }
         .with_said(Some(&clean));
         let peek = if laid.text == file.text && laid.thought == file.thought {
@@ -449,6 +450,7 @@ mod tests {
             said_ms: None,
             step: Some(mesimon_core::step::StepKind::Search),
             thought: false,
+            activity_row: None,
         };
         std::fs::write(&path, serde_json::to_vec(&preview).unwrap()).unwrap();
         let cache = PeekCache::default();

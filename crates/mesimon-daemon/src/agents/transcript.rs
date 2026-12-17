@@ -43,12 +43,23 @@ pub(super) fn read_bytes(path: &Path, start: u64, len: u64) -> Option<Vec<u8>> {
 /// `ragged` drops the first line, which a read opening mid-file can start
 /// inside of.
 pub(super) fn whole_lines(buf: &[u8], ragged: bool) -> (String, u64) {
+    let (text, whole, _) = whole_lines_at(buf, ragged);
+    (text, whole)
+}
+
+/// `whole_lines`, and where in `buf` the text begins when its bytes are
+/// `buf`'s own (T-1904): a line's offset in the text is then its offset in
+/// the file, less the read's start. `None` when invalid UTF-8 was replaced.
+pub(super) fn whole_lines_at(buf: &[u8], ragged: bool) -> (String, u64, Option<u64>) {
     let whole = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
     let mut lines = &buf[..whole];
+    let mut skipped = 0;
     if ragged {
-        lines = lines.iter().position(|&b| b == b'\n').map_or(&[][..], |i| &lines[i + 1..]);
+        skipped = lines.iter().position(|&b| b == b'\n').map_or(whole, |i| i + 1);
+        lines = &lines[skipped..];
     }
-    (String::from_utf8_lossy(lines).into_owned(), whole as u64)
+    let exact = std::str::from_utf8(lines).is_ok();
+    (String::from_utf8_lossy(lines).into_owned(), whole as u64, exact.then_some(skipped as u64))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
