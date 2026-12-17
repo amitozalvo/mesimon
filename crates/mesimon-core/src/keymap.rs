@@ -1334,6 +1334,16 @@ impl SettingsSection {
     }
 }
 
+/// The Day chart can show a full month or the week opened with Enter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CostView {
+    Hour,
+    Day,
+    Week,
+    Month,
+    WeekDays,
+}
+
 /// What the screen can currently do. Every availability predicate and every
 /// state-dependent hint word reads from this and nothing else, so the footer,
 /// the `?` overlay and the key dispatch can never disagree about whether an

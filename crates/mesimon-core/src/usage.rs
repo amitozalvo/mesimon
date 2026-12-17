@@ -875,7 +875,7 @@ pub fn rfc3339_ms(s: &str) -> Option<u64> {
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Hinnant's algorithm).
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -890,6 +890,16 @@ fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 pub fn utc_of(secs: u64) -> crate::snooze::LocalTime {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
+    crate::snooze::LocalTime {
+        hour: (rem / 3600) as i32,
+        min: ((rem % 3600) / 60) as i32,
+        sec: (rem % 60) as i32,
+        ..civil_from_days(days)
+    }
+}
+
+/// Inverse of `days_from_civil`. Signed because a week can start before the epoch.
+pub fn civil_from_days(days: i64) -> crate::snooze::LocalTime {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
@@ -903,9 +913,9 @@ pub fn utc_of(secs: u64) -> crate::snooze::LocalTime {
         year: (y - 1900) as i32,
         mon: (m - 1) as i32,
         mday: d as i32,
-        hour: (rem / 3600) as i32,
-        min: ((rem % 3600) / 60) as i32,
-        sec: (rem % 60) as i32,
+        hour: 0,
+        min: 0,
+        sec: 0,
         // 1970-01-01 was a Thursday.
         wday: ((days % 7 + 11) % 7) as i32,
     }
