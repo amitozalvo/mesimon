@@ -64207,3 +64207,50 @@ nothing: Close at the foot of the 430 px frame, the pill hidden over it, was nea
   the topmost thing at its centre; a real tap on Send is Send's (at 513 it is off and a tap sends
   nothing); a real tap on Close closes the hand. Both engines. The decision fixture's fake visual
   viewport now also covers a 393-wide page.
+
+### T-1888 round 4 (2026-12-17): arriving words never move an open hand's editor
+
+**Tried and removed: charging the pill's strip when a page of new words appears.** c533802d took
+the pill's 56 px off the usable bottom while a page waited, so the pill would never cover Send.
+Astra found that this moves Send 56 px up while a finger is down. On Chromium at 393×851 with the
+keyboard at 430 (also 500 and 380), a touch on the note while a burst arrived ended on Send and one
+`answer_hand` went out, though the person had only placed the caret. A second route: the hold ran
+before `markMore` published the waiting page, and the next ordinary update moved Send then. The
+crown's decision: **arriving words never move an open hand's editor.** The note's cap, the hold,
+and where Send and Close stand depend on the viewport, the keyboard and the note only. `pillCharge`
+now reads only the keyboard, the box's own scroll and whether a hand's control sits in the pill's
+strip (`data-strip`, geometry alone), never the waiting page. On a waiting page the pill is drawn
+over whatever is at the foot, Send or Close included; a tap there is the pill's, jumps to the newest
+reply and writes nothing. The person has been told this trade twice. No touch tracking was added.
+
+**The fade is off where the pill hides over a hand's control.** Under the fade Close's label read
+about 2.3:1 (Chalk), 2.9 (Graphite) and 3.0 (Blue) against the suite's 4.5:1, and a live Send there
+looked close to a disabled one (T-1887 exists because Send looked dead). Same rule as the pill
+(`data-covers`: a hand's control in the strip, nothing waiting), so the fade's end stop is back to
+transparent: the 30% stop from 398a36cd served only that case. This is the crown's recommendation,
+put to the person as a hand; flipping it is one selector in `style.css`.
+
+**A jump is never a reader's scroll.** With the pill over a waiting editor, WebKit's jump stopped
+187 px short and the pill came back as plain "Jump to latest". Swapping in the newest page moved the
+box, and T-1869's "reader's scroll not yet heard" guess counted that as the reader's own scroll,
+because a touch on the chat had come under a second earlier. It called `chatScrolled` before the
+render reached the end. `store.latest()` now marks the render (`chatJumped`) and the guess skips it.
+5235150e reached the end in the same walk, so this came in with this ticket's geometry.
+
+- **Checks:** `decision` flow `editorStillWalk` (phone, both engines, at 430, 500 and 380 visible,
+  `?answer=question&pill`):
+  - `still`: a burst with no touch leaves Send's and Close's rects identical. The pill shows over
+    the editor with the fade on, and a tap on it reaches the newest reply with zero writes. Close
+    then closes, and a real tap on Send sends one `answer_hand` (`lane`, `QA`, the whole 512-byte
+    note).
+  - `down-burst`: a finger down on the note 56 px above Send while the burst lands.
+  - `down-update`: a 40-byte note, the burst first, then one more reply while the finger is down.
+  - The split taps use CDP `Input.dispatchTouchEvent` on Chromium and a mouse press on WebKit. Both
+    assert zero writes, the editor still open, the caret in the note (`down-burst`), and nothing moved.
+  - `pillOverWalk` now asserts no fade where the pill hides over Send.
+  - All of these were red on 398a36cd: one `answer_hand` on Chromium, Send and Close moved on WebKit,
+    and the fade on. The write count now includes `handWrites` (a lane decision goes out as
+    `answer_hand`), in `noteCloseWalk`'s 513-byte check too.
+- **Older, not this round:** with the note focused, the first tap on Jump blurs it and the page
+  moves under the finger, so that tap misses (on main too); `editorStillWalk` asserts it reaches no
+  control and taps again where the pill now is.

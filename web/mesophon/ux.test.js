@@ -9202,7 +9202,7 @@ async function pillOverWalk(context, size) {
       assert(!(await fade()), `no fade after Jump to latest ${where}`);
     }
     // A hand's control in the pill's strip (T-1888, the person's choice):
-    // the pill hides there and the fade stays, so a tap on the control is
+    // the pill hides there and so does the fade, so a tap on the control is
     // the control's, on both axes, and no row moves as the pill hides or
     // comes back. With only messages in the strip the pill shows and a tap
     // on it goes to the end. Where a tap lands is read from the tap itself,
@@ -9253,7 +9253,7 @@ async function pillOverWalk(context, size) {
     assert(await pillShown(), "the pill shows with no control in its strip");
     await sendAt(12, "Send in the strip");
     assert(!(await pillShown()), "the pill hides over Send");
-    assert(await fade(), "the fade stays while the pill hides");
+    assert(!(await fade()), "no fade where the pill hides over a hand's control");
     assert.equal(await hit(await centre(send)), "Send", "Send in the strip is Send's");
     assert.equal(await tapAt(await centre(send)), "Send", "a tap on Send in the strip is Send's");
     await page.screenshot({ path: path.join(output, size + "-pill-over-send.png"), animations: "disabled" });
@@ -9541,11 +9541,11 @@ async function noteCloseWalk(context, size) {
         assert.equal(await hit(await centre(close)), "Close", `${where}: Close is Close's`);
         assert.equal(await send.isDisabled(), bytes > 512, `${where}: Send is ${bytes > 512 ? "off" : "on"}`);
         if (bytes > 512) {
-          const before = await page.evaluate(() => fixture.decisionWrites?.length || 0);
+          const before = await page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0));
           const p = await centre(send);
           await page.touchscreen.tap(p.x, p.y);
           await settle();
-          assert.equal(await page.evaluate(() => fixture.decisionWrites?.length || 0), before, `${where}: a tap on Send that is off sends nothing`);
+          assert.equal(await page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0)), before, `${where}: a tap on Send that is off sends nothing`);
         } else assert.equal(await tapAt(await centre(send)), "Send", `${where}: a real tap on Send is Send's`);
         if (shown === 430 && bytes === 512) await page.screenshot({ path: path.join(output, "393x851-note-close-430.png"), clip: { x: 0, y: 0, width: 393, height: 430 }, animations: "disabled" });
         const p = await centre(close);
@@ -9558,6 +9558,137 @@ async function noteCloseWalk(context, size) {
       }
     }
   } finally { await page.close(); }
+}
+
+// Arriving words never move an open hand's editor (T-1888, the crown's
+// decision on Astra's split tap): the editor's place (the note's cap, the
+// hold, where Send and Close stand) follows the viewport, the keyboard and
+// the note alone. A page waiting does not charge the pill's strip to it:
+// the pill is drawn over the editor's foot, a tap on it is the pill's and
+// writes nothing. Routes, each at 430, 500 and 380 px showing on the
+// person's 393×851: `still`, a burst with no touch, nothing moves, then
+// the pill over the editor and Close and Send after it; `down-burst`, a
+// finger down on the note 56 px above Send while a burst lands; `down-update`,
+// the burst first, then one more reply while the finger is down. Chromium
+// touches through CDP; WebKit has no touch press, so a mouse press stands in.
+async function editorStillWalk(context, engine, size) {
+  if (size !== "phone") return;
+  const sentence = "The release waits for the phone layout check, then the store review. ";
+  const words = bytes => sentence.repeat(10).slice(0, bytes);
+  for (const shown of [430, 500, 380]) {
+    for (const route of ["still", "down-burst", "down-update"]) {
+      const where = `${route} at ${shown}`;
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      try {
+        await page.setViewportSize({ width: 393, height: 851 });
+        await page.goto(origin + "/?answer=question&pill");
+        await page.locator('button[data-mode="board"]:visible').first().click();
+        const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+        if (await column.count()) await column.click();
+        await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+        await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+        const lane = page.locator('#chat [data-hand="lane"]');
+        const note = lane.getByRole("textbox", { name: "Optional note" });
+        const send = lane.getByRole("button", { name: "Send", exact: true });
+        const close = lane.getByRole("button", { name: "Close", exact: true });
+        const jump = page.locator("#latest");
+        const keyboard = h => page.evaluate(h => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
+        const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+        // A lane decision goes out as `answer_hand`; either write counts.
+        const writes = () => page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0));
+        const burst = () => page.evaluate(() => {
+          fixture.transcript.push(...Array.from({ length: 12 }, (_, i) => ({ at: 300 + i * 10, ms: Date.now(), kind: "reply", text: `Burst ${i}` })));
+          fixture.update();
+        });
+        const rects = () => page.evaluate(() => {
+          const btn = t => [...document.querySelectorAll('#chat [data-hand="lane"] button')].find(b => b.textContent.trim() === t)?.getBoundingClientRect();
+          const r = b => b && [b.top, b.bottom, b.left, b.right].map(v => Math.round(v * 2) / 2);
+          return { send: r(btn("Send")), close: r(btn("Close")) };
+        });
+        await keyboard(851);
+        await lane.getByRole("button", { name: "Answer", exact: true }).click();
+        await lane.getByRole("radio", { name: "QA", exact: true }).check();
+        await note.fill(words(route === "down-update" ? 40 : 512));
+        await keyboard(shown);
+        await until(page, () => document.documentElement.dataset.keyboard === "up");
+        await settle();
+        await settle();
+        const waiting = () => until(page, () => document.querySelector("#latest span")?.textContent === "New words · Jump to latest");
+        if (route === "down-update") { await burst(); await waiting(); await settle(); await settle(); }
+        const before = await rects();
+        const s = await send.boundingBox();
+        const p = { x: s.x + s.width / 2, y: s.y + s.height / 2 - 56 };
+        if (route !== "still") {
+          // The finger's place: where Send would stand had it moved up the
+          // pill's strip; on the note or above it, never on a button.
+          const under = await page.evaluate(({ x, y }) => { const el = document.elementFromPoint(x, y); return el?.closest("button") ? "button" : el?.tagName; }, p);
+          assert.notEqual(under, "button", `${where}: the finger is not on a button`);
+          const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
+          if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
+          else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
+          if (route === "down-burst") { await burst(); await waiting(); }
+          else await page.evaluate(() => { fixture.transcript.push({ at: 500, ms: Date.now(), kind: "reply", text: "One more reply" }); fixture.update(); });
+          await settle();
+          await settle();
+          if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+          else await page.mouse.up();
+          await settle();
+          assert.equal(await writes(), 0, `${where}: the tap placed the caret and sent nothing`);
+          assert(await lane.locator(".decision-open").count(), `${where}: the editor is still open`);
+          if (route === "down-burst") assert(await note.evaluate(el => el === document.activeElement), `${where}: the caret is in the note`);
+          assert.deepEqual(await rects(), before, `${where}: Send and Close did not move`);
+          continue;
+        }
+        await burst();
+        await waiting();
+        await settle();
+        await settle();
+        assert.deepEqual(await rects(), before, `${where}: arriving words moved nothing in the editor`);
+        // A page waiting: the pill is drawn over the editor's foot and the
+        // fade is on; a tap on it shows the newest and writes nothing.
+        assert(await jump.evaluate(el => getComputedStyle(el).visibility === "visible"), `${where}: the pill shows over a waiting page`);
+        assert(await page.locator("#chat").evaluate(n => (getComputedStyle(n).maskImage || getComputedStyle(n).webkitMaskImage || "none") !== "none"), `${where}: the fade is on`);
+        if (shown === 430) await page.screenshot({ path: path.join(output, "393x851-waiting-over-editor.png"), clip: { x: 0, y: 0, width: 393, height: 430 }, animations: "disabled" });
+        // With the note focused the first tap blurs it and the page moves
+        // under the finger, so the tap misses the pill (older, on main too,
+        // not this ticket); it must still reach no control. The next tap,
+        // where the pill now is, is the pill's.
+        for (let tries = 0; tries < 2; tries++) {
+          const j = await jump.boundingBox();
+          await page.touchscreen.tap(j.x + j.width / 2, j.y + j.height / 2);
+          await settle();
+          await settle();
+          assert.equal(await writes(), 0, `${where}: a tap on the pill wrote nothing`);
+          assert(await lane.locator(".decision-open").count(), `${where}: a tap on the pill left the editor open`);
+          if (await jump.isHidden()) break;
+        }
+        await until(page, () => document.querySelector("#chat").textContent.includes("Burst 11") && document.querySelector("#latest").hidden);
+        // After it Close and Send take their taps: Close closes, Send sends.
+        await note.focus();
+        await settle();
+        await settle();
+        const c = await close.boundingBox();
+        await page.touchscreen.tap(c.x + c.width / 2, c.y + c.height / 2);
+        await until(page, () => !document.querySelector('#chat [data-hand="lane"] .decision-open'));
+        await lane.getByRole("button", { name: "Answer", exact: true }).click();
+        await lane.getByRole("radio", { name: "QA", exact: true }).check();
+        await note.fill(words(512));
+        await settle();
+        await settle();
+        const b = await send.boundingBox();
+        await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+        await until(page, () => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0) === 1);
+        await settle();
+        assert.equal(await writes(), 1, `${where}: Send sent once`);
+        const sent = await page.evaluate(() => fixture.handWrites.at(-1));
+        assert.equal(sent.op, "answer_hand");
+        assert.equal(sent.input.id, "lane");
+        assert.equal(sent.input.text, "QA", `${where}: the option went`);
+        assert.equal(sent.input.note, words(512), `${where}: the whole note went`);
+      } finally { await page.close(); }
+    }
+  }
 }
 
 async function earlierCrownWalk(context, size) {
@@ -10624,6 +10755,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await strandedPageWalk(context, size);
     await handLinkWalk(context, size);
     await noteCloseWalk(context, size);
+    await editorStillWalk(context, engine, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

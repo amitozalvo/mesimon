@@ -1099,9 +1099,11 @@ function markMore(node, entry, live) {
   // A page waiting behind Jump (T-1599's held tail) keeps the pill: it is
   // the only way to those words, scroll range or none (the crown's reading
   // of the person's choice, T-1888 round 3).
-  const waiting = String(!!entry.chatPendingTail);
-  if (node.dataset.waiting !== waiting) node.dataset.waiting = waiting;
-  const covers = String(more === "true" && waiting !== "true" && coversHand(node));
+  // `strip`: a hand's control sits in the pill's strip, by geometry alone.
+  // `covers`: so the pill and the fade are off, which a page waiting undoes.
+  const strip = String(more === "true" && coversHand(node));
+  if (node.dataset.strip !== strip) node.dataset.strip = strip;
+  const covers = String(strip === "true" && !entry.chatPendingTail);
   if (node.dataset.covers !== covers) node.dataset.covers = covers;
 }
 
@@ -1129,12 +1131,17 @@ function coversHand(node) {
 
 // The conversation's usable foot (T-1887, T-1888): what the person sees of
 // the box, clipped to the visual viewport so the keyboard counts, less the
-// pill's strip only while the pill will show over what is placed there. One
-// bottom for the note's room and for holding the editor in view, so the
-// pill is charged once. A page waiting keeps the pill (`markMore`): it is
-// charged. Otherwise, with the keyboard up the pill yields: the editor takes
-// the room, and over its controls the pill hides (the person's choice).
-// With the keyboard down it is charged while it shows.
+// pill's strip while the pill shows over messages there. One bottom for the
+// note's room and for holding the editor in view, so the pill is charged
+// once. With the keyboard up the pill yields: the editor takes the room and
+// over its controls the pill hides (the person's choice).
+//
+// Arriving words never move an open hand's editor (the crown's decision on
+// Astra's split tap): a page waiting is not read here. Charging the strip
+// when one appeared moved Send 56 px up under a finger pressed on the note,
+// and the lifted finger sent the answer. On a waiting page the pill is
+// drawn over whatever is at the foot, Send or Close included; a tap there
+// is the pill's and writes nothing.
 function usableBottom(chat) {
   const box = chat.getBoundingClientRect();
   const view = window.visualViewport;
@@ -1142,10 +1149,11 @@ function usableBottom(chat) {
   return seen - pillCharge(chat);
 }
 function pillCharge(chat) {
-  if (chat.dataset.more !== "true" || !chat.parentElement?.querySelector(":scope > #latest:not([hidden])")) return 0;
-  if (chat.dataset.waiting === "true") return PILL_CUT;
   if (document.documentElement.dataset.keyboard === "up") return 0;
-  return chat.dataset.covers === "true" ? 0 : PILL_CUT;
+  // Below the end by the box's own scroll, never by a page waiting.
+  if (chat.scrollHeight - chat.clientHeight - chat.scrollTop <= 2) return 0;
+  if (!chat.parentElement?.querySelector(":scope > #latest:not([hidden])")) return 0;
+  return chat.dataset.strip === "true" ? 0 : PILL_CUT;
 }
 
 // While choosing or writing, keep the question through Send in the chat.
@@ -1256,6 +1264,10 @@ export function Chat({ store, entry, agent, tail }) {
       arrived.current = { key: undefined, keys: new Set(), live: false };
       return;
     }
+    // A jump to the latest page moves the box itself (T-1888): its new
+    // place is the jump's, whatever the reader touched a moment before.
+    const jumped = entry.chatJumped;
+    entry.chatJumped = false;
     const decision = holdDecision(node);
     if (decision && !entry.handReveal) {
       decision();
@@ -1268,7 +1280,7 @@ export function Chat({ store, entry, agent, tail }) {
     // at the next frame, and a render before it (a busy page) read the box
     // as still following, took it back to the end, and took the late event
     // for its own placement. It is the reader's.
-    if (entry.chatFollowing !== false && last.key === key && last.visible && node.scrollTop !== left.current &&
+    if (!jumped && entry.chatFollowing !== false && last.key === key && last.visible && node.scrollTop !== left.current &&
         unheardScroll(node) && node.scrollHeight - node.clientHeight - node.scrollTop >= 24 &&
         (node.scrollHeight === placed.current || performance.now() - touched.current < 1000)) {
       keep(node, entry.handPin);

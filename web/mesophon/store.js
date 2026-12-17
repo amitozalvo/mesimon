@@ -5250,6 +5250,9 @@ export class Store {
     if (!entry) return;
     if (this.chatShown) {
       entry.chatFollowing = true;
+      // The place this render gives the box is the jump's, never a
+      // reader's scroll not yet heard (T-1869, `Chat`'s layout effect).
+      entry.chatJumped = true;
       entry.chatUnread = false;
       entry.handPin = entry.handTarget = undefined;
       this.promoteTail(entry);
