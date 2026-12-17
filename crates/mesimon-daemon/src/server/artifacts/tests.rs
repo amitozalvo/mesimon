@@ -113,6 +113,45 @@ fn a_publish_is_one_note_and_a_republish_revises_it() {
     assert_eq!(f.marked().len(), 2, "another page is another note");
 }
 
+#[test]
+fn passage_edits_preserve_artifact_marks_and_end_parked_plan_review() {
+    let mut f = fixture();
+    f.hear(publish(PAGE, "Page", 1));
+    let note = f.marked()[0].clone();
+    let rev = mesimon_core::board::note_revision(note.rev, &f.body(note.id));
+    let seat = &mut f.d.board.sessions[0];
+    seat.plan_note = Some(note.id);
+    seat.agy_parked_review = Some("agy-plan/a/n:s/p.md".into());
+    let edit = |rev, old: &str, new: &str| Command::AgentEditNote {
+        note: note.id,
+        rev,
+        old_text: old.into(),
+        new_text: new.into(),
+        key: None,
+    };
+    let pr = "https://github.com/example/project/pull/42";
+    let summary = format!("Version 2\n## Summary\n- [ ] left\n{pr}");
+    assert!(f.d.summary_prs_of(f.ticket).is_empty());
+    let result = f.d.handle_agent_for_reader(
+        f.sid,
+        edit(rev, "Version 1", &summary),
+        mesimon_core::command::MCP_PROTOCOL,
+    );
+    let Response::AgentNoteWritten { rev: Some(next), .. } = result else { panic!("{result:?}") };
+    assert_eq!(f.marked()[0].artifact, note.artifact);
+    assert!(f.d.board.sessions[0].agy_parked_review.is_none());
+    assert_eq!(f.d.open_boxes(f.ticket), 1);
+    assert_eq!(&*f.d.summary_prs_of(f.ticket), &[pr]);
+    let result = f.d.handle_agent_for_reader(
+        f.sid,
+        edit(next, &summary, "Version 3"),
+        mesimon_core::command::MCP_PROTOCOL,
+    );
+    assert!(matches!(result, Response::AgentNoteWritten { .. }), "{result:?}");
+    assert_eq!(f.d.open_boxes(f.ticket), 0);
+    assert!(f.d.summary_prs_of(f.ticket).is_empty());
+}
+
 /// A subagent's publish rides the lead's seat: the same note.
 #[test]
 fn a_subagents_publish_is_the_seats() {

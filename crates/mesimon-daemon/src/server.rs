@@ -5190,6 +5190,8 @@ impl Daemon {
             | Command::AgentRequestCloseShell { .. }
             | Command::AgentReadNote { .. }
             | Command::AgentWriteNote { .. }
+            | Command::AgentWriteNoteGuarded { .. }
+            | Command::AgentEditNote { .. }
             | Command::AgentCreateTicket { .. }
             | Command::AgentTagTicket { .. }
             | Command::AgentRenameTicket { .. }
@@ -11749,34 +11751,26 @@ impl Daemon {
                 self.read_note(target, note)
             }
             Command::AgentWriteNote { note, text, key } => {
-                let keyed = key.is_some();
-                let target = match key {
-                    None => ticket,
-                    Some(k) => match self.crown_target(ticket, &k, false) {
-                        Ok(t) => t,
-                        Err(message) => return Response::Err { message },
-                    },
-                };
-                let by = Principal::Agent { session };
-                if let Decision::Deny { reason } =
-                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
-                {
-                    return Response::Err { message: format!("denied: {reason}") };
-                }
-                let write = self.receipt_write(target, None);
-                let resp = self.write_note(target, note, text, None, &by);
-                if let Response::NoteWritten { note } = resp {
-                    self.feed.board(by.actor(), "write_note", Some(target));
-                    let seen = self.touched_seen(ticket, target, "note", write);
-                    if keyed {
-                        Response::AgentNoteWritten { note, seen }
-                    } else {
-                        Response::NoteWritten { note }
-                    }
-                } else {
-                    resp
-                }
+                self.agent_note_write(session, ticket, protocol, key, note, text, None)
             }
+            Command::AgentWriteNoteGuarded { note, rev, text, key } => self.agent_note_write(
+                session,
+                ticket,
+                protocol,
+                key,
+                Some(note),
+                text,
+                Some((rev, None)),
+            ),
+            Command::AgentEditNote { note, rev, old_text, new_text, key } => self.agent_note_write(
+                session,
+                ticket,
+                protocol,
+                key,
+                Some(note),
+                new_text,
+                Some((rev, Some(old_text))),
+            ),
             // The crown's three writers (T-411). Each resolves its key
             // through the same gate, checks `seen`, does what the human's
             // command does, and answers with the changed fields and a fresh
@@ -20095,6 +20089,80 @@ impl Daemon {
             })
             .collect();
         Response::Notes { notes }
+    }
+
+    /// All agent note mutations share the same target, permission, writer
+    /// and receipts. A guard names the revision and, for a passage edit,
+    /// the exact text to replace. No other writer runs between read and save.
+    #[allow(clippy::too_many_arguments)]
+    fn agent_note_write(
+        &mut self,
+        session: uuid::Uuid,
+        ticket: ulid::Ulid,
+        protocol: u32,
+        key: Option<String>,
+        note: Option<ulid::Ulid>,
+        mut text: String,
+        guard: Option<(String, Option<String>)>,
+    ) -> Response {
+        use mesimon_core::board::{
+            edit_note_passage, note_revision, sanitize_note, validate_note_revision,
+        };
+        let target = match &key {
+            None => ticket,
+            Some(k) => match self.crown_target(ticket, k, false) {
+                Ok(t) => t,
+                Err(message) => return Response::Err { message },
+            },
+        };
+        let by = Principal::Agent { session };
+        if let Decision::Deny { reason } =
+            authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
+        {
+            return Response::Err { message: format!("denied: {reason}") };
+        }
+        let mut action = "write_note";
+        let mut expected = None;
+        if let Some((rev, old)) = guard {
+            let Some(id) = note else {
+                return Response::Err { message: "rev requires an existing note id".into() };
+            };
+            if let Err(message) = validate_note_revision(&rev) {
+                return Response::Err { message: message.into() };
+            }
+            // Even deletion requires a readable, matching preimage.
+            let (body, meta) = match self.read_note(target, id) {
+                Response::Note { text, meta } => (text, meta),
+                error => return error,
+            };
+            if rev != note_revision(meta.rev, &body) {
+                let peer = key.as_ref().map(|k| format!(", key: {k}")).unwrap_or_default();
+                return Response::Err { message: format!(
+                    "note {id} changed since it was read. read_note(note: {id}{peer}, with_rev: true) returns its current text and rev"
+                ) };
+            }
+            expected = Some(meta.rev);
+            if let Some(old) = old {
+                action = "edit_note";
+                text = match edit_note_passage(&body, &old, &text) {
+                    Ok(candidate) => candidate,
+                    Err(message) => return Response::Err { message },
+                };
+            }
+        }
+        let write = self.receipt_write(target, None);
+        let saved = sanitize_note(&text);
+        let resp = self.write_note(target, note, text, expected, &by);
+        let Response::NoteWritten { note } = resp else { return resp };
+        self.feed.board(by.actor(), action, Some(target));
+        let seen = self.touched_seen(ticket, target, "note", write);
+        if protocol < 5 && key.is_none() {
+            return Response::NoteWritten { note };
+        }
+        let rev = note
+            .and_then(|id| self.board.ticket(target)?.note(id))
+            .map(|meta| note_revision(meta.rev, &saved));
+        Response::AgentNoteWritten { note, seen: key.map(|_| seen), rev }
     }
 
     /// Create, replace or (blank text on an existing note) delete a note.

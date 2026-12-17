@@ -3972,7 +3972,7 @@ fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes
     // Worker writes a manual proposal note (`write_note`) alongside a rich Markdown
     // artifact (`RequestFeedback: true`) containing box-drawing, tabs, and emoji.
     let worker_principal = Principal::Agent { session: worker_id };
-    let Response::NoteWritten { note: Some(manual_note) } = c.send(
+    let Response::AgentNoteWritten { note: Some(manual_note), .. } = c.send(
         worker_principal.clone(),
         Command::AgentWriteNote {
             note: None,
@@ -4050,7 +4050,7 @@ fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes
                 key: None,
             },
         ),
-        Response::NoteWritten { note: Some(_) }
+        Response::AgentNoteWritten { note: Some(_), .. }
     ));
     let v2 = "# T-1554 Proposal v2\n\n├──\tstep 1\n└──\trollback plan ⚠️\n";
     bed.cue_with("auto-proposal", v2);

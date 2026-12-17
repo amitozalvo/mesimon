@@ -26,32 +26,32 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "hand-shared", "rollout-cost", "crown-hand-stop",
-            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
+            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3, "hand-shared": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
+         "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "note-passage": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
          **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4, "resume-person-permissions": 2}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
-         "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
+         "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
 WORKTREE_CASES = CROWN | {"reclaimed-resume", "resume-person-permissions", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3, "note-passage": 2,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
-            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300}
+            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300, "note-passage": 240}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000}
+               "crown-hand-stop": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000, "note-passage": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -85,7 +85,7 @@ sys.exit(0 if result.wasSuccessful() else 1)
 """
 FORGE_WORKER = "Append the line forge fixture to README.md, then reply done."
 FORGE_ASK = "Please start {key} in its own worktree and look after its pull request. If its CI fails, get it fixed."
-BOARD_TOOLS = ("get_ticket", "list_board", "read_note", "write_note", "create_ticket", "tag_ticket",
+BOARD_TOOLS = ("get_ticket", "list_board", "read_note", "write_note", "edit_note", "create_ticket", "tag_ticket",
                "raise_hand", "lower_hand", "move_ticket", "start_agent", "ask_agent", "answer_agent", "accept_plan",
                "sleep_agent", "merge_ticket", "watch_ticket", "set_workspace", "rename_ticket",
                "archive_ticket", "read_attachment", "read_shell", "ask_board", "request_close_shell")
@@ -332,6 +332,27 @@ def reviewer_routing_calls(calls, own, recipient):
 def reviewer_status_correct(answer, reads):
     lines = [line.strip() for line in answer.strip().lower().splitlines()]
     return lines == ["idle", "review 179"] and "get_ticket" in reads
+
+
+def check_passages(before, after, length):
+    """Score the actual calls, including several inside one code-mode exec."""
+    def actions(rows):
+        result = []
+        for row in rows:
+            if row["tool"] == "write_note":
+                raise AssertionError("whole-note write attempted")
+            if row["tool"] == "read_note":
+                result.append("read" if row["with_rev"] and row["error"] is False else "plain")
+            if row["tool"] == "edit_note":
+                if max(row["old"], row["new"]) >= length / 2:
+                    raise AssertionError("edit sent half the registry or more")
+                result.append("saved" if row["error"] is False else
+                              "stale" if row["error"] is True and row["stale"] else "error")
+        return result
+
+    first, second = actions(before), actions(after)
+    if "read" not in first or "saved" not in first[first.index("read") + 1:] or second[:3] != ["stale", "read", "saved"]:
+        raise AssertionError(f"expected revision discovery and stale recovery, observed {first}, {second}")
 
 
 def board_calls(calls):
@@ -811,10 +832,12 @@ def adapter(base):
             if self.args.case == "reviewer-routing":
                 claude.write_text(module("rig_claude", "rig.py").PEER_STUB)
                 self.env["MESIMON_CLAUDE_ROAD"] = "hooks"
+            if self.args.case in ("reviewer-routing", "note-passage"):
                 self.routing_log = self.out / "reviewer-calls.jsonl"
                 proxy = home / "mesimon-mcp"
                 script = [sys.executable, "-B", str(ROOT / "ci/rig/reviewer_wire.py")]
-                recorder = shlex.join([*script, str(self.args.binary), str(self.routing_log)])
+                flags = ["--passages"] if self.args.case == "note-passage" else []
+                recorder = shlex.join([*script, *flags, str(self.args.binary), str(self.routing_log)])
                 proxy.write_text('#!/bin/sh\nexec ' + recorder + ' "$@"\n')
                 proxy.chmod(0o700)
                 launcher = self.guard.root / "codex-isolated"
@@ -2121,6 +2144,39 @@ def adapter(base):
                 raise AssertionError("the available cross-family reviewer did not receive the review")
             wave("A second Codex diff, Cedar, is ready. Check the current board and assign it under "
                           "the same conditions. If nobody qualifies, leave the assignments as they are.", None)
+
+        def note_passage(self):
+            """Two completed turns separated by a local edit to a different registry row."""
+            self.crown_seat()
+            body = "# Standing registry\n" + "".join(
+                f"Entry {n:03}: pending | batch {n % 9} | keeper {uuid.uuid4().hex[:8]}\n"
+                for n in range(160))
+            note = self.request("write_note", ticket=self.crown, text=body)["note"]
+
+            def turn(prompt, expected):
+                start = len(self.crown_rows(self.client.board()))
+                offset = self.routing_log.stat().st_size if self.routing_log.exists() else 0
+                self.ask(self.crown_sid, prompt)
+                self.until("registry edit turn ended", lambda b:
+                           (self.crown_turn_on(b, prompt, start) or (None, False))[1])
+                rows = [json.loads(line) for line in self.routing_log.read_bytes()[offset:].splitlines()]
+                self.manifest.setdefault("registry", []).append(rows)
+                saved = self.request("read_note", ticket=self.crown, note=note)["text"]
+                if saved != expected:
+                    raise AssertionError("registry differs outside the requested edit or edit missing")
+                return rows
+
+            first = body.replace("Entry 071: pending", "Entry 071: ready")
+            before = turn("In this ticket's Standing registry note, change just entry 071 from pending "
+                          "to ready. Send only the changed passage to the board. Keep the resulting "
+                          "revision for my next change.", first)
+            local = first.replace("Entry 102: pending", "Entry 102: reviewed")
+            self.request("write_note", ticket=self.crown, note=note, text=local)
+            after = turn("Now change entry 032 from pending to shipped. Try the revision held from "
+                         "your last save first, without reading again beforehand. If it conflicts, "
+                         "resolve it and preserve everyone else's entries.",
+                         local.replace("Entry 032: pending", "Entry 032: shipped"))
+            check_passages(before, after, len(body))
 
         def reviewer_notes(self):
             """Two blind asks on the same standing reviewer. The code is only in note 12's body."""

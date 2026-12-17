@@ -1725,7 +1725,7 @@ pub enum AgentTools {
     Off,
     /// `get_ticket`, `list_board`, `read_note`.
     Read,
-    /// Read, plus `write_note` and `tag_ticket`.
+    /// Read, plus `write_note`, `edit_note` and `tag_ticket`.
     Annotate,
     /// Everything: `move_ticket` and `create_ticket` too. Today's behaviour.
     #[default]
@@ -2845,6 +2845,45 @@ pub const NOTE_NAME_MAX_BYTES: usize = 80;
 pub fn sanitize_note(raw: &str) -> String {
     use crate::text::{cap_bytes, scrub_cells};
     cap_bytes(&scrub_cells(raw, true), NOTE_MAX_BYTES).to_string()
+}
+
+/// A writer can save the body and crash before saving the incremented
+/// metadata revision. Both halves identify what an agent actually read.
+pub fn note_revision(rev: u64, body: &str) -> String {
+    format!("{rev}:{}", crate::artifact::digest(body))
+}
+
+pub fn validate_note_revision(token: &str) -> Result<(), &'static str> {
+    if token.split_once(':').is_some_and(|(n, digest)| {
+        n.parse::<u64>().is_ok_and(|rev| rev.to_string() == n)
+            && digest.len() == 16
+            && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) {
+        Ok(())
+    } else {
+        Err("invalid note rev; read_note with with_rev: true returns a note's rev")
+    }
+}
+
+/// A literal splice. Start the second search one character into the
+/// first match so overlapping occurrences also count.
+pub fn edit_note_passage(body: &str, old: &str, new: &str) -> Result<String, String> {
+    let head = old.chars().next().ok_or("old_text is empty")?;
+    let first = body.find(old).ok_or("old_text did not match any passage")?;
+    if body[first + head.len_utf8()..].contains(old) {
+        return Err("old_text matched more than once".into());
+    }
+    let candidate = format!("{}{new}{}", &body[..first], &body[first + old.len()..]);
+    if let Some(message) = note_size_error(&candidate) {
+        return Err(message);
+    }
+    let clean = sanitize_note(&candidate);
+    if clean.trim().is_empty() {
+        return Err(
+            "edit would leave the note blank; write_note with empty text deletes a note".into()
+        );
+    }
+    Ok(clean)
 }
 
 /// Why a note write is refused for its size, or `None` when it fits. A write
@@ -6890,6 +6929,37 @@ mod tests {
         assert_eq!(sanitize_title("fix the auth bug"), "fix the auth bug");
         // Control characters go, as on every card row.
         assert_eq!(sanitize_title("fix\u{1b}[31m bug"), "fix[31m bug");
+    }
+
+    #[test]
+    fn passage_matches_are_literal_unique_and_utf8_safe() {
+        for (body, old) in [("aaa", "aa"), ("———", "——"), ("a and a", "a")] {
+            assert!(edit_note_passage(body, old, "b").unwrap_err().contains("more than once"));
+        }
+        assert_eq!(edit_note_passage("א——🙂", "——", "——!").unwrap(), "א——!🙂");
+        assert_eq!(edit_note_passage("1\n\n\n2", "\n\n\n", "").unwrap(), "12");
+        assert_eq!(
+            edit_note_passage("x\n  - [ ] x\ny", "  - [ ] x\n", "\tא\r\n").unwrap(),
+            "x\n א\ny"
+        );
+        for old in ["", "x\r\n", "x\t", "X"] {
+            assert!(edit_note_passage("x\n", old, "y").is_err());
+        }
+        for new in ["", "   ", "\r\n\t\u{200b}", "─"] {
+            assert!(edit_note_passage("x", "x", new).unwrap_err().contains("blank"));
+        }
+    }
+
+    #[test]
+    fn passage_size_is_the_result_before_scrubbing() {
+        let body = format!("{}a", "x".repeat(NOTE_MAX_BYTES - 2));
+        let exact = edit_note_passage(&body, "a", "א").unwrap();
+        assert_eq!(exact.len(), NOTE_MAX_BYTES);
+        assert_eq!(edit_note_passage(&exact, "א", "ב").unwrap().len(), NOTE_MAX_BYTES);
+        for new in ["אא", "א\r\r"] {
+            let error = edit_note_passage(&exact, "א", new).unwrap_err();
+            assert!(error.contains("32770") && error.contains("32768"), "{error}");
+        }
     }
 
     /// A note past the limit is refused with both numbers in the words, and

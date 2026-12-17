@@ -147,6 +147,40 @@ mod tests {
     }
 
     #[test]
+    fn guarded_note_commands_cannot_decode_as_an_unconditional_write() {
+        use mesimon_core::command::WireRequest;
+        let note = ulid::Ulid::new();
+        let rev = mesimon_core::board::note_revision(1, "x");
+        for (mut command, tag) in [
+            (
+                Command::AgentEditNote {
+                    note,
+                    rev: rev.clone(),
+                    old_text: "x".into(),
+                    new_text: "y".into(),
+                    key: None,
+                },
+                "agent_edit_note",
+            ),
+            (
+                Command::AgentWriteNoteGuarded { note, rev, text: String::new(), key: None },
+                "agent_write_note_guarded",
+            ),
+        ] {
+            assert_eq!(prepare(0, &mut command), Err(REFRESH));
+            let wire = WireRequest {
+                envelope: Envelope {
+                    principal: Principal::Agent { session: uuid::Uuid::nil() },
+                    command,
+                },
+                mcp_protocol: MCP_PROTOCOL,
+            };
+            let value = serde_json::to_value(wire).unwrap();
+            assert_eq!(value["command"]["cmd"], tag);
+        }
+    }
+
+    #[test]
     fn a_newer_reader_is_told_the_daemon_needs_a_handover() {
         let mut read = Command::AgentGetTicket { full: false };
         let refusal = prepare(MCP_PROTOCOL + 1, &mut read).unwrap_err();

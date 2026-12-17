@@ -94,7 +94,8 @@ pub struct Envelope {
 /// Two adds `Response::AgentBoardAskUnknown` for ambiguous peer-board sends.
 /// Three understands a shortened crown peer index and its `notes_omitted` count.
 /// Four also understands a worker's shortened self and peer indexes.
-pub const MCP_PROTOCOL: u32 = 4;
+/// Five understands AgentNoteWritten on own-ticket writes, with no seen stamp.
+pub const MCP_PROTOCOL: u32 = 5;
 
 /// Per-request capabilities: MCP opens a new socket for every call, and a
 /// daemon can be replaced between calls. Older daemons ignore this field.
@@ -1479,6 +1480,21 @@ pub enum Command {
         #[serde(default)]
         key: Option<String>,
     },
+    /// Distinct commands so an older daemon cannot ignore a revision
+    /// field and silently execute AgentWriteNote.
+    AgentWriteNoteGuarded {
+        note: ulid::Ulid,
+        rev: String,
+        text: String,
+        key: Option<String>,
+    },
+    AgentEditNote {
+        note: ulid::Ulid,
+        rev: String,
+        old_text: String,
+        new_text: String,
+        key: Option<String>,
+    },
     /// Retitle a ticket by key (T-411): the caller's own, or another for the
     /// crown alone (T-1161); `seen` is the stamp `get_ticket` returned for
     /// it, checked only for another's. `sanitize_title` at the boundary
@@ -2181,6 +2197,8 @@ impl Command {
             | AgentMoveTicket { .. }
             // Logged by `handle_agent` with the agent as actor.
             | AgentWriteNote { .. }
+            | AgentWriteNoteGuarded { .. }
+            | AgentEditNote { .. }
             | AgentCreateTicket { .. }
             | AgentTagTicket { .. }
             | AgentRenameTicket { .. }
@@ -2833,7 +2851,10 @@ pub enum Response {
     /// An agent's note write includes the revision stamp after the write.
     AgentNoteWritten {
         note: Option<ulid::Ulid>,
-        seen: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
     },
     /// The fields changed by a crown edit, and the resulting ticket stamp.
     AgentTicketUpdated {

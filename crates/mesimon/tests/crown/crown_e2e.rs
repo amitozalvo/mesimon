@@ -1185,10 +1185,10 @@ fn the_crown_lets_one_agent_edit_the_others() {
     let touch = touch.expect("the crown's filing is a touch");
     assert_eq!((touch.action.as_str(), touch.from), ("created", Some(a)));
 
-    // ---- the shim: twenty-seven tools, and `get_ticket` with a key --------------
+    // ---- the shim: twenty-eight tools, and `get_ticket` with a key --------------
     let mut shim = Shim::ready(&sock, sa);
     let listed = shim.rpc("tools/list", json!({}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 27);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 28);
     let r = shim.call("watch_ticket", json!({ "key": kb }));
     assert_eq!(r["isError"], true, "seen is required by the tool: {r}");
     let r = shim.call("merge_ticket", json!({ "key": kb }));

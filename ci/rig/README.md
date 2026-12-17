@@ -197,6 +197,11 @@ checks the Start receipt, the exact user message count and the saved seat.
 The read-other case (T-1089) names another ticket's key and note id in a worker's prompt:
 the reply must carry the code word only that note holds, and the worker's keyed
 `write_note` must leave the note as it was.
+The `note-passage` case gives a Codex crown a standing registry and two row changes.
+Between turns the fixture changes a third row as the person. The recorder checks the
+actual MCP calls inside code mode for a revision read, a small passage edit, a stale
+refusal, a fresh read and a successful retry. Both saved bodies must match exactly.
+A whole-note write or a passage covering half the registry fails the case.
 The blind `reviewer-notes` case gives an idle reviewer 179 notes. A fresh Codex
 crown answers two questions. The first scores a point for reporting the idle
 state and latest note title from the board. The second scores a point for

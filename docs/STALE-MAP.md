@@ -63890,3 +63890,29 @@ hour. At 00:15 in UTC+05:30 the running bucket still starts at 23:30 on the
 previous day. Using the wall time directly put the star on the future 00:30
 slot and opened the wrong day. Tests at exact UTC hours missed this. The
 regressions open partway through the hour in UTC+05:30 and UTC+05:45.
+
+## An agent can change one passage of a note (T-1885, 2026-12-17)
+
+`edit_note` replaces one exact, nonempty passage at a required note revision. The daemon
+compares the stored revision and a digest of the current file on its writer thread, even
+for a guarded whole-note deletion. A revision alone misses a crash between the body and
+metadata saves. A digest alone misses a save of identical words. The agent's stale refusal
+names the note and the keyed ticket, where supplied, and the read that returns both fields.
+
+Plain `read_note` still returns Markdown. With `with_rev: true` one text block carries
+`{text, rev}`. A second block could disappear in Codex code mode or be joined to the note by
+the Claude mod. Saves return the new revision of the sanitized body. MCP protocol 5 admits
+the agent receipt on own-ticket saves, while older readers keep their plain receipt.
+An unqualified `write_note` stays unconditional for existing callers. Guarded replacements
+and passage edits have separate wire commands because an older daemon could ignore an
+extra field on a whole-note write.
+
+The match includes whitespace and overlapping occurrences. The second search starts one
+Unicode character into the first match. The assembled note must fit 32 KiB before scrubbing
+and contain visible text afterwards, so a stripped replacement cannot delete the note.
+The existing note writer owns persistence, artifact marks, Summary updates and plan review
+invalidation. No stored fields, privileges or person editing controls changed.
+
+The two-turn `note-passage` rig passed on Codex Astra high. Each change sent an 18-character
+match. The second met the intervening local edit, read the current revision and succeeded
+with all three row changes intact.

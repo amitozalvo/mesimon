@@ -1,5 +1,5 @@
 //! Notes end to end (2026-09-02): a markdown file under the ticket, its
-//! metadata in `ticket.toml`, the agent's two tools through the real shim,
+//! metadata in `ticket.toml`, the agent's note tools through the real shim,
 //! and the "tell claude" paste landing in a live pane.
 //!
 //! The stub is `prompt_e2e`'s read loop: a line in `got.txt` proves both
@@ -464,4 +464,170 @@ fn a_note_past_the_limit_is_refused_and_the_existing_note_stays_whole() {
     };
     assert!(message.contains(&format!("note is {} bytes", NOTE_MAX_BYTES + 2)), "{message}");
     assert_eq!(c.board().tickets[0].notes.len(), 1);
+}
+
+#[test]
+fn guarded_passages_and_whole_writes_compare_the_body_and_revision() {
+    use mesimon_core::board::note_revision;
+    let Some(h) = Harness::boot("passage", Some("#!/bin/sh\ncat >/dev/null\n")) else { return };
+    let mut c = h.client("passage");
+    let ticket = c.create_ticket("registry");
+    let sid = c.spawn_claude(ticket);
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
+    let body = "# Registry\n\nא———🙂\n  - [ ] x\n";
+    let made = shim.call_ok("write_note", json!({"text":body}));
+    let id: ulid::Ulid = serde_json::from_value(made["note"].clone()).unwrap();
+    let rev = note_revision(1, body);
+    assert_eq!(made["rev"], rev);
+    assert!(made.get("seen").is_none());
+    let key = c.board().ticket(ticket).unwrap().short_key.clone();
+    let file = h.repo.join(format!(".mesimon/board/tickets/{key}/notes/{id}.md"));
+    for args in [
+        json!({"note":id}),
+        json!({"note":id,"with_rev":false}),
+        json!({"note":id,"with_rev":true}),
+    ] {
+        let result = shim.call("read_note", args.clone());
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["content"].as_array().unwrap().len(), 1);
+        let text = &result["content"][0]["text"];
+        if args["with_rev"] == true {
+            assert_eq!(
+                serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap(),
+                json!({"rev":rev,"text":body})
+            );
+        } else {
+            assert_eq!(text, body);
+        }
+    }
+    let edit = |rev: &str, old: &str, new: &str| json!({"note":id,"rev":rev,"old_text":old,"new_text":new});
+    for (old, new, reason) in [
+        ("——", "!", "more than once"),
+        ("x\r\n", "y", "did not match"),
+        ("", "!", "empty"),
+        (body, "\r\n\t\u{200b}", "blank"),
+        (body, "", "blank"),
+    ] {
+        let refusal = shim.call_err("edit_note", edit(&rev, old, new));
+        assert!(refusal.contains(reason), "{refusal}");
+    }
+    let large = "א".repeat(16385);
+    let refusal = shim.call_err("edit_note", edit(&rev, body, &large));
+    assert!(refusal.contains("32770") && refusal.contains("32768"), "{refusal}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+    let changed = shim.call_ok("edit_note", edit(&rev, "  - [ ] x\n", "\tprivate-row\r\n"));
+    let clean = "# Registry\n\nא———🙂\n private-row\n";
+    let next = note_revision(2, clean);
+    assert_eq!(changed["rev"], next);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), clean);
+    assert_eq!(shim.call_ok("get_ticket", json!({}))["description"], clean);
+    assert!(shim.call_err("edit_note", edit(&rev, "Registry", "lost")).contains("changed"));
+
+    // Even identical saves invalidate the numeric half. A person's
+    // Summary tick then changes a line outside the proposed passage.
+    let saved = shim.call_ok("write_note", json!({"note":id,"rev":next,"text":clean}));
+    assert_eq!(saved["rev"], note_revision(3, clean));
+    assert!(shim.call_err("edit_note", edit(&next, "Registry", "lost")).contains("changed"));
+    let local = format!("{clean}## Summary\n- [x] reviewed\n");
+    assert!(matches!(
+        c.request(Command::WriteNote { ticket, note: Some(id), rev: Some(3), text: local.clone() }),
+        Response::NoteWritten { .. }
+    ));
+    let stale = |shim: &mut Shim, token: &str, reason: &str| {
+        for (tool, args) in [
+            ("edit_note", edit(token, "Registry", "replaced")),
+            ("write_note", json!({"note":id,"rev":token,"text":"replaced"})),
+            ("write_note", json!({"note":id,"rev":token,"text":""})),
+        ] {
+            let message = shim.call_err(tool, args);
+            assert!(message.contains(reason), "{message}");
+            if reason == "changed" {
+                for part in [&id.to_string(), "read_note", "with_rev: true"] {
+                    assert!(message.contains(part), "{message}");
+                }
+            }
+        }
+    };
+    stale(&mut shim, saved["rev"].as_str().unwrap(), "changed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), local);
+    let fresh = shim.call_ok("read_note", json!({"note":id,"with_rev":true}));
+    let token = fresh["rev"].as_str().unwrap();
+    // An interrupted save can leave the metadata unchanged.
+    std::fs::write(&file, format!("{local}newer\n")).unwrap();
+    stale(&mut shim, token, "changed");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{local}newer\n"));
+    std::fs::remove_file(&file).unwrap();
+    stale(&mut shim, token, "file missing");
+    assert!(!file.exists());
+    std::fs::write(&file, [0xff]).unwrap();
+    stale(&mut shim, token, "could not read");
+    assert_eq!(std::fs::read(&file).unwrap(), [0xff]);
+    assert_eq!(c.board().ticket(ticket).unwrap().description().unwrap().rev, 4);
+
+    // The last success fences all rejected edits on the buffered feed.
+    std::fs::write(&file, &local).unwrap();
+    let last = shim.call_ok("edit_note", edit(token, "private-row", ""));
+    let deleted = shim.call_ok("write_note", json!({"note":id,"rev":last["rev"],"text":""}));
+    assert_eq!(deleted["deleted"], true);
+    assert!(deleted.get("rev").is_none() && !file.exists());
+    assert!(shim.call_err("edit_note", edit(token, "Registry", "lost")).contains("no such note"));
+    let feed_path = h.paths.state_dir.join("activity.jsonl");
+    wait_until(Duration::from_secs(5), "all three agent writes flushed", || {
+        let feed = std::fs::read_to_string(&feed_path).unwrap_or_default();
+        feed.lines()
+            .filter(|l| l.contains("\"actor\":\"agent\"") && l.contains("write_note"))
+            .count()
+            >= 3
+    });
+    let feed = std::fs::read_to_string(feed_path).unwrap();
+    assert_eq!(feed.lines().filter(|l| l.contains("edit_note")).count(), 2, "{feed}");
+    assert!(!feed.contains("private-row") && !feed.contains("replaced"), "{feed}");
+}
+
+#[test]
+fn passage_and_guarded_replacement_share_the_crown_peer_gate() {
+    let Some(h) = Harness::boot("peer-edit", Some("#!/bin/sh\ncat >/dev/null\n")) else { return };
+    let mut c = h.client("peer-edit");
+    let own = c.create_ticket("own");
+    let peer = c.create_ticket("peer");
+    let key = c.board().ticket(peer).unwrap().short_key.clone();
+    let sid = c.spawn_claude(own);
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sid);
+    let Response::NoteWritten { note: Some(note) } = c.request(Command::WriteNote {
+        ticket: peer,
+        note: None,
+        text: "before".into(),
+        rev: None,
+    }) else {
+        panic!("fixture write")
+    };
+    let rev = mesimon_core::board::note_revision(1, "before");
+    let edit = json!({"key":key,"note":note,"rev":rev,"old_text":"before","new_text":"after"});
+    let write = json!({"key":key,"note":note,"rev":rev,"text":"changed"});
+    for (tool, args) in [("edit_note", edit.clone()), ("write_note", write.clone())] {
+        let refused = shim.call_err(tool, args.clone());
+        assert!(refused.contains("crown") && !refused.contains(&rev), "{refused}");
+        let mut foreign = args;
+        foreign.as_object_mut().unwrap().remove("key");
+        assert!(shim.call_err(tool, foreign).contains("no such note"));
+    }
+    assert!(matches!(c.request(Command::CrownTicket { id: own }), Response::Ok));
+    let result = shim.call_ok("edit_note", edit);
+    assert_eq!(result["rev"], mesimon_core::board::note_revision(2, "after"));
+    // A keyed save returns a usable write receipt. A fresh get_ticket
+    // would instead return a hash of the board's current state.
+    let renamed =
+        shim.call_ok("rename_ticket", json!({"key":key,"seen":result["seen"],"title":"edited"}));
+    assert_eq!(renamed["title"], "edited");
+    let stale = shim.call_err("write_note", write);
+    assert!(
+        stale.contains(&key) && stale.contains(&note.to_string()) && stale.contains("with_rev"),
+        "{stale}"
+    );
+    let result = shim.call_ok(
+        "write_note",
+        json!({"key":key,"note":note,"rev":result["rev"],"text":"final\trow"}),
+    );
+    assert_eq!(result["rev"], mesimon_core::board::note_revision(3, "final row"));
+    assert_eq!(shim.call_ok_text("read_note", json!({"key":key,"note":note})), "final row");
 }

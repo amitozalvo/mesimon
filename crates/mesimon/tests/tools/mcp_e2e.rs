@@ -136,6 +136,15 @@ fn old_mcp_receipts_remain_readable_and_incompatible_writes_do_not_happen() {
     let p1_read = compatibility_call(&mut c, sid, Command::AgentGetTicket { full: false }, Some(1));
     assert_eq!(p1_read["resp"], "agent_ticket", "{p1_read}");
 
+    // Own-ticket writes from an older shim still get the plain receipt.
+    let p4 = compatibility_call(
+        &mut c,
+        sid,
+        Command::AgentWriteNote { key: None, note: None, text: "legacy own note".into() },
+        Some(4),
+    );
+    assert!(matches!(legacy(&p4), LegacyResponse::NoteWritten { note: Some(_) }));
+
     // With a contract the daemon cannot speak, the same authorized write
     // is refused before dispatch, not after its result becomes unreadable.
     let newer = Some(mesimon_core::command::MCP_PROTOCOL + 1);
@@ -425,6 +434,7 @@ fn agent_board_tools_tier_and_collisions() {
             "read_note",
             "read_attachment",
             "write_note",
+            "edit_note",
             "create_ticket",
             "tag_ticket",
             "raise_hand",

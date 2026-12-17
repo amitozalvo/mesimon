@@ -161,6 +161,7 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         .and_then(Value::as_str)
         .map(str::to_string);
 
+    let with_rev = matches!(call, ToolCall::ReadNote { with_rev: true, .. });
     let command = match call {
         // T-1105: public text compiled into this binary, no board state, so
         // there is nothing for the daemon to decide and nothing to send it.
@@ -188,7 +189,13 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         ToolCall::ReadAttachment { attachment, key, offset, limit } => {
             Command::AgentReadAttachment { attachment, key, offset, limit }
         }
-        ToolCall::ReadNote { note, key } => Command::AgentReadNote { note, key },
+        ToolCall::ReadNote { note, key, .. } => Command::AgentReadNote { note, key },
+        ToolCall::EditNote { note, rev, old_text, new_text, key } => {
+            Command::AgentEditNote { note, rev, old_text, new_text, key }
+        }
+        ToolCall::WriteNoteGuarded { note, rev, text, key } => {
+            Command::AgentWriteNoteGuarded { note, rev, text, key }
+        }
         ToolCall::WriteNote { note, text, key } => Command::AgentWriteNote { note, text, key },
         ToolCall::RenameTicket { key, title, seen } => {
             Command::AgentRenameTicket { key, title, seen: Some(seen) }
@@ -278,6 +285,10 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
     };
     let env = Envelope { principal: Principal::Agent { session }, command };
     match ask(sock, &env) {
+        Ok(Response::Note { text: body, meta }) if with_rev => {
+            let rev = mesimon_core::board::note_revision(meta.rev, &body);
+            text(&json!({ "text": body, "rev": rev }))
+        }
         Ok(resp) => render(resp),
         Err(message) => tool_error(&message),
     }
@@ -621,8 +632,11 @@ fn render(resp: Response) -> Value {
             body["seen"] = json!(seen);
             text(&body)
         }
-        Response::AgentNoteWritten { note, seen } => {
-            text(&json!({ "note": note, "deleted": note.is_none(), "seen": seen }))
+        Response::AgentNoteWritten { note, seen, rev } => {
+            let mut body = json!({ "note": note, "deleted": note.is_none() });
+            put(&mut body, "seen", seen);
+            put(&mut body, "rev", rev);
+            text(&body)
         }
         Response::NoteWritten { note } => {
             text(&json!({ "note": note.map(|n| n.to_string()), "deleted": note.is_none() }))

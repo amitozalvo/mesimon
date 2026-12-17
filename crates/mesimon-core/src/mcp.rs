@@ -814,6 +814,7 @@ pub fn tools() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "note": { "type": "string", "description": "A note id from get_ticket." },
+                    "with_rev": { "type": "boolean", "description": "True returns {text, rev} for edit_note or write_note instead of plain markdown." },
                     "key": { "type": "string", "description": "Optional. Another ticket's key; crown only." },
                 },
                 "required": ["note"],
@@ -871,6 +872,7 @@ pub fn tools() -> Vec<Value> {
                         "type": "string",
                         "description": "Optional. A note id to replace; omitted creates one.",
                     },
+                    "rev": { "type": "string", "description": "Current note rev guards replacement or deletion. Omitted writes unconditionally. Saves return the new rev." },
                     "text": {
                         "type": "string",
                         "description": "The whole markdown text.",
@@ -878,6 +880,22 @@ pub fn tools() -> Vec<Value> {
                     "key": { "type": "string", "description": "Optional. Another ticket's key; crown only." },
                 },
                 "required": ["text"],
+                "additionalProperties": false,
+            },
+        }),
+        json!({
+            "name": "edit_note",
+            "description": "Replaces one exact passage of a markdown note. Refuses a changed note, zero or multiple matches (including overlaps), or a blank result or one over 32 KiB. Returns the new rev.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": { "type": "string", "description": "A note id from get_ticket." },
+                    "rev": { "type": "string", "description": "From read_note with with_rev true or the last save." },
+                    "old_text": { "type": "string", "description": "Nonempty passage including exact whitespace." },
+                    "new_text": { "type": "string", "description": "Replacement. Empty removes the passage." },
+                    "key": { "type": "string", "description": "Optional. Another ticket's key; crown only." },
+                },
+                "required": ["note", "rev", "old_text", "new_text"],
                 "additionalProperties": false,
             },
         }),
@@ -1495,7 +1513,21 @@ pub enum ToolCall {
         key: Option<String>,
     },
     ReadNote {
+        with_rev: bool,
         note: ulid::Ulid,
+        key: Option<String>,
+    },
+    EditNote {
+        note: ulid::Ulid,
+        rev: String,
+        old_text: String,
+        new_text: String,
+        key: Option<String>,
+    },
+    WriteNoteGuarded {
+        note: ulid::Ulid,
+        rev: String,
+        text: String,
         key: Option<String>,
     },
     WriteNote {
@@ -1718,6 +1750,12 @@ fn shell_id(args: &Value, tool: &str) -> Result<uuid::Uuid, String> {
         .ok_or_else(|| format!("{tool} requires shell"))?
         .parse()
         .map_err(|_| "not a shell id")?)
+}
+
+fn note_rev(value: &Value) -> Result<String, String> {
+    let rev = value.as_str().unwrap_or_default();
+    crate::board::validate_note_revision(rev)?;
+    Ok(rev.into())
 }
 
 /// The `text` a tool carries, untrimmed: words typed on for an agent or a
@@ -1955,11 +1993,36 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
                 .to_owned(),
         }),
         "read_note" => Ok(ToolCall::ReadNote {
+            with_rev: flag(args, "with_rev")?,
             note: note_id(args, true)?.ok_or("read_note requires a note id")?,
             key: opt_word(args, "key")?,
         }),
+        "edit_note" => {
+            let old = args["old_text"].as_str().ok_or("edit_note requires an old_text string")?;
+            if old.is_empty() {
+                return Err("old_text is empty".into());
+            }
+            Ok(ToolCall::EditNote {
+                note: note_id(args, true)?.ok_or("edit_note requires a note id")?,
+                rev: note_rev(&args["rev"])?,
+                old_text: old.into(),
+                new_text: args["new_text"]
+                    .as_str()
+                    .ok_or("edit_note requires a new_text string")?
+                    .into(),
+                key: opt_word(args, "key")?,
+            })
+        }
         "write_note" => {
             let text = text(args, "write_note")?;
+            if let Some(rev) = args.get("rev") {
+                return Ok(ToolCall::WriteNoteGuarded {
+                    note: note_id(args, false)?.ok_or("rev requires an existing note id")?,
+                    rev: note_rev(rev)?,
+                    text,
+                    key: opt_word(args, "key")?,
+                });
+            }
             Ok(ToolCall::WriteNote {
                 note: note_id(args, false)?,
                 text,
@@ -2205,6 +2268,8 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::AgentRequestCloseShell { .. }
         | Command::AgentReadNote { .. }
         | Command::AgentWriteNote { .. }
+        | Command::AgentWriteNoteGuarded { .. }
+        | Command::AgentEditNote { .. }
         // Minting a ticket. It is a MUTATE on a column, not on the board
         // (`authorize` draws that line): the registry, the column list and
         // every existing card are untouched, one card is appended, and the
@@ -2519,6 +2584,8 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentSampleTicket { .. }
         | Command::AgentReadAttachment { .. } => AgentTools::Read,
         Command::AgentWriteNote { .. }
+        | Command::AgentWriteNoteGuarded { .. }
+        | Command::AgentEditNote { .. }
         | Command::AgentTagTicket { .. }
         | Command::AgentRaiseHand { .. }
         | Command::AgentHand { .. }
@@ -2552,7 +2619,9 @@ pub fn tier_needed_by_tool(name: &str) -> Option<AgentTools> {
     Some(match name {
         "get_ticket" | "list_board" | "read_note" | "read_attachment" | "read_shell"
         | "sample_agent" | "help" => AgentTools::Read,
-        "write_note" | "tag_ticket" | "raise_hand" | "lower_hand" => AgentTools::Annotate,
+        "write_note" | "edit_note" | "tag_ticket" | "raise_hand" | "lower_hand" => {
+            AgentTools::Annotate
+        }
         "move_ticket"
         | "create_ticket"
         | "rename_ticket"
@@ -2684,6 +2753,7 @@ mod tests {
                 "read_note",
                 "read_attachment",
                 "write_note",
+                "edit_note",
                 "tag_ticket",
                 "raise_hand",
                 "lower_hand",
@@ -2716,6 +2786,25 @@ mod tests {
                     limit: None,
                 },
                 "read_attachment",
+            ),
+            (
+                Command::AgentWriteNoteGuarded {
+                    note: ulid::Ulid::nil(),
+                    rev: "1:0123456789abcdef".into(),
+                    text: "x".into(),
+                    key: None,
+                },
+                "write_note",
+            ),
+            (
+                Command::AgentEditNote {
+                    note: ulid::Ulid::nil(),
+                    rev: "1:0123456789abcdef".into(),
+                    old_text: "x".into(),
+                    new_text: "y".into(),
+                    key: None,
+                },
+                "edit_note",
             ),
             (Command::AgentWriteNote { note: None, text: "x".into(), key: None }, "write_note"),
             (
@@ -2896,9 +2985,9 @@ mod tests {
     }
 
     #[test]
-    fn exactly_twenty_two_tools() {
+    fn tool_catalog_names_and_order() {
         let t = tools();
-        assert_eq!(t.len(), 27);
+        assert_eq!(t.len(), 28);
         let names: Vec<&str> = t.iter().filter_map(|v| v["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -2911,6 +3000,7 @@ mod tests {
                 "read_note",
                 "read_attachment",
                 "write_note",
+                "edit_note",
                 "create_ticket",
                 "tag_ticket",
                 "raise_hand",
@@ -3519,11 +3609,52 @@ mod tests {
     }
 
     #[test]
+    fn guarded_notes_keep_whitespace_and_reject_bad_revisions() {
+        let note = ulid::Ulid::new();
+        let rev = crate::board::note_revision(1, "x");
+        for old in ["  - [ ] x\n", "\n\n\n", "a\r\n\t"] {
+            let edit = json!({"note": note, "rev":rev, "old_text":old, "new_text":" \n\t"});
+            assert!(matches!(parse_tool_call("edit_note", &edit),
+                Ok(ToolCall::EditNote {old_text,new_text,..}) if old_text == old && new_text == " \n\t"));
+        }
+        for bad in [
+            json!(null),
+            json!(1),
+            json!(""),
+            json!("0123456789abcdef"),
+            json!("01:0123456789abcdef"),
+            json!("1:0123456789abcdeF"),
+        ] {
+            assert!(
+                parse_tool_call("write_note", &json!({"note":note,"rev":bad,"text":""})).is_err()
+            );
+            assert!(parse_tool_call(
+                "edit_note",
+                &json!({"note":note,"rev":bad,"old_text":"a","new_text":""})
+            )
+            .is_err());
+        }
+        assert!(parse_tool_call("write_note", &json!({"rev":rev,"text":"x"})).is_err());
+        assert!(parse_tool_call("read_note", &json!({"note":note,"with_rev":"true"})).is_err());
+        let edit = json!({"note":note,"rev":rev,"old_text":"x","new_text":""});
+        for field in ["note", "rev", "old_text", "new_text"] {
+            let mut incomplete = edit.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            assert!(parse_tool_call("edit_note", &incomplete).is_err());
+        }
+        assert!(parse_tool_call(
+            "edit_note",
+            &json!({"note":note,"rev":rev,"old_text":"","new_text":"x"})
+        )
+        .is_err());
+    }
+
+    #[test]
     fn note_tools_parse_and_refuse() {
         let id = ulid::Ulid::nil();
         assert_eq!(
             parse_tool_call("read_note", &json!({ "note": id.to_string() })),
-            Ok(ToolCall::ReadNote { note: id, key: None })
+            Ok(ToolCall::ReadNote { note: id, key: None, with_rev: false })
         );
         assert!(parse_tool_call("read_note", &json!({})).is_err());
         assert!(parse_tool_call("read_note", &json!({ "note": "nope" })).is_err());
@@ -4718,6 +4849,19 @@ mod tests {
                 offset: None,
                 limit: None,
             },
+            Command::AgentWriteNoteGuarded {
+                note: ulid::Ulid::nil(),
+                rev: "1:0123456789abcdef".into(),
+                text: "x".into(),
+                key: None,
+            },
+            Command::AgentEditNote {
+                note: ulid::Ulid::nil(),
+                rev: "1:0123456789abcdef".into(),
+                old_text: "x".into(),
+                new_text: "y".into(),
+                key: None,
+            },
             Command::AgentWriteNote { note: None, text: "x".into(), key: None },
             Command::AgentCreateTicket {
                 title: "x".into(),
@@ -4791,10 +4935,10 @@ mod tests {
         for c in &allowed {
             assert!(agent_allows(c), "{c:?} should be in the tier");
         }
-        // `get_ticket` with a key, and `accept_plan` with a change (T-943),
+        // `get_ticket` with a key, guarded `write_note`, and `accept_plan` with a change (T-943),
         // are commands of their own; `help` (T-1105) is none, answered by
         // the shim from text compiled in.
-        assert_eq!(allowed.len(), tools().len() + 2 - 1);
+        assert_eq!(allowed.len(), tools().len() + 3 - 1);
         // The peer carrier and the links are nobody's tool (T-733).
         assert!(!agent_allows(&Command::PeerAsk {
             crown_key: "T-1".into(),

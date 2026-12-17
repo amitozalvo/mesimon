@@ -375,6 +375,16 @@ ticket. On the ticket page, the description is the first note under NOTES. Selec
 `j` and `k` to read it beside the rail, or press Enter on a narrow screen. Notes you write
 with `N` and notes the agent writes follow it. Notes are markdown.
 
+An agent can change one passage with `edit_note`. The text has to match exactly once,
+including spaces and line breaks. The note must still fit in 32 KiB and cannot be left blank.
+With `with_rev: true`, `read_note` returns the text and its revision together. If you change
+even a different line before the agent saves, the board refuses the passage edit and tells the
+agent which note changed. Each save returns the new revision.
+
+A whole-note replacement or deletion through `write_note` gets the same protection when it
+includes `rev`. Without it, the write is unconditional. Only a crown can change another
+ticket's notes.
+
 `ctrl-k`, on the board or on a ticket page, lists every link in the ticket's notes and in its
 agent's latest reply: web addresses, files in the ticket's worktree or checkout (with a line
 number when one is written), other tickets, pasted pictures, and commands: every line of a shell

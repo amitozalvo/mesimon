@@ -2409,7 +2409,7 @@ fn crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note() {
                 key: None,
             },
         ),
-        Response::NoteWritten { note: Some(_) }
+        Response::AgentNoteWritten { note: Some(_), .. }
     ));
 
     let draft_md = "# Proposal Draft\n\n┌── Layout ──┐\n├──\tbox A ⚠️\n└──\tbox B\n";

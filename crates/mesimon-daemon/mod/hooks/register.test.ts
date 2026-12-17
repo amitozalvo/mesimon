@@ -3,7 +3,7 @@
 // `process.spawn`). What the live Claude Code does is measured in STALE-MAP
 // (T-573, T-574); these hold the hooks' shapes.
 import { expect, mock, test } from 'claude-code/testing'
-import { joinFlush, rowKilled, rowNotified } from './register'
+import { joinFlush, rowKilled, rowNotified, toolAnswer } from './register'
 
 const ENV = {
   MESIMON_MOD_BIN: '/bin/mesimon',
@@ -1522,4 +1522,11 @@ test('joinFlush keeps one line break between flushes', () => {
   expect(joinFlush('a\n', 'b')).toBe('a\nb')
   expect(joinFlush('a', 'b')).toBe('a\nb')
   expect(joinFlush('a', '')).toBe('a')
+})
+
+test('note reads keep plain markdown or the single revision object intact', () => {
+  const body = '# Registry\n\n  - [ ] x\n'
+  for (const text of [body, JSON.stringify({ text: body, rev: '7:1234567890abcdef' })]) {
+    expect(toolAnswer({ content: [{ type: 'text', text }], isError: false })).toEqual({ result: text })
+  }
 })

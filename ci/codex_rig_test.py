@@ -16,6 +16,20 @@ rig = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rig)
 
 
+class PassageTests(unittest.TestCase):
+    def test_measured_passages_require_a_stale_error_and_small_replacements(self):
+        read = dict(tool="read_note", with_rev=True, error=False)
+        saved = dict(tool="edit_note", old=10, new=8, error=False, stale=False)
+        stale = dict(saved, error=True, stale=True)
+        first = [read, saved]
+        rig.check_passages(first, [stale, read, saved], 5000)
+        for second in [[read, saved], [dict(stale, stale=False), read, saved],
+                       [dict(stale, error=False), read, saved], [stale, read, dict(saved, old=2500)],
+                       [stale, read, dict(saved, new=5000)], [stale, read, saved, dict(tool="write_note")]]:
+            with self.assertRaises(AssertionError):
+                rig.check_passages(first, second, 5000)
+
+
 class EntryPointTests(unittest.TestCase):
     def test_codex_disposable_cases_accept_an_external_checkout_and_prebuilt_binary(self):
         entry = rig.module("rig_entry_test", "rig.py")

@@ -281,6 +281,7 @@ fn tool_catalog_and_both_annotate_schemas() {
             "read_note",
             "read_attachment",
             "write_note",
+            "edit_note",
             "create_ticket",
             "tag_ticket",
             "raise_hand",

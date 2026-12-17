@@ -7964,7 +7964,8 @@ static COLUMN_ITEMS: &[MenuItem] = &[
                         "get_ticket, list_board, read_note ∙ enforced on every call".into()
                     }
                     "notes + tags" => {
-                        "read, plus write_note and tag_ticket ∙ no move, no create".into()
+                        "read, plus write_note, edit_note and tag_ticket ∙ no move, no create"
+                            .into()
                     }
                     "off" => "no tools at all ∙ an agent here cannot see its ticket".into(),
                     _ => "every tool: move_ticket and create_ticket too".into(),

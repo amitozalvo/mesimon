@@ -133,6 +133,13 @@ fn a_columns_tier_is_listed_at_spawn_and_enforced_at_every_call() {
         Response::Err { message } => assert!(message.contains("read"), "{message}"),
         other => panic!("a read column admits no note: {other:?}"),
     }
+    let refusal = shim_r.call_err(
+        "edit_note",
+        json!({
+            "note":ulid::Ulid::nil(), "rev":"1:1234567890abcdef", "old_text":"a", "new_text":"b"
+        }),
+    );
+    assert!(refusal.contains("read") && refusal.contains("TODO"), "{refusal}");
     // A raised hand writes on the caller's own ticket, so it sits on the
     // same rung as a note (T-107) and a read column refuses it too.
     match c.send(
@@ -159,7 +166,7 @@ fn a_columns_tier_is_listed_at_spawn_and_enforced_at_every_call() {
             Principal::Agent { session: s_read },
             Command::AgentWriteNote { note: None, text: "now allowed".into(), key: None },
         ),
-        Response::NoteWritten { .. }
+        Response::AgentNoteWritten { .. }
     ));
     assert!(matches!(
         c.send(
