@@ -64199,7 +64199,8 @@ shows.
 pushed Close under the box's foot (427 px against a foot at 418). `noteRoom` now also leaves the
 editor's rows under the count and Send (Close) and `holdDecision` holds the editor's foot where it
 fits with the fields, else the fields' own, as T-1887 gave the fields priority. At 380 px visible
-Close was covered on main too; the same rule reaches it.
+Close was covered on main too; the same rule reaches it. The fade now ends at 30% rather than at
+nothing: Close at the foot of the 430 px frame, the pill hidden over it, was nearly invisible.
 
 - **Checks:** `decision` flow `noteCloseWalk` (phone): 393×851, the keyboard leaving 430, 500 and
   380 px, notes of 400, 512 and 513 bytes: Send and Close each in view (T-1887's `inView`) and each

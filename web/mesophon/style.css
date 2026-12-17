@@ -2912,8 +2912,10 @@ select {
   visibility: hidden;
 }
 .output-body:has(> #latest:not([hidden])) > .chat[data-more="true"] {
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
+  /* To 30%, not to nothing: a hand's control at the foot, the pill hidden
+     over it, stays legible. */
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), rgb(0 0 0 / 0.3));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), rgb(0 0 0 / 0.3));
   scroll-padding-bottom: 56px;
 }
 /* Chat or the screen (T-626): since T-701 a small pill on the divider,
