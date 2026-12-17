@@ -294,6 +294,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     app.hand_shown.set(crate::app::HandShown::Drawn(None));
     // The open hand's rows are spliced afresh each frame (T-1633).
     app.answers.spliced.set(None);
+    app.answers.spliced_id.borrow_mut().take();
     app.answers.tail.take();
     app.answers.drawn.borrow_mut().take();
     app.page_width.set(area.width);
@@ -3323,7 +3324,9 @@ pub(super) fn conversation(
     let body = conversation_body(app, rec, width).map(|(key, rows)| {
         // The open hand's rows, spliced under its words at draw time
         // (T-1633): never laid out into the conversation's cache.
-        match answers::splice(app, key, &rows, width) {
+        let heads = app.page_composed.borrow().get(&rec.id).map(|c| Rc::clone(&c.heads));
+        let heads = heads.as_deref().map_or(&[][..], |h| &h[..]);
+        match answers::splice(app, key, &rows, heads, width) {
             Some((spliced, sp)) => {
                 shift_doc(app, key, sp);
                 (key, Rc::new(spliced))
@@ -3729,7 +3732,7 @@ fn conversation_body(
             fade_rows(theme, &mut rows[head_at..]);
         }
         // What the person answered, apart from what was asked (T-1633).
-        if let Some(h) = hand.filter(|h| !answers::folded(app, &h.id)) {
+        if let Some(h) = hand.filter(|h| !answers::hides_answer(app, &h.id)) {
             let answered = answer_rows(
                 app,
                 rec.ticket,
@@ -4424,6 +4427,9 @@ fn hand_rows(
     let mut doc_links: Vec<crate::app::PageLink> = Vec::new();
     let mut span = None;
     let mut focus: Option<std::ops::Range<usize>> = None;
+    // Each hand's run by its id: the open hand's rows go under its own
+    // (T-1884).
+    let mut heads: Vec<(String, std::ops::Range<usize>)> = Vec::new();
     let (_, keys) = crate::rich::with_marking(|| {
         for (idx, (h, word)) in hands.iter().enumerate() {
             if !rows.is_empty() {
@@ -4534,7 +4540,7 @@ fn hand_rows(
             }
             rows.extend(body_lines);
             // What the person answered, apart from what was asked (T-1633).
-            if !answers::folded(app, &h.id) {
+            if !answers::hides_answer(app, &h.id) {
                 let answered =
                     answer_rows(app, ticket, &h.id, width, &mut rows[start..], lit.is_some());
                 if lit.is_some() {
@@ -4559,13 +4565,14 @@ fn hand_rows(
             if selected {
                 focus = Some(start..rows.len());
             }
+            heads.push((h.id.clone(), start..rows.len()));
         }
     });
     // The open hand the person is on stands out; the others are muted,
     // their links too (T-1595).
     let lit = app.lit_hand().is_some();
     // The open hand's rows, spliced under its words (T-1633).
-    if let Some((spliced, sp)) = answers::splice(app, 0, &rows, width) {
+    if let Some((spliced, sp)) = answers::splice(app, 0, &rows, &heads, width) {
         let delta =
             |r: usize| if r >= sp.at + sp.removed { r - sp.removed + sp.inserted } else { r };
         rows = spliced;

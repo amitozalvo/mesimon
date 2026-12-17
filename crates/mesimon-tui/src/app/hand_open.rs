@@ -122,6 +122,7 @@ impl App {
     /// draw only under its own head (T-1884).
     pub(crate) fn on_cursor(&self, id: &str) -> bool {
         self.rail_hand().is_some_and(|(row, _)| row.id == id)
+            && self.hand_left.borrow().as_deref() != Some(id)
     }
 
     /// The hand folding with no sheet left, and how open it still is: only
@@ -173,9 +174,11 @@ impl App {
     pub(crate) fn fold_in_place(&mut self, answered: bool) {
         let open = self.sheet_hand().map(|(s, h)| (s.ticket, h.clone()));
         if answered {
-            // The person's answer takes the answer rows' place.
+            // An answered hand folds the rows it drew, as Esc does, in the
+            // answered ink (`answers::splice`): cut at once, they would drop
+            // the page under a window standing at its end (T-1884).
             if let Some(k) = self.answers.open.folding.borrow_mut().as_mut() {
-                k.dock.clear();
+                k.lit = false;
             }
         }
         if let Some((ticket, h)) = open {

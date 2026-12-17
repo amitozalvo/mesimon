@@ -956,6 +956,10 @@ pub(crate) enum Edit {
     /// `ticket`'s tier pick as the daemon stores it (T-1131): `None` for
     /// the default.
     Tier { ticket: ulid::Ulid, tier: Option<String> },
+    /// The person's answer to revision `revision` of ask `id`, taken
+    /// (T-1884): the ask reads as sending from the frame it was sent, as the
+    /// daemon queues it, never as still open for the frames before its board.
+    HandSent { ticket: ulid::Ulid, id: String, revision: u64 },
 }
 
 /// An `Edit` and `need`, the count of the first board asked after it: the
@@ -984,6 +988,14 @@ impl Edit {
             Edit::Tier { ticket, tier } => {
                 if let Some(t) = board.ticket_mut(*ticket) {
                     t.tier = tier.clone();
+                }
+            }
+            Edit::HandSent { ticket, id, revision } => {
+                let Some(t) = board.ticket_mut(*ticket) else { return };
+                let Some(h) = t.open_hands.iter_mut().find(|h| &h.id == id) else { return };
+                let open = matches!(h.status.as_str(), "" | "open" | "unsafe_input");
+                if h.revision == *revision && open && !mesimon_core::person_hand::is_change(h) {
+                    h.details.status = "queued".into();
                 }
             }
         }
@@ -4444,9 +4456,8 @@ impl App {
     /// live one (the shimmer, everything else receded), `Some(Some(ms))`
     /// for one acted on `ms` ago (the flash, the page coming back).
     pub(crate) fn pick_drawn(&self) -> Option<Option<u64>> {
-        // The open hand's picked command is a pick too, drawn in its ink
-        // (T-1884).
-        let command = self.sheet_hand().is_some_and(|(s, h)| self.command_picked(s, h));
+        // The open hand's pick is a pick too, drawn in its ink (T-1884).
+        let command = self.sheet_picked();
         if self.help || (self.picked_link().is_none() && !command) {
             return None;
         }
@@ -5124,7 +5135,7 @@ impl App {
     /// laid over every board absorbed until the next ask's lands, which is
     /// the first that shows it. Called after the daemon's answer and before
     /// `refresh_soon` asks: a refusal lays nothing.
-    fn lay(&mut self, edit: Edit) {
+    pub(crate) fn lay(&mut self, edit: Edit) {
         edit.lay(Arc::make_mut(&mut self.board));
         self.laid.push(Laid { edit, need: self.snapshot_sent + 1 });
         self.reindex_columns();

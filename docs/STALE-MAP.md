@@ -64680,3 +64680,38 @@ blockers) and Astra's round 2 (one item), fixed in one round.
   `raise_hand`.** A lexer skips strings and comments, so no argument reaches the transcript row,
   the phone's shelf or a crown's sample.
 - `said` and the `Failed` text cross `scrub_cells`; an indent is measured in columns.
+
+## A hand's detail on the board: the open hand drawn by its id (T-1884, 2026-12-18)
+
+Carbon's second review found one more road to an undrawn sheet: `}` (leave hand) on a hand
+whose asker is off the rail, then Tab. The sheet opened while `hand_left` kept the hand
+unlit, so `answers::splice` found no lit bar and drew nothing, and typed words and Enter or
+`1` went on the wire unseen. Round 1's B1 was the same class: the splice found its place by
+"the lit bar" and each road was guarded on its own. Both invariants are now structural:
+
+- **The open hand is drawn by its id.** Each builder records every hand's run of rows by id
+  (the conversation's `Composed::heads`, and now the typed list's too). `splice` finds the open
+  hand, or the folding one, through that record, lit or not, selected or not. Every sheet opens
+  through `App::install_sheet`, which makes its hand the lit, selected hand (cursor on its row,
+  `hand_left` cleared) and folds any other sheet first. `on_cursor` respects `hand_left`.
+- **No key reaches a sheet that was not drawn.** Each frame of the page itself (Normal mode,
+  no help) records which sheet was open (`framed`: id and opening) and whether its rows reached
+  the screen (`shown`, set where the spliced rows are mapped to screen rows). Where keys and
+  pastes enter the sheet, a sheet the last frame did not draw is folded first, its words kept as
+  a draft, and the key means what the page says. A sheet opened since that frame is not judged.
+- **An Esc fold whose hand is answered elsewhere mid-fold** re-inks its docked rows: nothing in
+  the needs-you ink (R2-B3).
+- **An answer folds as Esc does.** The docked rows fold with the rest, in the answered ink.
+  Cleared at once, they dropped the page under a window standing at its end: the hand jumped
+  three or four rows. From the frame it was sent the ask reads as sending, through a laid
+  `Edit::HandSent` (`queued` on the sent revision of an ask still open) that holds until the
+  first board asked after the send lands. Before, for the frames until the board came, it read
+  `your written answer ∙ enter answer` with the page's footer.
+- **An answered hand opened to read keeps its `▸ Your answer` / `▸ Your report` rows,** docked
+  under the detail.
+- **Whatever `^n` picks in an open hand is drawn picked:** a link of the why or the detail, an
+  inline command, within a row or across a wrap. On main a sheet's picked link was never drawn
+  picked.
+
+Left by decision: the Codex row's lexer against nested template and regex literals (R2-B2) is
+its own ticket.

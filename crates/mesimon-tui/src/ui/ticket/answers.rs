@@ -98,6 +98,12 @@ pub(super) fn folded(app: &App, id: &str) -> bool {
     app.sheet_hand().is_some_and(|(s, _)| s.id == id)
 }
 
+/// Whether hand `id`'s own answer rows give way to its open sheet: an
+/// answered hand opened to read keeps them in view (T-1884).
+pub(super) fn hides_answer(app: &App, id: &str) -> bool {
+    app.sheet_hand().is_some_and(|(s, _)| s.id == id && !s.read)
+}
+
 /// The line a folded setup proposal closes its words with (T-1573 S3):
 /// that nothing changes before the person's Apply (N1), or, where its body
 /// is another computer's, where to apply it (N9).
@@ -504,6 +510,15 @@ pub(super) fn overlay(
         let y = rows.start as usize + doc.checked_sub(first)?;
         (y < rows.end as usize).then_some(y as u16)
     };
+    // The open sheet's rows on screen this frame: only then does it take
+    // keys (T-1884).
+    let sheet = app.answers.sheet.as_ref().map(|s| s.id.clone());
+    if sheet.is_some() && *app.answers.spliced_id.borrow() == sheet {
+        let any = (0..drawn.lines.len()).any(|i| y_of(sp.at + i).is_some());
+        if any || (drawn.lines.is_empty() && y_of(sp.head).is_some()) {
+            app.answers.shown.set(true);
+        }
+    }
     let mut hits = app.hits.borrow_mut();
     let width = preview.right().saturating_sub(x);
     let mut copy = app.answers.open.rows.borrow_mut();
@@ -1048,6 +1063,18 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
     (out, caret, None)
 }
 
+/// `line` with nothing in the needs-you ink: each such span takes its faded
+/// twin, as an answered hand's rows are drawn.
+fn unsaturated(theme: &crate::theme::Theme, mut line: Line<'static>) -> Line<'static> {
+    let faded = theme.attn_faded().fg;
+    for sp in &mut line.spans {
+        if sp.style.fg == Some(theme.attn) {
+            sp.style.fg = faded;
+        }
+    }
+    line
+}
+
 /// The row an open hand's lines keep in view: its caret's, else its cursor
 /// row's, else its last.
 fn active_line(lines: &[Built], caret: Option<(usize, u16)>, cursor: usize) -> usize {
@@ -1062,10 +1089,96 @@ fn active_line(lines: &[Built], caret: Option<(usize, u16)>, cursor: usize) -> u
 /// structure is the hand's own. A run taller than the room the page last
 /// gave it keeps its head and shows the rest as a window around the active
 /// line, a cue row at each cut edge. `None` where no hand is open in it.
+///
+/// `heads` is each hand's run of `rows` by its id (T-1884): the open hand is
+/// found by its id, never by which bar is lit.
 pub(super) fn splice(
     app: &App,
     key: u64,
     rows: &[Line<'static>],
+    heads: &[(String, std::ops::Range<usize>)],
+    width: usize,
+) -> Option<(Vec<Line<'static>>, Spliced)> {
+    let (mut doc, sp) = splice_rows(app, key, rows, heads, width)?;
+    // Whatever `^n` picked in the open hand is drawn picked (T-1884).
+    let run = sp.head.min(doc.len())..(sp.head + sp.run).min(doc.len());
+    mark_pick(app, &mut doc[run]);
+    Some((doc, sp))
+}
+
+/// The open hand's picked stop marked where its words are drawn in `lines`:
+/// within a row, or across the wrap between two.
+fn mark_pick(app: &App, lines: &mut [Line<'static>]) {
+    use crate::app::hand_open::Stop;
+    if !app.sheet_picked() {
+        return;
+    }
+    let Some((s, h)) = app.sheet_hand() else { return };
+    let Some(stop) = s.link.and_then(|i| app.sheet_stops(h).get(i).cloned()) else { return };
+    let needle = match stop {
+        Stop::Link(t) | Stop::Command(t) => t,
+    };
+    if needle.is_empty() {
+        return;
+    }
+    let text = |l: &Line<'static>| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+    let mut marks: Vec<Vec<std::ops::Range<usize>>> = vec![Vec::new(); lines.len()];
+    for (i, l) in lines.iter().enumerate() {
+        let t = text(l);
+        marks[i].extend(t.match_indices(needle.as_str()).map(|(at, m)| at..at + m.len()));
+    }
+    for i in 0..lines.len().saturating_sub(1) {
+        if !marks[i].is_empty() || !marks[i + 1].is_empty() {
+            continue;
+        }
+        let (a, b) = (text(&lines[i]), text(&lines[i + 1]));
+        let (a_end, b_lead) = (a.trim_end().len(), b.len() - b.trim_start().len());
+        let cut = (1..needle.len()).filter(|&k| needle.is_char_boundary(k)).find(|&k| {
+            a[..a_end].ends_with(&needle[..k]) && b[b_lead..].starts_with(&needle[k..])
+        });
+        if let Some(k) = cut {
+            marks[i].push(a_end - k..a_end);
+            marks[i + 1].push(b_lead..b_lead + needle.len() - k);
+        }
+    }
+    for (l, ranges) in lines.iter_mut().zip(marks) {
+        if !ranges.is_empty() {
+            *l = marked(std::mem::take(l), &ranges);
+        }
+    }
+}
+
+/// `line` with the bytes in `ranges` (of its joined text) in the pick's mark.
+fn marked(line: Line<'static>, ranges: &[std::ops::Range<usize>]) -> Line<'static> {
+    let inside = |at: usize| ranges.iter().any(|r| r.contains(&at));
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut at = 0;
+    for sp in line.spans {
+        let mut run = String::new();
+        let mut run_in = None;
+        for (i, c) in sp.content.char_indices() {
+            let is = inside(at + i);
+            if run_in.is_some_and(|r| r != is) {
+                let style = if run_in == Some(true) { crate::rich::picked(sp.style) } else { sp.style };
+                spans.push(Span::styled(std::mem::take(&mut run), style));
+            }
+            run_in = Some(is);
+            run.push(c);
+        }
+        if !run.is_empty() {
+            let style = if run_in == Some(true) { crate::rich::picked(sp.style) } else { sp.style };
+            spans.push(Span::styled(run, style));
+        }
+        at += sp.content.len();
+    }
+    Line { spans, ..line }
+}
+
+fn splice_rows(
+    app: &App,
+    key: u64,
+    rows: &[Line<'static>],
+    heads: &[(String, std::ops::Range<usize>)],
     width: usize,
 ) -> Option<(Vec<Line<'static>>, Spliced)> {
     // Whether `j`/`k` scroll is this frame's: the footer's keys go with it.
@@ -1078,27 +1191,42 @@ pub(super) fn splice(
             .first()
             .is_some_and(|sp| sp.content == glyph && sp.style.add_modifier.contains(Modifier::BOLD))
     };
-    // The open hand's rows go under its own head alone (T-1884).
-    let Some((s, h)) = app.sheet_hand().filter(|(s, _)| app.on_cursor(&s.id)) else {
+    // The open hand's run, found by its id: its head, and the rows under it
+    // that wear its bar (an ask asked again is the occurrence lit, else its
+    // latest).
+    let run_of = |id: &str| -> Option<(usize, usize, usize)> {
+        let runs: Vec<_> = heads.iter().filter(|(h, r)| h == id && r.start < rows.len()).collect();
+        let (_, run) = runs.iter().find(|(_, r)| is_bar(&rows[r.start])).or(runs.last())?;
+        let stop = run.end.clamp(run.start + 1, rows.len());
+        let n = rows[run.start..stop].iter().take_while(|l| is_bar(l)).count();
+        Some((run.start, run.start + n.max(1), stop))
+    };
+    app.answers.spliced_id.borrow_mut().take();
+    let Some((s, h)) = app.sheet_hand() else {
         // A hand folding with no sheet left: the rows it last drew.
         let (id, f) = app.hand_folding()?;
         let folding = app.answers.open.folding.borrow().clone().filter(|k| k.id == id)?;
-        let head = rows.iter().position(&is_bar)?;
-        let end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
+        let (head, end, _) = run_of(&id)?;
         let anchor = usize::from(end > head + 1 && is_anchor(&rows[end - 1]));
         let mid = folding.detail.into_iter().map(|l| Built::bare(l, None)).collect();
-        let dock = folding.dock.into_iter().map(Built::of).collect();
         // Lit only while its hand still needs the person: an answered hand's
-        // fold has nothing saturated (T-1884).
+        // fold has nothing saturated (T-1884), its docked rows re-inked when
+        // the answer came from elsewhere while it folds.
         let lit = folding.lit && app.open_hand(&id).is_some_and(|h| needs(app, h));
+        let dock = folding
+            .dock
+            .into_iter()
+            .map(|l| Built::of(if lit { l } else { unsaturated(theme, l) }))
+            .collect();
         let rule = Built::of(super::detail_rows::rule(theme, lit, f, width));
         let (lines, _) = reveal(vec![rule], mid, dock, None, f, usize::MAX);
         return Some(put(app, key, rows, head, end - anchor, anchor, lines, None));
     };
-    let head = rows.iter().position(&is_bar)?;
-    let mut end = head + rows[head..].iter().take_while(|l| is_bar(l)).count();
+    let (head, mut end, run_end) = run_of(&s.id)?;
+    *app.answers.spliced_id.borrow_mut() = Some(s.id.clone());
     let room = app.answers.room.get().max(4);
     let (mut lines, mut caret, mut focus) = block(app, s, h, width);
+
     // A hand with a detail (T-1884): its rule takes the closed hand's
     // `+ detail` row's place, its detail under it, its answer rows under that.
     let mut cut = 0;
@@ -1106,6 +1234,12 @@ pub(super) fn splice(
     if detailed && end > head + 1 && is_anchor(&rows[end - 1]) {
         end -= 1;
         cut = 1;
+    }
+    // An answered hand opened to read docks its own answer rows (the rest
+    // of its run) where a live hand's answer rows stand, in view (T-1884).
+    let tail = if s.read { run_end.saturating_sub(end + cut) } else { 0 };
+    if tail > 0 {
+        lines.extend(rows[end + cut..end + cut + tail].iter().cloned().map(Built::of));
     }
     // A typed ask opens whole (T-1884): its why and any detail scroll under
     // its head where the room is short, its answer rows docked under them.
@@ -1150,7 +1284,7 @@ pub(super) fn splice(
             let pre = if detailed { vec![rule()] } else { Vec::new() };
             let cap = room_now.saturating_sub(1 + body);
             let (lines, caret) = reveal(pre, mid, lines, caret, f, cap);
-            return Some(put(app, key, rows, head, end, cut, lines, caret));
+            return Some(put(app, key, rows, head, end, cut + tail, lines, caret));
         }
         {
             // Longer than the room: the head stays, the why, rule and detail
@@ -1182,7 +1316,7 @@ pub(super) fn splice(
                 k.detail = mid.iter().map(|b| b.line.clone()).collect();
             }
             let (lines, caret) = reveal(window, mid, lines, caret, f, room_now.saturating_sub(1));
-            return Some(put(app, key, rows, head, head + 1, end - head - 1 + cut, lines, caret));
+            return Some(put(app, key, rows, head, head + 1, end - head - 1 + cut + tail, lines, caret));
         }
     }
     if detailed {

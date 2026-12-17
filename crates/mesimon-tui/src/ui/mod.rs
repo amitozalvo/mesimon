@@ -108,8 +108,14 @@ pub fn draw(f: &mut Frame, app: &App) {
     // narrow page) leaves the pointer its latest-ask rows.
     app.preview_muted.set(false);
     app.tip_area.replace(None);
-    // The open hand's detail rows are this frame's to record (T-1884).
+    // The open hand's detail rows are this frame's to record (T-1884), and
+    // whether its sheet's rows are put on screen.
     app.answers.open.rows.borrow_mut().clear();
+    // Only a frame of the page itself, nothing drawn over it, says so.
+    let page = matches!(app.mode, crate::app::Mode::Normal) && !app.help;
+    *app.answers.framed.borrow_mut() =
+        app.answers.sheet.as_ref().filter(|_| page).map(|s| (s.id.clone(), s.opened_ms));
+    app.answers.shown.set(false);
     app.answers.open.room_gain.set(0);
     app.page_arrive.borrow_mut().next_frame();
     draw_screen(f, app);

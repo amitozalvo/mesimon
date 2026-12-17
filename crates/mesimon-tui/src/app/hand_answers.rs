@@ -250,6 +250,13 @@ pub(crate) struct Answers {
     pub room: std::cell::Cell<usize>,
     /// This frame's splice of the open hand into its document.
     pub spliced: std::cell::Cell<Option<Spliced>>,
+    /// The hand whose sheet this frame's splice drew (T-1884).
+    pub spliced_id: std::cell::RefCell<Option<String>>,
+    /// The sheet open when the last frame was drawn, by id and opening, and
+    /// whether that frame put its rows on screen: a sheet not drawn takes no
+    /// key (T-1884).
+    pub framed: std::cell::RefCell<Option<(String, u64)>>,
+    pub shown: std::cell::Cell<bool>,
     /// The words of each row of the person's own answer under the lit
     /// hand's bar this frame (T-1660): the page's recede keeps the rows the
     /// page drew of them with the hand.
@@ -795,7 +802,41 @@ impl App {
                 s.change = Some(sheet);
             }
         }
+        self.install_sheet(s);
+    }
+
+    /// The one road a sheet opens by (T-1884): its hand becomes the lit,
+    /// selected hand (the cursor on its row, not left), any other open sheet
+    /// folded first, its words kept.
+    pub(super) fn install_sheet(&mut self, s: Sheet) {
+        if !self.on_cursor(&s.id) {
+            self.focus_answer(&s.id);
+        }
+        if self.hand_left.borrow().as_deref() == Some(s.id.as_str()) {
+            self.hand_left.borrow_mut().take();
+        }
+        if self.answers.sheet.as_ref().is_some_and(|o| o.id != s.id) {
+            self.fold_sheet();
+        }
         self.answers.sheet = Some(s);
+        self.ctx_dirty();
+    }
+
+    /// A sheet the frame just drawn did not put on screen takes no key
+    /// (T-1884): it folds, its words kept as a draft, and the key means what
+    /// the page says. A sheet opened since that frame has not been drawn yet.
+    pub(super) fn fold_undrawn_sheet(&mut self) {
+        let Some(s) = self.answers.sheet.as_ref() else { return };
+        let framed = self.answers.framed.borrow().clone();
+        if framed != Some((s.id.clone(), s.opened_ms)) || self.answers.shown.get() {
+            return;
+        }
+        if self.answers.open.motion.as_ref().is_some_and(|m| m.id == s.id) {
+            self.answers.open.motion = None;
+        }
+        self.fold_sheet();
+        self.answers.sheet = None;
+        self.ctx_dirty();
     }
 
     /// Opens the question back on `h` (T-1633), from `back`: the page (the
@@ -899,6 +940,12 @@ impl App {
     pub(super) fn after_send(&mut self, ticket: Ulid, id: &str) {
         if self.answers.sheet.as_ref().is_some_and(|s| s.ticket == ticket && s.id == id) {
             self.fold_in_place(true);
+        }
+        // The ask reads as sent from this frame, whichever way it was
+        // answered, until the board shows it (T-1884).
+        let revision = self.answers.sheet.as_ref().filter(|s| s.id == id).map(|s| s.revision);
+        if let Some(revision) = revision {
+            self.lay(crate::app::Edit::HandSent { ticket, id: id.to_string(), revision });
         }
         self.answers.sheet = None;
         self.answers.drafts.retain(|d| !(d.ticket == ticket && d.id == id));
@@ -1054,6 +1101,7 @@ impl App {
     /// A paste into the open hand's field, if one is open: a note keeps one
     /// line, the others their lines.
     pub(crate) fn sheet_paste(&mut self, text: &str) -> bool {
+        self.fold_undrawn_sheet();
         if !self.sheet_typing() {
             return false;
         }
@@ -1111,6 +1159,9 @@ impl App {
     /// while it is open, and Enter, Shift+Enter and `X` on a NEEDS YOU row.
     /// `Ok(false)` lets the key through.
     pub(crate) fn answer_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<bool> {
+        if matches!(self.mode, Mode::Normal) && !self.help {
+            self.fold_undrawn_sheet();
+        }
         let before = self.answers.sheet.as_ref().map(|s| (s.id.clone(), s.opened_ms));
         let out = self.answer_key_inner(code, mods);
         // A sheet this key opened remembers it: a repeat of it, alone, is
@@ -1250,7 +1301,7 @@ impl App {
         let mut s = Sheet::new(ticket, &c.hand, Step::Choose, (self.now)());
         s.closed = Some(String::new());
         s.read = true;
-        self.answers.sheet = Some(s);
+        self.install_sheet(s);
         self.move_hand(ticket, &c.hand, true);
         self.ctx_dirty();
         true
