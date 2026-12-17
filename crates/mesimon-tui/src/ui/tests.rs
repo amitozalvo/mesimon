@@ -10450,6 +10450,44 @@ fn test_no_banned_sgr() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+type DrawnFrame = (
+    ratatui::buffer::Buffer,
+    Vec<ratatui::layout::Rect>,
+    Option<crate::creature::Drawn>,
+    Option<ratatui::layout::Rect>,
+);
+
+fn structure_allowed(frame: &DrawnFrame, x: u16, y: u16, ch: char) -> bool {
+    let (buf, frames, mascot, qr) = frame;
+    if !(0x2500..=0x259F).contains(&(ch as u32)) {
+        return true;
+    }
+    let on_perimeter = |frames: &[ratatui::layout::Rect], x: u16, y: u16| {
+        frames.iter().any(|r| {
+            let inside = x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+            let edge = x == r.x || x == r.x + r.width - 1 || y == r.y || y == r.y + r.height - 1;
+            inside && edge
+        })
+    };
+    // The tag stripe ends on `▁` and hangs its second tag as
+    // `▀` (T-1159); the theme picker's tint ring is `▉▉`. `▎`
+    // belongs to description bars and a table row's second
+    // tag, and `▋` its main tag (T-1240); `░` is the tag picker's
+    // swatch for a tag with no colour (T-1184); frames,
+    // the mascot and the pairing QR keep their own
+    // position-scoped exceptions.
+    ch == '▁'
+        || ch == '▀'
+        || ch == '▉'
+        || ch == '▎'
+        || ch == '▋'
+        || ch == '░'
+        || crate::rich::is_block_ref(&buf[(x, y)])
+        || on_perimeter(frames, x, y)
+        || mascot.as_ref().is_some_and(|d| d.glyph(x, y) == Some(ch))
+        || qr.is_some_and(|r| ch == '▀' && r.contains(ratatui::layout::Position { x, y }))
+}
+
 /// L1: no drawn structure outside the explicit tag/description, dialog
 /// perimeter and exact mascot-cell exceptions (the accent bar is painted).
 #[test]
@@ -10458,12 +10496,6 @@ fn test_no_drawn_structure() {
     // draw recorded: a box glyph is legal on a frame's perimeter and nowhere
     // else (T-158, the one allowlisted role), and the perimeter is a fact of
     // the frame the draw itself reported — the test transcribes nothing.
-    type DrawnFrame = (
-        ratatui::buffer::Buffer,
-        Vec<ratatui::layout::Rect>,
-        Option<crate::creature::Drawn>,
-        Option<ratatui::layout::Rect>,
-    );
     let swept: std::cell::RefCell<Vec<DrawnFrame>> = std::cell::RefCell::new(Vec::new());
     let sweep = |app: &App| -> Vec<String> {
         let buf = cells(app, 120, 30);
@@ -10838,44 +10870,16 @@ fn test_no_drawn_structure() {
     // the note editor over the board, and the ticket page's second markdown
     // surface.
     assert_eq!(swept.borrow().len(), screens.len() + 2, "one grid per swept screen");
-    let on_perimeter = |frames: &[ratatui::layout::Rect], x: u16, y: u16| {
-        frames.iter().any(|r| {
-            let inside = x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
-            let edge = x == r.x || x == r.x + r.width - 1 || y == r.y || y == r.y + r.height - 1;
-            inside && edge
-        })
-    };
     let mut framed = 0usize;
-    for (buf, frames, mascot, qr) in swept.borrow().iter() {
+    for frame in swept.borrow().iter() {
+        let (buf, frames, ..) = frame;
         framed += frames.len();
         let area = buf.area();
         for y in 0..area.height {
             for x in 0..area.width {
                 for ch in buf[(x, y)].symbol().chars() {
-                    let cp = ch as u32;
-                    if !(0x2500..=0x259F).contains(&cp) {
-                        continue;
-                    }
-                    // The tag stripe ends on `▁` and hangs its second tag as
-                    // `▀` (T-1159); the theme picker's tint ring is `▉▉`. `▎`
-                    // belongs to description bars and a table row's second
-                    // tag, and `▋` its main tag (T-1240); `░` is the tag picker's
-                    // swatch for a tag with no colour (T-1184); frames,
-                    // the mascot and the pairing QR keep their own
-                    // position-scoped exceptions.
                     assert!(
-                        ch == '▁'
-                            || ch == '▀'
-                            || ch == '▉'
-                            || ch == '▎'
-                            || ch == '▋'
-                            || ch == '░'
-                            || crate::rich::is_block_ref(&buf[(x, y)])
-                            || on_perimeter(frames, x, y)
-                            || mascot.as_ref().is_some_and(|d| d.glyph(x, y) == Some(ch))
-                            || qr.is_some_and(|r| {
-                                ch == '▀' && r.contains(ratatui::layout::Position { x, y })
-                            }),
+                        structure_allowed(frame, x, y, ch),
                         "drawn-structure codepoint {ch:?} at {x},{y} off any dialog frame"
                     );
                 }
