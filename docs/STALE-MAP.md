@@ -63433,6 +63433,8 @@ An unavailable receipt without phone recovery gets Lower even for a plain
 hand. No Lower for pending delivery or setup proposals. No new reply,
 delivery state or change to which rows the transcript shows.
 
+**F1.** Lowering the first answer left a resend at position 1 on `7e4e622f`, invisible to the drain. A resend now numbers the remaining answers from zero in their original order and saves its replay receipt on the new first hand. The phone offers recovery for the last answer only when the original send and closed hands account for every lowered sibling.
+
 The paired writer already accepted the ticket and hand ID and saved the closure.
 Since `65acad2c`, the host advertised Lower only for the live pane's own conversation.
 The page and its sender also required the current session. An earlier plain hand

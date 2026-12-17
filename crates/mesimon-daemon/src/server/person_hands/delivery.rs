@@ -940,13 +940,23 @@ impl Daemon {
         }
         let receipt =
             HandReceipt { status: "queued".into(), route: "person".into(), ..Default::default() };
-        let mut changed = false;
-        for h in &mut hands.open_hands {
-            let Some(r) = h.responses.last().filter(|r| r.operation == old) else { continue };
+        // Lower may have removed any member, including the first. Keep the
+        // person's order, but give the new operation its own position zero
+        // for the drain and the replay receipt. Leave the old attempt intact.
+        let mut members: Vec<_> = hands
+            .open_hands
+            .iter_mut()
+            .filter_map(|h| {
+                let r = h.responses.last().filter(|r| r.operation == old)?.clone();
+                Some((h, r))
+            })
+            .collect();
+        members.sort_by_key(|(_, r)| r.position);
+        for (position, (h, mut r)) in members.into_iter().enumerate() {
             if h.status != "delivery_unknown" {
                 return super::answers::error("only an unknown delivery may be resent");
             }
-            let mut r = r.clone();
+            r.position = position;
             if let Some(by) = &origin {
                 r.paired = Some(by.clone());
             }
@@ -966,10 +976,6 @@ impl Daemon {
             }
             h.details.responses.push(r);
             h.details.status = "queued".into();
-            changed = true;
-        }
-        if !changed {
-            return super::answers::error("previous operation unavailable");
         }
         match self.save_person_hands(t, hands) {
             Ok(()) => Response::HandReceipt { receipt },

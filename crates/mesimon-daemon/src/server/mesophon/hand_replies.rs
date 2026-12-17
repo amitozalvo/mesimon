@@ -26,21 +26,45 @@ impl Write {
     }
 }
 
-// A recovery button addresses one hand. Even after a sibling has closed or
-// fallen out of history, the original send record proves the size of its batch.
-fn single_operation(h: &OpenHand, mut op: Uuid) -> bool {
-    for _ in 0..h.operations.len() {
-        let Some(record) = h.operations.iter().find(|r| r.operation == op) else { return false };
+// A phone button addresses one hand. Require proof that every other
+// answer was lowered. Missing history alone cannot make a batch safe.
+fn sole_open_answer(t: &Ticket, h: &OpenHand, mut op: Uuid) -> bool {
+    if t.open_hands
+        .iter()
+        .any(|other| other.id != h.id && other.responses.iter().any(|r| r.operation == op))
+    {
+        return false;
+    }
+    // Each attempt has one record on its first hand, now possibly closed.
+    for _ in 0..h.responses.len() {
+        let lowered = || {
+            t.closed_hands.iter().filter(|c| {
+                (c.closed_by == "local" || c.closed_by.starts_with("device:"))
+                    && matches!(c.hand.status.as_str(), "delivery_unknown" | "asker_unavailable")
+                    && c.hand.responses.iter().any(|r| r.operation == op)
+            })
+        };
+        let Some(record) = h
+            .operations
+            .iter()
+            .chain(lowered().flat_map(|c| &c.hand.operations))
+            .find(|r| r.operation == op)
+        else {
+            return false;
+        };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&record.request) else {
             return false;
         };
         match v[0].as_str() {
             Some("send" | "answer_decision") => {
-                return v
-                    .as_array()
-                    .and_then(|a| a.last())
-                    .and_then(|a| a.as_array())
-                    .is_some_and(|a| a.len() == 1 && a[0]["id"] == h.id)
+                return v.as_array().and_then(|a| a.last()).and_then(|a| a.as_array()).is_some_and(
+                    |a| {
+                        a.iter().any(|input| input["id"] == h.id)
+                            && a.iter().all(|input| {
+                                input["id"] == h.id || lowered().any(|c| input["id"] == c.hand.id)
+                            })
+                    },
+                )
             }
             Some("reply_hand") => return v[4]["id"] == h.id,
             Some("resend") => match v[1].as_str().and_then(|id| id.parse().ok()) {
@@ -78,14 +102,7 @@ impl Daemon {
             "unsafe_input" | "delivery_unknown" | "asker_unavailable" => {
                 let r = h.responses.last()?;
                 let t = self.board.ticket(ticket)?;
-                let other_member =
-                    t.open_hands.iter().chain(t.closed_hands.iter().map(|c| &c.hand)).any(
-                        |other| {
-                            other.id != h.id
-                                && other.responses.iter().any(|s| s.operation == r.operation)
-                        },
-                    );
-                if other_member || !single_operation(h, r.operation) {
+                if !sole_open_answer(t, h, r.operation) {
                     return None;
                 }
                 let eligible = original.filter(|s| {

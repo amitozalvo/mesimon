@@ -588,6 +588,51 @@ fn member_stamps(d: &Daemon, ticket: Ulid, op: Uuid) -> Vec<(Option<u64>, Option
 }
 
 #[test]
+fn resend_after_lowering_the_first_answer_reaches_the_resumed_asker() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
+    let seat = d.board.sessions[0].clone();
+    let [first, second] = ["Which stock?", "How many copies?"].map(|reason| {
+        open_ask(&mut d, sid, ticket, reason, json!({"kind":"question","why":"Quote."}))
+    });
+    let op = Uuid::new_v4();
+    let input = vec![pick(&first, "answer", "Matte"), pick(&second, "answer", "Two")];
+    assert!(matches!(d.send_hand_answers(ticket, op, input), Response::HandReceipt { .. }));
+    d.answer_probed(d.batch(ticket, op).unwrap(), seat.pane_key.clone(), Probe::Pane("%1".into()));
+    assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "Matte\nTwo");
+    d.board.sessions[0].state = SessionState::Exited { reason: ExitReason::Killed };
+    d.board.sessions[0].pane_key = None;
+    d.drain_hand_answers();
+    let hands = &d.board.ticket(ticket).unwrap().open_hands;
+    assert!(hands.iter().all(|h| h.status == "delivery_unknown"));
+    assert_eq!(hands[1].responses.last().unwrap().position, 1);
+    let lower = crate::server::person_hands::Edit::Lower { id: &first, revision: Some(2) };
+    assert!(matches!(d.edit_person_hand(&Principal::Local, ticket, lower), Response::Ok));
+
+    d.board.sessions[0] = seat;
+    d.board.sessions[0].pane_key = Some("%2".into());
+    let again = Uuid::new_v4();
+    assert!(matches!(d.resend_answers(ticket, op, again, true), Response::HandReceipt { .. }));
+    assert_eq!(d.batch(ticket, again).unwrap().words, "Two");
+    d.drain_hand_answers();
+    assert_eq!(
+        d.hand_workers.get(&sid),
+        Some(&HandWorker::Probe(again)),
+        "queued survivor was skipped by the drain: {:?}",
+        d.answer_operations("queued")
+    );
+    d.finish_answer_probe(
+        d.batch(ticket, again).unwrap(),
+        Some("%2".into()),
+        Probe::Pane("%2".into()),
+    );
+    assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, "Two");
+    d.answer_evidence(sid, Some("Two"), None, false);
+    assert!(d.board.ticket(ticket).unwrap().open_hands.is_empty());
+    assert!(matches!(d.resend_answers(ticket, op, again, true), Response::HandReceipt { .. }));
+}
+
+#[test]
 fn every_member_carries_the_key_of_the_words_dispatched_and_a_resend_clears_then_restamps() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let (mut d, ticket, sid, _rx) = codex_seat(dir.path());

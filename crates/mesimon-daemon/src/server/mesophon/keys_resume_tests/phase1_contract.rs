@@ -1203,32 +1203,70 @@ fn unavailable_asker_lower_checks_the_seat_revision_and_one_selected_hand() {
 
 #[test]
 fn unavailable_asker_lower_on_one_of_two_undelivered_answers_leaves_the_other_up() {
-    let (_dir, mut d, _rx, t, sid) = bed(true);
-    let ids = ["first", "second"];
-    let hands = ids.map(|id| ordinary_hand(&d, sid, id, "question"));
-    seed(&mut d, t, json!(hands));
-    let inputs = ids
-        .iter()
-        .map(|id| {
-            serde_json::from_value(answer_hand(t, id, "answer", "Yes")["input"].clone()).unwrap()
-        })
-        .collect();
-    let op = uuid::Uuid::new_v4();
-    assert!(matches!(d.send_hand_answers(t, op, inputs), Response::HandReceipt { .. }));
-    d.board.sessions.clear();
-    d.drain_hand_answers();
-    let mut phone = Phone::connect(&mut d);
-    let snapshot = phone.send(&mut d, json!({"op":"snapshot","hand_answers_v2":true}));
-    let row = &snapshot["tickets"][0]["person_hands"][0];
-    assert_eq!(row["status"], "asker_unavailable");
-    assert!(row["review"].is_null());
-    assert_eq!(row["action"], "lower");
-    let lower =
-        json!({"op":"lower_hand_by_id","ticket":t,"hand":"first","revision":row["revision"]});
-    assert_eq!(phone.send(&mut d, lower)["result"], "edited");
-    let ticket = d.board.ticket(t).unwrap();
-    assert_eq!(ticket.open_hands.len(), 1);
-    assert_eq!(ticket.open_hands[0].id, "second");
-    assert_eq!(ticket.open_hands[0].status, "asker_unavailable");
-    assert_eq!(ticket.closed_hands[0].hand.id, "first");
+    for action in ["cancel", "resend"] {
+        let (_dir, mut d, _rx, t, sid) = bed(true);
+        let ids = ["first", "second"];
+        let hands = ids.map(|id| ordinary_hand(&d, sid, id, "question"));
+        seed(&mut d, t, json!(hands));
+        let inputs = ids
+            .iter()
+            .map(|id| {
+                serde_json::from_value(answer_hand(t, id, "answer", id)["input"].clone()).unwrap()
+            })
+            .collect();
+        let op = uuid::Uuid::new_v4();
+        assert!(matches!(d.send_hand_answers(t, op, inputs), Response::HandReceipt { .. }));
+        if action == "resend" {
+            // Interruption after dispatch leaves delivery unknown. Before dispatch
+            // the same loss leaves an undelivered answer that can be cancelled.
+            for h in &mut d.board.ticket_mut(t).unwrap().open_hands {
+                h.details.status = "sending".into();
+            }
+        }
+        let seat = d.board.sessions.pop().unwrap();
+        d.drain_hand_answers();
+        let status = if action == "resend" { "delivery_unknown" } else { "asker_unavailable" };
+        let mut phone = Phone::connect(&mut d);
+        let snapshot = phone.send(&mut d, json!({"op":"snapshot","hand_answers_v2":true}));
+        let row = &snapshot["tickets"][0]["person_hands"][0];
+        assert_eq!(row["status"], status);
+        assert!(row["review"].is_null());
+        assert_eq!(row["action"], "lower");
+        let lower =
+            json!({"op":"lower_hand_by_id","ticket":t,"hand":"first","revision":row["revision"]});
+        assert_eq!(phone.send(&mut d, lower)["result"], "edited");
+        let ticket = d.board.ticket(t).unwrap();
+        assert_eq!(ticket.open_hands.len(), 1);
+        assert_eq!(ticket.open_hands[0].id, "second");
+        assert_eq!(ticket.open_hands[0].status, status);
+        let first = ticket.closed_hands[0].clone();
+        assert_eq!(first.hand.id, "first");
+
+        d.board.sessions.push(seat);
+        let review = phone.send(&mut d, json!({"op":"review_hand","ticket":t,"hand":"second"}));
+        assert_eq!(review["review"]["action"], action, "{review}");
+        assert_eq!(review["review"]["previous"], json!(op));
+        let words = if action == "resend" { "Send again" } else { "Cancel" };
+        let mut req = answer_hand(t, "second", action, words);
+        req["input"]["revision"] = json!(2);
+        req["op"] = json!("reply_hand");
+        req["previous"] = json!(op);
+        let saved = phone.send(&mut d, req.clone());
+        assert_eq!(phone.send(&mut d, req.clone()), saved);
+        if action == "resend" {
+            assert_eq!(saved["summary"]["status"], "queued");
+            let retry = serde_json::from_value(req["operation"].clone()).unwrap();
+            d.board.sessions.clear();
+            d.drain_hand_answers();
+            assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "asker_unavailable");
+            assert!(matches!(d.cancel_undelivered_answers(t, retry), Response::Ok));
+        } else {
+            assert_eq!(saved["summary"]["status"], "cancelled");
+        }
+        let saved = store::load(&d.paths).unwrap();
+        let ticket = saved.board.ticket(t).unwrap();
+        assert!(ticket.open_hands.is_empty());
+        assert_eq!(ticket.closed_hands[0], first);
+        assert_eq!(ticket.closed_hands[1].hand.status, "cancelled");
+    }
 }
