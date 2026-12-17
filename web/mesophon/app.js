@@ -7,6 +7,7 @@ import { html, render } from "./html.js";
 import { App } from "./shell.js";
 import { paintBar } from "./themes.js";
 import { followViewport } from "./viewport.js";
+import { guardPresses } from "./press.js";
 
 const store = new Store(Browser);
 try {
@@ -33,6 +34,8 @@ document.documentElement.dataset.density = store.density;
 store.kept = document.documentElement.dataset.page === "kept";
 
 followViewport();
+// A control acts only on a press that began on it (T-1900).
+guardPresses(window);
 
 render(html`<${App} store=${store} />`, document.getElementById("app"));
 

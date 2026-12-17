@@ -1114,8 +1114,8 @@ const HAND_CONTROLS = ".chat-hand :is(button, input, textarea, select, a[href], 
 
 // Whether Jump to latest would stand over one of a hand's controls (T-1888,
 // the person's choice over moving the pill aside or leaving it): then it is
-// hidden (style.css), never moved, and the fade alone says there is more,
-// unless a page waits behind it (`markMore`).
+// hidden (style.css), never moved, and the fade is off with it, unless a
+// page waits behind it (`markMore`): then both stay.
 // The pill is hidden by `visibility`, so its place is still read.
 function coversHand(node) {
   const pill = node.parentElement?.querySelector(":scope > #latest:not([hidden])");
@@ -1130,30 +1130,23 @@ function coversHand(node) {
 }
 
 // The conversation's usable foot (T-1887, T-1888): what the person sees of
-// the box, clipped to the visual viewport so the keyboard counts, less the
-// pill's strip while the pill shows over messages there. One bottom for the
-// note's room and for holding the editor in view, so the pill is charged
-// once. With the keyboard up the pill yields: the editor takes the room and
-// over its controls the pill hides (the person's choice).
+// the box, clipped to the visual viewport so the keyboard counts. One
+// bottom for the note's room and for holding the editor in view.
 //
-// Arriving words never move an open hand's editor (the crown's decision on
-// Astra's split tap): a page waiting is not read here. Charging the strip
-// when one appeared moved Send 56 px up under a finger pressed on the note,
-// and the lifted finger sent the answer. On a waiting page the pill is
-// drawn over whatever is at the foot, Send or Close included; a tap there
-// is the pill's and writes nothing.
+// The pill is never charged here (T-1900, as T-1888 did with the keyboard
+// up): an open hand's editor takes the room whether the pill shows or not,
+// and where its controls stand in the pill's strip the pill hides over them
+// (the person's choice), or, on a waiting page, is drawn over them. Charging
+// the strip while the pill showed over messages made the editor follow the
+// pill: "New words" is wider than "Jump to latest", reached a hand's control,
+// stopped being charged, and the note grew 56 px under a finger already
+// down, which the lifted finger turned into a tap on Send. Arriving words
+// never move an open hand's editor: its cap, the hold, and where Send and
+// Close stand follow the viewport, the keyboard and the note only.
 function usableBottom(chat) {
   const box = chat.getBoundingClientRect();
   const view = window.visualViewport;
-  const seen = Math.min(box.bottom, view ? view.offsetTop + view.height : box.bottom);
-  return seen - pillCharge(chat);
-}
-function pillCharge(chat) {
-  if (document.documentElement.dataset.keyboard === "up") return 0;
-  // Below the end by the box's own scroll, never by a page waiting.
-  if (chat.scrollHeight - chat.clientHeight - chat.scrollTop <= 2) return 0;
-  if (!chat.parentElement?.querySelector(":scope > #latest:not([hidden])")) return 0;
-  return chat.dataset.strip === "true" ? 0 : PILL_CUT;
+  return Math.min(box.bottom, view ? view.offsetTop + view.height : box.bottom);
 }
 
 // While choosing or writing, keep the question through Send in the chat.

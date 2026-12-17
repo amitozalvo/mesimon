@@ -9691,6 +9691,245 @@ async function editorStillWalk(context, engine, size) {
   }
 }
 
+// A control acts only on a press that began on it (T-1900, the cold reviews
+// of T-1888). The reviewer's five roads on which the page moved between a
+// finger going down and coming up, on the decision fixture with the lane
+// hand's answer open (QA and a note). Each road runs twice: a dry run finds
+// where the change puts Send (or, for a hand withdrawn under a press on its
+// Send, Jump to latest); a fresh page then presses there before the change,
+// off any control (or on Send), and releases after it. The release writes
+// nothing, leaves the editor open where the press began off it, and
+// activates no other control. Roads 1 and 2 (the keyboard down, new words)
+// also hold Send still: an open hand's editor never moves because of the
+// pill, so there a release is a press on blank space. Chromium presses
+// through CDP touch events, so the click lands where the finger ends, as on
+// a phone; WebKit has no split touch, so a mouse press stands in, and a
+// mouse's click goes to what both ends share: there the walk proves the
+// geometry and the zero writes.
+async function splitPressWalk(context, engine, size) {
+  if (size !== "phone") return;
+  const sentence = "The release waits for the phone layout check, then the store review. ";
+  const words = bytes => sentence.repeat(10).slice(0, bytes);
+  const roads = [
+    // 1. The keyboard down, a page of new words during the press: "New
+    // words" is wider than "Jump to latest" and reached Close's margin, the
+    // pill's strip stopped being set aside, the note grew under the finger.
+    { name: "1 burst, 768×700", width: 768, height: 700, during: "burst", still: true },
+    { name: "1 burst, 393×680", width: 393, height: 680, during: "burst", still: true },
+    // On the person's phone the burst moves nothing, but "New words" comes
+    // up under a finger on blank space below Send: Jump took the release.
+    { name: "1 burst, 393×851", width: 393, height: 851, during: "burst", still: true },
+    // 2. One ordinary reply, the keyboard down.
+    { name: "2 reply, 393×680", width: 393, height: 680, during: "reply", still: true },
+    // 3. A connection check with the keyboard up: the editor goes while it
+    // is checked and comes back with the live state before the release.
+    { name: "3 check, 393×851, 430 showing", width: 393, height: 851, shown: 430, during: "check" },
+    // 4. The keyboard down on the person's phone, through a connection
+    // check: Send came back 56 px higher, under a finger on the note.
+    { name: "4 check, 393×851", width: 393, height: 851, during: "check" },
+    // 5. The hand withdrawn, or reworded, under a press on its Send, which
+    // the person had scrolled into the pill's strip.
+    { name: "5 withdrawn, 393×680", width: 393, height: 680, during: "withdraw", onSend: true },
+    { name: "5 reworded, 393×680", width: 393, height: 680, during: "reword", onSend: true },
+  ];
+  const settle = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+  const box = (page, what) => page.evaluate(what => {
+    const el = what === "latest" ? document.querySelector("#latest")
+      : what === "note" ? document.querySelector('#chat [data-hand="lane"] textarea')
+      : [...document.querySelectorAll('#chat [data-hand="lane"] button')].find(b => b.textContent.trim() === what);
+    if (!el?.getClientRects().length || getComputedStyle(el).visibility !== "visible" && what !== "latest") return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  }, what);
+  const centre = b => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+  const at = (page, p) => page.evaluate(({ x, y }) => {
+    const c = document.elementFromPoint(x, y)?.closest("button, a[href], label, input, textarea, select");
+    return !c ? "none" : c.closest("#latest") ? "latest" : c.matches("textarea") ? "note" : c.textContent.trim() || c.tagName;
+  }, p);
+  // No control within `m` px of the point (the note is not one), so no
+  // touch adjustment can give the press to a control.
+  const clear = async (page, p, m = 14) => {
+    for (const [dx, dy] of [[0, 0], [-m, 0], [m, 0], [0, -m], [0, m]])
+      if (!["none", "note"].includes(await at(page, { x: p.x + dx, y: p.y + dy }))) return false;
+    return true;
+  };
+  const open = async (road) => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    await page.setViewportSize({ width: road.width, height: road.height });
+    await page.goto(origin + "/?answer=question&pill");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    const lane = page.locator('#chat [data-hand="lane"]');
+    // The fixture's visual viewport stands in for the keyboard at 393 wide.
+    const keyboard = h => page.evaluate(h => {
+      if (window.visualViewport instanceof VisualViewport) return;
+      visualViewport.height = h;
+      visualViewport.dispatchEvent(new Event("resize"));
+    }, h);
+    await keyboard(road.height);
+    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    await lane.getByRole("radio", { name: "QA", exact: true }).check();
+    await lane.getByRole("textbox", { name: "Optional note" }).fill(words(512));
+    if (road.shown) {
+      await keyboard(road.shown);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+    } else await page.evaluate(() => document.activeElement?.blur());
+    await settle(page);
+    await settle(page);
+    if (road.onSend) {
+      // The person scrolls Send down into the pill's strip: the pill hides
+      // over it (T-1888), its place still read.
+      await page.evaluate(() => {
+        const chat = document.querySelector("#chat");
+        const send = [...chat.querySelectorAll('[data-hand="lane"] button')].find(b => b.textContent.trim() === "Send").getBoundingClientRect();
+        const pill = document.querySelector("#latest").getBoundingClientRect();
+        chat.scrollTop -= (pill.top + pill.height / 2) - (send.top + send.height / 2);
+        chat.dispatchEvent(new WheelEvent("wheel"));
+      });
+      await settle(page);
+      await settle(page);
+    }
+    return { page, lane };
+  };
+  const change = async (page, road) => {
+    if (road.during === "burst") await page.evaluate(() => {
+      fixture.transcript.push(...Array.from({ length: 12 }, (_, i) => ({ at: 300 + i * 10, ms: Date.now(), kind: "reply", text: `Burst ${i}` })));
+      fixture.update();
+    });
+    if (road.during === "reply") await page.evaluate(() => {
+      fixture.transcript.push({ at: 500, ms: Date.now(), kind: "reply", text: "One more reply" });
+      fixture.update();
+    });
+    if (road.during === "check") {
+      await putAway(page, true);
+      await settle(page);
+      await putAway(page, false);
+      await until(page, () => !!document.querySelector('#chat [data-hand="lane"] .decision-open button'));
+    }
+    if (road.during === "withdraw" || road.during === "reword") await page.evaluate((reword) => {
+      const hand = fixture.tickets[0].person_hands.find(h => h.id === "lane");
+      const revision = (hand.revision ?? 0) + 1;
+      if (reword) Object.assign(hand, { reason: "Which lane gets the second review?", revision });
+      else Object.assign(hand, { status: "withdrawn", closed_by: "agent", closed_ms: Date.now(), waits: false, action: "", actions: [], revision });
+      fixture.update();
+    }, road.during === "reword");
+    await settle(page);
+    await settle(page);
+  };
+  const cdpOf = engine === "chromium" ? page => context.newCDPSession(page) : async () => null;
+  const down = async (page, cdp, p) => {
+    if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
+    else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
+  };
+  const up = async (page, cdp) => {
+    if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    else await page.mouse.up();
+  };
+  for (const road of roads) {
+    const where = `road ${road.name} (${engine})`;
+    // The dry run: where the change puts Send, or the pill.
+    let p, moved = false;
+    {
+      const { page } = await open(road);
+      try {
+        const send = await box(page, "Send");
+        if (road.onSend) {
+          // On Send, where the pill will stand once Send is gone.
+          const pill = await box(page, "latest");
+          assert(pill, `${where}: the pill's place is read`);
+          const x0 = Math.max(send.x, pill.x), x1 = Math.min(send.x + send.width, pill.x + pill.width);
+          p = { x: x1 > x0 ? (x0 + x1) / 2 : send.x + send.width / 2, y: send.y + send.height / 2 };
+        } else {
+          await change(page, road);
+          const after = await box(page, "Send");
+          moved = !!after && (Math.round(after.y) !== Math.round(send.y) || Math.round(after.x) !== Math.round(send.x));
+          if (moved) p = after;
+        }
+      } finally { await page.close(); }
+    }
+    const { page, lane } = await open(road);
+    try {
+      const writes = () => page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0));
+      const send = await box(page, "Send");
+      if (p?.width) {
+        // Where Send lands: a point there that no control stands at or near
+        // before the change.
+        const r = p;
+        p = undefined;
+        for (let dy = 4; dy < r.height - 3 && !p; dy += 4)
+          for (let dx = 4; dx < r.width - 3 && !p; dx += 4)
+            if (await clear(page, { x: r.x + dx, y: r.y + dy }, 6)) p = { x: r.x + dx, y: r.y + dy };
+        assert(p, `${where}: a point where Send lands that is clear before the change`);
+      }
+      if (!p) {
+        // Nothing moved: blank space near Send, the release a plain press.
+        for (let d = 0; d < 200 && !p; d += 4)
+          for (const q of [{ x: send.x + send.width / 2, y: send.y + send.height + 16 + d }, { x: send.x - 16 - d, y: send.y + send.height / 2 }])
+            if (!p && q.x > 0 && await clear(page, q)) p = q;
+        assert(p, `${where}: blank space near Send`);
+      }
+      const began = await at(page, p);
+      if (road.onSend) assert.equal(began, "Send", `${where}: the press begins on Send`);
+      else assert(await clear(page, p, 6), `${where}: the press begins clear of any control (${began} at ${JSON.stringify(p)})`);
+      // A click that gets past the window's capture reaches its control.
+      await page.evaluate(() => {
+        window.activated = [];
+        document.addEventListener("click", e => {
+          const c = e.target.closest?.("button, a[href], input, label, select");
+          if (c) activated.push(c.closest("#latest") ? "latest" : c.textContent.trim() || c.tagName);
+        }, true);
+      });
+      const cdp = await cdpOf(page);
+      await down(page, cdp, p);
+      await change(page, road);
+      const under = await at(page, p);
+      await up(page, cdp);
+      await settle(page);
+      await settle(page);
+      if (moved || road.onSend) assert.equal(under, road.onSend ? "latest" : "Send", `${where}: the change put ${road.onSend ? "the pill" : "Send"} under the finger`);
+      assert.equal(await writes(), 0, `${where}: the press began on ${began} and wrote nothing (released over ${under})`);
+      assert.deepEqual(await page.evaluate(() => activated), [], `${where}: no control was activated (released over ${under})`);
+      if (!road.onSend) assert(await lane.locator(".decision-open").count(), `${where}: the editor is still open`);
+      if (road.still) {
+        assert(!moved, `${where}: new words moved Send in the dry run`);
+        assert.deepEqual(await box(page, "Send"), send, `${where}: Send did not move`);
+      }
+    } finally { await page.close(); }
+  }
+  // A real press still acts: the keyboard's Enter and Space on Send (a
+  // click with no pointer press before it), and on Chromium a touch whose
+  // contact reaches Send though its centre is just under it, which the
+  // engine gives to Send (touch adjustment) and the guard counts as begun
+  // on Send. Each writes once.
+  for (const how of ["Enter", "Space", ...(engine === "chromium" ? ["edge"] : [])]) {
+    const where = `${how} on Send (${engine})`;
+    const { page, lane } = await open({ width: 393, height: 851, shown: 430 });
+    try {
+      const writes = () => page.evaluate(() => fixture.handWrites?.length || 0);
+      const send = lane.getByRole("button", { name: "Send", exact: true });
+      if (how === "edge") {
+        const b = await box(page, "Send");
+        const q = { x: b.x + b.width / 2, y: b.y + b.height + 4 };
+        assert.notEqual(await at(page, q), "Send", `${where}: the contact's centre is off Send`);
+        const cdp = await cdpOf(page);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: q.x, y: q.y, radiusX: 10, radiusY: 10 }] });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else {
+        await send.focus();
+        await page.keyboard.press(how);
+      }
+      await until(page, () => (fixture.handWrites?.length || 0) > 0);
+      await settle(page);
+      assert.equal(await writes(), 1, `${where}: one write`);
+      assert.equal(await page.evaluate(() => fixture.handWrites[0].input.note), words(512), `${where}: the whole note went`);
+    } finally { await page.close(); }
+  }
+}
+
 async function earlierCrownWalk(context, size) {
   const question = "was it merged and shipped already?";
   for (const scenario of ["wake", "clear", "no-seat"]) {
@@ -10756,6 +10995,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await handLinkWalk(context, size);
     await noteCloseWalk(context, size);
     await editorStillWalk(context, engine, size);
+    await splitPressWalk(context, engine, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

@@ -64254,3 +64254,60 @@ render reached the end. `store.latest()` now marks the render (`chatJumped`) and
 - **Older, not this round:** with the note focused, the first tap on Jump blurs it and the page
   moves under the finger, so that tap misses (on main too); `editorStillWalk` asserts it reaches no
   control and taps again where the pill now is.
+
+## A control acts only on a press that began on it (T-1900, 2026-12-18)
+
+**The cold reviews of T-1888.** On the phone page, when the layout moved between a finger going
+down and coming up, the browser's click landed on whatever was under the finger at the end: a
+hand's Send a note had grown under, sending a half-written answer the person never pressed, or
+Jump to latest where a withdrawn hand's Send had been. Five roads, each reproduced on fe5ccca7.
+
+**One guard for the page (`press.js`, wired once in `app.js`).** A pointer press records the
+controls under it: the one at its point and, for a touch, any within the contact's reported width
+and height (an engine may give a tap near a button to that button). A pointer's click (`detail`
+above 0) on a control not among them is dropped in the window's capture phase
+(`preventDefault` and `stopImmediatePropagation`), before any handler and with its default action
+(a link, a radio, a label's forward). Controls are buttons, links, `summary`, `select`, button-,
+checkbox- and radio-type inputs, their ARIA roles, and a label's control: every control on the
+page, those that write (a hand's answer, options and Send; Approve, Reject, Undo settings,
+Dismiss, Lower; the composer's Send, Stop, Take back; New ticket's File) and those that do not
+(Jump to latest, which road 5 reached). **Deliberately not covered:** a click with no pointer
+press before it (Enter, Space, a screen reader's activate, a script's `click()`), which the
+browser aims at the control itself; a press that began on a control and is released on it after
+it moved; what acts on other events than click (the hand chip's touch release, swipes, drags,
+keys); and fields, whose focus is not an action. A cancelled touch (a scroll) and a drag clear
+the press, and a press whose release brought no click is forgotten a second later: the first full
+matrix found that on WebKit a card's native drag (which makes no click) left its press standing,
+and the next click, opening a ticket, was refused (`edit` on the desktop; green with `dragstart`
+clearing it).
+
+**At the source: the pill is never charged to an open hand's editor** (`usableBottom` lost
+`pillCharge`). T-1888 had done this with the keyboard up; with it down the editor still gave up the
+pill's 56 px while the pill showed over messages there. "New words" is wider than "Jump to
+latest", so a burst made the pill reach Close's margin, the strip stopped being charged, and the
+note grew 56 px (roads 1 and 2). The editor now takes the room whether the pill shows or not, and
+where its controls stand in the pill's strip the pill hides over them (the person's rule) or, on a
+waiting page, is drawn over them, keyboard down as up. The stale comment at `coversHand` (the fade
+staying where the pill hides) now says the fade goes with it.
+
+**Refuted.** Hit-testing the press by its point alone: kept the contact sampling for WebKit,
+whose tap adjustment Playwright cannot emulate (on Chromium the press itself already goes to the
+adjusted control, so the walk's edge tap passes either way). A guard per writing button: the
+ticket asked for one place, and Jump needed it too. Comparing the click's target with the
+pointerdown's: a touch adjusted onto a button, or a re-rendered label inside one, would be
+refused.
+
+- **Checks:** `decision` flow `splitPressWalk` (phone, both engines), each road on its own page
+  after a dry run that finds where the change puts Send or the pill: (1) the keyboard down and
+  a twelve-reply burst at 768×700, 393×680 and 393×851 (where nothing moves but "New words" came up
+  under a press on blank space and took it); (2) one reply at 393×680; (3) a connection check at
+  393×851 with 430 px showing, the press on the note; (4) a connection check at 393×851, the
+  keyboard down; (5) the hand withdrawn and reworded under a press on its Send, scrolled into the
+  pill's strip. Each asserts the press began clear of any control (or on Send), what stood under
+  the finger at the release (Send, or the pill), zero writes, no control activated, the editor
+  open, and for roads 1 and 2 Send unmoved. On fe5ccca7 every road was red on Chromium (an
+  `answer_hand`, or Jump activated); with only the guard (main's geometry) every write and
+  activation check was green and only "Send unmoved" red. WebKit's mouse stand-in cannot split a
+  click (it goes to what both ends share), so there the walk proves the geometry and zero writes.
+  Then Enter and Space on Send, and on Chromium a 10 px touch centred 4 px under Send, each write
+  once. The full matrix and `node --test state.test.js assets.test.js` pass.
