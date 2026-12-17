@@ -63916,3 +63916,13 @@ invalidation. No stored fields, privileges or person editing controls changed.
 The two-turn `note-passage` rig passed on Codex Astra high. Each change sent an 18-character
 match. The second met the intervening local edit, read the current revision and succeeded
 with all three row changes intact.
+
+## gpt-6.3-astra is priced (T-1893, 2026-12-17)
+
+`OPENAI_PRICES` gained `gpt-6.3-astra` at $8.00 input, $0.40 cached, $40.00 output per million
+(short context), read 2026-12-17 from developers.openai.com/api/docs/pricing and the model's own
+page. The page also publishes a Fast table for it ($16 / $0.80 / $80), which the `:fast` double
+already gives. The two pages agree: the "$60" on the model page is the long-context output rate,
+not a conflict. Not priced, because the page lists no standard row: `gpt-6.3-sol` (no such
+model on the page), `gpt-6.2-terra`, `gpt-6.2-luna`; the `-healthcare` and `-law` ids are
+specialised configurations and stay unpriced. Refuted: copying 6.2's row without reading the page.

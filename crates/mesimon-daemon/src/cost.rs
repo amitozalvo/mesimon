@@ -1417,7 +1417,7 @@ mod tests {
         let start = mesimon_core::cost::GEMINI_4_RISE_MS / 3_600_000 - 5000;
         let mut row = TicketLedger::default();
         for h in start..start + 10000 {
-            for name in ["gemini-4-carbon-high", "claude-opus-5-5:fast", "gpt-6.3-astra"] {
+            for name in ["gemini-4-carbon-high", "claude-opus-5-5:fast", "gpt-6.2-luna"] {
                 row.hours
                     .entry(h)
                     .or_default()

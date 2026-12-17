@@ -104,11 +104,13 @@ const PRICES: &[(&str, Price)] = &[
 ];
 
 /// OpenAI's standard rates (developers.openai.com/api/docs/pricing, read
-/// 2026-11-21), short context (up to 272K input tokens), USD per million:
+/// 2026-11-21; gpt-6.3-astra and its Fast table read 2026-12-17 from that
+/// page and developers.openai.com/api/docs/models/gpt-6.3-astra), short context (up to 272K input tokens), USD per million:
 /// input, cached input, output. A longer prompt's rate is not reconstructed
 /// from hourly totals. A model the page does not list (GPT-6.2 Terra and
 /// Luna, 2026-11-21) is left unpriced.
 const OPENAI_PRICES: &[(&str, f64, f64, f64)] = &[
+    ("gpt-6.3-astra", 8.0, 0.40, 40.0),
     ("gpt-6.2-astra", 8.0, 0.40, 40.0),
     ("gpt-6.2-sol", 2.0, 0.10, 10.0),
     ("gpt-6-astra", 10.0, 1.0, 50.0),
@@ -727,6 +729,7 @@ mod tests {
     #[test]
     fn codex_models_use_verified_standard_prices_without_pricing_unknown_variants() {
         for (model, input, read, output) in [
+            ("gpt-6.3-astra", 8.0, 0.40, 40.0),
             ("gpt-6.2-astra", 8.0, 0.40, 40.0),
             ("gpt-6.2-sol", 2.0, 0.10, 10.0),
             ("gpt-6-astra", 10.0, 1.0, 50.0),
@@ -748,7 +751,14 @@ mod tests {
         }
         assert_eq!(price("gpt-6-astra:fast").unwrap().output, 100.0);
         assert_eq!(price("gpt-6.2-astra:fast").unwrap().output, 80.0, "the page's Fast table");
+        let fast = price("gpt-6.3-astra:fast").unwrap();
+        assert_eq!(
+            (fast.input, fast.read, fast.output),
+            (16.0, 0.80, 80.0),
+            "the page's Fast table"
+        );
         for unknown in [
+            "gpt-6.3-sol",
             "gpt-6.2-luna",
             "gpt-6.2-terra",
             "gpt-6.2-astra-law",
