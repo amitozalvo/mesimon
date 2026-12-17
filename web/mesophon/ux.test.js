@@ -9485,6 +9485,81 @@ async function handLinkWalk(context, size) {
   } finally { await page.close(); }
 }
 
+// The verifier's row 5(a) on T-1887 (T-1888): at the person's phone size,
+// 393×851, a decision's note open with the keyboard up, Close and Send are
+// each in view and each takes a real tap. The taller note put Close on the
+// pill's row and the pill took the tap; the pill now yields over a hand's
+// controls. At 380 visible Close was covered on main too.
+async function noteCloseWalk(context, size) {
+  if (size !== "phone") return;
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.setViewportSize({ width: 393, height: 851 });
+    await page.goto(origin + "/");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const lane = page.locator('#chat [data-hand="lane"]');
+    const note = lane.getByRole("textbox", { name: "Optional note" });
+    const send = lane.getByRole("button", { name: "Send", exact: true });
+    const close = lane.getByRole("button", { name: "Close", exact: true });
+    const keyboard = h => page.evaluate(h => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
+    const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+    await keyboard(851);
+    const sentence = "The release waits for the phone layout check, then the store review. ";
+    const words = bytes => sentence.repeat(10).slice(0, bytes);
+    const centre = async (loc) => { const b = await loc.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
+    const hit = (p) => page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y);
+      return el?.closest("#latest") ? "latest" : el?.closest("button")?.textContent.trim() || el?.tagName;
+    }, p);
+    // A tap taken before any button acts on it: where it lands.
+    const tapAt = async (p) => {
+      await page.evaluate(() => {
+        window.tapped = null;
+        addEventListener("click", (e) => { window.tapped = e.target.closest("#latest") ? "latest" : e.target.closest("button")?.textContent.trim() || e.target.tagName;
+          e.stopPropagation(); e.preventDefault(); }, { capture: true, once: true });
+      });
+      await page.touchscreen.tap(p.x, p.y);
+      return page.evaluate(() => window.tapped);
+    };
+    for (const shown of [430, 500, 380]) {
+      for (const bytes of [400, 512, 513]) {
+        const where = `${shown} visible, ${bytes} bytes`;
+        await lane.getByRole("button", { name: "Answer", exact: true }).click();
+        await lane.getByRole("radio", { name: "QA", exact: true }).check();
+        await note.fill(words(bytes));
+        await keyboard(shown);
+        await until(page, () => document.documentElement.dataset.keyboard === "up");
+        await settle();
+        await settle();
+        assert(await inView(send, "#chat"), `${where}: Send is in view`);
+        assert(await inView(close, "#chat"), `${where}: Close is in view`);
+        assert.equal(await hit(await centre(send)), "Send", `${where}: Send is Send's`);
+        assert.equal(await hit(await centre(close)), "Close", `${where}: Close is Close's`);
+        assert.equal(await send.isDisabled(), bytes > 512, `${where}: Send is ${bytes > 512 ? "off" : "on"}`);
+        if (bytes > 512) {
+          const before = await page.evaluate(() => fixture.decisionWrites?.length || 0);
+          const p = await centre(send);
+          await page.touchscreen.tap(p.x, p.y);
+          await settle();
+          assert.equal(await page.evaluate(() => fixture.decisionWrites?.length || 0), before, `${where}: a tap on Send that is off sends nothing`);
+        } else assert.equal(await tapAt(await centre(send)), "Send", `${where}: a real tap on Send is Send's`);
+        if (shown === 430 && bytes === 512) await page.screenshot({ path: path.join(output, "393x851-note-close-430.png"), clip: { x: 0, y: 0, width: 393, height: 430 }, animations: "disabled" });
+        const p = await centre(close);
+        await page.touchscreen.tap(p.x, p.y);
+        await until(page, () => !document.querySelector('#chat [data-hand="lane"] .decision-open'));
+        await page.evaluate(() => document.activeElement?.blur());
+        await keyboard(851);
+        await until(page, () => document.documentElement.dataset.keyboard !== "up");
+        await settle();
+      }
+    }
+  } finally { await page.close(); }
+}
+
 async function earlierCrownWalk(context, size) {
   const question = "was it merged and shipped already?";
   for (const scenario of ["wake", "clear", "no-seat"]) {
@@ -10515,8 +10590,9 @@ async function decisionFlow(browser, engine, size, viewport) {
     }
     const snapshot=f.snapshot.bind(f);
     f.snapshot=()=>({...snapshot(),theme:"blue",columns:["TODO","IN PROGRESS","REVIEW","DONE"]});
-    if (innerWidth===390) {
-      const visual=Object.assign(new EventTarget(),{width:390,height:844,pageTop:0,offsetTop:0});
+    // The phone, and the person's own phone (393×851, T-1888's noteCloseWalk).
+    if (innerWidth===390 || innerWidth===393) {
+      const visual=Object.assign(new EventTarget(),{width:innerWidth,height:innerHeight,pageTop:0,offsetTop:0});
       Object.defineProperty(window,"visualViewport",{value:visual,configurable:true});
     }
   });
@@ -10547,6 +10623,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await fadeFitsWalk(context, size);
     await strandedPageWalk(context, size);
     await handLinkWalk(context, size);
+    await noteCloseWalk(context, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

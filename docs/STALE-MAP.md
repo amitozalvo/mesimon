@@ -64179,3 +64179,30 @@ word, so a conversation that fit after the keyboard closed had its last reply fa
   below the box) now asserts the pill over the box and taking no room. T-1869's `scroll` S0 (a
   reader's unheard scroll shows the pill) is unchanged and still means it: `data-more` is read in
   the render it races.
+
+### T-1888 stacked on T-1887 (2026-12-17): one usable bottom, Close in reach
+
+**The verifier's row 5(a) on T-1887.** At the person's phone size, 393×851, with the keyboard
+leaving 430 px, a decision's taller note field put Close on the pill's row: `elementFromPoint`
+there was Jump to latest and a tap never closed the hand. Neither ticket merges alone: this one
+hides the pill over a hand's controls, T-1887 grows the note.
+
+**One usable bottom.** T-1887's `noteRoom` (the note's cap) and this ticket's `holdDecision` cut
+measured the conversation's foot each their own way. Both now read `usableBottom`: what the person
+sees of the box, clipped to the visual viewport, less the pill's 56 px only while the pill will
+show over what is placed there (`pillCharge`), so it is charged once. A page waiting keeps the pill
+and is charged. Otherwise, with the keyboard up the pill yields: the editor takes the room and the
+pill hides over its controls (the person's choice); with the keyboard down it is charged while it
+shows.
+
+**Close in reach.** With the pill yielding, the field took the room the pill's cut had left and
+pushed Close under the box's foot (427 px against a foot at 418). `noteRoom` now also leaves the
+editor's rows under the count and Send (Close) and `holdDecision` holds the editor's foot where it
+fits with the fields, else the fields' own, as T-1887 gave the fields priority. At 380 px visible
+Close was covered on main too; the same rule reaches it.
+
+- **Checks:** `decision` flow `noteCloseWalk` (phone): 393×851, the keyboard leaving 430, 500 and
+  380 px, notes of 400, 512 and 513 bytes: Send and Close each in view (T-1887's `inView`) and each
+  the topmost thing at its centre; a real tap on Send is Send's (at 513 it is off and a tap sends
+  nothing); a real tap on Close closes the hand. Both engines. The decision fixture's fake visual
+  viewport now also covers a 393-wide page.

@@ -1070,21 +1070,20 @@ function Thinking({ text, held, scope }) {
 }
 
 // The note's room in the chat (T-1887 review): what the chat shows, the
-// keyboard up included, less the count and Send beside it, so holdDecision
-// can keep the whole confirmation in view.
+// keyboard up included, less the count and Send beside it and the editor's
+// rows under them (Close, T-1888), so holdDecision can keep the whole
+// confirmation and Close in view.
 function noteRoom(el) {
   const chat = el.closest("#chat");
   const controls = el.closest(".decision-confirm-controls");
   if (!chat || !controls) return;
   const box = chat.getBoundingClientRect();
-  const view = window.visualViewport;
-  const bottom = Math.min(box.bottom, view ? view.offsetTop + view.height : box.bottom);
-  return bottom - box.top - (controls.getBoundingClientRect().height - el.offsetHeight) - 8;
+  const under = editorFoot(controls) - controls.getBoundingClientRect().bottom;
+  return usableBottom(chat) - box.top - (controls.getBoundingClientRect().height - el.offsetHeight) - under - 8;
 }
+// Where an open hand's editor ends: its last row, Close among them.
+const editorFoot = (inside) => (inside.closest(".decision-open") || inside).getBoundingClientRect().bottom;
 
-// While choosing or writing, keep the question through Send in the chat.
-// Include the heading and Close if there is room. In a smaller box the
-// confirmation controls take priority, including when the keyboard rises.
 // Whether there is more below (T-1888): Jump to latest and the fade under
 // it show only then (style.css), whatever the store's word on following,
 // which this never changes. Below is what the box can still scroll to, a
@@ -1100,7 +1099,9 @@ function markMore(node, entry, live) {
   // A page waiting behind Jump (T-1599's held tail) keeps the pill: it is
   // the only way to those words, scroll range or none (the crown's reading
   // of the person's choice, T-1888 round 3).
-  const covers = String(more === "true" && !entry.chatPendingTail && coversHand(node));
+  const waiting = String(!!entry.chatPendingTail);
+  if (node.dataset.waiting !== waiting) node.dataset.waiting = waiting;
+  const covers = String(more === "true" && waiting !== "true" && coversHand(node));
   if (node.dataset.covers !== covers) node.dataset.covers = covers;
 }
 
@@ -1125,9 +1126,31 @@ function coversHand(node) {
   }
   return false;
 }
-const pillOver = chat => chat.dataset.more === "true" && chat.dataset.covers !== "true" &&
-  !!chat.parentElement?.querySelector(":scope > #latest:not([hidden])");
 
+// The conversation's usable foot (T-1887, T-1888): what the person sees of
+// the box, clipped to the visual viewport so the keyboard counts, less the
+// pill's strip only while the pill will show over what is placed there. One
+// bottom for the note's room and for holding the editor in view, so the
+// pill is charged once. A page waiting keeps the pill (`markMore`): it is
+// charged. Otherwise, with the keyboard up the pill yields: the editor takes
+// the room, and over its controls the pill hides (the person's choice).
+// With the keyboard down it is charged while it shows.
+function usableBottom(chat) {
+  const box = chat.getBoundingClientRect();
+  const view = window.visualViewport;
+  const seen = Math.min(box.bottom, view ? view.offsetTop + view.height : box.bottom);
+  return seen - pillCharge(chat);
+}
+function pillCharge(chat) {
+  if (chat.dataset.more !== "true" || !chat.parentElement?.querySelector(":scope > #latest:not([hidden])")) return 0;
+  if (chat.dataset.waiting === "true") return PILL_CUT;
+  if (document.documentElement.dataset.keyboard === "up") return 0;
+  return chat.dataset.covers === "true" ? 0 : PILL_CUT;
+}
+
+// While choosing or writing, keep the question through Send in the chat.
+// Include the heading and Close if there is room. In a smaller box the
+// confirmation controls take priority, including when the keyboard rises.
 function holdDecision(chat) {
   if (!chat) return;
   const editor = document.activeElement?.closest(".decision-open");
@@ -1138,16 +1161,17 @@ function holdDecision(chat) {
     if (chat.dataset.readingPastEditor) return;
     const row = editor.closest("[data-hand]");
     const rect = chat.getBoundingClientRect();
-    // Jump to latest is drawn over the box's foot (T-1888): the field and
-    // its Send are held above it while it shows.
-    const cut = pillOver(chat) ? PILL_CUT : 0;
-    const box = { top: rect.top, bottom: rect.bottom - cut, height: rect.height - cut };
+    const foot = usableBottom(chat);
+    const box = { top: rect.top, bottom: foot, height: foot - rect.top };
     const hand = row.getBoundingClientRect();
     const question = row.querySelector(".chat-hand-body").getBoundingClientRect();
     const fields = controls.getBoundingClientRect();
     let top = hand.top, bottom = hand.bottom;
     if (hand.height > box.height) {
-      bottom = fields.bottom;
+      // The editor's foot (Close, T-1888) where the box holds it with the
+      // fields, else the fields' own.
+      const foot = editorFoot(controls);
+      bottom = foot - fields.top <= box.height ? foot : fields.bottom;
       top = bottom - question.top <= box.height ? question.top : fields.top;
     }
     if (top < box.top) chat.scrollTop += Math.floor(top - box.top);
