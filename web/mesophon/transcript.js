@@ -1097,17 +1097,22 @@ function markMore(node, entry, live) {
   const more = String(node.scrollHeight - node.clientHeight - node.scrollTop > 2 || !!entry.chatPendingTail ||
     ((!live || !!entry.chatAway) && entry.chatFollowing === false));
   if (node.dataset.more !== more) node.dataset.more = more;
-  const covers = String(more === "true" && coversHand(node));
+  // A page waiting behind Jump (T-1599's held tail) keeps the pill: it is
+  // the only way to those words, scroll range or none (the crown's reading
+  // of the person's choice, T-1888 round 3).
+  const covers = String(more === "true" && !entry.chatPendingTail && coversHand(node));
   if (node.dataset.covers !== covers) node.dataset.covers = covers;
 }
 
 // What on a hand can be tapped (T-1888): its buttons, fields, options and
-// links. Rows, pictures and code are not.
-const HAND_CONTROLS = "[data-hand] :is(button, input, textarea, select, a[href], label)";
+// links, on every hand row, a recorded `raise_hand` with no board hand (no
+// `data-hand`) included. Message rows, pictures and code are not.
+const HAND_CONTROLS = ".chat-hand :is(button, input, textarea, select, a[href], label)";
 
 // Whether Jump to latest would stand over one of a hand's controls (T-1888,
 // the person's choice over moving the pill aside or leaving it): then it is
-// hidden (style.css), never moved, and the fade alone says there is more.
+// hidden (style.css), never moved, and the fade alone says there is more,
+// unless a page waits behind it (`markMore`).
 // The pill is hidden by `visibility`, so its place is still read.
 function coversHand(node) {
   const pill = node.parentElement?.querySelector(":scope > #latest:not([hidden])");

@@ -64118,16 +64118,24 @@ that fits once the keyboard is down, has nothing below: no pill, no fade over th
 left the pill over a control (a tap on a covered Send was Jump's; Answer, options, Clarify, Close
 and a proposal's buttons had no protection). The person chose "Hide the pill over a hand's
 buttons", over moving the pill aside or leaving it. `markMore` also marks `data-covers`
-(`coversHand`) when any tappable thing on a hand (`[data-hand]` buttons, fields, options, links,
-labels) stands in the pill's own rect, 4 px of slop, read on the same render, scroll and resize;
+(`coversHand`) when any tappable thing on a hand (buttons, fields, options, links and labels in any
+`.chat-hand`, a recorded `raise_hand` with no board hand and so no `data-hand` included) stands in
+the pill's own rect, 4 px of slop, read on the same render, scroll and resize;
 the pill is then `visibility: hidden`, so its place is still read, nothing lays out again and no row
 moves. It comes back once no hand control is in its strip. The fade stays whenever there is more
 below, pill or not: then it is the only sign of more. Message rows, pictures and code keep the pill
 over them. **New words while it hides:** nothing else in the page tells of them (`chatUnread` only
 changes the pill's words, `detail.js`; the hands bar is hands, the header is the ticket), so the
 plainest road: the pill shows "New words" whenever it covers no control, and otherwise the fade
-says there is more. No new indicator. A page waiting below a hand pinned at the end with its
-controls in the strip is reached by scrolling up a little, which brings the pill back.
+says there is more. No new indicator. **A page waiting always keeps the pill (the crown's reading of
+the person's choice; the person may overrule it).** The person chose hiding for the plain "Jump to
+latest" state, where scrolling is the other way down. When a page of new words waits behind Jump
+(T-1599's held tail), the pill is the only way to it: Astra's round-2 review stranded one on both
+engines, a conversation that fit once the keyboard closed (no scroll range), "New words" over a
+proposal's Dismiss or an open question's Close, hidden, and wheel up and down moving nothing. So the
+pill hides only while the strip covers a hand's control **and** no page waits; showing "New words"
+there is what the page did before this ticket. One condition, no scroll-range test, no new
+indicator.
 **A press on an editor's button keeps the focus where it is.** With the pill gone from over Send,
 the walk's real click on Send missed on Chromium: the press moved the focus onto the button, focus
 entering the answer held the whole hand in view (`resumeEditor` → `holdDecision`), and Send moved
@@ -64140,7 +64148,9 @@ the resize: the box would still change height under the reader, and the person's
 pill takes no space. A gradient overlay in a surface colour: the conversation sits on different
 surfaces by layout and theme; the mask needs none. Hiding the pill whenever the box is at its end:
 T-1599's `scroll` S1 went red on every cell (the reader clamped to the end while the connection is
-checked still has the live rows below). Hiding it only for a hand pinned at the end (round 1,
+checked still has the live rows below). **Known and older:** with the question fixture, the reviewer's answer open and the keyboard at
+345 px, two replies arriving leave no pill, no fade and Close in the strip, the same on 1098347d
+(before this ticket): recorded for the Remote Control walk, not this change. Hiding it only for a hand pinned at the end (round 1,
 `data-held-end`): Astra's review found a page waiting below a pinned hand (more written than a page
 holds) left behind a hidden Jump with no other way to it, and the fade still following the store's
 word, so a conversation that fit after the keyboard closed had its last reply faded.
@@ -64152,6 +64162,14 @@ word, so a conversation that fit after the keyboard closed had its last reply fa
   real tap (touch on the phone, a click on the desktop) land on Send, also with the note focused by a
   real tap; Send scrolled out: the pill is back; only messages in the strip: the pill shows and a
   real tap on it goes to the end; a new row at the tail followed with no pill or fade.
+  `strandedPageWalk` (round 3, phone, Astra's fixture: a prompt of "Check it. " ×14, the keyboard
+  at 345 px, the chip pressed to the reviewer, the keyboard down, the conversation fitting, twelve
+  replies): the proposal variant ending on "Dismiss (ends undo)" and the question variant ending on
+  the open answer's Close each keep "New words" over that control, and a tap shows Burst 11. Its
+  preconditions are asserted (no scroll range, the pill's rect over the control). `handLinkWalk`
+  (round 3, phone): a recorded `raise_hand` whose words are a link, its foot 23 px over the box's,
+  hides the pill, and a real tap 20 px inside its right edge is the link's. Red on 423889e5 on both
+  engines, both green after; desktop's wider column never puts that link under the pill.
   `pinnedBurstWalk` (round 2, B1): a real wheel 800 px up, the bar's newer step pins the last hand
   at the end, twelve replies in one update leave a page waiting; Jump shows "New words", and a tap
   shows Burst 11 at the end. `fadeFitsWalk` (round 2, B2, phone): the keyboard closed under a reader

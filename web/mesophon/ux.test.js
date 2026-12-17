@@ -9374,6 +9374,117 @@ async function fadeFitsWalk(context, size) {
   } finally { await page.close(); }
 }
 
+// A page of new words waiting while the pill's strip holds a hand's control
+// (T-1888 review round 2, Astra's fixture): the pill hides over a hand's
+// control only while nothing waits; with a page waiting it is the only way
+// to it (no scroll range here), so it shows and a tap shows the newest. The
+// crown's reading of the person's choice.
+async function strandedPageWalk(context, size) {
+  if (size !== "phone") return;
+  for (const variant of ["proposal", "question"]) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      await page.goto(origin + "/?answer=question&pill&stranded=" + variant);
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await column.count()) await column.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      // An applied proposal is no hand waiting, and the question variant
+      // has two hands: the bar counts two.
+      await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/2");
+      const chat = page.locator("#chat"), jump = page.locator("#latest");
+      const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+      if (variant === "proposal") await page.locator('#chat [data-hand="record"]').getByRole("button", { name: "Dismiss (ends undo)", exact: true }).waitFor();
+      else await page.locator('#chat [data-hand="reviewer"]').getByRole("button", { name: "Answer", exact: true }).click();
+      const resize = h => page.evaluate(h => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
+      await page.locator("#prompt").focus();
+      await resize(345);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      const reviewer = "What should I verify on the phone?";
+      // Astra's three presses; with two hands, on until the reviewer.
+      const words = () => page.locator(".hand-bar-words").textContent();
+      for (let i = 0; i < 3 || (i < 5 && await words() !== reviewer); i++) {
+        await page.locator("#hand-chip").click();
+        await settle();
+      }
+      assert.equal(await page.locator(".hand-bar-words").textContent(), "What should I verify on the phone?", `${variant}: the chip ended on the reviewer`);
+      await page.evaluate(() => document.activeElement?.blur());
+      await resize(844);
+      await until(page, () => document.documentElement.dataset.keyboard !== "up");
+      await settle();
+      const last = variant === "proposal" ? "Dismiss" : "Close";
+      const range = await chat.evaluate(n => n.scrollHeight - n.clientHeight);
+      assert(range <= 2, `${variant}: the conversation fits (${range})`);
+      await page.evaluate(() => {
+        fixture.transcript.push(...Array.from({ length: 12 }, (_, i) => ({ at: 300 + i * 10, ms: Date.now(), kind: "reply", text: `Burst ${i}` })));
+        fixture.update();
+      });
+      await until(page, () => document.querySelector("#latest span")?.textContent === "New words · Jump to latest");
+      await settle();
+      // The case means it: the pill stands over the hand's last control.
+      const over = await page.evaluate(last => {
+        const p = document.querySelector("#latest").getBoundingClientRect();
+        const b = [...document.querySelectorAll("#chat .chat-hand button")].find(el => el.textContent.trim().startsWith(last)).getBoundingClientRect();
+        return b.right > p.left && b.left < p.right && b.bottom > p.top && b.top < p.bottom;
+      }, last);
+      assert(over, `${variant}: "New words" stands over ${last}`);
+      assert(await jump.evaluate(el => getComputedStyle(el).visibility === "visible"), `${variant}: a waiting page keeps the pill over ${last}`);
+      const b = await jump.boundingBox();
+      await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+      await until(page, () => document.querySelector("#chat").textContent.includes("Burst 11"));
+      await settle();
+      assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop < 24), `${variant}: the tap shows the newest`);
+    } finally { await page.close(); }
+  }
+}
+
+// A hand row with no board hand (T-1888 review round 2): a recorded
+// raise_hand drawn as "Raised hand", its words a link. The link is a hand's
+// control: in the strip the pill hides and a tap there is the link's. At
+// the phone's width, where the link reaches under the pill (Astra's case).
+async function handLinkWalk(context, size) {
+  if (size !== "phone") return;
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(origin + "/?answer=question&pill&linkhand");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    await page.locator('#chat [data-hand="reviewer"]').getByRole("button", { name: "Answer", exact: true }).click();
+    const chat = page.locator("#chat"), jump = page.locator("#latest");
+    const link = chat.locator(".chat-hand:not([data-hand]) a[href]");
+    await link.waitFor();
+    const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+    await chat.evaluate(n => {
+      const a = n.querySelector(".chat-hand:not([data-hand]) a[href]");
+      n.scrollTop += a.getBoundingClientRect().bottom - (n.getBoundingClientRect().bottom - 23);
+      n.dispatchEvent(new WheelEvent("wheel"));
+    });
+    await settle();
+    await settle();
+    const under = await page.evaluate(() => {
+      const a = document.querySelector("#chat .chat-hand:not([data-hand]) a[href]").getBoundingClientRect();
+      const p = document.querySelector("#latest").getBoundingClientRect();
+      return a.right - 20 > p.left && a.bottom > p.top;
+    });
+    assert(under, "the link reaches under the pill's place");
+    assert(!(await jump.evaluate(el => !!el.getClientRects().length && getComputedStyle(el).visibility === "visible")), "the pill hides over a recorded hand's link");
+    const r = await link.boundingBox();
+    const x = r.x + r.width - 20, y = r.y + r.height / 2;
+    await page.evaluate(() => {
+      window.tapped = null;
+      addEventListener("click", (e) => { window.tapped = e.target.closest("#latest") ? "latest" : e.target.closest("a")?.href || e.target.tagName; e.stopPropagation(); e.preventDefault(); }, { capture: true, once: true });
+    });
+    if (size === "phone") await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+    assert.equal(await page.evaluate(() => window.tapped), "https://example.org/review/long-path", "a tap on the hand's link is the link's");
+  } finally { await page.close(); }
+}
+
 async function earlierCrownWalk(context, size) {
   const question = "was it merged and shipped already?";
   for (const scenario of ["wake", "clear", "no-seat"]) {
@@ -10246,6 +10357,29 @@ async function decisionFlow(browser, engine, size, viewport) {
         kind:i%2 ? "reply":"prompt",text:"Pass "+(i+1)+". "+"The phone check reads the conversation through to its end. ".repeat(4)}));
       // Its decision answers with options, Send at the right (T-1888).
       if (new URLSearchParams(location.search).has("pill")) f.handDetails.lane = {options:f.decisionOptions,recommend:"QA",why:"QA adds a second reader."};
+      // A page stranded behind a hidden pill (T-1888 review round 2): a
+      // conversation that fits once the keyboard is down, its last hand's
+      // control in the strip. The proposal variant ends on Dismiss, the
+      // question variant on the open answer's Close.
+      const stranded = new URLSearchParams(location.search).get("stranded");
+      if (stranded) {
+        f.transcript = [{...f.transcript[0], text:"Check it. ".repeat(14)}];
+        if (stranded === "proposal") {
+          f.features.push("proposal_decisions_v1");
+          Object.assign(t.person_hands[2], {reason:"Set up a QA lane before DONE", setup:true, kind:"change", status:"delivered",
+            waits:false, action:"", actions:[], revision:3, option:"Approved: Set up a QA lane before DONE. Applied all 6 changes.",
+            can_undo_proposal:true, undo_busy:false, can_dismiss_proposal:true});
+        }
+        // The open question is the last hand: its Close ends the conversation.
+        if (stranded === "question") { t.person_hands.splice(2, 1); t.hand.more = 1; }
+      }
+      // A recorded raise_hand with no board hand (T-1888 review round 2): a
+      // hand row with a link and no `data-hand`.
+      if (new URLSearchParams(location.search).has("linkhand")) {
+        const at = f.transcript.at(-4);
+        f.transcript.splice(-4, 1, {...at, kind:"tool", text:"mcp__mesimon__raise_hand"},
+          {...at, kind:"reply", text:"See https://example.org/review/long-path"});
+      }
       // The owner's hand (T-1785): words that hold a path no line can break.
       if (new URLSearchParams(location.search).has("long-path")) {
         target.reason = "Local stack now runs without the v1 key: your step, move backend-monolith.json out of the workspace";
@@ -10411,6 +10545,8 @@ async function decisionFlow(browser, engine, size, viewport) {
     await pillOverWalk(context, size);
     await pinnedBurstWalk(context, size);
     await fadeFitsWalk(context, size);
+    await strandedPageWalk(context, size);
+    await handLinkWalk(context, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);
