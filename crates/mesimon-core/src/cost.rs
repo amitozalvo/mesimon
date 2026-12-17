@@ -484,6 +484,15 @@ impl BoardCost {
     }
 }
 
+/// Sparse UTC hours. USD covers only priced tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct CostHour {
+    pub hour: u64,
+    pub usd: f64,
+    pub tokens: u64,
+    pub unpriced: u64,
+}
+
 /// One ticket's account, as the snapshot carries it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TicketCost {

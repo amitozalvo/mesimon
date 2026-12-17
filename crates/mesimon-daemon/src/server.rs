@@ -4508,6 +4508,59 @@ enum Reading<'a> {
 }
 
 impl Daemon {
+    fn local_resource(&self, command: &Command) -> Resource {
+        // Reading a pane IS reading the session, and the chokepoint should
+        // say so: `authorize` denies an agent `Resource::Session` outright,
+        // and naming the resource here is what makes that rule reachable
+        // rather than merely true.
+        match command {
+            Command::ImportTicket { column, .. } | Command::CreateTicketWithNote { column, .. } => Resource::Column { name: column.clone() },
+            Command::ReadAttachment { ticket, .. } | Command::SaveNoteWithAttachments { ticket, .. } => Resource::Ticket { id: *ticket },
+            Command::ReviewPlan { session, .. } | Command::ShareShell { session, .. }
+            | Command::ShellCapture { session }
+            | Command::ConfirmCloseShell { session, .. }
+            | Command::PaneTail { session, .. } => Resource::Session { id: *session },
+            // Same rule as the line above, for the pane the user is inside
+            // (T-299). `Board` where nothing is focused: there is no session
+            // to name and the command answers `None` anyway.
+            Command::FocusQuiet => match self.focus_held() {
+                Some(Focus::Session(id)) => Resource::Session { id },
+                _ => Resource::Board,
+            },
+            // Typing into a pane is changing the session, and the chokepoint
+            // should say which one. `Board` when there is no target: the
+            // command is about to refuse anyway, and inventing a session id
+            // to authorize against would be the wrong kind of tidy.
+            Command::PromptSession { recipient: Some(dest), .. } => Resource::Session { id: dest.session },
+            Command::PromptSession { ticket, .. } => match self.prompt_target(*ticket) {
+                Some(id) => Resource::Session { id },
+                None => Resource::Board,
+            },
+            // A column's worth of panes (T-378): the column is the resource
+            // the chokepoint hears, the way an import into one is.
+            Command::PromptColumn { column, .. } => Resource::Column { name: column.clone() },
+            // A note is the ticket's: the first local commands to name the
+            // precise resource, which is what `authorize` was built to hear.
+            Command::DuplicateTicket { id: ticket }
+            | Command::TicketCostHistory { ticket }
+            | Command::ReadNote { ticket, .. }
+            | Command::WriteNote { ticket, .. }
+            | Command::NoteToAgent { ticket, .. }
+            // Growing a ticket a shell is changing the ticket (T-366).
+            | Command::AdoptTerminal { ticket, .. }
+            // A hand lowered is one ticket's (phase 1).
+            | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
+            // A crown's proposal is one ticket's hand (T-1573).
+            Command::ReadProposal { ticket, .. }
+            | Command::SetProposalSkips { ticket, .. }
+            | Command::ApplyProposal { ticket, .. }
+            | Command::RejectProposal { ticket, .. }
+            | Command::DismissProposal { ticket, .. }
+            | Command::UndoProposal { ticket, .. } => Resource::Ticket { id: *ticket },
+            _ => Resource::Board,
+        }
+    }
+
     fn handle(&mut self, env: Envelope, stream: &Arc<Mutex<UnixStream>>) -> Response {
         // The agent tier is a separate path, deliberately (T-84). Sharing the
         // local dispatch would mean every arm below carries an implicit "and
@@ -4553,55 +4606,7 @@ impl Daemon {
         // allows. What a command IS — read or mutate, logged or not, about
         // which ticket — is `Command::meta`, one exhaustive table in core.
         let meta = env.command.meta();
-        // Reading a pane IS reading the session, and the chokepoint should
-        // say so: `authorize` denies an agent `Resource::Session` outright,
-        // and naming the resource here is what makes that rule reachable
-        // rather than merely true.
-        let resource = match &env.command {
-            Command::ImportTicket { column, .. } | Command::CreateTicketWithNote { column, .. } => Resource::Column { name: column.clone() },
-            Command::ReadAttachment { ticket, .. } | Command::SaveNoteWithAttachments { ticket, .. } => Resource::Ticket { id: *ticket },
-            Command::ReviewPlan { session, .. } | Command::ShareShell { session, .. }
-            | Command::ShellCapture { session }
-            | Command::ConfirmCloseShell { session, .. }
-            | Command::PaneTail { session, .. } => Resource::Session { id: *session },
-            // Same rule as the line above, for the pane the user is inside
-            // (T-299). `Board` where nothing is focused: there is no session
-            // to name and the command answers `None` anyway.
-            Command::FocusQuiet => match self.focus_held() {
-                Some(Focus::Session(id)) => Resource::Session { id },
-                _ => Resource::Board,
-            },
-            // Typing into a pane is changing the session, and the chokepoint
-            // should say which one. `Board` when there is no target: the
-            // command is about to refuse anyway, and inventing a session id
-            // to authorize against would be the wrong kind of tidy.
-            Command::PromptSession { recipient: Some(dest), .. } => Resource::Session { id: dest.session },
-            Command::PromptSession { ticket, .. } => match self.prompt_target(*ticket) {
-                Some(id) => Resource::Session { id },
-                None => Resource::Board,
-            },
-            // A column's worth of panes (T-378): the column is the resource
-            // the chokepoint hears, the way an import into one is.
-            Command::PromptColumn { column, .. } => Resource::Column { name: column.clone() },
-            // A note is the ticket's: the first local commands to name the
-            // precise resource, which is what `authorize` was built to hear.
-            Command::DuplicateTicket { id: ticket }
-            | Command::ReadNote { ticket, .. }
-            | Command::WriteNote { ticket, .. }
-            | Command::NoteToAgent { ticket, .. }
-            // Growing a ticket a shell is changing the ticket (T-366).
-            | Command::AdoptTerminal { ticket, .. }
-            // A hand lowered is one ticket's (phase 1).
-            | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
-            // A crown's proposal is one ticket's hand (T-1573).
-            Command::ReadProposal { ticket, .. }
-            | Command::SetProposalSkips { ticket, .. }
-            | Command::ApplyProposal { ticket, .. }
-            | Command::RejectProposal { ticket, .. }
-            | Command::DismissProposal { ticket, .. }
-            | Command::UndoProposal { ticket, .. } => Resource::Ticket { id: *ticket },
-            _ => Resource::Board,
-        };
+        let resource = self.local_resource(&env.command);
         if let Decision::Deny { reason } = authorize(&env.principal, &meta.action, &resource) {
             return Response::Err { message: format!("denied: {reason}") };
         }
@@ -4792,6 +4797,16 @@ impl Daemon {
             Command::ReadNote { ticket, note } => self.read_note(ticket, note),
             Command::ReadCrownDoc { scope } => self.read_crown_doc(scope),
             Command::ReadNotes { notes } => self.read_notes(&notes),
+            Command::TicketCostHistory { ticket } => {
+                if !matches!(env.principal, Principal::Local) || self.costs_barred {
+                    Response::Err { message: "cost history unavailable".into() }
+                } else if self.board.ticket(ticket).is_none() {
+                    no_such_ticket()
+                } else {
+                    let (total, hours) = self.costs.history(ticket, now_ms());
+                    Response::CostHistory { ticket, total, hours }
+                }
+            }
             Command::TicketSessions { ticket } => self.ticket_sessions(ticket),
             Command::ArchivedTickets => self.archived_tickets(),
             Command::ReadPrPreview { identity, start } => {
@@ -28885,6 +28900,16 @@ mod cost_scan_tests {
             })
         )
         .unwrap();
+    }
+
+    #[test]
+    fn cost_history_authorizes_the_named_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let (d, _, _) = daemon(dir.path());
+        let ticket = d.board.sessions[0].ticket;
+        assert!(
+            matches!(d.local_resource(&Command::TicketCostHistory { ticket }), Resource::Ticket { id } if id == ticket)
+        );
     }
 
     #[test]

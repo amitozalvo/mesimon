@@ -620,6 +620,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ticket: Option<ulid::Ulid>,
     },
+    TicketCostHistory {
+        ticket: ulid::Ulid,
+    },
     /// The sessions, cost and worktree for one ticket. The page and picker
     /// preview request these details when showing an archived ticket.
     TicketSessions {
@@ -2001,6 +2004,7 @@ impl Command {
             | ReadNote { .. }
             | ReadCrownDoc { .. }
             | ReadNotes { .. }
+            | TicketCostHistory { .. }
             | TicketSessions { .. }
             | ArchivedTickets
             | ReadPrPreview { .. }
@@ -2744,6 +2748,11 @@ pub enum Response {
     /// AgentListBoard's answer.
     AgentBoard {
         board: AgentBoardView,
+    },
+    CostHistory {
+        ticket: ulid::Ulid,
+        total: Option<crate::cost::TicketCost>,
+        hours: Vec<crate::cost::CostHour>,
     },
     /// The records and details for a single ticket, read on demand.
     Sessions {

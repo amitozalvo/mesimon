@@ -140,6 +140,14 @@ fn two_turns(name: &str, road: &str) -> Option<(Harness, u64, Usage, Road)> {
         std::fs::read_to_string(&file).is_ok_and(|t| t.contains(&format!("\"offset\":{len}")))
     });
     let (tokens, usage) = snapshot(&mut c);
+    let Response::CostHistory { ticket: id, total: Some(total), hours } =
+        c.request(Command::TicketCostHistory { ticket })
+    else {
+        panic!("missing cost history")
+    };
+    assert_eq!(id, ticket);
+    assert_eq!(total.tokens, tokens);
+    assert_eq!(hours.iter().map(|h| h.tokens).sum::<u64>(), tokens);
     Some((h, tokens, usage, road_of))
 }
 

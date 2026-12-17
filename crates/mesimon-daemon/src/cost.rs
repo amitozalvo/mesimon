@@ -600,6 +600,39 @@ impl Ledger {
         Some((path.as_str(), cursor))
     }
 
+    /// One immutable read of the ticket, using the snapshot's rate cache keys.
+    pub(crate) fn history(
+        &self,
+        ticket: ulid::Ulid,
+        now_ms: u64,
+    ) -> (Option<TicketCost>, Vec<mesimon_core::cost::CostHour>) {
+        use mesimon_core::cost::{price_at, rate_epoch, CostHour};
+        let Some(t) = self.tickets.get(&ticket) else { return (None, Vec::new()) };
+        let mut prices = HashMap::new();
+        let mut total = TicketCost { ticket, ..Default::default() };
+        let mut hours = Vec::with_capacity(t.hours.len());
+        for (&hour, models) in &t.hours {
+            let at = hour.saturating_mul(3_600_000);
+            let mut bucket = TicketCost::default();
+            for (model, tokens) in models {
+                let price = prices
+                    .entry((model.as_str(), rate_epoch(model, at)))
+                    .or_insert_with(|| price_at(model, at));
+                total.fold_at(price.as_ref(), tokens, hour, now_ms);
+                bucket.fold_at(price.as_ref(), tokens, hour, now_ms);
+            }
+            if bucket.tokens > 0 {
+                hours.push(CostHour {
+                    hour,
+                    usd: bucket.usd,
+                    tokens: bucket.tokens,
+                    unpriced: bucket.unpriced,
+                });
+            }
+        }
+        (Some(total), hours)
+    }
+
     /// One ticket's account as of `now_ms` (T-969): the snapshot's figure
     /// and its tokens by kind, or `None` with nothing counted.
     pub fn account(&self, ticket: ulid::Ulid, now_ms: u64) -> Option<(TicketCost, Tokens)> {
@@ -1376,6 +1409,30 @@ mod tests {
     use super::*;
 
     const NOW: u64 = 1_790_870_640_000;
+
+    #[test]
+    fn history_conserves_the_account_across_rates_and_sparse_hours() {
+        let mut ledger = Ledger::default();
+        let ticket = ulid::Ulid(1);
+        let start = mesimon_core::cost::GEMINI_4_RISE_MS / 3_600_000 - 5000;
+        let mut row = TicketLedger::default();
+        for h in start..start + 10000 {
+            for name in ["gemini-4-carbon-high", "claude-opus-5-5:fast", "gpt-6.3-astra"] {
+                row.hours
+                    .entry(h)
+                    .or_default()
+                    .insert(name.into(), Tokens { input: 10, write_1h: 5, ..Default::default() });
+            }
+        }
+        row.hours.entry(1).or_default();
+        ledger.tickets.insert(ticket, Arc::new(row));
+        let (total, hours) = ledger.history(ticket, 0);
+        assert_eq!(total, ledger.account(ticket, 0).map(|x| x.0));
+        assert_eq!(hours.len(), 10000);
+        assert!(hours[4999].usd < hours[5000].usd);
+        assert_eq!(hours.iter().map(|h| h.unpriced).sum::<u64>(), 150000);
+        assert!((hours.iter().map(|h| h.usd).sum::<f64>() - total.unwrap().usd).abs() < 1e-9);
+    }
 
     fn line(id: &str, out: u64) -> String {
         format!(
