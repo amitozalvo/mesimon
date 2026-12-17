@@ -1,0 +1,14 @@
++- COST ∙ T-2 ---------------------------------------+
+|  ticket  $18.00   6.0M tokens            estimate  |
+|  Hour ∙ Thu 17 Dec ∙ * so far           day $0.00  |
+|                                                    |
+|    $6  . . . . . . . . . . . . . . . . . . . . .   |
+|    $4  . . .        no usage today         . . .   |
+|               k  last usage ∙ Sun 13 Dec           |
+|    $2  . . . . . . . . . . . . . . . . . . . . .   |
+|    $0                                              |
+|               00    06    12    18   23            |
+|                                  ^*                |
+|                                                    |
+|  17 Dec 18:00 *                 no recorded usage  |
++-------- hl hour ∙ jk day ∙ tab period ∙ esc close -+

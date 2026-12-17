@@ -929,6 +929,23 @@ pub(super) fn hint_spans(
     spell(items, ink, budget, false, ctx.shift_enter_native, |b| word_with_count(b, ctx))
 }
 
+/// Keep the drill key visible at the board floor. Shorten the words
+/// beside Tab and then Esc, leaving the full keymap intact for help.
+pub(super) fn cost_hints(ctx: &Ctx, ink: &Ramp, budget: usize) -> Vec<Span<'static>> {
+    let (items, _) = keymap::footer_split(Scope::Cost, ctx);
+    let mut width = items.iter().map(|b| b.show.width() + 1 + (b.hint)(ctx).width()).sum::<usize>()
+        + items.len().saturating_sub(1) * 3;
+    spell(&items, ink, budget, false, ctx.shift_enter_native, |b| {
+        let word = (b.hint)(ctx);
+        if width > budget && matches!(b.verb, keymap::Verb::CostPeriod | keymap::Verb::Back) {
+            width -= word.width() + 1;
+            "".into()
+        } else {
+            word.into()
+        }
+    })
+}
+
 /// A hint's word, with the one count a `&'static` hint cannot carry: the
 /// board's Esc while a collection exists says how many it clears (T-1579).
 fn word_with_count(b: &Binding, ctx: &Ctx) -> std::borrow::Cow<'static, str> {
@@ -949,7 +966,7 @@ fn spell(
     budget: usize,
     top_only: bool,
     native: bool,
-    word_of: impl Fn(&Binding) -> std::borrow::Cow<'static, str>,
+    mut word_of: impl FnMut(&Binding) -> std::borrow::Cow<'static, str>,
 ) -> Vec<Span<'static>> {
     let key = Style::default().fg(ink.base).add_modifier(Modifier::BOLD);
     let word = Style::default().fg(ink.dim2);
@@ -962,7 +979,7 @@ fn spell(
         // spelled Alt+Enter, whose Escape + Return arrives as the same atom
         // (T-1633): a hint never names a press that would act as Enter.
         let show = if !native && b.show == "shift+enter" { "alt+enter" } else { b.show };
-        let w = show.width() + 1 + hint.width();
+        let w = show.width() + usize::from(!hint.is_empty()) + hint.width();
         let add = if out.is_empty() { w } else { w + 3 };
         if used + add > budget {
             if top_only {
@@ -981,11 +998,17 @@ fn spell(
             continue;
         }
         out.push(Span::styled(show.to_string(), key));
-        out.push(Span::styled(format!(" {hint}"), word));
+        if !hint.is_empty() {
+            out.push(Span::styled(format!(" {hint}"), word));
+        }
         used += add;
         // Spelled, so clickable wherever it lands whole (T-716).
         if let Some(k) = keymap::click_key(b) {
-            crate::mouse::note_hint(show, &hint, k);
+            if hint.is_empty() {
+                crate::mouse::note_key(show, k);
+            } else {
+                crate::mouse::note_hint(show, &hint, k);
+            }
         }
     }
     out

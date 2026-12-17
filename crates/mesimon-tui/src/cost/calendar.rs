@@ -16,6 +16,14 @@ pub(super) struct Slot {
     hour: i32,
 }
 
+/// A window start is not a selected slot. In particular, projecting
+/// October 1 onto its week can send a Q4 page back to Q3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct WindowKey {
+    view: CostView,
+    pub first: Slot,
+}
+
 impl Slot {
     pub fn local(t: LocalTime) -> Self {
         let day = days_from_civil(i64::from(t.year) + 1900, (t.mon + 1) as u32, t.mday as u32);
@@ -43,15 +51,16 @@ impl Slot {
             Month => self.first_of_month(1),
         }
     }
-    pub fn window(self, view: CostView, start: Weekday) -> Self {
-        match view {
+    pub fn window(self, view: CostView, start: Weekday) -> WindowKey {
+        let first = match view {
             Hour => self.plus_days(0),
             Day => self.first_of_month(1),
             WeekDays => self.week(start),
             // Each whole week belongs to the quarter of its start date.
             Week => self.week(start).first_of_month(3),
             Month => self.first_of_month(12),
-        }
+        };
+        WindowKey { view, first }
     }
     fn slots(self, view: CostView, start: Weekday) -> Vec<Self> {
         let t = self.date();
@@ -83,7 +92,7 @@ struct Totals {
 pub(super) struct History {
     start: Weekday,
     totals: BTreeMap<CostView, Totals>,
-    windows: BTreeMap<CostView, BTreeSet<Slot>>,
+    windows: BTreeMap<CostView, BTreeSet<WindowKey>>,
     pub now: Slot,
 }
 
@@ -110,7 +119,7 @@ pub(crate) struct Window {
     pub rows: Vec<Bucket>,
     pub step: f64,
     pub selected: usize,
-    pub(super) first: Slot,
+    pub(super) key: WindowKey,
 }
 impl Window {
     pub fn picked(&self) -> &Bucket {
@@ -127,7 +136,7 @@ impl History {
         now: u64,
     ) -> Option<Self> {
         let mut totals = BTreeMap::<CostView, Totals>::new();
-        let mut windows = BTreeMap::<CostView, BTreeSet<Slot>>::new();
+        let mut windows = BTreeMap::<CostView, BTreeSet<WindowKey>>::new();
         for h in hours {
             let key = Slot::local(zone(h.hour.checked_mul(3600)?)?);
             let value = if tokens { h.tokens as f64 } else { h.usd };
@@ -143,16 +152,21 @@ impl History {
             let active = windows.entry(view).or_default();
             active.extend(data.amounts.keys().map(|k| k.window(view, start)));
         }
-        let weeks = totals.get(&Week)?.amounts.keys().copied().collect();
+        let weeks = totals
+            .get(&Week)?
+            .amounts
+            .keys()
+            .map(|&first| WindowKey { view: WeekDays, first })
+            .collect();
         windows.insert(WeekDays, weeks);
         Some(Self { start, totals, windows, now: Slot::local(zone(now)?) })
     }
-    pub fn adjacent(&self, w: &Window, previous: bool) -> Option<Slot> {
+    pub fn adjacent(&self, w: &Window, previous: bool) -> Option<WindowKey> {
         let keys = &self.windows[&w.view];
         if previous {
-            keys.range(..w.first).next_back().copied()
+            keys.range(..w.key).next_back().copied()
         } else {
-            keys.range((Excluded(w.first), Unbounded)).next().copied()
+            keys.range((Excluded(w.key), Unbounded)).next().copied()
         }
     }
     fn totals(&self, view: CostView) -> &Totals {
@@ -184,21 +198,15 @@ impl History {
         self.peak(Hour, day)
     }
     pub fn open(&self, view: CostView, around: Slot, keep: bool, zone: Zone) -> Window {
-        self.at(view, around.window(view, self.start), Some(around), keep, zone)
+        self.at(around.window(view, self.start), Some(around), keep, zone)
     }
     // Page keys already name a window. In particular, the first of a
     // quarter may itself belong to the preceding quarter's final week.
-    pub fn page(&self, view: CostView, first: Slot, zone: Zone) -> Window {
-        self.at(view, first, None, false, zone)
+    pub fn page(&self, key: WindowKey, zone: Zone) -> Window {
+        self.at(key, None, false, zone)
     }
-    fn at(
-        &self,
-        view: CostView,
-        first: Slot,
-        around: Option<Slot>,
-        keep: bool,
-        zone: Zone,
-    ) -> Window {
+    fn at(&self, key: WindowKey, around: Option<Slot>, keep: bool, zone: Zone) -> Window {
+        let WindowKey { view, first } = key;
         let data = self.totals(view);
         let current = self.now.bucket(view, self.start);
         let mut rows: Vec<_> = first
@@ -228,7 +236,7 @@ impl History {
                 selected = rows.iter().position(|b| b.key == wanted).unwrap_or(0);
             }
         }
-        Window { view, first, rows, step: data.step, selected }
+        Window { view, key, rows, step: data.step, selected }
     }
 }
 
@@ -237,7 +245,7 @@ impl History {
 // Non-integral UTC offsets retain the actual minute of the ledger boundary.
 fn wall_hours(first: Slot, rows: &mut [Bucket], zone: Zone) {
     let mut hits = [0; 24];
-    for h in -14..(24 + 12) {
+    for h in -15..=38 {
         let Ok(hour) = u64::try_from(first.day * 24 + h) else { continue };
         let Some(local) = zone(hour * 3600) else { continue };
         if Slot::local(local).day != first.day {
@@ -289,7 +297,7 @@ mod tests {
                     if let Some(prev) = previous {
                         assert_eq!(h.adjacent(&prev, false), Some(first));
                     }
-                    let w = h.page(view, first, utc);
+                    let w = h.page(first, utc);
                     assert_eq!(
                         w.rows.len(),
                         match view {
@@ -319,7 +327,7 @@ mod tests {
             }
         }
         let sun = Weekday::Sunday;
-        assert_eq!(stamp(2027, 1, 1).window(Week, sun), stamp(2026, 10, 1));
+        assert_eq!(stamp(2027, 1, 1).window(Week, sun).first, stamp(2026, 10, 1));
         let h = history([499078, 999078].into_iter(), utc, sun);
         let first = h.open(Hour, h.now, false, utc);
         assert_eq!(h.windows[&Hour].len(), 2);
@@ -327,7 +335,7 @@ mod tests {
         assert_eq!(h.adjacent(&first, true), None);
         assert_eq!(
             h.adjacent(&first, false),
-            Some(Slot::local(utc_of(999078 * 3600)).plus_days(0))
+            Some(Slot::local(utc_of(999078 * 3600)).window(Hour, sun))
         );
     }
 

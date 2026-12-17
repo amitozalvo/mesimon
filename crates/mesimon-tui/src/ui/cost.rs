@@ -1,7 +1,11 @@
 //! A frozen reading above the ticket, with the same frame and keys as Usage.
-use super::dialog;
-use crate::{app::App, cost::Dialog, text::truncate};
-use mesimon_core::{cost::tokens_word, keymap::Scope};
+use super::{chrome, dialog};
+use crate::{
+    app::App,
+    cost::{Clock, Dialog},
+    text::truncate,
+};
+
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
@@ -26,15 +30,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
     let ink = &app.theme.rest;
     let area = area(f.area(), d.chart.is_none());
     let Some(ticket) = app.board.ticket(d.ticket) else { return };
-    let mut title = format!("COST ∙ {}", ticket.short_key);
-    if let Some(c) = &d.chart {
-        if d.len() > 12 {
-            title.push_str(&format!(" ∙ {}/{}", c.current().selected + 1, d.len()));
-        }
-    }
+    let title = format!("COST ∙ {}", ticket.short_key);
     let edges = dialog::Edges {
         title: dialog::title(ink, title),
-        tail: dialog::keys(app, Scope::Cost, ink, area.width.saturating_sub(6) as usize),
+        tail: chrome::cost_hints(&app.frame_ctx(), ink, area.width.saturating_sub(6) as usize),
     };
     let inner = dialog::frame(f, app, area, None, ink, edges);
     let buf = f.buffer_mut();
@@ -50,61 +49,77 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
         return;
     }
     let c = d.chart.as_ref().unwrap();
-    let s = c.current();
-    let picked = &s.rows[s.selected];
+    let s = &c.window;
+    let picked = s.picked();
     let a = inner.x + 2;
     let end = inner.right() - 2;
     let width = (end - a) as usize;
     let summary = c.summary();
     let y = inner.y;
-    buf.set_string(a, y, truncate(&summary, width), ink.dim1);
-    buf.set_string(a, y, summary.split_whitespace().next().unwrap(), bold(ink.base));
+    let prefix = "ticket  ";
+    let mut x = a;
+    if summary.width() + prefix.len() <= width {
+        buf.set_string(a, y, prefix, ink.dim2);
+        x += prefix.len() as u16;
+    }
+    buf.set_string(x, y, truncate(&summary, (end - x) as usize), ink.dim1);
+    buf.set_string(x, y, summary.split_whitespace().next().unwrap(), bold(ink.base));
     if c.total.unpriced < c.total.tokens {
-        let estimate = "estimate ∙ at API prices";
-        if summary.width() + estimate.width() < width {
-            buf.set_string(end - estimate.width() as u16, y, estimate, ink.dim2);
-        } else if summary.width() + 9 < width {
-            buf.set_string(end - 8, y, "estimate", ink.dim2);
+        for estimate in ["estimate ∙ at API prices", "estimate"] {
+            if summary.width() + estimate.width() < (end - x) as usize {
+                buf.set_string(end - estimate.width() as u16, y, estimate, ink.dim2);
+                break;
+            }
         }
     }
-    let period = ["Hour", "Day", "Week"][c.period];
-    let mixed = c.total.unpriced > 0 && c.total.unpriced < c.total.tokens;
-    let extra = if mixed {
-        format!("{} tokens", tokens_word(c.total.tokens))
-    } else if s.span >= 10 && s.active < s.span as usize {
-        format!("{} active {}s", s.active, period.to_lowercase())
+
+    let (name, title) = s.title();
+    let subtitle = format!("{name} ∙ {title}");
+    let subtitle = if subtitle.width() <= width {
+        subtitle
+    } else if s.rows.iter().any(|b| b.current) {
+        format!("{name} ∙ * so far")
     } else {
-        String::new()
+        name.into()
     };
-    let mut words = period.to_owned();
-    if c.total.unpriced > 0 {
-        words.push_str(" ∙ tokens");
-    }
-    let running = if s.running { " ∙ * so far" } else { "" };
-    if words.width() + s.subtitle.width() + 3 + running.width() <= width {
-        words.push_str(" ∙ ");
-        words.push_str(&s.subtitle);
-    }
-    words.push_str(running);
-    buf.set_string(a, y + 1, &words, ink.dim2);
-    buf.set_string(a, y + 1, period, bold(ink.base));
-    if words.width() + extra.width() < width {
-        buf.set_string(end - extra.width() as u16, y + 1, extra, ink.dim2);
+    buf.set_string(a, y + 1, &subtitle, ink.dim2);
+    buf.set_string(a, y + 1, name, bold(ink.base));
+    let active = s.rows.iter().filter(|b| b.value > 0.).count();
+    let total = s.rows.iter().map(|b| b.value).sum::<f64>();
+    let (extra, color) = if c.total.unpriced == 0
+        && active > 0
+        && (active == 1 || (total - c.total.usd).abs() < 1e-6)
+    {
+        (
+            format!("{active} active {}{}", s.view.bar(), if active == 1 { "" } else { "s" }),
+            ink.dim2,
+        )
+    } else {
+        (format!("{} {}", s.view.window(), c.amount(total)), ink.dim1)
+    };
+    if subtitle.width() + extra.width() < width {
+        buf.set_string(end - extra.width() as u16, y + 1, extra, color);
     }
     let y = inner.bottom() - 1;
-    let mut label = picked.label.clone();
-    if s.running && s.selected + 1 == d.len() {
-        label.push_str(" *");
-    }
-    let amt = c.amount(picked);
-    let x = end - amt.width() as u16;
-    buf.set_string(a, y, truncate(&label, width.saturating_sub(amt.width() + 1)), bold(ink.dim1));
+    let (amt, style) = if picked.value > 0. {
+        (c.amount(picked.value), bold(ink.base))
+    } else {
+        let text = if picked.clock == Clock::Skipped {
+            "skipped by clock"
+        } else if picked.future {
+            "not yet"
+        } else {
+            "no recorded usage"
+        };
+        (text.into(), Style::default().fg(ink.dim1))
+    };
     buf.set_string(
-        x,
+        a,
         y,
-        &amt,
-        if picked.gap > 1 { Style::default().fg(ink.dim1) } else { bold(ink.base) },
+        truncate(&s.label(), width.saturating_sub(amt.width() + 1)),
+        bold(ink.dim1),
     );
+    buf.set_string(end - amt.width() as u16, y, amt, style);
 
     // The board itself has a 60×20 floor. Smaller embedded surfaces retain
     // the readout and navigation even when there is no room for bars.
@@ -114,7 +129,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
         area.width.saturating_sub(13),
         area.height.saturating_sub(6),
     );
-    // Four bar rows plus the label above and the date and overview below.
+    // Four bar rows plus the label above and two calendar label rows below.
     if plot.width >= 32 && plot.height >= 7 {
         plot::draw(buf, app, c, plot);
     }

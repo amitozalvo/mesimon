@@ -12273,10 +12273,11 @@ impl App {
             card_cost: self.prefs.card_corner == crate::prefs::CardCorner::Cost,
             board_table: self.table_view(),
             summary_word: self.prefs.summary.key(),
-            cost_rows: match &self.mode {
-                Mode::Cost(d) => d.len(),
-                _ => 0,
+            cost_view: match &self.mode {
+                Mode::Cost(d) => d.chart.as_ref().map(|c| c.window.view),
+                _ => None,
             },
+            cost_parent: matches!(&self.mode, Mode::Cost(d) if d.chart.as_ref().is_some_and(|c| c.has_parent())),
             usage_tickets: self.costs.iter().any(|c| self.board.ticket(c.ticket).is_some()),
             iterm2: matches!(self.terminal, crate::title::Terminal::ITerm2 { .. }),
             iterm2_status: self.terminal == crate::title::Terminal::ITerm2 { status: true },
@@ -13005,6 +13006,11 @@ impl App {
                 self.column_end(verb == Verb::ColumnEndDown)
             }
             Verb::Act => self.act(scope)?,
+            Verb::Back if scope == Scope::Cost && key == Key::Esc && ctx.cost_parent => {
+                if let Mode::Cost(dialog) = &mut self.mode {
+                    dialog.navigate(key, self.clock);
+                }
+            }
             Verb::Back => self.back(scope),
             Verb::Quit => self.quit = true,
             // The board's one Esc (T-1579): a collection first, then the menu.
@@ -13050,9 +13056,9 @@ impl App {
                     self.poll_cost();
                 }
             }
-            Verb::CostMove | Verb::CostPeriod => {
+            Verb::CostMove | Verb::CostWindow | Verb::CostEnter | Verb::CostPeriod => {
                 if let Mode::Cost(dialog) = &mut self.mode {
-                    dialog.navigate(key);
+                    dialog.navigate(key, self.clock);
                 }
             }
             // The quota (T-327): the dialog reads again on opening when the
@@ -24951,7 +24957,10 @@ mod tests {
             release(&hold);
             assert!(!app.poll_cost(), "discard the previous ticket");
             let ticket = ulid::Ulid(2);
-            let hours = (1000..1003)
+            app.now = || 1024 * 3_600_000;
+            app.clock = |s| Some(mesimon_core::usage::utc_of(s));
+            let hours = [1000, 1001, 1024]
+                .into_iter()
                 .map(|hour| CostHour { hour, usd: 1., tokens: 10, unpriced: 0 })
                 .collect();
             let total = Some(TicketCost { ticket, usd: 3., tokens: 30, ..Default::default() });
@@ -24965,19 +24974,23 @@ mod tests {
             let position = |app: &App| {
                 let Mode::Cost(d) = &app.mode else { panic!() };
                 let c = d.chart.as_ref().unwrap();
-                (c.period, c.current().selected)
+                (c.window.view, c.window.selected, c.window.picked().date.mday)
             };
-            assert_eq!(position(&app), (0, 0));
+            use mesimon_core::keymap::CostView::{Day, Hour};
+            assert_eq!(position(&app), (Hour, 16, 12));
+            app.wheel((40, 10), -1).unwrap();
+            assert_eq!(position(&app), (Hour, 16, 11));
             app.wheel((40, 10), 1).unwrap();
-            assert_eq!(position(&app), (0, 1));
+            assert_eq!(position(&app), (Hour, 16, 12));
             key(&mut app, KeyCode::Right);
-            assert_eq!(position(&app), (0, 2));
+            assert_eq!(position(&app), (Hour, 17, 12));
             key(&mut app, KeyCode::Left);
             key(&mut app, KeyCode::Tab);
-            assert_eq!(position(&app), (1, 0));
-            key(&mut app, KeyCode::Tab);
-            key(&mut app, KeyCode::Tab);
-            assert_eq!(position(&app), (0, 1));
+            assert_eq!(position(&app), (Day, 11, 12));
+            for _ in 0..3 {
+                key(&mut app, KeyCode::Tab);
+            }
+            assert_eq!(position(&app), (Hour, 16, 12));
             key(&mut app, KeyCode::Esc);
             assert_eq!(app.mode, Mode::Normal);
             assert_eq!(app.ticket_page(), Some(ticket));

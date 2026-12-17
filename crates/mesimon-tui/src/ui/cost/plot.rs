@@ -2,11 +2,11 @@
 use super::{bold, Marks};
 use crate::{
     app::App,
-    cost::{date, Bucket, Chart, Series, MONTHS},
+    cost::{Chart, Window, MONTHS, WEEK},
     glyphs::Register,
     theme::{mix, BarWeight, Flavor, Ground, Profile, Theme},
 };
-use mesimon_core::usage::utc_of;
+use mesimon_core::keymap::CostView::*;
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -17,7 +17,6 @@ pub(crate) struct Paint {
     pub stops: Vec<Color>,
     pub wash: Color,
     hair: Color,
-    shade: Color,
     ladder: bool,
 }
 impl Paint {
@@ -58,7 +57,6 @@ impl Paint {
             stops,
             wash,
             hair: if rgb { mix(ink.dim1, g, 0.27) } else { ink.dim3 },
-            shade: if rgb { mix(ink.dim1, g, 0.68) } else { ink.dim2 },
             ladder: matches!(t.profile, Profile::Mono | Profile::Ansi8),
         }
     }
@@ -134,38 +132,21 @@ impl Brush<'_> {
             }
         }
     }
-    // One dot column per half cell, linear in elapsed hours even across folds.
-    fn strip(&mut self, plot: Rect, s: &Series) {
-        let Some(dots) = s.overview.get((plot.width - 32) as usize) else { return };
-        let mark =
-            ((s.rows[s.selected].key - s.rows[0].key) * u64::from(plot.width) / s.span) as usize;
-        for (j, pair) in dots.chunks_exact(2).enumerate() {
-            let bits = [64, 4, 2, 1][..pair[0] as usize].iter().sum::<u32>()
-                + [128, 32, 16, 8][..pair[1] as usize].iter().sum::<u32>();
-            if bits == 0 && j != mark {
-                continue;
-            }
-            let ch = if self.palette.ladder {
-                if j == mark {
-                    '#'
-                } else {
-                    '.'
-                }
-            } else if bits == 0 {
-                '⠤'
-            } else {
-                char::from_u32(0x2800 + bits).unwrap()
-            };
-            let ink = if j == mark { self.palette.sample(1.) } else { self.palette.shade };
-            self.mark(plot.x + j as u16, plot.bottom() + 1, ch, ink);
+    // Neutral text replaces any guide or wash beneath it, including its
+    // entry in the cell-level exception map.
+    fn text(&mut self, x: u16, y: u16, text: &str, style: Style) {
+        for xx in x..x + text.chars().count() as u16 {
+            self.marks.remove(&(xx, y));
         }
+        self.buf.set_string(x, y, text, style.bg(self.theme.bg.unwrap_or_default()));
     }
 }
 
 fn positions(n: u16, span: u16) -> (u16, u16, u16) {
-    let pitch = (span / n).min(if n <= 3 { 20 } else { 13 });
-    let width = (pitch - (pitch * 24 + 50).div_euclid(100).max(1)).clamp(1, 10);
-    ((span - ((n - 1) * pitch + width)) / 2, pitch, width)
+    let pitch = (span + 1) / n;
+    let width = (pitch - ((pitch * 24 + 50) / 100).max(1)).max(1);
+    let margin = (span - ((n - 1) * pitch + width)) / 2;
+    (margin, pitch, width)
 }
 fn tick(v: f64) -> String {
     for (power, suffix) in [(1e9, "B"), (1e6, "M"), (1e3, "k"), (1., "")] {
@@ -180,23 +161,28 @@ fn tick(v: f64) -> String {
         format!("{v:.0e}")
     }
 }
-fn caption(period: usize, b: &Bucket, n: usize) -> String {
-    match period {
-        0 if n < 5 => format!("{:02}:{:02}", b.date.hour, b.date.min),
-        0 => format!("{:02}", b.date.hour),
-        1 => format!("{:02}", b.date.mday),
-        _ => {
-            let end = utc_of((b.key + 6) * 86400);
-            if b.date.mon == end.mon {
-                format!("{:02}-{}", b.date.mday, date(end, false))
-            } else {
-                format!("{}-{}", date(b.date, false), date(end, false))
-            }
-        }
+
+fn axis_tick(value: f64, tokens: bool) -> String {
+    if value == 0. {
+        return if tokens { "0" } else { "$0" }.into();
+    }
+    if tokens {
+        return tick(value);
+    }
+    // usd_word's six-cell upper bound fits even when e.g. $0.0005 does not.
+    if value < 0.005 {
+        return mesimon_core::cost::usd_word(value);
+    }
+    let text = format!("${}", tick(value));
+    if text.len() <= 6 {
+        text
+    } else {
+        format!("${value:.0e}")
     }
 }
-pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, bounds: Rect) {
-    let s = c.current();
+
+pub(in crate::ui) fn draw(buf: &mut Buffer, app: &App, c: &Chart, bounds: Rect) {
+    let s = &c.window;
     let theme = &app.theme;
     let ink = &theme.rest;
     let mut brush = Brush {
@@ -209,14 +195,21 @@ pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, bounds: Rect) {
     let plot = Rect::new(bounds.x, bounds.y + 1, bounds.width, bounds.height - 3);
     let ascii = brush.palette.ladder;
     let focus = brush.palette.sample(1.);
-    let y1 = plot.bottom() - 1;
-    let above_bar = |eighths: u16| y1 - eighths.div_ceil(8);
+    let base = plot.bottom() - 1;
     let axis = plot.x - 2;
+    let tokens = c.total.unpriced > 0;
+    if tokens {
+        brush.buf.set_string(axis - 5, bounds.y, "tokens", ink.dim2);
+    }
     for j in 0..=3 {
         let sub = ((4 * plot.height * j + 1) / 3).min(4 * plot.height - 1);
-        let y = y1 - sub / 4;
-        let text = if j == 0 { "0".to_owned() } else { tick(s.step * f64::from(j)) };
-        brush.buf.set_string(axis - text.len() as u16, y, text, ink.dim2);
+        let y = base - sub / 4;
+        let value = s.step * f64::from(j);
+        let label = axis_tick(value, tokens);
+        // Identical sub-cent bounds belong on the highest such guide only.
+        if j == 3 || axis_tick(value + s.step, tokens) != label {
+            brush.buf.set_string(axis - label.len() as u16, y, label, ink.dim2);
+        }
         if j > 0 {
             let dot = if ascii { '.' } else { ['⡀', '⠄', '⠂', '⠁'][(sub % 4) as usize] };
             for x in (plot.x..plot.right()).step_by(2) {
@@ -224,31 +217,23 @@ pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, bounds: Rect) {
             }
         }
     }
-    let n = s.rows.len();
-    let count = n.min(plot.width as usize);
-    let start = s.selected.saturating_sub(count / 2).min(n - count);
-    let visible = &s.rows[start..start + count];
-    let dense = n > 12;
-    let (margin, pitch, bw) = positions(count as u16, plot.width);
-    let left = |i: usize| plot.x + margin + (i as u16) * pitch;
-    let height = |b: &Bucket| {
-        if b.value > 0. {
-            ((b.value / (3. * s.step) * f64::from(8 * plot.height)).round_ties_even() as u16)
+    let (margin, pitch, width) = positions(s.rows.len() as u16, plot.width);
+    let left = |i: usize| plot.x + margin + i as u16 * pitch;
+    let middle = |i: usize| left(i) + width / 2;
+    let height = |v: f64| {
+        if v > 0. {
+            ((v / (3. * s.step) * f64::from(8 * plot.height)).round_ties_even() as u16)
                 .clamp(1, 8 * plot.height)
         } else {
             0
         }
     };
-    let mut prev_day = None;
-    let mut next_label = plot.x;
-    for (i, b) in visible.iter().enumerate() {
+    for (i, b) in s.rows.iter().enumerate() {
         let x = left(i);
-        let mid = x + bw / 2;
-        let picked = i + start == s.selected;
-        let h = height(b);
-        if picked && n > 1 && theme.profile == Profile::TrueColor {
+        let picked = i == s.selected;
+        if picked && theme.profile == Profile::TrueColor {
             for y in plot.y..plot.bottom() {
-                for xx in x..x + bw {
+                for xx in x..x + width {
                     let cell = &brush.buf[(xx, y)];
                     brush.put(
                         xx,
@@ -260,105 +245,173 @@ pub(super) fn draw(buf: &mut Buffer, app: &App, c: &Chart, bounds: Rect) {
                 }
             }
         }
-        if h > 0 {
-            brush.bar(plot, x, bw, h, picked && n > 1);
+        brush.bar(plot, x, width, height(b.value), picked);
+    }
+    let mid = middle(s.selected);
+    let val = s.picked().value;
+    if val > 0. {
+        let amount = c.amount(val);
+        let label = amount.trim_end_matches(" tokens");
+        let w = label.len() as u16;
+        let y = base - height(val).div_ceil(8);
+        let x = mid.saturating_sub(w / 2).clamp(plot.x, plot.right().saturating_sub(w).max(plot.x));
+        // Test actual bar geometry, including the solid-background workaround.
+        let collision = s.rows.iter().enumerate().any(|(i, b)| {
+            left(i) < x + w && left(i) + width > x && y + height(b.value).div_ceil(8) > base
+        });
+        if collision || w > plot.width {
+            brush.mark(mid, y, if ascii { '^' } else { '⠶' }, focus);
         } else {
-            let ch = match (ascii, b.gap > 1, dense) {
-                (true, true, _) | (_, true, false) => '?',
-                (true, false, _) => '-',
-                (_, true, true) => '⠆',
-                _ => '⠤',
-            };
-            brush.mark(mid, y1, ch, if picked && b.gap > 1 { ink.base } else { ink.dim2 });
+            for xx in [x - 1, x + w] {
+                if plot.contains((xx, y).into())
+                    && brush
+                        .marks
+                        .get(&(xx, y))
+                        .is_some_and(|ch| matches!(ch, '⡀' | '⠄' | '⠂' | '⠁' | '.'))
+                {
+                    brush.text(xx, y, " ", Style::default().fg(ink.dim2));
+                }
+            }
+            brush.text(x, y, label, bold(ink.base));
         }
-        if dense {
-            if picked {
-                // Keep a gap where possible. At the ceiling the marker uses
-                // the same reserved row as a full-height bar's value.
-                let y = above_bar(h).saturating_sub(1).max(bounds.y);
-                brush.mark(mid, y, if ascii { '^' } else { '⠶' }, focus);
-            }
-            // Label the first visible active hour of each date, with room
-            // reserved for the last. Day/week series use sparse short dates.
-            let day = (b.date.year, b.date.mon, b.date.mday);
-            if b.gap == 0 && prev_day != Some(day) {
-                prev_day = Some(day);
-                let at = x.min(plot.right() - 2);
-                if at >= next_label && (i + 1 == count || at <= plot.right() - 6) {
-                    brush.buf.set_string(at, y1 + 1, format!("{:02}", b.date.mday), ink.dim2);
-                    next_label = at + 4;
-                }
-            }
+    } else if s.rows.iter().all(|b| b.value == 0.) {
+        let y = plot.y + (plot.height - 2) / 2;
+        let cx = plot.x + plot.width / 2;
+        let label = if s.view == Hour && s.rows.iter().any(|b| b.current) {
+            "no usage today"
         } else {
-            let mut label = caption(c.period, b, n);
-            if label.len() > pitch as usize && c.period == 2 {
-                label = format!("{:02}", b.date.mday);
-            }
-            if s.running && i + 1 == n {
-                label.push('*');
-            }
-            let at = mid - label.len() as u16 / 2;
-            if at >= next_label || picked {
-                brush.buf.set_string(
-                    at,
-                    y1 + 1,
-                    &label,
-                    if picked { bold(ink.base) } else { Style::default().fg(ink.dim2) },
-                );
-                next_label = at + label.len() as u16;
-            }
-            if picked {
-                let w = bw.min(4);
-                for xx in mid - w / 2..mid - w / 2 + w {
-                    brush.mark(xx, y1 + 2, if ascii { '^' } else { '⠉' }, focus);
-                }
-            }
+            "no recorded usage"
+        };
+        for yy in [y, y + 1] {
+            brush.text(cx - 15, yy, &" ".repeat(30), Style::default().fg(ink.dim2));
+        }
+        brush.text(cx - label.len() as u16 / 2, y, label, bold(ink.base));
+        if let Some((key, action)) = c.jump_hint() {
+            let x = cx - (action.chars().count() as u16 + 3) / 2;
+            brush.text(x, y + 1, &format!("{key}  {action}"), Style::default().fg(ink.dim1));
+            brush.text(x, y + 1, &key.to_string(), bold(ink.base));
         }
     }
-    if dense {
-        let month = MONTHS[s.rows[s.selected].date.mon as usize];
-        brush.buf.set_string(axis - 3, y1 + 1, month, ink.dim3);
-        if c.period == 0 {
-            let span = format!("{}h", tick(s.span as f64));
-            brush.buf.set_string(axis - span.len() as u16, y1 + 2, span, ink.dim2);
-            brush.strip(plot, s);
+    labels(&mut brush, s, plot, pitch, width, middle);
+}
+
+fn labels(
+    brush: &mut Brush<'_>,
+    s: &Window,
+    plot: Rect,
+    pitch: u16,
+    width: u16,
+    mid: impl Fn(usize) -> u16,
+) {
+    let ink = &brush.theme.rest;
+    let n = s.rows.len();
+    let y = plot.bottom();
+    let current = s.rows.iter().position(|b| b.current);
+    // Reserve the selection, then the running period, then regular ticks.
+    let mut occupied = vec![false; plot.width as usize + 4];
+    let mut tick = |i: usize| {
+        let b = &s.rows[i];
+        let d = b.date;
+        let mut label = match s.view {
+            Hour => format!("{:02}", d.hour),
+            Day | Week => format!("{:02}", d.mday),
+            Month => MONTHS[d.mon as usize].to_owned(),
+            WeekDays => WEEK[d.wday as usize].to_owned(),
+        };
+        if b.current && pitch > label.len() as u16 + 1 {
+            label.push('*');
         }
-    } else {
-        // Fit a value only above clear space. Never cover a neighbouring
-        // bar, even on the smallest surface or with billion-token labels.
-        let mut next = plot.x;
-        for (i, b) in visible.iter().enumerate() {
-            let picked = i == s.selected;
-            if b.value == 0. || (n > 3 && !picked) {
-                continue;
+        let len = label.len() as u16;
+        let x = (mid(i) - len / 2).clamp(plot.x - 1, plot.right() + 1 - len);
+        let start = (x + 2 - plot.x) as usize;
+        let end = start + len as usize;
+        if occupied[start - 1..=end].contains(&true) {
+            return;
+        }
+        occupied[start..end].fill(true);
+        let style = if i == s.selected {
+            bold(ink.base)
+        } else {
+            Style::default().fg(if b.future {
+                ink.dim3
+            } else if b.value > 0. {
+                ink.dim1
+            } else {
+                ink.dim2
+            })
+        };
+        brush.buf.set_string(x, y, label, style);
+    };
+    tick(s.selected);
+    if let Some(i) = current {
+        tick(i);
+    }
+    let stride = match s.view {
+        Hour => {
+            if pitch >= 3 {
+                1
+            } else if pitch == 2 {
+                3
+            } else {
+                6
             }
-            let mut value = c.amount(b);
-            if n > 3 {
-                value = value.trim_end_matches(" tokens").into();
+        }
+        Day => {
+            if pitch >= 2 {
+                2
+            } else {
+                4
             }
-            let w = value.len() as u16;
-            if w > plot.width {
-                continue;
+        }
+        Month if pitch < 4 => 3,
+        _ => 1,
+    };
+    for i in (0..n).step_by(stride) {
+        if s.view != Day || pitch >= 2 || i <= 24 {
+            tick(i);
+        }
+    }
+    tick(n - 1);
+    match s.view {
+        Week => {
+            let mut i = 0;
+            while i < n {
+                let m = s.rows[i].date.mon;
+                let count = s.rows[i..].iter().take_while(|b| b.date.mon == m).count();
+                let x = (mid(i) + mid(i + count - 1)) / 2;
+                brush.buf.set_string(x - 1, y + 1, MONTHS[m as usize], ink.dim2);
+                i += count;
             }
-            let y = above_bar(height(b));
-            let x = (left(i) + bw / 2).saturating_sub(w / 2).clamp(plot.x, plot.right() - w);
-            if x < next
-                || visible.iter().enumerate().any(|(j, other)| {
-                    left(j) < x + w && left(j) + bw > x && y + height(other).div_ceil(8) > y1
-                })
-            {
-                continue;
+        }
+        WeekDays => {
+            for (i, b) in s.rows.iter().enumerate() {
+                let style =
+                    if i == s.selected { bold(ink.base) } else { Style::default().fg(ink.dim2) };
+                brush.buf.set_string(mid(i) - 1, y + 1, format!("{:02}", b.date.mday), style);
             }
-            let style = if picked { bold(ink.base) } else { Style::default().fg(ink.dim1) };
-            for xx in x..x + w {
-                brush.marks.remove(&(xx, y));
+        }
+        Hour | Day | Month => {
+            let cursor = width.min(4);
+            let x = mid(s.selected) - cursor / 2;
+            for xx in x..x + cursor {
+                brush.mark(
+                    xx,
+                    y + 1,
+                    if brush.palette.ladder { '^' } else { '⠉' },
+                    brush.palette.sample(1.),
+                );
             }
-            brush.buf.set_string(x, y, value, style.bg(theme.bg.unwrap_or_default()));
-            next = x + w + 1;
+            if let Some(idx) = current {
+                if pitch <= if s.view == Month { 4 } else { 3 } {
+                    let star = if idx == s.selected { x + cursor } else { mid(idx) };
+                    if star <= plot.right() {
+                        brush.buf.set_string(star, y + 1, "*", ink.dim1);
+                    }
+                }
+            }
         }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

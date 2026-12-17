@@ -796,6 +796,8 @@ pub enum Verb {
     CardCorner,
     OpenCost,
     CostMove,
+    CostWindow,
+    CostEnter,
     CostPeriod,
     /// The Appearance row for this board's layout (T-1240): columns side
     /// by side or a table with one row per ticket under its column's header.
@@ -1342,6 +1344,27 @@ pub enum CostView {
     Week,
     Month,
     WeekDays,
+}
+
+impl CostView {
+    pub fn bar(self) -> &'static str {
+        match self {
+            Self::Hour => "hour",
+            Self::Day | Self::WeekDays => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+        }
+    }
+
+    pub fn window(self) -> &'static str {
+        match self {
+            Self::Hour => "day",
+            Self::Day => "month",
+            Self::WeekDays => "week",
+            Self::Week => "quarter",
+            Self::Month => "year",
+        }
+    }
 }
 
 /// What the screen can currently do. Every availability predicate and every
@@ -1971,7 +1994,8 @@ pub struct Ctx {
     pub summary_word: &'static str,
     /// The Usage dialog has ticket rows to select and open.
     pub usage_tickets: bool,
-    pub cost_rows: usize,
+    pub cost_view: Option<CostView>,
+    pub cost_parent: bool,
     /// The board runs in iTerm2, directly (no outer tmux): the rows that
     /// only iTerm2 answers say so when it is not.
     pub iterm2: bool,
@@ -3555,37 +3579,78 @@ static BOARD: &[Binding] = &[
 
 static COST: &[Binding] = &[
     Binding {
-        keys: &[Key::Char('j'), Key::Down, Key::Right, Key::Char('k'), Key::Up, Key::Left],
+        keys: &[Key::Char('h'), Key::Left, Key::Char('l'), Key::Right],
         verb: Verb::CostMove,
-        show: "jk",
-        hint: |_| "scroll",
-        avail: |c| c.cost_rows > 1,
+        show: "hl",
+        hint: |c| c.cost_view.map_or("", CostView::bar),
+        avail: |c| c.cost_view.is_some(),
         class: Class::Plain,
         group: Group::View,
         mutates: false,
         prio: 10,
     },
     Binding {
-        keys: &[Key::Tab],
-        verb: Verb::CostPeriod,
-        show: "tab",
-        hint: |_| "period",
-        avail: |c| c.cost_rows > 0,
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CostWindow,
+        show: "jk",
+        hint: |c| c.cost_view.map_or("", CostView::window),
+        avail: |c| c.cost_view.is_some(),
         class: Class::Plain,
         group: Group::View,
         mutates: false,
         prio: 20,
     },
     Binding {
-        keys: &[Key::Char('q'), Key::Esc, Key::Char('$')],
+        keys: &[Key::Enter],
+        verb: Verb::CostEnter,
+        show: "enter",
+        hint: |c| match c.cost_view {
+            Some(CostView::Month | CostView::Week) => "days",
+            _ => "hours",
+        },
+        avail: |c| {
+            matches!(
+                c.cost_view,
+                Some(CostView::Day | CostView::WeekDays | CostView::Month | CostView::Week)
+            )
+        },
+        class: Class::Plain,
+        group: Group::View,
+        mutates: false,
+        prio: 30,
+    },
+    Binding {
+        keys: &[Key::Tab],
+        verb: Verb::CostPeriod,
+        show: "tab",
+        hint: |_| "period",
+        avail: |c| c.cost_view.is_some(),
+        class: Class::Plain,
+        group: Group::View,
+        mutates: false,
+        prio: 40,
+    },
+    Binding {
+        keys: &[Key::Esc],
         verb: Verb::Back,
         show: "esc",
-        hint: |_| "close",
+        hint: |c| if c.cost_parent { "back" } else { "close" },
         avail: always,
         class: Class::Plain,
         group: Group::View,
         mutates: false,
         prio: 250,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Char('$')],
+        verb: Verb::Back,
+        show: "q $",
+        hint: |_| "close",
+        avail: always,
+        class: Class::Plain,
+        group: Group::View,
+        mutates: false,
+        prio: 0,
     },
 ];
 
