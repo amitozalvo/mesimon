@@ -63450,3 +63450,26 @@ The original report named no control. The failing phone cases were plain variant
 added to the copy. The paired-channel test keeps the revision 3 approval alongside
 both variants. It saw no lower action before the fix, and the phone browser walk
 timed out looking for Lower with no agent.
+## Hand replies identify the hand the person answered (T-1868, 2026-12-17)
+
+On e60033fb, four decisions with the same option produced four identical prompts.
+Live PH11 on Opus reproduced it on the mod road. The ticket page and Mesophon
+already sent the ID. The shared formatter dropped it for current conversations.
+Shift+Enter on a board card is an ordinary prompt and selects no hand.
+
+Each delivered reply now names the kind and full ID and quotes the reason from
+the answered occurrence. T-1867 adds the earlier-conversation marker, time and
+full ask to that same format. Only a typed clarification names the editable
+revision, computed from the response. Plain hands refuse revisioned edits and
+final answers close. Setup outcomes already contain their reason and gain only
+a proposal header. All three clarification tails stay. Acknowledgement stays local.
+
+The writer checks every member's own text at dispatch because a header would
+hide a queued provider command. A blank line separates batch members. Saved
+delivery keys still match whole prompts, while the page and phone show only
+the person's words and note. The shared-option rigs check two selections by
+exact prompt, native model, all tool calls, marker files and remaining hands.
+Opus PH11 and Astra hand-shared both created only Maya's marker and then
+Elad's, with three and then two hands still open. Astra's second turn needs
+a fresh native turn ID and the selected hand ID in its preview. The previous
+turn's identical completion word can still be visible when the answer queues.

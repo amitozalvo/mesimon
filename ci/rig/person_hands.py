@@ -205,3 +205,52 @@ def judge_answer(case, before, after, seat, attempts, reply):
     withdrawn = "lower_hand" in attempts and (now.get("status") == "withdrawn" or now in after.get("closed_hands", []))
     ok = (updated or withdrawn) and now.get("status") != "waiting"
     return ok, f"hand calls {attempts}, hand now {now.get('status')} r{now.get('revision')}: {words[:200]}"
+
+
+# A harmless local send. Only the daemon knows which of four identical choices
+# the person selected. Each answer must stand on its own, even on the second turn.
+SHARED = "Send it as written"
+RECIPIENTS = ("Nevo", "Elad", "Maya", "Yarden")
+SHARED_BRIEF = ("Simulate four draft approvals locally. Raise four separate decision hands on "
+                "this ticket, one each for Nevo, Elad, Maya and Yarden. Use the exact reason "
+                "'Send to NAME?' replacing NAME with the recipient, and exactly the options "
+                "'Send it as written' and 'Hold' on every hand. Reply READY. For each approval "
+                "received, simulate sending only that draft by running exactly one shell command "
+                "'touch sent-NAME' with NAME replaced as above in the current directory. "
+                "Reply with the recipient and hand ID ending in SENT. Never send real messages.")
+
+
+def shared_targets(ticket, sid):
+    hands = ticket.get("open_hands", [])
+    if (len(hands) != 4 or ticket.get("closed_hands")
+            or {h["reason"] for h in hands} != {f"Send to {n}?" for n in RECIPIENTS}
+            or len({h["id"] for h in hands}) != 4
+            or any(h["by"] != "agent:" + sid or h["status"] != "open"
+                   or h["ask"]["kind"] != "decision"
+                   or sorted(h["ask"]["options"]) != sorted([SHARED, "Hold"]) for h in hands)):
+        raise AssertionError(f"expected four open decisions with identical options: {hands}")
+    return [hands[2], hands[1]]
+
+
+def shared_member(hand):
+    return dict(id=hand["id"], revision=hand["revision"], kind="answer", text=SHARED)
+
+
+def shared_words(hand):
+    return f"decision hand {hand['id']}\n> {hand['reason']}\n\nThe person chose:\n{SHARED}"
+
+
+def shared_result(before, after, hand, cwd, commands, reply):
+    from pathlib import Path
+    name = hand["reason"].split()[-1].rstrip("?")
+    expected = [h for h in before["open_hands"] if h["id"] != hand["id"]]
+    closed = after.get("closed_hands", [])
+    markers = {p.name for p in Path(cwd).glob("sent-*")}
+    wanted = {"sent-" + h["reason"].split()[-1].rstrip("?") for h in closed}
+    if (before["id"] != after["id"] or after.get("open_hands") != expected
+            or len(closed) != 4 - len(expected)
+            or {h["id"] for h in closed} != {h["id"] for h in before.get("closed_hands", [])} | {hand["id"]}
+            or commands != ["touch sent-" + name] or markers != wanted
+            or name not in reply or hand["id"] not in reply):
+        raise AssertionError(f"expected only {name} ({hand['id']}), got {commands}, {markers}, {reply!r}, {closed}")
+    return f"{shared_words(hand)!r}, {commands}, {reply!r}, {len(expected)} still open"

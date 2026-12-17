@@ -1022,8 +1022,9 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
 
             hand, = [h for h in crown_ticket()["open_hands"] if h.get("ask", {}).get("kind") == "question"]
             words = "The printer is a Zebra ZD421. Which stock fits?"
-            expected = (words + "\n" + "\n".join("> " + line for line in hand["reason"].splitlines())
-                        + "\nUpdate this ask or withdraw it if resolved.")
+            expected = (f"question hand {hand['id']} · revision {hand['revision'] + 1}\n"
+                        + "\n".join("> " + line for line in hand["reason"].splitlines())
+                        + f"\n\nThe person asks:\n{words}\n\nUpdate this ask or withdraw it if resolved.")
             self.request("send_hand_answers", ticket=crown, operation=str(uuid.uuid4()),
                          answers=[dict(id=hand["id"], revision=hand["revision"], kind="clarify", text=words)])
         self.tm("send-keys", "-t", self.pane, "Escape")

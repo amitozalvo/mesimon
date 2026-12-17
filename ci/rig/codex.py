@@ -25,13 +25,13 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
                    "resume-fork-permissions")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "rollout-cost", "crown-hand-stop",
+            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "hand-shared", "rollout-cost", "crown-hand-stop",
             "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "reviewer-notes", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
-         "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3,
+         "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3, "hand-shared": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "reviewer-notes": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
@@ -270,6 +270,22 @@ def person_answer_evidence(case, rows):
     if turn is None:
         return [], ""
     return _hand_calls(turn), _final_reply(turn)
+
+
+def shared_commands(turn):
+    """Allow just one literal marker command. Never skip a call, including code mode."""
+    commands = []
+    for call in tool_calls(turn):
+        if call["name"] == "exec_command":
+            commands.append(json.loads(call["text"])["cmd"])
+        elif call["name"] in ("exec", "functions.exec"):
+            match = re.fullmatch(
+                r'\s*(?:text\(\s*)?await tools\.exec_command\(\s*\{\s*["\x27]?cmd["\x27]?\s*:\s*'
+                r'["\x27](touch sent-\w+)["\x27]\s*\}\s*\)\s*\)?;?\s*', call["text"])
+            commands.append(match[1] if match else call["text"])
+        else:
+            commands.append(call["name"])
+    return commands
 
 
 def result_measures(rows):
@@ -737,7 +753,7 @@ def adapter(base):
                 for column in self.client.board()["columns"]:
                     settings = {k: v for k, v in column.items() if k not in ("name", "order")}
                     settings["agent_tools"] = "annotate"
-                    if args.case in ("october", "november") and column["name"] == "TODO":
+                    if args.case in ("october", "november", "hand-shared") and column["name"] == "TODO":
                         settings.update(codex_sandbox="workspace_write", codex_approval="on_request")
                     self.request("set_column_settings", name=column["name"], settings=settings)
             if args.case in ("mcp", "brief", "file"):
@@ -2232,6 +2248,35 @@ def adapter(base):
             if not passed:
                 raise AssertionError(detail)
 
+        def shared_answers(self):
+            import person_hands
+            sid = self.start(person_hands.SHARED_BRIEF)
+            session, before, _ = self.completed(sid, "READY")
+            for hand in person_hands.shared_targets(before, sid):
+                self.reserve_turn()
+                self.calls += 1
+                self.request("send_hand_answers", ticket=session["ticket"], operation=str(uuid.uuid4()),
+                             answers=[person_hands.shared_member(hand)])
+                # Both replies end in SENT. The previous preview can still be
+                # visible while the next submission is waiting for its seat.
+                self.wait(sid, "new native answer turn", lambda seat, ticket, screen:
+                          bool(seat.get("codex_turn_id")) and seat["codex_turn_id"] != session["codex_turn_id"])
+                final, after, _ = self.completed(sid, hand["id"])
+                if final["codex_thread_id"] != session["codex_thread_id"]:
+                    raise AssertionError("the answered turn changed conversations")
+                rows = read_history(Path(final["transcript_path"]), self.home)
+                models = {r["payload"].get("model") for r in rows if r.get("type") == "turn_context"}
+                if models != {self.args.model} or "astra" not in self.args.model:
+                    raise AssertionError(f"expected Astra in transcript, got {models}")
+                expected = person_hands.shared_words(hand)
+                turn = _fenced_turn(rows, lambda words: words == expected)
+                if turn is None:
+                    raise AssertionError(f"expected {expected!r}, got {user_turns(rows)[-1:]}")
+                detail = person_hands.shared_result(before, after, hand, final["cwd"],
+                                                    shared_commands(turn), _final_reply(turn))
+                self.mark(assertion=f"{self.args.model} {detail}", passed=True)
+                session, before = final, after
+
         def hand_picture(self):
             """One recipient reads identical PNGs from a hand note and a normal prompt."""
             import person_hands
@@ -2291,6 +2336,8 @@ def adapter(base):
                 return self.upload(self.args.case)
             if self.args.case in ("hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value"):
                 return self.person_answer(self.args.case.removeprefix("hand-"))
+            if self.args.case == "hand-shared":
+                return self.shared_answers()
             if self.args.case == "hand-picture":
                 return self.hand_picture()
             if self.args.case.startswith("hand-"):

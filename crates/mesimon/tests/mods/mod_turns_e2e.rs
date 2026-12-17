@@ -694,7 +694,7 @@ fn phase2_two_answers_are_one_exact_native_submission_and_a_third_hand_remains_o
     });
     let batch = frames(&h, sid, "submit").split_off(before.len());
     assert_eq!(batch.len(), 1);
-    assert_eq!(batch[0]["text"], "Integer cents\nInvoice number");
+    assert_eq!(batch[0]["text"], format!("question hand {a}\n> Amount format?\n\nThe person answers:\nInteger cents\n\nquestion hand {b}\n> Reference field?\n\nThe person answers:\nInvoice number"));
     assert_eq!(serde_json::to_value(c.request(submit())).unwrap(), receipt);
     wait_until(Duration::from_secs(8), "entered closes both answered hands", || {
         c.board().ticket(ticket).unwrap().closed_hands.len() == 2

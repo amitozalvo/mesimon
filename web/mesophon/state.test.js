@@ -1507,14 +1507,11 @@ test("a delivered answer's prompt shows the person's words on every provider", (
   const tail = "Update this ask or withdraw it if resolved.";
   const sent = 1_800_000_000_000;
   const cases = {
-    // Claude: one answer with its note.
-    claude: { words: "Silk, 300 gsm\nNote: Heavier stock please.", shown: "Silk, 300 gsm\nNote: Heavier stock please." },
-    // Codex (a bound start keeps the lines): a question back, the ask quoted.
-    codex: { words: `Is the silk heavier?\n> ${ask}\n${tail}`, shown: "Is the silk heavier?" },
-    // agy: a batch of two asks, a noted choice and a question back, in one message.
+    claude: { words: 'decision hand h1\n> Which paper for the invitations?\n\nThe person chose:\nSilk, 300 gsm\nNote: Heavier stock please.', shown: "Silk, 300 gsm\nNote: Heavier stock please." },
+    codex: { words: 'decision hand h1 · revision 2\n> Which paper for the invitations?\n\nThe person asks:\nIs the silk heavier?\n\n' + tail, shown: "Is the silk heavier?" },
     agy: {
-      words: `Silk, 300 gsm\nNote: Heavier stock please.\nIs gold foil extra?\n> Which finish?\n${tail}`,
-      shown: "Silk, 300 gsm\nNote: Heavier stock please.\nIs gold foil extra?",
+      words: 'decision hand h1\n> Which paper for the invitations?\n\nThe person chose:\nSilk, 300 gsm\nNote: Heavier stock please.\n\nquestion hand h2\n> Which finish?\n\nThe person answers:\nGold foil',
+      shown: "Silk, 300 gsm\nNote: Heavier stock please.\nGold foil",
     },
   };
   for (const [provider, { words, shown }] of Object.entries(cases)) {

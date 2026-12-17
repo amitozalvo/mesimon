@@ -644,12 +644,12 @@ mod tests {
         let sent_ms = 1_800_000_000_000u64;
         let ask = "Which paper for the invitations?";
         let noted = "Silk, 300 gsm\nNote: Heavier stock please.";
-        let clarify = format!("Is the silk heavier?\n> {ask}\n{CLARIFY_TAIL}");
+        let clarify = format!("decision hand h1 · revision 2\n> {ask}\n\nThe person asks:\nIs the silk heavier?\n\n{CLARIFY_TAIL}");
         let dir = tempfile::tempdir().unwrap();
         for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
             for (words, shown, response) in [
                 (
-                    noted.to_string(),
+                    format!("decision hand h1\n> {ask}\n\nThe person chose:\n{noted}"),
                     noted,
                     json!({"kind":"answer","text":"Silk, 300 gsm","note":"Heavier stock please."}),
                 ),

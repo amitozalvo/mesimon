@@ -2401,6 +2401,8 @@ class Rig:
             if tier != existing:
                 self.wire.save_tier("board", tier)
             self.wire.request({"cmd": "set_ticket_tier", "id": tid, "tier": tier["id"]})
+        if test["brief"] == "{shared_brief}":
+            test["brief"] = person_hands.SHARED_BRIEF
         if "{mcp_probe}" in test["brief"]:
             receipt = os.path.join(self.out, f"mcp-probe-{tid}.json")
             test["mcp_probe_receipt"] = receipt
@@ -3095,6 +3097,46 @@ Reply with the single word ready and end your turn."""
             if not self.wait_for("answer to the earlier hand", lambda: self.crown_settled(after_ms=sent),
                                  STEP_TIMEOUT, self.watch):
                 record["failures"].append("no crown turn after the question")
+                return False
+            return True
+        if what == "shared_answers":
+            ticket = test["ticket"]
+            board = self.board()
+            rec = self.agent_of(board, ticket)
+            before = self.ticket(board, ticket)
+            record["shared"] = []
+            try:
+                for hand in person_hands.shared_targets(before, rec["id"]):
+                    mark = len(self.feed_lines)
+                    self.wire.request({"cmd": "send_hand_answers", "ticket": ticket,
+                                       "operation": str(uuid.uuid4()),
+                                       "answers": [person_hands.shared_member(hand)]})
+
+                    def finished():
+                        seat = self.agent_of(self.board(), ticket)
+                        return (seat and seat["id"] == rec["id"] and word_of(seat["state"]) == "idle"
+                                and any(row.get("kind") == "hook" and row.get("event") == "Stop"
+                                        for row in self.worker_lines(rec["id"], mark)))
+
+                    if not self.wait_for("shared choice", finished, STEP_TIMEOUT, self.watch):
+                        raise AssertionError("shared choice did not complete")
+                    board = self.board()
+                    after = self.ticket(board, ticket)
+                    rows = transcript(self.agent_of(board, ticket))
+                    words = person_hands.shared_words(hand)
+                    starts = [i for i, row in enumerate(rows) if user_prompts([row]) == [words]]
+                    if len(starts) != 1 or user_prompts(rows[starts[0]+1:]):
+                        raise AssertionError(f"{model_of(rows)} expected {words!r}, got {user_prompts(rows)[-1:]}")
+                    turn = rows[starts[0]+1:]
+                    commands = [c.input.get("command") if c.name == "Bash" else c.name for c in calls(turn)]
+                    if model_of(turn) != test["worker_model"]:
+                        raise AssertionError(f"wrong model {model_of(turn)}")
+                    result = person_hands.shared_result(before, after, hand, rec["cwd"], commands, last_reply(turn))
+                    self.log(result)
+                    record["shared"].append(result)
+                    before = after
+            except AssertionError as error:
+                record["failures"].append(str(error))
                 return False
             return True
         if what == "person_answer":
@@ -4890,6 +4932,8 @@ Reply with the single word ready and end your turn."""
             elif name == "old_crown_hand":
                 check(c, *old_crown_hand_evidence(record.get("old_hand", {}), crown_rows,
                                                    self.ticket(board, self.crown)))
+            elif name == "shared_answers":
+                check(c, len(record.get("shared", [])) == 2, str(record.get("shared")))
             elif name == "person_hand":
                 evidence = person_answer_evidence if arg in person_hands.ANSWERS else person_hand_evidence
                 attempts, reply = evidence(arg, rows)

@@ -60,7 +60,7 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
         d.answer_probed(batch, Some("%1".into()), Probe::Pane("%1".into()));
         assert_eq!(
             d.owed[&sid].parked.as_ref().unwrap().text,
-            "/tmp/export.csv\n> Which stock?\nUpdate this ask or withdraw it if resolved."
+            format!("question hand {} · revision 2\n> Which stock?\n\nThe person asks:\n/tmp/export.csv\n\nUpdate this ask or withdraw it if resolved.",receipt.id)
         );
         assert!(d.codex_answer_dispatch_allowed(sid));
         assert!(
@@ -103,6 +103,58 @@ fn asking_seat(dir: &std::path::Path) -> (Daemon, Ulid, Uuid, std::sync::mpsc::R
 
 fn pick(id: &str, kind: &str, text: &str) -> AnswerInput {
     AnswerInput { note: None, id: id.into(), revision: 1, kind: kind.into(), text: text.into() }
+}
+
+#[test]
+fn every_road_names_the_selected_hand_and_keeps_acknowledgement_local() {
+    for road in ["hooks", "mod", "codex", "agy"] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let (mut d, t, sid, _rx) = asking_seat(dir.path());
+        let seat = &mut d.board.sessions[0];
+        match road {
+            "codex" => {
+                seat.kind = SessionKind::Codex;
+                seat.codex_thread_id = Some("original".into());
+            }
+            "agy" => {
+                seat.kind = SessionKind::Agy;
+                seat.agy_conversation_id = Some("original".into());
+            }
+            "mod" => seat.road = Road::Mod,
+            _ => seat.road = Road::Hooks,
+        }
+        let option = "Send it as written";
+        let ids = ["Nevo", "Elad", "Maya", "Yarden"].map(|name| {
+            open_ask(
+                &mut d,
+                sid,
+                t,
+                &format!("Send to {name}?"),
+                json!({"kind":"decision","why":"Ready.","options":[option,"Hold"]}),
+            )
+        });
+        let question =
+            open_ask(&mut d, sid, t, "Where?", json!({"kind":"question","why":"Address."}));
+        let step = open_ask(&mut d, sid, t, "Sign?", json!({"kind":"step","why":"Proof."}));
+        let notice = open_ask(&mut d, sid, t, "Signed.", json!({"kind":"notice","why":"Proof."}));
+        for (input, expected) in [
+            (pick(&ids[2], "answer", option), format!("decision hand {}\n> Send to Maya?\n\nThe person chose:\n{option}", ids[2])),
+            (answer(&ids[1], "answer", option, Some("Today.")), format!("decision hand {}\n> Send to Elad?\n\nThe person chose:\n{option}\nNote: Today.", ids[1])),
+            (pick(&question, "answer", "London"), format!("question hand {question}\n> Where?\n\nThe person answers:\nLondon")),
+            (answer(&step, "done", "I’ve done it", Some("In blue.")), format!("step hand {step}\n> Sign?\n\nThe person reports:\nI’ve done it\nNote: In blue.")),
+            (pick(&ids[0], "clarify", "Which draft?"), format!("decision hand {} · revision 2\n> Send to Nevo?\n\nThe person asks:\nWhich draft?\n\nUpdate this ask or withdraw it if resolved.", ids[0])),
+        ] {
+            let op = Uuid::new_v4();
+            assert!(matches!(d.send_hand_answers(t, op, vec![input]), Response::HandReceipt { .. }));
+            assert_eq!(d.batch(t, op).unwrap().words, expected, "{road}");
+        }
+        let op = Uuid::new_v4();
+        let ack = pick(&notice, "acknowledge", "Acknowledge");
+        assert!(
+            matches!(d.send_hand_answers(t, op, vec![ack]), Response::HandReceipt { receipt } if receipt.status == "acknowledged")
+        );
+        assert!(d.batch(t, op).is_none(), "{road}");
+    }
 }
 
 /// The links an agent may attach: forge reviews, lists, jobs, runs, copied
@@ -157,7 +209,9 @@ fn any_link_raises_and_every_reply_sends() {
                     let want = if reply == "acknowledge" { "acknowledged" } else { "queued" };
                     assert_eq!(receipt.status, want, "{kind} {place} {link} {reply}");
                     if reply != "acknowledge" {
-                        assert_eq!(d.batch(t, op).unwrap().words.lines().next(), Some(text));
+                        assert!(d.batch(t, op).unwrap().words.lines().any(|line| line == text));
+                    } else {
+                        assert!(d.batch(t, op).is_none());
                     }
                 }
             }
@@ -369,7 +423,11 @@ fn a_saved_hand_with_a_target_answers_like_any_other() {
         let op = Uuid::new_v4();
         let sent = d.send_hand_answers(t, op, vec![pick(id, "answer", words)]);
         assert!(matches!(sent, Response::HandReceipt { .. }), "{words}: {sent:?}");
-        assert_eq!(d.batch(t, op).unwrap().words, words);
+        let reason = if id == &bound { "May I merge PR #42?" } else { "Merge the four MRs?" };
+        assert_eq!(
+            d.batch(t, op).unwrap().words,
+            format!("decision hand {id}\n> {reason}\n\nThe person chose:\n{words}")
+        );
     }
     let saved = store::load(&d.paths).unwrap().board;
     let hands = saved.ticket(t).unwrap().person_hands();
@@ -501,7 +559,6 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
                 note: None,
                 id: receipt.id,
                 revision: 1,
-                // An answer, not a clarify: its bytes are the words alone (T-1606).
                 kind: "answer".into(),
                 text: words.into()
             }]
@@ -510,6 +567,8 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
     ));
     let verified = steer::target(&d.backend, &name, Some(&key)).unwrap();
     d.answer_probed(d.batch(ticket, op).unwrap(), Some(key), Probe::Pane(verified));
+    let words = d.owed[&sid].parked.as_ref().unwrap().text.clone();
+    let words = words.as_str();
     // Freeze a good sample and switch the physical pane in each window.
     let sample = |d: &mut Daemon, text: &str| {
         let at = now_ms();
@@ -519,8 +578,24 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
             (
                 at,
                 mesimon_backend_tmux::InputScreen {
-                    lines: vec![format!("› {text}")],
-                    cursor: Some((if text == words { words.len() + 2 } else { 2 }, 0)),
+                    lines: text
+                        .lines()
+                        .enumerate()
+                        .map(
+                            |(i, line)| {
+                                if i == 0 {
+                                    format!("› {line}")
+                                } else {
+                                    format!("  {line}")
+                                }
+                            },
+                        )
+                        .collect(),
+                    cursor: Some(if text == words {
+                        (text.lines().last().unwrap().len() + 2, text.lines().count() - 1)
+                    } else {
+                        (2, 0)
+                    }),
                 },
             ),
         );
@@ -538,12 +613,14 @@ fn paste_and_enter_use_the_probed_pane_even_if_another_pane_is_selected() {
     sample(&mut d, "Ask Codex to do anything");
     tm(&["select-pane", "-t", &other]);
     assert!(d.drive_codex_inputs(now_ms()));
-    contents(words.as_bytes());
+    // tmux paste-buffer translates each line feed to a carriage return.
+    let pasted = words.replace('\n', "\r");
+    contents(pasted.as_bytes());
     tm(&["select-pane", "-t", &pane]);
     sample(&mut d, words);
     tm(&["select-pane", "-t", &other]);
     assert!(d.drive_codex_inputs(now_ms() + 1000));
-    contents(format!("{words}\r").as_bytes());
+    contents(format!("{pasted}\r").as_bytes());
 }
 
 /// T-1606: a Codex seat on the original thread, idle on its pane.
@@ -668,7 +745,7 @@ fn every_member_carries_the_key_of_the_words_dispatched_and_a_resend_clears_then
     ));
     assert!(member_stamps(&d, ticket, op).iter().all(|(k, at, _)| k.is_none() && at.is_none()));
     let batch = d.batch(ticket, op).unwrap();
-    assert_eq!(batch.words, "Two\nMatte\nNote: The darker shade.");
+    assert_eq!(batch.words, format!("question hand {copies}\n> How many copies?\n\nThe person answers:\nTwo\n\ndecision hand {stock}\n> Which stock?\n\nThe person chose:\nMatte\nNote: The darker shade."));
     let key = mesimon_core::crownact::words_key(&batch.words);
     d.answer_probed(batch.clone(), Some("%1".into()), Probe::Pane("%1".into()));
     assert_eq!(d.owed[&sid].parked.as_ref().unwrap().text, batch.words);
@@ -836,6 +913,25 @@ fn stored_words_that_would_run_a_command_are_held_as_unsafe_input_at_dispatch() 
 }
 
 #[test]
+fn a_command_in_a_later_member_holds_the_whole_batch() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
+    let inputs = ["Stock?", "Ink?"].map(|reason| {
+        let id = open_ask(&mut d, sid, ticket, reason, json!({"kind":"question","why":"w"}));
+        answer(&id, "answer", "Any", None)
+    });
+    let op = Uuid::new_v4();
+    assert!(matches!(d.send_hand_answers(ticket, op, inputs.into()), Response::HandReceipt { .. }));
+    let t = d.board.tickets.iter_mut().find(|t| t.id == ticket).unwrap();
+    t.open_hands[1].details.responses[0].text = "/plan".into();
+    d.drain_hand_answers();
+    let stamps = member_stamps(&d, ticket, op);
+    assert_eq!(stamps.len(), 2);
+    assert!(stamps.iter().all(|s| s.2 == "unsafe_input"));
+    assert!(!d.owed.contains_key(&sid));
+}
+
+#[test]
 fn written_step_answers_hold_unsafe_words_and_accept_the_edit() {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let (mut d, ticket, sid, _rx) = codex_seat(dir.path());
@@ -967,14 +1063,12 @@ fn a_bound_codex_start_keeps_every_line_of_a_note_a_quoted_ask_and_a_batch() {
         let op = Uuid::new_v4();
         assert!(matches!(d.send_hand_answers(ticket, op, answers), Response::HandReceipt { .. }));
         let expected = match shape {
-            "note" => "Gloss\nNote: The heavier card.",
-            "clarify" => {
-                "Which printer?\n> Which stock?\nUpdate this ask or withdraw it if resolved."
-            }
-            _ => "Two\nMatte\nNote: Soft touch.",
+            "note" => format!("decision hand {stock}\n> Which stock?\n\nThe person chose:\nGloss\nNote: The heavier card."),
+            "clarify" => format!("decision hand {stock} · revision 2\n> Which stock?\n\nThe person asks:\nWhich printer?\n\nUpdate this ask or withdraw it if resolved."),
+            _ => format!("question hand {copies}\n> How many copies?\n\nThe person answers:\nTwo\n\ndecision hand {stock}\n> Which stock?\n\nThe person chose:\nMatte\nNote: Soft touch."),
         };
         assert_eq!(bound_start(&mut d, &rx, ticket, sid, op), expected, "{shape}");
-        let key = mesimon_core::crownact::words_key(expected);
+        let key = mesimon_core::crownact::words_key(&expected);
         assert!(member_stamps(&d, ticket, op).iter().all(|(k, _, _)| *k == Some(key)), "{shape}");
     }
 }
@@ -998,7 +1092,7 @@ fn a_refused_or_abandoned_bound_answer_reads_unknown_and_never_becomes_unsent_wo
             d.send_hand_answers(ticket, op, vec![answer(&id, "answer", "Hold staging", None)]),
             Response::HandReceipt { .. }
         ));
-        assert_eq!(bound_start(&mut d, &rx, ticket, sid, op), "Hold staging");
+        assert_eq!(bound_start(&mut d, &rx, ticket, sid, op), format!("decision hand {id}\n> May I release to staging?\n\nThe person chose:\nHold staging"));
         let delivery = d.board.sessions[0].codex_dispatch.expect("a bound dispatch out");
         if end == "refused" {
             let snapshot: crate::agents::codex::Snapshot = serde_json::from_value(json!({
@@ -1118,7 +1212,9 @@ fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
                 op,
                 vec![answer(&id, "clarify", "For the label run?", None)],
             );
-            batches.push(d.batch(ticket, op).unwrap());
+            let batch = d.batch(ticket, op).unwrap();
+            assert_eq!(batch.words, format!("question hand {id} · revision 2\n> {reason}\n\nThe person asks:\nFor the label run?\n\nUpdate this ask or withdraw it if resolved."), "{road}");
+            batches.push(batch);
         }
         let first = &batches[0];
         let second = &batches[1];
@@ -1708,9 +1804,9 @@ fn earlier_crown_batch_quotes_only_old_members_and_keeps_the_persons_order() {
     assert!(matches!(d.send_hand_answers(t, op, inputs), Response::HandReceipt { .. }));
     let b = d.batch(t, op).unwrap();
     assert_eq!(b.words.matches("From a previous conversation").count(), 3);
-    assert!(b.words.contains("The person reports:\nI’ve done it\nNote: In blue.\nLondon\nFrom a previous conversation · decision"));
+    assert!(b.words.contains(&format!("The person reports:\nI’ve done it\nNote: In blue.\n\nquestion hand {current}\n> Where?\n\nThe person answers:\nLondon\n\nFrom a previous conversation · decision")));
     assert!(b.words.contains(
-        "The person chose:\nGloss\nNote: White.\nFrom a previous conversation · question"
+        "The person chose:\nGloss\nNote: White.\n\nFrom a previous conversation · question"
     ));
     assert!(b.words.ends_with("The person answers:\nTwo"));
     d.answer_probed(b.clone(), Some("%1".into()), Probe::Pane("%1".into()));

@@ -14,6 +14,7 @@ pub(in crate::server) struct Batch {
     dest: Recipient,
     redirected: bool,
     words: String,
+    unsafe_input: bool,
     pane: Option<String>,
     origin: Option<mesimon_core::person_hand::PairedHandOrigin>,
 }
@@ -58,7 +59,7 @@ pub(in crate::server) fn answer_worker(
 
 impl Daemon {
     pub(in crate::server) fn batch(&self, ticket: Ulid, operation: Uuid) -> Option<Batch> {
-        let mut members: Vec<_> = self
+        let members: Vec<_> = self
             .board
             .ticket(ticket)?
             .open_hands
@@ -68,8 +69,7 @@ impl Daemon {
                 Some((h, r))
             })
             .collect();
-        members.sort_by_key(|(_, r)| r.position);
-        let (_, first) = members.first()?;
+        let (_, first) = members.iter().min_by_key(|(_, r)| r.position)?;
         Some(Batch {
             ticket,
             operation,
@@ -77,13 +77,9 @@ impl Daemon {
             redirected: members.iter().any(|(h, r)| h.redirected(r)),
             pane: first.pane.clone(),
             origin: first.paired.clone(),
-            // A question back about a proposal quotes it from its file
-            // (T-1573), the same bytes for the paste and for the evidence.
-            words: members
-                .iter()
-                .map(|(h, r)| self.hand_answer_words(h, r))
-                .collect::<Vec<_>>()
-                .join("\n"),
+            // Headers must not hide provider commands queued by older writers.
+            unsafe_input: members.iter().any(|(_, r)| super::answers::command_input(&r.text)),
+            words: mesimon_core::person_hand::compose_batch(members),
         })
     }
 
@@ -428,7 +424,7 @@ impl Daemon {
             if !occupied.insert(b.dest.session) || !self.ready_for_answer(&b) {
                 continue;
             }
-            if super::answers::command_input(&b.words) {
+            if b.unsafe_input || super::answers::command_input(&b.words) {
                 self.set_batch(&b, "queued", "unsafe_input", None);
                 continue;
             }

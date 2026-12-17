@@ -536,7 +536,10 @@ fn a_reject_writes_nothing_and_tells_the_crown() {
     let last = h.responses.last().unwrap();
     let words = "Rejected: A QA lane. Nothing changed.";
     assert_eq!((last.kind.as_str(), last.text.as_str()), ("rejected", words));
-    assert_eq!(b.d.hand_answer_words(&h, last), format!("{words}\nNote: not now"));
+    assert_eq!(
+        mesimon_core::person_hand::compose_answer(&h, last),
+        format!("setup proposal {id}\n{words}\nNote: not now")
+    );
 }
 
 /// E32: supervised and autonomous are the same here: no mode applies one.

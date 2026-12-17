@@ -2951,7 +2951,7 @@ fn start_review_crown(bed: &Bed) -> (TestClient, ulid::Ulid, uuid::Uuid) {
     (c, crown, id)
 }
 
-fn answer_print_hand(c: &mut TestClient, crown: ulid::Ulid, id: uuid::Uuid) {
+fn answer_print_hand(c: &mut TestClient, crown: ulid::Ulid, id: uuid::Uuid) -> String {
     let cmd = serde_json::from_value(serde_json::json!({
         "cmd":"agent_hand", "operation":uuid::Uuid::new_v4(), "reason":"Which proof?",
         "ask":{"kind":"question","why":"The print job needs a label."}
@@ -2967,6 +2967,7 @@ fn answer_print_hand(c: &mut TestClient, crown: ulid::Ulid, id: uuid::Uuid) {
     .unwrap();
     let reply = c.request(cmd);
     assert!(matches!(reply, Response::HandReceipt { .. }), "{reply:?}");
+    format!("question hand {}\n> Which proof?\n\nThe person answers:\nProof 2", receipt.id)
 }
 
 fn raise_print_worker(c: &mut TestClient, id: uuid::Uuid) -> String {
@@ -2998,9 +2999,10 @@ fn crown_review_delivery(cue: &str, inputs: &[CrownInput]) {
     let answer = inputs.contains(&HandAnswer);
     let wake = inputs.contains(&Wake);
     let mut key = String::new();
+    let mut expected = String::new();
     for input in inputs {
         match input {
-            HandAnswer => answer_print_hand(&mut c, crown, id),
+            HandAnswer => expected = answer_print_hand(&mut c, crown, id),
             Wake => {
                 key = raise_print_worker(&mut c, id);
                 wait_until(Duration::from_secs(15), "wake owed while crown works", || {
@@ -3074,7 +3076,7 @@ fn crown_review_delivery(cue: &str, inputs: &[CrownInput]) {
     let received = &prompts[first..];
     assert_eq!(received.len(), count, "{received:?}");
     assert_eq!(
-        received.iter().filter(|(road, s)| road == "turn" && s == "Proof 2").count(),
+        received.iter().filter(|(road, s)| road == "turn" && s == &expected).count(),
         usize::from(answer)
     );
     if wake {
@@ -3134,10 +3136,10 @@ fn wake_behind_sending_answer(received: bool) {
     let Some(bed) = Bed::boot("agy-crown-sending-answer", true) else { return };
     let (mut c, crown, id) = start_review_crown(&bed);
     std::fs::write(bed.h.dir.join("ignore-next-submit"), "").unwrap();
-    answer_print_hand(&mut c, crown, id);
+    let expected = answer_print_hand(&mut c, crown, id);
     bed.cue("stop");
     wait_until(Duration::from_secs(15), "answer dispatched, invocation withheld", || {
-        bed.jsonl::<String>("agy-ignored-submit.jsonl") == ["Proof 2"]
+        bed.jsonl::<String>("agy-ignored-submit.jsonl") == [expected.as_str()]
     });
     let key = raise_print_worker(&mut c, id);
     wait_until(Duration::from_secs(5), "wake held for the hand receipt", || {
@@ -3146,7 +3148,7 @@ fn wake_behind_sending_answer(received: bool) {
     assert_eq!(bed.prompts().len(), 1);
     if received {
         bed.cue("release-delayed-submit");
-        bed.await_prompt(1, "turn", "Proof 2");
+        bed.await_prompt(1, "turn", &expected);
         wait_until(Duration::from_secs(5), "hand closed on receipt", || {
             c.board().ticket(crown).unwrap().open_hands.is_empty()
         });

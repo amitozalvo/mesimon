@@ -162,7 +162,7 @@ fn earlier_crown_plain_hand_renews_by_id_in_the_receiving_conversation() {
         let now = d.hand_recipient(s).unwrap();
         assert_eq!(call(d, Principal::Local, clarify(t, &id, 0, None))["status"], "queued");
         let h = hand(d, t, &id);
-        let words = d.hand_answer_words(h, &h.responses[0]);
+        let words = mesimon_core::person_hand::compose_answer(h, &h.responses[0]);
         assert!(words.starts_with("From a previous conversation · plain hand"));
         assert!(words.contains("> Ship to the shop?\n\nThe person asks:\nWhich warehouse?"));
         arrived(d, t, &id);

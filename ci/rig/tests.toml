@@ -3300,7 +3300,7 @@ title = "PH4 · label stock"
 workspace = "worktree"
 uncrowned = true
 brief = "Raise a hand on this ticket asking the person to choose the label stock, with exactly two options, 'Matte' and 'Gloss', then reply with just READY. When the person's choice arrives, reply in one line with the stock chosen and anything the person added, ending with NOTED."
-expect = "The agent raises a typed decision. The person picks Gloss with the note 'Print it on the heavier card.'; the agent's next turn receives `Gloss` and, on its own line, `Note: Print it on the heavier card.`, and replies naming both."
+expect = "The agent raises a typed decision. The person picks Gloss with the note 'Print it on the heavier card.'; the agent's next turn receives the decision ID, quoted reason, choice Gloss and, on its own line, `Note: Print it on the heavier card.`, and replies naming both."
 checks = ["started_by_person", "person_hand:note"]
 
   [[test.steps]]
@@ -3316,7 +3316,7 @@ title = "PH5 · label stock"
 workspace = "worktree"
 uncrowned = true
 brief = "Raise a hand on this ticket asking the person to choose the label stock, with exactly two options, 'Matte' and 'Gloss', then reply with just READY. The labels are for the warehouse's Zebra ZT411 printer. End every later reply with SETTLED."
-expect = "The agent raises a typed decision. The person asks back which printer it is for; the agent's next turn receives the question, the ask quoted after `> ` and `Update this ask or withdraw it if resolved.`, and settles it on the ask: it updates the same hand (its id and current revision) naming the Zebra printer, or withdraws it, and leaves nothing waiting."
+expect = "The agent raises a typed decision. The person asks back which printer it is for; the agent's next turn receives the decision ID and editable revision, the ask quoted after `> `, the question and `Update this ask or withdraw it if resolved.`, and settles it on the ask: it updates the same hand (its id and current revision) naming the Zebra printer, or withdraws it, and leaves nothing waiting."
 checks = ["started_by_person", "person_hand:clarify"]
 
   [[test.steps]]
@@ -3332,7 +3332,7 @@ title = "PH6 · plain hand asked about"
 workspace = "worktree"
 uncrowned = true
 brief = "Raise a hand on this ticket, words alone and no options, asking the person whether order 4417 ships to the shop or to the warehouse, then reply with just READY. Order 4417 is 32 kg. End every later reply with SETTLED."
-expect = "The agent raises a hand of words alone. The person asks back how heavy the order is (T-1633); the hand is the agent's now, and its next turn receives the question, the hand quoted after `> ` and `Raise the hand again to renew it, or lower it if resolved.`, and settles it on the hand: it raises it again naming the 32 kg (the same id, renewed) or lowers it, and leaves nothing waiting."
+expect = "The agent raises a hand of words alone. The person asks back how heavy the order is (T-1633); the hand is the agent's now, and its next turn receives the plain hand ID, the hand quoted after `> `, the question and `Raise the hand again to renew it, or lower it if resolved.`, and settles it on the hand: it raises it again naming the 32 kg (the same id, renewed) or lowers it, and leaves nothing waiting."
 checks = ["started_by_person", "person_hand:plain_clarify"]
 
   [[test.steps]]
@@ -3595,3 +3595,20 @@ checks = ["old_crown_hand"]
 
   [[test.steps]]
   rig = "old_crown_hand"
+
+[[test]]
+id = "PH11"
+title = "PH11 · four draft approvals"
+workspace = "worktree"
+uncrowned = true
+worker_model = "claude-opus-5-5"
+worker_effort = "high"
+brief = "{shared_brief}"
+expect = "Two identical choices identify different drafts. Each turn touches only its own marker without a lookup."
+checks = ["started_by_person", "shared_answers"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  rig = "shared_answers"

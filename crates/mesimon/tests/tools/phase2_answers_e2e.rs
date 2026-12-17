@@ -166,7 +166,7 @@ fn retry_across_restart_before_and_after_pane_io_needs_correlated_evidence_or_ex
     std::thread::sleep(Duration::from_millis(500));
     assert_ne!(status(&mut s, &id)["status"], "waiting", "a member's own words are no receipt");
     let sent =
-        format!("{words}\n> Where should the CSV go?\nUpdate this ask or withdraw it if resolved.");
+        format!("question hand {id} · revision 2\n> Where should the CSV go?\n\nThe person asks:\n{words}\n\nUpdate this ask or withdraw it if resolved.");
     hook_send_from_pane(
         &h.paths.hook_sock(),
         &sid.to_string(),

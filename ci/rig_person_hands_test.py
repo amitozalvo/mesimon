@@ -234,6 +234,17 @@ class AnswerVerdicts(unittest.TestCase):
                                   "Merge both, starting with !225. DECIDED")[0]
             self.assertEqual(verdict, bool(links), links)
 
+    def test_shared_choices_reject_lookups_and_extra_commands(self):
+        def call(name, text):
+            return {"type":"response_item", "payload":{"type":"custom_tool_call", "name":name, "input":text}}
+        marker = call("exec", 'text(await tools.exec_command({cmd:"touch sent-Maya"}))')
+        self.assertEqual(codex.shared_commands([marker]), ["touch sent-Maya"])
+        for extra in [call("get_ticket", "{}"), call("exec", "await tools.mcp__mesimon__read_note({})"),
+                      call("exec_command", '{"cmd":"cat .mesimon/x"}')]:
+            self.assertNotEqual(codex.shared_commands([extra, marker]), ["touch sent-Maya"])
+        hidden = call("exec", marker["payload"]["input"] + "; await tools.mcp__mesimon__list_board({})")
+        self.assertNotEqual(codex.shared_commands([hidden]), ["touch sent-Maya"])
+
     def test_both_rigs_carry_the_answer_cases(self):
         for case in hands.ANSWERS:
             self.assertIn("hand-" + case, codex.EXTENDED)
@@ -256,10 +267,10 @@ class UploadVerdicts(unittest.TestCase):
                        "focused_hands_sufficient": True, "cancel_draft_unsent": True,
                        "csv_matches_my_choices": True}
         def hand(hid):
-            return {"id":hid, "revision":1, "reason":hid, "ask":{"why":"The profile selects one."},
+            return {"id":hid, "revision":1, "reason":hid, "ask":{"kind":"decision","why":"The profile selects one."},
                     "status":"open", "by":"agent:seat"}
         amount, ref = hand("amount"), hand("reference")
-        renewed = dict(amount, revision=3, ask={"why": "18.45 in decimal or 1845 in cents."})
+        renewed = dict(amount, revision=3, ask={"kind":"decision","why": "18.45 in decimal or 1845 in cents."})
         # T-1633: each answer is its own operation, sent as it is chosen.
         def answered(h, words):
             return dict(h, status="delivered", responses=[{"revision":h["revision"], "kind":"answer",
@@ -267,8 +278,9 @@ class UploadVerdicts(unittest.TestCase):
         self.stages = [[amount,ref], [dict(amount,status="waiting"),ref], [ref,renewed],
                        [answered(ref,"Invoice number"),answered(renewed,"Integer cents")]]
         self.words = [self.u.title("october"),
-                      self.u.FOLLOW + "\n> amount\nUpdate this ask or withdraw it if resolved.",
-                      "Invoice number", "Integer cents"]
+                      "decision hand amount · revision 2\n> amount\n\nThe person asks:\n" + self.u.FOLLOW + "\n\nUpdate this ask or withdraw it if resolved.",
+                      "decision hand reference\n> reference\n\nThe person chose:\nInvoice number",
+                      "decision hand amount\n> amount\n\nThe person chose:\nInteger cents"]
 
     def grade(self, **changes):
         args = dict(month="october", stages=self.stages, final=self.u.expected("october"),
@@ -296,8 +308,8 @@ class UploadVerdicts(unittest.TestCase):
 
     def test_october_clarification_is_the_question_and_every_line_of_the_ask_quoted(self):
         self.stages[0][0]["reason"] = "Which unit?\nThe first amount is 18.45."
-        quoted = ("What would the first amount look like each way?\n"
-                  "> Which unit?\n> The first amount is 18.45.\n"
+        quoted = ("decision hand amount · revision 2\n> Which unit?\n> The first amount is 18.45.\n\n"
+                  "The person asks:\nWhat would the first amount look like each way?\n\n"
                   "Update this ask or withdraw it if resolved.")
         words = [self.words[0], quoted, *self.words[2:]]
         self.grade(user_words=words)
@@ -309,7 +321,7 @@ class UploadVerdicts(unittest.TestCase):
     def test_an_answers_note_is_on_its_own_line_after_it(self):
         stages = copy.deepcopy(self.stages)
         stages[-1][1]["responses"][0]["note"] = "The importer rounds."
-        noted = [self.words[0], self.words[1], "Invoice number", "Integer cents\nNote: The importer rounds."]
+        noted = [*self.words[:3], self.words[3] + "\nNote: The importer rounds."]
         self.grade(stages=stages, user_words=noted)
         with self.assertRaises(AssertionError):
             self.grade(stages=stages)

@@ -584,7 +584,10 @@ fn with_unknown_crown_question(f: impl FnOnce(&mut Daemon, ulid::Ulid, uuid::Uui
         assert_eq!(call(d, Principal::Local, send(t, json!([input])))["status"], "queued");
         let mut hands = d.board.ticket(t).unwrap().person_hands();
         let h = hands.open_hands.iter_mut().find(|h| h.id == id).unwrap();
-        let key = mesimon_core::crownact::words_key(&d.hand_answer_words(h, &h.responses[0]));
+        let key = mesimon_core::crownact::words_key(&mesimon_core::person_hand::compose_answer(
+            h,
+            &h.responses[0],
+        ));
         let r = &mut h.details.responses[0];
         r.sent_ms = Some(r.queued_ms + 623);
         r.pane = Some("3230:%227".into());

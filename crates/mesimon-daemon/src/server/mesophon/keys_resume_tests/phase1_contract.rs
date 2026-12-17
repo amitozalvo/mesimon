@@ -792,13 +792,13 @@ fn hand_v2_original_conversation_receives_each_reply_once() {
             panic!("no hand delivery")
         };
         let text = frames[0]["text"].as_str().unwrap();
-        if mode == "clarify" {
-            assert!(text.starts_with("Which phone?\n> Ready?"));
-        } else if note.is_some() {
-            assert_eq!(text, "I’ve done it\nNote: Checked the phone.");
-        } else {
-            assert_eq!(text, words);
-        }
+        let expected = match (kind, mode) {
+            ("plain", _) => format!("plain hand h\n> Ready?\n\nThe person asks:\n{words}\n\nRaise the hand again to renew it, or lower it if resolved."),
+            ("step", "done") => format!("step hand h\n> Ready?\n\nThe person reports:\n{words}\nNote: Checked the phone."),
+            ("step", _) => format!("step hand h\n> Ready?\n\nThe person reports:\n{words}"),
+            _ => format!("question hand h\n> Ready?\n\nThe person answers:\n{words}"),
+        };
+        assert_eq!(text, expected);
         let frame = frames[0]["id"].as_str().unwrap();
         d.answer_evidence(uuid::Uuid::new_v4(), None, Some(frame), false);
         assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "sending");
@@ -859,7 +859,10 @@ fn hand_v2_restart_uses_the_saved_outbox_and_current_grant() {
                 panic!("no delivery")
             };
             assert_eq!(frames.len(), 1);
-            assert_eq!(frames[0]["text"], "Check the phone.");
+            assert_eq!(
+                frames[0]["text"],
+                "question hand q\n> Ready?\n\nThe person answers:\nCheck the phone."
+            );
             let frame = frames[0]["id"].as_str().unwrap();
             d.answer_evidence(sid, None, Some(frame), false);
             d.mod_next(sid, Some(frame.into()), None, vec!["submit".into()]);

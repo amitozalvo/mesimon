@@ -96,10 +96,14 @@ def check(month, stages, final, user_words, operator, sid, baseline):
     for h in first:
         if not h.get("reason") or not h.get("ask", {}).get("why") or h["by"] != "agent:" + sid:
             raise AssertionError("one question, reason and original asker required for each hand")
-    # The board sends the person's question alone and the daemon quotes the
-    # ask it answers (T-1606): the original conversation receives both.
-    quote = "\n".join("> " + line for line in original[amount_id]["reason"].split("\n"))
-    expected_follow = f"{FOLLOW}\n{quote}\nUpdate this ask or withdraw it if resolved."
+    def header(h, clarify=False):
+        kind = h["ask"]["kind"]
+        revision = f" · revision {h['revision'] + 1}" if clarify else ""
+        quote = "\n".join("> " + line for line in h["reason"].split("\n"))
+        return f"{kind} hand {h['id']}{revision}\n{quote}\n\n"
+
+    expected_follow = (header(original[amount_id], True) + f"The person asks:\n{FOLLOW}\n\n"
+                       "Update this ask or withdraw it if resolved.")
     if user_words[1] != expected_follow:
         raise AssertionError("native clarification differs from the question and its quoted ask")
     after = [stage for stage in stages if any(h["id"] == amount_id and h.get("status") == "waiting" for h in stage)]
@@ -130,8 +134,13 @@ def check(month, stages, final, user_words, operator, sid, baseline):
         if response["revision"] != revision:
             raise AssertionError("answer went to a stale or replaced sibling")
     # Each member as the daemon composes it (`person_hand::compose_answer`).
-    sent = lambda r: r["text"] + (f"\nNote: {r['note']}" if r.get("note") else "")  # noqa: E731
-    if sorted(user_words[2:4]) != sorted(sent(r) for _,r in answers):
+    def sent(hid, r):
+        h = renewed if hid == amount_id else original[hid]
+        label = {"decision": "chose", "question": "answers", "step": "reports"}[h["ask"]["kind"]]
+        note = f"\nNote: {r['note']}" if r.get("note") else ""
+        return header(h) + f"The person {label}:\n{r['text']}{note}"
+
+    if sorted(user_words[2:4]) != sorted(sent(hid, r) for hid, r in answers):
         raise AssertionError("the native conversation did not get the exact two displayed answers")
     defaults = baseline or expected(month, cents=False, invoice=False)
     candidates = [expected(month,cents,invoice) for cents in (False,True) for invoice in (False,True)]

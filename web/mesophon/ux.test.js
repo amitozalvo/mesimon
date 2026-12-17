@@ -3647,13 +3647,13 @@ async function chatFlow(browser, engineName, size, viewport) {
       fixture.conversation = "conversation-answers";
       fixture.transcript = [
         { at: 0, kind: "reply", text: "Which paper for the invitations?", ms: t0 },
-        { at: 10, kind: "prompt", text: "Is the silk heavier?\n> Which paper for the invitations?\nUpdate this ask or withdraw it if resolved.", ms: t0 + 60000 },
+        { at: 10, kind: "prompt", text: "decision hand h1 · revision 2\n> Which paper for the invitations?\n\nThe person asks:\nIs the silk heavier?\n\nUpdate this ask or withdraw it if resolved.", ms: t0 + 60000 },
         { at: 20, kind: "reply", text: "Yes, 300 gsm.", ms: t0 + 90000 },
-        { at: 30, kind: "prompt", text: "Silk, 300 gsm\nNote: Heavier stock please.", ms: t0 + 120000 },
+        { at: 30, kind: "prompt", text: "decision hand h1\n> Which paper for the invitations?\n\nThe person chose:\nSilk, 300 gsm\nNote: Heavier stock please.", ms: t0 + 120000 },
       ];
       fixture.handAnswers = [
-        { ms: t0 + 59000, words: "c0bbd10f628aeb37", text: "Is the silk heavier?" },
-        { ms: t0 + 119000, words: "8a3f58f6bb5cb1c4", text: "Silk, 300 gsm\nNote: Heavier stock please." },
+        { ms: t0 + 59000, words: "8464bd16cab6c80d", text: "Is the silk heavier?" },
+        { ms: t0 + 119000, words: "2eb22e52d9a1a28e", text: "Silk, 300 gsm\nNote: Heavier stock please." },
       ];
     });
     await until(page, () => document.querySelector("#chat").textContent.includes("Yes, 300 gsm."));

@@ -1377,13 +1377,6 @@ impl Daemon {
         }
     }
 
-    /// The words a crown receives for one response on its hand: for a
-    /// question back about a proposal, the proposal quoted from its file
-    /// (`proposal::quote`), the person's skips included (E47).
-    pub(super) fn hand_answer_words(&self, h: &OpenHand, r: &HandResponse) -> String {
-        person_hand::compose_answer(h, r)
-    }
-
     /// The crown's provider word, as the sheet names it ("claude's rules").
     pub(super) fn proposer_word(&self, h: &OpenHand) -> &'static str {
         match self.board.sessions.iter().find(|s| person_hand::is_author(&h.by, s.id)) {

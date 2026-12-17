@@ -1621,9 +1621,11 @@ fn a_delivered_answer_reads_as_the_persons_words() {
     use mesimon_core::crownact::words_key;
     let sent_ms = 1_800_000_000_000u64;
     let at = "2027-01-15T08:00:01Z";
-    let composed = format!("{SILK}\nNote: Heavier stock please.");
+    let composed = format!(
+        "decision hand paper\n> {PAPER}\n\nThe person chose:\n{SILK}\nNote: Heavier stock please."
+    );
     let clarify_composed =
-        format!("Is the silk heavier?\n> {PAPER}\n{}", mesimon_core::person_hand::CLARIFY_TAIL);
+        format!("decision hand paper · revision 2\n> {PAPER}\n\nThe person asks:\nIs the silk heavier?\n\n{}", mesimon_core::person_hand::CLARIFY_TAIL);
     for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
         for (words, shown, response) in [
             (
@@ -1738,7 +1740,10 @@ fn agy_prompt(step: usize, ms: u64, words: &str) -> Value {
 /// the file, or not yet.
 fn renewed_board(flushed: bool) -> Board {
     use mesimon_core::crownact::words_key;
-    let words = format!("{ASKED}\n> {PAPER}\n{}", mesimon_core::person_hand::CLARIFY_TAIL);
+    let words = format!(
+        "decision hand paper · revision 2\n> {PAPER}\n\nThe person asks:\n{ASKED}\n\n{}",
+        mesimon_core::person_hand::CLARIFY_TAIL
+    );
     let mut lines = vec![agy_call(0, T1, PAPER), agy_prompt(1, T_ASKED, &words)];
     if flushed {
         lines.push(agy_call(2, T2, RENEWED));
@@ -1806,7 +1811,7 @@ fn a_renewed_ask_keeps_its_first_raise_above_the_question_back_and_leads_to_the_
 #[test]
 fn two_operations_with_the_same_words_are_two_delivered_prompts() {
     use mesimon_core::crownact::words_key;
-    let words = "I’ve done it";
+    let words = "step hand proof\n> Approve the proof on the printer’s site\n\nThe person reports:\nI’ve done it";
     let at = |ms: u64| iso(ms);
     let lines = [
         json!({"uuid":"u1","type":"user","timestamp":at(T1 + 1000),
@@ -1819,7 +1824,7 @@ fn two_operations_with_the_same_words_are_two_delivered_prompts() {
     let mut h = step();
     h["status"] = json!("waiting");
     let response = |op: u128, ms: u64| {
-        json!({"kind":"done","text":words,"revision":1,"operation":uuid_n(op),"position":0,
+        json!({"kind":"done","text":"I’ve done it","revision":1,"operation":uuid_n(op),"position":0,
             "queued_ms":ms - 10,"recipient":{"session":uuid_n(51),"conversation":"cat-51"},
             "wire_key":words_key(words).to_string(),"sent_ms":ms})
     };

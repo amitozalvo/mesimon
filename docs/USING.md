@@ -641,9 +641,27 @@ the board and its attention count, not its pane: a step left to you only in its 
 missed. What to raise, and how to word it, is the crown's, or yours to tell it. One hand stands on its card at a time, the latest reason showing, and it comes down when you open
 its ticket or send it a prompt.
 
+Answer a hand on the ticket page from **NEEDS YOU** or the hand itself, or in **Chat** on
+your phone. Shift+Enter on a board card sends an ordinary prompt. It does not pick a hand.
+
+Even when several hands offer the same choice, the agent receives the hand’s kind and full ID,
+the quoted reason and your words. Here is an example of a decision.
+
+    decision hand 01MA1XM2BXDJVNX3446P3HF2SN
+    > Send to Maya?
+
+    The person chose:
+    Send it as written
+
+A written answer says “The person answers:”, a step says “The person reports:” and a question
+back says “The person asks:”. A note follows the choice or completed step on a “Note:” line.
+Only a question back on a typed hand includes the revision the agent can now edit. Acknowledging
+a notice stays on the board. A setup outcome starts with “setup proposal” and its ID, followed
+by the result and any note. Your conversation on the ticket and phone shows your words and note.
+
 After a crown clears its conversation, your reply to an earlier hand goes to the same crown
-session with your words and note, marked “From a previous conversation” and quoting the whole
-hand, its ID, revision and raise time.
+session. The header starts with “From a previous conversation” and the quote includes the raise
+time, explanation, choices, recommendation and links when present.
 
 **Settings › Crown › Archives tickets** (off by default) lets the crown archive a ticket and
 restore an archived one. While it is off, the crown is refused in words that name this row, and it

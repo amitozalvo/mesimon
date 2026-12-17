@@ -1339,7 +1339,7 @@ fn a_question_back_taken_before_t1836_still_reaches_the_crown_as_a_proposals() {
     assert!(person_hand::is_change(&hand));
     assert_eq!(
         person_hand::compose_answer(&hand, &clarify),
-        "Can QA pull from REVIEW instead?\n> Set up a QA lane before DONE\nUpdate this proposal or withdraw it if resolved."
+        "setup proposal 01HAND\n> Set up a QA lane before DONE\n\nThe person asks:\nCan QA pull from REVIEW instead?\n\nUpdate this proposal or withdraw it if resolved."
     );
     // An ordinary ask keeps its own tail.
     let mut ask = hand.clone();
@@ -1359,16 +1359,20 @@ fn the_crown_hears_approved_or_rejected_with_the_reason_and_the_note_t1836() {
         "kind": "applied", "text": told, "note": "keep REVIEW's merges mine for now",
     }))
     .unwrap();
+    let hand: OpenHand = serde_json::from_value(json!({
+        "id":"01HAND", "reason": p.reason, "ask":{"kind": KIND,"why":"x"}
+    }))
+    .unwrap();
     assert_eq!(
-        person_hand::compose_change(&applied),
-        "Approved: Set up a QA lane before DONE. Applied all 5 changes.\n\
+        person_hand::compose_answer(&hand, &applied),
+        "setup proposal 01HAND\nApproved: Set up a QA lane before DONE. Applied all 5 changes.\n\
          Note: keep REVIEW's merges mine for now"
     );
     let no: HandResponse =
         serde_json::from_value(json!({ "kind": "rejected", "text": rejected(&p) })).unwrap();
     assert_eq!(
-        person_hand::compose_change(&no),
-        "Rejected: Set up a QA lane before DONE. Nothing changed."
+        person_hand::compose_answer(&hand, &no),
+        "setup proposal 01HAND\nRejected: Set up a QA lane before DONE. Nothing changed."
     );
     // A reason the crown closed with its own stop is not stopped twice.
     let mut stopped = p.clone();
@@ -1841,11 +1845,11 @@ fn a_question_back_on_an_earlier_revision_quotes_that_revisions_reason() {
     };
     assert_eq!(
         person_hand::compose_answer(&hand, &about(1)),
-        "Why two columns?\n> Set up a QA lane\nUpdate this proposal or withdraw it if resolved."
+        "setup proposal 01HAND\n> Set up a QA lane\n\nThe person asks:\nWhy two columns?\n\nUpdate this proposal or withdraw it if resolved."
     );
     assert_eq!(
         person_hand::compose_answer(&hand, &about(2)),
-        "Why two columns?\n> Set up a VERIFY lane\nUpdate this proposal or withdraw it if resolved."
+        "setup proposal 01HAND\n> Set up a VERIFY lane\n\nThe person asks:\nWhy two columns?\n\nUpdate this proposal or withdraw it if resolved."
     );
 }
 

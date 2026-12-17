@@ -5669,6 +5669,7 @@ fn phase2_a_forge_linked_hand_raises_and_its_answer_reaches_the_pane_with_no_for
         let receipt = serde_json::to_value(c.request(answer)).unwrap();
         assert_eq!(receipt["status"], "queued", "{reason}: {receipt}");
         h.end_turn(&mut c, s);
+        let words = format!("decision hand {id}\n> {reason}\n\nThe person chose:\n{words}");
         wait_until(Duration::from_secs(15), "the answer reaches the pane", || {
             h.got().contains(&words)
         });

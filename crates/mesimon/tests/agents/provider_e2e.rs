@@ -3430,14 +3430,17 @@ fn phase2_codex_clarification_reaches_the_original_idle_thread_once() {
     wait_until(Duration::from_secs(15), "literal reached the original composer", || {
         std::fs::read_to_string(&input).unwrap_or_default().contains(words)
     });
-    // The stand-in records raw stdin. Report the painted paste just as Codex
-    // does before the daemon is allowed to press Enter: the question, then the
-    // ask the daemon quoted (T-1606), one composer row each.
+    // Paint the complete submitted message before delayed Enter.
     let tail = "Update this ask or withdraw it if resolved.";
+    let hand = raised["id"].as_str().unwrap();
+    let sent = format!(
+        "question hand {hand} · revision 2\n> Which stock?\n\nThe person asks:\n{words}\n\n{tail}"
+    );
+    let painted = sent.replace('\n', "\r\n  ");
     h.control(
         id,
-        json!({"screen":format!("Original conversation\r\n› {words}\r\n  > Which stock?\r\n  {tail}"),
-               "cursor":[tail.len()+2,3]}),
+        json!({"screen":format!("Original conversation\r\n› {painted}"),
+               "cursor":[tail.len()+2,7]}),
     );
     wait_until(Duration::from_secs(15), "original native turn received the follow-up", || {
         c.board().ticket(t).unwrap().open_hands.iter().any(|h| h.status == "waiting")
@@ -3445,7 +3448,7 @@ fn phase2_codex_clarification_reaches_the_original_idle_thread_once() {
     assert_eq!(session(&mut c, id).codex_thread_id.as_ref(), Some(&original));
     let typed = std::fs::read_to_string(&input).unwrap();
     assert_eq!(typed.matches(words).count(), 1);
-    // T-1606: the daemon quotes the ask after the person's question.
+    assert_eq!(typed.replace('\r', "\n").matches(&sent).count(), 1, "{typed:?}");
     assert_eq!(typed.matches("> Which stock?").count(), 1, "{typed:?}");
     assert_eq!(
         typed.matches("Update this ask or withdraw it if resolved.").count(),

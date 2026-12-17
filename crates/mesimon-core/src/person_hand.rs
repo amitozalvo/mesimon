@@ -316,14 +316,6 @@ pub fn is_change(hand: &OpenHand) -> bool {
     hand.ask.as_ref().is_some_and(|a| a.kind == crate::proposal::KIND)
 }
 
-/// The bytes a crown receives for one response on its proposal (T-1573,
-/// T-1836): the outcome of an Approve or a Reject is the response's own
-/// text, composed by the daemon, with the person's note after it as on any
-/// answer.
-pub fn compose_change(r: &HandResponse) -> String {
-    with_note(r)
-}
-
 /// The person's words, and their note on a line of its own.
 fn with_note(r: &HandResponse) -> String {
     match &r.note {
@@ -350,16 +342,44 @@ pub fn crown_recipient(
     Some(Recipient { session: s.id, conversation })
 }
 
-fn previous_answer(h: &OpenHand, r: &HandResponse) -> String {
+/// Identify the answered occurrence even after renewal. Only a typed question
+/// back needs the revision the asker can now edit.
+pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
     use std::fmt::Write;
-    let at = crate::usage::utc_of(h.at_ms / 1000);
+    let h = hand.history.iter().rev().find(|old| old.revision == r.revision).unwrap_or(hand);
     let kind = h.ask.as_ref().map_or("plain", |a| a.kind.as_str());
-    let mut out = format!(
-        "From a previous conversation · {kind} hand {} · revision {}\nRaised {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC\n> {}",
-        h.id, h.revision, at.year + 1900, at.mon + 1, at.mday, at.hour, at.min, at.sec,
-        crate::text::scrub_lines(&h.reason).replace('\n', "\n> ")
-    );
-    if let Some(a) = &h.ask {
+    let previous = h.redirected(r);
+    let mut out = String::new();
+    if is_change(h) {
+        write!(out, "setup proposal {}", hand.id).unwrap();
+        if r.kind != "clarify" {
+            return format!("{out}\n{}", with_note(r));
+        }
+    } else {
+        if previous {
+            out.push_str("From a previous conversation · ");
+        }
+        write!(out, "{kind} hand {}", hand.id).unwrap();
+        if r.kind == "clarify" && h.ask.is_some() {
+            write!(out, " · revision {}", r.revision + 1).unwrap();
+        }
+    }
+    if previous {
+        let at = crate::usage::utc_of(h.at_ms / 1000);
+        write!(
+            out,
+            "\nRaised {:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+            at.year + 1900,
+            at.mon + 1,
+            at.mday,
+            at.hour,
+            at.min,
+            at.sec
+        )
+        .unwrap();
+    }
+    write!(out, "\n> {}", crate::text::scrub_lines(&h.reason).replace('\n', "\n> ")).unwrap();
+    if let Some(a) = h.ask.as_ref().filter(|_| previous) {
         write!(out, "\n> Why: {}", crate::text::scrub_lines(&a.why).replace('\n', "\n> ")).unwrap();
         for (i, option) in a.options.iter().enumerate() {
             write!(out, "\n> {}. {}", i + 1, crate::text::scrub_text(option)).unwrap();
@@ -380,47 +400,23 @@ fn previous_answer(h: &OpenHand, r: &HandResponse) -> String {
     };
     write!(out, "\n\n{label}\n{}", with_note(r)).unwrap();
     if r.kind == "clarify" {
-        let tail = if h.ask.is_some() { CLARIFY_TAIL } else { HAND_CLARIFY_TAIL };
+        let tail = match kind {
+            crate::proposal::KIND => CHANGE_CLARIFY_TAIL,
+            "plain" => HAND_CLARIFY_TAIL,
+            _ => CLARIFY_TAIL,
+        };
         write!(out, "\n\n{tail}").unwrap();
     }
     out
 }
 
-/// The bytes the asking agent receives for one response. `text` is the
-/// person's own words; the note and the quoted ask are added here, never by
-/// a client. A clarify quotes the reason of the revision it answers.
-pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
-    if hand.redirected(r) {
-        return previous_answer(hand, r);
-    }
-    if r.kind == "clarify" {
-        let reason = hand
-            .history
-            .iter()
-            .rev()
-            .find(|old| old.revision == r.revision)
-            .map_or(hand.reason.as_str(), |old| old.reason.as_str());
-        // A proposal's question back, taken before T-1836: the reason of
-        // the revision it answers, under the proposal's tail.
-        let tail = if is_change(hand) {
-            CHANGE_CLARIFY_TAIL
-        } else if hand.ask.is_none() {
-            HAND_CLARIFY_TAIL
-        } else {
-            CLARIFY_TAIL
-        };
-        return format!("{}\n> {}\n{tail}", r.text, reason.replace('\n', "\n> "));
-    }
-    with_note(r)
-}
-
-/// One operation's members, in `position` order, joined by a newline.
+/// One operation's members, in `position` order, separated by a blank line.
 pub fn compose_batch<'a>(
     members: impl IntoIterator<Item = (&'a OpenHand, &'a HandResponse)>,
 ) -> String {
     let mut members: Vec<_> = members.into_iter().collect();
     members.sort_by_key(|(_, r)| r.position);
-    members.iter().map(|(h, r)| compose_answer(h, r)).collect::<Vec<_>>().join("\n")
+    members.iter().map(|(h, r)| compose_answer(h, r)).collect::<Vec<_>>().join("\n\n")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -906,7 +902,7 @@ mod compose_tests {
         plain.details.ask = None;
         assert_eq!(
             compose_answer(&plain, &response("clarify", "Over 20 kg?", None, 0, 0)),
-            "Over 20 kg?\n> Ship to the shop or the warehouse?\n\
+            "plain hand h\n> Ship to the shop or the warehouse?\n\nThe person asks:\nOver 20 kg?\n\n\
              Raise the hand again to renew it, or lower it if resolved."
         );
     }
@@ -935,67 +931,50 @@ mod compose_tests {
     }
 
     #[test]
-    fn answers_and_step_reports_carry_the_note_on_its_own_line() {
-        let h = hand("Which stock?", 2);
-        assert_eq!(compose_answer(&h, &response("answer", "Matte", None, 1, 0)), "Matte");
-        assert_eq!(
-            compose_answer(&h, &response("answer", "Matte", Some("The darker one."), 1, 0)),
-            "Matte\nNote: The darker one."
-        );
-        assert_eq!(
-            compose_answer(
-                &h,
-                &response("done", "I’ve done it", Some("Rotated in the vault."), 1, 0)
-            ),
-            "I’ve done it\nNote: Rotated in the vault."
-        );
-        assert_eq!(
-            compose_answer(&h, &response("answer", "Two copies, stapled", None, 1, 0)),
-            "Two copies, stapled"
-        );
+    fn identical_options_name_the_hand_even_when_reasons_match() {
+        for (id, reason) in [("a", "Send to Nevo?"), ("b", "Send to Maya?"), ("c", "Send to Maya?")]
+        {
+            let mut h = hand(reason, 2);
+            h.id = id.into();
+            h.details.ask.as_mut().unwrap().options =
+                vec!["Send it as written".into(), "Hold".into()];
+            assert_eq!(
+                compose_answer(&h, &response("answer", "Send it as written", None, 1, 0)),
+                format!("decision hand {id}\n> {reason}\n\nThe person chose:\nSend it as written")
+            );
+        }
     }
 
     #[test]
-    fn a_clarify_quotes_every_line_of_the_ask_it_answers() {
-        let one = hand("Which stock?", 2);
-        assert_eq!(
-            compose_answer(&one, &response("clarify", "Which printer?", None, 1, 0)),
-            "Which printer?\n> Which stock?\nUpdate this ask or withdraw it if resolved."
-        );
-        let multi = hand("Which stock?\nThe proof is due Friday.", 2);
-        assert_eq!(
-            compose_answer(
-                &multi,
-                &response("clarify", "Why Friday?\nIs Monday late?", None, 1, 0)
-            ),
-            "Why Friday?\nIs Monday late?\n> Which stock?\n> The proof is due Friday.\n\
-             Update this ask or withdraw it if resolved."
-        );
-    }
-
-    #[test]
-    fn a_clarify_after_renewal_quotes_the_revision_it_answered_from_history() {
+    fn a_clarify_quotes_every_line_of_the_answered_occurrence() {
         let mut renewed = hand("Which stock, matte or gloss?", 3);
-        let mut old = hand("Which stock?", 1);
-        old.details.revision = 1;
+        let mut old = hand("Which stock?\r\nThe proof is due \u{1b}Friday.", 1);
+        old.at_ms = 1000;
+        old.details.conversation = "old".into();
+        old.details.ask.as_mut().unwrap().why = "Paper".into();
+        renewed.details.ask.as_mut().unwrap().kind = "question".into();
         renewed.details.history.push(old);
-        assert_eq!(
-            compose_answer(&renewed, &response("clarify", "Which printer?", None, 1, 0)),
-            "Which printer?\n> Which stock?\nUpdate this ask or withdraw it if resolved."
-        );
-        // The current revision is answered from the hand itself.
+        let mut r = response("clarify", "Why Friday?\nIs Monday late?", None, 1, 0);
+        let head = "decision hand h · revision 2";
+        let reason = "> Which stock?\n> The proof is due Friday.";
+        let body = "The person asks:\nWhy Friday?\nIs Monday late?\n\nUpdate this ask or withdraw it if resolved.";
+        assert_eq!(compose_answer(&renewed, &r), format!("{head}\n{reason}\n\n{body}"));
+        r.recipient = Some(Recipient { session: Uuid::nil(), conversation: "new".into() });
+        assert_eq!(compose_answer(&renewed, &r), format!("From a previous conversation · {head}\nRaised 1970-01-01 00:00:01 UTC\n{reason}\n> Why: Paper\n> 1. Matte\n\n{body}"));
         assert!(compose_answer(&renewed, &response("clarify", "And now?", None, 3, 0))
             .contains("> Which stock, matte or gloss?"));
     }
 
     #[test]
-    fn a_batch_is_its_members_in_position_order_one_per_line() {
-        let (a, b) = (hand("Stock?", 2), hand("Ink?", 2));
+    fn a_batch_separates_multiline_answers_in_position_order() {
+        let (a, mut b) = (hand("Stock?", 2), hand("Ink?", 2));
+        b.id = "b".into();
+        b.details.ask.as_mut().unwrap().kind = "question".into();
         let (ra, rb) = (
             response("answer", "Matte", Some("Soft touch."), 1, 1),
-            response("answer", "Black", None, 1, 0),
+            response("answer", "Black\nand blue", None, 1, 0),
         );
-        assert_eq!(compose_batch([(&a, &ra), (&b, &rb)]), "Black\nMatte\nNote: Soft touch.");
+        assert_eq!(compose_batch([(&a, &ra), (&b, &rb)]), "question hand b\n> Ink?\n\nThe person answers:\nBlack\nand blue\n\ndecision hand h\n> Stock?\n\nThe person chose:\nMatte\nNote: Soft touch.");
     }
 
     #[test]
