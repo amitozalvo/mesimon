@@ -63459,9 +63459,11 @@ Shift+Enter on a board card is an ordinary prompt and selects no hand.
 
 Each delivered reply now names the kind and full ID and quotes the reason from
 the answered occurrence. T-1867 adds the earlier-conversation marker, time and
-full ask to that same format. Only a typed clarification names the editable
-revision, computed from the response. Plain hands refuse revisioned edits and
-final answers close. Setup outcomes already contain their reason and gain only
+full ask to that same format. A typed clarification prints the live hand's
+revision, or the stored occurrence's revision when quoting history. Revoking
+a paired resend advanced the hand to 3 while the response stayed at 1. Adding
+one to the response printed 2 and the agent's edit failed. Plain hands refuse
+revisioned edits and final answers close. Setup outcomes contain their reason and gain only
 a proposal header. All three clarification tails stay. Acknowledgement stays local.
 
 The writer checks every member's own text at dispatch because a header would

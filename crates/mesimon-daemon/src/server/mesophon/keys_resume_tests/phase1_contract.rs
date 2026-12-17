@@ -1060,6 +1060,83 @@ fn paired_revoked_resend_keeps_the_original_unknown_and_dispatches_nothing() {
     assert_eq!(other.send(&mut d, again)["summary"]["status"], "queued");
 }
 
+#[test]
+fn revoked_paired_resend_leaves_a_clarification_editable_at_its_printed_revision() {
+    use crate::server::person_hands::delivery::Probe;
+    use mesimon_core::person_hand::compose_answer;
+    use uuid::Uuid;
+
+    for (clear, withdraw) in [(false, false), (false, true), (true, false), (true, true)] {
+        let (_dir, mut d, _rx, t, sid) = bed(true);
+        d.board.sessions[0].confidence = mesimon_core::board::Confidence::High;
+        d.board.sessions[0].road = Road::Mod;
+        let hand = ordinary_hand(&d, sid, "q", "question");
+        seed(&mut d, t, json!([hand]));
+        let mut phone = Phone::connect(&mut d);
+        let first = Uuid::new_v4();
+        let input = answer_hand(t, "q", "clarify", "First words");
+        let clarify = serde_json::from_value(input["input"].clone()).unwrap();
+        assert!(matches!(
+            d.send_hand_answers(t, first, vec![clarify]),
+            Response::HandReceipt { .. }
+        ));
+        d.board.ticket_mut(t).unwrap().open_hands[0].details.status = "sending".into();
+        d.recover_answers();
+        assert_eq!(d.board.ticket(t).unwrap().open_hands[0].status, "delivery_unknown");
+
+        let mut again = answer_hand(t, "q", "resend", "Send again");
+        again["op"] = json!("reply_hand");
+        again["previous"] = json!(first);
+        again["input"]["revision"] = json!(2);
+        assert_eq!(phone.send(&mut d, again)["summary"]["status"], "queued");
+        d.control.stored.as_mut().unwrap().grants.clear();
+        d.drain_hand_answers();
+        let h = &d.board.ticket(t).unwrap().open_hands[0];
+        assert_eq!((h.status.as_str(), h.revision), ("delivery_unknown", 3));
+        assert_eq!(h.responses.last().unwrap().revision, 1);
+
+        if clear {
+            d.board.crown = Some(t);
+            d.board.sessions[0].claude_session_id = Some(Uuid::new_v4());
+        }
+        d.mod_next(sid, None, None, vec!["submit".into()]);
+        let op = Uuid::new_v4();
+        assert!(matches!(d.resend_answers(t, first, op, true), Response::HandReceipt { .. }));
+        d.answer_probed(d.batch(t, op).unwrap(), None, Probe::Native);
+        let Response::ModFrames { frames } = d.mod_next(sid, None, None, vec!["submit".into()])
+        else {
+            panic!("missing resend")
+        };
+        let text = frames[0]["text"].as_str().unwrap();
+        let header = text.lines().next().unwrap();
+        let (name, number) = header.rsplit_once(" · revision ").unwrap();
+        let prefix = if clear { "From a previous conversation · " } else { "" };
+        assert_eq!(name, format!("{prefix}question hand q"));
+        let revision: u64 = number.parse().unwrap();
+        d.answer_evidence(sid, None, frames[0]["id"].as_str(), false);
+        assert!(d.board.ticket(t).unwrap().open_hands[0].waiting());
+        let ask = (!withdraw).then(|| json!({"kind":"question","why":"New proof."}));
+        let edit = serde_json::from_value(json!({
+            "operation":Uuid::new_v4(), "revision":revision, "ask":ask
+        }))
+        .unwrap();
+        let result = d.typed_hand(sid, t, Some("q".into()), "New words".into(), edit);
+        let Response::HandReceipt { receipt } = result else { panic!("{header}: {result:?}") };
+        assert_eq!(revision, 3);
+        assert_eq!(receipt.status, if withdraw { "withdrawn" } else { "renewed" });
+        if !withdraw {
+            let renewed = &d.board.ticket(t).unwrap().open_hands[0];
+            let old = &renewed.history[0];
+            let historical = compose_answer(renewed, renewed.responses.last().unwrap());
+            assert_eq!(
+                historical.lines().next().unwrap(),
+                format!("{name} · revision {}", old.revision)
+            );
+            assert!(historical.contains("> Ready?"));
+        }
+    }
+}
+
 /// T-1786: the phone's `why` is one line, and a line break in the agent's
 /// `why` reads there as a space, never as words run together.
 #[test]

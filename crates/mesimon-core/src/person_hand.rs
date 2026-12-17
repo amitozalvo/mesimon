@@ -361,7 +361,8 @@ pub fn compose_answer(hand: &OpenHand, r: &HandResponse) -> String {
         }
         write!(out, "{kind} hand {}", hand.id).unwrap();
         if r.kind == "clarify" && h.ask.is_some() {
-            write!(out, " · revision {}", r.revision + 1).unwrap();
+            // Revoking a paired resend advances the hand but keeps the original response.
+            write!(out, " · revision {}", h.revision).unwrap();
         }
     }
     if previous {
@@ -955,7 +956,7 @@ mod compose_tests {
         renewed.details.ask.as_mut().unwrap().kind = "question".into();
         renewed.details.history.push(old);
         let mut r = response("clarify", "Why Friday?\nIs Monday late?", None, 1, 0);
-        let head = "decision hand h · revision 2";
+        let head = "decision hand h · revision 1";
         let reason = "> Which stock?\n> The proof is due Friday.";
         let body = "The person asks:\nWhy Friday?\nIs Monday late?\n\nUpdate this ask or withdraw it if resolved.";
         assert_eq!(compose_answer(&renewed, &r), format!("{head}\n{reason}\n\n{body}"));
