@@ -107,6 +107,35 @@
   }
   requestAnimationFrame(frame);
 
+  // Every control-socket frame's kind, size and time, and every close: the
+  // page's own words for a failed frame ("did not verify") name no frame.
+  W.ws = [];
+  const Native = window.WebSocket;
+  if (Native) {
+    const kind = (d) => (typeof d === "string" ? (/"kind":"(\w+)"/.exec(d.slice(0, 200)) || [])[1] || "text" : "binary");
+    const size = (d) => (typeof d === "string" ? d.length : d?.byteLength || d?.size || 0);
+    const note = (e) => { W.ws.push({ t: Date.now(), ...e }); if (W.ws.length > 600) W.ws.shift(); };
+    let seq = 0;
+    window.WebSocket = class extends Native {
+      constructor(...a) {
+        super(...a);
+        const id = ++seq;
+        note({ id, ev: "open-asked", url: String(a[0]).replace(/\?.*/, "") });
+        this.addEventListener("open", () => note({ id, ev: "open" }));
+        this.addEventListener("message", (m) => note({ id, ev: "in", kind: kind(m.data), bytes: size(m.data) }));
+        this.addEventListener("close", (c) => note({ id, ev: "close", code: c.code, clean: c.wasClean, reason: c.reason }));
+      }
+      send(d) {
+        note({ ev: "out", kind: kind(d), bytes: size(d) });
+        return super.send(d);
+      }
+      close(...a) {
+        note({ ev: "close-asked", by: new Error().stack.split("\n").slice(2, 4).join(" | ").slice(0, 200) });
+        return super.close(...a);
+      }
+    };
+  }
+
   try {
     new PerformanceObserver((list) => {
       for (const e of list.getEntries())

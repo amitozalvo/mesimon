@@ -62,7 +62,8 @@ async function ctl(p) {
 function sandbox(...args) {
   return execFileSync(path.join(root, "ci/sandbox.sh"), args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 }
-const pairLink = () => /http:\/\/\S+/.exec(sandbox("pair"))[0];
+// Where a pairing link comes from: the sandbox's board, or (drive.mjs) another's.
+export const hooks = { pairLink: () => /http:\/\/\S+/.exec(sandbox("pair"))[0] };
 
 function git(dir, ...a) {
   try { return execFileSync("git", ["-C", dir, ...a], { encoding: "utf8" }).trim(); } catch { return ""; }
@@ -218,7 +219,7 @@ async function openTicket(phone, title) {
 }
 
 async function pairFlow(phone) {
-  const link = pairLink();
+  const link = hooks.pairLink();
   const p = phone.page;
   const t0 = Date.now();
   await p.goto(link, { waitUntil: "commit", timeout: 120000 });
@@ -647,6 +648,10 @@ results.env.core = git(root, "rev-parse", "HEAD") + (git(root, "status", "--porc
 results.env.relay = git(path.join(path.dirname(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")), "../mesimon-relay"), "rev-parse", "HEAD");
 results.env.assets = execFileSync("sh", ["-c", `cd "${root}/web/mesophon" && cat index.html *.js style.css pkg/mesimon_web_bg.wasm | shasum -a 256 | cut -c1-16`], { encoding: "utf8" }).trim();
 
+// What drive.mjs (the live pass, one step at a time) reuses.
+export { Phone, step, sendOnce, openTicket, home, pick, dumpFrames, ctl, results, save, sleep, log, swipe, RUN };
+
+if (import.meta.url === `file://${process.argv[1]}`) {
 for (const engine of ENGINES) {
   for (const profile of PROFILES) {
     await ctl(`/profile?name=${profile}`);
@@ -673,3 +678,4 @@ await ctl("/profile?name=unshaped");
 results.finished = new Date().toISOString();
 save();
 log("walk:", path.join(RUN, "walk.json"));
+}

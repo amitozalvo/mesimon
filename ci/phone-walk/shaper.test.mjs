@@ -1,6 +1,7 @@
 // node --test ci/phone-walk/shaper.test.mjs — the shaper delays what it
 // claims to: a round trip near the profile's, a download near its rate,
-// sockets shared on one link, a cut that resets and refuses, a stall.
+// sockets shared on one link, a cut that resets and refuses, a stall, and
+// a host's socket (a WebSocket upgrade with no Origin) left alone by all.
 import test from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
@@ -107,4 +108,19 @@ test("a stall holds bytes until it ends", async () => {
   s.destroy();
   done();
   assert.ok(ms >= 480, `stalled ${ms}`);
+});
+
+test("a host's socket is not shaped, cut or stalled", async () => {
+  const { shaper, done } = await rig("3g");
+  const s = await connect(shaper.port);
+  s.on("error", () => {});
+  const head = "GET /control HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n";
+  assert.ok((await timed(s, head, head.length)) < 100, "the host's upgrade waited");
+  shaper.stall(1);
+  shaper.cut(0.3);
+  assert.ok((await timed(s, "after", 5)) < 100, "the host's bytes waited");
+  assert.equal(shaper.state().sockets.filter((c) => c.host).length, 1);
+  s.destroy();
+  await new Promise((ok) => setTimeout(ok, 400));
+  done();
 });

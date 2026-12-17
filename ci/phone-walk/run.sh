@@ -7,6 +7,9 @@
 #   ci/phone-walk/run.sh walk [args] the walk alone (walk.mjs's flags)
 #   ci/phone-walk/run.sh replay      the replay alone (no sandbox needed)
 #   ci/phone-walk/run.sh down        stop this walk's sandbox, delete its volumes
+#   ci/phone-walk/run.sh live        real agents: shaper, live.py up, then
+#                                    drive.mjs in the foreground (Ctrl-C ends it;
+#                                    then live.py down --dir <its run>)
 #
 # Results: target/phone-walk/<time>/ (walk.json, frames-*.json, shots/, video/).
 # The agents are ci/sandbox.sh's: the scripted stand-in unless a Claude token
@@ -48,5 +51,13 @@ case "${1:-all}" in
     walk) shift; shaper; node "$HERE/walk.mjs" --out "$OUT" --control "$CONTROL" "$@" ;;
     replay) shift; node "$HERE/replay.mjs" --out "$OUT/replay" "$@" ;;
     down) "$ROOT/ci/sandbox.sh" compose down -v ;;
+    live)
+        # live.py runs its own compose project; the shaper must be up before
+        # its daemon signs in, or Remote Control waits on a closed address.
+        export COMPOSE_PROJECT_NAME=mesimon-phone-live
+        shaper
+        python3 -B "$HERE/live.py" up | tee "$OUT/run.json"
+        node "$HERE/drive.mjs" --out "$OUT" --control "$CONTROL"
+        ;;
     *) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' >&2; exit 2 ;;
 esac

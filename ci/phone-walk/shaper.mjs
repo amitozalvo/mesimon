@@ -19,6 +19,11 @@
 //        lets that frame reach the relay first (the ack is lost), `drop`
 //        loses the frame too
 //   POST /stall?secs=30              hold every byte, both ways, then flush
+//
+// A host's socket is never shaped, cut or stalled: a mesimon daemon on this
+// machine reaches Remote Control at the same address and path as the phone
+// (`ws://localhost:<port>/control`, crates/mesimon-team/src/relay.rs), and
+// a WebSocket upgrade with no Origin header is a program's, not a page's.
 import net from "node:net";
 import http from "node:http";
 
@@ -76,6 +81,7 @@ export class Shaper {
 
   pipe(conn, dir, chunk) {
     const to = dir === "up" ? conn.server : conn.client;
+    if (conn.host) return void (to.destroyed || to.write(chunk));
     for (let i = 0; i < chunk.length; i += PIECE) {
       const piece = chunk.subarray(i, i + PIECE);
       const at = this.schedule(dir, piece.length, conn);
@@ -107,6 +113,7 @@ export class Shaper {
       pending: { up: 0, down: 0 },
       head: "",
       ws: false,
+      host: false,
       path: "",
     };
     this.conns.add(conn);
@@ -122,8 +129,9 @@ export class Shaper {
         const line = /^([A-Z]+) (\S+) HTTP/.exec(conn.head);
         conn.path = line ? line[2] : "?";
         conn.ws = /\r\nupgrade:\s*websocket/i.test(conn.head);
-        if (conn.ws) this.event("ws-open", { id: conn.id, path: conn.path });
-      } else if (conn.ws && this.armed) {
+        conn.host = conn.ws && !/\r\norigin:/i.test(conn.head);
+        if (conn.ws) this.event("ws-open", { id: conn.id, path: conn.path, host: conn.host });
+      } else if (conn.ws && !conn.host && this.armed) {
         const armed = this.armed;
         this.armed = null;
         this.event("cut-on-send", { id: conn.id, path: conn.path, mode: armed.mode, bytes: chunk.length });
@@ -164,8 +172,9 @@ export class Shaper {
 
   // Every socket reset, and the address refusing connections for `secs`.
   cut(secs) {
-    this.event("cut", { secs, sockets: this.conns.size });
-    for (const conn of [...this.conns]) {
+    const phone = [...this.conns].filter((c) => !c.host);
+    this.event("cut", { secs, sockets: phone.length });
+    for (const conn of phone) {
       conn.client.resetAndDestroy();
       conn.server.destroy();
       this.conns.delete(conn);
@@ -190,7 +199,7 @@ export class Shaper {
     return {
       profile: this.profile,
       ...this.p,
-      sockets: [...this.conns].map((c) => ({ id: c.id, path: c.path, ws: c.ws })),
+      sockets: [...this.conns].map((c) => ({ id: c.id, path: c.path, ws: c.ws, host: c.host })),
       bytes: { up: this.links.up.bytes, down: this.links.down.bytes },
       refusing: this.refusing,
       stalled: Math.max(0, this.stallUntil - Date.now()),

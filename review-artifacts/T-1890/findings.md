@@ -1,11 +1,12 @@
-<!-- Plain copy of the findings Artifact for ticket T-1890 (phase 1), 2026-12-17.
-     Artifact: https://claude.ai/artifact/HFWNpbJX3kLgribXaFyFTM . Screenshots live there and in target/phone-walk/ on the machine that ran the walk. -->
+<!-- Plain copy of the findings Artifact for ticket T-1890 (phase 1 and its live pass), 2026-12-17.
+     Artifact: https://claude.ai/artifact/HFWNpbJX3kLgribXaFyFTM . Screenshots live there and
+     under target/phone-walk/ (or the run's --out) on the machine that ran the walk. -->
 
 # On a slow phone, Remote Control shows your words twice and can send them twice
 
 I walked Remote Control as a phone user: Android Chrome and iPhone Safari screens, touch, a real relay and daemon, over a shaped network (none, good 4G, poor 3G, a 10 s dropout, 30 s in the background). Your report reproduces on every send. Worse: two roads send the same words twice, typing right after Send glues your new words onto the old ones, and once in three tries coming back from the background threw the phone out to “Pair again”.
 
-Phase 1 of this ticket: evidence only, nothing changed in the page or daemon. Agents were the sandbox’s scripted stand-in (no token here), so anything that depends on a real agent is marked. 29 findings below; misses and what was not walked are at the end.
+Phase 1 of this ticket: evidence only, nothing changed in the page or daemon. The first walk used the sandbox’s scripted stand-in agents. The live pass (2026-12-17, real Claude Code agents on a throwaway board) re-checked 7 phase-1 rows (4 confirmed, 2 changed, 1 not reproduced) and added 8 new findings. Misses and what was not walked are at the end of each pass.
 
 - **0.67 s** your words in the box and in the chat at once, every send on 3G (12.6 s across a dropout)
 
@@ -79,24 +80,133 @@ The connection drops before the message reaches the computer. The bubble stays 1
 
 - (frame: Bubble gone, words in the box, red Delivery unknown line above): **After** Bubble gone, words back in the box.
 
+## Live pass: real agents
+
+A throwaway board on this Mac with its own daemon and repository, its own relay sign-in, reached through the same relay and shaper. The agents were real Claude Code sessions using this Mac’s existing login: a Haiku worker at low effort, and a Sonnet crown at medium. No token or credential file was made, copied or read. Android Chrome emulation on good 4G and poor 3G, plus a look at the same conversations on iPhone Safari emulation with no model calls.
+
+- **2.2 s** a steer into a running turn sat in the box and the chat at once (the stand-in showed 0.07–0.26 s)
+
+- **42 s** after the first agent started, the phone was thrown out to “Pair again” with no stall
+
+- **9** live turns: 6 Haiku, 3 Sonnet
+
+- **8 new** findings; of 7 phase-1 rows re-checked live, 4 confirmed, 2 changed, 1 not reproduced
+
+### Phase-1 rows re-checked with real agents
+
+| # | Verdict | Seen live | Check |
+|---|---|---|---|
+| B3 | Confirmed | “Connection did not verify. Pair again from the host.” 42 s after the first agent started, while the folder-trust card was up. Both phone sockets closed in the same millisecond, the way the page closes them itself. No stall and no network change. It did not recur in 100 s idle on the same card, or in the next 20 minutes. | Strip LA. The probe now logs every control-socket frame and close, so the next one shows which frame did it. |
+| L1 | Confirmed, worse | Words in the box and the chat at once: steer into a running turn 2.18 s (4G); plain sends 0.63–0.84 s (4G) and 0.52 s (3G). The real row lands before the box clears. | Strip LB; `drive.mjs send` `twice.ms` |
+| L3 | Confirmed | A queued follow-up was on screen nowhere for 0.08 s between its bubble and its queued row (4G). | `send` mode queue: `gone.ms` |
+| I1 | Confirmed | Back from 30 s in the background: “Terminal away · waiting for mesimon” for 3.4 s and “Queues when your terminal is back”. The phone was the one away. | Strip LD, during |
+| B8 | Changed | A real Stop works: the Stop button went within 2.7 s and an “interrupted” line landed. But “Stopping the turn…” stays above it with its ellipsis for good, in the page that tapped Stop only (a fresh page does not draw it). | Strip LC |
+| I5 | Changed | A real decision hand shows “Answer”, which opens Yes / No radios with “Clarify…” and “Close”. The question still repeats as a chip above the box. After a question sent back and answered, the hand still reads “Waiting for claude”. | Strip LE |
+| B6 | Not reproduced | The message after a Stop reads exactly as typed and leaves no faded twin. The “[200~” and the stuck ghost were the stand-in’s. | `send` after `tap #stop` |
+
+### New, only with real agents
+
+| # | What I did | Expected | Seen | How often | How bad | Network | Check |
+|---|---|---|---|---|---|---|---|
+| N1 | Sent a question back from a hand, then 30 s in the background | My question, as I typed it | On return, my question showed as the agent’s machine text: “decision hand 01MA2V6C… · revision 2 > Should stats.py print JSON? The person asks: … Update this ask or withdraw it if resolved.” It became my plain words 3.5 s later, and the conversation reflowed under me. | 1 of 1 | High | 4G + stall | `drive.mjs freeze` right after “Send question” |
+| N2 | Watched a turn run one shell command | One row for one call | “Sleep for 25 seconds” drawn twice: once as a finished row, once as the live row | 1 of 1 | Medium | 4G | Strip LB |
+| N3 | Read any turn’s tool rows | Plain words | Raw tool names: “1 mcp__mesimon__get_tic…”, “1 mcp__mesimon__raise_hand”, “1 ToolSearch”, and “mcp__mesimon__propose_change” as a row of its own | Every turn (9 of 9) | Medium | All | Strips LB, LE |
+| N4 | Watched a 4-sentence reply arrive on 4G | Steps as they happen, words as they come | For 62 s the phone showed one tool row (“Locate server.py in the repo”). Three later tools appeared only folded into the summary at the end, and the reply arrived whole in one frame at 80 s. | 1 of 1 long turn | Medium | 4G | `watch` t1-reply-4g: `chars` 236 → 568 in one sample |
+| N5 | Tapped Clarify… on a hand | The question field focused, keyboard up | The field opens with focus left on the page: a second tap before you can type | 1 of 1 | Medium | 4G | `eval` document.activeElement after the tap |
+| N6 | Looked at the delivery picker with nothing running | One idle state | “Queue” after a stopped turn and after a hand (Chromium); “Steer” on a fresh page (WebKit) | Every idle look | Low | All | Strips LC, LD |
+| N7 | Tapped “Undo settings” on an approved crown proposal | A confirmation where I tapped | “Confirm undo / Cancel” opened inside the hand card higher up, above the crown’s later messages. Undo itself worked (“Undone 1 of 1”). | 1 of 1 | Low | 4G | Strip LE, after |
+| N8 | Opened a pairing link minted before the computer’s mesimon restarted | “This code expired, make a new one” | “Pairing did not complete. Check Remote Control on your computer. If it says Waiting, let the linked …” | 1 of 1 | Low | 4G | `live.py restart`, then the old link |
+
+### LA · Thrown out while the first agent waited on the folder-trust card
+
+- (frame: Starting the agent): **Start** Agent started from the phone.
+
+- (frame: Trust this folder card): **36 s** The trust card, waiting for an answer.
+
+- (frame: Pairing screen: Connection did not verify): **42 s** Pairing screen. No stall, no network change.
+
+### LB · A steer into a running turn: 2.2 s in both places, and one call drawn twice
+
+- (frame: Steer typed while the agent sleeps): **Before** Typed while the shell command runs.
+
+- (frame: Faded bubble and the same words in the box, two Sleep rows): **During, ~1 s** Faded bubble with a clock, same words in the box; “Sleep for 25 seconds” twice.
+
+- (frame: Steer settled): **After, 2.2 s** Settled.
+
+### LC · A real Stop: it stops, but “Stopping the turn…” never resolves
+
+- (frame: Turn running): **Before** The turn running.
+
+- (frame: Stopping the turn line): **Tap** “Stopping the turn…”.
+
+- (frame: interrupted under a still pending Stopping line): **After** “interrupted” lands; the ellipsis line stays.
+
+### LD · Back from the background: my question shown as the agent’s machine text
+
+- (frame: Question sent back): **Before** Question sent from the hand.
+
+- (frame: decision hand id, revision 2, Update this ask or withdraw it): **Back, 1 s** Machine text in my bubble, “Queues when your terminal is back”.
+
+- (frame: Plain question and the agent's answer): **3.5 s** Swapped for my words; the answer that came meanwhile is there.
+
+### LE · A real hand, and a crown’s proposal approved from the phone
+
+- (frame: Decision hand opened: Yes, No, Clarify, Close): **Hand** Yes / No, Clarify…, Close; the chip repeats the question.
+
+- (frame: Proposal sheet: New tag QA in group 2, Approve): **Proposal** “mcp__mesimon__propose_change” as a row above it.
+
+- (frame: Approved, Applied its one change, Undo settings): **Approved** Applied; Undo then confirmed inline higher up.
+
+### Tokens, each turn
+
+| # | Turn | Model | Calls | Fresh in | Cache write | Cache read | Out |
+|---|---|---|---|---|---|---|---|
+| 1 | Explain (my brief named a file the demo lacks) | Haiku | 5 | 10 | 28,908 | 183,752 | 1,296 |
+| 2 | Sleep 25, with a steer | Haiku | 2 | 6 | 475 | 96,967 | 205 |
+| 3 | Queued follow-up | Haiku | 1 | 2 | 160 | 48,944 | 6 |
+| 4 | After Stop, on 3G | Haiku | 1 | 2 | 468 | 49,110 | 4 |
+| 5 | Raise a hand | Haiku | 3 | 8 | 1,061 | 149,575 | 323 |
+| 6 | Question sent back | Haiku | 1 | 4 | 145 | 50,639 | 128 |
+| 7 | Crown: propose | Sonnet | 4 | 8 | 34,480 | 142,730 | 438 |
+| 8 | Crown: told approved | Sonnet | 1 | 4 | 73 | 53,802 | 28 |
+| 9 | Crown: told undone | Sonnet | 1 | 4 | 89 | 53,875 | 39 |
+| All | Total |  | 19 | 48 | 65,859 | 829,394 | 2,467 |
+
+Over the six turns the budget allowed: the crown answers each decision with a turn of its own, and one turn went to a brief of mine that named a missing file. No turn ran away. Every call rereads Claude Code’s own ~50k context from cache, so cache reads dominate.
+
+- **Known, recorded not walked** (Astra’s T-1888 review, present at 1098347d): with a question’s answer field open and the keyboard up, two replies can arrive with no pill and no fade; and the first tap on Jump with the keyboard up misses.
+
+- **Not walked live:** a tier or provider dialog (none came up: no tool asked permission), a tier switch on a queued turn, a long streamed reply on 3G, turns on WebKit (looked only), B1 with a real agent, the real phone.
+
+- **Misses:** the first Chromium page load stalled once on a few file connections through the shaper (one `ERR_INVALID_HTTP_RESPONSE`); a reload was fine. That is the rig’s, not counted. One send’s record failed after the send went out; its numbers come from the probe’s frames.
+
+- **Ran on:** mesimon 0.1.0-beta.28 (1098347d), a private copy pinned for the run; Claude Code 2.1.352; claude-haiku-5-5 and claude-sonnet-5-5. Claude Code added the throwaway folder to its own project list when the trust card was accepted. Everything else the run made is removed.
+
+```
+python3 -B ci/phone-walk/live.py up        # after the shaper is up (run.sh)
+node ci/phone-walk/drive.mjs --out DIR     # then POST /do steps, see its header
+python3 -B ci/phone-walk/live.py tokens --dir RUN
+python3 -B ci/phone-walk/live.py down --dir RUN
+```
+
 ## Buggy
 
 | # | What I did | Expected | Seen | How often | How bad | Network | Check |
 |---|---|---|---|---|---|---|---|
 | B1 | Tapped Send, typed the next message at once | Empty box, then my new words | Sent words stay in the box with the new ones joined on; never cleared | 6 of 6 | High | All | `send` “new draft at once”: `draftKept` false |
 | B2 | Connection dropped as the message left; tapped Send again | One message | Delivered once plus a queued second copy | 2 of 2 | High | 4G + 10 s cut | `cut` “forward, Send again”: row 1 + queued 1 |
-| B3 | 30 s in the background, no signal, then back | Catch up and carry on | “Connection did not verify. Pair again from the host.” and the pairing screen | 1 of 3 Chromium, 0 of 2 WebKit | High | 4G + stall | `stall` then `terminal`; shaper log: both sockets closed, none reopened |
+| B3 | 30 s in the background, no signal, then back | Catch up and carry on | “Connection did not verify. Pair again from the host.” and the pairing screen | 1 of 3 Chromium, 0 of 2 WebKit; live: 1 more, with no stall | High | 4G + stall | `stall` then `terminal`; shaper log: both sockets closed, none reopened |
 | B4 | Phone offline, tapped Send | “You are offline; it goes when you’re back” | Sheet “Your terminal is out of reach”, still open after reconnecting | 2 of 2 | Medium | 4G + 25 s cut | `offline`: `awaySheet.openAfterReconnect` true |
 | B5 | Connection dropped before the message arrived | Told it was not sent, near the box | Bubble vanishes after 12.6 s; words silently back in the box; one red line in the chat | 5 of 5 | Medium | 4G + 10 s cut | `cut` “drop” |
-| B6 | Stopped the turn, then sent a message | One bubble with my words | The row reads “[200~Carry on…” and its faded twin never clears (ghost and row both stay) | 2 of 2 | Medium | 4G | `stop`; stand-in agent: the “[200~” may be the stand-in’s, the stuck twin is the page’s exact-text match |
+| B6 | Stopped the turn, then sent a message | One bubble with my words | The row reads “[200~Carry on…” and its faded twin never clears (ghost and row both stay). Live: not reproduced, the stand-in’s | 2 of 2 stand-in, 0 of 1 live | None live | 4G | `stop`; stand-in agent: the “[200~” may be the stand-in’s, the stuck twin is the page’s exact-text match |
 | B7 | Left a dropped connection | Old sockets closed | Four control sockets open from one tab after a stall (two stale until the tab closed) | 1 of 1 looked at | Medium | 4G + stall | shaper `/state` sockets after `stall` |
-| B8 | Tapped Stop on a working agent | Turn stops, Stop goes | “Stopping the turn…” stays, Stop stays | 2 of 2 | Unknown | 4G | Stand-in ignores Escape: needs a real agent |
+| B8 | Tapped Stop on a working agent | Turn stops, Stop goes | “Stopping the turn…” stays, Stop stays. Live: changed, Stop works in 2.7 s, the “Stopping…” line never resolves | 2 of 2; live 1 of 1 | Medium | 4G | Stand-in ignores Escape: needs a real agent |
 
 ## Laggy
 
 | # | What I did | Expected | Seen | How often | How bad | Network | Check |
 |---|---|---|---|---|---|---|---|
-| L1 | Sent a message | Words move from the box to the chat in one step | Both at once for 0.02–0.12 s (none), 0.07–0.26 s (4G), 0.52–0.67 s (3G), 12.6–13.1 s (cut) | Every send measured | High | All | `send`: `twice.ms` |
+| L1 | Sent a message | Words move from the box to the chat in one step | Both at once for 0.02–0.12 s (none), 0.07–0.26 s (4G), 0.52–0.67 s (3G), 12.6–13.1 s (cut). Live: 0.63–0.84 s (4G), 2.18 s for a steer into a running turn | Every send measured | High | All | `send`: `twice.ms` |
 | L2 | Opened the pairing link cold | Usable in a few seconds | Connect usable after 0.2 s / 1.9 s / 21.4 s; the 761 KB Wasm alone 8.6 s on 3G; 1.8 MB, no compression | Every cold open on 3G (7) | High | 3G | `pair`: `pairableMs`, `wasmMs` |
 | L3 | Queued a follow-up | Bubble becomes the queued row | Words on screen nowhere for 0.1 s (4G) and 0.6 s (3G) between the two | 4 of 4 on 4G and 3G | Medium | 4G, 3G | `queue`: `gone.ms` |
 | L4 | Waited out a 10 s dropout | Back within a second of the network | Back after 12.5 s: a fixed 3 s pause before each retry | Every cut | Medium | 4G + cut | `cut`: `rowMs` − 10 000 |
@@ -110,7 +220,7 @@ The connection drops before the message reaches the computer. The bubble stays 1
 | I2 | Status lines in the chat | One send across a dropout writes “Delivery unknown…”, “Saved in this browser. It goes out when the relay answers.” and “Queued for claude.”: three styles, three places, one message | Medium | Strip B2, after |
 | I3 | Tool summary rows | Order and case change row to row: “Read 1 file, 26 Add, 26 Run” then “22 Tune, read 1 file, 21 Add” | Low | Any ticket screenshot |
 | I4 | Ticket key on cards | Inbox puts “TODO · T-1” at the right of line two; an untagged card puts “T-3” beside the title; Board puts it under the branch icon | Low | `pair` shots: Now, Board |
-| I5 | A question hand | “Include expired links?” offers only “Lower” and “Clarify…”, and the same question repeats as a chip above the box | Medium | `hand` “the hand arrives” |
+| I5 | A question hand | “Include expired links?” offers only “Lower” and “Clarify…”, and the same question repeats as a chip above the box. Live: changed, a real hand offers Yes / No, Clarify…, Close; the chip still repeats it | Medium | `hand` “the hand arrives” |
 | I6 | A batch of questions the card cannot answer | Options drawn like live ones, the reason in small text at the bottom | Low | `replay.mjs` “question batch” |
 | I7 | Delivery picker | “Steer” and “Queue” chips differ in width; the Queue chip stretches | Low | `replay.mjs` “batch-open” |
 | I8 | Note one byte over | Counter reads “32.0 of 32 KiB” (red) while over; Save stays live at the top, the error appears at the bottom | Low | `note` “one byte over” (T-1887 is on it) |
@@ -130,35 +240,35 @@ The connection drops before the message reaches the computer. The bubble stays 1
 
 ## What held up
 
-A message that reached the computer before a dropout landed exactly once (5 of 5), unless Send was tapped again.
+- A message that reached the computer before a dropout landed exactly once (5 of 5), unless Send was tapped again.
 
-A double tap on Send sent one message (6 of 6).
+- A double tap on Send sent one message (6 of 6).
 
-Scrolled back while the agent worked: the row being read did not move (0 px, every run).
+- Scrolled back while the agent worked: the row being read did not move (0 px, every run).
 
-Jump to latest landed at the very end every time.
+- Jump to latest landed at the very end every time.
 
-Take back of a queued message: 0.13–0.6 s.
+- Take back of a queued message: 0.13–0.6 s.
 
-After 30 s in the background, new rows arrived within 0.1–3.4 s of coming back (5 runs).
+- After 30 s in the background, new rows arrived within 0.1–3.4 s of coming back (5 runs).
 
-Terminal tab drew within 0.07 s on every network.
+- Terminal tab drew within 0.07 s on every network.
 
-A 32 KiB note saved in 0.2 s on 3G.
+- A 32 KiB note saved in 0.2 s on 3G.
 
 ## Not walked, and why
 
-Real agents. No Claude token for the sandbox here, and I did not make one. The worker streaming, tool runs, a real Stop and resume, a tier switch on a queued turn, provider dialogs and a crown proposing and undoing a tag all wait for the live pass.
+- **Real agents.** No Claude token for the sandbox here, and I did not make one. The worker streaming, tool runs, a real Stop and resume, a tier switch on a queued turn, provider dialogs and a crown proposing and undoing a tag all wait for the live pass.
 
-The real phone. The keyboard (U1), a real suspend and a cell handover need your phone for five minutes over USB.
+- **The real phone.** The keyboard (U1), a real suspend and a cell handover need your phone for five minutes over USB.
 
-Replay breadth, partly. Permission and question cards were drawn; plans, clarify, stale and retry, hand piles, photo and file upload, offline drafts across a reload and a warm upgrade were not.
+- **Replay breadth, partly.** Permission and question cards were drawn; plans, clarify, stale and retry, hand piles, photo and file upload, offline drafts across a reload and a warm upgrade were not.
 
-Misses. B3 did not recur in two later Chromium tries; WebKit cannot be frozen like Chromium, so its background was a visibility change only. WebKit scroll is driven by the page, not a finger. Screenshots lag the frame counts by up to 0.2 s; the numbers come from the frames.
+- **Misses.** B3 did not recur in two later Chromium tries; WebKit cannot be frozen like Chromium, so its background was a visibility change only. WebKit scroll is driven by the page, not a finger. Screenshots lag the frame counts by up to 0.2 s; the numbers come from the frames.
 
-Unscripted thumb pass. Not done; it belongs on the real phone.
+- **Unscripted thumb pass.** Not done; it belongs on the real phone.
 
-Board state carried over between runs (one demo board), so later shots show earlier test messages.
+- **Board state carried over** between runs (one demo board), so later shots show earlier test messages.
 
 ## The rig, to replay any of this
 
@@ -171,4 +281,5 @@ ci/phone-walk/run.sh replay
 ci/phone-walk/run.sh down
 node --test ci/phone-walk/shaper.test.mjs
 ```
+
 Core 1098347d (page and daemon unchanged), relay 7ff9e3a, page files fe19499329c46328, Chromium 153.0.8010.12, WebKit 26.6. Profiles: 4G 80 ms, 12/3 Mbit/s; 3G 450 ms, 0.75/0.2 Mbit/s; a 10 s cut as the message leaves; 30 s stalled in the background. Video stays on the machine.

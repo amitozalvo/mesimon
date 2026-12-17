@@ -65027,3 +65027,26 @@ Stop and a Stop that never lands need a real agent before they count.
 Not done here and the person's: a sandbox Claude token for the live pass, and five minutes of
 their phone for the keyboard and a real suspend. WebKit cannot be frozen by CDP, so its
 background is a visibility change; mobile WebKit takes no wheel, so its scroll is the page's.
+
+## The phone walk's live pass with real agents (T-1890, 2026-12-17)
+
+`ci/phone-walk/live.py` (`run.sh live`) makes a throwaway board on this Mac: the demo project
+as its repository, a daemon with `HOME=<run>/home`, panes handed the real `HOME` through that
+home's `.profile` (the daemon's shell capture), so the agents are the person's own Claude Code
+as signed in, with no credential read, copied or written. The separate `HOME` is required, not
+tidiness: `team/device.toml` is one per machine, and a sandbox sign-in under the real `HOME`
+would replace the person's Remote Control sign-in. The daemon runs a copy of the build made at
+`up` (a main rebuild mid-run changed the MCP protocol). `live.compose.yaml`, laid over the
+sandbox's by `MESIMON_SANDBOX_COMPOSE_EXTRA` (new in `ci/sandbox.sh`), publishes the relay's
+device port. The daemon's control socket shares the phone's address, so the shaper now passes a
+WebSocket upgrade with no `Origin` untouched: shaping or cutting it made the terminal, not the
+phone, look away. `drive.mjs` serves the phone one step at a time, since real agents follow no
+script.
+
+Ran on 1098347d with Claude Code 2.1.352, Haiku low and Sonnet medium, nine turns. Confirmed
+live: "Pair again" (B3) with no stall at all, 42 s after the first agent started; words twice
+for 2.2 s on a steer into a running turn (L1); the queued gap (L3); the away wording (I1).
+Refuted: "[200~" after Stop was the stand-in's (B6). Changed: Stop works, but "Stopping the
+turn…" never resolves (B8); real hands offer Yes/No (I5). New: the agent-facing hand wrapper
+drawn as the person's bubble after a reconnect, one shell call drawn twice, raw MCP tool names,
+a reply arriving whole after a minute of one tool row, and four smaller ones.

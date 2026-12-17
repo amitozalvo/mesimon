@@ -1,0 +1,7 @@
+# Laid over ci/sandbox/compose.yaml by ci/phone-walk/live.py: the relay's
+# device port on this machine's loopback, so a board's daemon running here
+# (not the sandbox's host) can sign in to the sandbox relay.
+services:
+  host:
+    ports:
+      - "127.0.0.1:${MESIMON_SANDBOX_RELAY_PUBLISH:-18443}:8443"

@@ -11,6 +11,7 @@ ci/phone-walk/run.sh                    # sandbox up, walk, replay (tens of minu
 ci/phone-walk/run.sh walk --engines chromium --profiles 4g --flows send,cut
 ci/phone-walk/run.sh replay             # permission and question cards, no sandbox
 ci/phone-walk/run.sh down               # this walk's sandbox and its volumes, nothing else
+ci/phone-walk/run.sh live               # real agents on a throwaway board, driven step by step
 node --test ci/phone-walk/shaper.test.mjs
 ```
 
@@ -45,8 +46,27 @@ around each tap), `shots/` and `video/`. Videos stay on this machine.
   questions) on `web/mesophon/ux.test.js`'s fixture host, files through the shaper and each
   socket message late by half the round trip.
 
+## Real agents
+
+`live.py` makes a throwaway board on this machine with real Claude Code agents, signed in
+as this machine already is: its own repository (the demo project), its own `HOME` for the
+daemon (so the relay sign-in, tiers and preferences are the run's, never the person's), and
+the panes handed the real `HOME`. It reads, copies and writes no credential. The daemon runs
+from a copy of `target/debug/mesimon` made at `up`, so a rebuild during the run changes
+nothing. Workers get Haiku at low effort, the crown Sonnet at medium.
+`live.compose.yaml` publishes the sandbox relay's device port (`18443`) for its sign-in.
+
+Real agents do not follow a script, so `drive.mjs` serves the phone one step at a time
+(`POST localhost:18456/do`, ops in its header): look, choose the next step, send it.
+`live.py tokens --dir RUN` sums each turn's tokens from the transcripts, and
+`live.py down --dir RUN` removes the daemon, its tmux, the transcripts, the relay and the
+folder. Claude Code itself keeps the folder in its trusted-project list once its trust card
+is accepted.
+
+The shaper treats a WebSocket upgrade with no `Origin` as the host's (the daemon's control
+socket uses the same address as the phone): it is never shaped, cut or stalled.
+
 ## What it cannot show
 
 The real keyboard opening and closing, a real phone suspending the tab, real radio
-behaviour (loss, jitter, a cell handover), the real agents' timing. A live pass with real
-agents needs a Claude token for the sandbox, which is the person's to give.
+behaviour (loss, jitter, a cell handover).

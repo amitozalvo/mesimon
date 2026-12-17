@@ -36,6 +36,7 @@
 # moves it there. COMPOSE_PROJECT_NAME runs another beside it, with its own
 # volumes, and MESIMON_SANDBOX_PUBLISH publishes the page on another port
 # of this machine while its address stays MESIMON_SANDBOX_PORT's.
+# MESIMON_SANDBOX_COMPOSE_EXTRA names one more compose file laid over it.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 COMPOSE_FILE=$ROOT/ci/sandbox/compose.yaml
@@ -64,7 +65,7 @@ TOKEN_FILE=${MESIMON_SANDBOX_TOKEN_FILE:-$HOME/.config/mesimon/sandbox-claude-to
 unset MESIMON_CLAUDE_BIN
 [ -r "$TOKEN_FILE" ] || export MESIMON_CLAUDE_BIN=/work/assets/demo/stub-claude.py
 
-compose() { docker compose -f "$COMPOSE_FILE" "$@"; }
+compose() { docker compose -f "$COMPOSE_FILE" ${MESIMON_SANDBOX_COMPOSE_EXTRA:+-f "$MESIMON_SANDBOX_COMPOSE_EXTRA"} "$@"; }
 host() { compose exec -T host "$@"; }
 
 relay_image() {
