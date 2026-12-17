@@ -2895,6 +2895,21 @@ select {
   font-weight: 500;
   box-shadow: var(--shadow);
 }
+/* While there is more below (T-1888): Jump to latest is drawn over the
+   conversation and takes no room, so showing it moves no row, and the
+   conversation's bottom edge fades under it. The mask is the box's own, so
+   the pane shows through on every theme. At the end the pill is hidden and
+   nothing fades, a hand held there included (`data-held-end`). A control
+   scrolled to by focus stops clear of the pill (`PILL_CUT` in
+   transcript.js). */
+.output-body:has(> .chat[data-held-end="true"]) > #latest {
+  display: none;
+}
+.output-body:has(> #latest:not([hidden])) > .chat:not([data-held-end="true"]) {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
+  scroll-padding-bottom: 56px;
+}
 /* Chat or the screen (T-626): since T-701 a small pill on the divider,
    there only when Settings puts it there. */
 
@@ -7406,9 +7421,6 @@ a.set-row {
 .hand-receipt > span { color: var(--ink2); font-size: .8125rem; font-weight: 600; }
 .hand-receipt p { margin-top: 5px; }
 :root[data-keyboard="up"]:has(.decision-confirm :is(input,textarea):focus) .composer-area { display: none; }
-/* While reading a hand, place the real jump button on its own row. */
-.output-body:has(.decision-open) { display: flex; flex-direction: column; }
-.output-body:has(.decision-open) #latest { position: static; flex: none; align-self: flex-end; margin: 2px 12px; box-shadow: none; }
 .decision-radios.measure .decision-radio { width: max-content; }
 /* Hands of another session or an earlier conversation (T-1858): each its own
    entry, apart as the conversation's rows are. */

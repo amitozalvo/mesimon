@@ -1084,6 +1084,19 @@ function noteRoom(el) {
 // While choosing or writing, keep the question through Send in the chat.
 // Include the heading and Close if there is room. In a smaller box the
 // confirmation controls take priority, including when the keyboard rises.
+// A hand held at the conversation's end (T-1888): a hand revealed there is
+// pinned (T-1598), so the page reads the reader as scrolled up, yet nothing
+// is below. Jump to latest and the fade under it stay hidden there
+// (style.css). Any other place off the store's end keeps them: a reader
+// clamped to the end while the connection is checked still has the live
+// rows below (T-1599).
+function markHeldEnd(node, pinned) {
+  if (!node?.getClientRects().length) return;
+  const held = String(!!pinned && node.scrollHeight - node.clientHeight - node.scrollTop < 24);
+  if (node.dataset.heldEnd !== held) node.dataset.heldEnd = held;
+}
+const pillOver = chat => chat.dataset.heldEnd !== "true" && !!chat.parentElement?.querySelector(":scope > #latest:not([hidden])");
+
 function holdDecision(chat) {
   if (!chat) return;
   const editor = document.activeElement?.closest(".decision-open");
@@ -1093,7 +1106,11 @@ function holdDecision(chat) {
     // While reading away from this field, neither the editor nor the chat tail places the box.
     if (chat.dataset.readingPastEditor) return;
     const row = editor.closest("[data-hand]");
-    const box = chat.getBoundingClientRect();
+    const rect = chat.getBoundingClientRect();
+    // Jump to latest is drawn over the box's foot (T-1888): the field and
+    // its Send are held above it while it shows.
+    const cut = pillOver(chat) ? PILL_CUT : 0;
+    const box = { top: rect.top, bottom: rect.bottom - cut, height: rect.height - cut };
     const hand = row.getBoundingClientRect();
     const question = row.querySelector(".chat-hand-body").getBoundingClientRect();
     const fields = controls.getBoundingClientRect();
@@ -1270,6 +1287,7 @@ export function Chat({ store, entry, agent, tail }) {
     return () => { for (const e of events) node.removeEventListener(e, land); };
   }, [ref.current]);
   // A resize while a hand is pinned shows the hand again; else the end holds.
+  useLayoutEffect(() => markHeldEnd(ref.current, entry?.handPin));
   useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => {
     const decision = holdDecision(ref.current);
     if (decision) return decision;
@@ -1327,6 +1345,7 @@ export function Chat({ store, entry, agent, tail }) {
         // edge, which the resize keeps.
         if (entry && n.scrollTop !== left.current && n.getClientRects().length && !resizeScroll(n)) keep(n, entry.handPin);
         store.chatScrolled(n);
+        markHeldEnd(n, entry?.handPin);
       }}><div class="chat-rows">
     ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? "Earlier parts need your terminal" : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
     ${chat && chat.floor == null && held.length > 0 && html`<p class="chat-edge">Start of the conversation</p>`}

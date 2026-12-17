@@ -9130,6 +9130,111 @@ async function longNoteWalk(context, engine, size) {
   } finally { await page.close(); }
 }
 
+// Jump to latest is drawn over the conversation (T-1888, the person's
+// design): it takes no room, so showing or hiding it moves no row, open hand
+// or none; the box's bottom edge fades while there is more below and never
+// at the end. With a hand's editor open the pill was a row of its own: the
+// box lost its height when it showed, and keeping the bottom edge on that
+// resize moved every row up under the reader, and down again when it hid.
+async function pillOverWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + "/?answer=question&pill");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
+    const chat = page.locator("#chat"), jump = page.locator("#latest");
+    const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+    const fade = () => chat.evaluate(n => { const s = getComputedStyle(n); return (s.maskImage || s.webkitMaskImage || "none") !== "none"; });
+    const offEnd = () => chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop);
+    // The reader scrolls to `off` px from the end; a row in the middle of
+    // the box is watched from that moment until the page has drawn.
+    const scrollTo = async (off, what) => {
+      const before = await chat.evaluate((n, off) => {
+        n.scrollTop = n.scrollHeight - n.clientHeight - off;
+        n.dispatchEvent(new WheelEvent("wheel"));
+        for (const el of n.querySelectorAll("[data-watch]")) delete el.dataset.watch;
+        const box = n.getBoundingClientRect(), mid = box.top + box.height / 2;
+        const row = [...n.querySelectorAll("[data-row-key]")].find(el => el.getBoundingClientRect().bottom > mid);
+        row.dataset.watch = "1";
+        return { top: row.getBoundingClientRect().top, height: n.clientHeight };
+      }, off);
+      await settle();
+      await settle();
+      const after = await chat.evaluate(n => ({ top: n.querySelector("[data-watch]").getBoundingClientRect().top, height: n.clientHeight }));
+      assert(Math.abs(after.top - before.top) <= 1, `${what}: the row read stays where it is (${before.top} → ${after.top})`);
+      assert.equal(after.height, before.height, `${what}: the conversation keeps its height`);
+    };
+    for (const open of [false, true]) {
+      const where = open ? "with a hand open" : "with no hand open";
+      if (open) {
+        const row = page.locator('#chat [data-hand="reviewer"]');
+        await row.getByRole("button", { name: "Answer", exact: true }).click();
+        await row.locator(".decision-open").waitFor();
+        await settle();
+      }
+      await scrollTo(0, `at the end ${where}`);
+      assert(await jump.isHidden(), `no pill at the end ${where}`);
+      assert(!(await fade()), `no fade at the end ${where}`);
+      await scrollTo(600, `the pill shows ${where}`);
+      assert(await jump.isVisible(), `the pill shows scrolled up ${where}`);
+      assert(await fade(), `the bottom fades scrolled up ${where}`);
+      const [pill, box, body] = [await jump.boundingBox(), await chat.boundingBox(), await page.locator(".output-body").boundingBox()];
+      assert(pill.y >= box.y && pill.y + pill.height <= box.y + box.height, `the pill is drawn over the conversation ${where}`);
+      assert(Math.abs(box.y + box.height - (body.y + body.height)) <= 1, `the pill takes no room ${where}`);
+      if (open) await page.screenshot({ path: path.join(output, size + "-pill-over-hand.png"), animations: "disabled" });
+      await scrollTo(0, `the pill hides ${where}`);
+      assert(await jump.isHidden(), `the pill hides at the end ${where}`);
+      await scrollTo(600, `the pill shows again ${where}`);
+      const height = await chat.evaluate(n => n.clientHeight);
+      await jump.click();
+      await until(page, () => document.querySelector("#latest").hidden);
+      await settle();
+      assert((await offEnd()) < 24, `Jump to latest goes to the end ${where}`);
+      assert.equal(await chat.evaluate(n => n.clientHeight), height, `Jump to latest keeps the height ${where}`);
+      assert(!(await fade()), `no fade after Jump to latest ${where}`);
+    }
+    // A hand's Send scrolled under the pill is the reader's to scroll up to;
+    // focus on its field or on Send (a tap, a Tab) holds both above the pill.
+    const reviewer = page.locator('#chat [data-hand="reviewer"]');
+    const field = reviewer.getByRole("textbox", { name: "Your answer" });
+    const send = reviewer.getByRole("button", { name: "Send answer", exact: true });
+    await field.fill("Start with the keyboard flow.");
+    const over = async () => { const [a, b] = [await send.boundingBox(), await jump.boundingBox()]; return a.y + a.height > b.y; };
+    for (const target of [field, send]) {
+      await page.evaluate(() => document.activeElement?.blur());
+      await chat.evaluate(n => {
+        const b = [...n.querySelectorAll('[data-hand="reviewer"] button')].find(el => el.textContent.trim() === "Send answer");
+        n.scrollTop += b.getBoundingClientRect().bottom - (n.getBoundingClientRect().bottom - 20);
+        n.dispatchEvent(new WheelEvent("wheel"));
+      });
+      await settle();
+      assert(await jump.isVisible() && await over(), "Send stands under the pill");
+      if (target === field) await page.screenshot({ path: path.join(output, size + "-pill-over-send.png"), animations: "disabled" });
+      await target.focus();
+      await settle();
+      assert(!(await over()), `focus on ${target === field ? "the field" : "Send"} holds Send above the pill`);
+    }
+    await page.evaluate(() => document.activeElement?.blur());
+    await jump.click();
+    await until(page, () => document.querySelector("#latest").hidden);
+    // At the end a new row is followed, the hand still open.
+    await page.evaluate(() => {
+      const f = fixture, last = f.transcript.at(-1);
+      f.transcript.push({ at: last.at + 10, ms: Date.now(), kind: "reply", text: "The newest row arrives at the tail." });
+      f.update();
+    });
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("The newest row arrives at the tail."));
+    await settle();
+    assert((await offEnd()) < 24, "the tail follows the newest row");
+    assert(await jump.isHidden() && !(await fade()), "no pill and no fade at the tail");
+    await page.screenshot({ path: path.join(output, size + "-pill-tail.png"), animations: "disabled" });
+  } finally { await page.close(); }
+}
+
 async function earlierCrownWalk(context, size) {
   const question = "was it merged and shipped already?";
   for (const scenario of ["wake", "clear", "no-seat"]) {
@@ -9996,6 +10101,10 @@ async function decisionFlow(browser, engine, size, viewport) {
       f.handDetails = {reviewer:{why,context_url:kind === "question" ? "https://example.org/review/brief" : undefined}};
       if (kind === "question") f.transcript = Array.from({length:18},(_,i)=>({at:i*10,ms:ms-(18-i)*60000,
         kind:i%2 ? "reply":"prompt",text:"Review pass "+(i+1)+" checked the keyboard and the ticket panel."}));
+      // A long conversation under the open hand (T-1888): enough to scroll
+      // well off its end at every size.
+      if (new URLSearchParams(location.search).has("pill")) f.transcript = Array.from({length:30},(_,i)=>({at:i*10,ms:ms-(30-i)*60000,
+        kind:i%2 ? "reply":"prompt",text:"Pass "+(i+1)+". "+"The phone check reads the conversation through to its end. ".repeat(4)}));
       // The owner's hand (T-1785): words that hold a path no line can break.
       if (new URLSearchParams(location.search).has("long-path")) {
         target.reason = "Local stack now runs without the v1 key: your step, move backend-monolith.json out of the workspace";
@@ -10158,6 +10267,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
     await longNoteWalk(context, engine, size);
+    await pillOverWalk(context, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);
@@ -10183,8 +10293,10 @@ async function decisionFlow(browser, engine, size, viewport) {
       await page.waitForTimeout(100);
       const jump=page.locator("#latest");
       if (await jump.isVisible()) {
-        const r=await jump.boundingBox(), chat=await page.locator("#chat").boundingBox();
-        assert(r.y>=chat.y+chat.height-1,"Jump stays clear of the open hand");
+        // Drawn over the conversation's foot, taking no room (T-1888).
+        const r=await jump.boundingBox(), chat=await page.locator("#chat").boundingBox(), body=await page.locator(".output-body").boundingBox();
+        assert(r.y>=chat.y && r.y+r.height<=chat.y+chat.height,"Jump is drawn over the conversation");
+        assert(Math.abs(chat.y+chat.height-(body.y+body.height))<=1,"Jump takes no room beside an open hand");
       }
       await shot(name);
     };

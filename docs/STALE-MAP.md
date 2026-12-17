@@ -64084,3 +64084,48 @@ over-limit, trailing-space, keyboard and short-screen steps (375×667 with
 `groupedNoteWalk` and `atLimit` (a step report's note, a written answer, a
 question back) pass at phone and desktop on both engines. They failed
 before on main, and each round's new checks failed on the cut before it.
+## Jump to latest is drawn over the phone's conversation, its foot fading (T-1888, 2026-12-17)
+
+**The person's report** (Remote Control, Android, the crown's Chat with a decision hand open): Jump
+to latest "causes the whole transcript to jump"; it should sit on top of the transcript, with the
+transcript's bottom faded to say there is more below.
+
+**Cause.** Since 65acad2c (answering decision hands from Remote Control) `style.css` made the pill a row of its own
+while any hand's editor was open (`.output-body:has(.decision-open) #latest { position: static }`),
+so the answer's Send was never under it. Showing it took 48 px from the conversation's box, and
+`keepAtEnd` (`viewport.js`), which keeps a scrolled-up list's bottom edge on a resize, moved every
+row up 48 px under the reader; hiding it moved them down again. On WebKit the box growing as the
+pill hid pulled a reader at the end back off it, so the pill never left.
+
+**What changed.** The row rule is gone: the pill is always drawn over the box (`position: absolute`,
+as it was without a hand) and takes no room. While it shows, the box's bottom 72 px fade with a
+`mask-image` (the box's own transparency, so the pane shows through on every theme, light ones
+included; never over the hands bar or the field, which are outside the box). A hand revealed at
+the conversation's very end is pinned there (T-1598's `handRevealed` leaves the store not
+following, and a reader's scroll to the pin's own place is the pin's), so the pill showed at the
+tail and the fade would dim the last row: `Chat` marks a pinned box at its end (`data-held-end`,
+`markHeldEnd` on every render and scroll), and there neither shows. The pin itself is unchanged.
+
+**A control under the pill.** While scrolled up, the pill covers at most the box's bottom 56 px at
+the right; the row there is faded and is the reader's to scroll up. Focus on a hand's field or Send
+(a tap, a Tab) holds them above the pill: `holdDecision` subtracts `PILL_CUT` while the pill shows,
+and the box's `scroll-padding-bottom` does the same for any focused control. The hand bar's reveal
+already placed a hand clear of it (`revealTop`). At the end the pill is hidden, so the tail's Send
+is never under it.
+
+**Refuted.** Hiding the pill whenever the box is at its end, pinned or not: T-1599's `scroll` S1
+went red on every cell. A reader clamped to the end while the connection is checked has the live
+rows still to come below, and the store keeps them scrolled up on purpose. Keeping the pill a row only while a hand is open and holding the reader's row by hand
+through the resize: the box would still change height under the reader, and the person's design
+says the pill takes no space. A gradient overlay in a surface colour: the conversation sits on
+different surfaces by layout and theme; the mask needs none.
+
+- **Checks:** `decision` flow `pillOverWalk` (new): a watched row's place and the box's height
+  across the pill showing, hiding and Jump, with no hand open and with one open; the fade scrolled
+  up and none at the end; Send under the pill held above it by focus on the field and on Send; a new
+  row at the tail followed with no pill or fade. Red on HEAD with the fade checks off: Chromium
+  phone 304 → 256 and desktop 405 → 357 (48 px) on the pill showing beside an open hand, WebKit
+  phone and desktop "no pill at the end with a hand open". Green on both engines at phone and
+  desktop. `snapHand`'s "Jump stays clear of the open hand" (the pill below the box) now asserts the
+  pill over the box and taking no room. T-1869's `scroll` S0 (a reader's unheard scroll shows the
+  pill) is unchanged and still means it: `data-end` is read in the render it races.
