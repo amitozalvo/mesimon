@@ -666,11 +666,20 @@ fn a_send_on_the_heels_of_the_open_is_a_held_key_where_no_repeats_are_reported()
     p.enter();
     CLOCK.fetch_add(120, Ordering::SeqCst);
     p.enter();
-    p.press(KeyCode::Char('1'));
     p.untouched();
     CLOCK.fetch_add(300, Ordering::SeqCst);
     p.enter();
     p.sent(json!([answer("paper", "answer", MATTE)]));
+    // A digit is no held Enter's repeat: it answers at once (T-1884), on
+    // the heels of the open as anywhere.
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.app.now = || CLOCK.load(Ordering::SeqCst);
+    p.app.send_hold_ms = crate::app::hand_answers::SEND_HOLD_MS;
+    p.app.rich_keys = false;
+    p.enter();
+    CLOCK.fetch_add(60, Ordering::SeqCst);
+    p.press(KeyCode::Char('2'));
+    p.sent(json!([answer("paper", "answer", SILK)]));
     // The kitty tier reports repeats itself: no clock there.
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
     p.app.now = || CLOCK.load(Ordering::SeqCst);
@@ -1767,7 +1776,7 @@ fn agy_prompt(step: usize, ms: u64, words: &str) -> Value {
 /// The paper ask renewed after the person's question back, with the agy
 /// conversation as far as `flushed` says: the renewal's own call landed in
 /// the file, or not yet.
-fn renewed_board(flushed: bool) -> Board {
+pub(super) fn renewed_board(flushed: bool) -> Board {
     use mesimon_core::crownact::words_key;
     let words = format!(
         "decision hand paper · revision 2\n> {PAPER}\n\nThe person asks:\n{ASKED}\n\n{}",

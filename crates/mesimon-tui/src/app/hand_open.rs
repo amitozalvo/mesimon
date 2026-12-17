@@ -49,8 +49,10 @@ pub(crate) struct CopyRow {
     /// What the row copies once a drag reaches its end: a command or a
     /// fence row, whole, cut or not.
     pub whole: Option<String>,
-    /// A row the board wrapped: copied, it joins the row above with a space.
+    /// A row the board wrapped: copied, it joins the row above with a space,
+    /// or with nothing where the wrap broke a word (`in_word`).
     pub joins: bool,
+    pub in_word: bool,
 }
 
 /// A detail row where this frame drew it.
@@ -59,6 +61,8 @@ pub(crate) struct ScreenRow {
     pub y: u16,
     /// The bar's column.
     pub x: u16,
+    /// The preview pane's right edge: a drag begun past it is the rail's.
+    pub right: u16,
     pub row: CopyRow,
 }
 
@@ -83,6 +87,8 @@ pub(crate) struct Open {
     pub max_scroll: std::cell::Cell<usize>,
     /// The detail ran past the room this frame: `j`/`k` scroll it.
     pub windowed: std::cell::Cell<bool>,
+    /// The rows PgDn/PgUp move: the window's, a row kept.
+    pub page: std::cell::Cell<usize>,
     /// The detail rows on screen this frame, for a drag that starts there.
     pub rows: std::cell::RefCell<Vec<ScreenRow>>,
     pub folding: std::cell::RefCell<Option<Folding>>,
@@ -112,10 +118,17 @@ impl App {
         (m.id == id && !m.done(now) && self.ticket_page() == Some(m.ticket)).then(|| m.open_at(now))
     }
 
-    /// The hand folding with no sheet left, and how open it still is.
+    /// Whether the cursor's hand is `id`: an open hand's rows and its fold
+    /// draw only under its own head (T-1884).
+    pub(crate) fn on_cursor(&self, id: &str) -> bool {
+        self.rail_hand().is_some_and(|(row, _)| row.id == id)
+    }
+
+    /// The hand folding with no sheet left, and how open it still is: only
+    /// while the cursor is still on it.
     pub(crate) fn hand_folding(&self) -> Option<(String, f32)> {
         let m = self.answers.open.motion.as_ref()?;
-        if m.opening {
+        if m.opening || !self.on_cursor(&m.id) {
             return None;
         }
         self.hand_open_fraction(&m.id).map(|f| (m.id.clone(), f))
@@ -176,6 +189,11 @@ impl App {
     /// leaves alone.
     pub(crate) fn sheet_stops(&self, h: &OpenHand) -> Vec<Stop> {
         let mut urls = Self::sheet_links(h);
+        // A hand without a detail walks its links as it always did; its
+        // why's are the reader's (T-1786).
+        if !super::hand_texts::has_detail(h) {
+            return urls.into_iter().map(Stop::Link).collect();
+        }
         let mut words: Vec<String> = h.ask.iter().map(|a| a.why.clone()).collect();
         if let Some(super::hand_texts::Text::Ready { detail, kept: true, .. }) = self.hand_text(h) {
             words.push(detail.clone());
@@ -222,6 +240,19 @@ impl App {
         let o = &self.answers.open;
         let at = o.scroll.get();
         o.scroll.set(if down { (at + 1).min(o.max_scroll.get()) } else { at.saturating_sub(1) });
+        true
+    }
+
+    /// PgDn/PgUp in the open hand whose detail is windowed: a page of its
+    /// words, a row kept. True when the key was taken.
+    pub(crate) fn page_detail(&mut self, down: bool) -> bool {
+        if !self.answers.open.windowed.get() {
+            return false;
+        }
+        let o = &self.answers.open;
+        let page = o.page.get().max(1);
+        let at = o.scroll.get();
+        o.scroll.set(if down { (at + page).min(o.max_scroll.get()) } else { at.saturating_sub(page) });
         true
     }
 

@@ -64639,3 +64639,44 @@ keeps the reader. Built to the approved take 3 of the motion
 
 A flaky test from round 1 fixed on the way: `the_archive_list_sends_no_detail` searched the
 list for "E7", which a ULID can hold.
+
+## A hand's detail on the board: the cold walk and the code review (T-1884, 2026-12-18)
+
+The verifier's walk of `4d2ddb88` (WALK FAIL, six rows), Carbon's code review (HOLD, four
+blockers) and Astra's round 2 (one item), fixed in one round.
+
+- **The send hold drops only a repeat of the key that opened the hand** (T-1633's
+  `SEND_HOLD_MS`, on terminals that report no repeats). A digit, or any other answer key,
+  answers at once, during the unfold too; a click is never held. The sheet keeps the key that
+  opened it (`Sheet::opened_by`). The pinned test changed by this decision. It also closes
+  T-1862's dropped digit. The test page had turned the hold off (`send_hold_ms = 0`), which is
+  why the earlier "a key while it unfolds" test passed: the tests now run the real hold.
+- **An open hand's rows draw only under its own head** (`App::on_cursor`). A fold whose hand the
+  cursor left is no longer drawn, and every road that moves the cursor off an open hand folds it
+  first: keys, a click, `→ latest ask`, a hand arriving or closing above. No answer key reaches
+  a hand other than the one whose question is drawn. Tests assert the hand id on the wire.
+- **The rail's reserve is clamped during the motion too** (a resize from 80×40 to 60×20 mid-fold
+  underflowed). A resize sweep covers open, unfolding, folding and folded.
+- **An answered hand's fold is drawn with nothing in the needs-you ink**, its rule's bar
+  included.
+- **`n` with a stop picked lets go of the pick and opens the note where it is drawn.** That is
+  what the page's LINK scope does: a key it does not bind reaches the surface. Before this, the
+  note field opened undrawn and its words were sent.
+- **A picked command is drawn in the pick's ink** (`pick_drawn` counts the sheet's pick), and
+  its `~` with it. Unpicked, the `~` carries no underline colour.
+- **A drag begun past the preview pane** (in the rail) is the screen's selection, never the
+  detail's copy.
+- **An answered hand's detail opens in place to read** (Enter or Tab): read-only, its command
+  still a stop for `^n` and `c`. Where the body is gone, its row says where it is (`+ the detail
+  is on <host>`, or that this computer no longer keeps it) and opens nothing.
+- **Tab on a hand without a detail** opens the HAND reader, as on main.
+- **At 80×24 the opened hand's detail is in view** with up to nine hands on the page: NEEDS YOU
+  yields and the rail scrolls to the cursor.
+- **A word the board broke across rows is copied whole.** A wrap at a space rejoins with a
+  space; a break inside a word rejoins with nothing.
+- **A question's long detail pages with PgDn/PgUp**, the reader's and the change sheet's page
+  keys, hinted `pgdn pgup page` in the cue through the keymap. `j`/`k` are the field's.
+- **Codex: a `raise_hand` whose call and top-level reason cannot be read for certain is labelled
+  `raise_hand`.** A lexer skips strings and comments, so no argument reaches the transcript row,
+  the phone's shelf or a crown's sample.
+- `said` and the `Failed` text cross `scrub_cells`; an indent is measured in columns.

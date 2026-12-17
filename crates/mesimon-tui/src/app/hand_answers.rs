@@ -5,6 +5,7 @@
 //! words live in the open hand's fields until they are sent, and the daemon
 //! composes what the agent receives (`person_hand::compose_answer`).
 use super::*;
+use super::hand_texts::has_detail;
 use crate::image_paste::{self, DraftImage, Landing};
 use mesimon_core::person_hand::{AnswerInput, OpenHand};
 use ulid::Ulid;
@@ -123,6 +124,12 @@ pub(crate) struct Sheet {
     pub closed: Option<String>,
     /// When the hand unfolded, on the app's clock: the held-key guard.
     pub opened_ms: u64,
+    /// The key that opened it (None for a click): only its repeat is held
+    /// (T-1884, T-1862).
+    pub opened_by: Option<KeyCode>,
+    /// An answered hand opened to read its detail (T-1884): `closed` too,
+    /// so nothing in it sends, and it draws no answer rows.
+    pub read: bool,
     /// A crown's setup proposal, once its body is read (T-1573 S3): its
     /// groups, skips and plan. The cursor walks its items.
     pub change: Option<super::change_sheet::ChangeSheet>,
@@ -148,6 +155,8 @@ impl Sheet {
             seen: h.clone(),
             closed: None,
             opened_ms: now,
+            opened_by: None,
+            read: false,
             change: None,
         }
     }
@@ -485,6 +494,10 @@ impl App {
     /// The open hand's selectable rows for its step.
     pub(crate) fn sheet_rows(&self, s: &Sheet, h: &OpenHand) -> Vec<Row> {
         let who = self.asker_word(h);
+        // An answered hand opened to read has nothing to choose (T-1884).
+        if s.read {
+            return Vec::new();
+        }
         if s.closed.is_some() || h.dismissible_proposal() {
             return vec![Row::new("Close", Act::Close).key("esc")];
         }
@@ -594,7 +607,8 @@ impl App {
     /// The open hand's words outlived it: its revision changed, it closed,
     /// or it holds them unsent in a recovery state.
     pub(crate) fn sheet_stale(s: &Sheet, h: &OpenHand) -> bool {
-        (s.closed.is_some() || s.revision != h.revision || Self::recovery(h))
+        !s.read
+            && (s.closed.is_some() || s.revision != h.revision || Self::recovery(h))
             && (!s.words().is_empty() || !h.responses.is_empty())
     }
 
@@ -607,6 +621,10 @@ impl App {
         } else if self.rail_hand().is_some() {
             c.hand_focused = true;
         }
+        c.hand_detail = self.ticket_page().zip(self.rail_hand()).is_some_and(|(t, (row, _))| {
+            self.lit_hand().is_some_and(|h| h.id == row.id && has_detail(h))
+                && self.detail_gone(t, &row.id).is_none()
+        });
         let Some((s, h)) = self.sheet_hand() else { return };
         c.answer_pictures = Self::sheet_typing_live(s, h)
             && (s.note_edit.is_none() || !mesimon_core::person_hand::is_change(h));
@@ -636,6 +654,9 @@ impl App {
         c.answer_lowers = live && h.ask.is_none() && Self::answerable(h);
         c.answer_stale = Self::sheet_stale(s, h);
         c.answer_scrolls = self.answers.open.windowed.get() && !c.answer_typing;
+        c.answer_pages = self.answers.open.windowed.get() && c.answer_typing;
+        c.answer_whole = has_detail(h) && !Self::change_live(s, h);
+        c.answer_reading = s.read;
         // A link picked in the open hand holds the pick's keys; a command
         // is the person's to run, so Enter is not offered (T-1884).
         if s.link.is_some() {
@@ -684,6 +705,21 @@ impl App {
 
     /// Folds the open hand, its unsent words kept for its next opening; one
     /// closed under them is dropped.
+    /// The open hand folded at once where the cursor is no longer on it
+    /// (T-1884): its rows draw only under its own head, and no key reaches
+    /// it from another's.
+    pub(crate) fn fold_off_cursor(&mut self) {
+        let Some(s) = self.answers.sheet.as_ref() else { return };
+        if Some(s.ticket) != self.ticket_page() || self.on_cursor(&s.id) {
+            return;
+        }
+        if self.answers.open.motion.as_ref().is_some_and(|m| m.id == s.id) {
+            self.answers.open.motion = None;
+        }
+        self.fold_sheet();
+        self.ctx_dirty();
+    }
+
     fn fold_sheet(&mut self) {
         let Some(mut s) = self.answers.sheet.take() else { return };
         if s.closed.is_some() {
@@ -784,6 +820,11 @@ impl App {
     /// Moves the rail's cursor to `id`'s NEEDS YOU row.
     pub(crate) fn focus_answer(&mut self, id: &str) {
         let Some(ticket) = self.ticket_page() else { return };
+        // Another hand's open sheet folds first, at once (T-1884).
+        if self.answers.sheet.as_ref().is_some_and(|s| s.id != id) {
+            self.answers.open.motion = None;
+            self.fold_sheet();
+        }
         let hands = self.visit_hands(ticket);
         if let Some(at) = self
             .rail_rows(ticket)
@@ -873,23 +914,33 @@ impl App {
         AnswerInput { id: h.id.clone(), revision: h.revision, kind: kind.into(), text, note }
     }
 
-    /// Whether a send from the rows comes too soon after the open, on a
-    /// terminal that reports no key repeats: a held Enter's (T-1633).
-    pub(super) fn held_too_soon(&self, s: &Sheet) -> bool {
-        !self.rich_keys && (self.now)().saturating_sub(s.opened_ms) < self.send_hold_ms
+    /// Whether `key` sends too soon after the open, on a terminal that
+    /// reports no key repeats: only a repeat of the key that opened the hand,
+    /// a held Enter's (T-1633). Any other key (a digit) answers at once,
+    /// during the unfold too (T-1884, T-1862).
+    pub(super) fn held_too_soon(&self, s: &Sheet, key: KeyCode) -> bool {
+        !self.rich_keys
+            && s.opened_by == Some(key)
+            && (self.now)().saturating_sub(s.opened_ms) < self.send_hold_ms
     }
 
-    /// Acts on one row.
-    fn act_row(&mut self, act: Act) -> Result<()> {
+    /// Acts on one row, unless `key` (None for a click) is a repeat of the
+    /// key that opened the hand, come on its heels (T-1633).
+    fn act_row(&mut self, act: Act, key: Option<KeyCode>) -> Result<()> {
+        let sends = matches!(act, Act::Choose(_) | Act::GotIt | Act::Done | Act::Lower);
+        let held = key.is_some_and(|k| self.sheet_hand().is_some_and(|(s, _)| self.held_too_soon(s, k)));
+        if sends && held {
+            return Ok(());
+        }
+        self.act_row_now(act)
+    }
+
+    fn act_row_now(&mut self, act: Act) -> Result<()> {
         let Some((s, h)) = self.sheet_hand().map(|(s, h)| (s.clone(), h.clone())) else {
             self.answers.sheet = None;
             return Ok(());
         };
         let ticket = s.ticket;
-        let sends = matches!(act, Act::Choose(_) | Act::GotIt | Act::Done | Act::Lower);
-        if sends && self.held_too_soon(&s) {
-            return Ok(());
-        }
         match act {
             Act::Choose(i) => {
                 let Some(text) = h.ask.as_ref().and_then(|a| a.options.get(i)).cloned() else {
@@ -1060,6 +1111,19 @@ impl App {
     /// while it is open, and Enter, Shift+Enter and `X` on a NEEDS YOU row.
     /// `Ok(false)` lets the key through.
     pub(crate) fn answer_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<bool> {
+        let before = self.answers.sheet.as_ref().map(|s| (s.id.clone(), s.opened_ms));
+        let out = self.answer_key_inner(code, mods);
+        // A sheet this key opened remembers it: a repeat of it, alone, is
+        // held (T-1884).
+        if let Some(s) = self.answers.sheet.as_mut() {
+            if before.as_ref() != Some(&(s.id.clone(), s.opened_ms)) {
+                s.opened_by = Some(code);
+            }
+        }
+        out
+    }
+
+    fn answer_key_inner(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<bool> {
         if !matches!(self.mode, Mode::Normal) || self.help {
             return Ok(false);
         }
@@ -1070,24 +1134,19 @@ impl App {
         if self.answers.sheet.as_ref().is_some_and(|s| s.ticket != ticket) {
             self.fold_sheet();
         }
-        // `tab` opens the hand where it is, as Enter does (T-1884): the open
-        // hand is the whole hand. A setup proposal's sheet and a hand that
-        // opens nothing here keep the reader on its whole words (T-1786).
+        // No key reaches a hand whose question is not the cursor's (T-1884).
+        self.fold_off_cursor();
+        // `tab` on a hand with a detail opens it where it is (T-1884), the
+        // whole hand, an answered one to read; open, it is already whole.
+        // Any other hand keeps the reader on its whole words (T-1786).
         if code == KeyCode::Tab && mods.is_empty() {
             let id = match self.sheet_hand() {
-                Some((s, h)) if !Self::change_live(s, h) => return Ok(true),
+                Some((s, h)) if has_detail(h) && !Self::change_live(s, h) => return Ok(true),
                 Some((s, _)) => Some(s.id.clone()),
-                None => self
-                    .selected_hand(ticket)
-                    .map(str::to_string)
-                    .or_else(|| self.reading_hand(ticket)),
+                None => self.reading_hand(ticket),
             };
             if let Some(id) = id {
-                let opens = self.sheet_hand().is_none()
-                    && self.open_hand(&id).is_some_and(|h| self.opens_in_place(ticket, h));
-                if opens {
-                    let h = self.open_hand(&id).cloned().expect("checked above");
-                    self.open_in_place(&h);
+                if self.sheet_hand().is_none() && self.open_with_detail(ticket, &id) {
                     return Ok(true);
                 }
                 if self.open_hand_reader(ticket, id) {
@@ -1111,6 +1170,14 @@ impl App {
             return Ok(true);
         }
         let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
+        // Enter on an answered hand with a detail opens it to read (T-1884).
+        if code == KeyCode::Enter && mods.is_empty() && self.selected_hand(ticket).is_none() {
+            if let Some(id) = self.lit_answered().map(|c| c.hand.id.clone()) {
+                if self.open_with_detail(ticket, &id) {
+                    return Ok(true);
+                }
+            }
+        }
         let Some(id) = self.selected_hand(ticket).map(str::to_string) else {
             // A NEEDS YOU row whose hand waits on no one: Shift+Enter there
             // is the hand's, and inert, never the agent's ask field.
@@ -1157,6 +1224,36 @@ impl App {
         (Self::answerable(h) || Self::recovery(h) || (h.waiting() && super::proposals::live(h)))
             && !self.proposal_elsewhere(&h.id)
             && !(h.ask.is_none() && !self.hand_visible(ticket))
+    }
+
+    /// Hand `id` opened where it is with its detail (T-1884): an open hand
+    /// to answer, or the answered hand the cursor is on, to read. False
+    /// where it has none this computer can show.
+    fn open_with_detail(&mut self, ticket: Ulid, id: &str) -> bool {
+        if let Some(h) = self.open_hand(id).filter(|h| has_detail(h)).cloned() {
+            if !self.opens_in_place(ticket, &h) {
+                return false;
+            }
+            self.open_in_place(&h);
+            return true;
+        }
+        let Some(c) = self.lit_answered().filter(|c| c.hand.id == id).cloned() else {
+            return false;
+        };
+        if !has_detail(&c.hand) || self.detail_gone(ticket, id).is_some() {
+            return false;
+        }
+        self.answers.error.clear();
+        if self.page_link.borrow().is_some() {
+            self.let_go_link();
+        }
+        let mut s = Sheet::new(ticket, &c.hand, Step::Choose, (self.now)());
+        s.closed = Some(String::new());
+        s.read = true;
+        self.answers.sheet = Some(s);
+        self.move_hand(ticket, &c.hand, true);
+        self.ctx_dirty();
+        true
     }
 
     /// Hand `h` opened where it is, its detail unfolding (T-1884).
@@ -1207,6 +1304,15 @@ impl App {
             Some(it) => Self::change_label(it).map(str::to_string),
             None => s.cursor_row(&self.sheet_rows(&s, &h)).map(|r| r.label.clone()),
         };
+        // A detail longer than the room pages under the hand's head, the
+        // field's keys too (T-1884), as the reader's do.
+        if matches!(code, KeyCode::PageDown | KeyCode::PageUp)
+            && s.note_edit.is_none()
+            && self.page_detail(code == KeyCode::PageDown)
+        {
+            self.ctx_dirty();
+            return Ok(());
+        }
         let sh = self.answers.sheet.as_mut().expect("sheet_hand found the active sheet");
         // The note's field: one line.
         if s.note_edit.is_some() && typing {
@@ -1379,7 +1485,7 @@ impl App {
             }
             KeyCode::Enter if mods.is_empty() => {
                 if let Some(row) = s.cursor_row(&rows) {
-                    self.act_row(row.act.clone())?;
+                    self.act_row(row.act.clone(), Some(code))?;
                 }
             }
             KeyCode::Char(d @ '1'..='9') if plain && s.step == Step::Choose => {
@@ -1388,7 +1494,7 @@ impl App {
                     if let Some(sh) = self.answers.sheet.as_mut() {
                         sh.cursor = i;
                     }
-                    self.act_row(row.act.clone())?;
+                    self.act_row(row.act.clone(), Some(code))?;
                 }
             }
             KeyCode::Char('n') if mods.is_empty() && Self::note_row(&s, &h, &rows) => {
@@ -1404,10 +1510,14 @@ impl App {
                     sh.pictures.editing =
                         if seed.is_empty() { Vec::new() } else { sh.pictures.note.clone() };
                     sh.note_edit = Some(EditBuffer::from_text(seed, NOTE_MAX));
+                    // A key the pick does not take is the hand's, as the
+                    // page's LINK scope passes one to its surface; the note
+                    // field is drawn on its row, so the pick lets go (T-1884).
+                    sh.link = None;
                 }
             }
             KeyCode::Char('X') if live && self.can_lower_hand(s.ticket, &h) => {
-                self.act_row(Act::Lower)?
+                self.act_row(Act::Lower, Some(code))?
             }
             _ => {}
         }
@@ -1458,7 +1568,7 @@ impl App {
             if let Some(sh) = app.answers.sheet.as_mut() {
                 sh.cursor = row;
             }
-            app.act_row(r.act)
+            app.act_row(r.act, None)
         })
     }
 

@@ -222,12 +222,18 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     let ink = bar_style(theme, lit);
     let time = super::super::transcript::when(Some(h.at_ms), now);
     let open = app.sheet_hand().filter(|(s, _)| s.id == h.id);
-    // An answered ask lit this visit keeps its closed head (T-1661).
-    let answered = app.lit_answered().filter(|c| open.is_none() && c.hand.id == h.id);
+    // An answered ask lit this visit keeps its closed head (T-1661), and
+    // so does one opened to read (T-1884).
+    let read = open.is_some_and(|(s, _)| s.read);
+    let answered = app.lit_answered().filter(|c| (open.is_none() || read) && c.hand.id == h.id);
     // While it opens or folds (T-1884), the closed head's tail fades out
     // or back in with it, as the approved motion has it.
     let moving = app.hand_open_fraction(&h.id).filter(|f| *f < 1.0);
     let (what, right) = match (open, answered) {
+        (Some(_), Some(c)) if read => {
+            let who = app.asker_word(h);
+            (crate::transcript::closed_clause(&h.by, &c.closed_by, c.closed_ms, who), String::new())
+        }
         (Some((s, o)), _) if moving.is_some() && open_words(s, o).is_empty() => {
             let (what, key) = head_words(app, h);
             (what, key.to_string())
@@ -504,7 +510,7 @@ pub(super) fn overlay(
     for (i, d) in drawn.lines.iter().enumerate() {
         let Some(y) = y_of(sp.at + i) else { continue };
         if let Some(row) = &d.copy {
-            copy.push(ScreenRow { y, x, row: row.clone() });
+            copy.push(ScreenRow { y, x, right: preview.right(), row: row.clone() });
         }
         if let Some(r) = d.row {
             hits.record(Rect { x, y, width, height: 1 }, crate::mouse::Target::Answer(r));
@@ -873,6 +879,10 @@ pub(super) fn sheet_lines(app: &App, id: &str, width: usize) -> usize {
 }
 
 fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
+    // An answered hand opened to read (T-1884): its words, no answer rows.
+    if s.read {
+        return (Vec::new(), None, None);
+    }
     // A crown's setup proposal on its own rows (T-1573 S3).
     if let Some(c) = s.change.as_ref().filter(|_| crate::app::App::change_live(s, h)) {
         let laid = change::block(app, s, h, c, width);
@@ -1068,7 +1078,8 @@ pub(super) fn splice(
             .first()
             .is_some_and(|sp| sp.content == glyph && sp.style.add_modifier.contains(Modifier::BOLD))
     };
-    let Some((s, h)) = app.sheet_hand() else {
+    // The open hand's rows go under its own head alone (T-1884).
+    let Some((s, h)) = app.sheet_hand().filter(|(s, _)| app.on_cursor(&s.id)) else {
         // A hand folding with no sheet left: the rows it last drew.
         let (id, f) = app.hand_folding()?;
         let folding = app.answers.open.folding.borrow().clone().filter(|k| k.id == id)?;
@@ -1077,7 +1088,10 @@ pub(super) fn splice(
         let anchor = usize::from(end > head + 1 && is_anchor(&rows[end - 1]));
         let mid = folding.detail.into_iter().map(|l| Built::bare(l, None)).collect();
         let dock = folding.dock.into_iter().map(Built::of).collect();
-        let rule = Built::of(super::detail_rows::rule(theme, folding.lit, f, width));
+        // Lit only while its hand still needs the person: an answered hand's
+        // fold has nothing saturated (T-1884).
+        let lit = folding.lit && app.open_hand(&id).is_some_and(|h| needs(app, h));
+        let rule = Built::of(super::detail_rows::rule(theme, lit, f, width));
         let (lines, _) = reveal(vec![rule], mid, dock, None, f, usize::MAX);
         return Some(put(app, key, rows, head, end - anchor, anchor, lines, None));
     };
@@ -1155,9 +1169,10 @@ pub(super) fn splice(
             open.scroll.set(from);
             let rest = flow.len() - from;
             let shown = if rest <= avail + 1 { rest } else { avail };
+            open.page.set(avail.saturating_sub(1).max(1));
             let mut window: Vec<Built> = flow.into_iter().skip(from).take(shown).collect();
             if rest > shown {
-                let keys = !crate::app::App::sheet_typing_live(s, h);
+                let keys = cue_keys(app, crate::app::App::sheet_typing_live(s, h));
                 window.push(Built::bare(super::detail_rows::more(theme, rest - shown, keys), None));
             }
             let at = window.iter().position(|b| b.bare).unwrap_or(window.len());
@@ -1282,6 +1297,18 @@ pub(super) fn splice(
     Some((doc, spliced))
 }
 
+/// The keys a windowed detail's cue names, as the keymap spells them: `j`
+/// `k`, or the page keys where the field types those (T-1884).
+fn cue_keys(app: &App, typing: bool) -> Option<String> {
+    use mesimon_core::keymap::{hint_for, Verb};
+    let mut c = app.ctx();
+    c.answer_scrolls = !typing;
+    c.answer_pages = typing;
+    let verb = if typing { Verb::PageDown } else { Verb::ScrollDown };
+    let scope = app.sheet_scope()?;
+    hint_for(scope, verb, &c).map(|(show, hint)| format!("{show} {hint}"))
+}
+
 /// Clears the frame's cached keys when this splice changed whether the
 /// open hand's words scroll (`answer_scrolls`), however it returns.
 struct Windowed<'a> {
@@ -1298,10 +1325,13 @@ impl Drop for Windowed<'_> {
 }
 
 /// Whether the open sheet draws hand `h` whole, its why and detail
-/// scrolling under its head (T-1884): a typed ask, never a setup proposal,
-/// which keeps its own rows.
+/// scrolling under its head (T-1884): a typed ask with a detail, never a
+/// setup proposal, which keeps its own rows. A hand without a detail opens
+/// as it always did, its `why` folded and read whole on `tab` (T-1786).
 pub(super) fn whole_open(s: &Sheet, h: &OpenHand) -> bool {
-    h.ask.is_some() && !crate::app::App::change_live(s, h)
+    h.ask.is_some()
+        && crate::app::hand_texts::has_detail(h)
+        && !crate::app::App::change_live(s, h)
 }
 
 /// Whether `dock` answer rows leave a `room` its head, three rows of words
@@ -1328,6 +1358,7 @@ pub(super) fn opens_whole(app: &App, id: &str, width: usize) -> bool {
 fn is_anchor(line: &Line<'static>) -> bool {
     let words: String = line.spans.iter().skip(1).map(|s| s.content.as_ref()).collect();
     words.starts_with("+ ") && words.ends_with("∙ tab more")
+        || words.starts_with(crate::app::hand_texts::GONE_PREFIX)
 }
 
 /// The open hand's rows as far as it has opened (`f`, 0 to 1): `pre`

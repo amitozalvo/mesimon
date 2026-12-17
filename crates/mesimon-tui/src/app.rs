@@ -4444,7 +4444,10 @@ impl App {
     /// live one (the shimmer, everything else receded), `Some(Some(ms))`
     /// for one acted on `ms` ago (the flash, the page coming back).
     pub(crate) fn pick_drawn(&self) -> Option<Option<u64>> {
-        if self.help || self.picked_link().is_none() {
+        // The open hand's picked command is a pick too, drawn in its ink
+        // (T-1884).
+        let command = self.sheet_hand().is_some_and(|(s, h)| self.command_picked(s, h));
+        if self.help || (self.picked_link().is_none() && !command) {
             return None;
         }
         match self.link_ack {
@@ -5717,6 +5720,9 @@ impl App {
             self.leave_pinned_column(was.as_deref());
         }
         self.clamp_screen();
+        // A hand arriving or closing above moves the cursor's hand: an open
+        // one folds where the cursor left it (T-1884).
+        self.fold_off_cursor();
         // An open picker is a view of the board, so it re-ranks with it: a
         // card archived, moved or deleted by an agent while `/` is up must
         // not leave a row that sends Enter somewhere that is no longer there.
@@ -6952,6 +6958,13 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, ev: MouseEvent) -> Result<bool> {
+        let acted = self.on_mouse_event(ev);
+        // A click that moved the cursor off an open hand folds it (T-1884).
+        self.fold_off_cursor();
+        acted
+    }
+
+    fn on_mouse_event(&mut self, ev: MouseEvent) -> Result<bool> {
         if !self.prefs.mouse || self.view_shifting() {
             return Ok(false);
         }
@@ -12198,6 +12211,10 @@ impl App {
             answer_on_reply: false,
             answer_stale: false,
             answer_scrolls: false,
+            answer_pages: false,
+            answer_whole: false,
+            hand_detail: false,
+            answer_reading: false,
             hand_focused: false,
             change_enter: "",
             shift_enter_native: false,

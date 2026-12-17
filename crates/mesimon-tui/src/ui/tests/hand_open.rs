@@ -144,6 +144,35 @@ fn page(kind: &str, size: (u16, u16)) -> Page {
     page_kept(kind, size, true)
 }
 
+/// A page on `hands`, the first the cursor's, each detail in `texts` served
+/// as kept (or not).
+fn page_of(hands: Vec<Value>, texts: Vec<(&str, &str, &str, bool)>, size: (u16, u16)) -> Page {
+    let daemon = Daemon::default();
+    for (id, detail, command, kept) in texts {
+        daemon.texts.borrow_mut().push((id.into(), detail.into(), command.into(), kept));
+    }
+    set_clock(0);
+    let mut p = Page::served(snapshot(hands), size, Profile::TrueColor, daemon);
+    p.app.now = now;
+    p.frame();
+    p
+}
+
+/// `hand_of(kind)`, answered: on the board's closed hands.
+fn answered(mut p: Page, kind: &str) -> Page {
+    let mut closed = hand_of(kind);
+    closed["status"] = json!("delivered");
+    closed["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
+    closed["closed_ms"] = json!(1730973900000u64);
+    let mut b = snapshot(Vec::new());
+    b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+        serde_json::from_value(json!([closed])).unwrap();
+    p.refresh(b);
+    p.app.poll_hand_texts();
+    p.frame();
+    p
+}
+
 /// The page's lines at `ms` on the clock.
 fn at(p: &Page, ms: u64) -> Vec<String> {
     set_clock(ms);
@@ -210,22 +239,37 @@ fn the_hand_unfolds_in_place_and_esc_folds_it_back_as_it_was() {
 
 #[test]
 fn an_answer_key_mid_unfold_answers_and_the_hand_folds_by_itself() {
-    for size in [BIG, SMALL] {
-        let mut p = page("decision", size);
-        // The kitty tier reports held keys: no guard holds a fast answer.
-        p.app.rich_keys = true;
-        p.enter();
-        set_clock(60);
-        let reached = p.app.hand_open_fraction("decision").unwrap();
-        assert!(reached > 0.0 && reached < 1.0, "{size:?}: mid-unfold");
-        p.press(KeyCode::Char('1'));
-        p.sent(json!([{"id":"decision","revision":1,"kind":"answer","text":"Ship now, track the hint"}]));
-        assert!(p.app.answers.sheet.is_none(), "{size:?}: answered, it folds by itself");
-        let m = p.app.answers.open.motion.clone().unwrap();
-        assert!(!m.opening && (m.from - reached).abs() < 1e-6, "{size:?}: from where it was");
-        let done = settle(&p, 60);
-        assert!(!holds(&done, "─ detail") && holds(&done, "+ detail ∙ tab more"), "{size:?}");
+    // Both key tiers, with the board's own hold on a held Enter (the test
+    // page turns it off): a terminal that reports no repeats, as tmux, is
+    // where the walk dropped the key (T-1884 WALK FAIL 1).
+    for (rich, at) in [(false, 60), (false, 110), (true, 60)] {
+        for size in [BIG, SMALL] {
+            let mut p = page("decision", size);
+            p.app.rich_keys = rich;
+            p.app.send_hold_ms = crate::app::hand_answers::SEND_HOLD_MS;
+            p.enter();
+            at_frames(&p, at);
+            let reached = p.app.hand_open_fraction("decision").unwrap();
+            assert!(reached > 0.0 && reached < 1.0, "{size:?} {at}: mid-unfold");
+            p.press(KeyCode::Char('1'));
+            p.sent(json!([{"id":"decision","revision":1,"kind":"answer","text":"Ship now, track the hint"}]));
+            assert!(p.app.answers.sheet.is_none(), "{size:?} {at}: answered, it folds by itself");
+            let m = p.app.answers.open.motion.clone().unwrap();
+            assert!(!m.opening && (m.from - reached).abs() < 1e-6, "{size:?}: from where it was");
+            let done = settle(&p, at);
+            assert!(!holds(&done, "─ detail") && holds(&done, "+ detail ∙ tab more"), "{size:?}");
+            // Once: nothing more goes out as the fold finishes.
+            assert_eq!(p.writes().len(), 1, "{size:?} {at}: sent once");
+        }
     }
+}
+
+/// Draws every 16 ms frame up to `ms`, as the frame clock does.
+fn at_frames(p: &Page, ms: u64) {
+    for t in (0..=ms).step_by(16) {
+        at(p, t);
+    }
+    at(p, ms);
 }
 
 #[test]
@@ -432,4 +476,385 @@ fn open_hand_frames() {
             golden(&format!("person_hands/detail_open_{kind}_{}x{}", size.0, size.1), &p.lines());
         }
     }
+}
+
+/// WALK FAIL 5: a word the board broke across rows is copied whole (a path,
+/// a hash, a URL); only a wrap at a space joins with one. The seventh
+/// clipboard.
+#[test]
+fn a_word_the_board_broke_is_copied_whole() {
+    let word = format!("https://example.com/builds/{}/END7z", "a1b2c3d4e5f6".repeat(17));
+    assert_eq!(word.len(), 237);
+    let detail = format!("Fetch it once, then check its digest:\n{word}");
+    for size in [BIG, SMALL] {
+        let mut h = hand_of("notice");
+        h["detail_bytes"] = json!(detail.len());
+        let mut p = page_of(vec![h], vec![("notice", &detail, "", true)], size);
+        p.enter();
+        let open = settle(&p, 0);
+        assert!(row(&open, "END7z") > row(&open, "https://example.com"), "{size:?}: it wraps");
+        let want = format!("Fetch it once, then check its digest:\n{word}");
+        assert_eq!(dragged(&mut p, "Fetch it once", "END7z"), want, "{size:?}");
+        p.untouched();
+    }
+}
+
+/// WALK FAIL 6: a question's field types `j` and `k`; the reader's page
+/// keys page its long detail, and the cue names them, from the keymap.
+#[test]
+fn a_questions_long_detail_pages_on_the_readers_keys() {
+    let mut p = page("question", SMALL);
+    p.enter();
+    let open = settle(&p, 0);
+    let cue = &open[row(&open, "more rows")];
+    assert!(cue.contains("∙ pgdn pgup page") && !cue.contains("jk"), "{cue}");
+    assert!(!holds(&open, "as soon as it is ready"), "the end is below");
+    p.press(KeyCode::PageDown);
+    let paged = p.lines();
+    assert!(holds(&paged, "as soon as it is ready"), "{}", paged.join("\n"));
+    p.press(KeyCode::PageUp);
+    assert_eq!(p.lines(), open, "back where it was");
+    assert!(p.app.answers.sheet.as_ref().unwrap().field.as_str().is_empty(), "nothing typed");
+    // `j` is the field's.
+    p.press(KeyCode::Char('j'));
+    assert_eq!(p.app.answers.sheet.as_ref().unwrap().field.as_str(), "j");
+    p.untouched();
+}
+
+/// WALK FAIL 4: at 80×24 the opened hand's detail is in view, its first two
+/// rows at least, with up to nine hands on the page: NEEDS YOU keeps the
+/// open hand's row and the rail scrolls to it. Its head, question and why
+/// stay.
+#[test]
+fn at_80x24_the_detail_is_in_view_however_many_hands_ask() {
+    for n in [1, 3, 9] {
+        let mut hands = vec![hand_of("decision")];
+        for i in 1..n {
+            let id = format!("other{i}");
+            let ask = json!({"kind":"decision","why":"Another ask.","options":["Yes","No"]});
+            hands.push(hand(&id, &format!("Another ask {i}"), ask, 1730973700000 + i as u64));
+        }
+        let mut p = page_of(hands, vec![("decision", SHIP_DETAIL, "", true)], SMALL);
+        p.enter();
+        let open = settle(&p, 0);
+        let shown = open.join("\n");
+        for words in [SHIP, "The release gate is green", "─ detail", "Gate at 5f92faf2", "• hooks"] {
+            assert!(holds(&open, words), "{n} hands: {words}\n{shown}");
+        }
+        let head = row(&open, "raised a hand");
+        assert!(open[head + 1].contains(SHIP), "{n}: the question under the head\n{shown}");
+        p.press(KeyCode::Esc);
+        let folded = settle(&p, 400);
+        assert!(holds(&folded, "tab more") && !holds(&folded, "─ detail"), "{n}: folded");
+    }
+}
+
+/// WALK FAIL 2: an answered hand's `+ detail ∙ tab more` opens it where it
+/// is, to read: its detail, and a step's command a stop `c` copies whole.
+/// Nothing in it sends; Esc folds it.
+#[test]
+fn an_answered_hand_opens_in_place_to_read_its_detail() {
+    for size in [BIG, SMALL] {
+        for key in [KeyCode::Tab, KeyCode::Enter] {
+            let p = page("step", size);
+            let mut p = answered(p, "step");
+            let closed = settle(&p, 0);
+            assert!(holds(&closed, "+ detail ∙ tab more"), "{size:?}\n{}", closed.join("\n"));
+            assert!(holds(&closed, "answered"), "{size:?}");
+            p.press(key);
+            assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{size:?} {key:?}: no reader");
+            let open = settle(&p, 200);
+            let shown = open.join("\n");
+            assert!(holds(&open, "─ detail") && holds(&open, "Run in any terminal:"), "{size:?}\n{shown}");
+            assert!(holds(&open, "answered"), "{size:?}: its head says so");
+            assert!(!holds(&open, "I’ve done it") && !holds(&open, "Clarify"), "no answer rows");
+            assert_eq!(sheet_walk(&mut p), [TRIAL], "{size:?}: the command, whole");
+            p.app.status.clear();
+            let foot = p.lines().last().unwrap().clone();
+            assert!(foot.contains("esc close") && !foot.contains("enter"), "{foot}");
+            assert!(!foot.contains("choose"), "{size:?}: nothing to choose: {foot}");
+            for k in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Char('n')] {
+                p.press(k);
+            }
+            p.untouched();
+            assert!(p.app.answers.sheet.is_some(), "{size:?}: nothing in it acts");
+            p.press(KeyCode::Esc);
+            assert!(p.app.answers.sheet.is_none(), "{size:?}: Esc folds it");
+            let folded = settle(&p, 600);
+            assert!(holds(&folded, "+ detail ∙ tab more") && !holds(&folded, "─ detail"), "{}", folded.join("\n"));
+            p.untouched();
+        }
+    }
+}
+
+/// ... and where this computer no longer keeps its body, its row promises
+/// nothing and says so; `tab` reads the hand as before.
+#[test]
+fn an_answered_hand_whose_detail_is_gone_says_so_and_opens_nothing() {
+    let p = page_kept("decision", BIG, false);
+    let mut p = answered(p, "decision");
+    let closed = settle(&p, 0);
+    assert!(!holds(&closed, "tab more"), "{}", closed.join("\n"));
+    assert!(holds(&closed, "+ the detail is no longer on this computer"));
+    p.press(KeyCode::Tab);
+    assert!(p.app.answers.sheet.is_none());
+    assert!(matches!(p.app.mode, crate::app::Mode::Editor(_)), "the reader, as before");
+}
+
+/// WALK FAIL 3: a hand without a detail opens on `tab` in the reader, as
+/// it always did, and Enter opens it as before (`hand_detail.rs`).
+#[test]
+fn tab_on_a_hand_without_a_detail_reads_it_as_before() {
+    let mut h = hand_of("decision");
+    h["detail_bytes"] = json!(0);
+    let mut p = page_of(vec![h], Vec::new(), BIG);
+    p.press(KeyCode::Tab);
+    assert!(p.app.answers.sheet.is_none(), "no sheet");
+    assert!(matches!(p.app.mode, crate::app::Mode::Editor(_)), "the reader");
+}
+
+/// Carbon C1a: a hand folding is drawn under its own head alone. A opens
+/// and folds (Esc, or an answer), the cursor goes to B within the fold:
+/// nothing of A is drawn under B, and B's answer is B's.
+#[test]
+fn a_fold_is_drawn_under_its_own_hand_only() {
+    for leave in [KeyCode::Esc, KeyCode::Char('1')] {
+        for size in [BIG, SMALL] {
+            let b = hand(
+                "b",
+                "Pick the paper",
+                json!({"kind":"decision","why":"For the cover.","options":["Matte","Silk"]}),
+                1730973900000,
+            );
+            let mut p = page_of(vec![hand_of("decision"), b], vec![("decision", SHIP_DETAIL, "", true)], size);
+            p.enter();
+            settle(&p, 0);
+            p.press(leave);
+            at(&p, 260);
+            p.press(KeyCode::Char('j'));
+            assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("b".to_string()), "{size:?}");
+            for ms in [260, 300, 340, 400] {
+                let lines = at(&p, ms);
+                let shown = lines.join("\n");
+                assert!(!holds(&lines, "Gate at") && !holds(&lines, "─ detail"), "{leave:?} {size:?} {ms}\n{shown}");
+                assert!(!holds(&lines, "Ship now, track the hint"), "{leave:?} {size:?} {ms}: A's choices\n{shown}");
+            }
+            p.enter();
+            p.press(KeyCode::Char('2'));
+            let wire = p.writes();
+            let last = wire.last().unwrap();
+            assert_eq!(last["answers"][0]["id"], "b", "{leave:?} {size:?}: {wire:?}");
+            assert_eq!(last["answers"][0]["text"], "Silk");
+        }
+    }
+}
+
+/// Carbon C1b: `→ latest ask` clicked while another hand is open moves
+/// the cursor there, and the open hand folds first: its rows never stand
+/// under the other's question, and a key answers the hand on screen.
+#[test]
+fn latest_ask_clicked_with_a_hand_open_folds_it_and_answers_the_one_shown() {
+    let mut board = super::phase2_answers::renewed_board(false);
+    let mut a = hand_of("decision");
+    a["at_ms"] = json!(1730973500000u64);
+    let mut hands = board.ticket(ulid_n(5)).unwrap().open_hands.clone();
+    hands.insert(0, serde_json::from_value(a).unwrap());
+    board.ticket_mut(ulid_n(5)).unwrap().open_hands = hands;
+    let daemon = Daemon::default();
+    daemon.texts.borrow_mut().push(("decision".into(), SHIP_DETAIL.into(), String::new(), true));
+    set_clock(0);
+    let mut p = Page::served(board, BIG, Profile::TrueColor, daemon);
+    p.app.now = now;
+    p.app.focus_answer("decision");
+    p.enter();
+    let open = settle(&p, 0);
+    assert!(holds(&open, "Gate at"), "A is open\n{}", open.join("\n"));
+    let at_link = super::spot_of(&open, "latest ask");
+    super::click(&mut p.app, at_link);
+    assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("paper".to_string()));
+    assert!(p.app.answers.sheet.is_none(), "A folded first");
+    let lines = settle(&p, 400);
+    assert!(!holds(&lines, "Gate at") && !holds(&lines, "─ detail"), "{}", lines.join("\n"));
+    p.press(KeyCode::Char('1'));
+    p.enter();
+    p.press(KeyCode::Char('1'));
+    for w in p.writes() {
+        assert_ne!(w["answers"][0]["id"], "decision", "A answered under B: {w}");
+    }
+}
+
+/// Carbon C2: a resize across the open, the unfold, the fold or folded
+/// never panics: to the smallest page, and a row above and below every
+/// size the rail's reserve was cached at.
+#[test]
+fn a_resize_in_any_state_of_the_hand_never_panics() {
+    let others = |n: usize| -> Vec<Value> {
+        (1..=n)
+            .map(|i| {
+                let ask = json!({"kind":"decision","why":"Another.","options":["Yes","No"]});
+                hand(&format!("o{i}"), &format!("Another ask {i}"), ask, 1730973700000 + i as u64)
+            })
+            .collect()
+    };
+    let min = (crate::layout::MIN_W, crate::layout::MIN_H);
+    for cached in [(80, 40), (80, 24), (120, 40), (60, 20)] {
+        let targets = [min, (cached.0, cached.1 - 1), (cached.0, cached.1 + 1), (80, 20), (60, 20)];
+        for target in targets {
+            for state in ["open", "unfolding", "folding", "folded"] {
+                for key in [KeyCode::Esc, KeyCode::Char('1')] {
+                    let mut hands = vec![hand_of("decision")];
+                    hands.extend(others(3));
+                    let mut p =
+                        page_of(hands, vec![("decision", SHIP_DETAIL, "", true)], cached);
+                    // The reserve is cached on the narrow page; the hand is
+                    // opened on the wide one, which keeps no reserve.
+                    p.size = (120, 40);
+                    p.frame();
+                    // A reserve as large as the old page leaves (a session
+                    // being read there caches half of it, Carbon's road).
+                    p.app.answers.open.closed_reserve.set(Some(cached.1 - 5));
+                    p.enter();
+                    match state {
+                        "open" => drop(settle(&p, 0)),
+                        "unfolding" => drop(at(&p, 60)),
+                        "folding" => {
+                            settle(&p, 0);
+                            p.press(KeyCode::Esc);
+                            at(&p, 240);
+                        }
+                        _ => {
+                            settle(&p, 0);
+                            p.press(KeyCode::Esc);
+                            settle(&p, 400);
+                        }
+                    }
+                    p.size = target;
+                    let t0 = now() - T0;
+                    for ms in [0, 30, 90] {
+                        at(&p, t0 + ms);
+                    }
+                    p.press(key);
+                    for ms in [100, 150, 400] {
+                        at(&p, t0 + ms);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Carbon C3: once the answered board lands, nothing of the folding hand
+/// is in the needs-you ink: its rule's bar neither.
+#[test]
+fn an_answered_hands_fold_has_nothing_saturated() {
+    for size in [BIG, SMALL] {
+        let mut p = page("decision", size);
+        p.enter();
+        settle(&p, 0);
+        p.press(KeyCode::Char('1'));
+        assert!(p.app.answers.sheet.is_none());
+        // The answered board lands at once.
+        let mut done = hand_of("decision");
+        done["status"] = json!("delivered");
+        done["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
+        done["closed_ms"] = json!(1730973900000u64);
+        let mut b = snapshot(Vec::new());
+        b.ticket_mut(ulid_n(5)).unwrap().closed_hands =
+            serde_json::from_value(json!([done])).unwrap();
+        p.refresh(b);
+        let attn = p.app.theme.attn_text().fg;
+        let t0 = now() - T0;
+        for ms in (0..=180).step_by(20) {
+            set_clock(t0 + ms);
+            let buf = p.frame();
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    let cell = &buf[(x, y)];
+                    assert!(
+                        cell.fg != attn.unwrap() || cell.symbol().trim().is_empty(),
+                        "{size:?} {ms} ms: ({x},{y}) '{}' in the needs-you ink\n{}",
+                        cell.symbol(),
+                        p.lines().join("\n")
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Carbon C4: `n` while the step's command is picked opens the note where
+/// it is drawn, the pick let go, as a key the page's LINK scope does not
+/// take reaches the surface; the words on the wire are the ones on screen.
+#[test]
+fn n_with_a_stop_picked_opens_a_note_that_is_drawn() {
+    for size in [BIG, SMALL] {
+        let mut p = page("step", size);
+        p.enter();
+        settle(&p, 0);
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        assert!(p.app.answers.sheet.as_ref().unwrap().link.is_some());
+        p.press(KeyCode::Char('n'));
+        assert!(p.app.answers.sheet.as_ref().unwrap().link.is_none(), "{size:?}: let go");
+        p.typed("seen");
+        let lines = p.lines();
+        assert!(holds(&lines, "seen"), "{size:?}: the note is drawn\n{}", lines.join("\n"));
+        p.enter();
+        p.enter();
+        p.sent(json!([{"id":"step","revision":1,"kind":"done","text":"I’ve done it","note":"seen"}]));
+    }
+}
+
+/// Carbon, for the person: `^n` on a step's command draws it in the pick's
+/// ink, as the preview does, its `~` included; no cell keeps the mark's
+/// underline colour for the terminal to draw.
+#[test]
+fn a_picked_command_is_drawn_in_the_pick_ink() {
+    for size in [BIG, SMALL] {
+        let mut p = page("step", size);
+        p.enter();
+        settle(&p, 0);
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        let buf = p.frame();
+        let lines = p.lines();
+        let y = lines.iter().position(|l| l.contains("python3 -B")).expect("the command row");
+        let x0 = lines[y].find("python3").map(|b| lines[y][..b].chars().count()).unwrap() as u16;
+        let tilde = lines[y].chars().position(|c| c == '~').expect("cut") as u16;
+        let cells = (tilde - x0 + 1) as usize;
+        let now_ms = (p.app.now)();
+        for (i, x) in (x0..=tilde).enumerate() {
+            let want = p.app.theme.link_pick(now_ms, cells, i);
+            assert_eq!(buf[(x, y as u16)].fg, want.fg.unwrap(), "{size:?}: ({x},{y}) in the pick ink");
+        }
+        for cell in buf.content() {
+            assert!(!crate::rich::is_pick_mark(cell.underline_color), "{size:?}: a mark left");
+        }
+        // Let go, it is the page's ink again, the `~` underlined by no colour.
+        p.press(KeyCode::Esc);
+        let buf = p.frame();
+        let c = &buf[(tilde, y as u16)];
+        assert!(!c.modifier.contains(ratatui::style::Modifier::UNDERLINED), "{size:?}: `~`");
+        assert_eq!(c.underline_color, ratatui::style::Color::Reset, "{size:?}: `~`");
+    }
+}
+
+/// Carbon, for the person: a drag begun in the right rail on a row the
+/// open detail shares is the rail's, never the detail's copy.
+#[test]
+fn a_drag_begun_in_the_rail_copies_nothing_of_the_detail() {
+    let mut p = page("decision", BIG);
+    p.enter();
+    let lines = settle(&p, 0);
+    let rail = super::rail_heading_x(&lines);
+    // From the rail beside the detail's first row down over its rows: the
+    // board's own screen selection, exactly as with no hand open.
+    let y = lines.iter().position(|l| l.contains("Gate at")).unwrap() as u16;
+    let (a, b) = ((rail + 2, y), (rail + 10, y + 3));
+    let mut buf = p.frame();
+    let want = crate::mouse::paint_selection(&mut buf, a, b, &p.app.theme);
+    mouse(&mut p, MouseEventKind::Down(MouseButton::Left), a);
+    mouse(&mut p, MouseEventKind::Drag(MouseButton::Left), b);
+    p.frame();
+    mouse(&mut p, MouseEventKind::Up(MouseButton::Left), b);
+    let got = crate::clipboard::COPIED.with(|c| c.borrow().last().cloned()).unwrap_or_default();
+    assert_eq!(got, want, "the screen's selection, not the detail's copy");
 }

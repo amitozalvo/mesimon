@@ -263,7 +263,7 @@ impl App {
             }
             Some(Item::Apply) => self.change_apply(s, h)?,
             Some(Item::Reject) => {
-                if self.held_too_soon(s) {
+                if self.held_too_soon(s, KeyCode::Enter) {
                     return Ok(());
                 }
                 let sent = self.answer_write(Command::RejectProposal {
@@ -334,7 +334,7 @@ impl App {
             self.answers.error = why.unwrap_or_else(|| "CROWN.md is still being read".into());
             return Ok(());
         }
-        if self.held_too_soon(s) {
+        if self.held_too_soon(s, KeyCode::Enter) {
             return Ok(());
         }
         let sent = self.answer_write(Command::ApplyProposal {

@@ -61,7 +61,8 @@ pub(super) fn lay(
             out.push(blank());
             continue;
         }
-        let indent = line.len() - line.trim_start().len();
+        // In columns: a no-break or ideographic space is one or two.
+        let indent = line[..line.len() - line.trim_start().len()].width();
         let body = line.trim_start();
         if let Some(text) = body.strip_prefix('#').map(|h| h.trim_start_matches('#').trim()) {
             out.extend(wrapped(&chars(text, strong, strong), 0, "", mark, width));
@@ -81,7 +82,7 @@ pub(super) fn lay(
 }
 
 fn blank() -> DetailRow {
-    let copy = CopyRow { x: 0, drawn: String::new(), whole: None, joins: false };
+    let copy = CopyRow { x: 0, drawn: String::new(), whole: None, joins: false, in_word: false };
     DetailRow { line: Line::default(), copy: Some(copy) }
 }
 
@@ -107,10 +108,20 @@ fn cut_row(text: &str, indent: usize, width: usize, style: Style, command: bool)
     let cut = shown.len() < text.len();
     let mut spans = vec![Span::raw(" ".repeat(indent)), Span::styled(shown.clone(), style)];
     if cut {
-        spans.push(Span::styled("~", style.remove_modifier(Modifier::UNDERLINED)));
+        // Picked, the `~` is the pick's too; else it wears no underline,
+        // nor its colour (T-1884).
+        let picked = style.underline_color.is_some_and(crate::rich::is_pick_mark);
+        let tilde = if picked {
+            style
+        } else {
+            let mut s = style.remove_modifier(Modifier::UNDERLINED);
+            s.underline_color = None;
+            s
+        };
+        spans.push(Span::styled("~", tilde));
     }
     let whole = (cut || command).then(|| text.to_string());
-    let copy = CopyRow { x: indent as u16, drawn: shown, whole, joins: false };
+    let copy = CopyRow { x: indent as u16, drawn: shown, whole, joins: false, in_word: false };
     DetailRow { line: Line::from(spans), copy: Some(copy) }
 }
 
@@ -168,6 +179,9 @@ fn wrapped(
     let hang = indent + lead.width();
     let room = width.saturating_sub(hang).max(4);
     let mut rows: Vec<Vec<(char, Style)>> = vec![Vec::new()];
+    // Whether each row begins inside a word the board broke: copied, it
+    // joins the row above with nothing, so a path or a hash comes out whole.
+    let mut in_word = vec![false];
     let mut used = 0;
     // A run of spaces between words is the agent's (an aligned table, a
     // quoted sheet): kept within a row, dropped at a break.
@@ -182,6 +196,7 @@ fn wrapped(
         let w: usize = word.iter().map(|(c, _)| c.width().unwrap_or(0)).sum();
         if used > 0 && used + space + w > room {
             rows.push(Vec::new());
+            in_word.push(false);
             used = 0;
         }
         let row = rows.last_mut().expect("one row at least");
@@ -193,6 +208,7 @@ fn wrapped(
             let cw = c.width().unwrap_or(0);
             if used + cw > room && used > 0 {
                 rows.push(Vec::new());
+                in_word.push(true);
                 used = 0;
             }
             rows.last_mut().expect("one row at least").push((c, s));
@@ -226,7 +242,8 @@ fn wrapped(
             }
             let (x, drawn) =
                 if i == 0 { (indent, format!("{lead}{words}")) } else { (hang, words) };
-            let copy = CopyRow { x: x as u16, drawn, whole: None, joins: i > 0 };
+            let copy =
+                CopyRow { x: x as u16, drawn, whole: None, joins: i > 0, in_word: in_word[i] };
             DetailRow { line: Line::from(spans), copy: Some(copy) }
         })
         .collect()
@@ -279,18 +296,19 @@ pub(super) fn rule(
 
 /// The row a windowed detail ends on: how many rows are below it, and the
 /// keys that scroll them.
-/// `keys` is whether `j`/`k` scroll: a field holding the keys types them,
-/// and the wheel scrolls (T-1884).
-pub(super) fn more(theme: &crate::theme::Theme, n: usize, keys: bool) -> Line<'static> {
+/// `keys` is the keymap's words for them (T-1884).
+pub(super) fn more(theme: &crate::theme::Theme, n: usize, keys: Option<String>) -> Line<'static> {
     let arrow = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "v" } else { "↓" };
     let rows = if n == 1 { "row" } else { "rows" };
-    let how = if keys { " ∙ jk scroll" } else { "" };
+    let how = keys.map(|k| format!(" ∙ {k}")).unwrap_or_default();
     Line::from(Span::styled(format!("{arrow} {n} more {rows}{how}"), theme.dim3()))
 }
 
 /// Words said where the detail would be: one or more rows in `dim2`.
 pub(super) fn said(theme: &crate::theme::Theme, words: &str, width: usize) -> Vec<DetailRow> {
-    wrapped(&chars(words, theme.dim2(), theme.dim2()), 0, "", theme.dim2(), width.max(8))
+    // A daemon's or a host's words cross the scrub as every drawn word does.
+    let words = mesimon_core::text::scrub_cells(words, false);
+    wrapped(&chars(&words, theme.dim2(), theme.dim2()), 0, "", theme.dim2(), width.max(8))
 }
 
 #[cfg(test)]
@@ -332,5 +350,24 @@ mod tests {
         assert_eq!(words(&rows), ["  make trial", "", "It builds the trial."]);
         let rows = lay(&theme, "Run it:", "make trial", 20, None);
         assert_eq!(words(&rows), ["Run it:", "  make trial"]);
+    }
+
+    /// Carbon: an indent is measured in the columns it takes, an
+    /// ideographic space two, never in its bytes (three).
+    #[test]
+    fn an_indent_is_its_columns() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let rows = lay(&theme, "\u{3000}word", "", 20, None);
+        assert_eq!(rows[0].copy.as_ref().unwrap().x, 2, "{:?}", words(&rows));
+    }
+
+    /// Carbon: words the board says itself (a host, a daemon's error)
+    /// cross the scrub as every drawn word does.
+    #[test]
+    fn what_the_board_says_crosses_the_scrub() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let rows = said(&theme, "could not read: \u{1b}]0;owned\u{7}\u{1b}[31mred", 60);
+        let drawn = words(&rows).concat();
+        assert!(!drawn.contains('\u{1b}') && !drawn.contains('\u{7}'), "{drawn:?}");
     }
 }

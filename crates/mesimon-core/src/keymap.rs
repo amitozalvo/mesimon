@@ -1791,6 +1791,16 @@ pub struct Ctx {
     pub answer_stale: bool,
     /// The open hand's detail runs past the room: `j`/`k` scroll it (T-1884).
     pub answer_scrolls: bool,
+    /// ... and its field holds the keys: `pgdn`/`pgup` page it (T-1884).
+    pub answer_pages: bool,
+    /// The open hand is drawn whole with its detail: `tab` has nothing more
+    /// to read (T-1884).
+    pub answer_whole: bool,
+    /// The focused hand opens in place with its detail on `tab` (T-1884).
+    pub hand_detail: bool,
+    /// The open hand is an answered one, opened to read (T-1884): it has no
+    /// rows to choose or send.
+    pub answer_reading: bool,
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
@@ -3669,13 +3679,13 @@ static TICKET: &[Binding] = &[
         prio: 0,
     },
     Binding {
-        // The hand opened where it is, as Enter does (T-1884): its rows say
-        // `tab more` where they fold words or a detail, so the footer keeps
-        // its room. A hand that opens nothing here is read whole (T-1786).
+        // The whole hand in the reader (T-1786), or one with a detail opened
+        // where it is (T-1884); the hand's own row says `tab more`, so the
+        // footer keeps its room.
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |_| "open the hand",
+        hint: |c| if c.hand_detail { "open the hand" } else { "read the hand" },
         avail: |c| c.hand_focused,
         class: Class::Plain,
         group: Group::Ticket,
@@ -8493,6 +8503,20 @@ static LINKS: &[Binding] = &[
 /// digits' hint counts the choices; every send is at once.
 static ANSWER: &[Binding] = &[
     Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        // An open hand with a detail is already whole (T-1884).
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: |c| !c.answer_whole,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
         // A detail longer than the room scrolls under the hand's head
         // (T-1884); the arrows still choose. Otherwise `j`/`k` choose too,
         // unnamed, as the arrows' twins (`sheet_key`).
@@ -8507,12 +8531,24 @@ static ANSWER: &[Binding] = &[
         prio: 26,
     },
     Binding {
+        // The reader's page keys page the detail too (T-1884).
+        keys: &[Key::PageDown, Key::PageUp],
+        verb: Verb::PageDown,
+        show: "pgdn pgup",
+        hint: |_| "page",
+        avail: |c| c.answer_scrolls,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
         // `j`/`k` choose as the arrows do while nothing scrolls (`sheet_key`).
         keys: &[Key::Down, Key::Up],
         verb: Verb::CursorDown,
         show: "↑↓",
         hint: |_| "choose",
-        avail: always,
+        avail: |c| !c.answer_reading,
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
@@ -8556,7 +8592,7 @@ static ANSWER: &[Binding] = &[
                 "send"
             }
         },
-        avail: always,
+        avail: |c| !c.answer_reading,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: true,
@@ -8704,6 +8740,33 @@ const HAND_PASTE: Binding = Binding {
 /// The open ask's text fields (T-1607, T-1633): the written answer and the
 /// question back. A barrier, as every field is.
 static CLARIFY: &[Binding] = &[
+    Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        // An open hand with a detail is already whole (T-1884).
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: |c| !c.answer_whole,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        // A detail longer than the room, while the field types `j`/`k`:
+        // the reader's page keys page it (T-1884).
+        keys: &[Key::PageDown, Key::PageUp],
+        verb: Verb::PageDown,
+        show: "pgdn pgup",
+        hint: |_| "page",
+        avail: |c| c.answer_pages,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
     HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
@@ -8766,6 +8829,20 @@ static CLARIFY: &[Binding] = &[
 
 /// The open ask's note field (T-1607, T-1633): one line, in its foot row.
 static ANSWER_NOTE: &[Binding] = &[
+    Binding {
+        // The whole hand in the reader (T-1786); the hand's own row says
+        // `tab more` where its words are folded, so the footer keeps its room.
+        // An open hand with a detail is already whole (T-1884).
+        keys: &[Key::Tab],
+        verb: Verb::HandRead,
+        show: "tab",
+        hint: |_| "read the hand",
+        avail: |c| !c.answer_whole,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
     HAND_PASTE,
     Binding {
         keys: &[Key::Enter],
@@ -12014,22 +12091,34 @@ mod tests {
         for scope in [Scope::Ticket, Scope::Diff, Scope::Global] {
             assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
         }
-        // On a raised hand `tab` opens it where it is (T-1884), the hand's
-        // own row saying so, never the footer. The open hand is the whole
-        // hand: its scopes have no `tab` but a setup proposal's reader.
+        // On a raised hand, and in its open sheet whatever it holds, `tab`
+        // reads the whole hand (T-1786); the hand's own row says so, never
+        // the footer. A hand with a detail opens in place on it (T-1884),
+        // and open it is the whole hand: `tab` there has nothing more.
         let hand = Ctx { hand_focused: true, ..card.clone() };
         assert_eq!(resolve(Scope::Ticket, Key::Tab, &hand), Some(Verb::HandRead));
         assert!(!footer_items(Scope::Ticket, &hand).iter().any(|b| b.verb == Verb::HandRead));
-        for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify] {
-            assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
+        let detailed = Ctx { hand_detail: true, ..hand.clone() };
+        assert_eq!(hint_for(Scope::Ticket, Verb::HandRead, &hand), Some(("tab", "read the hand")));
+        assert_eq!(hint_for(Scope::Ticket, Verb::HandRead, &detailed), Some(("tab", "open the hand")));
+        let whole = Ctx { answer_whole: true, ..card.clone() };
+        for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify, Scope::Change] {
+            assert_eq!(resolve(scope, Key::Tab, &card), Some(Verb::HandRead), "{scope:?}");
         }
-        assert_eq!(resolve(Scope::Change, Key::Tab, &card), Some(Verb::HandRead));
-        // `j`/`k` scroll a detail longer than the room; the arrows choose.
+        for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify] {
+            assert_eq!(resolve(scope, Key::Tab, &whole), None, "{scope:?}");
+        }
+        // `j`/`k` scroll a detail longer than the room; the arrows choose;
+        // pgdn pgup page it, the field's keys too.
         let long = Ctx { answer_scrolls: true, ..card.clone() };
         assert_eq!(resolve(Scope::Answer, Key::Char('j'), &long), Some(Verb::ScrollDown));
         assert_eq!(resolve(Scope::Answer, Key::Char('k'), &long), Some(Verb::ScrollUp));
         assert_eq!(resolve(Scope::Answer, Key::Down, &long), Some(Verb::CursorDown));
-        assert_eq!(resolve(Scope::Answer, Key::Down, &card), Some(Verb::CursorDown));
+        assert_eq!(resolve(Scope::Answer, Key::PageDown, &long), Some(Verb::PageDown));
+        let typing = Ctx { answer_pages: true, ..card.clone() };
+        assert_eq!(resolve(Scope::Clarify, Key::PageDown, &typing), Some(Verb::PageDown));
+        assert_eq!(resolve(Scope::Clarify, Key::PageDown, &card), None);
+        assert_eq!(hint_for(Scope::Clarify, Verb::PageDown, &typing), Some(("pgdn pgup", "page")));
         // Its shift is another verb entirely — the workspace pick, on the two
         // screens that have a card (`the_workspace_choice_is_open_until_work_starts`).
         for scope in [Scope::Diff, Scope::Global] {

@@ -187,6 +187,9 @@ pub(crate) struct AskParts {
     /// The bytes of the hand's detail and command (T-1884): the closed hand
     /// says it has one, the open one draws it under a rule.
     pub detail: u64,
+    /// The row saying the detail cannot be shown here, once read (T-1884):
+    /// it takes the place of `+ detail ∙ tab more`.
+    pub gone: Option<String>,
 }
 
 impl AskParts {
@@ -197,6 +200,7 @@ impl AskParts {
             why: spec.why.clone(),
             url: spec.url.clone().or_else(|| spec.context_url.clone()),
             detail: h.detail_bytes,
+            gone: None,
         })
     }
 

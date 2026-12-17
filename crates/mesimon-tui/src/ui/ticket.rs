@@ -1166,10 +1166,17 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         app.answers.hands_only.set(open_here && moving.is_none());
         let open_here = open_here || moving.is_some();
         // A hand open under the rail (T-1633): SESSIONS steps aside, its
-        // heading and rows with it, and NEEDS YOU keeps its own.
+        // heading and rows with it, and NEEDS YOU keeps its own. A hand open
+        // with its detail (T-1884) keeps NEEDS YOU to its own row too, the
+        // rail scrolled to it, so its detail is in view however many ask.
         let step_aside = {
-            let needs_you = 2 + app.visit_hands(ticket_id).len() as u16;
-            rail_h.saturating_sub(needs_you).max(NARROW_PREVIEW_ROWS.min(rail_h))
+            let detailed = asked.as_ref().is_some_and(|h| {
+                app.sheet_hand().is_some_and(|(s, o)| {
+                    s.id == h.id && crate::app::hand_texts::has_detail(o)
+                })
+            });
+            let rows = if detailed { 1 } else { app.visit_hands(ticket_id).len() as u16 };
+            rail_h.saturating_sub(2 + rows).max(NARROW_PREVIEW_ROWS.min(rail_h))
         };
         // The rail keeps the rows its cursor's hand needs first (it scrolls
         // around that row in what it has), the preview the rest.
@@ -1181,7 +1188,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             // Moving, the rail is drawn as it stood closed and the hand
             // rises over SESSIONS' rows as it opens (below).
             match moving {
-                Some(_) => app.answers.open.closed_reserve.get().unwrap_or(step_aside),
+                // Cached at another size, it is clamped as every reserve is.
+                Some(_) => {
+                    app.answers.open.closed_reserve.get().unwrap_or(step_aside).min(rail_h)
+                }
                 None => step_aside,
             }
         } else if asked.is_some() {
@@ -1197,7 +1207,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             x: area.x + 1,
             y: rail_y,
             width: area.width.saturating_sub(2),
-            height: rail_h - reserve,
+            height: rail_h.saturating_sub(reserve),
         };
         // A hand carrying the person's answer (T-1666) is measured against
         // what the rail leaves it: the rail drawn as it would be first.
@@ -3503,7 +3513,10 @@ fn conversation_body(
      -> (Vec<Line<'static>>, Vec<crate::rich::MarkedLink>) {
         crate::rich::with_marking(|| {
             // A typed ask lays its own words and inks (T-1786).
-            let words = fold.zip(t.person_hand(m).and_then(|h| h.parts.as_ref()));
+            let gone_parts = t.person_hand(m).and_then(|h| gone_parts(app, h));
+            let words = fold.zip(
+                gone_parts.as_ref().or_else(|| t.person_hand(m).and_then(|h| h.parts.as_ref())),
+            );
             let body = if let Some((fold, parts)) = words {
                 // Its reason and link line as any message's words are drawn.
                 let main = |s: &str| -> Vec<Line<'static>> {
@@ -4083,6 +4096,17 @@ fn unheld_blocks_picked(app: &App, ticket: ulid::Ulid, width: usize, room: usize
 /// preview (phase 1): its heading, and the raise with a line around it.
 const NARROW_PREVIEW_ROWS: u16 = 6;
 
+/// A typed hand's parts where this computer cannot show its detail
+/// (T-1884): its row says so in place of `+ detail ∙ tab more`.
+fn gone_parts(
+    app: &App,
+    h: &crate::transcript::PersonHand,
+) -> Option<crate::transcript::AskParts> {
+    let p = h.parts.as_ref().filter(|p| p.detail > 0)?;
+    let gone = app.detail_gone(app.ticket_page()?, &h.id)?;
+    Some(crate::transcript::AskParts { gone: Some(gone), ..p.clone() })
+}
+
 /// The rail rows a hand row needs to be drawn with its section: a blank,
 /// the NEEDS YOU heading, a blank and the row.
 const RAIL_HAND_MIN: u16 = 4;
@@ -4447,7 +4471,8 @@ fn hand_rows(
             let fold = hand_fold(app, ticket, h, picked, width, &|line: &str| {
                 plain(line).into_iter().map(Line::from).collect()
             });
-            let typed = fold.zip(h.parts.as_ref());
+            let gone = gone_parts(app, h);
+            let typed = fold.zip(gone.as_ref().or(h.parts.as_ref()));
             let is_page_stop = |source: &mesimon_core::links::Found| {
                 typed.is_none_or(|(fold, parts)| {
                     hand_words::is_page_stop(parts, fold, source, crate::peek::sanitize)

@@ -17,7 +17,7 @@ pub(crate) fn paint(
     b: (u16, u16),
     theme: &Theme,
 ) -> Option<String> {
-    rows.iter().find(|r| r.y == a.1 && a.0 >= r.x)?;
+    rows.iter().find(|r| r.y == a.1 && a.0 >= r.x && a.0 < r.right)?;
     let (from, to) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
     let style = theme.selection();
     let mut out = String::new();
@@ -57,7 +57,12 @@ pub(crate) fn paint(
             }
         }
         if !first {
-            out.push(if r.row.joins { ' ' } else { '\n' });
+            match (r.row.joins, r.row.in_word) {
+                // A word the board broke comes out whole.
+                (true, true) => {}
+                (true, false) => out.push(' '),
+                _ => out.push('\n'),
+            }
         }
         first = false;
         out.push_str(words.trim_end());
@@ -73,8 +78,9 @@ mod tests {
     use ratatui::layout::Rect;
 
     fn row(y: u16, x: u16, drawn: &str, joins: bool, whole: Option<&str>) -> ScreenRow {
-        let row = CopyRow { x, drawn: drawn.into(), whole: whole.map(Into::into), joins };
-        ScreenRow { y, x: 1, row }
+        let row =
+            CopyRow { x, drawn: drawn.into(), whole: whole.map(Into::into), joins, in_word: false };
+        ScreenRow { y, x: 1, right: 80, row }
     }
 
     #[test]

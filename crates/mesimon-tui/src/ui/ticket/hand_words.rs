@@ -114,7 +114,7 @@ pub(crate) fn lay(
     }
     let hidden = total - why.len();
     rows.extend(why);
-    let detail = parts.detail > 0 && fold != Fold::Whole;
+    let detail = parts.detail > 0 && parts.gone.is_none() && fold != Fold::Whole;
     if hidden > 0 {
         rows.push(Line::from(Span::styled(more_words(hidden, detail), theme.dim2())));
     }
@@ -124,6 +124,9 @@ pub(crate) fn lay(
     // The hand has a detail (T-1884): the row that becomes its rule.
     if detail && hidden == 0 {
         rows.push(hint_row(DETAIL_WORDS, theme));
+    }
+    if let Some(gone) = parts.gone.as_deref().filter(|_| fold != Fold::Whole) {
+        rows.push(Line::from(Span::styled(gone.to_string(), theme.dim2())));
     }
     rows
 }
@@ -178,7 +181,7 @@ mod tests {
     }
 
     fn parts(why: &str) -> AskParts {
-        AskParts { reason: "Pick a lock mode".into(), why: why.into(), url: None, detail: 0 }
+        AskParts { reason: "Pick a lock mode".into(), why: why.into(), ..Default::default() }
     }
 
     /// The page's plain drawing of a line, inked.
@@ -247,7 +250,7 @@ mod tests {
             reason: "Read https://a.example/r and run `cargo check`".into(),
             why: "See https://b.example/w and https://a.example/r.".into(),
             url: Some("https://c.example/u".into()),
-            detail: 0,
+            ..Default::default()
         };
         let url = |u: &str| Found::Url(u.into());
         let open = Fold::Open(4);

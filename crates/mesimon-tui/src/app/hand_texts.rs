@@ -47,25 +47,47 @@ pub(crate) struct Texts {
     pub entries: Vec<Entry>,
 }
 
+/// How the row begins that says a hand's detail cannot be shown here, and
+/// promises no key (T-1884).
+pub(crate) const GONE_PREFIX: &str = "+ the detail ";
+
 /// Whether hand `h` has words to read: a detail or a command.
 pub(crate) fn has_detail(h: &OpenHand) -> bool {
     h.detail_bytes > 0
 }
 
 impl App {
-    /// The open hands with a detail, by ticket, hand and revision.
+    /// The open hands with a detail, by ticket, hand and revision, and the
+    /// answered ones on the page's ticket, which open to read (T-1884).
     fn wanted_texts(&self) -> Vec<(Ulid, String, u64)> {
+        let page = self.ticket_page();
         self.board
             .tickets
             .iter()
             .filter(|t| !t.is_archived())
             .flat_map(|t| {
+                let closed = t.closed_hands.iter().map(|c| &c.hand).filter(move |_| page == Some(t.id));
                 t.open_hands
                     .iter()
+                    .chain(closed)
                     .filter(|h| has_detail(h))
                     .map(|h| (t.id, h.id.clone(), h.revision))
             })
             .collect()
+    }
+
+    /// The row a hand shows for a detail this computer cannot show (T-1884),
+    /// once it has been read: in place of `+ detail ∙ tab more`.
+    pub(crate) fn detail_gone(&self, ticket: Ulid, hand: &str) -> Option<String> {
+        let e = self.hand_texts.entries.iter().rev().find(|e| e.ticket == ticket && e.hand == hand)?;
+        if !matches!(e.text, Text::Ready { kept: false, .. }) {
+            return None;
+        }
+        let prefix = GONE_PREFIX;
+        Some(match self.detail_host(ticket) {
+            Some(host) => format!("{prefix}is on {host}"),
+            None => format!("{prefix}is no longer on this computer"),
+        })
     }
 
     /// Keeps every open hand's detail read, one read at a time in the
