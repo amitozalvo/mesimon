@@ -112,8 +112,8 @@ pub(crate) struct Shot {
     pub cursor: Option<(u16, u16)>,
     pub fg: Color,
     pub bg: Color,
-    /// A Claude Code session's pane (`Live::start`): the only screen read
-    /// for a companion beside its box (T-1874). False draws as before it.
+    /// On a capture, a Claude Code session. Derived screens keep this
+    /// only for a companion already present before hints were removed.
     pub claude: bool,
 }
 
@@ -379,6 +379,7 @@ impl Shot {
     /// (`ruled_prompt`), as one with no companion.
     pub(crate) fn without_art(&self, cols: usize) -> Shot {
         let mut shot = self.clone();
+        shot.claude = false;
         if let Some((top, _, bottom, _)) = self.companion() {
             for row in &mut shot.rows[top..=bottom] {
                 *row = split_row(row, cols).0;
@@ -451,7 +452,7 @@ impl Shot {
                     under_frame |= self.rows[i].text.trim_start().starts_with('╰');
                 }
             }
-            return Shot { rows, ..*self };
+            return Shot { rows, claude: false, ..*self };
         };
         for row in rows.iter_mut().take(top) {
             *row = strip_hints(row);
@@ -536,7 +537,7 @@ impl Shot {
                 _ => rows.insert(top + 1, rule),
             }
         }
-        Shot { rows, ..*self }
+        Shot { rows, claude: beside.is_some(), ..*self }
     }
 
     /// The rule directly under agy's `ActiveItemsModel` status rows (timers,
@@ -642,7 +643,7 @@ impl Shot {
             rows.push(rule);
             last + 2
         };
-        (Shot { rows, ..*self }, Some(keys))
+        (Shot { rows, claude: false, ..*self }, Some(keys))
     }
 
     /// The box on a screen `for_page` made (T-1156): its top rule, its
@@ -1047,12 +1048,11 @@ fn nameless(row: &Row) -> Row {
     Row { runs, text }
 }
 
-/// A prefix that fits the display budget, keeping a grapheme whole.
+/// Measure whole prefixes at grapheme boundaries. Adjacent clusters
+/// can share a cell, as Lam and Alef do.
 fn within(text: &str, cols: usize) -> &str {
-    let mut used = 0;
     for (i, glyph) in text.grapheme_indices(true) {
-        used += glyph.width();
-        if used > cols {
+        if text[..i + glyph.len()].width() > cols {
             return &text[..i];
         }
     }

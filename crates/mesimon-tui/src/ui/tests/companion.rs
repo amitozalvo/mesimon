@@ -280,9 +280,8 @@ fn a_status_row_past_the_box_keeps_its_words_and_the_duck() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
-/// The peek rows from e60033fb, before T-1874. Feed the same captures to
-/// each provider. Also check the full cells (including paint and padding)
-/// against the ordinary path with companion recognition switched off.
+/// Compare all three field states with recognition off, including paint
+/// and padding. The original ten closed peeks also have e60033fb's golden.
 #[test]
 fn panes_without_a_companion_match_the_pre_buddy_peek() {
     let rule = "─".repeat(80);
@@ -304,39 +303,78 @@ fn panes_without_a_companion_match_the_pre_buddy_peek() {
         ),
         ("agy", 80, format!("{rule}\n> agy\n{rule}\n{:<70}auto · Pro", "? for shortcuts")),
     ];
-    let (mut app, path) = app_live("tlive-pre-buddy", false);
-    for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
-        app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().kind = kind;
-        let mut rows = Vec::new();
-        for (name, cols, raw) in &cases {
-            let mut peek = |claude: bool| {
-                let shot = crate::live::Shot {
-                    rows: crate::live::parse(raw),
-                    cols: *cols,
-                    cursor: Some((0, 1)),
-                    claude,
-                    ..Default::default()
-                };
-                app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
-                let frame = cells(&app, 120, 40);
-                let rect = app.live_rect.get().expect("pane peek");
-                let mut pane = ratatui::buffer::Buffer::empty(rect);
-                for y in rect.y..rect.bottom() {
-                    for x in rect.x..rect.right() {
-                        pane[(x, y)] = frame[(x, y)].clone();
-                    }
-                }
-                pane
-            };
-            let mut pane = peek(kind == SessionKind::Claude);
-            assert_eq!(pane, peek(false), "{kind:?} {name}");
-            rows.push(format!("[{name}]"));
-            pane.area.y = 0;
-            rows.extend(lines_of(&pane));
+    // A closing frame puts the rows below it through cut_hints. The
+    // resulting leading '!' must never enable companion recognition.
+    let dialog = "❯ Pick something\n╰────────╯\n────────  ab\n? for shortcuts  !        xy\n────────  cd\n          ef\n          \u{a0}g\u{a0}";
+    let layout = |width: usize, prompt: &str| {
+        let rule = "─".repeat(width - 14);
+        let at = width - 12;
+        format!("{rule}  ab\n{prompt:<at$}xy\n{rule}  cd\n{0:at$}ef\n{0:at$}\u{a0}g\u{a0}", "")
+    };
+    let art = layout(80, "!");
+    let more = [
+        ("hint under frame", 22, Some(3), dialog.to_owned()),
+        ("hint after blank", 22, Some(3), dialog.replace("╰────────╯", "")),
+        ("hidden cursor", 80, None, art.clone()),
+        ("cursor elsewhere", 80, Some(3), art.clone()),
+        ("option in art", 80, Some(1), layout(80, "❯ 12. Keep")),
+        ("bubble", 80, Some(1), art.replace("ab", "╭╮").replace("cd", "╰╯")),
+        ("pasted art", 80, Some(3), format!("{rule}\n❯ draft\n{art}\n{rule}")),
+        ("short pane", 80, Some(1), art.lines().take(4).collect::<Vec<_>>().join("\n")),
+        ("long draft", 80, Some(1), format!("{rule}\n❯ draft\n{}{rule}", "  more\n".repeat(14))),
+        ("named", 80, Some(1), format!("{slot} my  session ─\n❯ draft\n{rule}")),
+        ("ascii", 80, Some(1), "+-------+\n| words |\n+-------+".into()),
+        ("wide before slot", 80, Some(1), format!("{}🐉\n› draft", "x".repeat(65))),
+        ("wide at slot", 80, Some(1), format!("{}🐉\n› draft", "x".repeat(66))),
+        ("combining", 80, Some(1), format!("{}e\u{301}\n› draft", "x".repeat(79))),
+        ("narrow", 21, Some(1), layout(21, "!")),
+    ];
+    let cases = cases.map(|(name, cols, raw)| (name, cols, Some(1), raw));
+    for state in ["closed", "open", "queued"] {
+        let (mut app, path) = app_live("tlive-pre-buddy", false);
+        if state == "open" {
+            ask_field(&mut app, "first line\nsecond line", true);
+        } else if state == "queued" {
+            app.pending = vec![queued_words(3, &["T-3"], &vec!["ok"; 75].join(" "))];
         }
-        golden("pane_without_buddy_e60033fb", &rows);
+        for kind in [SessionKind::Claude, SessionKind::Codex, SessionKind::Agy] {
+            app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).unwrap().kind = kind;
+            let mut rows = Vec::new();
+            for (i, (name, cols, cursor, raw)) in cases.iter().chain(&more).enumerate() {
+                let mut peek = |claude: bool| {
+                    let shot = crate::live::Shot {
+                        rows: crate::live::parse(raw),
+                        cols: *cols,
+                        cursor: cursor.map(|y| (0, y)),
+                        claude,
+                        ..Default::default()
+                    };
+                    app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+                    let frame = cells(&app, 120, 40);
+                    let rect = app.live_rect.get().expect("pane peek");
+                    let mut pane = ratatui::buffer::Buffer::empty(rect);
+                    for y in rect.y..rect.bottom() {
+                        for x in rect.x..rect.right() {
+                            pane[(x, y)] = frame[(x, y)].clone();
+                        }
+                    }
+                    pane
+                };
+                let mut pane = peek(kind == SessionKind::Claude);
+                assert_eq!(pane, peek(false), "{kind:?} {state} {name}");
+                if state != "closed" || i >= cases.len() {
+                    continue;
+                }
+                rows.push(format!("[{name}]"));
+                pane.area.y = 0;
+                rows.extend(lines_of(&pane));
+            }
+            if state == "closed" {
+                golden("pane_without_buddy_e60033fb", &rows);
+            }
+        }
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
-    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
 /// Two blank capture rows fold to one. A four-row queue over the three-row
@@ -411,5 +449,23 @@ fn a_growing_editor_moves_the_entire_status_below_the_duck() {
     assert_whole_duck(&lines, "a long status under the two-line field");
     let y = lines.iter().position(|line| line.contains("auto mode on")).unwrap();
     assert!(lines[y + 1].contains(&status), "{lines:#?}");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+#[test]
+fn lam_alef_stays_inside_the_closed_box() {
+    let (mut app, path) = app_live("tlive-buddy-lam-alef", false);
+    let mut shot = buddy_shot();
+    let draft = format!("❯ {}\u{0644}\u{0627}", "a".repeat(134));
+    let art = "   <(◉\u{a0})___";
+    let row = crate::live::parse(&format!("{draft}{art}")).remove(0);
+    assert_eq!(draft.width(), 137);
+    let (head, tail) = crate::live::split_row(&row, 137);
+    assert_eq!((head.text, tail.text), (draft, art.to_owned()));
+    shot.rows[PROMPT as usize] = row;
+    app.live = Some(crate::live::Live::fixed(uuid_n(31), shot));
+    let lines = render(&app, 188, 40);
+    assert_whole_duck(&lines, "Lam-Alef at the split");
+    assert!(!lines.iter().any(|l| l.contains('\u{0627}')));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }

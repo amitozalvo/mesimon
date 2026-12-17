@@ -63570,3 +63570,18 @@ on ten panes, identical across Claude, Codex and agy. The tests also
 compare the full peek cells with recognition off. The Walk note pairs
 those frames and shows the fitted duck at 120, 177 and 188 columns,
 closed and with one and two lines open.
+
+### T-1879 review at 0a3cfa40
+
+Carbon refuted two assumptions. Removing a dialog hint can expose a leading
+`!` under the cursor. A derived page now keeps companion eligibility only
+when the capture had a companion. Trust dialogs and the copy stripped of
+art clear it too. The corpus now compares 25 panes across three providers
+in closed, two-line open and wrapped queue states.
+
+Lam-Alef survives capture and occupies one display cell across two
+graphemes. Summing their widths leaked Alef into the duck. `within` now
+measures the entire prefix at each grapheme boundary. A parsed prompt
+ending in Lam-Alef at cell 137 keeps both letters inside the closed box.
+The separate question of a wide glyph straddling the slot remains
+unverified on a live Claude pane. Footer padding is unchanged.
