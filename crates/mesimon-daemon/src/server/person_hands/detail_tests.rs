@@ -374,7 +374,8 @@ fn the_archive_list_sends_no_detail() {
             s,
             "Run it?",
             kinds()[3].1.clone(),
-            json!({"detail":"E7","command":"make C7"}),
+            // Words no id can hold: ULIDs are upper case, uuids and digests hex.
+            json!({"detail":"zeta words","command":"make C7"}),
         );
         let w = hand_call(
             d,
@@ -390,11 +391,11 @@ fn the_archive_list_sends_no_detail() {
         let hand = &list["tickets"][0]["closed_hands"][0];
         assert_eq!(
             (hand["reason"].clone(), hand["detail_bytes"].clone()),
-            (json!("Run it?"), json!(9)),
+            (json!("Run it?"), json!(17)),
             "{list}"
         );
         let words = list.to_string();
-        assert!(!words.contains("E7") && !words.contains("make C7"), "{words}");
+        assert!(!words.contains("zeta words") && !words.contains("make C7"), "{words}");
         // The person still reads it on the hand itself.
         assert_eq!(text(d, Principal::Local, t, &r["id"], 2)["command"], "make C7");
     });
