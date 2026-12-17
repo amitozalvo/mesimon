@@ -1,5 +1,5 @@
 +- COST ∙ T-4 ---------------------------------------+
-|  ticket  unpriced   300k tokens                    |
+|  all time  unpriced   300k tokens                  |
 |  Hour ∙ Tue 15 Dec                day 300k tokens  |
 | tokens                 150k                        |
 |  150k  . . . . . . . . . # . . . . . . . . . . .   |

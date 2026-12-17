@@ -122,6 +122,10 @@ pub enum PrefKey {
     /// What a card's corner says (T-327): its `age` (the default) or its
     /// ticket's estimated `cost` — `$` on the board flips it.
     CardCorner,
+    /// The period a cost corner and the ticket page count (T-1894): `all`
+    /// time (the default), `today` or this `week`, by the cost chart's
+    /// calendar. Per machine, like the corner it qualifies.
+    CostPeriod,
     /// How a ticket's `Summary` section shows on its card (T-696): the
     /// underline and the rows, the rows alone, or nothing. Per machine, a
     /// view preference like the replies' rung.
@@ -158,7 +162,7 @@ pub enum PrefKey {
 }
 
 impl PrefKey {
-    pub const ALL: [PrefKey; 55] = [
+    pub const ALL: [PrefKey; 56] = [
         PrefKey::Dark,
         PrefKey::Light,
         PrefKey::Theme,
@@ -206,6 +210,7 @@ impl PrefKey {
         PrefKey::UsageCodex,
         PrefKey::UsageAgy,
         PrefKey::CardCorner,
+        PrefKey::CostPeriod,
         PrefKey::Summary,
         PrefKey::NewReplies,
         PrefKey::Mouse,
@@ -266,6 +271,7 @@ impl PrefKey {
             PrefKey::UsageCodex => "usage_codex",
             PrefKey::UsageAgy => "usage_agy",
             PrefKey::CardCorner => "card_corner",
+            PrefKey::CostPeriod => "cost_period",
             PrefKey::Summary => "summary",
             PrefKey::NewReplies => "new_replies",
             PrefKey::Mouse => "mouse",
@@ -324,6 +330,7 @@ impl PrefKey {
                 | PrefKey::UsageCodex
                 | PrefKey::UsageAgy
                 | PrefKey::CardCorner
+                | PrefKey::CostPeriod
                 | PrefKey::Summary
                 | PrefKey::NewReplies
                 | PrefKey::Mouse
@@ -388,6 +395,7 @@ impl PrefKey {
             PrefKey::UsageCodex => "usage line's codex",
             PrefKey::UsageAgy => "usage line's agy",
             PrefKey::CardCorner => "card corner",
+            PrefKey::CostPeriod => "cost period",
             PrefKey::Mouse => "mouse",
             PrefKey::FetchEvery => "fetch from the remote",
             PrefKey::CardPrs => "pull requests on cards",
@@ -415,6 +423,7 @@ impl PrefKey {
                 | PrefKey::UsageLine
                 | PrefKey::UsageResets
                 | PrefKey::CardCorner
+                | PrefKey::CostPeriod
                 | PrefKey::Summary
                 | PrefKey::FetchEvery
                 | PrefKey::CardPrs
@@ -476,6 +485,7 @@ mod tests {
                 PrefKey::UsageCodex,
                 PrefKey::UsageAgy,
                 PrefKey::CardCorner,
+                PrefKey::CostPeriod,
                 PrefKey::Summary,
                 PrefKey::NewReplies,
                 PrefKey::Mouse,

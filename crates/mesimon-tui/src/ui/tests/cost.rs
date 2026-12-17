@@ -703,7 +703,7 @@ fn cost_long_mixed_totals_take_precedence_over_estimate_and_prefix() {
         let lines = lines_of(terminal.backend().buffer());
         let header = lines.iter().find(|l| l.contains("tokens unpriced")).unwrap();
         assert!(header.contains("$273.66 + 723.4M tokens unpriced"), "{header}");
-        assert_eq!(header.contains("ticket  "), w == 60);
+        assert_eq!(header.contains("all time  "), w == 60);
         assert!(!header.contains("estimate"));
     }
 }

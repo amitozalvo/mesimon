@@ -64759,3 +64759,49 @@ unfold went on the wire; a question's paste and `Enter` did the same.
   this document holds the page's own copy of the words under the hand.
 
 Left by decision, filed separately: the rest of Astra's note.
+## A ticket's cost covers all time, today or this week (T-1894, 2026-12-18)
+
+**Settings › Appearance › Cost covers** (`cost_period` in `prefs.json`, machine-only: `all`, `today`
+or `week`, default `all`) picks what the `$` corner and the ticket page count. While the corner shows
+cost and a period is chosen, the title row names it (`∙ costs today`, shortened to `∙ $ today` after
+the links and the workflow word, never dropped). The page reads `∙ today $3.20 ∙ all time $12.10`,
+and each clause is drawn whole or not at all, the all-time clause going first. The asks line's
+lifetime price reads `~$12 all time`. Corners are `$11+` (rounded down, plus usage with no price)
+and `?` (unpriced and under $1). A card with nothing counted in the period is blank. The page says
+`300k tokens unpriced` in every period, where it used to say `300k tokens`. The chart's header word
+`ticket` is now `all time`. Built as proposed (note "Proposal (2026-12-17, revised after Astra's
+stress-test)"); the person said "Build it as proposed".
+
+- **The calendar is the chart's** (`tui/src/cost/period.rs`): each UTC hour's start goes through the
+  local clock, grouped by civil date and Week starts on. No fixed offset and no 24 h subtraction,
+  so the day turns at 00:30 in a half-hour zone and at 00:45 in Nepal, and DST days are 23 and 25
+  hours. Finer than the hour would need a ledger the hours do not keep. The Settings row says so
+  where the day does not start at midnight.
+- **The read is `TicketCostWindows`**: local only, at most 4 bounds, 10,000 tickets and 9 days of
+  reach, refused to a peer and when costs are barred. The snapshot's lifetime fields are
+  unchanged, so the phone and older clients see nothing new. MCP_PROTOCOL (6) and
+  PROTOCOL_VERSION (2) do not move: the command is local and refused in `agent_allows`.
+- **The TUI asks on its pump**, never at its writer. It asks on its own background lane
+  (`ReadKey::Windows`, keyed by a hash of what it asked) and only while the corner is on cost with a
+  period chosen. It asks again when the period or its first hour moves (the clock rolling over with
+  no key pressed, a jump after sleep, Week starts on), when the tickets or the snapshot's costs
+  change, and after a reconnect. An answer for other bounds is dropped. Until the first answer the
+  board draws all time, labelled. A daemon from before this one refuses with "unknown variant": the
+  board stays on all time, says so once, and the Settings row says `U` hands over.
+- **Two boards on one machine:** `cost_period` is read again from `prefs.json` before every save and
+  every 2 s, as keep-awake is, so one board's choice is never written over by the other's save.
+- **Not here (T-1910):** what `get_ticket` says for unpriced usage, and the Usage screen's wording.
+  No agent-facing text changed.
+- **Checks:**
+  - `tui cost::period` (8): whole-hour, half-hour, Newfoundland and Nepal rollovers; both DST days;
+    week start Mon/Sun/Sat, and Monday 00:15 in India; a stale answer dropped; an old daemon; a
+    wall-clock jump.
+  - `a_cost_period_rolls_over_on_its_own_and_drops_a_stale_answer`: the real pump across midnight
+    with no input.
+  - `two_open_boards_keep_one_cost_period`.
+  - Goldens `cost_period/*` (board 120/80/60, page 120/80/60, asks line); `cost_covers_says_…`
+    (every Settings detail line).
+  - Daemon `windows_sum_the_hours_from_each_bound`; `mod_cost_e2e` asks a real daemon on both
+    roads' tests, including a refused bound past the reach.
+- **Walk:** `~/.local/state/mesimon/<board>/review-artifacts/T-1894/` (outside the repository) holds frames at 120×40 and 80×24 from `cost-period.toml`,
+  whose hours are generated around now by `mkscen.py`, driven by `drive.py`.

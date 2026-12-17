@@ -704,7 +704,7 @@ end, so it trails a request in flight. After a compaction it says `compacted` un
 reply measures the conversation again. A worker can read its own context fill with either setting.
 Its own ticket also shows elapsed seconds during a turn and the crown’s estimate when the crown
 gave one for that work. **Settings › Crown › Reads cost** (off by default) puts
-the ticket's cost there, the figure its card shows: an estimate at the models' API list
+the ticket's cost there, its all-time figure: an estimate at the models' API list
 prices, not a bill. A crown's `ask_agent` text that begins with `/` is typed into the agent's
 box and entered as a command, so `/compact` sent that way compacts a Claude Code or a Codex
 agent's conversation.
@@ -1038,7 +1038,14 @@ Each ticket also says what its agents have cost, as mesimon's estimate: the toke
 transcript its sessions held (subagents included), at each model's published API price. A plan
 subscriber pays none of that; it is what the same work would cost on the API. `$` on the board
 switches every card's corner from its age to its cost and back; while the cards show their cost,
-the ticket page's facts line shows it too (`∙ $4.20`). **Settings › Usage** shows the board's
+the ticket page's facts line shows it too (`∙ $4.20`). **Settings › Appearance › Cost covers**
+picks what that cost counts: all time (the default), today or this week. A period is counted
+by the cost chart's calendar: the day turns at local midnight (at 00:30 in a half-hour zone,
+since costs are kept by the UTC hour) and the week on Settings › Week starts on. The board's
+title row names the period (`∙ costs today`), a card with nothing in it has a blank corner,
+and the page shows the period, then the all-time total (`∙ today $3.20 ∙ all time $12.10`).
+A corner of `$11+` is at least $11 plus usage with no known price; `?` is usage with no known
+price and under $1 priced. **Settings › Usage** shows the board's
 last 24 hours, 7 days and 30 days, and its **Details** row the costliest tickets (Enter opens one). A Codex ticket is
 priced the same way, at OpenAI's standard API rates; a model with no known rate shows `?` on its card and its tokens on
 the ticket page. Counting starts with this version: an

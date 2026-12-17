@@ -1,0 +1,24 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago ∙ this week $9.40 ∙ all time $12.10
+
+  SESSIONS                                                                   2
+
+ ⠋ ✻ claude                                                                >1y
+ ◦ $ bash                                                                  >1y
+  x sleep
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ cards show what their agents cost today ∙ an estimate at API prices for this se

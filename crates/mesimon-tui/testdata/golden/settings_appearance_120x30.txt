@@ -20,8 +20,8 @@
       │                      New replies              ● on                                                       │
       │  About               Pull requests on cards   ● always      ○ news        ○ off                          │
       │                      Card corner              ● age         ○ cost                                       │
+      │                      Cost covers              ● all time    ○ today       ○ this week                    │
       │                      Agent screen             ● horizon     ○ shoreline   ○ none                         │
-      │                                                                                                          │
       │                                                                                                          │
       │                                                                                                          │
       │                     this board only ∙ the columns side by side                                           │

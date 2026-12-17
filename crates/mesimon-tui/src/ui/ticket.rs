@@ -379,20 +379,34 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     // only while the cards wear their cost instead of their age (T-572) — the
     // person who chose `$` is the one who reads it. A model with no published
     // price here is counted in tokens instead.
-    let cost =
+    // A chosen period (T-1894) leads, named, and the all-time total follows
+    // it; each is one whole clause, dropped whole (the total first) rather
+    // than cut where the row runs out (`CostClauses`).
+    let mut clauses = CostClauses::default();
+    let lifetime =
         app.cost_of(ticket.id).filter(|_| app.prefs.card_corner == crate::prefs::CardCorner::Cost);
-    if let Some(c) = cost {
-        use mesimon_core::cost::{tokens_word, usd_word};
-        let words = match (c.usd > 0.0, c.unpriced > 0) {
-            (true, false) => vec![(usd_word(c.usd), d2)],
-            (true, true) => vec![
-                (usd_word(c.usd), d2),
-                (format!(" + {} tokens unpriced", tokens_word(c.unpriced)), app.theme.dim3()),
-            ],
-            (false, _) => vec![(format!("{} tokens", tokens_word(c.tokens)), d2)],
-        };
+    if let Some(total) = lifetime {
+        use mesimon_core::cost::{page_words, total_word, WindowCost};
+        let counted = app.cost_counted();
+        let all = counted == crate::prefs::CostPeriod::All;
+        let shown = if all { WindowCost::of(total) } else { app.period_cost(ticket.id) };
+        let (amount, tail) = page_words(&shown);
+        let start = ident_spans.len();
         ident_spans.push(Span::styled(" ∙ ".to_string(), app.theme.dim3()));
-        ident_spans.extend(words.into_iter().map(|(t, st)| Span::styled(t, st)));
+        if !all {
+            ident_spans.push(Span::styled(format!("{} ", counted.name()), app.theme.dim3()));
+        }
+        ident_spans.push(Span::styled(amount, d2));
+        if let Some(t) = tail {
+            ident_spans.push(Span::styled(t, app.theme.dim3()));
+        }
+        clauses.period = Some(start..ident_spans.len());
+        if !all {
+            let start = ident_spans.len();
+            ident_spans.push(Span::styled(" ∙ all time ".to_string(), app.theme.dim3()));
+            ident_spans.push(Span::styled(total_word(&WindowCost::of(total)), d2));
+            clauses.total = Some(start..ident_spans.len());
+        }
     }
     // The agent tier (T-443) is the SESSIONS rail's since T-1589: each
     // session row names the tier it runs on and any switch owed, and the
@@ -526,6 +540,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     };
     // A wake the top-right corner already counts is not said again here
     // (T-1589, `App::page_owed_row`).
+    clauses.fit(&mut ident_spans, usize::from(area.width).saturating_sub(1));
     if let Some((row, keys)) = app.page_owed_row(ticket.id).filter(|_| ask_boxed.is_none()) {
         // A partial pane redraw can lose the composer for one capture. With no
         // workspace row, use the subtitle so the pane keeps its dimensions.
@@ -542,6 +557,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         }
         if in_subtitle {
             let room = usize::from(area.width).saturating_sub(super::spans_width(&spans));
+            clauses.fit(&mut ident_spans, room);
             clip_plain_spans(&mut ident_spans, room);
             ident_spans.extend(spans);
         } else {
@@ -4997,6 +5013,30 @@ pub(super) fn cause_row(
         spans.push(Span::styled("~", theme.dim2()));
     }
     Some(Line::from(spans))
+}
+
+/// The facts line's cost clauses (T-1894), as span ranges: the period's
+/// (or the lifetime cost) and the all-time total beside a period. The
+/// total is pushed after the period, so it drops first and leaves the
+/// period's range where it was.
+#[derive(Default)]
+struct CostClauses {
+    period: Option<std::ops::Range<usize>>,
+    total: Option<std::ops::Range<usize>>,
+}
+
+impl CostClauses {
+    /// Drop whole clauses, the total first, until the line fits `room`.
+    fn fit(&mut self, spans: &mut Vec<Span<'static>>, room: usize) {
+        for slot in [&mut self.total, &mut self.period] {
+            if super::spans_width(spans) <= room {
+                return;
+            }
+            if let Some(range) = slot.take() {
+                spans.drain(range);
+            }
+        }
+    }
 }
 
 fn clip_plain_spans(spans: &mut Vec<Span<'static>>, max_width: usize) {

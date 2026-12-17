@@ -56,7 +56,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
     let width = (end - a) as usize;
     let summary = c.summary();
     let y = inner.y;
-    let prefix = "ticket  ";
+    // The ticket's whole account (T-1894): "all time", the words the page
+    // and the cards use beside a chosen period.
+    let prefix = "all time  ";
     let mut x = a;
     if summary.width() + prefix.len() <= width {
         buf.set_string(a, y, prefix, ink.dim2);

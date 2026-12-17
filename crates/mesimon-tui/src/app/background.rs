@@ -24,6 +24,9 @@ pub(super) enum ReadKey {
     /// A hand's detail and command (T-1884): its ticket, its hand and the
     /// hand's revision.
     HandText(ulid::Ulid, String, u64),
+    /// The chosen cost period's read (T-1894): a hash of what it asked,
+    /// so an answer for bounds since left behind is dropped.
+    Windows(u64),
 }
 impl ReadKey {
     fn slot(&self) -> usize {
@@ -38,6 +41,7 @@ impl ReadKey {
             Self::Shown(..) => 7,
             Self::Cost(..) => 8,
             Self::HandText(..) => 9,
+            Self::Windows(..) => 10,
         }
     }
 }
@@ -47,7 +51,7 @@ pub(super) const SUBMISSION_PENDING: &str = "previous submission is still pendin
 
 #[derive(Default)]
 pub(super) struct Reads(
-    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 10],
+    pub(super) [Option<(ReadKey, Receiver<Result<Response>>)>; 11],
     /// When the page's shown note was last asked (`ReadKey::Shown`).
     pub(super) Option<Instant>,
 );

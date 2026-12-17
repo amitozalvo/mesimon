@@ -148,6 +148,18 @@ fn two_turns(name: &str, road: &str) -> Option<(Harness, u64, Usage, Road)> {
     assert_eq!(id, ticket);
     assert_eq!(total.tokens, tokens);
     assert_eq!(hours.iter().map(|h| h.tokens).sum::<u64>(), tokens);
+    // The board's period read (T-1894) sums the same hours from a bound
+    // within its nine days: the hours from there, one row; and a bound
+    // older than the reach is refused, never a scan of the whole ledger.
+    let bound = mesimon_core::clock::now_ms() / 3_600_000 - 24;
+    let from: u64 = hours.iter().filter(|h| h.hour >= bound).map(|h| h.tokens).sum();
+    let r = c.request(Command::TicketCostWindows { from_hours: vec![bound], tickets: vec![ticket] });
+    let Response::CostWindows { rows, .. } = r else { panic!("missing cost windows: {r:?}") };
+    assert_eq!(rows.iter().map(|r| r.windows[0].tokens).sum::<u64>(), from, "{rows:?}");
+    assert!(rows.iter().all(|r| r.ticket == ticket));
+    let old = hours.iter().map(|h| h.hour).min().unwrap().min(bound - 24 * 10);
+    let r = c.request(Command::TicketCostWindows { from_hours: vec![old], tickets: vec![ticket] });
+    assert!(matches!(&r, Response::Err { message } if message.contains("out of bounds")), "{r:?}");
     Some((h, tokens, usage, road_of))
 }
 

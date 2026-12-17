@@ -1,5 +1,5 @@
 +- COST ∙ T-3 ---------------------------------------------------------------------------------+
-|  ticket  $273.66   723.4M tokens                                   estimate ∙ at API prices  |
+|  all time  $273.66   723.4M tokens                                 estimate ∙ at API prices  |
 |  Hour ∙ Wed 09 Dec                                                               day $56.66  |
 |                                                                                              |
 |   $24  . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .   |

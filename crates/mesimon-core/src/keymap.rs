@@ -794,6 +794,9 @@ pub enum Verb {
     /// `$` on the board, and the Usage settings' last row: a card's corner
     /// shows the ticket's estimated cost rather than its age.
     CardCorner,
+    /// The Appearance row under Card corner (T-1894): the period that cost
+    /// counts, all time, today or this week. `prefs.json`, per machine.
+    CostCovers,
     OpenCost,
     CostMove,
     CostWindow,
@@ -1998,6 +2001,13 @@ pub struct Ctx {
     pub usage_reading: bool,
     /// The cards' corner shows each ticket's cost, not its age (`$`).
     pub card_cost: bool,
+    /// The period that cost counts (T-1894): `all`, `today` or `week`.
+    pub cost_period_word: &'static str,
+    /// Where the chosen period begins, when it is not local midnight (a
+    /// half-hour zone: `00:30`), so the row can say why.
+    pub cost_since: Option<String>,
+    /// The daemon cannot count a period: the board shows all time.
+    pub cost_period_unsupported: bool,
     /// The board is drawn as a table (T-1240).
     pub board_table: bool,
     pub agent_screen: &'static str,
@@ -6508,6 +6518,35 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "$",
     },
+    MenuItem {
+        verb: Verb::CostCovers,
+        label: |_| "Cost covers".into(),
+        detail: |c| {
+            let page = "the ticket page keeps the all-time total";
+            if !c.card_cost {
+                "shows once $ on the board turns the corner to cost".into()
+            } else if c.cost_period_unsupported && c.cost_period_word != "all" {
+                "this daemon counts all time only ∙ U hands over to the new one".into()
+            } else {
+                match (c.cost_period_word, c.cost_since.as_deref()) {
+                    ("today", None) => format!("since local midnight ∙ {page}"),
+                    ("today", Some(at)) => format!(
+                        "since {at} here: costs are kept by the UTC hour ∙ the page keeps all time"
+                    ),
+                    ("week", None) => {
+                        format!("since {}, your week's first day ∙ {page}", c.week_start_word)
+                    }
+                    ("week", Some(at)) => format!(
+                        "since {} {at} here: costs are kept by the UTC hour ∙ the page keeps all time",
+                        c.week_start_word
+                    ),
+                    _ => "every agent and conversation the ticket ever had".into(),
+                }
+            }
+        },
+        avail: always,
+        key: "",
+    },
     // How a snoozed ticket comes back.
     MenuItem {
         verb: Verb::SnoozeQuiet,
@@ -6751,7 +6790,7 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         label: |_| "Reads cost".into(),
         detail: |c| {
             if c.crown_cost {
-                "each ticket's estimate at API list prices, as its card shows".into()
+                "each ticket's all-time estimate at API list prices".into()
             } else {
                 "it reads no ticket's cost".into()
             }
@@ -7289,6 +7328,7 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
             Verb::NewReplies,
             Verb::CardPrs,
             Verb::CardCorner,
+            Verb::CostCovers,
             Verb::AgentScreen,
         ],
         SettingsSection::Notifications => &[
@@ -7462,6 +7502,14 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::NewReplies => Value::Switch(c.new_replies),
         Verb::CardPrs => choice(&["always", "news", "off"], or(c.card_prs_word, "always")),
         Verb::CardCorner => pick(&["age", "cost"], c.card_cost),
+        Verb::CostCovers => Value::choice(
+            &["all time", "today", "this week"],
+            match c.cost_period_word {
+                "today" => 1,
+                "week" => 2,
+                _ => 0,
+            },
+        ),
         Verb::BoardView => pick(&["columns", "table"], c.board_table),
         Verb::ReleaseChannel => pick(&["stable", "unstable"], c.release_unstable),
         Verb::NotifyToggle => Value::Switch(c.notify),
@@ -7619,6 +7667,7 @@ pub fn pref_key(verb: Verb) -> Option<PrefKey> {
         Verb::UsageCodex => PrefKey::UsageCodex,
         Verb::UsageAgy => PrefKey::UsageAgy,
         Verb::CardCorner => PrefKey::CardCorner,
+        Verb::CostCovers => PrefKey::CostPeriod,
         Verb::Peek => PrefKey::Peek,
         Verb::SummaryShow => PrefKey::Summary,
         Verb::NewReplies => PrefKey::NewReplies,
@@ -13184,6 +13233,7 @@ mod tests {
                     Verb::NewReplies,
                     Verb::CardPrs,
                     Verb::CardCorner,
+                    Verb::CostCovers,
                     Verb::AgentScreen,
                 ],
             ),
@@ -14153,6 +14203,7 @@ mod tests {
             Verb::UsageCodex,
             Verb::UsageAgy,
             Verb::CardCorner,
+            Verb::CostCovers,
             Verb::AgentScreen,
             Verb::Mouse,
             Verb::EditorChoice,
@@ -14290,6 +14341,42 @@ mod tests {
     /// The Default tier row's detail (T-751): the row names this board's
     /// tier in either scope, so a board's own pick names the machine's
     /// beside it in both, and machine scope says it is the board's.
+    /// Cost covers (T-1894): each state's detail line is the proposal's.
+    #[test]
+    fn cost_covers_says_what_the_period_counts() {
+        let row = SETTINGS_ITEMS.iter().find(|i| i.verb == Verb::CostCovers).expect("row");
+        let mut c = Ctx { week_start_word: "Monday", ..Ctx::default() };
+        assert_eq!((row.detail)(&c), "shows once $ on the board turns the corner to cost");
+        c.card_cost = true;
+        c.cost_period_word = "all";
+        assert_eq!((row.detail)(&c), "every agent and conversation the ticket ever had");
+        assert!(matches!(value(Verb::CostCovers, &c), Some(Value::Choice { at: 0, .. })));
+        c.cost_period_word = "today";
+        assert_eq!(
+            (row.detail)(&c),
+            "since local midnight ∙ the ticket page keeps the all-time total"
+        );
+        c.cost_since = Some("00:30".into());
+        assert_eq!(
+            (row.detail)(&c),
+            "since 00:30 here: costs are kept by the UTC hour ∙ the page keeps all time"
+        );
+        c.cost_since = None;
+        c.cost_period_word = "week";
+        assert_eq!(
+            (row.detail)(&c),
+            "since Monday, your week's first day ∙ the ticket page keeps the all-time total"
+        );
+        assert!(matches!(value(Verb::CostCovers, &c), Some(Value::Choice { at: 2, .. })));
+        c.cost_period_unsupported = true;
+        assert_eq!(
+            (row.detail)(&c),
+            "this daemon counts all time only ∙ U hands over to the new one"
+        );
+        assert_eq!(pref_key(Verb::CostCovers), Some(PrefKey::CostPeriod));
+        assert_eq!(SettingsSection::for_verb(Verb::CostCovers), SettingsSection::Appearance);
+    }
+
     #[test]
     fn default_tier_detail_names_the_other_layer() {
         let row = SETTINGS_ITEMS.iter().find(|i| i.verb == Verb::DefaultTier).expect("row");

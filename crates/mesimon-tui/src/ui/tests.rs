@@ -14305,6 +14305,146 @@ fn golden_cards_show_their_cost() {
     assert!(render(&app, 120, 30).join("\n").contains(">1y"));
 }
 
+/// Fold a period's answer into `app` (T-1894), as the pump would:
+/// `(ticket, usd, tokens, unpriced)` per row, or a refusal.
+fn answer_period(
+    app: &mut App,
+    period: crate::prefs::CostPeriod,
+    rows: &[(u128, f64, u64, u64)],
+    refused: Option<&str>,
+) {
+    use mesimon_core::command::Response;
+    use mesimon_core::cost::{TicketWindows, WindowCost};
+    app.prefs.cost_period = period;
+    app.periods = Default::default();
+    let want = crate::cost::period::Want { period, from_hour: 7, tickets: vec![], epoch: 0 };
+    let answer = match refused {
+        Some(message) => Response::Err { message: message.into() },
+        None => Response::CostWindows {
+            from_hours: vec![7],
+            rows: rows
+                .iter()
+                .map(|&(n, usd, tokens, unpriced)| TicketWindows {
+                    ticket: ulid_n(n),
+                    windows: vec![WindowCost { usd, tokens, unpriced }],
+                })
+                .collect(),
+        },
+    };
+    app.periods.receive(want, answer);
+}
+
+/// Today's and this week's cost (T-1894) on the cards, the title row and
+/// the page, against the proposal's frames: the period named once on the
+/// title row, a card with nothing counted blank, `$11+` for a floor with
+/// unpriced usage, and the page's period then its all-time total, the
+/// total given up first.
+#[test]
+fn golden_cards_and_page_count_a_period() {
+    use crate::prefs::CostPeriod::{Today, Week};
+    let mut app = app_graphite(fixture(false));
+    app.costs = cost_fixture();
+    app.prefs.cost_period = Today;
+    press(&mut app, '$');
+    assert!(app.status.contains("agents cost today ∙"), "{}", app.status);
+    let shot = |app: &App, name: &str, w: u16, h: u16| {
+        let rows = render(app, w, h);
+        golden(&format!("cost_period/{name}_{w}x{h}"), &rows);
+        rows
+    };
+    // Today: T-3 $3.20, T-5 unpriced, T-1 nothing.
+    answer_period(&mut app, Today, &[(3, 3.2, 900_000, 0), (5, 0.0, 300_000, 300_000)], None);
+    let rows = shot(&app, "board_today", 120, 30);
+    assert!(rows[0].ends_with("∙ costs today") || rows[0].contains("∙ costs today"), "{}", rows[0]);
+    assert_eq!(app.card_corner(ulid_n(1)).as_deref(), Some(""));
+    assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$3"));
+    assert_eq!(app.card_corner(ulid_n(5)).as_deref(), Some("?"));
+    answer_period(
+        &mut app,
+        Week,
+        &[(1, 0.42, 48_000, 0), (3, 9.4, 3_000_000, 0), (5, 0.0, 300_000, 300_000)],
+        None,
+    );
+    let rows = shot(&app, "board_week", 120, 30);
+    assert!(rows[0].contains("∙ costs this week"), "{}", rows[0]);
+    answer_period(&mut app, Today, &[], None);
+    let rows = shot(&app, "board_empty", 120, 30);
+    assert!(rows[0].contains("∙ costs today"), "the label stays when every corner is blank");
+    answer_period(&mut app, Today, &[(3, 11.8, 340_000, 40_000), (5, 0.0, 300_000, 300_000)], None);
+    shot(&app, "board_unpriced", 120, 30);
+    assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$11+"));
+    answer_period(
+        &mut app,
+        Today,
+        &[],
+        Some("bad envelope: unknown variant `ticket_cost_windows`"),
+    );
+    let rows = shot(&app, "board_old_daemon", 120, 30);
+    assert!(rows[0].contains("∙ costs all time"), "{}", rows[0]);
+    assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$12"));
+    // The title row at 60: the label shortens and never drops.
+    answer_period(&mut app, Today, &[(3, 3.2, 900_000, 0)], None);
+    let rows = shot(&app, "board_today", 60, 20);
+    assert!(rows[0].contains("costs today") || rows[0].contains("∙ $ today"), "{}", rows[0]);
+    shot(&app, "board_today", 80, 24);
+    // A full row at 60: the label shortens, and stays.
+    app.resources.pty_total = 10;
+    app.resources.pty_used = 9;
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.contains("7 tickets ∙ $ today   ptys"), "{row}");
+    app.resources.pty_used = 0;
+
+    // The page: the period, then all time.
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let rows = shot(&app, "page_today", 120, 40);
+    assert!(rows[2].contains("∙ today $3.20 ∙ all time $12.10"), "{}", rows[2]);
+    answer_period(&mut app, Week, &[(3, 9.4, 3_000_000, 0)], None);
+    let rows = shot(&app, "page_week", 120, 40);
+    assert!(rows[2].contains("∙ this week $9.40 ∙ all time $12.10"), "{}", rows[2]);
+    answer_period(&mut app, Today, &[(3, 11.8, 340_000, 40_000)], None);
+    let rows = shot(&app, "page_unpriced", 120, 40);
+    assert!(
+        rows[2].contains("∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10"),
+        "{}",
+        rows[2]
+    );
+    answer_period(&mut app, Today, &[], None);
+    let rows = shot(&app, "page_empty", 80, 24);
+    assert!(rows[2].contains("∙ today nothing counted"), "{}", rows[2]);
+    for (w, h) in [(80, 24), (60, 20)] {
+        answer_period(&mut app, Week, &[(3, 9.4, 3_000_000, 0)], None);
+        let rows = shot(&app, "page_week", w, h);
+        let facts = &rows[2];
+        // Whole or absent: never a cut amount.
+        assert!(!facts.contains('~') || !facts.contains('$'), "{facts}");
+        assert!(facts.contains("this week $9.40") || !facts.contains("all time"), "{facts}");
+    }
+}
+
+/// The asks line beside a period's corner (T-1894): its lifetime price
+/// says `all time`, and drops with its words when short.
+#[test]
+fn golden_repeated_asks_say_all_time_beside_a_period() {
+    let mut b = fixture(false);
+    b.columns[1].settings.on_done = Some("review".into());
+    b.columns[2].settings.on_working = Some("in progress".into());
+    let ticket = b.ticket_mut(ulid_n(3)).unwrap();
+    ticket.asks_sent = 3;
+    ticket.first_ask_ms = Some(mesimon_core::clock::now_ms() - 92 * 60_000);
+    let mut app = app_graphite(b);
+    app.costs.push(mesimon_core::cost::TicketCost {
+        ticket: ulid_n(3),
+        usd: 26.37,
+        tokens: 10,
+        ..Default::default()
+    });
+    app.prefs.card_corner = crate::prefs::CardCorner::Cost;
+    answer_period(&mut app, crate::prefs::CostPeriod::Today, &[(3, 3.2, 10, 0)], None);
+    let lines = render(&app, 80, 24);
+    assert!(lines.iter().any(|line| line.contains("3 asks · 1h · ~$26 all time")), "{lines:#?}");
+    golden("cost_period/board_repeated_asks_80x24", &lines);
+}
+
 #[test]
 fn codex_costs_reach_the_dollar_corner_and_ticket_page() {
     use mesimon_core::cost::{TicketCost, Tokens};

@@ -149,7 +149,18 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
         let n_tickets = app.board.tickets.iter().filter(|t| !t.is_archived()).count();
         let noun = if n_tickets == 1 { "ticket" } else { "tickets" };
         spans.push(Span::styled(format!("   {n_tickets} {noun}"), theme.dim2()));
-        let awake_at = super::spans_width(&spans);
+        // The period the cost corners count (T-1894), named once for every
+        // card, even when every corner is blank. It shortens to `∙ $ today`
+        // after the links and the workflow word give way, and never drops.
+        let label_at = spans.len();
+        let label = app.cost_label();
+        let mut label_w = 0;
+        if let Some(period) = label {
+            let words = format!(" ∙ costs {period}");
+            label_w = words.width();
+            spans.push(Span::styled(words, theme.dim2()));
+        }
+        let mut awake_at = super::spans_width(&spans);
         let marks_w = super::spans_width(&awake);
         spans.append(&mut awake);
         // The board's merge workflow (T-811), the board's own fact, after
@@ -201,6 +212,13 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
             used = used - flow_w + short_w;
             flow_w = short_w;
             spans.splice(flow_at..flow_at + flow_n, short);
+        }
+        if let Some(period) = label.filter(|_| used + 1 > area.width as usize) {
+            let short = format!(" ∙ $ {period}");
+            let short_w = short.width();
+            used = used - label_w + short_w;
+            awake_at = awake_at - label_w + short_w;
+            spans[label_at] = Span::styled(short, theme.dim2());
         }
         // One cell of page padding at the right edge (06 §5.5), and never
         // less than a three-cell gap — a chip touching the state text reads

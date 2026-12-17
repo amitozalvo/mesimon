@@ -625,6 +625,14 @@ pub enum Command {
     TicketCostHistory {
         ticket: ulid::Ulid,
     },
+    /// What each named ticket cost from each UTC hour in `from_hours` to
+    /// now (T-1894): the board's own calendar day or week, its bounds
+    /// projected through the board's clock. Local only, at most
+    /// `cost::WINDOW_BOUNDS` bounds reaching back `cost::WINDOW_REACH_HOURS`.
+    TicketCostWindows {
+        from_hours: Vec<u64>,
+        tickets: Vec<ulid::Ulid>,
+    },
     /// The sessions, cost and worktree for one ticket. The page and picker
     /// preview request these details when showing an archived ticket.
     TicketSessions {
@@ -2042,6 +2050,7 @@ impl Command {
             | ReadCrownDoc { .. }
             | ReadNotes { .. }
             | TicketCostHistory { .. }
+            | TicketCostWindows { .. }
             | TicketSessions { .. }
             | ArchivedTickets
             | ReadPrPreview { .. }
@@ -2793,6 +2802,13 @@ pub enum Response {
         ticket: ulid::Ulid,
         total: Option<crate::cost::TicketCost>,
         hours: Vec<crate::cost::CostHour>,
+    },
+    /// `TicketCostWindows`' answer: the bounds it counted from, and one row
+    /// per ticket the ledger knows, a cost per bound in the same order. A
+    /// ticket with nothing counted at all has no row.
+    CostWindows {
+        from_hours: Vec<u64>,
+        rows: Vec<crate::cost::TicketWindows>,
     },
     /// The records and details for a single ticket, read on demand.
     Sessions {

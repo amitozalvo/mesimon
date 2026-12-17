@@ -633,6 +633,48 @@ impl Ledger {
         (Some(total), hours)
     }
 
+    /// What each of `tickets` cost from each hour in `from_hours` on
+    /// (T-1894), priced as `view` prices it. Reads only the hours from the
+    /// earliest bound, which the caller bounds to days. A ticket the ledger
+    /// does not know, or with nothing counted from any bound, has no row.
+    pub(crate) fn windows(
+        &self,
+        tickets: &[ulid::Ulid],
+        from_hours: &[u64],
+        now_ms: u64,
+    ) -> Vec<mesimon_core::cost::TicketWindows> {
+        use mesimon_core::cost::{price_at, rate_epoch, TicketWindows, WindowCost};
+        let Some(&first) = from_hours.iter().min() else { return Vec::new() };
+        let mut prices = HashMap::new();
+        let mut seen = HashSet::new();
+        let mut rows = Vec::new();
+        for ticket in tickets {
+            if !seen.insert(*ticket) {
+                continue;
+            }
+            let Some(t) = self.tickets.get(ticket) else { continue };
+            let mut sums = vec![TicketCost::default(); from_hours.len()];
+            for (&hour, models) in t.hours.range(first..) {
+                let at = hour.saturating_mul(3_600_000);
+                for (model, tokens) in models {
+                    let price = prices
+                        .entry((model.as_str(), rate_epoch(model, at)))
+                        .or_insert_with(|| price_at(model, at));
+                    for (sum, from) in sums.iter_mut().zip(from_hours) {
+                        if hour >= *from {
+                            sum.fold_at(price.as_ref(), tokens, hour, now_ms);
+                        }
+                    }
+                }
+            }
+            if sums.iter().any(|c| c.tokens > 0) {
+                let windows = sums.iter().map(WindowCost::of).collect();
+                rows.push(TicketWindows { ticket: *ticket, windows });
+            }
+        }
+        rows
+    }
+
     /// One ticket's account as of `now_ms` (T-969): the snapshot's figure
     /// and its tokens by kind, or `None` with nothing counted.
     pub fn account(&self, ticket: ulid::Ulid, now_ms: u64) -> Option<(TicketCost, Tokens)> {
@@ -1432,6 +1474,43 @@ mod tests {
         assert!(hours[4999].usd < hours[5000].usd);
         assert_eq!(hours.iter().map(|h| h.unpriced).sum::<u64>(), 150000);
         assert!((hours.iter().map(|h| h.usd).sum::<f64>() - total.unwrap().usd).abs() < 1e-9);
+    }
+
+    /// A window is the account's hours from its bound on, priced the same
+    /// way: each bound its own sum, unpriced tokens kept apart, a ticket
+    /// with nothing in any window (or unknown) left out, a repeat once.
+    #[test]
+    fn windows_sum_the_hours_from_each_bound() {
+        let mut ledger = Ledger::default();
+        let (a, b, quiet) = (ulid::Ulid(1), ulid::Ulid(2), ulid::Ulid(3));
+        let now_h = 500_000u64;
+        let tokens = Tokens { input: 1_000_000, ..Default::default() };
+        let mut row = TicketLedger::default();
+        for h in [now_h - 200, now_h - 30, now_h - 5, now_h] {
+            row.hours.entry(h).or_default().insert("claude-opus-5-5".into(), tokens);
+        }
+        row.hours.entry(now_h - 5).or_default().insert("no-such-model".into(), tokens);
+        ledger.tickets.insert(a, Arc::new(row));
+        let mut old = TicketLedger::default();
+        old.hours.entry(now_h - 100).or_default().insert("claude-opus-5-5".into(), tokens);
+        ledger.tickets.insert(quiet, Arc::new(old));
+        let now_ms = now_h * 3_600_000 + 60_000;
+        let rows = ledger.windows(&[a, b, quiet, a], &[now_h - 24, now_h - 168], now_ms);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(rows[0].ticket, a);
+        let (day, week) = (rows[0].windows[0], rows[0].windows[1]);
+        let per = mesimon_core::cost::price("claude-opus-5-5")
+            .map(|p| mesimon_core::cost::usd_at(&p, &tokens))
+            .unwrap();
+        assert!((day.usd - 2.0 * per).abs() < 1e-9, "{day:?}");
+        assert_eq!((day.tokens, day.unpriced), (3_000_000, 1_000_000));
+        assert!((week.usd - 3.0 * per).abs() < 1e-9, "{week:?}");
+        assert_eq!((week.tokens, week.unpriced), (4_000_000, 1_000_000));
+        // Before the day, inside the week: the day is known empty.
+        assert_eq!(rows[1].ticket, quiet);
+        assert_eq!(rows[1].windows[0], mesimon_core::cost::WindowCost::default());
+        assert_eq!(rows[1].windows[1].tokens, 1_000_000);
+        assert!(ledger.windows(&[a], &[], now_ms).is_empty());
     }
 
     fn line(id: &str, out: u64) -> String {

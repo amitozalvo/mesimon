@@ -1,5 +1,5 @@
 +- COST ∙ T-5 ---------------------------------------+
-|  ticket  $2.10 + 120k tokens unpriced    estimate  |
+|  all time  $2.10 + 120k tokens unpriced  estimate  |
 |  Hour ∙ Wed 16 Dec                day 620k tokens  |
 | tokens                                             |
 |  150k  . . . . . . . .  100k . . . . . . . . . .   |

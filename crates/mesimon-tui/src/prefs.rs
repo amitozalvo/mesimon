@@ -216,6 +216,35 @@ pref_words!(ring CardCorner {
     Cost => "cost",
 });
 
+/// The period a cost corner and the ticket page count (T-1894): every
+/// conversation the ticket ever had, today or this week, by the cost
+/// chart's calendar (each UTC hour's start through the local clock). All
+/// time by default, so nothing changes until it is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum CostPeriod {
+    #[default]
+    All,
+    Today,
+    Week,
+}
+
+pref_words!(ring CostPeriod {
+    All => "all",
+    Today => "today",
+    Week => "week",
+});
+
+impl CostPeriod {
+    /// The words a row, a label and the page say for it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            CostPeriod::All => "all time",
+            CostPeriod::Today => "today",
+            CostPeriod::Week => "this week",
+        }
+    }
+}
+
 /// How a ticket's `Summary` section shows on its card (T-696): the
 /// progress underline on every card and the rows under the selected
 /// card's reply, the rows alone, or nothing on the cards — `^j` lists it
@@ -523,6 +552,8 @@ pub(crate) struct Prefs {
     pub usage_agy: bool,
     /// What the cards' corner says: age by default, cost on `$` (T-327).
     pub card_corner: CardCorner,
+    /// What period that cost counts (T-1894): all time by default.
+    pub cost_period: CostPeriod,
     /// The release channel the update check follows (T-946), `None` while
     /// the file names none: then the running build's own channel, read by
     /// `release_channel()`. Kept absent rather than defaulted so an unstable
@@ -597,6 +628,7 @@ impl Default for Prefs {
             usage_codex: true,
             usage_agy: true,
             card_corner: CardCorner::Age,
+            cost_period: CostPeriod::All,
             release_channel: None,
             summary: SummaryShow::Full,
             new_replies: true,
@@ -657,6 +689,7 @@ const USAGE_CLAUDE_KEY: &str = PrefKey::UsageClaude.name();
 const USAGE_CODEX_KEY: &str = PrefKey::UsageCodex.name();
 const USAGE_AGY_KEY: &str = PrefKey::UsageAgy.name();
 const CARD_CORNER_KEY: &str = PrefKey::CardCorner.name();
+pub(crate) const COST_PERIOD_KEY: &str = PrefKey::CostPeriod.name();
 const SUMMARY_KEY: &str = PrefKey::Summary.name();
 const NEW_REPLIES_KEY: &str = PrefKey::NewReplies.name();
 const FETCH_EVERY_KEY: &str = PrefKey::FetchEvery.name();
@@ -908,6 +941,7 @@ impl Prefs {
             PrefKey::UsageCodex => onoff(self.usage_codex),
             PrefKey::UsageAgy => onoff(self.usage_agy),
             PrefKey::CardCorner => self.card_corner.key(),
+            PrefKey::CostPeriod => self.cost_period.key(),
             PrefKey::Summary => self.summary.key(),
             PrefKey::FetchEvery => self.fetch_every.key(),
             PrefKey::CardPrs => self.card_prs.key(),
@@ -1028,6 +1062,13 @@ impl Prefs {
             .is_some_and(|v| CardCorner::from_key(v).is_none())
         {
             doc.insert(CARD_CORNER_KEY.into(), Value::from(self.card_corner.key()));
+        }
+        if !doc
+            .get(COST_PERIOD_KEY)
+            .and_then(Value::as_str)
+            .is_some_and(|v| CostPeriod::from_key(v).is_none())
+        {
+            doc.insert(COST_PERIOD_KEY.into(), Value::from(self.cost_period.key()));
         }
         // Written only once chosen: absent is "the build's own" (above).
         if let Some(c) = self.release_channel {
@@ -1214,6 +1255,7 @@ impl BoardPrefs {
             | PrefKey::UsageCodex
             | PrefKey::UsageAgy
             | PrefKey::CardCorner
+            | PrefKey::CostPeriod
             | PrefKey::Summary
             | PrefKey::CardPrs
             | PrefKey::KeepAwakeRemote
@@ -1462,6 +1504,28 @@ pub(crate) fn saved_keep_awake_remote(path: &Path) -> Option<bool> {
     Some(doc.get(KEEP_AWAKE_REMOTE_KEY).and_then(Value::as_bool).unwrap_or(false))
 }
 
+/// The period a cost corner counts, as a document names it (T-1894): all
+/// time where the key is absent or a word this build does not know.
+fn cost_period_in(doc: &serde_json::Map<String, Value>) -> CostPeriod {
+    doc.get(COST_PERIOD_KEY)
+        .and_then(Value::as_str)
+        .and_then(CostPeriod::from_key)
+        .unwrap_or_default()
+}
+
+/// The `cost_period` on disk (T-1894), for a save to take up a choice another
+/// open board made since this one looked: all time when absent (or no file),
+/// `None` when unreadable so a transient error never flips the choice.
+pub(crate) fn saved_cost_period(path: &Path) -> Option<CostPeriod> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(CostPeriod::All),
+        Err(_) => return None,
+    };
+    let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else { return None };
+    Some(cost_period_in(&doc))
+}
+
 /// `mesimon channel <word>` (T-946): the choice saved through this file's
 /// own writer, which is what `install.sh --channel` calls, so the shell never
 /// writes JSON. That one field is replaced, a word this build does not know
@@ -1584,6 +1648,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
         .and_then(Value::as_str)
         .and_then(CardCorner::from_key)
         .unwrap_or_default();
+    let cost_period = cost_period_in(&doc);
     let release_channel =
         doc.get(RELEASE_CHANNEL_KEY).and_then(Value::as_str).and_then(Channel::from_word);
     let summary = doc
@@ -1656,6 +1721,7 @@ pub(crate) fn load(path: &Path) -> Loaded {
         usage_codex,
         usage_agy,
         card_corner,
+        cost_period,
         release_channel,
         summary,
         fetch_every,

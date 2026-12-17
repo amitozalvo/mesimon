@@ -1,0 +1,20 @@
+ BOARD   mesimon › kanban-tui   7 tickets ∙ costs today
+
+   TODO                                2   2   2   1
+
+   Decay treatments                        I   R   D
+                                     T-1   N   E   O
+                                           P   V   N
+   Keymap validator                        R   I   E
+                                           O   E
+                                           G   W
+                                           R
+                                           E
+                                           S
+                                           S
+
+
+
+
+ T-1 Decay treatments ∙ created >1y ago
+ cards show what their agents cost today ∙ an estimate at AP

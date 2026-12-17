@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   7 tickets ∙ costs today
+
+   TODO                           2    IN PROGRESS                 2 →   2   1
+
+   Decay treatments                    ⠋ Fix OSC-11 detection       $3   R   D
+                                T-1      3 asks · 1h · ~$26 all time     E   O
+                                                                         V   N
+   Keymap validator                    ⠋ Adopt drawer import             I   E
+                                                                         E
+                                                                         W
+
+
+
+
+
+
+
+
+
+
+
+
+ T-1 Decay treatments ∙ created >1y ago
+ enter ticket ∙ space ticket ∙ HJKL move card                 esc menu ∙ ? keys

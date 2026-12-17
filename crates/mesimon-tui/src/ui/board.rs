@@ -426,7 +426,17 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
             }
             let elapsed = ctx.now_ms.saturating_sub(first);
             crate::frame_clock::after_ms(3_600_000 - elapsed % 3_600_000);
-            RepeatedAsks::at(count, first, ctx.now_ms).map(|asks| asks.with_cost(app.cost_of(t.id)))
+            RepeatedAsks::at(count, first, ctx.now_ms).map(|asks| {
+                let mut asks = asks.with_cost(app.cost_of(t.id));
+                // Beside a period's corner, the line's lifetime price says
+                // so (T-1894); `line` drops price and words together.
+                if app.cost_counted() != crate::prefs::CostPeriod::All {
+                    if let Some(c) = asks.cost.as_mut() {
+                        c.push_str(" all time");
+                    }
+                }
+                asks
+            })
         });
         let render = |open: bool, peek: Option<&crate::peek::Peek>| {
             card::render(

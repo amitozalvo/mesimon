@@ -495,6 +495,39 @@ pub struct CostHour {
     pub unpriced: u64,
 }
 
+/// A period's cost (T-1894), priced as the account is: `usd` the priced
+/// part, `tokens` every token, `unpriced` those of models with no price.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct WindowCost {
+    #[serde(default)]
+    pub usd: f64,
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub unpriced: u64,
+}
+
+impl WindowCost {
+    pub fn of(c: &TicketCost) -> Self {
+        Self { usd: c.usd, tokens: c.tokens, unpriced: c.unpriced }
+    }
+}
+
+/// One ticket's costs from each bound a `TicketCostWindows` named, in order.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TicketWindows {
+    pub ticket: ulid::Ulid,
+    #[serde(default)]
+    pub windows: Vec<WindowCost>,
+}
+
+/// How many bounds one `TicketCostWindows` may name, and how far back one
+/// may reach: a calendar week is at most 7 days and its first hour, so nine
+/// days bound a read the board could ever need.
+pub const WINDOW_BOUNDS: usize = 4;
+pub const WINDOW_REACH_HOURS: u64 = 24 * 9;
+pub const WINDOW_TICKETS: usize = 10_000;
+
 /// One ticket's account, as the snapshot carries it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TicketCost {
@@ -582,6 +615,52 @@ pub fn usd_corner(usd: f64) -> String {
         format!("${usd:.0}")
     } else {
         format!("${:.1}k", usd / 1000.0)
+    }
+}
+
+/// A card's cost corner for a period's cost (T-1894): blank with nothing
+/// counted; `$3` or `<$1` all priced; `$11+` (rounded down, never up) when
+/// some usage has no price; `?` when some has none and under $1 is priced.
+pub fn corner_word(c: &WindowCost) -> String {
+    if c.tokens == 0 {
+        String::new()
+    } else if c.unpriced == 0 {
+        usd_corner(c.usd)
+    } else if c.usd < 1.0 {
+        "?".into()
+    } else if c.usd < 1000.0 {
+        format!("${}+", c.usd.floor() as u64)
+    } else {
+        format!("${:.1}k+", (c.usd / 100.0).floor() / 10.0)
+    }
+}
+
+/// A period's cost as the ticket page says it (T-1894): the amount, and
+/// the unpriced part the page draws a step quieter. `nothing counted`;
+/// `$4.20`; `300k tokens unpriced`; `$11.80` + ` + 40k tokens unpriced`;
+/// `300k tokens unpriced + under 1¢` when the priced part is under a cent.
+pub fn page_words(c: &WindowCost) -> (String, Option<String>) {
+    if c.tokens == 0 {
+        ("nothing counted".into(), None)
+    } else if c.unpriced == 0 {
+        (usd_word(c.usd), None)
+    } else if c.unpriced >= c.tokens {
+        (format!("{} tokens unpriced", tokens_word(c.tokens)), None)
+    } else if c.usd < 0.005 {
+        (format!("{} tokens unpriced + under 1¢", tokens_word(c.unpriced)), None)
+    } else {
+        (usd_word(c.usd), Some(format!(" + {} tokens unpriced", tokens_word(c.unpriced))))
+    }
+}
+
+/// The page's all-time clause beside a period (T-1894), in a few cells:
+/// `$412.60`, `$412.59+` (rounded down to the cent) where some usage has
+/// no price, or the page's words where no dollar figure stands.
+pub fn total_word(c: &WindowCost) -> String {
+    if c.unpriced == 0 || c.usd < 0.005 || c.unpriced >= c.tokens {
+        page_words(c).0
+    } else {
+        format!("{}+", usd_word((c.usd * 100.0).floor() / 100.0))
     }
 }
 
@@ -870,6 +949,25 @@ mod tests {
         assert_eq!(usd_corner(4.4), "$4");
         assert_eq!(usd_corner(140.0), "$140");
         assert_eq!(usd_corner(1234.0), "$1.2k");
+        let w = |usd, tokens, unpriced| WindowCost { usd, tokens, unpriced };
+        assert_eq!(corner_word(&w(0., 0, 0)), "");
+        assert_eq!(corner_word(&w(3.2, 10, 0)), "$3");
+        assert_eq!(corner_word(&w(0.4, 10, 0)), "<$1");
+        assert_eq!(corner_word(&w(11.8, 10, 4)), "$11+", "never rounded up past the floor");
+        assert_eq!(corner_word(&w(1249., 10, 4)), "$1.2k+");
+        assert_eq!(corner_word(&w(0.4, 10, 4)), "?");
+        assert_eq!(corner_word(&w(0., 10, 10)), "?");
+        assert_eq!(page_words(&w(0., 0, 0)).0, "nothing counted");
+        assert_eq!(page_words(&w(3.2, 10, 0)).0, "$3.20");
+        assert_eq!(page_words(&w(0., 300_000, 300_000)).0, "300k tokens unpriced");
+        assert_eq!(page_words(&w(0.003, 300_010, 300_000)).0, "300k tokens unpriced + under 1¢");
+        assert_eq!(
+            page_words(&w(11.8, 340_000, 40_000)),
+            ("$11.80".into(), Some(" + 40k tokens unpriced".into()))
+        );
+        assert_eq!(total_word(&w(412.6, 10, 0)), "$412.60");
+        assert_eq!(total_word(&w(412.598, 10, 4)), "$412.59+");
+        assert_eq!(total_word(&w(0., 10, 10)), "10 tokens unpriced");
         assert_eq!(tokens_word(48_500), "48k");
         assert_eq!(tokens_word(1_900_000), "1.9M");
     }

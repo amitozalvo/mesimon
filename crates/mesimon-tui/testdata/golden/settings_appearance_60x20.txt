@@ -12,8 +12,8 @@
   │  New replies              ● on                       │
   │  Pull requests on cards   always                     │
   │  Card corner              ● age         ○ cost       │
+  │  Cost covers              all time                   │
   │  Agent screen             horizon                    │
-  │                                                      │
   │                                                      │
   │ this board only ∙ the columns side by side           │
   ╰──────────── jk select ∙ enter change ∙ esc sections ─╯

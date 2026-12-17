@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   7 tickets ∙ costs today
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    1
+
+   Decay treatments              ⠋ Fix OSC-11 detection  $3    ✓ Grapheme truncation    ?    z Painted accent bar
+                          T-1
+                                 ⠋ Adopt drawer import         x Flaky e2e on runner
+   Keymap validator
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ T-1 Decay treatments ∙ created >1y ago
+ cards show what their agents cost today ∙ an estimate at API prices for this session

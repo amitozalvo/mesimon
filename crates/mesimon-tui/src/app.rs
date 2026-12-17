@@ -3524,6 +3524,13 @@ pub struct App {
     /// unrelated save here.
     keep_awake_remote_seen: Option<bool>,
     keep_awake_remote_checked: Option<Instant>,
+    /// `cost_period` as `prefs.json` held it when this board last looked
+    /// (T-1894), so another open board's choice is taken up, never
+    /// overwritten by an unrelated save here.
+    cost_period_seen: Option<crate::prefs::CostPeriod>,
+    /// What the board knows of the chosen cost period (T-1894): the bound,
+    /// the last answer, and whether this daemon can count one at all.
+    pub(crate) periods: crate::cost::period::Periods,
     pub board_prefs: crate::prefs::BoardPrefs,
     pub board_prefs_path: Option<PathBuf>,
     pub board_prefs_write_barred: bool,
@@ -3881,6 +3888,8 @@ impl App {
             release_pref_checked: None,
             keep_awake_remote_seen: None,
             keep_awake_remote_checked: None,
+            cost_period_seen: None,
+            periods: Default::default(),
             board_prefs: Default::default(),
             board_prefs_path: None,
             board_prefs_write_barred: false,
@@ -6652,12 +6661,78 @@ impl App {
         true
     }
 
+    /// The chosen cost period's answer (T-1894), asked whenever what it
+    /// counts moves: the period or its first hour (the clock rolling over,
+    /// a jump after sleep, Week starts on), the tickets drawn, the
+    /// snapshot's costs or the connection. No input is needed: every tick
+    /// works the bound out again, once per clock hour.
+    fn poll_cost_period(&mut self) -> bool {
+        use crate::prefs::{CardCorner, CostPeriod};
+        let period = self.prefs.cost_period;
+        if self.prefs.card_corner != CardCorner::Cost || period == CostPeriod::All {
+            let drawn =
+                self.periods.counted(period) != CostPeriod::All || self.periods.unsupported();
+            self.periods.clear();
+            return drawn;
+        }
+        let now = (self.now)() / 1000;
+        let Some(from_hour) = self.periods.bound(self.clock, now, self.prefs.week_start, period)
+        else {
+            return false;
+        };
+        let mut tickets: Vec<ulid::Ulid> =
+            self.board.tickets.iter().filter(|t| !t.is_archived()).map(|t| t.id).collect();
+        if let Some(page) = self.ticket_page().filter(|p| !tickets.contains(p)) {
+            tickets.push(page);
+        }
+        let epoch = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.key_epoch.hash(&mut h);
+            for c in &self.costs {
+                (c.ticket, c.tokens).hash(&mut h);
+            }
+            h.finish()
+        };
+        let want = crate::cost::period::Want { period, from_hour, tickets, epoch };
+        if self.periods.settled(&want) {
+            return false;
+        }
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            want.hash(&mut h);
+            ReadKey::Windows(h.finish())
+        };
+        let command = Command::TicketCostWindows {
+            from_hours: vec![from_hour],
+            tickets: want.tickets.clone(),
+        };
+        let Some(answer) = self.background_read(key, command) else { return false };
+        let before = self.periods.clone();
+        self.periods.receive(want, answer);
+        if self.periods.unsupported() && !before.unsupported() {
+            // Said once, when this daemon first proves it cannot count a
+            // period; the title row's label keeps saying all time after.
+            let word = if period == CostPeriod::Week { "week" } else { "today" };
+            self.status = format!(
+                "costs count all time ∙ this daemon has no {word} yet ∙ U hands over to the new one"
+            );
+        }
+        let changed = before != self.periods;
+        if changed {
+            self.ctx_dirty();
+        }
+        changed
+    }
+
     /// Everything a tick does but wait for the terminal: the wire, the
     /// watches, the polls. The tour's practice board (T-763) is pumped by
     /// this alone, since the terminal is its board's and not its own.
     pub(crate) fn pump(&mut self) -> Result<bool> {
         let mut dirty = self.poll_image_paste();
         dirty |= self.poll_cost();
+        dirty |= self.poll_cost_period();
         dirty |= self.poll_focus();
         dirty |= self.poll_acknowledgements()?;
         dirty |= self.poll_submission()?;
@@ -6685,10 +6760,9 @@ impl App {
         {
             dirty = true;
         }
-        if self.keep_awake_remote_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
-            && self.reconcile_keep_awake_remote()
-        {
-            dirty = true;
+        if self.keep_awake_remote_checked.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+            dirty |= self.reconcile_keep_awake_remote();
+            dirty |= self.reconcile_cost_period();
         }
         if self.release.tick() {
             if let Some(note) = self.release.take_note() {
@@ -9623,6 +9697,7 @@ impl App {
         // before this write carries the whole document back (T-946, T-1527).
         self.reconcile_release_channel();
         self.reconcile_keep_awake_remote();
+        self.reconcile_cost_period();
         set(&mut self.machine_prefs);
         self.resolve_prefs();
         self.after_pref_change();
@@ -9749,6 +9824,32 @@ impl App {
         }
     }
 
+    /// Record the loaded `cost_period` as last seen on disk (T-1894).
+    pub(crate) fn seed_cost_period_seen(&mut self) {
+        if self.prefs_path.is_some() {
+            self.cost_period_seen = Some(self.machine_prefs.cost_period);
+        }
+    }
+
+    /// Take up a `cost_period` another open board saved since this one
+    /// looked (T-1894): before any save here, which writes the whole
+    /// document, and on the tick, so both boards draw the same period.
+    pub(crate) fn reconcile_cost_period(&mut self) -> bool {
+        let Some(path) = self.prefs_path.as_ref() else { return false };
+        let Some(disk) = crate::prefs::saved_cost_period(path) else { return false };
+        if self.cost_period_seen == Some(disk) {
+            return false;
+        }
+        self.cost_period_seen = Some(disk);
+        if self.machine_prefs.cost_period == disk {
+            return false;
+        }
+        self.machine_prefs.cost_period = disk;
+        self.resolve_prefs();
+        self.ctx_dirty();
+        true
+    }
+
     /// Before a download replaces this binary (T-946): the record a
     /// promotion needs is saved, by `mesimon update`'s writer, and the
     /// channel this board follows is the one on disk. Otherwise the offer
@@ -9842,6 +9943,7 @@ impl App {
         }
         if saved.is_ok() && self.prefs_path.is_some() {
             self.keep_awake_remote_seen = Some(self.machine_prefs.keep_awake_remote);
+            self.cost_period_seen = Some(self.machine_prefs.cost_period);
         }
         saved
     }
@@ -9977,19 +10079,44 @@ impl App {
     /// estimated cost while `$` has the corner on cost, or `?` when
     /// only tokens are known; `None` while the corner shows the age.
     pub(crate) fn card_corner(&self, ticket: ulid::Ulid) -> Option<String> {
-        (self.prefs.card_corner == crate::prefs::CardCorner::Cost).then(|| {
-            self.cost_of(ticket)
-                .map(|cost| {
-                    if cost.usd > 0.0 {
-                        mesimon_core::cost::usd_corner(cost.usd)
-                    } else if cost.unpriced > 0 {
-                        "?".into()
-                    } else {
-                        String::new()
-                    }
-                })
-                .unwrap_or_default()
-        })
+        (self.prefs.card_corner == crate::prefs::CardCorner::Cost)
+            .then(|| mesimon_core::cost::corner_word(&self.period_cost(ticket)))
+    }
+
+    /// The period the cost corner and the page count now (T-1894): the
+    /// chosen one once its answer is in, else all time.
+    pub(crate) fn cost_counted(&self) -> crate::prefs::CostPeriod {
+        self.periods.counted(self.prefs.cost_period)
+    }
+
+    /// The board's period label (T-1894), shown while the corner shows a
+    /// cost and a period other than all time is chosen: the period drawn,
+    /// or all time where the answer is not in or the daemon cannot count.
+    pub(crate) fn cost_label(&self) -> Option<&'static str> {
+        (self.prefs.card_corner == crate::prefs::CardCorner::Cost
+            && self.prefs.cost_period != crate::prefs::CostPeriod::All)
+            .then(|| self.cost_counted().name())
+    }
+
+    /// Where the chosen period begins in local time when that is not
+    /// midnight (T-1894): `00:30` in a half-hour zone, whose day turns with
+    /// the first whole UTC hour after it. Worked out from the bound itself.
+    fn cost_since(&self) -> Option<String> {
+        if self.cost_counted() == crate::prefs::CostPeriod::All {
+            return None;
+        }
+        let t = (self.clock)(self.periods.from_hour()? * 3600)?;
+        (t.hour != 0 || t.min != 0).then(|| format!("{:02}:{:02}", t.hour, t.min))
+    }
+
+    /// One ticket's cost in the drawn period (T-1894); all time is the
+    /// account the snapshot (or an archived page's read) carries.
+    pub(crate) fn period_cost(&self, ticket: ulid::Ulid) -> mesimon_core::cost::WindowCost {
+        if self.cost_counted() == crate::prefs::CostPeriod::All {
+            self.cost_of(ticket).map(mesimon_core::cost::WindowCost::of).unwrap_or_default()
+        } else {
+            self.periods.cost(ticket)
+        }
     }
 
     pub(crate) fn cost_windows(&self) -> Option<mesimon_core::cost::BoardCost> {
@@ -12331,6 +12458,9 @@ impl App {
             usage_agy: self.prefs.usage_agy,
             usage_reading: !self.usage.reading.is_empty(),
             card_cost: self.prefs.card_corner == crate::prefs::CardCorner::Cost,
+            cost_period_word: self.prefs.cost_period.key(),
+            cost_since: self.cost_since(),
+            cost_period_unsupported: self.periods.unsupported(),
             board_table: self.table_view(),
             summary_word: self.prefs.summary.key(),
             cost_view: match &self.mode {
@@ -13140,12 +13270,29 @@ impl App {
             Verb::CardCorner => {
                 let v = self.prefs.card_corner.next();
                 let word = match v {
-                    crate::prefs::CardCorner::Cost => {
-                        "cards show what their agents cost ∙ an estimate at API prices"
-                    }
+                    crate::prefs::CardCorner::Cost => match self.prefs.cost_period {
+                        crate::prefs::CostPeriod::All => {
+                            "cards show what their agents cost ∙ an estimate at API prices"
+                        }
+                        crate::prefs::CostPeriod::Today => {
+                            "cards show what their agents cost today ∙ an estimate at API prices"
+                        }
+                        crate::prefs::CostPeriod::Week => {
+                            "cards show what their agents cost this week ∙ an estimate at API prices"
+                        }
+                    },
                     crate::prefs::CardCorner::Age => "cards show how long they have sat",
                 };
                 self.set_pref(word, |p| p.card_corner = v);
+            }
+            Verb::CostCovers => {
+                let v = self.prefs.cost_period.next();
+                let word = match v {
+                    crate::prefs::CostPeriod::All => "costs count all time",
+                    crate::prefs::CostPeriod::Today => "costs count today",
+                    crate::prefs::CostPeriod::Week => "costs count this week",
+                };
+                self.set_pref(word, |p| p.cost_period = v);
             }
             Verb::SummaryShow => {
                 let v = self.prefs.summary.next();
@@ -24945,6 +25092,7 @@ mod tests {
                     command,
                     Command::ReadNote { .. }
                         | Command::TicketCostHistory { .. }
+                        | Command::TicketCostWindows { .. }
                         | Command::ArchivedTickets
                         | Command::ResolveTicketKeys { .. }
                         | Command::TicketSessions { .. }
@@ -25058,6 +25206,105 @@ mod tests {
             assert_eq!(app.prefs.card_corner, corner);
             assert_eq!(hold.borrow().asks, 4);
         }
+    }
+
+    /// The chosen cost period (T-1894) on the board's own pump: asked once,
+    /// drawn from one answer, asked again at the clock's rollover with no
+    /// key pressed, a stale answer dropped, and an older daemon labelled.
+    #[test]
+    fn a_cost_period_rolls_over_on_its_own_and_drops_a_stale_answer() {
+        use crate::prefs::{CardCorner, CostPeriod};
+        use mesimon_core::cost::{TicketCost, TicketWindows, WindowCost};
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        static NOW_MS: AtomicU64 = AtomicU64::new(0);
+        // Thu 17 Dec 2026 23:50 UTC; the board's clock is UTC.
+        let day = mesimon_core::usage::days_from_civil(2026, 12, 17) as u64;
+        let midnight = (day + 1) * 86_400;
+        NOW_MS.store((midnight - 600) * 1000, SeqCst);
+        let mut app = app_three_columns();
+        app.now = || NOW_MS.load(SeqCst);
+        app.clock = |s| Some(mesimon_core::usage::utc_of(s));
+        app.costs = vec![TicketCost {
+            ticket: ulid::Ulid(1),
+            usd: 12.1,
+            tokens: 900,
+            ..Default::default()
+        }];
+        app.prefs.card_corner = CardCorner::Cost;
+        app.prefs.cost_period = CostPeriod::Today;
+        let hold = hold_background(&mut app);
+        let windows = |from: u64, usd: f64| -> Result<Response> {
+            Ok(Response::CostWindows {
+                from_hours: vec![from],
+                rows: vec![TicketWindows {
+                    ticket: ulid::Ulid(1),
+                    windows: vec![WindowCost { usd, tokens: 10, unpriced: 0 }],
+                }],
+            })
+        };
+        let draw = |app: &App| {
+            let mut t =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
+            t.draw(|f| crate::ui::draw(f, app)).unwrap();
+            t.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>()
+        };
+
+        // Before the answer: all time, said so.
+        app.pump().unwrap();
+        assert_eq!(hold.borrow().asks, 1);
+        assert_eq!(app.cost_label(), Some("all time"));
+        assert_eq!(app.card_corner(ulid::Ulid(1)).as_deref(), Some("$12"));
+        assert!(draw(&app).contains("∙ costs all time"));
+        let today = day * 24;
+        hold.borrow_mut().replies.front_mut().unwrap().0 = windows(today, 3.2);
+        release(&hold);
+        assert!(app.pump().unwrap());
+        assert_eq!(app.cost_label(), Some("today"));
+        assert_eq!(app.card_corner(ulid::Ulid(1)).as_deref(), Some("$3"));
+        assert_eq!(app.card_corner(ulid::Ulid(2)).as_deref(), Some(""), "nothing counted: blank");
+        assert!(draw(&app).contains("∙ costs today"));
+        app.pump().unwrap();
+        assert_eq!(hold.borrow().asks, 1, "a settled period is not asked again");
+
+        // Midnight passes with no key pressed: the pump asks the new day.
+        NOW_MS.store((midnight + 60) * 1000, SeqCst);
+        app.pump().unwrap();
+        assert_eq!(hold.borrow().asks, 2);
+        // Yesterday's bounds answering now are stale and change nothing.
+        hold.borrow_mut().replies.front_mut().unwrap().0 = windows(today, 9.0);
+        release(&hold);
+        app.pump().unwrap();
+        assert_eq!(app.card_corner(ulid::Ulid(1)).as_deref(), Some("$3"));
+        if hold.borrow().replies.is_empty() {
+            app.pump().unwrap();
+        }
+        hold.borrow_mut().replies.front_mut().unwrap().0 = windows(today + 24, 0.4);
+        release(&hold);
+        assert!(app.pump().unwrap());
+        assert_eq!(app.card_corner(ulid::Ulid(1)).as_deref(), Some("<$1"));
+
+        // A daemon from before T-1894 refuses the command as unknown.
+        app.prefs.cost_period = CostPeriod::Week;
+        app.pump().unwrap();
+        hold.borrow_mut().replies.front_mut().unwrap().0 = Ok(Response::Err {
+            message: "bad envelope: unknown variant `ticket_cost_windows`".into(),
+        });
+        release(&hold);
+        assert!(app.pump().unwrap());
+        assert_eq!(app.cost_label(), Some("all time"));
+        assert_eq!(app.card_corner(ulid::Ulid(1)).as_deref(), Some("$12"));
+        assert_eq!(
+            app.status,
+            "costs count all time ∙ this daemon has no week yet ∙ U hands over to the new one"
+        );
+
+        // Age mode, or all time chosen: nothing asked, no label.
+        app.prefs.card_corner = CardCorner::Age;
+        let asks = hold.borrow().asks;
+        app.pump().unwrap();
+        assert_eq!(hold.borrow().asks, asks);
+        assert_eq!(app.cost_label(), None);
+        assert!(!draw(&app).contains("∙ costs "));
     }
 
     fn hold_background(app: &mut App) -> std::rc::Rc<std::cell::RefCell<Hold>> {
@@ -39281,6 +39528,43 @@ mod tests {
         app.control.awake = Some(RemoteAwake::PowerUnknown);
         let (_, unknown_detail, _) = app.sharing_words(&SharingRow::ControlAwake, false);
         assert!(unknown_detail.contains("power source unknown"), "{unknown_detail}");
+    }
+
+    /// Two open boards sharing `prefs.json` (T-1894): a period chosen in
+    /// one is taken up by the other, never written over by its next save.
+    #[test]
+    fn two_open_boards_keep_one_cost_period() {
+        use crate::prefs::CostPeriod;
+        let dir = std::env::temp_dir().join(format!("msmn-cost-period-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        crate::prefs::save(&path, &crate::prefs::Prefs::default()).unwrap();
+        let make_board = |p: &std::path::Path| {
+            let mut app = app_three_columns();
+            app.machine_prefs = crate::prefs::load(p).prefs;
+            app.prefs_path = Some(p.to_path_buf());
+            app.seed_cost_period_seen();
+            app.resolve_prefs();
+            app
+        };
+        let mut a = make_board(&path);
+        let mut b = make_board(&path);
+        let ctx = a.ctx();
+        a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert_eq!(a.prefs.cost_period, CostPeriod::Today);
+        assert_eq!(crate::prefs::saved_cost_period(&path), Some(CostPeriod::Today));
+        let ctx = b.ctx();
+        b.dispatch(Verb::Mouse, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert_eq!(crate::prefs::saved_cost_period(&path), Some(CostPeriod::Today));
+        assert_eq!(b.prefs.cost_period, CostPeriod::Today, "B takes up A's choice");
+        // And with no save of its own, on the tick's look.
+        let ctx = a.ctx();
+        a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert!(b.reconcile_cost_period());
+        assert_eq!(b.prefs.cost_period, CostPeriod::Week);
+        assert!(!b.reconcile_cost_period(), "an unchanged file changes nothing");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Two open boards sharing `prefs.json` (T-1527): toggling an unrelated

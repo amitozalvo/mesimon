@@ -13,6 +13,7 @@ use mesimon_core::{
 use std::sync::Arc;
 use ulid::Ulid;
 mod calendar;
+pub(crate) mod period;
 
 pub type Zone = fn(u64) -> Option<LocalTime>;
 pub(crate) const MONTHS: [&str; 12] =
