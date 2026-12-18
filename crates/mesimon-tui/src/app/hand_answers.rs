@@ -11,7 +11,7 @@ use mesimon_core::person_hand::{AnswerInput, OpenHand};
 use ulid::Ulid;
 
 /// A note is one line of at most this many bytes, the daemon's cap.
-pub(crate) const NOTE_MAX: usize = 512;
+pub(crate) const NOTE_MAX: usize = mesimon_core::person_hand::ANSWER_NOTE_MAX_BYTES;
 /// A written answer or a question back, the daemon's cap.
 pub(crate) const ANSWER_MAX: usize = 8192;
 /// What a step report says, the daemon's exact words.
@@ -1147,7 +1147,12 @@ impl App {
         let note = sh.note_edit.is_some();
         if let Some(buf) = sh.typing() {
             if note {
-                buf.paste(text);
+                if buf.paste(text).trimmed {
+                    self.status = format!(
+                        "paste trimmed ∙ a note holds at most {}",
+                        super::limit_words(NOTE_MAX)
+                    );
+                }
             } else {
                 buf.paste_lines(text);
             }

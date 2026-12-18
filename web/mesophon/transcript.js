@@ -9,7 +9,7 @@ import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
 import { keepAtEnd, resizeScroll, unheardScroll } from "./viewport.js";
 import { startLine } from "./lists.js";
 import { drawsAttention } from "./dialogs.js";
-import { ANSWER_MAX_BYTES, ByteCount, LINE_NOTE_MAX_BYTES, LineField, oneLine, overBytes } from "./fields.js";
+import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
@@ -774,12 +774,13 @@ function Decision({ store, ticket, hand, questionShown }) {
   const report = mode === "done" && draft.report;
   const label = mode === "clarify" ? `Ask ${hand.asker}` : "Your answer";
   const field = draft?.words?.[mode] || "";
-  const wordsSent = field.trim() ? field : "";
+  const wordsSent = field.trim() ? answerLines(field) : "";
   const wordsOver = overBytes(wordsSent, ANSWER_MAX_BYTES);
   // The note as sendDecision sends it: none when blank, else one line.
+  const maxNote = noteLimit(store.decisionConnection(ticket));
   const noteLine = oneLine(draft?.note);
   const noteSent = noteLine.trim() ? noteLine : "";
-  const noteOver = overBytes(noteSent, LINE_NOTE_MAX_BYTES);
+  const noteOver = overBytes(noteSent, maxNote);
   // `press`: the button's own action id, so a press that began on it still
   // acts when a connection check draws the editor anew (T-1900, app.js);
   // unique within the hand.
@@ -855,7 +856,7 @@ function Decision({ store, ticket, hand, questionShown }) {
           onInput=${value => { draft.note = value; draft.operation = undefined; draft.error = ""; store.emit(); }} />
           <button class="btn btn-pri" type="button" disabled=${!current||draft.pending||noteOver} data-press="send"
             onClick=${()=>store.sendDecision(ticket,hand)}>Send</button>
-          <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${LINE_NOTE_MAX_BYTES} /></div>
+          <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${maxNote} /></div>
         </section>`}
       ${current && draft.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
       ${(draft.loading || draft.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft.error || (draft.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}

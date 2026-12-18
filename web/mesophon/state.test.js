@@ -2423,6 +2423,15 @@ function handStore(t) {
   return { store, emits };
 }
 
+test("byte counts use what a hand sends, keeping written line breaks", async () => {
+  const { oneLine, answerLines, byteCount } = await import("./fields.js");
+  for (const br of ["\r\n", "\n", "\r"]) {
+    assert.equal(oneLine("A" + br + "B\tC"), "A B C");
+    assert.equal(answerLines("A" + br + "B\tC"), "A\nB C");
+  }
+  assert.equal(byteCount(oneLine("A\u2028B\u2029C")), 5);
+});
+
 test("decision reads, drafts, receipts and sends stay with the projecting computer", () => {
   const { store } = handStore();
   const requests = [];
@@ -2449,6 +2458,12 @@ test("decision reads, drafts, receipts and sends stay with the projecting comput
   assert.equal(requests.length, 1);
   assert.equal(store.handDraft({ ...ticket, hand_board: "other" }, hand), undefined);
   route = host;
+  store.connection.features.push("answer_notes_2048");
+  draft.note = "a".repeat(513);
+  store.sendDecision(ticket, hand);
+  assert.equal(requests.length, 1, "another computer cannot raise this holder's limit");
+  assert.match(draft.error, /512 bytes/);
+  draft.note = "Run it twice.";
   store.sendDecision(ticket, hand);
   store.sendDecision(ticket, hand);
   assert.equal(requests.length, 2);

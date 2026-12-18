@@ -7273,7 +7273,7 @@ a.set-row {
   flex: 1;
   min-width: 0;
 }
-/* The footer gives way after the changes do: on a short screen with the
+/* The grouped footer gives way after the changes do: on a short screen with the
    keyboard up its notice and note scroll (shown at their foot while the note
    is written), and the answers stay pinned at its foot (T-1887 review). */
 .proposal-actions {
@@ -7283,10 +7283,12 @@ a.set-row {
   overflow-y: auto;
   gap: 8px;
 }
-.proposal-answers {
-  position: sticky;
-  bottom: 0;
-  background: var(--s1);
+/* The changes list gives up space first. Keep the plain sheet’s note,
+   count and buttons together, including the keystroke that adds a row. */
+.proposal-actions.proposal-plain {
+  flex: none;
+  max-height: none;
+  overflow: visible;
 }
 .proposal-action-row {
   display: flex;
@@ -7371,8 +7373,16 @@ a.set-row {
     max-height: calc(var(--viewport-height, 100dvh) - 8px);
     margin: 8px 0 0;
   }
-  :root[data-keyboard="up"] .proposal-actions {
+  :root[data-keyboard="up"] .proposal-actions:not(.proposal-plain) {
     max-height: 46%;
+  }
+  :root[data-keyboard="up"] .proposal-sheet:has(.proposal-plain) {
+    .proposal-head { padding-top: 0; align-items: center; }
+    .proposal-sub { display: none; }
+    .proposal-title h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .proposal-body { padding-block: 0; }
+    .proposal-plain { gap: 4px; padding-block: 4px; }
+    .proposal-answers .btn { padding-inline: 8px; }
   }
 }
 

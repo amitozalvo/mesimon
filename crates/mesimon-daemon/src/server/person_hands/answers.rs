@@ -654,7 +654,10 @@ impl Daemon {
                 (None, ..) | (Some(_), "answer", "decision") | (Some(_), "done", "step") => {}
                 _ => return error("a note goes only with a chosen option or a step report"),
             }
-            if a.note.as_deref().is_some_and(|n| !valid_words(n, 512) || n.contains('\n')) {
+            if a.note.as_deref().is_some_and(|n| {
+                !valid_words(n, mesimon_core::person_hand::ANSWER_NOTE_MAX_BYTES)
+                    || n.contains(['\n', '\u{2028}', '\u{2029}'])
+            }) {
                 return error("a note is one readable line");
             }
             if command_input(&a.text) {

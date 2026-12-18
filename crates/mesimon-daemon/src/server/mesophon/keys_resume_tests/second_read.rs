@@ -850,6 +850,56 @@ fn a_renewed_proposal_is_decided_from_the_phone_at_its_new_revision() {
 }
 
 #[test]
+fn answer_note_limit_on_paired_apply_and_reject() {
+    for note in ["a".repeat(2048), "ש".repeat(1024)] {
+        for op in ["apply_proposal", "reject_proposal"] {
+            let (dir, mut d, rx, t, s) = bed(true);
+            d.machine_tiers =
+                crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+            d.board.crown = Some(t);
+            store::save_columns(&d.paths, &d.board).unwrap();
+            let mut phone = Phone::connect(&mut d);
+            let seen = d.setup_stamp();
+            let r = d.handle_agent(
+                s,
+                mesimon_core::command::Command::AgentProposeChange {
+                    reason: "A QA lane".into(),
+                    why: "Verify releases.".into(),
+                    changes: vec![json!({"column":"QA","add":{"after":"REVIEW"}})],
+                    seen: Some(seen),
+                    id: None,
+                },
+            );
+            let Response::AgentProposed { id, revision, .. } = r else { panic!("{r:?}") };
+            let read = phone.send(&mut d, json!({"op":"proposal","ticket":t,"hand":id}));
+            let sheet = &read["sheet"];
+            let mut send = |n: &str| {
+                let mut body = json!({"op":op,"ticket":t,"hand":id,"revision":revision,
+                    "digest":sheet["digest"],"note":n,"operation":uuid::Uuid::new_v4()});
+                if op == "apply_proposal" {
+                    body["review_stamp"] = sheet["review_stamp"].clone();
+                    body["keep"] = sheet["keep"].clone();
+                }
+                let seq = phone.submit(&mut d, body.clone());
+                while !d.session_saves.idle() {
+                    if let Ok(Msg::SessionsSaved(result)) = rx.recv_timeout(Duration::from_secs(5))
+                    {
+                        d.sessions_saved(result);
+                    }
+                }
+                phone.receive(seq, &body)
+            };
+            let refused = send(&format!("{note}x"));
+            assert_eq!(refused["result"], "rejected", "{refused}");
+            assert!(refused["message"].as_str().unwrap().contains("one readable line"));
+            let receipt = send(&note);
+            assert_eq!(receipt["summary"]["note"], note, "{receipt}");
+            assert_eq!(d.board.column("QA").is_some(), op == "apply_proposal");
+        }
+    }
+}
+
+#[test]
 fn paired_phone_can_reask_a_cleared_proposal_and_lower_a_stranded_one() {
     let (dir, mut d, _rx, t, s) = bed(true);
     d.machine_tiers =

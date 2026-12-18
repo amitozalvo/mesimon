@@ -8227,7 +8227,8 @@ function proposalFixture() {
 
 // The decidable proposals of T-1755 on a paired page: p1 and p2, both
 // plain unless `fixture.groupedSheet` (run inside the page).
-const decidableProposals = () => {
+const decidableProposals = (large = false) => {
+      if (large) fixture.features.push("answer_notes_2048");
       fixture.features.push("notes", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1");
       fixture.hasCrownDocs = true;
       fixture.proposalWrites = [];
@@ -8427,13 +8428,13 @@ const decidableProposals = () => {
 // The grouped footer's two notes (T-1887 review): each over-limit note
 // holds only its own answer, stays open while it is written, and "+ Note"
 // says what is shown.
-async function groupedNoteWalk(context, engineName, size) {
+async function groupedNoteWalk(context, engineName, size, max) {
   const page = await context.newPage();
   try {
     await page.goto(origin);
     // The context's first page paired this browser already.
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
-    await page.evaluate(decidableProposals);
+    await page.evaluate(decidableProposals, max === 2048);
     await page.evaluate(() => { fixture.groupedSheet = true; });
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
     const row = page.locator('#chat [data-hand="p1"]');
@@ -8446,23 +8447,24 @@ async function groupedNoteWalk(context, engineName, size) {
     await apply.waitFor();
     await applyNote.click();
     const applyField = sheet.getByLabel("Note for Apply");
-    await applyField.fill("y".repeat(560));
-    await sheet.locator(".field-bytes").getByText("560 of 512 bytes · 48 over", { exact: true }).waitFor();
+    const n = x => x.toLocaleString("en-US");
+    await applyField.fill("y".repeat(max + 48));
+    await sheet.locator(".field-bytes").getByText(`${n(max + 48)} of ${n(max)} bytes · 48 over`, { exact: true }).waitFor();
     assert(await apply.isDisabled(), "an over-limit Apply note holds Apply");
     assert(!await reject.isDisabled(), "and only Apply");
     assert.deepEqual([await applyNote.getAttribute("aria-expanded"), await applyNote.isDisabled()], ["true", true],
       "an over-limit note cannot be folded away");
     for (const control of [sheet.locator(".field-bytes"), apply, reject]) assert(await inView(control, "#proposal-sheet"));
-    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-grouped-over.png`) });
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-grouped-over-${max}.png`) });
     // Open the Reject note and fold it again: the Apply note still holds
     // words, so it stays open as it shrinks back under the limit.
     await rejectNote.click();
     await rejectNote.click();
-    await applyField.fill("y".repeat(512));
-    await sheet.locator(".field-bytes").getByText("512 of 512 bytes", { exact: true }).waitFor();
+    await applyField.fill("y".repeat(max));
+    await sheet.locator(".field-bytes").getByText(`${n(max)} of ${n(max)} bytes`, { exact: true }).waitFor();
     assert(await applyField.isVisible(), "the Apply note stays open after the Reject note folds");
     assert.equal(await applyNote.getAttribute("aria-expanded"), "true");
-    await applyField.fill("y".repeat(560));
+    await applyField.fill("y".repeat(max + 48));
     // The Reject note opened beside it; the Apply note, written shorter, stays.
     await rejectNote.click();
     await sheet.getByLabel("Note for Reject").waitFor();
@@ -8472,15 +8474,66 @@ async function groupedNoteWalk(context, engineName, size) {
     assert.equal(await applyNote.getAttribute("aria-expanded"), "true");
     await rejectNote.click();
     const rejectField = sheet.getByLabel("Note for Reject");
-    await rejectField.fill("z".repeat(512) + " ");
-    await sheet.locator(".field-bytes").getByText("512 of 512 bytes", { exact: true }).waitFor();
+    await rejectField.fill("z".repeat(max) + " ");
+    await sheet.locator(".field-bytes").getByText(`${n(max)} of ${n(max)} bytes`, { exact: true }).waitFor();
     assert(!await reject.isDisabled(), "a trailing space is not sent");
-    await rejectField.fill("z".repeat(513));
-    await sheet.locator(".field-bytes").getByText("513 of 512 bytes · 1 over", { exact: true }).waitFor();
+    await rejectField.fill("z".repeat(max + 1));
+    await sheet.locator(".field-bytes").getByText(`${n(max + 1)} of ${n(max)} bytes · 1 over`, { exact: true }).waitFor();
     assert(await reject.isDisabled(), "an over-limit Reject note holds Reject");
     assert(!await apply.isDisabled(), "and only Reject");
     assert(await inView(reject, "#proposal-sheet"));
   } finally { await page.close(); }
+}
+
+// Check both edges against the footer clip before any scroll or button click.
+async function shortProposal(page, sheet, max, blocked) {
+  const note = sheet.locator(".proposal-note-field textarea");
+  const count = sheet.locator(".field-bytes");
+  const keyboard = h => page.evaluate(h => {
+    visualViewport.height = h;
+    visualViewport.dispatchEvent(new Event("resize"));
+  }, h);
+  const n = x => x.toLocaleString("en-US");
+  for (const [width, height, shown] of [[320,568,280], [375,667,310], [390,568,235], [393,851,430]]) {
+    await page.setViewportSize({width, height});
+    await note.fill("");
+    await note.focus();
+    await keyboard(shown);
+    await until(page, () => document.documentElement.dataset.keyboard === "up");
+    const near = Math.ceil(max * 0.8);
+    for (const bytes of [near - 1, near, max, max + 1, max + 48]) {
+      if (bytes === max + 1) await page.keyboard.type("W");
+      else await note.fill("W".repeat(bytes));
+      const at = `${width}×${height} showing ${shown}, blocked=${blocked}, bytes=${bytes}`;
+      const over = bytes > max;
+      if (bytes >= near) {
+        const label = `${n(bytes)} of ${n(max)} bytes` + (over ? ` · ${bytes - max} over` : "");
+        await count.getByText(label, {exact:true}).waitFor();
+      } else assert.equal(await count.count(), 0);
+      await page.waitForTimeout(120);
+      for (const el of bytes >= near ? [note, count] : [note]) {
+        assert(await inView(el, ".proposal-actions"), at + " inside footer " + el);
+        assert(await inView(el, "#proposal-sheet"), at + " inside dialog " + el);
+      }
+      if (bytes === max || bytes === max + 1) {
+        const end = await note.evaluate(el => ({
+          caret: document.activeElement === el && el.selectionEnd === el.value.length,
+          below: el.scrollHeight - el.scrollTop - el.clientHeight,
+          padding: parseFloat(getComputedStyle(el).paddingBottom),
+          line: parseFloat(getComputedStyle(el).lineHeight),
+        }));
+        assert(end.caret && end.below <= end.padding + 1, at + " last typed line visible " + JSON.stringify(end));
+      }
+      for (const name of ["Approve", "Reject", "Clarify…"]) {
+        const button = sheet.getByRole("button", {name, exact:true});
+        assert(await inView(button, "#proposal-sheet"), at + " " + name);
+        assert.equal(await button.isDisabled(), name !== "Clarify…" && (over || (blocked && name === "Approve")), at + " " + name);
+      }
+    }
+    await keyboard(height);
+    await until(page, () => !document.documentElement.dataset.keyboard);
+  }
+  await page.setViewportSize(viewports.phone);
 }
 
 async function proposalFlow(browser, engineName, size, viewport) {
@@ -8541,7 +8594,28 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.equal(await page.evaluate(() => fixture.edits.length), 0, "nothing was sent to change the board");
 
     // ---- Slice 3 (T-1755): decidable proposal_decisions_v1 flow (phone + desktop) ----
-    await groupedNoteWalk(page.context(), engineName, size);
+    for (const max of [512, 2048]) await groupedNoteWalk(page.context(), engineName, size, max);
+    const large = await context.newPage();
+    try {
+      await large.goto(origin);
+      const card = large.locator('.ticket[data-id="ticket-0"]').first();
+      await card.waitFor();
+      await large.evaluate(decidableProposals, true);
+      await card.click();
+      for (const id of ["p1", "p2"]) {
+        await large.locator('#chat [data-hand="' + id + '"]').getByRole("button", {name:"Review proposal", exact:true}).click();
+        const dialog = large.locator("#proposal-sheet[open]");
+        const field = dialog.locator(".proposal-note-field textarea");
+        await atLimit(dialog, field, 2048, "Reject");
+        if (size === "phone") await shortProposal(large, dialog, 2048, id === "p2");
+        const text = "ש".repeat(1024);
+        await field.fill(text);
+        const op = id === "p1" ? "Approve" : "Reject";
+        await dialog.getByRole("button", {name:op, exact:true}).click();
+        await dialog.waitFor({state:"hidden"});
+        assert.equal(await large.evaluate(() => fixture.proposalWrites.at(-1).note), text);
+      }
+    } finally { await large.close(); }
     await page.evaluate(decidableProposals);
 
     await until(page, () => {
@@ -8619,6 +8693,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
 
     // One note, sent with either answer; on a phone it and Approve stay above the keyboard.
     const note = sheet.getByLabel("Note to claude (optional), sent with your answer");
+    if (size === "phone") await shortProposal(page, sheet, 512, false);
     // Past its 512 bytes the note holds both answers and says by how much
     // (T-1887); Hebrew is two bytes a letter.
     await note.fill("ש".repeat(300));
@@ -8728,35 +8803,12 @@ async function proposalFlow(browser, engineName, size, viewport) {
     assert.match(await sheet.locator(".proposal-blocked").innerText(), /The board changed since claude proposed this\./);
     assert(await sheet.getByRole("button", { name: "Approve", exact: true }).isDisabled());
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-blocked.png`) });
-    if (size === "phone") {
-      // A short phone with the keyboard up, the notice present: whatever the
-      // note's length, both answers stay where a finger reaches them, and the
-      // notice and the note give way (T-1887 review, round 2).
-      const blockedNote = sheet.getByLabel("Note to claude (optional), sent with your answer");
-      const keyboard = (h) => page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
-      for (const [width, height, shown] of [[375, 667, 310], [320, 568, 280]]) {
-        await page.setViewportSize({ width, height });
-        await blockedNote.focus();
-        await keyboard(shown);
-        await until(page, () => document.documentElement.dataset.keyboard === "up");
-        for (const n of [409, 410, 512, 560]) {
-          await blockedNote.fill("W".repeat(n));
-          await page.waitForTimeout(150);
-          for (const name of ["Approve", "Reject"]) {
-            const button = sheet.getByRole("button", { name, exact: true });
-            assert(await inView(button, "#proposal-sheet"), `${width}×${height}, ${shown} shown, ${n} bytes: ${name} in reach`);
-          }
-        }
-        await page.screenshot({ path: path.join(output, `${engineName}-${width}x${height}-proposal-short-keyboard.png`), clip: { x: 0, y: 0, width, height: shown } });
-        await keyboard(height);
-        await until(page, () => !document.documentElement.dataset.keyboard);
-      }
-      await page.setViewportSize(viewports.phone);
-    }
+    if (size === "phone") await shortProposal(page, sheet, 512, true);
     await sheet.getByLabel("Note to claude (optional), sent with your answer").fill("Covered by first lane");
     const clarify = sheet.getByRole("button", { name: "Clarify…", exact: true });
     await clarify.click();
-    await sheet.getByLabel("Ask claude").fill("Why this rule?");
+    await atLimit(sheet, sheet.getByLabel("Ask claude"), 8192, "Send question");
+    await sheet.getByLabel("Ask claude").fill("Why\tthis rule?");
     await sheet.getByRole("button", { name: "Back", exact: true }).click();
     assert.equal(await sheet.locator(".proposal-note-field textarea").inputValue(), "Covered by first lane");
     await clarify.click();
@@ -9675,6 +9727,34 @@ async function inView(locator, box) {
   }, box);
 }
 
+async function fullNoteWalk(context) {
+  const page = await context.newPage();
+  try {
+    await page.goto(origin + "/?answer=step&pill&large-note");
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    for (const id of ["lane", "reviewer"]) {
+      const row = page.locator('#chat [data-hand="' + id + '"]');
+      await row.getByRole("button", {name:"Answer",exact:true}).click();
+      if (id === "lane") await row.getByRole("radio").first().check();
+      else await row.getByRole("button", {name:"I’ve done it",exact:true}).click();
+      const note = row.getByRole("textbox", {name:"Optional note"});
+      await atLimit(row, note, 2048, "Send");
+      const prefix = id === "lane" ? "ש".repeat(1022) + "x" : "x".repeat(2045);
+      await note.fill(prefix);
+      await page.keyboard.insertText("A\r\nB");
+      await row.getByText("2,048 of 2,048 bytes", {exact:true}).waitFor();
+      await row.getByRole("button", {name:"Send",exact:true}).click();
+      const receipt = row.locator(".hand-receipt").getByText(prefix + "A B", {exact:true});
+      await receipt.waitFor();
+      assert(await receipt.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "note wraps within receipt");
+      assert.equal(await page.evaluate(() => fixture.handWrites.at(-1).input.note), prefix + "A B");
+    }
+  } finally { await page.close(); }
+}
+
 // A decision's note is one line of at most 512 bytes (T-1887): the person
 // sees the count near the limit and why Send is off past it, the whole note
 // stays readable, and the draft survives until it fits and goes.
@@ -9814,6 +9894,12 @@ async function longNoteWalk(context, engine, size) {
     }
     // A pasted line break and a tab in the draft go out as spaces: one
     // byte each, so the count is the same either way.
+    for (const br of ["\r\n", "\n"]) {
+      await note.fill("x".repeat(509));
+      await page.keyboard.insertText("A" + br + "B");
+      await count.getByText("512 of 512 bytes", {exact:true}).waitFor();
+      assert(await send.isEnabled());
+    }
     const fitting = words(500);
     const drafted = fitting.slice(0, 200) + "\n" + fitting.slice(201, 400) + "\t" + fitting.slice(401);
     await note.fill(drafted);
@@ -11153,6 +11239,19 @@ async function earlierCrownWalk(context, size) {
   }
 }
 
+async function atLimit(row, field, max, name) {
+  const button = name => row.getByRole("button", {name, exact:true});
+  const n = v => v.toLocaleString("en-US");
+  await field.fill("x".repeat(max + 1));
+  await row.locator(".field-bytes").getByText(`${n(max + 1)} of ${n(max)} bytes · 1 over`, { exact: true }).waitFor();
+  assert.equal(await field.getAttribute("aria-invalid"), "true");
+  assert(await button(name).isDisabled(), name + " is off one byte over");
+  await field.fill("x".repeat(max));
+  await row.locator(".field-bytes").getByText(`${n(max)} of ${n(max)} bytes`, { exact: true }).waitFor();
+  assert.equal(await field.getAttribute("aria-invalid"), "false");
+  assert(!await button(name).isDisabled(), name + " goes at the limit");
+}
+
 async function ordinaryHandWalk(context, size) {
   for (const kind of ["question", "plain", "step", "step-reply", "notice"]) {
     const page = await context.newPage();
@@ -11173,28 +11272,17 @@ async function ordinaryHandWalk(context, size) {
         await page.screenshot({path:path.join(output,size+"-hand-"+name+".png"),animations:"disabled",
           ...(keyboard && {clip:{x:0,y:0,width:390,height:500}})});
       };
-      const words = kind === "step-reply" ? "Issuer 17\nStill listed" : kind === "plain" ? "Which phone should I check first?" :
+      const words = kind === "step-reply" ? "Issuer\t17\nStill listed" : kind === "plain" ? "Which phone should I check first?" :
         kind === "question" ? "Start with the keyboard flow.\nCheck that Send stays visible." : undefined;
       // At the limit the words go; one byte past, the count says so and
       // the action is off (T-1887 review).
-      const atLimit = async (field, max, name) => {
-        const n = v => v.toLocaleString("en-US");
-        await field.fill("x".repeat(max + 1));
-        await row.locator(".field-bytes").getByText(`${n(max + 1)} of ${n(max)} bytes · 1 over`, { exact: true }).waitFor();
-        assert.equal(await field.getAttribute("aria-invalid"), "true");
-        assert(await button(name).isDisabled(), name + " is off one byte over");
-        await field.fill("x".repeat(max));
-        await row.locator(".field-bytes").getByText(`${n(max)} of ${n(max)} bytes`, { exact: true }).waitFor();
-        assert.equal(await field.getAttribute("aria-invalid"), "false");
-        assert(!await button(name).isDisabled(), name + " goes at the limit");
-      };
       const action = kind === "plain" ? "Send question" : (kind === "question" || kind === "step-reply") ? "Send answer" : kind === "notice" ? "Got it" : "Send";
       let field;
       if (kind === "step") {
         assert.equal(await button("Reply…").count(), 0); // Older host advertises only completion and clarification.
         await button("I’ve done it").click();
         field = row.getByRole("textbox",{name:"Optional note"});
-        await atLimit(field, 512, "Send");
+        await atLimit(row, field, 512, "Send");
         await field.fill("Checked on the small phone.");
       } else if (words) {
         if (kind === "step-reply") await button("Reply…").click();
@@ -11208,7 +11296,7 @@ async function ordinaryHandWalk(context, size) {
           assert(await button(action).isDisabled());
           await row.getByRole("link").waitFor();
         }
-        if (kind === "plain" || kind === "question") await atLimit(field, 8192, action);
+        await atLimit(row, field, 8192, action);
         await field.fill(words);
       }
       await button(action).scrollIntoViewIfNeeded();
@@ -11247,7 +11335,7 @@ async function ordinaryHandWalk(context, size) {
       const accepted=writes.filter(r=>r.input.text !== "/review");
       assert.equal(accepted.length,1);
       assert.equal(accepted[0].input.kind, {question:"answer",plain:"clarify",step:"done","step-reply":"answer",notice:"acknowledge"}[kind]);
-      assert.equal(accepted[0].input.text, words ? words + (kind === "question" ? "!" : "") : kind === "step" ? "I’ve done it" : "Acknowledge");
+      assert.equal(accepted[0].input.text, words ? words.replace(/\t/g, " ") + (kind === "question" ? "!" : "") : kind === "step" ? "I’ve done it" : "Acknowledge");
       if (kind === "step") assert.equal(accepted[0].input.note,"Checked on the small phone.");
       await row.scrollIntoViewIfNeeded(); await shot(kind+"-receipt");
     } finally { await page.close(); }
@@ -11855,6 +11943,7 @@ async function decisionFlow(browser, engine, size, viewport) {
       Object.assign(last, { kind: "question", action: "", ms: last.ms + 60000 });
       t.agent.state = "working";
     }
+    if (location.search.includes("large-note")) f.features.push("answer_notes_2048");
     const scenario = new URLSearchParams(location.search).get("answer");
     const kind = scenario === "step-reply" ? "step" : scenario;
     if (kind) {
@@ -12081,6 +12170,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
     await longNoteWalk(context, engine, size);
+    await fullNoteWalk(context);
     await pillOverWalk(context, size);
     await pinnedBurstWalk(context, size);
     await fadeFitsWalk(context, size);

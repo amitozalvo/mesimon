@@ -64044,18 +64044,17 @@ the note what they give a plain textarea. Enter is inert (keydown, not
 while composing), as on main. A break or tab that does arrive (a paste,
 dictation, a composition) shows in the field and goes out as a space:
 `oneLine` in `fields.js` makes the sent note one line, which the daemon
-requires. A break and a space are one byte each, so the count is the same
-either way. The count, the mark and the buttons follow what would be sent:
-the chat's non-blank note, the sheet's note trimmed.
+requires. The count, the mark and the buttons follow the normalized text.
+For example, U+2028 occupies three UTF-8 bytes before it becomes a space.
+At this point CRLF still became two spaces in engines that preserved it.
 
 The field's room (`room(el)`): in the chat, the chat's visible height less
 the rest of the confirmation (`noteRoom`); on the proposal sheet, the
 sheet's greatest height less its head, 96 px of the changes and the rest
 of the footer's words (`sheetRoom`). On a short screen with the keyboard up
-even that can leave nothing: the field keeps one line, the footer gives way
-and scrolls (shown at its foot while the note is written, so the notice
-scrolls away above), and the plain sheet's answers stay pinned at its
-foot. A screen reader hears only the crossings (near, over). On the grouped
+the field had a one-line minimum, but the footer could clip the field and
+count above its pinned answers. The status region's text changes on crossings
+(near, over). Screen reader speech was not tested. On the grouped
 footer an over-limit note cannot be folded away; folding the other note
 leaves open the one that holds words, so its field never disappears under
 the draft.
@@ -64944,3 +64943,28 @@ tests reopen the menu from the public pane to keep covering a person's own menu.
   - TUI: `closing_brace_leaves_a_focused_hand_at_the_bottom`, now run for `}` and `]`, and
     `a_bracket_typed_into_an_answer_stays_a_character`.
   - Each new test fails at round 1's tip, 5af566ea. No golden changed.
+
+## Answer notes fit 2,048 bytes on one line (T-1891, 2026-12-18)
+
+A decision, completed step or proposal decision can carry 2,048 UTF-8 bytes. The
+daemon checks the same limit on direct and reviewed answers and on Apply and Reject.
+Hand wording stays at 512 bytes and written answers at 8,192. The phone checks
+`answer_notes_2048` on the connection that owns the hand, falling back to 512 even
+if another host on the board offers more. Older pages need no new request fields.
+
+- The board’s ask and written answer fields scroll a long line sideways. The
+  approved frames keep short notes beside the choice where they fit. Longer ones
+  use the note editor’s word wrapping and the answer field’s five-row window.
+  The hand paste path used to discard the trim flag. It now shows the usual warning.
+  Picture references still count at their packed size. Proposals keep text alone.
+- T-1887’s pinned buttons could hide the note and count on a short screen. The
+  plain proposal footer now keeps its height. The changes and any board-change
+  notice scroll together. Chromium left two pixels of the last line outside the
+  field at 320×568 with 280 visible. An edit at the end now follows the caret.
+  CRLF in a note becomes one space. Written replies and proposal questions keep
+  newlines, normalize CRLF and CR to LF, and send a space for each tab.
+- Existing receipts suffice. The ticket wraps the full note, the phone breaks long
+  words, and the agent gets the same single `Note:` line. The activity feed carries
+  no answer note. Ordinary phone replies have 48 KiB, while boards and ticket detail
+  use 68 KiB (72 KiB less 4 KiB). A crowded response drops receipt words with
+  `receipt_omitted` and the phone reads the exact receipt by hand ID on demand.

@@ -553,13 +553,15 @@ pub(super) fn refused(message: impl Into<String>) -> Reply {
     Reply::Rejected { message: message.into() }
 }
 
-/// A paired answer's note is one readable line of at most 512 bytes.
+/// A paired answer's note is one readable line of at most 2,048 bytes.
 pub(super) fn note_refusal(input: &AnswerInput) -> Option<Reply> {
     input
         .note
         .as_ref()
         .filter(|n| {
-            n.len() > 512 || n.chars().any(char::is_control) || n.contains(['\u{2028}', '\u{2029}'])
+            n.len() > mesimon_core::person_hand::ANSWER_NOTE_MAX_BYTES
+                || n.chars().any(char::is_control)
+                || n.contains(['\u{2028}', '\u{2029}'])
         })
-        .map(|_| refused("A note is one readable line of at most 512 bytes"))
+        .map(|_| refused("A note is one readable line of at most 2,048 bytes"))
 }

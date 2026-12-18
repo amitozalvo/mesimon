@@ -210,6 +210,30 @@ fn the_narrow_frames() {
     assert!(footer(&p).contains("enter reject"), "{}", footer(&p));
 }
 
+#[test]
+fn long_answer_note_on_each_proposal_action() {
+    for size in [(80, 24), (120, 40)] {
+        for label in ["Approve", "Reject"] {
+            let (mut p, _) = qa_page(size);
+            p.enter();
+            cursor_to(&mut p, label);
+            p.press(KeyCode::Char('n'));
+            let words = format!("{} end", "W".repeat(2044));
+            p.app.on_paste(&words).unwrap();
+            assert!(p.text().contains("end"), "{}", p.text());
+            if label == "Reject" {
+                golden_of("note_full", &p);
+            }
+            p.app.on_paste("x").unwrap();
+            assert!(footer(&p).contains("paste trimmed"), "{}", p.text());
+            p.enter();
+            p.enter();
+            let cmd = if label == "Approve" { "apply_proposal" } else { "reject_proposal" };
+            assert_eq!(sent_of(&p, cmd)[0]["note"], words);
+        }
+    }
+}
+
 /// Applied, the hand waits on its delivery: faded, the count down, what the
 /// person did under it.
 #[test]

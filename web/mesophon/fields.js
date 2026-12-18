@@ -3,9 +3,8 @@
 // it is invalid, and the words stay theirs until they fit.
 import { html, useLayoutEffect, useRef } from "./html.js";
 
-// A hand's or a proposal's note: one readable line (decisions.rs `note_refusal`,
-// proposals.rs `note_ok`, answers.rs `valid_words(n, 512)`).
-export const LINE_NOTE_MAX_BYTES = 512;
+// Read the feature on the computer that owns this hand, including on reconnect.
+export const noteLimit = conn => conn?.features?.includes("answer_notes_2048") ? 2048 : 512;
 // A written answer or a question back (answers.rs `ANSWER_MAX`).
 export const ANSWER_MAX_BYTES = 8192;
 
@@ -15,12 +14,14 @@ export const overBytes = (text, max) => byteCount(text) > max;
 // A note goes out as one line: every break and tab in the person's draft is
 // a space in what is sent, never rewritten in the field itself. The daemon
 // refuses a note with either (decisions.rs `note_refusal`).
-export const oneLine = (text) => (text || "").replace(/[\r\n\t\u2028\u2029]/g, " ");
+export const oneLine = (text) => (text || "").replace(/\r\n|[\r\n\t\u2028\u2029]/g, " ");
+
+// Keep written answers multiline. A tab separates words and CRLF is one break.
+export const answerLines = text => text.replace(/\r\n?/g, "\n").replace(/\t/g, " ");
 
 // The count follows the words that would be sent (`text`), the draft kept
-// as written. It shows from four fifths of the limit on. A screen reader
-// hears only a crossing, near or over, never each keystroke; the figures
-// are the field's description, read when it is reached.
+// as written. It shows from four fifths of the limit on. Only crossing a
+// threshold changes the live region. The figures describe the field.
 export function ByteCount({ text, max, id }) {
   const n = byteCount(text);
   const level = n > max ? "over" : n >= max * 0.8 ? "near" : "";
@@ -68,6 +69,13 @@ export function LineField({ value, onInput, invalid = false, room, ...rest }) {
     const again = requestAnimationFrame(fit);
     return () => cancelAnimationFrame(again);
   });
+  // Chromium can leave the bottom of the last line clipped after the count
+  // appears. Follow an edit at the end only, leaving scroll and selection alone.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el === document.activeElement && el.selectionStart === el.value.length)
+      el.scrollTop = el.scrollHeight;
+  }, [value]);
   useLayoutEffect(() => {
     const view = window.visualViewport;
     view?.addEventListener("resize", fit);

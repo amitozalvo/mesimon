@@ -437,6 +437,57 @@ fn answer_frames_at_both_sizes() {
 }
 
 #[test]
+fn long_answer_note_wraps_and_keeps_the_caret_and_utf8_limit() {
+    for size in [(80, 24), (120, 40)] {
+        let mut p = Page::new(snapshot(vec![paper(), run(), question()]), size);
+        p.enter();
+        p.press(KeyCode::Char('n'));
+        let proof = "Please check the final proof and confirm the date with the printer. Keep both copies on file for the team. ";
+        let text = format!("{} Ready on Friday.", &proof.repeat(22)[..2031]);
+        assert_eq!(text.len(), 2048);
+        p.app.on_paste(&text).unwrap();
+        assert!(p.app.status.is_empty());
+        assert!(p.text().contains("Friday."), "{}", p.text());
+        assert!(p.text().contains("Clarify…"), "{}", p.text());
+        golden_of("answer_note_full", &p);
+        p.key(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert!(p.text().contains("Note ❯ Please check"), "{}", p.text());
+        p.key(KeyCode::Char('e'), KeyModifiers::CONTROL);
+        p.typed("y");
+        assert_eq!(
+            p.app.answers.sheet.as_ref().unwrap().note_edit.as_ref().unwrap().as_str(),
+            text
+        );
+        p.key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        let hebrew = "ש".repeat(1024);
+        p.app.on_paste(&format!("{hebrew}x")).unwrap();
+        assert!(p.text().contains("paste trimmed"), "{}", p.text());
+        p.enter();
+        assert_eq!(p.app.answers.sheet.as_ref().unwrap().note, hebrew);
+        p.enter();
+        assert_eq!(
+            p.writes().iter().find(|w| w["cmd"] == "send_hand_answers").unwrap()["answers"][0]
+                ["note"],
+            hebrew
+        );
+    }
+}
+
+#[test]
+fn long_answer_note_step_keeps_the_last_whole_letter_and_flattens_the_paste() {
+    let mut p = Page::new(snapshot(vec![step()]), (80, 24));
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    let prefix = "a".repeat(2044);
+    p.app.on_paste(&format!("{prefix}\r\nשש")).unwrap();
+    assert!(p.text().contains("paste trimmed"), "{}", p.text());
+    p.typed("!");
+    p.enter();
+    p.enter();
+    p.sent(json!([noted("proof", "done", "I’ve done it", &format!("{prefix} ש!"))]));
+}
+
+#[test]
 fn answer_frames_at_120() {
     for (name, h) in [("answer_notice", notice()), ("answer_step", step())] {
         let mut p = Page::new(snapshot(vec![h]), (120, 30));
@@ -2420,10 +2471,10 @@ fn note_attach_checks_the_packed_bytes_and_keeps_an_oversize_edit() {
     p.key(KeyCode::Char('v'), KeyModifiers::CONTROL);
     p.app.pump().unwrap();
     let link = format!("[Image #1](mesimon-attachment:{})", ulid_n(1));
-    let padding = "a".repeat(512 - link.len() - "é".len());
+    let padding = "a".repeat(2048 - link.len() - "é".len());
     p.app.on_paste(&format!("{padding}éx")).unwrap();
     p.enter();
-    assert!(p.app.answers.error.contains("512"));
+    assert!(p.app.answers.error.contains("2048"));
     assert!(p.app.answers.sheet.as_ref().unwrap().note_edit.is_some());
     p.press(KeyCode::Backspace);
     p.enter();
@@ -2431,7 +2482,7 @@ fn note_attach_checks_the_packed_bytes_and_keeps_an_oversize_edit() {
     p.enter();
     let writes = p.writes();
     let send = writes.iter().find(|w| w["cmd"] == "send_hand_answers").unwrap();
-    assert_eq!(send["answers"][0]["note"].as_str().unwrap().len(), 512);
+    assert_eq!(send["answers"][0]["note"].as_str().unwrap().len(), 2048);
     assert_eq!(send["uploads"].as_array().unwrap().len(), 1);
 }
 

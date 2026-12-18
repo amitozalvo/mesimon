@@ -252,6 +252,9 @@ pub struct Recipient {
     pub conversation: String,
 }
 
+/// One readable line attached to a choice, step report or proposal decision.
+pub const ANSWER_NOTE_MAX_BYTES: usize = 2048;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnswerInput {
     pub id: String,

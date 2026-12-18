@@ -279,7 +279,7 @@ fn paired_decision_reads_exact_options_replays_one_write_and_revocation_restores
         ("option", json!("qa")),
         ("revision", json!(0)),
         ("note", json!("a\nb")),
-        ("note", json!("ö".repeat(257))),
+        ("note", json!("ö".repeat(1025))),
     ] {
         let mut bad = req.clone();
         bad[key] = value;
@@ -334,7 +334,7 @@ fn paired_crowded_ticket_preserves_waiting_ids_and_fetches_exact_answer_words_by
         json!({"op":"answer_decision","ticket":t,"hand":id,"revision":1,
         "operation":uuid::Uuid::new_v4(),"option":"Review","note":note})
     };
-    let words = "ö".repeat(256);
+    let words = "ש".repeat(1024);
     assert_eq!(phone.send(&mut d, send("queued", &words))["summary"]["note"], words);
     assert!(phone.send(&mut d, send("blank", "  "))["summary"]["note"].is_null());
     let ticket = d.board.ticket_mut(t).unwrap();
@@ -348,6 +348,9 @@ fn paired_crowded_ticket_preserves_waiting_ids_and_fetches_exact_answer_words_by
             closed_ms: 2,
         });
     }
+    let board = phone.send(&mut d, json!({"op":"snapshot","hand_answers_v2":true}));
+    assert_eq!(board["result"], "board");
+    assert!(serde_json::to_vec(&board).unwrap().len() <= BOARD_MAX_BYTES);
     let result = phone.send(&mut d, json!({"op":"ticket_detail","ticket":t}));
     let rows = result["ticket"]["person_hands"].as_array().unwrap();
     assert_eq!(rows.iter().filter(|r| r["waits"] == true).count(), 7);
@@ -627,6 +630,54 @@ fn answer_hand(ticket: ulid::Ulid, id: &str, kind: &str, text: &str) -> Value {
     json!({"op":"answer_hand","ticket":ticket,"operation":uuid::Uuid::new_v4(),
         "input":{"id":id,"revision":1,"kind":kind,"text":text}})
 }
+#[test]
+fn answer_note_limit_on_paired_decision_step_and_reviewed_reply() {
+    for note in ["a".repeat(2048), "ש".repeat(1024)] {
+        for kind in ["legacy", "decision", "step", "edit"] {
+            let (_dir, mut d, _rx, t, sid) = bed(true);
+            let mut phone = Phone::connect(&mut d);
+            assert!(phone.features.as_array().unwrap().contains(&json!("answer_notes_2048")));
+            let step = kind == "step";
+            let mut h = ordinary_hand(&d, sid, "h", if step { "step" } else { "decision" });
+            if !step {
+                h["ask"]["options"] = json!(["QA", "Review"]);
+            }
+            seed(&mut d, t, json!([h]));
+            let mut req = if step {
+                answer_hand(t, "h", "done", "I’ve done it")
+            } else {
+                answer_hand(t, "h", "answer", "QA")
+            };
+            if kind == "edit" {
+                let first = phone.send(&mut d, req.clone());
+                assert_eq!(first["summary"]["status"], "queued", "{first}");
+                d.board.ticket_mut(t).unwrap().open_hands[0].details.status = "unsafe_input".into();
+                req["previous"] = req["operation"].clone();
+                req["op"] = json!("reply_hand");
+                req["input"]["revision"] = json!(2);
+            }
+            let mut send = |n: &str| {
+                // A page using the original answer_decision request sends no new fields.
+                let mut body = if kind == "legacy" {
+                    json!({"op":"answer_decision","ticket":t,"hand":"h","revision":1,"option":"QA","note":n})
+                } else {
+                    req["input"]["note"] = json!(n);
+                    req.clone()
+                };
+                body["operation"] = json!(uuid::Uuid::new_v4());
+                phone.send(&mut d, body)
+            };
+            for bad in [format!("{note}x"), "a\nb".into()] {
+                let r = send(&bad);
+                assert_eq!(r["result"], "rejected", "{kind}: {r}");
+                assert!(r["message"].as_str().unwrap().contains("one readable line"), "{r}");
+            }
+            let r = send(&note);
+            assert_eq!(r["summary"]["note"], note, "{kind}: {r}");
+        }
+    }
+}
+
 #[test]
 fn hand_v2_parked_original_can_hold_words_but_a_replacement_never_takes_them() {
     let (_dir, mut d, _rx, t, sid) = bed(true);

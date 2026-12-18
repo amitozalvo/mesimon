@@ -1954,6 +1954,7 @@ impl Daemon {
                     "hand_decision_v1",
                     "hand_answers_v2",
                     "hand_recovery_v1",
+                    "answer_notes_2048",
                     "lower_hand_by_id",
                     // A hand's why, detail and command, read when the
                     // person opens Details (T-1884).

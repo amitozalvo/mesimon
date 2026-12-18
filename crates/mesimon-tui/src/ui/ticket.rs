@@ -4150,6 +4150,17 @@ fn narrow_hand_preview(
         return (Vec::new(), 0);
     }
     let mut out = narrow_heading(&app.theme, room);
+    // Let a growing answer note borrow the heading gap before it pushes
+    // the other choices off the short page. Detail and proposals own their windows.
+    if out.len() == 2 && app.sheet_hand().is_some_and(|(s, h)| {
+        s.note_edit.is_some()
+            && s.change.is_none()
+            && !answers::whole_open(s, h)
+            && answers::sheet_lines(app, &s.id, width) + 3 > room - out.len()
+    }) {
+        out.pop();
+    }
+    let heading_gap = out.len() == 2;
     let budget = room - out.len();
     app.answers.room.set(budget);
     let asker = app.hand_asker(ticket, hand);
@@ -4159,14 +4170,14 @@ fn narrow_hand_preview(
                 total: rows.len(),
                 height: room,
                 bottom_aligned: false,
-                heading_gap: room >= 6,
+                heading_gap,
             };
             let hand_window = reveal_hand(app, ticket, key, budget, true, Some(viewport), |id| {
                 hand_run(app, rec.id, id)
             });
             let budget = hand_window.map_or(budget, |w| w.budget);
             out.resize(out.len() + hand_window.map_or(0, |w| w.pad), Line::default());
-            let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
+            let room = TranscriptRoom { budget, heading_gap, tail_row: false };
             transcript_window(app, rec, key, &rows, room, &mut out).0
         }
         // Its asker's conversation on its way (T-1837): the hand alone
@@ -4180,7 +4191,7 @@ fn narrow_hand_preview(
                     total: rows.len(),
                     height: room,
                     bottom_aligned: false,
-                    heading_gap: room >= 6,
+                    heading_gap,
                 };
                 let hand_window =
                     reveal_hand(app, ticket, key, budget, true, Some(viewport), |_| {
@@ -4188,7 +4199,7 @@ fn narrow_hand_preview(
                     });
                 let budget = hand_window.map_or(budget, |w| w.budget);
                 out.resize(out.len() + hand_window.map_or(0, |w| w.pad), Line::default());
-                let room = TranscriptRoom { budget, heading_gap: room >= 6, tail_row: false };
+                let room = TranscriptRoom { budget, heading_gap, tail_row: false };
                 transcript_window(app, rec, key, &rows, room, &mut out).0
             }
             None => {

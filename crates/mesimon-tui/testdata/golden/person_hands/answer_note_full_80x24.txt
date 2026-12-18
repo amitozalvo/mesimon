@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  3
+
+  ! Which paper for the winter catalogue?
+  ! How many copies should we print?
+  ! What should the back cover say?
+
+  PREVIEW
+ ▎ ! agy raised a hand  >1y                                              1 of 3
+ ▎ Which paper for the winter catalogue?
+ ▎   ↑ 2 more rows
+ ▎ ❯ 1  Recycled matte  recommended
+ ▎      Note ❯ the printer. Keep both copies on file for the team. Please
+ ▎             check the final proof and confirm the date with the printer.
+ ▎             Keep both copies on file for the team. Please check the final
+ ▎             proof and confirm the date with the printer. Keep both copies
+ ▎             on file for the team Ready on Friday.
+ ▎   2  Silk
+ ▎
+ ▎   Clarify…  ask agy a question first                            shift+enter
+ NOTE  enter attach ∙ ^u clear ∙ esc cancel

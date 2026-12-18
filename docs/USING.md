@@ -671,6 +671,14 @@ the quoted reason and your words. Here is an example of a decision.
 
 A written answer says “The person answers:”, a step says “The person reports:” and a question
 back says “The person asks:”. A note follows the choice or completed step on a “Note:” line.
+A note on a choice, a completed step or a proposal decision fits **2,048 UTF-8 bytes** on
+one line. On the board, press `n` on the choice to write a note. Long notes wrap under
+the choice and show up to five rows around the cursor. Enter attaches the note. A paste
+that exceeds the limit is trimmed with a warning. Picture links count toward the limit.
+Your phone shows the byte count as you approach the limit and keeps the draft
+if you go over. When connected to an older computer it uses that computer’s 512-byte limit.
+A written answer or question back still fits 8,192 bytes.
+
 Only a question back on a typed hand includes the revision the agent can now edit. Acknowledging
 a notice stays on the board. A setup outcome starts with “setup proposal” and its ID, followed
 by the result and any note. Your conversation on the ticket and phone shows your words and note.

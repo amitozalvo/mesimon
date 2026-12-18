@@ -927,11 +927,23 @@ pub(crate) fn area_window(
     rows: usize,
     width: usize,
 ) -> (usize, Vec<String>, (u16, u16)) {
+    wrapped_window(ta.as_str(), ta.cursor, top, rows, width)
+}
+
+/// A soft wrap changes only the display. The answer note keeps its one-line
+/// EditBuffer, including its original grapheme-aligned byte cursor.
+pub(crate) fn wrapped_window(
+    text: &str,
+    cursor: usize,
+    top: usize,
+    rows: usize,
+    width: usize,
+) -> (usize, Vec<String>, (u16, u16)) {
     if rows == 0 {
         return (0, Vec::new(), (0, 0));
     }
-    let layout = ta.wrapped_rows(width);
-    let cur = layout.cursor_row(ta.cursor);
+    let layout = AreaLayout::new(text, width);
+    let cur = layout.cursor_row(cursor);
     let count = layout.rows.len();
     let top = top.min(cur).max((cur + 1).saturating_sub(rows)).min(count.saturating_sub(rows));
     let out = layout
@@ -939,9 +951,9 @@ pub(crate) fn area_window(
         .iter()
         .skip(top)
         .take(rows)
-        .map(|row| truncate(&ta.text[row.clone()], width))
+        .map(|row| truncate(&text[row.clone()], width))
         .collect();
-    let col = ta.text[layout.rows[cur].start..ta.cursor].width().min(width);
+    let col = text[layout.rows[cur].start..cursor].width().min(width);
     (top, out, ((cur - top) as u16, col as u16))
 }
 

@@ -5,7 +5,7 @@ import { Icon } from "./icons.js";
 import { Markdown } from "./markdown.js";
 import { harnessName } from "./queue.js";
 import { answerBusy } from "./sessions.js";
-import { ANSWER_MAX_BYTES, ByteCount, LINE_NOTE_MAX_BYTES, LineField, oneLine, overBytes } from "./fields.js";
+import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
 
 export const DIALOG_OMITTED = "This dialog is too large to show here. Use the ticket’s Terminal tab to answer.";
 
@@ -403,6 +403,7 @@ export function ProposalSheet({ store }) {
   const counts = sheet?.counts;
   // A sheet of plain lines (T-1836) is decided whole: no counts to keep.
   const plain = store.proposalPlain(sheet);
+  const blocked = plain && plainReview && (store.proposalBlocked(sheet, provider) || store.proposalDiffWaiting(shown));
   const sub = plain
     ? `${provider}${count ? ` · ${count} ${count === 1 ? "change" : "changes"}` : ""}`
     : canDecide && counts
@@ -436,6 +437,7 @@ export function ProposalSheet({ store }) {
       </header>
       <div class="compose-body proposal-body" ref=${bodyRef}
           onScroll=${(e) => store.checkProposalDiffsVisible(e.currentTarget)}>
+        ${blocked && html`<p class="proposal-blocked" role="status" dir="auto">${blocked}</p>`}
         ${sheet?.why && html`<p class="proposal-why" dir="auto">${sheet.why}</p>`}
         ${!read && html`<p class="proposal-note" role="status">Reading the changes…</p>`}
         ${read?.refused && html`<p class="proposal-note" role="status">${read.refused}</p>`}
@@ -446,7 +448,7 @@ export function ProposalSheet({ store }) {
           html`<p class="proposal-note">The full diff is on the board.</p>`}
         ${!canDecide && !waiting && sheet && html`<p class="proposal-foot">${sheet.read_only_reason || (plain ? "Approve or reject it on the board." : "Apply or reject it on the board.")}</p>`}
       </div>
-      ${plain && plainReview && html`<${PlainFooter} canClarify=${canClarify} store=${store} shown=${shown} sheet=${sheet} provider=${provider} busy=${busy} />`}
+      ${plain && plainReview && html`<${PlainFooter} blocked=${blocked} canClarify=${canClarify} store=${store} shown=${shown} sheet=${sheet} provider=${provider} busy=${busy} />`}
       ${!(plain && plainReview) && (canDecide || canClarify) && sheet && html`<${ProposalFooter}
         store=${store} shown=${shown} sheet=${sheet} provider=${provider}
         canDecide=${canDecide} canClarify=${canClarify} busy=${busy} />`}
@@ -496,7 +498,7 @@ function PlainProposal({ store, shown, sheet }) {
 // A note past its limit holds the answer it goes with (T-1887). The store
 // sends it as one line, trimmed, so the count, the mark and the buttons
 // read it so.
-const noteOver = (note) => overBytes(oneLine(note).trim(), LINE_NOTE_MAX_BYTES);
+const noteOver = (note, maxNote) => overBytes(oneLine(note).trim(), maxNote);
 
 // What the sheet leaves a note (T-1887 review): the sheet's greatest height
 // (style.css: `dialog.compose`, and under a raised keyboard on a phone
@@ -512,6 +514,7 @@ function sheetRoom(el) {
   const raised = document.documentElement.dataset.keyboard === "up" && matchMedia("(max-width: 700px)").matches;
   const most = raised ? (view?.height || innerHeight) - 8 : Math.min(820, innerHeight - 48);
   const head = dialog.querySelector(".proposal-head")?.offsetHeight || 0;
+  if (foot.classList.contains("proposal-plain")) return most - head - 96 - (foot.offsetHeight - el.offsetHeight);
   // While the note is written, the footer shows its foot (the field's
   // end, its count and the answers); its notice scrolls away above.
   if (el === document.activeElement && foot.scrollHeight > foot.clientHeight)
@@ -520,29 +523,28 @@ function sheetRoom(el) {
 }
 
 // One note of the sheet: its field and its count, the draft kept whole.
-function ProposalNote({ store, open, which, label, busy }) {
+function ProposalNote({ store, maxNote, open, which, label, busy }) {
   const sent = oneLine(open.notes[which]).trim();
   return html`<label class="field proposal-note-field"><span>${label}</span>
       <${LineField} value=${open.notes[which]} disabled=${busy} aria-describedby=${`proposal-${which}-bytes`}
-        invalid=${overBytes(sent, LINE_NOTE_MAX_BYTES)} room=${sheetRoom}
+        invalid=${overBytes(sent, maxNote)} room=${sheetRoom}
         onInput=${(v) => store.setProposalNote(which, v)} /></label>
-    <${ByteCount} id=${`proposal-${which}-bytes`} text=${sent} max=${LINE_NOTE_MAX_BYTES} />`;
+    <${ByteCount} id=${`proposal-${which}-bytes`} text=${sent} max=${maxNote} />`;
 }
 
 // One optional note, sent with whichever answer is chosen, then Approve and
 // Reject. Approve is off, with one sentence, when the board moved since.
-function PlainFooter({ store, shown, sheet, provider, busy, canClarify }) {
+function PlainFooter({ store, shown, blocked, provider, busy, canClarify }) {
   const { open } = shown;
-  const blocked = store.proposalBlocked(sheet, provider) || store.proposalDiffWaiting(shown);
-  const applyOver = noteOver(open.notes.apply);
-  return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
+  const maxNote = noteLimit(store.proposalDecisionConnection(shown.ticket));
+  const applyOver = noteOver(open.notes.apply, maxNote);
+  return html`<footer class="compose-foot proposal-actions proposal-plain" onMouseDown=${(e) => {
       const field = document.activeElement;
       if (e.target.closest("button") && field?.matches("input,textarea") &&
           e.currentTarget.contains(field)) e.preventDefault();
     }}>
     ${open.error && html`<p class="compose-error proposal-error" role="alert">${open.error}</p>`}
-    ${blocked && html`<p class="proposal-blocked" role="status" dir="auto">${blocked}</p>`}
-    <${ProposalNote} store=${store} open=${open} which="apply" busy=${busy}
+    <${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="apply" busy=${busy}
       label=${`Note to ${provider} (optional), sent with your answer`} />
     <div class="proposal-action-row proposal-answers">
       <button type="button" class="btn btn-pri" disabled=${busy || !!blocked || applyOver}
@@ -648,9 +650,10 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
   const refused = counts.refused ?? 0;
   const unread = canDecide ? store.firstUnreadProposalGroup(shown) : null;
   const applyWords = `${applied} ${applied === 1 ? "change" : "changes"}`;
-  const applyOver = noteOver(open.notes.apply);
-  const rejectOver = noteOver(open.notes.reject);
-  const clarifySent = open.clarifyText.trim() ? open.clarifyText : "";
+  const maxNote = noteLimit(store.proposalDecisionConnection(shown.ticket));
+  const applyOver = noteOver(open.notes.apply, maxNote);
+  const rejectOver = noteOver(open.notes.reject, maxNote);
+  const clarifySent = open.clarifyText.trim() ? answerLines(open.clarifyText) : "";
   const clarifyOver = overBytes(clarifySent, ANSWER_MAX_BYTES);
   return html`<footer class="compose-foot proposal-actions" onMouseDown=${(e) => {
       const field = document.activeElement;
@@ -680,7 +683,7 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
         <span class="proposal-impact">${imp.word}</span><span dir="auto">${imp.detail}</span>
       </li>`)}</ul>
       ${open.noteOpen === "apply" || applyOver
-        ? html`<${ProposalNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`
+        ? html`<${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`
         : open.notes.apply.trim() && html`<div class="proposal-arm-note">
             <span>Note for Apply: <strong dir="auto">${open.notes.apply.trim()}</strong></span>
             <button type="button" class="btn btn-quiet" disabled=${busy}
@@ -705,14 +708,14 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
             <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "apply" || applyOver)} disabled=${busy || applyOver}
               onClick=${() => store.toggleProposalNote("apply")}>+ Note</button>
           </div>
-          ${(open.noteOpen === "apply" || applyOver) && html`<${ProposalNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`}`}
+          ${(open.noteOpen === "apply" || applyOver) && html`<${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`}`}
       <div class="proposal-action-row">
         <button type="button" class="btn" disabled=${busy || rejectOver}
           onClick=${() => store.submitProposalReject()}>Reject proposal</button>
         <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "reject" || rejectOver)} disabled=${busy || rejectOver}
           onClick=${() => store.toggleProposalNote("reject")}>+ Note</button>
       </div>
-      ${(open.noteOpen === "reject" || rejectOver) && html`<${ProposalNote} store=${store} open=${open} which="reject" label="Note for Reject" busy=${busy} />`}
+      ${(open.noteOpen === "reject" || rejectOver) && html`<${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="reject" label="Note for Reject" busy=${busy} />`}
       ${canClarify && html`<div class="proposal-action-row">
         <button type="button" class="btn btn-quiet" disabled=${busy}
           onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>

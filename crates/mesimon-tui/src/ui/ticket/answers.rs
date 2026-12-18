@@ -654,10 +654,12 @@ fn note_spans(
         Extra::Field(buf) => {
             let lead = format!("Note {mark}");
             // Beside the option only with room to write in; else under it.
-            let least = if beside { 40 } else { 8 };
-            let field = room.checked_sub(lead.width() + 1).filter(|w| *w >= least)?;
-            let (shown, x) =
-                crate::text::edit_window(buf.as_str(), buf.width_before_cursor(), field);
+            let field = room.checked_sub(lead.width() + 1)?;
+            if !beside || field < 40 || buf.as_str().width() > field {
+                return None;
+            }
+            let shown = buf.as_str().to_string();
+            let x = buf.width_before_cursor() as u16;
             let spans = vec![
                 Span::styled("Note ".to_string(), theme.dim1().add_modifier(Modifier::BOLD)),
                 Span::styled(mark, theme.dim2()),
@@ -758,10 +760,28 @@ fn row_lines(
     // A note that does not fit beside the option stays attached under it.
     if !inline_note && matches!(extra, Extra::Field(_) | Extra::Note(_)) {
         let pad = " ".repeat(lead.width() + num.width());
-        if let Some((note, x)) = note_spans(app, &extra, width.saturating_sub(pad.width()), false) {
-            if let Some(x) = x {
-                caret = Some((out.len(), 2 + pad.width() as u16 + x));
+        let room = width.saturating_sub(pad.width());
+        if let Extra::Field(buf) = extra {
+            let mark = cursor_mark(theme);
+            let prefix = format!("{pad}Note {mark}").width();
+            let field = width.saturating_sub(prefix + 1).max(1);
+            let (_, rows, (y, x)) =
+                crate::text::wrapped_window(buf.as_str(), buf.cursor(), 0, 5, field);
+            caret = Some((out.len() + y as usize, 2 + prefix as u16 + x));
+            for (i, words) in rows.into_iter().enumerate() {
+                let mut spans = if i == 0 {
+                    vec![
+                        Span::raw(pad.clone()),
+                        Span::styled("Note ", theme.dim1().add_modifier(Modifier::BOLD)),
+                        Span::styled(mark, theme.dim2()),
+                    ]
+                } else {
+                    vec![Span::raw(" ".repeat(prefix))]
+                };
+                spans.push(Span::styled(words, theme.base()));
+                out.push(Built::of(bar_row(theme, lit, spans, width, ground)));
             }
+        } else if let Some((note, _)) = note_spans(app, &extra, room, false) {
             let mut spans = vec![Span::raw(pad)];
             spans.extend(note);
             out.push(Built {
@@ -1375,6 +1395,19 @@ fn splice_rows(
             let spans = vec![Span::styled(format!("  {arrow} {words}"), theme.dim2())];
             bar_row(theme, lit, spans, width, Style::default())
         };
+        // A note can leave just the question above its choices. Put the
+        // cut cue in the blank before those choices, keeping the field,
+        // its neighbours and Clarify together while they fit.
+        if s.note_edit.is_some() && s.change.is_none() && !detailed && off > 1 {
+            let dock = all.len() - off;
+            if dock + 2 <= room {
+                let keep = room - dock - 1;
+                let mut visible = all.split_off(off);
+                visible[0] = Built::of(cue(off - keep + 1, true));
+                let at = head + 1 + keep;
+                return Some(put(app, key, rows, head, at, off - keep, visible, caret));
+            }
+        }
         // The window under the head, a cue row taking each cut edge's place,
         // moved until the active line is inside it with a line after it.
         let total = all.len();

@@ -321,6 +321,33 @@ fn noted(id: &Value, kind: &str, text: &str, note: &str) -> Value {
 }
 
 #[test]
+fn answer_note_limit_on_local_decisions_and_steps() {
+    for note in ["a".repeat(2048), "ש".repeat(1024)] {
+        with_hand(|d, t, s| {
+            d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
+            d.board.sessions[0].state = SessionState::Running;
+            let choice = ask(
+                d,
+                s,
+                "Stock?",
+                json!({"kind":"decision","why":"Print.","options":["Matte","Gloss"]}),
+            );
+            let step = ask(d, s, "Check it.", json!({"kind":"step","why":"Print."}));
+            for (id, kind, words) in [(&choice, "answer", "Matte"), (&step, "done", "I’ve done it")]
+            {
+                let request = |n: &str| send(t, json!([noted(id, kind, words, n)]));
+                for bad in [format!("{note}x"), "a\u{2028}b".into(), "a\u{2029}b".into()] {
+                    failed(call(d, Principal::Local, request(&bad)), "one readable line");
+                }
+                let r = call(d, Principal::Local, request(&note));
+                assert_eq!(r["status"], "queued", "{r}");
+                assert_eq!(row(&disk(d, t), id)["responses"][0]["note"], note);
+            }
+        });
+    }
+}
+
+#[test]
 fn a_note_is_taken_on_a_chosen_option_or_a_step_report_and_refused_elsewhere() {
     with_hand(|d, t, s| {
         d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
@@ -342,7 +369,7 @@ fn a_note_is_taken_on_a_chosen_option_or_a_step_report_and_refused_elsewhere() {
             (noted(&notice, "acknowledge", "Acknowledge", "Seen."), "note"),
             (noted(&decision, "clarify", "Why Friday?", "Soon."), "note"),
             (noted(&decision, "answer", "Matte", "Two\nlines"), "one readable line"),
-            (noted(&decision, "answer", "Matte", &"x".repeat(513)), "one readable line"),
+            (noted(&decision, "answer", "Matte", &"x".repeat(2049)), "one readable line"),
         ] {
             failed(call(d, Principal::Local, send(t, json!([refused]))), contains);
             assert_eq!(disk(d, t), before, "a refused note writes nothing");

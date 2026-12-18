@@ -721,7 +721,7 @@ impl Daemon {
         match note.as_deref().map(str::trim) {
             None | Some("") => Ok(None),
             Some(n)
-                if n.len() <= 512
+                if n.len() <= mesimon_core::person_hand::ANSWER_NOTE_MAX_BYTES
                     && !n.contains('\n')
                     && !n.chars().any(char::is_control)
                     && !n.contains(['\u{2028}', '\u{2029}'])

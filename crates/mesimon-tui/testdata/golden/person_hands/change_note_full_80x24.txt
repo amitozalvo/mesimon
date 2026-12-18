@@ -1,0 +1,24 @@
+ TICKET (T-3) - ♛ Run the release queue  mesimon › kanban-tui  !1
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  NEEDS YOU                                                                  1
+
+  ! Set up a QA lane before DONE                                     7 changes
+
+  PREVIEW
+
+ ▎ ! claude raised a hand  >1y
+ ▎   ↑ 22 more rows
+ ▎   After approving, REVIEW moves tickets to QA and frees merged worktrees
+ ▎   without asking you.
+ ▎
+ ▎   Approve
+ ▎ ❯ Reject
+ ▎   Note ❯ WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+ ▎          WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+ ▎          WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+ ▎          WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW
+ ▎          end
+
+ NOTE  enter attach ∙ ^u clear ∙ esc cancel

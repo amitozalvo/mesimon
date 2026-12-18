@@ -528,6 +528,43 @@ fn a_proposal_without_its_body_here_is_refused_e34() {
 
 /// Reject writes nothing and tells the crown.
 #[test]
+fn answer_note_limit_on_approve_and_reject() {
+    for note in ["a".repeat(2048), "ש".repeat(1024)] {
+        for approve in [true, false] {
+            let mut b = bed();
+            let id = b.propose(qa())["id"].as_str().unwrap().to_string();
+            let f = b.file(&id);
+            let stamp = b.stamp(&id);
+            let mut decide = |n: &str| {
+                if approve {
+                    b.local(Command::ApplyProposal {
+                        ticket: b.crown,
+                        hand: id.clone(),
+                        revision: 1,
+                        digest: f.proposal.digest(),
+                        review_stamp: stamp.clone(),
+                        keep: f.proposal.keys(),
+                        note: Some(n.into()),
+                        operation: Uuid::new_v4(),
+                    })
+                } else {
+                    b.reject(&id, 1, Some(n))
+                }
+            };
+            err(&decide(&format!("{note}x")), "one readable line");
+            err(&decide("a\nb"), "one readable line");
+            let r = decide(&note);
+            assert_eq!(r["resp"], "hand_receipt", "{r}");
+            let h = b.hand(&id);
+            let response = h.responses.last().unwrap();
+            assert_eq!(response.note.as_ref(), Some(&note));
+            assert!(mesimon_core::person_hand::compose_answer(&h, response)
+                .ends_with(&format!("\nNote: {note}")));
+        }
+    }
+}
+
+#[test]
 fn a_reject_writes_nothing_and_tells_the_crown() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_string();

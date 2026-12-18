@@ -1,0 +1,40 @@
+ TICKET (T-3) - ♛ Run the release queue  mesimon › kanban-tui  !1
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  PREVIEW                                                                                  NEEDS YOU                 1
+
+ ▎ ! claude raised a hand  >1y                                                             ! Set up a QA lane before ~
+ ▎ Set up a QA lane before DONE
+ ▎ Finished work reaches DONE unverified; QA holds it for a second read.                   SESSIONS                  1
+ ▎
+ ▎   New column QA  between REVIEW and DONE                                               ⠋ ✻ claude               >1y
+ ▎       Description: work a second agent checks before DONE
+ ▎       Needs merged branch: on
+ ▎                                                                                         NOTES                     0
+ ▎   REVIEW
+ ▎       After its branch merges: moves to DONE → moves to QA                              ♛ global CROWN.md  none yet
+ ▎       Free worktree: off → on                                                           ♛ board CROWN.md   proposed
+ ▎                                                                                         N new note
+ ▎   New tier verifier  Codex ∙ gpt-6.2-astra ∙ high
+ ▎       Description: cold reads of a finished diff
+ ▎
+ ▎   claude's rules for this board  CROWN.md ∙ 2 lines added, 1 removed
+ ▎         • **Review & merge preferences:**
+ ▎       −   merge when the worker reports green
+ ▎       +   a ticket leaves REVIEW once the verifier tier read it
+ ▎       + • raise a hand before any merge that touches ci/ or a release script
+ ▎         • **Workflow & conventions:**
+ ▎
+ ▎   After approving, REVIEW moves tickets to QA and frees merged worktrees without
+ ▎   asking you.
+ ▎
+ ▎   Approve
+ ▎ ❯ Reject
+ ▎   Note ❯ WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW       ▀█ ▄▀▀   █▀
+ ▎          WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW      ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+ ▎          WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW      ███▀▀████▀▀█ █▀████
+ ▎          WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW      █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+ ▎          WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW end                              ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+
+ NOTE  enter attach ∙ ^u clear ∙ esc cancel

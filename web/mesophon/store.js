@@ -15,7 +15,7 @@ import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { resizeScroll } from "./viewport.js";
-import { oneLine } from "./fields.js";
+import { answerLines, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
 import { PromptMail } from "./letters.js";
@@ -1382,13 +1382,13 @@ export class Store {
     const choice = kind === "answer" && (hand.kind === "decision" || !hand.kind);
     const text = choice ? draft.choice : kind === "done" ? "I’ve done it" :
       kind === "resend" ? "Send again" : kind === "cancel" ? "Cancel" :
-      kind === "acknowledge" ? "Acknowledge" : draft.words?.[kind] || "";
+      kind === "acknowledge" ? "Acknowledge" : answerLines(draft.words?.[kind] || "");
     if (choice && !draft.detail.options.includes(text) || kind === "done" && !draft.report || !text.trim()) return;
     const bytes = s => new TextEncoder().encode(s).length;
     const line = choice || kind === "done" ? oneLine(draft.note) : "";
     const note = line.trim() ? line : undefined;
-    if (bytes(text) > 8192 || (note && bytes(note) > 512)) {
-      draft.error = bytes(text) > 8192 ? "Shorten the answer to 8,192 bytes." : "Shorten the note to 512 bytes.";
+    if (bytes(text) > 8192 || (note && bytes(note) > noteLimit(conn))) {
+      draft.error = bytes(text) > 8192 ? "Shorten the answer to 8,192 bytes." : `Shorten the note to ${noteLimit(conn).toLocaleString("en-US")} bytes.`;
       this.emit();
       return;
     }
@@ -2031,8 +2031,8 @@ export class Store {
       return;
     }
     const note = oneLine(open.notes.apply).trim() || undefined;
-    if (note && new TextEncoder().encode(note).length > 512) {
-      open.error = "Shorten the note to 512 bytes.";
+    if (note && new TextEncoder().encode(note).length > noteLimit(conn)) {
+      open.error = `Shorten the note to ${noteLimit(conn).toLocaleString("en-US")} bytes.`;
       this.emit();
       return;
     }
@@ -2101,8 +2101,8 @@ export class Store {
     // A plain sheet's one note goes with either answer (T-1836).
     const which = this.proposalPlain(sheet) ? "apply" : "reject";
     const note = oneLine(open.notes[which]).trim() || undefined;
-    if (note && new TextEncoder().encode(note).length > 512) {
-      open.error = "Shorten the note to 512 bytes.";
+    if (note && new TextEncoder().encode(note).length > noteLimit(conn)) {
+      open.error = `Shorten the note to ${noteLimit(conn).toLocaleString("en-US")} bytes.`;
       this.emit();
       return;
     }
@@ -2156,7 +2156,7 @@ export class Store {
     if (!shown || !sheet || !conn || !board || shown.open.pending || !this.canClarifyProposal(shown.ticket, sheet, shown.row)) return;
     if (!conn.features?.includes("hand_answers_v2")) return;
     const open = shown.open;
-    const text = open.clarifyText || "";
+    const text = answerLines(open.clarifyText || "");
     if (!text.trim()) return;
     if (new TextEncoder().encode(text).length > 8192) {
       open.error = "Shorten the question to 8,192 bytes.";
