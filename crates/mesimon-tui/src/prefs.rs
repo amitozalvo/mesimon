@@ -1555,6 +1555,7 @@ fn cost_period_in(doc: &serde_json::Map<String, Value>) -> CostPeriod {
 /// The `cost_period` on disk (T-1894), for a save to take up a choice another
 /// open board made since this one looked: all time when absent (or no file),
 /// `None` when unreadable so a transient error never flips the choice.
+#[cfg(test)]
 pub(crate) fn saved_cost_period(path: &Path) -> Option<CostPeriod> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
