@@ -2229,7 +2229,7 @@ impl Daemon {
                     if let Some(p) = self.control.peers.get_mut(peer) {
                         p.hand_decision_v1 = Some(hand_decision_v1);
                     }
-                    let (reply, bytes) = self.control_browser_board_with(
+                    let (reply, bytes) = self.control_browser_board(
                         &by,
                         hand_decision_v1,
                         hand_answers_v2,
@@ -2246,7 +2246,7 @@ impl Daemon {
                 let hand_answers_v2 = hand_answers_v2 || proposal_decisions_v1;
                 let legacy_page = snapshot_hands == Some(false) && !hand_answers_v2;
                 let legacy = legacy_page.then(|| self.control_grant(grant)).flatten();
-                let (reply, bytes) = self.control_ticket_detail_with(
+                let (reply, bytes) = self.control_ticket_detail(
                     &by,
                     &ticket,
                     hand_answers_v2,
@@ -6941,20 +6941,10 @@ impl Daemon {
 
     #[cfg(test)]
     pub(super) fn control_board_for(&self, by: &Principal) -> (Reply, Option<usize>) {
-        self.control_browser_board(by, true, false)
+        self.control_browser_board(by, true, false, false)
     }
 
-    #[cfg(test)]
     fn control_browser_board(
-        &self,
-        by: &Principal,
-        hand_decision_v1: bool,
-        hand_answers_v2: bool,
-    ) -> (Reply, Option<usize>) {
-        self.control_browser_board_with(by, hand_decision_v1, hand_answers_v2, false)
-    }
-
-    fn control_browser_board_with(
         &self,
         by: &Principal,
         hand_decision_v1: bool,
@@ -7043,7 +7033,7 @@ impl Daemon {
                 .iter()
                 .flat_map(|c| self.board.column_tickets(&c.name))
                 .map(|t| {
-                    let mut row = self.control_ticket_row_with(
+                    let mut row = self.control_ticket_row(
                         t,
                         &book,
                         &order,
@@ -7291,18 +7281,7 @@ impl Daemon {
         (reply, bytes)
     }
 
-    #[cfg(test)]
     fn control_ticket_detail(
-        &self,
-        by: &Principal,
-        ticket: &str,
-        hand_answers_v2: bool,
-        legacy: Option<&Grant>,
-    ) -> (Reply, Option<usize>) {
-        self.control_ticket_detail_with(by, ticket, hand_answers_v2, false, legacy)
-    }
-
-    fn control_ticket_detail_with(
         &self,
         by: &Principal,
         ticket: &str,
@@ -7317,7 +7296,7 @@ impl Daemon {
         if authorize(by, &Action::Read, &Resource::Ticket { id: t.id }).denied() {
             return (Reply::Revoked, None);
         };
-        let mut row = self.control_ticket_row_with(
+        let mut row = self.control_ticket_row(
             t,
             &self.tier_book(),
             &self.queue_order(),
@@ -7365,18 +7344,7 @@ impl Daemon {
         (reply, bytes)
     }
 
-    #[cfg(test)]
     fn control_ticket_row(
-        &self,
-        t: &Ticket,
-        book: &mesimon_core::tier::Book<'_>,
-        order: &[usize],
-        hand_answers_v2: bool,
-    ) -> api::Ticket {
-        self.control_ticket_row_with(t, book, order, hand_answers_v2, false)
-    }
-
-    fn control_ticket_row_with(
         &self,
         t: &Ticket,
         book: &mesimon_core::tier::Book<'_>,
@@ -16742,7 +16710,7 @@ mod board_fit_tests {
             (SessionState::Running, None),
         ] {
             d.board.sessions[0].state = state;
-            let agent = d.control_ticket_row(&t, &d.tier_book(), &[], false).agent.unwrap();
+            let agent = d.control_ticket_row(&t, &d.tier_book(), &[], false, false).agent.unwrap();
             assert_eq!(agent.startup_notice.as_deref(), notice);
             assert!(agent.trust.is_none() && agent.dialog.is_none() && agent.permission.is_none());
         }
@@ -16963,7 +16931,7 @@ mod board_fit_tests {
         assert!(agent.hand.is_none());
         assert_eq!(agent.hands.iter().map(|h| h.id.as_str()).collect::<Vec<_>>(), ["open"]);
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &t.id, false, None)
+            d.control_ticket_detail(&Principal::Local, &t.id, false, false, None)
         else {
             panic!("the open ticket's details")
         };
@@ -17089,7 +17057,7 @@ mod board_fit_tests {
         );
         offer_permission(&mut d, serde_json::json!({"command": "a".repeat(BOARD_MAX_BYTES)}));
         let (reply, bytes) =
-            d.control_ticket_detail(&Principal::Local, &id.to_string(), false, None);
+            d.control_ticket_detail(&Principal::Local, &id.to_string(), false, false, None);
         assert_eq!(bytes, measure(&reply));
         assert!(bytes.unwrap() <= BOARD_MAX_BYTES);
         let Reply::TicketDetail { ticket } = reply else { panic!("detail should fit") };
@@ -17179,7 +17147,7 @@ mod board_fit_tests {
         assert!(cut > 0);
         let dropped = tickets.iter().find(|t| t.agent.as_ref().unwrap().dialog_omitted).unwrap();
         let (Reply::TicketDetail { ticket }, bytes) =
-            d.control_ticket_detail(&Principal::Local, &dropped.id, false, None)
+            d.control_ticket_detail(&Principal::Local, &dropped.id, false, false, None)
         else {
             panic!("the open ticket's details");
         };
@@ -17217,9 +17185,13 @@ mod board_fit_tests {
         let agent = tickets[0].agent.as_mut().unwrap();
         agent.dialog = Some(phone_dialog(d.control.dialogs.values().next().unwrap()));
         assert!(measure(&usual).unwrap() > BOARD_MAX_BYTES, "the usual head fits");
-        let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &board_of(&reply).0[0].id, false, None)
-        else {
+        let (Reply::TicketDetail { ticket }, _) = d.control_ticket_detail(
+            &Principal::Local,
+            &board_of(&reply).0[0].id,
+            false,
+            false,
+            None,
+        ) else {
             panic!("the open ticket's details");
         };
         assert_eq!(plan_of(&ticket).unwrap().0, request);
@@ -17288,7 +17260,7 @@ mod board_fit_tests {
         let (cards, omitted) = board_of(&usual);
         assert_eq!((cards.len(), omitted), (84, 0));
         let legacy_row = |t: &Ticket| {
-            let row = d.control_ticket_row(t, &d.tier_book(), &[], false);
+            let row = d.control_ticket_row(t, &d.tier_book(), &[], false, false);
             let mut wire = serde_json::to_value(row).unwrap();
             wire["queued"] = serde_json::Value::Null;
             if let Some(agent) = wire.get_mut("agent") {
@@ -17337,7 +17309,7 @@ mod board_fit_tests {
         assert!(finished.detail_omitted);
         assert!(finished.workspace.as_ref().unwrap().branch.is_empty());
         let (Reply::TicketDetail { ticket }, _) =
-            d.control_ticket_detail(&Principal::Local, &finished.id, false, None)
+            d.control_ticket_detail(&Principal::Local, &finished.id, false, false, None)
         else {
             panic!("the open ticket's details")
         };
@@ -23534,7 +23506,7 @@ exit 1
         ));
         assert!(b.d.board.ticket(ticket).unwrap().open_hands[0].responses.is_empty());
         let (Reply::TicketDetail { ticket: detail }, _) =
-            b.d.control_ticket_detail(&paired, &ticket.to_string(), false, None)
+            b.d.control_ticket_detail(&paired, &ticket.to_string(), false, false, None)
         else {
             panic!("detail")
         };
@@ -26637,7 +26609,7 @@ exit 1
         }
         let row = |d: &Daemon| {
             let t = d.board.ticket(ticket).unwrap().clone();
-            d.control_ticket_row(&t, &d.tier_book(), &[], false)
+            d.control_ticket_row(&t, &d.tier_book(), &[], false, false)
         };
         let r = row(&b.d);
         assert_eq!(r.queued.as_deref(), Some("mine"));
