@@ -1048,10 +1048,11 @@ subscriber pays none of that; it is what the same work would cost on the API. `$
 switches every card's corner from its age to its cost and back; while the cards show their cost,
 the ticket page's facts line shows it too (`∙ $4.20`). **Settings › Appearance › Cost covers**
 cycles through all time, today, this week and **this month**. This month is the default
-when the machine has no saved period. Older versions could save all time when you changed
-another setting. That choice stays in effect until you change it.
+when the machine has no saved period. Only choosing a period saves it. Older versions
+could save all time when you changed another setting. That choice stays in effect until
+you change it.
 
-This month runs from the first day of the local calendar month through the current hour.
+This month covers the full local calendar month, ending when the next month begins.
 As in the cost chart, each UTC hour counts toward the local date when it began. The day
 turns at local midnight (00:30 in a half-hour zone) and the week starts on the day set in
 Settings › Week starts on. The board's title row names the period (`∙ costs this month`).

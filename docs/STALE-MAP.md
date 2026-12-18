@@ -65066,6 +65066,7 @@ reads, wakes or `get_ticket`.
 
 At 120×20 the saved row lets the global playbook starter fit. The editor fallback
 test now checks both sides of that boundary using a held move for the extra row.
+
 ## Cost covers defaults to this month (T-1928, 2026-12-18)
 
 Settings › Appearance cycles all time, today, this week, this month. A missing machine file
@@ -65075,12 +65076,25 @@ That build's foreign-word test passed with `month` before this change. It reads 
 and keeps the word on other saves. The same test now uses `future`.
 
 The month starts with the first UTC hour whose local start belongs to the chart's current
-`CostView::Month` bucket and includes the running hour. Day and week still end at their
-next calendar boundary. The old nine-day limit would refuse most of a month. The board and
-daemon now share a 32-day limit, allowing a 31-day month with a repeated hour. The Usage
-screen's rolling 30 days is a separate figure.
+`CostView::Month` bucket and ends just before the first hour of the next month. Day and week
+also end at their next calendar boundary. The old nine-day limit would refuse most of
+a month. The board and daemon now share a 32-day limit, allowing a 31-day month with
+a repeated hour. The Usage screen's rolling 30 days is a separate figure.
 
 The testboard walk at 80×24 and 120×40 showed $6 this month and $12 all time across the
 November–December boundary. The November-only card stayed blank and the page said
 `this month nothing counted`. Reopening kept the choice. The new board and page goldens
 cover both sizes, including a long all-time clause that gives way at 80.
+
+### Carbon review of ec5b8341
+
+Ending the span at the running hour lost $16 of $17 on January 1 at midnight UTC+2
+after a clock correction. It also triggered a second read at 11:00 UTC on December 18
+without any new usage. Month now uses the same forward calendar scan as day and week.
+The pump test keeps the settled $6 corner across that hour. October's repeated hour
+gives a 745-hour span at either end of the month, within the daemon's 768-hour limit.
+
+The first version also repeated the old writer's mistake with `month`. A theme save
+or `$` wrote the default as a choice. The writer and the open board's record of its
+last save now use the document's raw key. Only a pick inserts it. An unrelated save,
+including `mesimon channel stable`, leaves a missing key absent.

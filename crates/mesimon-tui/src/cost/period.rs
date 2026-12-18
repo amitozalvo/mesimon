@@ -22,8 +22,8 @@ pub const RETRY_MS: u64 = 30_000;
 
 /// The UTC hours (unix hours) of the period the running hour belongs to,
 /// from its first to just past its last, or `None` for all time or a clock
-/// that cannot say. The month runs through the current hour. Day and week
-/// end at their next calendar boundary.
+/// that cannot say. Both ends follow the chart's calendar, so the span
+/// stays the same until the day, week or month actually changes.
 pub fn span(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod) -> Option<HourSpan> {
     let view = match period {
         CostPeriod::All => return None,
@@ -42,9 +42,6 @@ pub fn span(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod) -> Op
         from = h;
     }
     let mut to = now + 1;
-    if period == CostPeriod::Month {
-        return Some(HourSpan { from, to });
-    }
     for h in to..from + WINDOW_REACH_HOURS {
         if of(h)? != here {
             break;
@@ -245,7 +242,7 @@ mod tests {
     const MON: Weekday = Weekday::Monday;
 
     #[test]
-    fn this_month_counts_from_the_local_first_through_the_running_hour() {
+    fn this_month_counts_from_one_local_first_to_the_next() {
         let plus2: Zone = |s| Some(utc_of(s + 7200));
         let month = CostPeriod::from_key("month").expect("this month");
         let dec = hour(2026, 11, 30, 22);
@@ -254,16 +251,19 @@ mod tests {
         let december = span(plus2, before, MON, month).unwrap();
         assert_eq!(december, HourSpan { from: dec, to: jan });
         let january = span(plus2, jan * 3600, MON, month).unwrap();
-        assert_eq!(january, HourSpan { from: jan, to: jan + 1 });
-        let costs = [(dec - 1, 8), (dec, 4), (jan - 1, 2), (jan, 1), (jan + 1, 16)];
+        let feb = hour(2027, 1, 31, 22);
+        // Clock corrected from 01:00 to midnight. Both Jan 1 hours still count.
+        let costs = [(dec - 1, 8), (dec, 4), (jan - 1, 2), (jan, 1), (jan + 1, 16), (feb, 32)];
         let sum = |period: HourSpan| {
             costs.iter().filter(|(h, _)| period.contains(*h)).map(|(_, usd)| usd).sum::<u32>()
         };
         assert_eq!(sum(december), 6);
-        assert_eq!(sum(january), 1);
+        assert_eq!(sum(span(plus2, jan * 3600, MON, DAY).unwrap()), 17);
+        assert_eq!(sum(january), 17);
+        assert_eq!(january, HourSpan { from: jan, to: feb });
         // The day and week still end at the next calendar boundary.
         let now = at(2026, 12, 16, 10, 20);
-        assert_eq!(span(plus2, now, MON, month), Some(HourSpan { from: dec, to: now / 3600 + 1 }));
+        assert_eq!(span(plus2, now, MON, month), Some(december));
         assert_eq!(span(plus2, now, MON, DAY), Some(day(hour(2026, 12, 15, 22))));
         let from = hour(2026, 12, 13, 22);
         assert_eq!(
@@ -271,6 +271,18 @@ mod tests {
             Some(HourSpan { from, to: from + 168 })
         );
         assert_eq!(span(plus2, now, MON, CostPeriod::All), None);
+    }
+
+    #[test]
+    fn this_month_includes_the_repeated_hour_in_a_31_day_month() {
+        let fall: Zone =
+            |s| Some(utc_of(s + if s < at(2026, 10, 25, 1, 0) { 10_800 } else { 7200 }));
+        let october = HourSpan { from: hour(2026, 9, 30, 21), to: hour(2026, 10, 31, 22) };
+        assert_eq!(october.to - october.from, 745);
+        assert!(october.to - october.from <= WINDOW_REACH_HOURS);
+        for now in [october.from * 3600, october.to * 3600 - 1] {
+            assert_eq!(span(fall, now, MON, CostPeriod::Month), Some(october));
+        }
     }
 
     #[test]

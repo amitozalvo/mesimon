@@ -9848,7 +9848,7 @@ impl App {
     /// Record the loaded `cost_period` as last seen on disk (T-1894).
     pub(crate) fn seed_cost_period_seen(&mut self) {
         if self.prefs_path.is_some() {
-            self.cost_period_seen = Some(self.machine_prefs.loaded_cost_period_word());
+            self.cost_period_seen = Some(self.machine_prefs.cost_period_word());
         }
     }
 
@@ -9967,7 +9967,7 @@ impl App {
         }
         if saved.is_ok() && self.prefs_path.is_some() {
             self.keep_awake_remote_seen = Some(self.machine_prefs.keep_awake_remote);
-            self.cost_period_seen = Some(Some(self.machine_prefs.cost_period_word()));
+            self.cost_period_seen = Some(self.machine_prefs.cost_period_word());
         }
         saved
     }
@@ -25394,6 +25394,42 @@ mod tests {
         assert!(!draw(&app).contains("∙ costs "));
     }
 
+    #[test]
+    fn this_month_stays_settled_when_only_the_hour_changes() {
+        use crate::prefs::{CardCorner, CostPeriod};
+        use mesimon_core::cost::{TicketCost, TicketWindows, WindowCost};
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        static NOW_MS: AtomicU64 = AtomicU64::new(0);
+        let eleven =
+            (mesimon_core::usage::days_from_civil(2026, 12, 18) as u64 * 24 + 11) * 3_600_000;
+        NOW_MS.store(eleven - 1000, SeqCst);
+        let mut app = app_three_columns();
+        app.now = || NOW_MS.load(SeqCst);
+        app.clock = |s| Some(mesimon_core::usage::utc_of(s));
+        app.seed_pref(|p| p.card_corner = CardCorner::Cost);
+        let ticket = ulid::Ulid(1);
+        app.costs = vec![TicketCost { ticket, usd: 12.0, tokens: 20, ..Default::default() }];
+        let hold = hold_background(&mut app);
+        app.pump().unwrap();
+        let span = app.periods.current_span(CostPeriod::Month).unwrap();
+        hold.borrow_mut().replies.front_mut().unwrap().0 = Ok(Response::CostWindows {
+            spans: vec![span],
+            rows: vec![TicketWindows {
+                ticket,
+                windows: vec![WindowCost { usd: 6.0, tokens: 10, unpriced: 0 }],
+            }],
+        });
+        release(&hold);
+        app.pump().unwrap();
+        assert_eq!(app.card_corner(ticket).as_deref(), Some("$6"));
+        NOW_MS.store(eleven, SeqCst);
+        app.pump().unwrap();
+        assert_eq!(hold.borrow().asks, 1, "no second read at 11:00");
+        assert_eq!(app.periods.current_span(CostPeriod::Month), Some(span));
+        assert_eq!(app.cost_label(), Some("this month"));
+        assert_eq!(app.card_corner(ticket).as_deref(), Some("$6"));
+    }
+
     fn hold_background(app: &mut App) -> std::rc::Rc<std::cell::RefCell<Hold>> {
         hold_background_replies(app, false)
     }
@@ -39626,7 +39662,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("prefs.json");
-        crate::prefs::save(&path, &crate::prefs::Prefs::default()).unwrap();
         let make_board = |p: &std::path::Path| {
             let mut app = app_three_columns();
             app.machine_prefs = crate::prefs::load(p).prefs;
@@ -39638,9 +39673,14 @@ mod tests {
         let mut a = make_board(&path);
         let mut b = make_board(&path);
         assert_eq!(a.prefs.cost_period, CostPeriod::Month);
+        a.on_key(KeyCode::Char('$'), KeyModifiers::NONE).unwrap();
+        assert_eq!(crate::prefs::saved_cost_period_word(&path), Some(None));
+        assert_eq!(a.cost_period_seen, Some(None));
         let ctx = a.ctx();
         a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(a.prefs.cost_period, CostPeriod::All);
+        assert_eq!(crate::prefs::saved_cost_period_word(&path), Some(Some("all".into())));
+        assert_eq!(a.cost_period_seen, Some(Some("all".into())));
         let ctx = a.ctx();
         a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(a.prefs.cost_period, CostPeriod::Today);

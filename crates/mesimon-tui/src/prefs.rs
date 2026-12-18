@@ -750,27 +750,17 @@ impl Prefs {
         }
     }
 
-    /// The period a cost corner counts (T-1894), the week's shape: a word
-    /// from a newer build survives every other save, and a pick here
-    /// replaces it.
+    /// Only a pick writes the period into the document. Other saves keep
+    /// the key exactly as loaded, including an absent or unfamiliar word.
     pub(crate) fn set_cost_period(&mut self, period: CostPeriod) {
         self.cost_period = period;
         self.doc.insert(COST_PERIOD_KEY.into(), Value::from(period.key()));
     }
 
-    /// The `cost_period` key as this document holds it (T-1894): as loaded,
-    /// until a pick or a reconcile changes it.
-    pub(crate) fn loaded_cost_period_word(&self) -> Option<Value> {
+    /// The same raw key we loaded and will save, until a pick or a
+    /// reconcile changes it.
+    pub(crate) fn cost_period_word(&self) -> Option<Value> {
         self.doc.get(COST_PERIOD_KEY).cloned()
-    }
-
-    /// The `cost_period` word this document's next save writes (T-1894):
-    /// a word this build does not know is kept, as the writer keeps it.
-    pub(crate) fn cost_period_word(&self) -> Value {
-        match self.doc.get(COST_PERIOD_KEY) {
-            Some(Value::String(w)) if CostPeriod::from_key(w).is_none() => Value::from(w.clone()),
-            _ => Value::from(self.cost_period.key()),
-        }
     }
 
     /// Take up the `cost_period` key exactly as another board left it on
@@ -1098,13 +1088,6 @@ impl Prefs {
             .is_some_and(|v| CardCorner::from_key(v).is_none())
         {
             doc.insert(CARD_CORNER_KEY.into(), Value::from(self.card_corner.key()));
-        }
-        if !doc
-            .get(COST_PERIOD_KEY)
-            .and_then(Value::as_str)
-            .is_some_and(|v| CostPeriod::from_key(v).is_none())
-        {
-            doc.insert(COST_PERIOD_KEY.into(), Value::from(self.cost_period.key()));
         }
         // Written only once chosen: absent is "the build's own" (above).
         if let Some(c) = self.release_channel {
@@ -2793,6 +2776,24 @@ mod tests {
         save(&p, &l.prefs).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["week_start"], "saturday");
+    }
+
+    #[test]
+    fn unrelated_saves_leave_the_default_cost_period_unset() {
+        let path = scratch("unset-cost-period");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"schema_version":1,"dark":"blue","light":"chalk"}"#).unwrap();
+        let mut prefs = load(&path).prefs;
+        prefs.set(Ground::Dark, Flavor::Amber);
+        save(&path, &prefs).unwrap();
+        assert_eq!(saved_cost_period_word(&path), Some(None));
+        save_release_channel(&path, Channel::Stable).unwrap();
+        assert_eq!(saved_cost_period_word(&path), Some(None));
+        let mut prefs = load(&path).prefs;
+        assert_eq!(prefs.cost_period, CostPeriod::Month);
+        prefs.set_cost_period(CostPeriod::Month);
+        save(&path, &prefs).unwrap();
+        assert_eq!(saved_cost_period_word(&path), Some(Some(Value::from("month"))));
     }
 
     #[test]
