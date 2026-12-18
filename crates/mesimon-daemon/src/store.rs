@@ -583,6 +583,29 @@ fn parse_columns(text: &str) -> std::result::Result<(ColumnsFile, u32), ColumnsF
     Ok((cf, found))
 }
 
+/// v3 → v4 (T-117) on a board read at stamp `found`: the template columns
+/// get the rules they had as literals, and no column a destructive opt-in
+/// it never had. Whether the template rules changed the board.
+fn migrate_pre_v4(b: &mut Board, found: u32) -> bool {
+    if found >= 4 {
+        return false;
+    }
+    let seeded = b.seed_template_settings();
+    // Migration restores historical rules, never a new destructive opt-in.
+    for column in &mut b.columns {
+        column.settings.free_worktree = false;
+    }
+    seeded
+}
+
+/// How `columns.toml` is read past the daemon's own load: an import's
+/// source and the proposal preflight.
+const COLUMNS_READ: Bounded = Bounded {
+    max: STRUCTURE_READ_MAX_BYTES,
+    not_regular: "columns.toml is not a regular file",
+    too_big: "columns.toml is past its size limit",
+};
+
 /// What to do with a file whose stamp we managed to read.
 enum Verdict {
     /// Version equals ours, or is absent (16 §6.2: "absent -> treat as 1").
@@ -731,18 +754,7 @@ fn load_columns(
                 ColumnsMigration::RetireCrownSetting { notify: value == "supervised" }
             });
             let mut b = board_of(cf);
-            // v3 → v4 (T-117): the template columns get the rules they had
-            // as literals, once, on the way to the new stamp.
-            let mut migration = None;
-            if found < 4 {
-                if b.seed_template_settings() {
-                    migration = Some(ColumnsMigration::SeedTemplate);
-                }
-                // Migration restores historical rules, never a new destructive opt-in.
-                for column in &mut b.columns {
-                    column.settings.free_worktree = false;
-                }
-            }
+            let migration = migrate_pre_v4(&mut b, found).then_some(ColumnsMigration::SeedTemplate);
             return (b, false, false, legacy.or(migration));
         }
         Err(ColumnsFault::Newer(n)) => {
@@ -1152,24 +1164,14 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
         ColumnsFault::Unreadable(e) => format!("{name}'s board could not be read: {}", e.message()),
     })?;
     let mut b = board_of(cf);
-    if found < 4 {
-        b.seed_template_settings();
-        for column in &mut b.columns {
-            column.settings.free_worktree = false;
-        }
-    }
+    migrate_pre_v4(&mut b, found);
     Ok(b)
 }
 
 /// `<folder>/.mesimon/board/columns.toml`'s text, read as `read_structure`
 /// says.
 fn read_structure_text(folder: &Path) -> std::io::Result<String> {
-    let bounded = Bounded {
-        max: STRUCTURE_READ_MAX_BYTES,
-        not_regular: "columns.toml is not a regular file",
-        too_big: "columns.toml is past its size limit",
-    };
-    let bytes = bounded.read(folder, &[".mesimon", "board"], "columns.toml")?;
+    let bytes = COLUMNS_READ.read(folder, &[".mesimon", "board"], "columns.toml")?;
     String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
@@ -1307,12 +1309,7 @@ pub(crate) fn check_columns_on_disk(
 ) -> std::result::Result<(), String> {
     let drift_msg =
         "columns.toml changed on disk since this daemon started — restart mesimon before applying column changes";
-    let bounded = Bounded {
-        max: STRUCTURE_READ_MAX_BYTES,
-        not_regular: "columns.toml is not a regular file",
-        too_big: "columns.toml is past its size limit",
-    };
-    let bytes = match bounded.read(&paths.board_dir, &["board"], "columns.toml") {
+    let bytes = match COLUMNS_READ.read(&paths.board_dir, &["board"], "columns.toml") {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if !written.is_empty() {
@@ -1341,12 +1338,7 @@ pub(crate) fn check_columns_on_disk(
         disk_text == written
     } else {
         let mut disk_board = board_of(cf);
-        if found < 4 {
-            disk_board.seed_template_settings();
-            for column in &mut disk_board.columns {
-                column.settings.free_worktree = false;
-            }
-        }
+        migrate_pre_v4(&mut disk_board, found);
         in_memory.is_some() && columns_text(&disk_board).ok() == in_memory
     };
     if !matches_baseline {

@@ -55,7 +55,11 @@ pub(crate) fn decode_groups(text: &str) -> Option<[u8; 20]> {
             'I' | 'L' => '1',
             c => c,
         };
-        let value = ALPHABET.iter().position(|a| *a as char == c)?;
+        // A typo past the first letters leaves secret bytes decoded: wiped too.
+        let Some(value) = ALPHABET.iter().position(|a| *a as char == c) else {
+            bytes.zeroize();
+            return None;
+        };
         acc = (acc << 5) | value as u32;
         bits += 5;
         count += 1;

@@ -6,8 +6,8 @@
 use crate::agents::transcript::{read_bytes, seal, settle, whole_lines_at, SEAL_BYTES};
 use crate::agents::{AgentActivity, AgentPreview, PreviewRead};
 use mesimon_core::adopt::{
-    assistant_text, classify_tail_record, is_compact_summary, is_interrupt, narration, peer_said, record_ms,
-    tool_activity, tool_label, tool_step, user_prompt, user_said, user_text, Said,
+    assistant_text, classify_tail_record, is_compact_summary, is_interrupt, narration, peer_said,
+    record_ms, tool_activity, tool_label, tool_step, user_prompt, user_said, user_text, Said,
 };
 use mesimon_core::mesophon::{RowKind, TranscriptRow};
 use mesimon_core::step::StepKind;
@@ -170,9 +170,7 @@ impl Tail {
     fn returned(&self, call: &str) -> bool {
         self.settled || call.is_empty() || self.answered.contains(call)
     }
-}
 
-impl Tail {
     fn preview(self) -> AgentPreview {
         let words = self.prompt.or(self.latch_prompt);
         AgentPreview {
@@ -591,11 +589,15 @@ mod tests {
     #[test]
     fn the_step_names_the_row_it_was_read_from_while_its_call_runs() {
         let p = tmp("named");
-        let call = |uuid: &str, id: &str, blocks: &str| format!(
+        let call = |uuid: &str, id: &str, blocks: &str| {
+            format!(
             "{{\"uuid\":\"{uuid}\",\"type\":\"assistant\",\"message\":{{\"content\":[{blocks}\
-             {{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"/repo/{id}/ü.rs\"}}}}]}}}}\n");
-        let result = |uuid: &str, id: &str| format!(
-            "{{\"uuid\":\"{uuid}\",\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"ok\"}}]}}}}\n");
+             {{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"Read\",\"input\":{{\"file_path\":\"/repo/{id}/ü.rs\"}}}}]}}}}\n")
+        };
+        let result = |uuid: &str, id: &str| {
+            format!(
+            "{{\"uuid\":\"{uuid}\",\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"{id}\",\"content\":\"ok\"}}]}}}}\n")
+        };
         // Another call's results, enough to push the call past the first window.
         let noise: String = (0..90).map(|i| format!(
             "{{\"uuid\":\"r{i}\",\"type\":\"user\",\"message\":{{\"content\":[{{\"type\":\"tool_result\",\"tool_use_id\":\"other\",\"content\":\"{}\"}}]}}}}\n",
@@ -605,7 +607,11 @@ mod tests {
         std::fs::write(&p, &head).unwrap();
         let first = lead.len() as u64;
         let a = crate::agents::RecordRow { at: first, n: 0, call: "A".into() };
-        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(a.clone()), "found past the first window");
+        assert_eq!(
+            latest_preview(&p).unwrap().activity_row,
+            Some(a.clone()),
+            "found past the first window"
+        );
         // A call after words in its record, appended: read from the mark.
         let read = preview_after(&p, None).unwrap();
         let b = call("c1", "B", "{\"type\":\"text\",\"text\":\"Then the next.\"},");
@@ -613,8 +619,15 @@ mod tests {
         let next = preview_after(&p, Some(&read)).unwrap();
         assert_eq!(next.preview.activity, Some(AgentActivity::Tool("Read ü.rs".into())));
         let named = next.preview.activity_row.clone().expect("named");
-        assert_eq!(named, crate::agents::RecordRow { at: head.len() as u64, n: 1, call: "B".into() });
-        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(named.clone()), "read afresh, the same");
+        assert_eq!(
+            named,
+            crate::agents::RecordRow { at: head.len() as u64, n: 1, call: "B".into() }
+        );
+        assert_eq!(
+            latest_preview(&p).unwrap().activity_row,
+            Some(named.clone()),
+            "read afresh, the same"
+        );
         // The page's row at those parts is the step.
         let page = crate::agents::transcript::page(&p, Default::default(), rows).unwrap();
         let row = page.rows.iter().filter(|r| r.at == named.at).nth(named.n as usize).unwrap();
@@ -628,7 +641,11 @@ mod tests {
         assert_eq!(latest_preview(&p).unwrap().activity_row, None, "fresh read");
         // Another call's result leaves it named; a turn's end does not.
         std::fs::write(&p, format!("{head}{b}{}", result("r-x", "X"))).unwrap();
-        assert_eq!(latest_preview(&p).unwrap().activity_row, Some(named.clone()), "another call's result");
+        assert_eq!(
+            latest_preview(&p).unwrap().activity_row,
+            Some(named.clone()),
+            "another call's result"
+        );
         let done = "{\"uuid\":\"d\",\"type\":\"system\",\"subtype\":\"turn_duration\"}\n";
         std::fs::write(&p, format!("{head}{b}{done}")).unwrap();
         assert_eq!(latest_preview(&p).unwrap().activity_row, None, "past a turn's end");
