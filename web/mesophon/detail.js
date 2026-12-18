@@ -346,6 +346,8 @@ function Elapsed({ since }) {
   return html`<time datetime=${`PT${seconds}S`}>${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}</time>`;
 }
 
+// Key both Stop buttons by session. guardPresses rejects a release on
+// the replacement node and still sees the composer scope for Send.
 function AgentRow({ store, ticket, running }) {
   const agent = ticket.agent;
   const { state, doing, since } = agent;
@@ -364,7 +366,7 @@ function AgentRow({ store, ticket, running }) {
     <${Shin} scale=${2} anim=${live ? anim : "stale"} />
     <span class="agent-activity" dir="auto">${words}</span>
     ${running && live && Number.isFinite(since) && html`<${Elapsed} since=${since} />`}
-    <button id="stop" type="button" class="btn" aria-label="Stop the turn" hidden=${!running}
+    <button key=${agent.session} id="stop" type="button" class="btn" aria-label="Stop the turn" hidden=${!running}
       disabled=${!live || !store.keysReach(ticket)} onClick=${() => store.stopTurn()}>
       <${Icon} name="stop" size=${12} />Stop
     </button>
@@ -597,7 +599,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
             </select></label>`}
           ${!starts && !mails && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
           ${hands && html`<${HandChip} store=${store} />`}
-          ${!agentRow && html`<button id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
+          ${!agentRow && html`<button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>`}
           <button id="send" type="submit" class="send" hidden=${stops} disabled=${sendOff}
             aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? "Queue for when your terminal is back" : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts

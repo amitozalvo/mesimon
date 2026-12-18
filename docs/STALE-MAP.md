@@ -65379,3 +65379,14 @@ and no active Stop. Desktop and tablet keep their header and empty-field Stop.
   Answer and Stop fit even with a multiline draft. The two T-1888 tests that require a page
   to fit exactly add the resting row's 34 px to the fixture height and check for overflow
   before keyboard dismissal as well as the original fit, fade and overlap checks afterwards.
+
+## A held Stop belongs to one agent session (T-1941 review, 2026-12-18)
+
+- A snapshot can replace the agent under a held press. On phone and desktop the old
+  ticket scope alone let Escape go to the new session. Both Stop buttons now use the
+  session as their key. A new session replaces the pressed node. A step change keeps it.
+  The closest scope stays the composer, which the Send repeat guard checks.
+- At 320 × 568 the output height floor behind the crash panel let the transcript reach
+  its end with the last paragraph still behind the composer. Chat now shrinks there.
+  The sleeping shin check reconnects before measuring both Chat and Details because
+  an offline shin has no sleep marks. The row mirrors its spacing in RTL.

@@ -5838,6 +5838,37 @@ async function terminalFlow(browser, engineName, size, viewport) {
     assert.match(await stopped.locator(".need-line").textContent(), /^Crashed 10m ago · its conversation is kept$/);
     assert.equal(await page.locator('.need.stopped .ticket[data-id="quit"]').count(), 0);
     await shot("stopped");
+    if (size === "phone") {
+      // The crash panel and composer share the height with Chat. Its
+      // tail should be readable without scrolling a second container.
+      await page.evaluate(() => {
+        fixture.transcript = [
+          { at: 0, kind: "prompt", text: "הסוגריים מתהפכים במקלדת עברית. תתקן את הרמזים של --help ותבדוק מול הגרסה." },
+          { at: 10, kind: "reply", text: "תוקן, והבדיקות עוברות.\n\nDone, and the goldens are reminted." },
+        ];
+      });
+      for (const [width, height] of [[393, 851], [320, 568]]) {
+        await page.setViewportSize({ width, height });
+        await stopped.locator('.ticket[data-id="crashed"]').click();
+        await page.locator("#stopped-line").waitFor();
+        const last = page.getByText("Done, and the goldens are reminted.", { exact: true });
+        await last.waitFor();
+        await until(page, () => {
+          const chat = document.querySelector("#chat");
+          return chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 1;
+        });
+        const tail = await last.boundingBox();
+        const row = await page.locator(".agent-row").boundingBox();
+        const chat = await page.locator("#chat").boundingBox();
+        assert(tail.y >= chat.y - 1 && tail.y + tail.height <= Math.min(row.y, chat.y + chat.height) + 1,
+          `${width}: last paragraph ${tail.y}–${tail.y + tail.height} within Chat above row at ${row.y}`);
+        assert(await page.locator("#latest").isHidden());
+        assert(await page.locator(".pane-transcript .detail-scroll").evaluate(n => n.scrollHeight <= n.clientHeight + 1));
+        await overview();
+      }
+      await page.setViewportSize(viewport);
+      await page.evaluate(() => { fixture.transcript = []; });
+    }
     await stopped.locator(".resume-agent").click();
     await until(page, () => fixture.resumes.length === 1);
     assert.deepEqual(await page.evaluate(() => fixture.resumes[0]), { op: "resume", ticket: "crashed", session: "s-crashed" });
@@ -6263,6 +6294,33 @@ async function terminalFlow(browser, engineName, size, viewport) {
     assert(!(await page.locator("#chat").textContent()).includes("Stopping the turn…"),
       "once the turn has stopped, no pending stop line remains");
     assert((await page.locator("#chat").textContent()).includes("interrupted-canary"));
+    // A press belongs to the session it started on. Changing a step
+    // in that session must keep the press, even while starting up.
+    if (phone) {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.locator("#prompt").fill("Keep");
+    }
+    const change = (state, session, doing) => page.evaluate(patch => {
+      Object.assign(fixture.tickets[0].agent, patch);
+      fixture.update();
+    }, { state, session, doing });
+    const stop = page.locator(phone ? ".agent-row #stop" : ".composer #stop");
+    await change("starting", "s1");
+    await stop.waitFor();
+    const heldStop = async (session, doing) => {
+      await stop.hover();
+      await page.mouse.down();
+      await change("working", session, doing);
+      await until(page, ({ session, doing }) => document.querySelector("#target").textContent.includes("session " + session)
+        && document.querySelector(".chat-doing")?.textContent.includes(doing), { session, doing });
+      await page.mouse.up();
+      return (await keys()).slice(7);
+    };
+    const esc = { ...pane, session: "s1", key: "escape" };
+    assert.deepEqual(await heldStop("s1", "Checking"), [esc], "starting to working keeps Stop");
+    assert.deepEqual(await heldStop("s1", "Testing"), [esc, esc], "a new step keeps Stop");
+    assert.deepEqual(await heldStop("s2", "Building"), [esc, esc], "a replacement must not inherit Stop");
+    if (phone) assert.equal(await page.locator("#prompt").inputValue(), "Keep");
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the agent's terminal keys, Stop, a crashed agent resumed and the terminal's theme`);
   } catch (error) {
@@ -10677,7 +10735,7 @@ async function layoutBatch1Flow(browser, engineName) {
     });
     await until(page, () => document.querySelector(".keys-prompt")?.classList.contains("keys-prompt-attn"));
 
-    // L3 & L6: on t-sleep (sleeping agent, 3 unread notes), check Shin Z non-overlap, then go offline and check KEPT_FEATURES.transcript + Notes 3 badge + disabled Terminal tab.
+    // L3 & L6: open t-sleep offline, then reconnect to check the sleeping shin.
     await page.locator("#back").click();
     const cardHandThemeFailures = await page.evaluate(async () => {
       const { THEMES } = await import("./themes.js");
@@ -10745,22 +10803,50 @@ async function layoutBatch1Flow(browser, engineName) {
     assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "stale");
     assert.equal(await page.locator(".agent-row time, .detail-head .shin").count(), 0);
     assert.equal(await page.locator(".agent-activity").textContent(), "Sleeping");
-    const shinCheck = await page.evaluate(() => {
-      const sel = document.querySelector("#selection").getBoundingClientRect();
-      const z1 = document.querySelector("#detail .shin-z");
-      const z2 = document.querySelector("#detail .shin-z2");
-      return {
-        z2Display: z2 ? getComputedStyle(z2).display : "none",
-        gap: z1 ? z1.getBoundingClientRect().top - sel.bottom : 10,
-      };
-    });
-    assert.equal(shinCheck.z2Display, "none");
-    assert(shinCheck.gap >= -0.5, `Sleeping shin-z does not overlap #selection (gap=${shinCheck.gap}px)`);
+    assert.equal(await page.locator(".agent-row .shin-z").count(), 0, "the stale face has no z");
     assert.equal(await page.locator("#tab-terminal").isDisabled(), true, "tab-terminal disabled away");
     assert.equal(await page.locator("#tab-terminal").evaluate((el) => el.classList.contains("on")), false);
     assert.equal(await page.locator("#tab-chat").isVisible(), true, "KEPT_FEATURES.transcript keeps Chat tab away");
     assert.equal(await page.locator("#chat .chat-empty").textContent(), "Conversation needs your terminal.");
     assert.equal(await page.locator("#tab-notes .tab-count").textContent(), "3", "unread collapsed notes badge shows 3");
+
+    await context.setOffline(false);
+    await page.evaluate(() => {
+      fixture.relayDown = false;
+      dispatchEvent(new Event("online"));
+    });
+    const checkSleep = async (where) => {
+      const face = page.locator(where + ' .shin[data-anim="sleeping"]');
+      await face.waitFor();
+      const z = face.locator(".shin-z:not(.shin-z2)");
+      assert(await z.isVisible(), "sleep has a visible z");
+      assert.equal(await face.locator(".shin-z2").evaluate(n => getComputedStyle(n).display), "none");
+      const title = await page.locator("#selection").boundingBox();
+      const mark = await z.boundingBox();
+      assert(mark.y >= title.y + title.height - 0.5, "sleep mark clears the title");
+      assert.equal(mark.y, (await face.boundingBox()).y, "the first z stays level with the shin");
+    };
+    await checkSleep(".agent-row");
+    await page.locator("#tab-details").click();
+    await checkSleep(".detail-shin");
+    await page.locator("#tab-chat").click();
+    const checkEdges = async (selector, expected) => {
+      for (const dir of ["ltr", "rtl"]) {
+        const edges = await page.locator(selector).evaluate((row, dir) => {
+          row.dir = dir;
+          const style = getComputedStyle(row);
+          const z = row.querySelector(".shin-z");
+          return [style.paddingInlineStart, style.paddingInlineEnd, z && getComputedStyle(z).insetInlineEnd];
+        }, dir);
+        assert.deepEqual(edges, expected, selector + " " + dir);
+      }
+    };
+    await checkEdges(".agent-row", ["8px", "0px", "-5px"]);
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets.find(t => t.id === "t-sleep").agent, { state: "working", doing: "Testing" });
+      fixture.update();
+    });
+    await checkEdges(".agent-row.running", ["14px", "2px", null]);
 
     assert.deepEqual(errors, []);
     console.log(`${engineName}: Batch 1 card-hand clamp, container queries, header grid, tier fallback, offline tabs, and 15-theme sweep passed`);
