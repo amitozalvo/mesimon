@@ -108,12 +108,24 @@ export class Connection {
     if (!attempt) this.misses = 0;
     const gen = this.generation;
     this.entry = entry;
+    this.crypto = new this.Browser(this.identity.seed);
+    // Prepare this attempt's challenge locally. Only the authenticated
+    // socket below may send it. A typo cannot be fixed by a network retry.
+    let pairRequest;
+    if (code) {
+      try {
+        pairRequest = this.crypto.pair(code);
+      } catch {
+        this.stop();
+        this.onState("unpaired", "We couldn’t read this code.\nCheck every group of four characters or scan the QR code again.");
+        return;
+      }
+    }
     // A retry (attempt past 0) keeps the loss's word rather than flipping
     // back to a first connect's.
     if (code) this.onState("connecting", "Pairing…");
     else if (attempt) this.onState("reconnecting", RECONNECTING);
     else this.onState("connecting", "Connecting…");
-    this.crypto = new this.Browser(this.identity.seed);
     const credential = this.identity.credential;
     const ws = (this.socket = new WebSocket(
       `${location.origin.replace(/^http/, "ws")}/control`,
@@ -144,13 +156,13 @@ export class Connection {
               if (gen !== this.generation) return;
             }
             if (code) {
-              pairFailure = "We couldn’t read this code.\nCheck every group of four characters or scan the QR code again.";
-              const request = this.crypto.pair(code);
-              pairFailure = undefined;
-              ws.send(request);
+              if (!pairRequest) return;
+              ws.send(pairRequest);
+              pairRequest = undefined;
               this.onState("connecting", "Waiting for your board…");
             } else ws.send(this.crypto.connect(JSON.stringify(entry.pin)));
           } else if (wire.kind === "welcome") {
+            if (pairRequest) throw new Error("Unsent pairing challenge");
             const ready = JSON.parse(
               this.crypto.accept(
                 JSON.stringify(wire.welcome),

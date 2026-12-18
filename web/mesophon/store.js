@@ -3987,6 +3987,10 @@ export class Store {
     const code = linkCode(text);
     history.replaceState(history.state, "", location.pathname + location.search);
     if (!code) return;
+    if (!this.pairReady && !this.active && this.base) {
+      this.base.stop();
+      this.pairReady = true;
+    }
     this.pairCode = code;
     this.showPairing();
     this.status = this.codeNotice = this.kept
@@ -4001,10 +4005,11 @@ export class Store {
     this.emit();
   }
   pair() {
+    if (!this.pairReady) return;
     const code = this.pairCode.trim();
     if (!code || !this.connection) return;
     if (this.kept) {
-      this.status = "Pairing needs a connection. Try again when you’re back online.";
+      this.status = this.codeNotice = "Pairing needs a connection.\nTry again when you’re back online.";
       this.emit();
       return;
     }
@@ -4023,6 +4028,8 @@ export class Store {
     if (chosen) this.openBoard(chosen);
   }
   openBoard(chosen) {
+    // Leaving an unfinished pairing must not depend on this board answering.
+    this.pairReady = true;
     if (this.active && this.active.pin.board !== chosen.pin.board) this.stopMail();
     this.live = false;
     this.down = false;

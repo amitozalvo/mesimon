@@ -131,7 +131,7 @@ function PairForm({ store, phone, hidden, back }) {
         onKeyDown=${(e) => {
           if (e.key === "Enter" && !e.isComposing) {
             e.preventDefault();
-            e.currentTarget.form.requestSubmit();
+            if (store.pairReady) e.currentTarget.form.requestSubmit();
           }
         }}></textarea></label>
       ${phone && status}

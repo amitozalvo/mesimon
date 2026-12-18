@@ -6795,6 +6795,54 @@ async function pairFormFlow(browser, engineName) {
   console.log(engineName + ": phone pairing, keyboard, progress and retry passed");
 }
 
+// Hold the first welcome until another Enter or QR scan has had a chance
+// to replace its socket. Only the new QR is supposed to do so.
+async function pendingPairFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, serviceWorkers: "block" });
+  try {
+    await context.addInitScript(fixture);
+    const page = await context.newPage();
+    await page.goto(origin);
+    await page.locator("#pair:enabled").waitFor();
+    await page.evaluate(() => {
+      const send = WebSocket.prototype.send;
+      fixture.pairs = [];
+      WebSocket.prototype.send = function (text) {
+        if (JSON.parse(text).kind === "pair") {
+          fixture.pairs.push(this);
+          if (fixture.pairs.length === 1) {
+            fixture.welcome = () => send.call(this, text);
+            return;
+          }
+        }
+        send.call(this, text);
+      };
+    });
+    const field = page.locator("#code");
+    await field.fill("0000-0000-0000-0000-0000-0000-0000-0000");
+    await field.press("Enter");
+    await until(page, () => fixture.pairs.length === 1);
+    if (size === "desktop") {
+      await field.press("Enter");
+      assert.deepEqual(await page.evaluate(() => fixture.pairs.map(s => s.readyState)), [1]);
+      assert.equal(await page.evaluate(() => fixture.sockets.length), 1);
+      await page.evaluate(() => fixture.welcome());
+    } else {
+      const next = "7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ";
+      await page.locator(".pair-progress").waitFor();
+      await page.evaluate(code => { location.hash = "pair=" + code; }, next);
+      await until(page, () => location.hash === "");
+      assert.deepEqual(await page.evaluate(() => fixture.pairs.map(s => s.readyState)), [3]);
+      assert.equal(await field.inputValue(), next);
+      assert(await page.locator("#pair").isEnabled());
+      await page.locator("#pair").click();
+    }
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    assert.equal(await page.evaluate(() => fixture.pairs.length), size === "desktop" ? 1 : 2);
+    console.log(engineName, size, "pending pairing passed");
+  } finally { await context.close(); }
+}
+
 async function pairLinkFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", serviceWorkers: "block" });
   await context.addInitScript(fixture);
@@ -7395,6 +7443,24 @@ async function keptFlow(browser, engineName) {
     assert.equal(await page.locator("#connection").getAttribute("class"), "sr-only");
     assert(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).first().isVisible(), "the Inbox still says when it was read");
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "the kept page opens no socket");
+    // The kept page can show a scanned code, but needs the network to pair.
+    await page.evaluate(() => { location.hash = "pair=fixture-pair-code"; });
+    await page.locator("#pair").click();
+    const status = page.locator("#connection");
+    assert.equal(await status.getAttribute("role"), "alert");
+    assert.equal(await status.locator("strong").textContent(), "Pairing needs a connection.");
+    assert.match(await status.textContent(), /Try again when you’re back online/);
+    for (const [width, height] of [[393, 851], [320, 568]]) {
+      await page.setViewportSize({ width, height });
+      await page.screenshot({ path: path.join(output, engineName + "-pair-kept-" + width + ".png") });
+    }
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator("#code").fill("7K2M");
+    assert.equal(await status.getAttribute("role"), "status");
+    assert.doesNotMatch(await status.textContent(), /back online/);
+    assert.equal(await page.evaluate(() => fixture.sockets.length), 0);
+    await page.locator("#cancel-pair").click();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.locator("#new-ticket-fab").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /stays in this browser/);
@@ -14398,7 +14464,7 @@ const flows = {
   batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, "one-call": oneCallFlow,
 };
-const pairFlows = { "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
+const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
   ...pairFlows, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,

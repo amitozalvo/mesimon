@@ -47,6 +47,10 @@ test("delivery acknowledgement clears only the submitted draft, not newer edits"
 });
 
 class FrameBrowser {
+  pair(code) {
+    if (code === "short") throw new Error("invalid");
+    return code;
+  }
   connect(pin) { return pin; }
   accept() { return JSON.stringify({ reply: { result: "ready" } }); }
   open(data) {
@@ -80,60 +84,184 @@ function mockSockets(t) {
   return sockets;
 }
 
-test("a failed pairing points to the host's waiting status", async (t) => {
-  mockSockets(t);
-  const states = [];
-  const connection = new Connection({ Browser: FrameBrowser, identity: {}, onLost() {},
-    onState: (state, message) => states.push({ state, message }) });
-  await connection.connect(undefined, "pair-code", 3);
-  connection.socket.onclose();
-  assert.equal(states.at(-1).state, "unpaired");
-  assert.match(states.at(-1).message, /Waiting.*linked computers finish syncing/);
-  assert.match(states.at(-1).message, /internet connection/);
-  assert.doesNotMatch(states.at(-1).message, /expired/);
+const invite = "7K2M-QX4P-0B9D-RT6W-HN3C-5VJE-8FGA-1YSZ";
+
+async function pairingStore(t) {
+  const sockets = mockSockets(t);
+  globalThis.document = { hidden: false, documentElement: { dataset: {} } };
+  globalThis.matchMedia = () => ({ matches: false });
+  globalThis.history = { replaceState() {} };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+    delete globalThis.history;
+  });
+  class PairBrowser extends FrameBrowser { packet(body) { return body; } }
+  const store = new Store(PairBrowser);
+  t.mock.method(store, "emit", () => {});
+  // Keep peer discovery pending so returning to a hostRevoked board
+  // cannot finish by declaring the entire board revoked.
+  await store.boot({ save: async () => {}, readPeers: () => new Promise(() => {}) }, { seed: "s", boards: [] });
+  store.editPairCode(invite);
+  return { store, sockets };
+}
+
+test("pairing rejects a short code locally on attempt zero but retries a dropped valid request", async t => {
+  const { store, sockets } = await pairingStore(t);
+  store.editPairCode("short");
+  store.pair();
+  assert.equal(sockets.length, 0);
+  assert.match(store.status, /read this code.*\n.*QR code/);
+  assert.equal(store.pairReady, true);
+  t.mock.timers.tick(3000);
+  assert.equal(sockets.length, 0);
+
+  store.editPairCode(invite);
+  store.pair();
+  assert.equal(sockets.length, 1);
+  assert.deepEqual(sockets[0].sent, []);
+  sockets[0].onclose();
+  t.mock.timers.tick(999);
+  assert.equal(sockets.length, 1);
+  t.mock.timers.tick(1);
+  assert.equal(sockets.length, 2);
+  sockets[1].message({ kind: "authenticated" });
+  await store.base.processing;
+  assert.deepEqual(sockets[1].sent, [invite]);
+});
+
+test("pairing ignores duplicate submits until failure, then accepts another attempt", async t => {
+  const { store, sockets } = await pairingStore(t);
+  store.pair();
+  store.pair();
+  assert.equal(sockets.length, 1);
+  assert(!sockets[0].closed);
+  for (let i = 0; i < 4; i++) {
+    sockets[i].onclose();
+    t.mock.timers.tick(1000);
+  }
+  assert.equal(store.pairReady, true);
+  assert.equal(store.phase, "unpaired");
+  assert.match(store.status, /couldn’t connect/);
+  assert.match(store.status, /Waiting.*linked computers finish syncing/);
+  assert.match(store.status, /internet connection/);
+  assert.doesNotMatch(store.status, /expired/);
+  store.pair();
+  assert.equal(sockets.length, 5);
+  // The socket can send its prepared request only once, too.
+  sockets[4].message({ kind: "authenticated" });
+  sockets[4].message({ kind: "authenticated" });
+  await store.base.processing;
+  assert.deepEqual(sockets[4].sent, [invite]);
+});
+
+for (const hostRevoked of [false, true]) {
+  test(`pairing can start again after Back to a ${hostRevoked ? "hostRevoked" : "temporarily away"} board`, async t => {
+    const { store } = await pairingStore(t);
+    const board = { pin: { board: "home" }, hostRevoked };
+    store.identity.boards.push(board);
+    store.openBoard(board);
+    store.showPairing();
+    store.pair();
+    const old = store.base.socket;
+    store.returnToBoard();
+    assert(old.closed);
+    assert.equal(store.screen, "shell");
+    assert.equal(store.active, board);
+    if (!hostRevoked) store.base.socket.onclose();
+    store.showPairing();
+    assert.equal(store.pairReady, true);
+    store.pair();
+    assert(store.base.socket && store.base.socket !== old);
+    // A live board still opens when it answers.
+    board.hostRevoked = false;
+    store.returnToBoard();
+    store.base.socket.message({ kind: "authenticated" });
+    store.base.socket.message({ kind: "welcome", welcome: board.pin });
+    await store.base.processing;
+    assert.equal(store.screen, "shell");
+    assert.equal(store.active, board);
+    assert.equal(store.base.online, true);
+    assert(!store.base.socket.closed);
+  });
+}
+
+for (const retry of [false, true]) {
+  test(`pairing link replaces a pending ${retry ? "retry" : "socket"} and waits for Connect`, async t => {
+    const { store, sockets } = await pairingStore(t);
+    store.editPairCode("0000-0000-0000-0000-0000-0000-0000-0000");
+    store.pair();
+    if (retry) sockets[0].onclose();
+    else sockets[0].message({ kind: "authenticated" });
+    store.pairFromLink(invite);
+    await store.base.processing;
+    t.mock.timers.tick(1000);
+    assert.equal(sockets.length, 1);
+    assert(sockets[0].closed);
+    assert.deepEqual(sockets[0].sent, []);
+    assert.equal(store.pairReady, true);
+    assert.equal(store.screen, "pair");
+    assert.equal(store.pairCode, invite);
+    assert.match(store.status, /Code filled in/);
+    store.pair();
+    sockets[1].message({ kind: "authenticated" });
+    await store.base.processing;
+    assert.deepEqual(sockets[1].sent, [invite]);
+  });
+}
+
+test("pairing offline clears its alert on edit and can submit online", async t => {
+  const { store, sockets } = await pairingStore(t);
+  store.kept = true;
+  store.pair();
+  assert.equal(sockets.length, 0);
+  assert.match(store.status, /connection\.\nTry again/);
+  store.editPairCode("7K2M");
+  assert.equal(store.status, "");
+  store.kept = false;
+  store.editPairCode(invite);
+  store.pair();
+  assert.equal(sockets.length, 1);
 });
 
 test("pairing distinguishes an unreadable code, a refused request, a lost reply and a welcome", async t => {
-  mockSockets(t);
-  class PairBrowser extends FrameBrowser {
-    pair(code) {
-      if (code === "short") throw new Error("invalid");
-      return "request";
-    }
-  }
+  const sockets = mockSockets(t);
   const states = [], identity = { boards: [] };
   const conn = new Connection({
-    Browser: PairBrowser, identity, onLost() {}, save() {}, onReady() {},
+    Browser: FrameBrowser, identity, onLost() {}, save() {}, onReady() {},
     onState: (state, message) => states.push({ state, message }),
   });
   t.after(() => conn.stop());
-  for (const outcome of ["short", "unavailable", "lost", "welcome"]) {
-    await conn.connect(undefined, outcome === "short" ? "short" : "valid", 3);
-    const socket = conn.socket;
-    socket.message({ kind: "authenticated" });
-    await conn.processing;
-    if (outcome === "short") {
-      assert.deepEqual(socket.sent, []);
-      assert.match(states.at(-1).message, /read this code.*\n.*QR code/);
-    } else {
-      assert.deepEqual(socket.sent, ["request"]);
+  await conn.connect(undefined, "short");
+  assert.equal(sockets.length, 0);
+  assert.equal(states.at(-1).state, "unpaired");
+  assert.match(states.at(-1).message, /read this code.*\n.*QR code/);
+  assert.deepEqual(identity.boards, []);
+  for (const outcome of ["unavailable", "lost", "welcome"]) {
+    await conn.connect(undefined, invite);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const socket = conn.socket;
+      socket.message({ kind: "authenticated" });
+      await conn.processing;
+      assert.deepEqual(socket.sent, [invite]);
       assert.match(states.at(-1).message, /Waiting for your board/);
       if (outcome === "welcome") {
         socket.message({ kind: "welcome", welcome: { board: "board-a" } });
         await conn.processing;
         assert.equal(states.at(-1).state, "loading");
         assert.equal(identity.boards.length, 1);
-        continue;
+        return;
       }
       if (outcome === "unavailable") {
         socket.message({ kind: "error", code: "unavailable" });
         await conn.processing;
       }
       socket.onclose();
-      if (outcome === "unavailable") {
-        assert.match(states.at(-1).message, /may have expired or been used.*\n.*Pair a browser.*\n.*Waiting/);
-      } else assert.doesNotMatch(states.at(-1).message, /expired/);
+      t.mock.timers.tick(1000);
     }
+    if (outcome === "unavailable") {
+      assert.match(states.at(-1).message, /may have expired or been used.*\n.*Pair a browser.*\n.*Waiting/);
+    } else assert.doesNotMatch(states.at(-1).message, /expired/);
     assert.equal(states.at(-1).state, "unpaired");
     assert.deepEqual(identity.boards, []);
   }

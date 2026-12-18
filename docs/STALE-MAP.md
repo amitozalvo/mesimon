@@ -65757,3 +65757,20 @@ to make another. The folded steps retain the Waiting advice (T-1692).
 A code the browser cannot read and a lost connection get their own next
 steps. None of those messages decides access, alters the bounded retries
 or changes the checks on a welcome or a packet (T-852, T-1902).
+
+## Pairing before a welcome (T-1945, Carbon review, 2026-12-19)
+
+Testing an unreadable code on the last retry hid three earlier retries.
+Against a local server dropping every connection, both browsers opened
+four sockets for “short” and blamed the connection. Each attempt now
+prepares its request with the existing Wasm parser before opening a socket.
+An unreadable code opens none. A valid code still retries a network drop
+with a fresh challenge each time. The request leaves only after authentication,
+and a welcome cannot use an unsent challenge.
+
+Disabling Connect left Enter and same-turn submits able to replace the
+socket after it sent the single-use code. The store checks readiness at
+entry and Enter checks it too. Back restores readiness without waiting for
+a computer that may be away or removed. A new QR code stops the unfinished
+pairing and its retry, then waits for Connect. The kept page's offline alert
+clears on edit. The state and browser regressions failed on cc125525.
