@@ -9034,6 +9034,9 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     await page.locator(`${card("ticket-4")} .mark-idle`).waitFor();
     if (size === "phone") {
+      assert.equal(await page.locator(`${card("ticket-new")} .inbox-mark`).count(), 1, "agentless phone Inbox card wears the file mark");
+      assert.equal(await page.locator(`${card("ticket-4")} .inbox-mark.mark-idle`).count(), 1);
+      assert.equal(await page.locator("#tickets .title-glyph").count(), 0, "phone Inbox uses leading surface marks");
       assert.deepEqual(await inboxMarks("ticket-new"), [[true, "inbox-mark", FILE_PATH]], "agentless phone Inbox card wears the real file glyph");
       assert.deepEqual(await inboxMarks("ticket-4"), [[true, "inbox-mark mark-idle", CHECK_PATH]]);
       assert.deepEqual(await glyphs("ticket-new"), []);
@@ -10111,6 +10114,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             await tp.locator("#back").click();
             await tp.locator("#list-title").waitFor();
           }
+          if (tp && (await tp.locator("#shell").getAttribute("data-mode")) !== "agents") await pressMode(tp, "agents");
           await fn();
         } catch (err) {
           reviewFailures.push(`${label}: ${err.message}`);
@@ -10120,7 +10124,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       try {
         await touchCtx.addInitScript(fixture);
         await touchCtx.addInitScript(() => {
-          fixture.features.push("resume", "ticket_detail");
+          fixture.features.push("resume", "ticket_detail", "hand_decision_v1", "hand_answers_v2", "transcript", "lower_hand_by_id");
           const base = fixture.snapshot.bind(fixture);
           fixture.snapshot = () => ({
             ...base(),
@@ -10629,6 +10633,348 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           assert.equal(await tp.locator('#tickets .ticket[data-id="t2"]').count(), 1);
           await pressMode(tp, "agents");
           assert.equal(await tp.locator(".inbox-sentence").textContent(), "One thing needs you");
+        });
+
+        // Round 2 #2 & Round 3 ("Yes, No, Yes resends a confirmed choice" & "same-spot repeat sends the same trust or choice twice"):
+        // Single-choice "Pick?" Yes/No card stays on screen with {result:"delivery",status:"answered"}.
+        // Tap Yes, then again at 120 ms, then again after +540 ms — only the first sends;
+        // then tap No (sends once), then past 540 ms tap Yes again — Yes is remembered as confirmed and not resent.
+        // Neighbour: with unconfirmed status "input_sent", a same-spot repeat at 120 ms is suppressed while a tap after 540 ms retries deliberately (T-567).
+        await sub("R2_dialog_confirmed_choice_no_resend", async () => {
+          await tp.waitForTimeout(550);
+          await tp.setViewportSize({ width: 393, height: 851 });
+          await tp.evaluate(() => {
+            fixture.requests.length = 0;
+            fixture.dialogReply = { result: "delivery", status: "answered" };
+            fixture.tickets = [
+              {
+                id: "dq",
+                key: "T-DQ",
+                title: "Confirmed choice card",
+                column: "IN PROGRESS",
+                agent: {
+                  session: "s-dq",
+                  provider: "claude",
+                  state: "needs attention",
+                  promptable: true,
+                  dialog: {
+                    request: "req-dq-1",
+                    kind: "questions",
+                    questions: [{ question: "Pick?", header: "Pick", multiSelect: false, options: [{ label: "Yes" }, { label: "No" }] }],
+                  },
+                },
+              },
+            ];
+            document.querySelector("#tickets").scrollTop = 0;
+            fixture.update();
+          });
+          const yes = tp.locator('.need:has(.ticket[data-id="dq"]) .option', { hasText: "Yes" });
+          const no = tp.locator('.need:has(.ticket[data-id="dq"]) .option', { hasText: "No" });
+          await yes.waitFor();
+          await settleTouch();
+          const tapOpt = async (loc) => {
+            const b = await loc.boundingBox();
+            await tp.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+          };
+          await tapOpt(yes);
+          await tp.waitForTimeout(120);
+          await tapOpt(yes);
+          await tp.waitForTimeout(540);
+          await tapOpt(yes);
+          await settleTouch();
+          assert.equal(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "dialog").length),
+            1,
+            "answered single-choice dialog sends Yes only once across 120ms and +540ms taps",
+          );
+          // Picking a different choice ("No") sends, and tapping "Yes" again after "No" does NOT resend confirmed "Yes".
+          await tapOpt(no);
+          await until(tp, () => fixture.requests.filter((r) => r.op === "dialog").length === 2, undefined, 1500);
+          await tp.waitForTimeout(540);
+          await tapOpt(yes);
+          await settleTouch();
+          assert.deepEqual(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "dialog").map((r) => r.response.index)),
+            [0, 1],
+            "Yes, No, Yes never resends the already-confirmed Yes",
+          );
+          // Unconfirmed ("input_sent") same-spot repeat at 120 ms sends once, while a different option or +540 ms retry sends.
+          await tp.waitForTimeout(550);
+          await tp.evaluate(() => {
+            fixture.requests.length = 0;
+            fixture.dialogReply = { result: "delivery", status: "input_sent" };
+            fixture.tickets[0].agent.dialog = {
+              request: "req-dq-2",
+              kind: "questions",
+              questions: [{ question: "Pick?", header: "Pick", multiSelect: false, options: [{ label: "Yes" }, { label: "No" }] }],
+            };
+            fixture.update();
+          });
+          await settleTouch();
+          await tapOpt(yes);
+          await tp.waitForTimeout(120);
+          await tapOpt(yes);
+          await settleTouch();
+          assert.equal(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "dialog").length),
+            1,
+            "same-spot repeat at 120ms on unconfirmed choice sends once",
+          );
+          await tp.waitForTimeout(440);
+          await tapOpt(yes);
+          await until(tp, () => fixture.requests.filter((r) => r.op === "dialog").length === 2, undefined, 1500);
+          await tp.evaluate(() => { fixture.dialogReply = undefined; });
+        });
+
+        // Round 3 ("a same-spot repeat sends the same trust or choice twice"):
+        // Same-spot repeat tap on Phone Inbox TrustAccept ("Yes, I trust this folder") at 120 ms sends once
+        // under default input_sent (with deliberate retry past 500 ms allowed), and once confirmed ("answered")
+        // never resends until a new trust request arrives.
+        await sub("R3_same_spot_repeat_trust", async () => {
+          await tp.waitForTimeout(550);
+          await tp.setViewportSize({ width: 393, height: 851 });
+          await tp.evaluate(() => {
+            fixture.requests.length = 0;
+            fixture.dialogReply = undefined;
+            fixture.tickets = [
+              {
+                id: "tr",
+                key: "T-TR",
+                title: "Trust card repeat",
+                column: "TODO",
+                agent: {
+                  session: "s-tr",
+                  provider: "claude",
+                  state: "needs attention",
+                  promptable: false,
+                  trust: { request: "req-tr-1", folder: "/srv/mesimon" },
+                },
+              },
+            ];
+            document.querySelector("#tickets").scrollTop = 0;
+            fixture.update();
+          });
+          const trustBtn = tp.locator('.need:has(.ticket[data-id="tr"])').getByRole("button", { name: "Yes, I trust this folder", exact: true });
+          await trustBtn.waitFor();
+          await settleTouch();
+          const box = await trustBtn.boundingBox();
+          const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await tp.waitForTimeout(120);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await settleTouch();
+          assert.equal(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "dialog" && r.request === "req-tr-1").length),
+            1,
+            "same-spot repeat at 120ms on trust button sends once",
+          );
+          // Valid neighbour 1: deliberate retry past 500 ms on unconfirmed input_sent trust sends again.
+          await tp.waitForTimeout(440);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await until(tp, () => fixture.requests.filter((r) => r.op === "dialog" && r.request === "req-tr-1").length === 2, undefined, 1500);
+          // Confirmed trust ("answered") never resends at 120 ms or +540 ms, while neighbour req-tr-3 sends.
+          await tp.waitForTimeout(550);
+          await tp.evaluate(() => {
+            fixture.requests.length = 0;
+            fixture.dialogReply = { result: "delivery", status: "answered" };
+            fixture.tickets[0].agent.trust = { request: "req-tr-2", folder: "/srv/mesimon" };
+            fixture.update();
+          });
+          await settleTouch();
+          const box2 = await trustBtn.boundingBox();
+          const pt2 = { x: box2.x + box2.width / 2, y: box2.y + box2.height / 2 };
+          await tp.touchscreen.tap(pt2.x, pt2.y);
+          await tp.waitForTimeout(120);
+          await tp.touchscreen.tap(pt2.x, pt2.y);
+          await tp.waitForTimeout(540);
+          const box3 = await trustBtn.boundingBox();
+          await tp.touchscreen.tap(box3.x + box3.width / 2, box3.y + box3.height / 2);
+          await settleTouch();
+          assert.equal(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "dialog" && r.request === "req-tr-2").length),
+            1,
+            "confirmed trust request never resends across 120ms and +540ms repeats",
+          );
+          await tp.evaluate(() => {
+            fixture.tickets[0].agent.trust = { request: "req-tr-3", folder: "/srv/mesimon-next" };
+            fixture.update();
+          });
+          await until(tp, () => document.querySelector(".need-code")?.textContent.includes("/srv/mesimon-next"));
+          await tp.waitForTimeout(520);
+          const box4 = await trustBtn.boundingBox();
+          await tp.touchscreen.tap(box4.x + box4.width / 2, box4.y + box4.height / 2);
+          await until(tp, () => fixture.requests.some((r) => r.op === "dialog" && r.request === "req-tr-3"), undefined, 1500);
+          await tp.evaluate(() => { fixture.dialogReply = undefined; });
+        });
+
+        // Round 2 #3(c): #tickets > :is(.inbox-sentence + .group, .group:first-child) gives 4px top margin
+        // to the leading group when .inbox-sentence is omitted, while the second group keeps 22px.
+        await sub("R2_first_group_spacing_selector", async () => {
+          await tp.setViewportSize({ width: 393, height: 851 });
+          await tp.evaluate(() => {
+            const now = Date.now();
+            fixture.omitted = 1;
+            fixture.tickets = [
+              {
+                id: "g1",
+                key: "T-G1",
+                title: "Working group first",
+                column: "IN PROGRESS",
+                agent: { session: "sg1", provider: "claude", state: "working", since: now - 60000, doing: "cargo test", promptable: true },
+              },
+              {
+                id: "g2",
+                key: "T-G2",
+                title: "Idle group second",
+                column: "IN PROGRESS",
+                agent: { session: "sg2", provider: "claude", state: "idle", since: now - 60000, promptable: true },
+              },
+            ];
+            fixture.update();
+          });
+          await until(tp, () => document.querySelectorAll("#tickets > .group").length === 2);
+          const margins = await tp.evaluate(() =>
+            [...document.querySelectorAll("#tickets > .group")].map((g) => getComputedStyle(g).marginTop),
+          );
+          assert.deepEqual(margins, ["4px", "22px"]);
+          await tp.evaluate(() => {
+            fixture.omitted = 0;
+            fixture.update();
+          });
+          await until(tp, () => document.querySelector(".inbox-sentence")?.textContent === "Nothing needs you");
+          const withSentence = await tp.evaluate(() =>
+            [...document.querySelectorAll("#tickets > .group")].map((g) => getComputedStyle(g).marginTop),
+          );
+          assert.deepEqual(withSentence, ["4px", "22px"]);
+        });
+
+        // Round 2 #3(a): motion on, 320x568, six recent crashes B, A, C, D, E, F, with A's long title
+        // and two long tags. Tap A's Resume, then B's Resume centre ~910 ms later while the wrapped
+        // "Resuming the agent on …" status line is shown: B's Resume is not covered and sends.
+        await sub("R2_motion_320_resume_toast_overlay", async () => {
+          const motionCtx = await browser.newContext({
+            viewport: { width: 320, height: 568 },
+            hasTouch: true,
+            colorScheme: "dark",
+            reducedMotion: "no-preference",
+            serviceWorkers: "block",
+          });
+          try {
+            await motionCtx.addInitScript(fixture);
+            await motionCtx.addInitScript(() => {
+              fixture.features.push("resume", "archive");
+              const base = fixture.snapshot.bind(fixture);
+              fixture.snapshot = () => ({
+                ...base(),
+                columns: ["TODO", "IN PROGRESS", "REVIEW", "DONE"],
+                allowed_tags: [
+                  { group: 1, name: "IMPROVEMENT", tint: 0 },
+                  { group: 3, name: "REMOTE CONTROL", tint: 2 },
+                ],
+              });
+            });
+            await motionCtx.route("**/pkg/mesimon_web.js", (route) =>
+              route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+            );
+            const mp = await motionCtx.newPage();
+            mp.setDefaultTimeout(6000);
+            await mp.goto(origin);
+            await until(mp, () => !document.querySelector("#pair").disabled);
+            await mp.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+            await mp.getByRole("button", { name: "Connect", exact: true }).click();
+            await mp.locator('.ticket[data-id="ticket-0"]').waitFor();
+            for (const [keyA, titleB] of [
+              ["T-A-320", "Short crash B"],
+              ["T-A", "Crashed worker on narrow phone B"],
+            ]) {
+              await mp.waitForTimeout(550);
+              await mp.evaluate(([keyA, titleB]) => {
+                const now = Date.now();
+                fixture.resumes.length = 0;
+                const crash = (id, key, title, tags = []) => ({
+                  id,
+                  key,
+                  title,
+                  column: "IN PROGRESS",
+                  tags,
+                  agent: null,
+                  stopped: {
+                    session: `s-${id}`,
+                    provider: "claude",
+                    state: "exited",
+                    promptable: false,
+                    since: now - 300000,
+                    exit: { reason: "crashed", at: now - 300000 },
+                  },
+                });
+                fixture.tickets = [
+                  crash("B", "T-B", titleB),
+                  crash(
+                    "A",
+                    keyA,
+                    "Restore crashed session layout stability when Working appears above Stopped on narrow phones",
+                    [{ group: 1, name: "IMPROVEMENT", tint: 0 }, { group: 3, name: "REMOTE CONTROL", tint: 2 }],
+                  ),
+                  crash("C", "T-C", "Crash C"),
+                  crash("D", "T-D", "Crash D"),
+                  crash("E", "T-E", "Crash E"),
+                  crash("F", "T-F", "Crash F"),
+                ];
+                document.querySelector("#tickets").scrollTop = 0;
+                fixture.update();
+              }, [keyA, titleB]);
+              const resumeA = mp.locator('.need.stopped:has(.ticket[data-id="A"]) .resume-agent');
+              await resumeA.waitFor();
+              await mp.waitForTimeout(80);
+              const boxA = await resumeA.boundingBox();
+              await mp.touchscreen.tap(boxA.x + boxA.width / 2, boxA.y + boxA.height / 2);
+              await mp.waitForTimeout(910);
+              const resumeB = mp.locator('.need.stopped:has(.ticket[data-id="B"]) .resume-agent');
+              const boxB = await resumeB.boundingBox();
+              const hitOk = await mp.evaluate(({ x, y }) => {
+                const rb = document.querySelector('.need.stopped .ticket[data-id="B"]')?.closest(".need")?.querySelector(".resume-agent");
+                const hit = document.elementFromPoint(x, y);
+                return !!rb && rb.contains(hit);
+              }, { x: boxB.x + boxB.width / 2, y: boxB.y + boxB.height / 2 });
+              assert.equal(hitOk, true, `${keyA}: status toast must not cover B's Resume centre`);
+              await mp.touchscreen.tap(boxB.x + boxB.width / 2, boxB.y + boxB.height / 2);
+              await until(mp, () => fixture.resumes.length === 2, undefined, 1500);
+              assert.deepEqual(
+                await mp.evaluate(() => fixture.resumes.map((r) => r.ticket)),
+                ["A", "B"],
+              );
+            }
+            // Neighbour: an action toast (Archive -> Restore) on Phone Inbox still receives taps on #toast-action.
+            await mp.waitForTimeout(550);
+            await mp.evaluate(() => {
+              fixture.tickets.push({ id: "N", key: "T-N", title: "Archive neighbour", column: "TODO", created: Date.now() - 1000, agent: null });
+              fixture.update();
+            });
+            const openN = mp.locator('#tickets .ticket[data-id="N"]');
+            await openN.waitFor();
+            await openN.scrollIntoViewIfNeeded();
+            await openN.click();
+            await mp.locator("#back").waitFor({ state: "visible" });
+            if (await mp.locator("#card-line").isVisible()) {
+              await mp.locator("#card-line").click();
+              const cardSheet = mp.locator("#card-sheet");
+              await cardSheet.getByRole("button", { name: "Archive", exact: true }).click();
+              await mp.waitForTimeout(520);
+              await cardSheet.getByRole("button", { name: "Archive ticket", exact: true }).click();
+            } else {
+              await mp.locator("#tab-details").click();
+              await mp.locator("#details-archive").click();
+              await mp.waitForTimeout(520);
+              await mp.locator("#details-pane").getByRole("button", { name: "Archive ticket", exact: true }).click();
+            }
+            await until(mp, () => document.querySelector("#toast-action")?.textContent.trim() === "Restore");
+            assert.equal(await mp.locator("#shell").getAttribute("data-detail"), "false");
+            const restoreBox = await mp.locator("#toast-action").boundingBox();
+            await mp.touchscreen.tap(restoreBox.x + restoreBox.width / 2, restoreBox.y + restoreBox.height / 2);
+            await until(mp, () => document.querySelector("#toast")?.textContent.includes("Restored T-N"), undefined, 1500);
+          } finally {
+            await motionCtx.close();
+          }
         });
 
         // B4(b): omitted:1 and cached boards never claim "Nothing needs you".
@@ -11150,6 +11496,19 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await attention("Approve once").click();
     assert.deepEqual(await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").at(-1)),
       { op: "permission", request: "permission-1", decision: "allow", ticket: "m2", session: "m2-session" });
+    // Once allow was sent for permission-1, Deny, Deny and say why, and Approve once lock until a new request arrives.
+    assert.deepEqual(
+      await page.evaluate(() => [...document.querySelectorAll("#attention button")].map((b) => b.disabled)),
+      [true, true, true],
+      "chat permission buttons disable once allow is sent for that request",
+    );
+    await page.evaluate(() => {
+      const btn = document.querySelector("#deny-why");
+      btn.disabled = false;
+      btn.click();
+    });
+    assert.equal(await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").length), 1);
+    assert.notEqual(await page.locator("#prompt").getAttribute("placeholder"), "Say what to do differently…");
     // The card counts the request's time down, and Deny and say why
     // (T-1208) is a deny as any other, after which the message box
     // takes the cursor for the words.

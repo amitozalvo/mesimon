@@ -7715,7 +7715,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   #shell[data-mode="agents"] #tickets { gap: 0; padding: 4px 16px 24px; }
   .inbox-sentence { margin: 6px 0 14px; font-size: 1.5rem; line-height: 1.25; font-weight: 600; letter-spacing: -0.01em; }
   #shell[data-mode="agents"] #tickets .group { margin-top: 22px; gap: 8px; }
-  #shell[data-mode="agents"] #tickets :is(.inbox-sentence + .group, > .group:first-child) { margin-top: 4px; }
+  #shell[data-mode="agents"] #tickets > :is(.inbox-sentence + .group, .group:first-child) { margin-top: 4px; }
   #shell[data-mode="agents"] #tickets .group-label { padding: 0 4px; }
   #shell[data-mode="agents"] #tickets :is(.ticket.card, .need)[data-tint]::after { content: none; }
   #shell[data-mode="agents"] #tickets .inbox-brief { gap: 0; padding: 6px; border-radius: 22px; background: var(--s1); }

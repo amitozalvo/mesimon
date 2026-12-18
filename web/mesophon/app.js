@@ -154,7 +154,8 @@ function pressKey(node) {
 
 function rect(node) {
   const label = node.closest("label");
-  const { left, top, right, bottom } = (label?.control === node ? label : node).getBoundingClientRect();
+  const box = label?.control === node ? label : node.matches?.(".need-rich > .need-open") ? node.parentElement : node;
+  const { left, top, right, bottom } = box.getBoundingClientRect();
   return { key: pressKey(node), left, top, right, bottom };
 }
 

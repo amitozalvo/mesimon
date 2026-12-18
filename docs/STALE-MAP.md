@@ -66568,56 +66568,51 @@ The walker still meets and scores the login screen, then runs `ci/newuser/rig si
 **Still to come:** S2 the rule and the asks table on the phone allowlist and the
 `person_hands` writers, S3 proposals, S4 the board and the decision hand for the cells where
 a surface and its writer disagree today.
-## Phone Inbox: a sentence and surface cards (T-1939, 2026-12-18)
 
-Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the Inbox):
+## Phone Inbox: a sentence and surface cards (T-1939, 2026-12-19)
+
+Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the Inbox), rebased onto
+`T-1944` (`guardPresses` / `pressAllowed`) and `T-1950` (`Store.write` / `nextAnswer` /
+`permissionClosed`):
 
 - **Changed (`web/mesophon/app.js`, `web/mesophon/lists.js`, `web/mesophon/shell.js`,
-  `web/mesophon/store.js`, and `web/mesophon/style.css` inside slice 2's marked block; 219 net
-  product lines, 245 insertions / 26 deletions).** Removed coloured `[data-tint]::after` edges and
+  `web/mesophon/store.js`, and `web/mesophon/style.css` inside slice 2's marked block; 197 net
+  product lines, 218 insertions / 21 deletions).** Removed coloured `[data-tint]::after` edges and
   `box-shadow` from `.need` across all breakpoints while keeping Board `.ticket.card` tag edges
   until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in `NowList`), Phone Inbox opens
-  with a sentence heading (`needsSentence`: `"Nothing needs you"`, `"One thing needs you"`, `"Four
-  things need you"`, etc.; omitted when `count === 0` on `cached`, `omitted > 0`, `search`, or
-  filtered boards so it never contradicts unstored local hands or omitted terminal tickets, with
-  `#omitted` rendered when `board.omitted > 0` and hidden `board.search` cleared when narrowing to
-  phone outside `find`), stacks needs-you cards inside a single raised `.inbox-brief` surface
-  (`--s1`, `22px` radius, `1px` `--line` dividers), draws `28×28` `.inbox-mark` state circles
-  (amber hand/shield/crown, calm spinner, stopped pause bars, file mark for agentless cards, moon,
-  idle check), shows `"N hands"` or single-hand kind words (`"Step"`, `"Setup change"`,
-  `"Decision"`, `"Question"`, `"Notice"`, `"Hand"`) via `inboxHandKind` on row 1 col 2 even at
-  `320px`, lets `.need-line` wrap (`overflow-wrap: anywhere`) so long MCP tool names and
-  `logged_out` instructions read whole at `320` and `393`, places a unified uppercase mono
-  `KEY · COLUMN · TAG` line (`InboxMeta`) at the bottom of every card, stretches `.need-open::after`
-  over `.need.need-rich` bound to `data-acts-on=["ticket", ticket.id]` under `guardPresses` (with
-  `:active` scale on `.need.need-rich:has(> .need-open:active)` so `:active` never shrinks
-  `::after`'s containing block), binds `StoppedCard`'s `Resume` to `["resume", ticket.id, session]`
-  with session verification in `store.resumeAgent`, guards `#tickets` against repeat writes and
-  shifted-neighbour taps across a `500 ms` `store.cardGuard` window (plus locking an already-sent
-  `permission.request` id until replaced), and adds `dir="ltr"` to `.sr-only` prefixes in
-  `CrownMark` and `StateMark` so `dir="auto"` aligns Hebrew titles right-to-left. Desktop and tablet
-  take the surface `.need` look and keep their layout unchanged.
-- **Refuted.** Single-line `text-overflow: ellipsis` on `.ticket-meta` (splits inline `.tag` text
-  nodes across two `DOMRect`s in Blink LayoutNG, failing `T-886`, and clips tags at `320px`) and
-  `white-space: nowrap` on Phone Inbox `.need-line` (cut off the distinguishing suffix of
-  `mcp__remote__exec_staging` vs `mcp__remote__exec_production` above an enabled `Approve once` and
-  truncated `logged_out`'s `"log in at your terminal first, then Resume"`, Astra B3). Also refuted
-  unguarded `<article onClick>` on `.need.need-rich` (bypassed `controlOf` / `guardPresses`, opening
-  a shifted neighbour on release when the pressed card disappeared, Astra B2a), leaving
-  `transform: scale(0.985)` on `.need.need-rich > .need-open:active` (made `.need-open` the CSS
-  containing block for `::after` mid-tap, shrinking it off `.need-meta`), and blocking same-ticket
-  navigation in `cardGuard` (`terminalFlow` resumes `"crashed"` and immediately opens `"crashed"`'s
-  detail view, so `cardGuard` blocks all repeat writes plus any control on a *different* ticket
-  `cardTicket !== cardGuard.ticket`).
-- **Verified.** Base tests (`state.test.js`, `ux.test.js`) failed first on `main`, and all 11
-  real-touch + recorded-request Astra HOLD regressions (`B1a` 393/320, `B1b` dialog/perm 320, `B1c`
-  same-card receipt, `B2a` perm/stop metadata hold, `B2b` session swap, `B3` MCP tool & `logged_out`
-  wrap, `B4a` narrow hidden search, `B4b` omitted & cached boards) failed first on `6ebf497c`;
-  `node --test state.test.js assets.test.js` (`356/356`) and `ux.test.js` flows `navigation` (all 15
-  themes, exact `FILE_PATH`/`CHECK_PATH` marks and full phone/board/desktop class anatomies),
-  `batch`, `hands`, `start`, `crown`, and `terminal` passed across Chromium and WebKit on `phone`,
-  `tablet`, and `desktop` (plus `layout-batch1` on both phone engines; named reruns during review
-  fix development: phone `navigation` while fixing `.need-open:active` containment, shifted-neighbour
-  `cardGuard`, and the `520 ms` sub-test boundary before `B2a_perm`, and phone `terminal` before
-  scoping non-write `cardGuard` to `cardTicket !== cardGuard.ticket`; zero flake retries on the
-  final 6-cell pass). Side-by-side Walk frames updated in `review-artifacts/T-1939/`.
+  with a sentence heading (`needsSentence`, omitted when `count === 0` on `cached`, `omitted > 0`,
+  `search`, or filtered boards, with `#omitted` rendered when `board.omitted > 0` and hidden
+  `board.search` cleared when narrowing to phone outside `find`), stacks needs-you cards inside
+  `.inbox-brief` (`--s1`, `22px` radius, `1px` `--line` dividers) with
+  `#tickets > :is(.inbox-sentence + .group, .group:first-child) { margin-top: 4px; }`, draws `28×28`
+  `.inbox-mark` state circles, shows `"N hands"` or single-hand kind words via `inboxHandKind`, lets
+  `.need-line` wrap (`overflow-wrap: anywhere`), places uppercase mono `KEY · COLUMN · TAG`
+  (`InboxMeta`) at the bottom of every card, keeps `Waiting` → `Working` → `Stopped` (with
+  label-sized `Resume`, inline `.stopped-message` from `T-1944`, and optional `session` check in
+  `store.resumeAgent`) → `Idle` → `Recently created`, stretches `.need-open::after` over
+  `.need.need-rich` (with `:active` scale on `.need.need-rich:has(> .need-open:active)`), and
+  measures `node.parentElement` (`.need-rich`) in `app.js`'s `rect(node)` for
+  `.need-rich > .need-open` so `T-1944`'s tap guard tracks the full card hit surface rather than
+  only the header row. Uses `main`'s `T-1944` tap guard and `T-1950` confirmed-answer / 500 ms
+  recent-answer tracking and `permissionClosed` chat lock directly, with the branch's earlier
+  per-feature tap guard and choice lock deleted.
+- **Refuted.** Single-line `text-overflow: ellipsis` on `.ticket-meta` (`T-886`) and
+  `white-space: nowrap` on Phone Inbox `.need-line` (Astra B3); unguarded `<article onClick>` on
+  `.need.need-rich` (Astra B2a) and `:active` `transform` on `.need-open`; `pointer-events: none` on
+  Phone Inbox `.toast-body:not(:has(.toast-action))` (let taps on an offscreen Resume status toast
+  pass through onto a covered `Approve once` button behind it; `T-1944` instead renders onscreen
+  Resume status inline in `.stopped-message` and tracks floating `.toast-body` in `LAYERS`);
+  measuring only `node.getBoundingClientRect()` on `.need-rich > .need-open` (missed hits landing on
+  the lower `.need-open::after` half of a shifted `.need-rich` card at `320×568`, `B1a_320`); and
+  per-feature `24 px` spot guards / single-last-choice locks (replaced by `T-1944` and `T-1950`).
+- **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`487/487`) and
+  the Chromium + WebKit UX matrix (`navigation` with `tapWalk`, all six round-3 inputs + valid
+  neighbours, and 15-theme contrast sweep; `batch`, `hands`, `decision`, `proposal`, `start`,
+  `crown`, `terminal`, `chat`, `send-once`) across `phone`, `tablet`, and `desktop` passed (with
+  `chromium desktop start` reproduced identically on `main` `99e686fc` at `ux.test.js:1928`, where
+  `startFlow`'s `closeOverlay` lacks `476381a7`'s `dismissBoardBackdrop` wait). Named reruns:
+  `chromium phone navigation` reran twice during rebase adaptation (first after teaching `rect()`
+  `.need-rich > .need-open` for `B1a_320` and dropping redundant pre-`T-1944` `R2_hold_*`/`R2_hand_*`
+  duplicates, second after adding a `520 ms` pause before `R3_same_spot_repeat_trust`'s replacement
+  `req-tr-3` tap); `chromium desktop start` reran once alone and once on `main` (`99e686fc`) to
+  confirm the pre-existing `closeOverlay` failure.

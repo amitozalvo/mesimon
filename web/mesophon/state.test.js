@@ -10741,3 +10741,30 @@ test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several, >12
     { text: "Setup change", many: false },
   );
 });
+
+test("Phone Inbox rich cards measure the full .need-rich hit surface for .need-open::after while plain cards measure .need-open itself (T-1939)", () => {
+  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const { rect } = runInNewContext(
+    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ rect })",
+    { window: {}, document: {}, store: {}, tapPoint, innerWidth: 393, innerHeight: 851, getComputedStyle: () => ({ visibility: "visible" }) },
+  );
+  const richCard = { getBoundingClientRect: () => buttonAt("card", 22, 100, 349) };
+  richCard.getBoundingClientRect = () => ({ left: 22, top: 100, right: 371, bottom: 260 });
+  const richOpen = {
+    id: "",
+    dataset: { press: "open" },
+    parentElement: richCard,
+    closest: (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["ticket","t5"]' }, parentElement: null } : null),
+    matches: (s) => s === ".need-rich > .need-open",
+    getBoundingClientRect: () => ({ left: 22, top: 100, right: 371, bottom: 145 }),
+  };
+  const plainOpen = { ...richOpen, matches: () => false };
+  assert.deepEqual(
+    (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(rect(richOpen)),
+    { left: 22, top: 100, right: 371, bottom: 260 },
+  );
+  assert.deepEqual(
+    (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(rect(plainOpen)),
+    { left: 22, top: 100, right: 371, bottom: 145 },
+  );
+});
