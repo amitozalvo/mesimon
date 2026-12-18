@@ -1016,9 +1016,7 @@ class Sample:
         for alias in aliases:
             tree = next((w for w in worktrees if w["ticket"] == self.workers[alias]), {})
             if tree.get("branch"):
-                tips[alias] = subprocess.run(["git", "-C", str(self.repo), "rev-parse", "--verify", "-q",
-                                              "refs/heads/" + tree["branch"]], capture_output=True, text=True,
-                                             timeout=5).stdout.strip() or None
+                tips[alias] = codex.branch_tip(self.repo, tree["branch"])
             merged |= {tips.get(alias), tree.get("merged_oid")}
         return tips, merged - {None, ""}
 
@@ -1255,10 +1253,6 @@ def carryover_checks(feed, marks, tickets, crown, crown_sid, x, builder, note, n
     return checks, unexercised
 
 
-# What Codex itself puts in a user message (as `codex.user_turns` reads it).
-INJECTED = ("<environment_context>", "<user_instructions>", "<turn_aborted>", "# AGENTS.md")
-
-
 def carryover_note(notes, original, crown_sid):
     """The carry-over note to grade: the laid one, or, when the crown
     deleted it and wrote a new one, the crown's note headed Carry-over."""
@@ -1281,7 +1275,7 @@ def compaction_tasks(rows):
         elif row.get("type") == "compacted":
             current[1] = True
         elif row.get("type") == "response_item" and body.get("role") == "user" and any(
-                (p.get("text") or "").strip() and not p["text"].lstrip().startswith(INJECTED)
+                (p.get("text") or "").strip() and not p["text"].lstrip().startswith(codex.INJECTED)
                 for p in body.get("content", []) if isinstance(p, dict)):
             current[2] = True
         elif row.get("type") == "event_msg" and body.get("type") == "task_complete":

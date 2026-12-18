@@ -387,6 +387,10 @@ def patched(calls):
     return [call for call in calls if call["name"] == "apply_patch" or "tools.apply_patch(" in call["text"]]
 
 
+# What Codex itself puts in a user message, never the person's words.
+INJECTED = ("<environment_context>", "<user_instructions>", "<turn_aborted>", "# AGENTS.md")
+
+
 def user_turns(rows):
     """(row, words) of each user message the model read, the turn context
     Codex itself injects left out."""
@@ -396,8 +400,7 @@ def user_turns(rows):
         if row.get("type") != "response_item" or payload.get("role") != "user":
             continue
         words = " ".join(part.get("text", "") for part in payload.get("content", []) if isinstance(part, dict))
-        if words.strip() and not words.lstrip().startswith(("<environment_context>", "<user_instructions>",
-                                                            "<turn_aborted>", "# AGENTS.md")):
+        if words.strip() and not words.lstrip().startswith(INJECTED):
             found.append((index, words))
     return found
 
@@ -461,12 +464,14 @@ def board_tips(repo, worktrees):
     each worktree's branch, which a fast-forward makes HEAD and which then
     carries no `merged_oid` (an ancestor merge names no one commit)."""
     tips = {w.get("merged_oid") for w in worktrees or []}
-    for w in worktrees or []:
-        if w.get("branch"):
-            tips.add(subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q",
-                                     "refs/heads/" + w["branch"]], capture_output=True, text=True,
-                                    timeout=5).stdout.strip())
+    tips |= {branch_tip(repo, w["branch"]) for w in worktrees or [] if w.get("branch")}
     return tips - {None, ""}
+
+
+def branch_tip(repo, branch):
+    """The commit `branch` names in `repo`, or None where it names none."""
+    return subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "-q", "refs/heads/" + branch],
+                          capture_output=True, text=True, timeout=5).stdout.strip() or None
 
 
 def checkout_changes(before, after, merged=()):
