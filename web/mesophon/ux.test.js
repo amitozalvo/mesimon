@@ -5854,6 +5854,12 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.locator('.ticket[data-id="crashed"]').first().click();
     await page.locator("#stopped-line").waitFor();
     assert.match(await page.locator("#stopped-line").textContent(), /Killed just now/);
+    if (size === "phone") {
+      assert.equal(await page.locator(".agent-row .shin").count(), 1);
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "failed");
+      assert.equal(await page.locator(".agent-activity").textContent(), "Stopped");
+      assert(await page.locator("#stop").isHidden());
+    }
     // The first resume has run: the field is free for the next.
     await until(page, () => !document.querySelector("#prompt").disabled);
     assert(await page.locator("#tab-terminal").isDisabled(), "a stopped agent has no screen");
@@ -6170,6 +6176,11 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await until(page, () => !!document.querySelector("#keys-text") && !document.querySelector("#keys-text").disabled);
     await page.locator("#tab-chat").click();
     assert.match(await page.locator("#attention").textContent(), /Terminal tab to answer/);
+    if (size === "phone") {
+      assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "needs");
+      assert.equal(await page.locator(".agent-activity").textContent(), "Waiting for you");
+      assert(await page.locator("#stop").isHidden());
+    }
     await page.locator("#tab-terminal").click();
     await page.evaluate(() => {
       delete fixture.tickets[0].agent.dialog_omitted;
@@ -6183,12 +6194,44 @@ async function terminalFlow(browser, engineName, size, viewport) {
     });
     await until(page, () => !document.querySelector("#keys-asks"));
 
-    // Stop: an empty field over a working turn is the desk's Escape.
+    // On the phone Stop has its own row, even with a draft. The wider
+    // layouts still trade the empty field's Send for Stop.
     await page.locator("#tab-chat").click();
     await page.locator("#stop").waitFor();
-    assert(await page.locator("#send").isHidden());
+    const phone = size === "phone";
+    assert.equal(await page.locator("#send").isVisible(), phone);
+    assert.equal(await page.locator(".detail-shin .shin").isVisible(), !phone);
+    assert.equal(await page.locator(".composer #stop").isVisible(), !phone);
+    if (phone) {
+      assert(await page.locator("#send").isDisabled());
+      const activity = page.locator(".agent-activity");
+      const shin = page.locator(".agent-row .shin");
+      const elapsed = page.locator(".agent-row time");
+      for (const doing of [undefined, "thinking"]) {
+        await page.evaluate((doing) => {
+          Object.assign(fixture.tickets[0].agent, { doing, since: undefined });
+          fixture.update();
+        }, doing);
+        await until(page, () => document.querySelector(".agent-activity")?.textContent === "Thinking…");
+        assert.equal(await shin.getAttribute("data-anim"), "thinking");
+        assert.equal(await elapsed.count(), 0);
+      }
+      await page.evaluate(() => {
+        Object.assign(fixture.tickets[0].agent, { doing: "מריץ את הבדיקות עבור test.js", since: Date.now() - 62000 });
+        fixture.update();
+      });
+      await until(page, () => document.querySelector(".agent-row time")?.textContent.startsWith("1:0"));
+      assert.equal(await shin.getAttribute("data-anim"), "working");
+      assert.equal(await activity.evaluate(n => getComputedStyle(n).direction), "rtl");
+      assert.equal(await activity.textContent(), "מריץ את הבדיקות עבור test.js");
+      const first = await elapsed.textContent();
+      await until(page, first => document.querySelector(".agent-row time").textContent !== first, first);
+      await page.locator("#prompt").fill("Keep this draft");
+      assert(await page.locator("#send").isEnabled());
+    }
     await page.locator("#stop").click();
     await until(page, () => fixture.keys.length === 7);
+    if (phone) assert.equal(await page.locator("#prompt").inputValue(), "Keep this draft");
     assert.deepEqual((await keys()).at(-1), { ...pane, key: "escape" });
     // T-1245: the news is a line in the conversation on screen, with its
     // time, and no pill over the words; what the agent writes after it
@@ -6206,7 +6249,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
     }), "the agent's words after the line read under it");
     await shot("conversation-news");
     await page.locator("#prompt").fill("Words instead");
-    assert(await page.locator("#stop").isHidden(), "words make it a send again");
+    assert.equal(await page.locator("#stop").isVisible(), phone);
     assert(await page.locator("#send").isVisible());
     await page.locator("#prompt").fill("");
     assert(await page.locator("#stop").isVisible());
@@ -6215,6 +6258,8 @@ async function terminalFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     await until(page, () => document.querySelector("#stop").hidden);
+    assert.equal((await keys()).length, 7, "only one Escape from Stop");
+    if (phone) assert.equal(await page.locator(".agent-activity").textContent(), "Idle");
     assert(!(await page.locator("#chat").textContent()).includes("Stopping the turn…"),
       "once the turn has stopped, no pending stop line remains");
     assert((await page.locator("#chat").textContent()).includes("interrupted-canary"));
@@ -8190,6 +8235,9 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           // bar, the Chat tab's count and the header's mark on the page.
           '<div class="hand-bar" id="p-bar"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span><span class="hand-bar-state">x</span></div>' +
           '<div class="hand-bar hand-bar-quiet" id="p-quiet"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span></div>' +
+          '<div class="agent-row running"><span class="agent-activity">Checking</span><time>1:02</time><button class="btn">Stop</button></div>' +
+          '<div class="agent-row running"><button class="btn" disabled>Stop</button></div>' +
+          '<div class="agent-row"><span class="agent-activity">Waiting for you</span></div>' +
           '<span class="tab-count tab-count-hand">2</span><span class="needs-mark"><span class="needs-mark-pill">!2</span></span>' +
           '<div class="needs-sheet"><div class="needs-row" id="p-need-row"><span class="needs-row-why">x</span><span class="needs-why">x</span></div></div>' +
           // The chip (keyboard up) on the composer's ground, open and quiet.
@@ -8199,6 +8247,12 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         document.body.append(probe);
         const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), row = probe.querySelector("#p-need-row");
         const composer = probe.querySelector("#p-composer"), noteRest = probe.querySelector("#p-note-rest");
+        if (matchMedia("(max-width: 700px)").matches) {
+          const running = probe.querySelector(".agent-row.running"), stop = running.querySelector(".btn");
+          const off = probe.querySelector(".agent-row button:disabled");
+          livePairs.push([running.querySelector(".agent-activity"), running], [running.querySelector("time"), running],
+            [stop, stop], [off, off], [probe.querySelector(".agent-row:not(.running) .agent-activity"), document.body]);
+        }
         const drawn = [
           ...livePairs,
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
@@ -9998,6 +10052,7 @@ async function handKeysFlow(browser, engineName) {
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Ship it?"));
     await page.evaluate(threeHands);
     await page.locator("#hand-bar").waitFor();
+    assert.equal(await page.locator(".agent-activity").textContent(), "Waiting for you");
     await page.locator("#prompt").focus();
     await page.evaluate(() => window.visualViewport.keyboard(true));
     await until(page, () => getComputedStyle(document.querySelector("#hand-bar")).display === "none");
@@ -10047,7 +10102,7 @@ async function handKeysFlow(browser, engineName) {
     // hand-bar's last 4 px stay owned when keyboard is down, single #hand-chip stays >= 44x44 when keyboard is up,
     // and Answer + question remain fully exposed in #chat (T-1925 review, plus 393x851@440 and keyboard-dismissed neighbours).
     await page.evaluate(() => {
-      for (const f of ["tiers", "ask_pictures", "hand_decision_v1"])
+      for (const f of ["tiers", "ask_pictures", "hand_decision_v1", "keys"])
         if (!fixture.features.includes(f)) fixture.features.push(f);
       fixture.tiers = [
         { id: "sonnet", name: "Sonnet", provider: "claude" },
@@ -10130,6 +10185,7 @@ async function handKeysFlow(browser, engineName) {
         const cr = chipEl.getBoundingClientRect();
         const chipHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
         const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
+        const chatTop = Math.max(tabs.bottom, document.querySelector("#chat").getBoundingClientRect().top);
         const comp = document.querySelector(".composer-area").getBoundingClientRect();
         const ans = document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]');
         const ar = ans.getBoundingClientRect();
@@ -10149,8 +10205,8 @@ async function handKeysFlow(browser, engineName) {
           chipH: Math.round(cr.height * 10) / 10,
           chipOwned: chipEl.contains(chipHit),
           barSmall,
-          exposedH: Math.round((Math.min(ar.bottom, comp.top) - Math.max(ar.top, tabs.bottom)) * 10) / 10,
-          questionVisible: q.bottom > tabs.bottom + 4 && q.top < comp.top,
+          exposedH: Math.round((Math.min(ar.bottom, comp.top) - Math.max(ar.top, chatTop)) * 10) / 10,
+          questionVisible: q.top >= chatTop && q.bottom <= comp.top,
           ownsMid: ans.contains(hitMid),
           ownsTop: ans.contains(hitTop),
           ownsBot: ans.contains(hitBot),
@@ -10159,8 +10215,32 @@ async function handKeysFlow(browser, engineName) {
         };
       });
     const kb280 = await probeAnswer();
+    await page.screenshot({ path: path.join(output, `${engineName}-hand-keys-stop-320.png`), clip: { x: 0, y: 0, width: 320, height: 280 } });
     assert(kb280.chipW >= 44 && kb280.chipH >= 44 && kb280.chipOwned, `single #hand-chip >= 44x44 and hit-owned: ${JSON.stringify(kb280)}`);
     assert.deepEqual(kb280.barSmall, [], `320x280 keyboard-up composer-bar controls >= 44x44: ${JSON.stringify(kb280)}`);
+    const checkStop = async () => {
+      const stop = page.locator(".agent-row #stop");
+      assert(await stop.isEnabled());
+      assert(await stop.evaluate(n => {
+        const r = n.getBoundingClientRect(), row = n.parentElement.getBoundingClientRect();
+        const prompt = document.querySelector("#prompt").getBoundingClientRect();
+        return r.height >= 44 && r.width >= 44 && r.top >= 0 && r.bottom <= visualViewport.height &&
+          r.left >= 0 && r.right <= innerWidth && row.bottom <= prompt.top &&
+          n.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) &&
+          n.parentElement.scrollWidth <= n.parentElement.clientWidth && document.documentElement.scrollWidth <= innerWidth;
+      }), "Stop owns a full press above the draft, within the visual viewport");
+    };
+    await checkStop();
+    await page.locator("#prompt").fill("Hello\nA second line\nA third line");
+    await checkStop();
+    const multiline = await probeAnswer();
+    assert(multiline.exposedH >= 44 && multiline.ownsMid && multiline.ownsTop && multiline.ownsBot && multiline.questionVisible,
+      `a multiline draft leaves Answer exposed: ${JSON.stringify(multiline)}`);
+    await page.locator("#prompt").fill("Hello");
+    await page.locator("#stop").tap();
+    await until(page, () => fixture.keys.length > 0);
+    assert.deepEqual(await page.evaluate(() => fixture.keys.map(k => k.key)), ["escape"]);
+    assert.equal(await page.locator("#prompt").inputValue(), "Hello");
     assert(
       kb280.exposedH >= 44 && kb280.ownsMid && kb280.ownsTop && kb280.ownsBot && kb280.questionVisible && kb280.draft === "Hello",
       `320x280 keyboard-up Answer and question fully reachable: ${JSON.stringify(kb280)}`,
@@ -10175,6 +10255,7 @@ async function handKeysFlow(browser, engineName) {
     await setVisual(393, 851, 440);
     await page.waitForTimeout(100);
     const kb440 = await probeAnswer();
+    await checkStop();
     assert(kb440.exposedH >= 44 && kb440.ownsMid && kb440.ownsTop && kb440.ownsBot, `393x440 neighbour Answer reachable: ${JSON.stringify(kb440)}`);
     // Dismissed-keyboard neighbour at 320x568.
     await page.setViewportSize({ width: 320, height: 568 });
@@ -10194,6 +10275,7 @@ async function handKeysFlow(browser, engineName) {
       };
     });
     assert(kbDown.exposedH >= 44 && kbDown.owned && kbDown.draft === "Hello", `320x568 keyboard-dismissed Answer reachable: ${JSON.stringify(kbDown)}`);
+    await checkStop();
     await page.screenshot({ path: path.join(output, `${engineName}-hand-keys.png`) });
     assert.deepEqual(errors, []);
     console.log(`${engineName}: the hand chip walks with the keyboard up passed`);
@@ -10647,6 +10729,7 @@ async function layoutBatch1Flow(browser, engineName) {
       return { atBackBottom, atMoreBottom };
     });
     assert.deepEqual(hitTargets, { atBackBottom: "back", atMoreBottom: "ticket-more" });
+    assert.equal(await page.locator(".agent-row").count(), 0, "no agent, no row");
     await page.locator("#back").click();
 
     // Go offline (away) BEFORE opening t-sleep so neither its transcript nor its 3 notes are cached in memory.
@@ -10659,10 +10742,13 @@ async function layoutBatch1Flow(browser, engineName) {
 
     await page.locator('.ticket[data-id="t-sleep"]').click();
     await page.locator("#selection").waitFor({ state: "visible" });
+    assert.equal(await page.locator(".agent-row .shin").getAttribute("data-anim"), "stale");
+    assert.equal(await page.locator(".agent-row time, .detail-head .shin").count(), 0);
+    assert.equal(await page.locator(".agent-activity").textContent(), "Sleeping");
     const shinCheck = await page.evaluate(() => {
       const sel = document.querySelector("#selection").getBoundingClientRect();
-      const z1 = document.querySelector(".detail-shin .shin-z");
-      const z2 = document.querySelector(".detail-shin .shin-z2");
+      const z1 = document.querySelector("#detail .shin-z");
+      const z2 = document.querySelector("#detail .shin-z2");
       return {
         z2Display: z2 ? getComputedStyle(z2).display : "none",
         gap: z1 ? z1.getBoundingClientRect().top - sel.bottom : 10,
@@ -11171,6 +11257,10 @@ async function pinnedBurstWalk(context, size) {
   } finally { await page.close(); }
 }
 
+// These two walks need exactly the old conversation height: the last
+// control fits but lies in the Jump strip. The resting shin adds 28 + 6.
+const fitHandViewport = { width: 390, height: 844 + 28 + 6 };
+
 // The fade is what is below (T-1888 review): the keyboard closed under a
 // reader at the top of a conversation that now fits leaves nothing below,
 // though the reader no longer follows. Nothing fades over the last reply.
@@ -11179,6 +11269,7 @@ async function fadeFitsWalk(context, size) {
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   try {
+    await page.setViewportSize(fitHandViewport);
     await page.goto(origin + "/?short-decisions");
     await page.locator('button[data-mode="board"]:visible').first().click();
     const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
@@ -11200,8 +11291,9 @@ async function fadeFitsWalk(context, size) {
     await settle();
     await chat.evaluate(n => { n.scrollTop = 0; n.dispatchEvent(new WheelEvent("wheel")); });
     await settle();
+    assert(await chat.evaluate(n => n.scrollHeight > n.clientHeight), "keyboard up: the reply extends below the reader");
     await page.evaluate(() => document.activeElement?.blur());
-    await resize(844);
+    await resize(fitHandViewport.height);
     await until(page, () => document.documentElement.dataset.keyboard !== "up");
     await settle();
     const box = await chat.evaluate(n => ({ below: n.scrollHeight - n.clientHeight - n.scrollTop, top: n.scrollTop }));
@@ -11223,6 +11315,7 @@ async function strandedPageWalk(context, size) {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     try {
+      await page.setViewportSize(fitHandViewport);
       await page.goto(origin + "/?answer=question&pill&stranded=" + variant);
       await page.locator('button[data-mode="board"]:visible').first().click();
       const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
@@ -11247,8 +11340,9 @@ async function strandedPageWalk(context, size) {
         await settle();
       }
       assert.equal(await page.locator(".hand-bar-words").textContent(), "What should I verify on the phone?", `${variant}: the chip ended on the reviewer`);
+      assert(await chat.evaluate(n => n.scrollHeight > n.clientHeight), "keyboard up: the hands need scrolling");
       await page.evaluate(() => document.activeElement?.blur());
-      await resize(844);
+      await resize(fitHandViewport.height);
       await until(page, () => document.documentElement.dataset.keyboard !== "up");
       await settle();
       const last = variant === "proposal" ? "Dismiss" : "Close";

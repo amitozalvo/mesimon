@@ -65359,3 +65359,23 @@ into `store.lines`, and nothing ever took the pending line back once the turn en
   (`shaper.mjs` 4G `80 ms, 12/3 Mbit/s` + `live.py` + `drive.mjs tap #stop` on Android Chrome
   `393×851` against a real Claude Haiku worker running `sleep 25`, where `"Stopping the turn…"`
   appeared on tap and cleared at `2.57 s` as `#stop` hid and `"interrupted"` settled).
+
+## Phone chat puts Stop beside the shin (T-1941, 2026-12-18)
+
+Slice 4 of T-1890 moves the phone Chat header's small shin above the field. A running turn
+shows the step and elapsed minutes and seconds. The clock follows `agent.since` through tool
+changes. Both an absent step and the literal `thinking` mean Thinking. Other states take the
+short row. An open hand on an idle agent means Waiting for you. Work can continue with a hand
+open, so that hand keeps its own controls and the turn keeps Stop. A stale board has no clock
+and no active Stop. Desktop and tablet keep their header and empty-field Stop.
+
+- **Refuted** swapping Stop for Send as soon as a phone draft has words. The separate button
+  sends the same guarded Escape without disturbing the draft. T-1903 still owns the pending
+  line. In a 3G sandbox with a scripted agent that counted Escape and reported Stop, each
+  engine delivered one key per tap. The standard walk limits Stop to 4G and its demo ignores
+  Escape, so its timings alone cannot establish that the turn ended.
+- At 320 × 568 with 280 px visible, leaving the tabs and repeated step in place clipped the
+  hand. The visual viewport drives the compact layout. The field scrolls and the full question,
+  Answer and Stop fit even with a multiline draft. The two T-1888 tests that require a page
+  to fit exactly add the resting row's 34 px to the fixture height and check for overflow
+  before keyboard dismissal as well as the original fit, fade and overlap checks afterwards.

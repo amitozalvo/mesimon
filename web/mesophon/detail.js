@@ -334,7 +334,44 @@ function NeedsSheet({ store }) {
   </div>`;
 }
 
-function Composer({ store, ticket, entry, live }) {
+// The clock belongs to the host's state, not the step. A different tool
+// in the same turn keeps the time. Only this small child ticks each second.
+function Elapsed({ since }) {
+  const [, tick] = useState(0);
+  useLayoutEffect(() => {
+    const timer = setInterval(() => tick(n => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
+  return html`<time datetime=${`PT${seconds}S`}>${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}</time>`;
+}
+
+function AgentRow({ store, ticket, running }) {
+  const agent = ticket.agent;
+  const { state, doing, since } = agent;
+  const live = store.hostLive(ticket) && !store.board.cached;
+  // A hand can stay open while the agent carries on. The running turn
+  // keeps Stop, and the hand bar still takes you to the question.
+  const waiting = !running && (waitsOnYou(agent) ||
+    (state === "idle" && store.handStops.some(h => !h.closed_by)));
+  const anim = waiting ? "needs" : state === "working" && doing === "thinking" ? "thinking" : animOf(agent);
+  const words = waiting ? "Waiting for you"
+    : state === "working" ? (anim === "thinking" ? "Thinking…" : doing)
+    : state === "exited" ? "Stopped"
+    : state === "stopping" ? "Stopping…"
+    : state ? state.charAt(0).toUpperCase() + state.slice(1) : "";
+  return html`<div class=${running ? "agent-row running" : "agent-row"}>
+    <${Shin} scale=${2} anim=${live ? anim : "stale"} />
+    <span class="agent-activity" dir="auto">${words}</span>
+    ${running && live && Number.isFinite(since) && html`<${Elapsed} since=${since} />`}
+    <button id="stop" type="button" class="btn" aria-label="Stop the turn" hidden=${!running}
+      disabled=${!live || !store.keysReach(ticket)} onClick=${() => store.stopTurn()}>
+      <${Icon} name="stop" size=${12} />Stop
+    </button>
+  </div>`;
+}
+
+function Composer({ store, ticket, entry, live, agentRow }) {
   // A parked agent has no pane to type at: the field is its wake (T-709).
   const asleep = ticket?.agent?.state === "sleeping";
   // A stopped agent (T-1208) has no pane either: the field resumes it.
@@ -385,8 +422,9 @@ function Composer({ store, ticket, entry, live }) {
       : !live || !agent?.promptable || !!entry?.review || !!entry?.receipt?.waiting ||
         !!entry?.answer?.waiting || !entry?.draft.trim());
   const fieldOff = sending || (starts ? startOff : !agent);
-  // Stop (T-1208): an empty field over a working turn is the desk's Escape.
-  const stops = !!agent && ["working", "starting"].includes(agent.state) && !entry?.draft.trim() && store.keysReach(ticket);
+  // Outside phone chat an empty field still trades Send for Stop.
+  const running = ["working", "starting"].includes(agent?.state);
+  const stops = !agentRow && running && !entry?.draft.trim() && store.keysReach(ticket);
   // A picture with the words (T-853): offered wherever the words can go,
   // to a host that keeps it with the ticket.
   const pictures = !!entry && !fieldOff && store.offersAskPictures;
@@ -485,6 +523,7 @@ function Composer({ store, ticket, entry, live }) {
       <pre id="returned-text" dir="auto">${entry?.returned?.text || ""}</pre>
       <button id="swap-returned" type="button" disabled=${sending} class="btn" onClick=${() => store.swapReturned()}>Swap with draft</button>
     </section>
+    ${agentRow && html`<${AgentRow} store=${store} ticket=${ticket} running=${running} />`}
     <form id="prompt-form" onSubmit=${(e) => {
       e.preventDefault();
       const began = e.submitter?.id === "send" ? store.sendPress : undefined;
@@ -558,8 +597,8 @@ function Composer({ store, ticket, entry, live }) {
             </select></label>`}
           ${!starts && !mails && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
           ${hands && html`<${HandChip} store=${store} />`}
-          <button id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
-            onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
+          ${!agentRow && html`<button id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
+            onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>`}
           <button id="send" type="submit" class="send" hidden=${stops} disabled=${sendOff}
             aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? "Queue for when your terminal is back" : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
             ? html`<${Icon} name="play" size=${16} />`
@@ -841,6 +880,7 @@ export function Detail({ store, bp }) {
   }, [ticket?.id, at]);
   const anim = animOf(agent);
   const view = store.viewOf(ticket);
+  const agentRow = bp === "phone" && !!agent && !view && at === 0 && store.chatShown;
   const details = view === "details";
   // What Details says before its choices: who holds the seat and since
   // when, its tier, and how the ticket came to be.
@@ -862,10 +902,8 @@ export function Detail({ store, bp }) {
       <div class="detail-title">
         <${Title} store=${store} ticket=${ticket} open=${open} />
         ${ticket && html`<div class="ticket-line">
-          <span class="detail-shin" hidden=${!agent}>
-            ${agent && html`<${Shin} scale=${2} anim=${anim} />
-              <span id="agent-word" class="sr-only">${agent.provider} · ${agent.state}${since ? ` · ${since}` : ""}</span>`}
-          </span>
+          ${agent && !agentRow && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`}
+          ${agent && html`<span id="agent-word" class="sr-only">${agent.provider} · ${agent.state}${since ? ` · ${since}` : ""}</span>`}
           <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${(on) => setOpened(on ? ticket.id : undefined)} />
         </div>`}
       </div>
@@ -916,6 +954,6 @@ export function Detail({ store, bp }) {
       ? null
       : ticket && at === 0 && !store.chatShown && store.keysReach(ticket)
         ? html`<${KeyBar} store=${store} ticket=${ticket} />`
-        : html`<${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} />`}
+        : html`<${Composer} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />`}
   </article>`;
 }
