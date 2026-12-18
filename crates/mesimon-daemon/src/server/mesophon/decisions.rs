@@ -418,7 +418,8 @@ impl Daemon {
         self.control_hand_summaries_with(t, v2, proposal_v1).into_iter().find(|s| s.row.id == hand)
     }
     /// `hand_text` (T-1884): a hand's words for the paired phone, read-only,
-    /// under the same Ticket Read the hand's summary needs.
+    /// under the same Ticket Read the hand's summary needs; `Daemon::hand_text`
+    /// scrubs them.
     pub(super) fn read_paired_hand_text(
         &self,
         by: &Principal,
@@ -437,9 +438,9 @@ impl Daemon {
             Ok(t) => Reply::HandText {
                 hand: hand.into(),
                 revision: t.revision,
-                why: mesimon_core::text::scrub_lines(&t.why),
-                detail: mesimon_core::text::scrub_lines(&t.detail),
-                command: scrub_text(&t.command),
+                why: t.why,
+                detail: t.detail,
+                command: t.command,
                 detail_bytes: t.detail_bytes,
                 kept: t.kept,
             },
