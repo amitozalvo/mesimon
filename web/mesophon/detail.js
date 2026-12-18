@@ -6,13 +6,13 @@ import { html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { Shin, animOf } from "./shin.js";
 import { Attention, cardAnswers } from "./dialogs.js";
-import { CrownMark, StartButton, StartReceipt, WorktreeMark, agoWords, crownTouch, exitWords, loggedOut, stateAge, stoppedWhen } from "./lists.js";
+import { CrownMark, StartButton, StartReceipt, Tags, WorktreeMark, agoWords, crownTouch, exitWords, loggedOut, stateAge, stoppedWhen } from "./lists.js";
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
 import { draftPictures, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { TicketHands, Chat } from "./transcript.js";
-import { DetailsPane, ShellNote } from "./compose.js";
+import { DetailsPane, ShellNote, editScope } from "./compose.js";
 import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
@@ -612,10 +612,9 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   </footer>`;
 }
 
-// The heading, two lines of it at most (T-701), and the rename it opens
-// (T-530): a press on the title writes over it, whole, Enter saves and
-// Escape puts it back.
-function Title({ store, ticket, open = false }) {
+// The heading and its editor (T-530). Details opens it on the phone,
+// a press on the title on wider screens. Enter saves and Escape cancels.
+function Title({ store, ticket, open, phone, setOpen }) {
   const ask = ticket && store.renaming?.ticket === ticket.id ? store.renaming : undefined;
   const field = useRef();
   // The caret starts at the end: a rename is most often a tweak.
@@ -624,7 +623,7 @@ function Title({ store, ticket, open = false }) {
     if (node) node.setSelectionRange(node.value.length, node.value.length);
   }, [ask?.ticket]);
   if (ask)
-    return html`<form id="rename-form" class="rename" onSubmit=${(e) => {
+    return html`<form id="rename-form" class="rename" data-acts-on=${editScope(store, ticket)} onSubmit=${(e) => {
       e.preventDefault();
       store.confirmRename();
     }}>
@@ -644,6 +643,9 @@ function Title({ store, ticket, open = false }) {
         <button id="rename-save" type="submit" class="btn btn-pri" disabled=${!ask.text.trim()}>Save</button>
       </div>
     </form>`;
+  // The phone title and metadata share one 44px press. Rename lives in Details.
+  if (phone && ticket)
+    return html`<h2 class="phone-heading"><${TicketLine} store=${store} ticket=${ticket} phone open=${open} setOpen=${setOpen} /></h2>`;
   const renames = !!ticket && store.canEdit("rename") && !store.editWaiting(ticket, "rename");
   return html`<div class="title-row">
     <h2 id="selection" class=${`${renames || open ? "" : "clamp"}${ticket?.crown ? " crowned" : ""}`} tabindex="-1" dir="auto">${!ticket
@@ -724,28 +726,33 @@ function LineTags({ ticket, all }) {
   return html`<span class="line-tags" ref=${ref}><span class=${`tags${shown ? "" : " tags-none"}`}>${tags.map((t, i) => html`<span class=${`tag tint-${t.tint}${i < shown ? "" : " tag-off"}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>${shown < tags.length && html`<span class="tags-more">+${tags.length - shown}<span class="sr-only"> more</span></span>`}</span>`;
 }
 
-// The ticket's line (T-510, T-701): the shin while an agent holds the seat,
-// then the tags, the column and the worktree's glyph, and with a host that
-// takes the card edits (T-530) the whole of it one button that opens the
-// sheet moving and tagging it, where the branch and its state are spelled
-// out. The glyph is the card's (`WorktreeMark`), with the count to merge.
-// On a host that edits nothing the line opens in place (T-1219): the whole
-// title and every tag.
-function TicketLine({ store, ticket, open, setOpen }) {
+// One press opens the card sheet or expands the read-only title and tags.
+// On phones the title takes the place of the tag strip. Isolate the crown's
+// English screen reader text so the actual title determines its direction.
+function TicketLine({ store, ticket, open, setOpen, phone }) {
   const moves = store.canEdit("move");
   const tags = store.canEdit("tag") && store.board.allowedTags.length > 0;
   const add = tags && !ticket.tags?.length;
   const chooses = choosesWorkspace(store, ticket);
   const archives = store.canEdit("archive");
   const crowns = store.canEdit("crown");
-  const chips = html`<span class="selection-key">${ticket.key}</span><${LineTags} ticket=${ticket} all=${open} />${add && html`<span class="chip chip-quiet add-tag"><${Icon} name="plus" size=${12} width=${2.4} /><span>Tag</span></span>`}<span class="chip chip-column">${ticket.column}${moves && html`<${Icon} name="chevronDown" size=${12} width=${2.4} />`}</span><${WorktreeMark} ticket=${ticket} count=${true} />`;
-  if (!moves && !tags && !chooses && !archives && !crowns)
+  const chips = phone ? html`
+    <span id="selection" class=${ticket.crown ? "crowned" : ""} tabindex="-1" dir="auto">
+      ${ticket.crown && html`<bdi dir="ltr"><${CrownMark} ticket=${ticket} size=${18} /></bdi>`}${ticket.title}</span>
+    <span class="phone-meta"><span class="selection-key">${ticket.key}</span> · <bdi class="chip-column">${ticket.column}</bdi>${ticket.agent && ` · ${ticket.agent.provider}`}</span>
+    ${open && html`<${Tags} ticket=${ticket} />`}
+    <${WorktreeMark} ticket=${ticket} count=${true} />` : html`
+    <span class="selection-key">${ticket.key}</span><${LineTags} ticket=${ticket} all=${open} />
+    ${add && html`<span class="chip chip-quiet add-tag"><${Icon} name="plus" size=${12} width=${2.4} /><span>Tag</span></span>`}
+    <span class="chip chip-column">${ticket.column}${moves && html`<${Icon} name="chevronDown" size=${12} width=${2.4} />`}</span>
+    <${WorktreeMark} ticket=${ticket} count=${true} />`;
+  if (phone ? !store.opensCardSheet(ticket) : !moves && !tags && !chooses && !archives && !crowns)
     return html`<button id="line-open" type="button" class="chips chips-edit" aria-expanded=${String(open)}
       aria-label=${open ? "Show less" : "Show the whole title and every tag"} onClick=${() => setOpen(!open)}>${chips}</button>`;
   const verbs = [moves && "move", tags && "tag", crowns && "crown", archives && "archive"].filter(Boolean);
   const said = verbs.length > 1 ? `${verbs.slice(0, -1).join(", ")} or ${verbs.at(-1)}` : verbs[0] || "";
   const edits = said && `${said[0].toUpperCase()}${said.slice(1)} this ticket`;
-  const hint = !chooses ? edits : edits ? `${edits}, or choose its workspace` : "Choose this ticket’s workspace";
+  const hint = !chooses ? edits || "Ticket actions" : edits ? `${edits}, or choose its workspace` : "Choose this ticket’s workspace";
   return html`<button id="card-line" type="button" class="chips chips-edit" aria-haspopup="dialog" aria-describedby="card-line-hint"
       onClick=${() => store.openCardSheet(ticket.id)}>${chips}</button>
     <span id="card-line-hint" class="sr-only">${hint}</span>`;
@@ -882,7 +889,8 @@ export function Detail({ store, bp }) {
   }, [ticket?.id, at]);
   const anim = animOf(agent);
   const view = store.viewOf(ticket);
-  const agentRow = bp === "phone" && !!agent && !view && at === 0 && store.chatShown;
+  const phone = bp === "phone";
+  const agentRow = phone && !!agent && !view && at === 0 && store.chatShown;
   const details = view === "details";
   // What Details says before its choices: who holds the seat and since
   // when, its tier, and how the ticket came to be.
@@ -897,28 +905,33 @@ export function Detail({ store, bp }) {
   // The header opened in place (T-1219), for one ticket at a time.
   const [opened, setOpened] = useState();
   const open = !!ticket && opened === ticket.id;
+  const setOpen = (on) => setOpened(on ? ticket.id : undefined);
+  const shin = agent && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`;
   return html`<article id="detail" aria-labelledby="selection" data-head=${open ? "open" : undefined}>
     <header class="detail-head">
-      <button id="back" type="button" class="icon-btn" aria-label="Back" onClick=${() => store.back()}><${Icon} name="back" size=${22} /></button>
+      <button id="back" type="button" class="icon-btn" aria-label="Back" onClick=${() => store.back()}><${Icon} name=${phone ? "chevronLeft" : "back"} size=${22} /></button>
       <button id="close-detail" type="button" class="icon-btn" aria-label="Close" onClick=${() => store.back()}><${Icon} name="x" size=${20} /></button>
       <div class="detail-title">
-        <${Title} store=${store} ticket=${ticket} open=${open} />
-        ${ticket && html`<div class="ticket-line">
-          ${agent && !agentRow && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`}
-          ${agent && html`<span id="agent-word" class="sr-only">${agent.provider} · ${agent.state}${since ? ` · ${since}` : ""}</span>`}
-          <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${(on) => setOpened(on ? ticket.id : undefined)} />
+        <${Title} store=${store} ticket=${ticket} phone=${phone} open=${open} setOpen=${setOpen} />
+        ${agent && html`<span id="agent-word" class="sr-only">${agent.provider} · ${agent.state}${since ? ` · ${since}` : ""}</span>`}
+        ${ticket && !phone && html`<div class="ticket-line">
+          ${shin}
+          <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${setOpen} />
         </div>`}
       </div>
-      ${bp === "phone" && store.link !== "live" && html`<${Pill} store=${store} id="detail-link" compact=${true} />`}
+      ${phone && (store.link === "live"
+        ? html`<button id="detail-link" type="button" class="pill-button" aria-label="Live. Settings" aria-haspopup="dialog"
+            onClick=${() => store.openSettings(true)}><span class="pill"><span class="dot"></span>Live<${Icon} name="settings" size=${17} /></span></button>`
+        : html`<${Pill} store=${store} id="detail-link" compact=${true} />`)}
       ${ticket && html`<${NeedsMark} store=${store} />`}
-      ${store.opensCardSheet(ticket) && html`<button id="ticket-more" type="button" class="icon-btn" aria-haspopup="dialog"
+      ${!phone && store.opensCardSheet(ticket) && html`<button id="ticket-more" type="button" class="icon-btn" aria-haspopup="dialog"
         aria-label=${`Actions for ${ticket.key}`} onClick=${() => store.openCardSheet(ticket.id)}><${Icon} name="more" size=${22} width=${3} /></button>`}
     </header>
     ${ticket && html`<${NeedsSheet} store=${store} />`}
     ${ticket && html`<${TicketTabs} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${ticket && at > 0 && !view && html`<${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${details && html`<section id="details" class="details-scroll" aria-label="Details">
-      <${DetailsPane} store=${store} ticket=${ticket} facts=${facts} />
+      <${DetailsPane} key=${ticket.id} store=${store} ticket=${ticket} facts=${facts} phone=${phone} shin=${shin} />
     </section>`}
     ${view === "notes" && html`<section id="notes" class="details-scroll" aria-label="Notes">
       <${NotesList} store=${store} ticket=${ticket} panes=${panes} />

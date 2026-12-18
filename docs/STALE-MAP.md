@@ -65390,3 +65390,20 @@ and no active Stop. Desktop and tablet keep their header and empty-field Stop.
   its end with the last paragraph still behind the composer. Chat now shrinks there.
   The sleeping shin check reconnects before measuring both Chat and Details because
   an offline shin has no sleep marks. The row mirrors its spacing in RTL.
+
+## Phone ticket header, tabs and Details (T-1943, 2026-12-18)
+
+Slice 14 of T-1890. On phones one 44 px press covers the title and its key, column and
+provider. It opens the card sheet, or expands the read-only title and tags. Details opens
+Rename and groups the existing choices under Column, Tags and Workspace. Park still needs
+an idle or rate-limited agent. Archive still names the ticket and waits for confirmation.
+The live chip opens Settings. The separate needs-you list stays until slice 6. The four
+tabs retain their counts and selection behaviour. Tablet and desktop keep the two rows.
+
+- A ticket id alone let a held Park send to the replacement session on the base branch.
+  The pane, sheet and Rename form now identify the board, ticket and session to the press
+  guard. A same-session refresh while holding Park still sends once. A session change also
+  clears an armed Archive. The browser test checks every edit against the fixture's writes.
+- A long Hebrew tag widened the sheet to 850 px at 320. Its grid now fits the viewport
+  and choices wrap. The compact header and tab padding free 18 px for chat, so the two
+  T-1888 exact-fit walks use a viewport 18 px shorter and keep their geometry assertions.

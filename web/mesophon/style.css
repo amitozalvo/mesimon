@@ -7805,6 +7805,129 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 
 /* ==== T-1890 slice 14: Phone ticket page: header, tabs, Details ============ */
 
+@media (max-width: 700px) {
+  #detail .detail-head {
+    display: flex;
+    gap: 10px;
+    padding-inline: 14px;
+    align-items: center;
+  }
+  @media (min-height: 481px) {
+    :root:not([data-keyboard="up"]) #detail .detail-head { padding-block: 12px 8px; }
+    :root:not([data-keyboard="up"]) .ticket-tabs { padding-bottom: 6px; }
+  }
+  .detail-head #back { margin: 0; background: var(--s1); color: var(--ink); }
+  .detail-head #detail-link { order: 1; margin: 0; }
+  #detail-link .pill { height: 44px; font-size: 0.875rem; font-weight: 400; }
+  #detail-link .dot { width: 8px; height: 8px; box-shadow: none; }
+  .phone-heading, .detail-head #rename-form { flex: 1; min-width: 0; }
+  .phone-heading .chips-edit {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 4px;
+    align-content: center;
+    width: 100%;
+    min-width: 44px;
+    margin: 0;
+    padding: 0;
+  }
+  .phone-heading #selection { grid-column: 1 / -1; text-align: start; line-height: 22px; }
+  .phone-heading .wt-mark { font: 0.71875rem var(--mono); color: var(--ink2); }
+  .phone-meta, .phone-meta .selection-key {
+    color: var(--ink3);
+    font: 500 0.71875rem/16px var(--mono);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+  #detail:not([data-head]) .phone-heading :is(#selection, .phone-meta) {
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  #detail[data-head] .phone-heading { max-height: 35dvh; overflow: auto; }
+  .phone-heading .tags { grid-column: 1 / -1; grid-row: 3; }
+  .phone-heading .tag {
+    height: auto;
+    background: none;
+    color: var(--ink2);
+    padding: 4px 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    gap: 4px;
+  }
+  .phone-heading .tag::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--tint); }
+  #detail .ticket-tabs button { justify-content: center; gap: 4px; font-size: 0.9375rem; color: var(--ink2); }
+  .detail-head:has(#rename-form) { flex-wrap: wrap; }
+  .detail-head #rename-form { order: 2; flex-basis: 100%; }
+  .detail-head:has(#rename-form) #back { margin-inline-end: auto; }
+  .detail-head #rename-title { min-width: 0; }
+  .detail-head #rename-save:disabled { opacity: 1; color: var(--ink2); background: var(--s2); }
+  #detail .ticket-tabs button.on { color: var(--ink); }
+  #detail .ticket-tabs button:disabled { opacity: 1; color: var(--ink3); }
+  #detail .tab-count-hand { color: var(--attn); }
+  /* Keep the hit box still while acknowledging a press. */
+  #detail :is(#back, #needs-mark, .ticket-tabs button, .tag-chip):active:not(:disabled) {
+    transform: none;
+    box-shadow: inset 0 0 0 1px var(--ink2);
+  }
+
+  #details { padding-top: 4px; }
+  #details-pane { gap: 8px; }
+  .detail-group {
+    background: var(--s1);
+    padding: 2px 14px;
+    border-radius: var(--r-group);
+    overflow-wrap: anywhere;
+  }
+  .detail-group:empty { display: none; }
+  .detail-group > * + * { box-shadow: inset 0 1px var(--line); }
+  .detail-row, .detail-actions > :not(.archive-confirm) .btn {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 52px;
+    padding: 6px 0;
+    border-radius: 0;
+    background: none;
+    color: var(--ink);
+    font: 400 1rem/1.35 var(--sans);
+    text-align: start;
+  }
+  button.detail-row { border: 0; }
+  .detail-row { justify-content: space-between; cursor: default; }
+  .detail-row > :first-child { flex: none; }
+  .detail-row > span:last-child { text-align: end; font-size: 0.9375rem; }
+  .detail-row > :last-child, .detail-actions .icon { color: var(--ink2); }
+  .detail-row .detail-shin { margin-inline-end: 8px; vertical-align: middle; }
+  summary.detail-row, button.detail-row { cursor: pointer; }
+  summary.detail-row::-webkit-details-marker { display: none; }
+  :is(summary, button).detail-row:active { opacity: 0.55; }
+  .detail-group .choices { padding-bottom: 12px; }
+  /* An unbroken tag must wrap on both routes to the ticket's choices. */
+  #card-sheet .compose-body { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+  :is(.detail-group, #card-sheet) :is(.choice, .tag-chip) { max-width: 100%; white-space: normal; }
+  #details-pane .choice input:not(:checked) + span::before,
+  #details-pane .tag-chip[aria-pressed="false"]::before { background: var(--s2); }
+  .detail-actions > * { margin: 0; gap: 0; }
+  .detail-actions > :not(.archive-confirm) .btn { justify-content: flex-start; }
+  .detail-actions .icon:last-child { margin-inline-start: auto; }
+  .park-icon { width: 8px; height: 12px; border-inline: 2px solid var(--ink2); margin-inline: 4px; }
+  .detail-actions .field-note { padding: 0 0 10px; }
+  .detail-actions .btn:disabled, .detail-group button.detail-row:disabled { opacity: 1; color: var(--ink3); }
+  .detail-actions .archive-confirm { padding-block: 10px; gap: 6px; }
+}
+@media (max-width: 370px) {
+  #detail .ticket-tabs:has(.tab-count) button { padding-inline: 10px; }
+  #detail .ticket-tabs:has(.tab-count-hand) button { padding-inline: 6px; font-size: 0.875rem; }
+  #detail .detail-head:has(#needs-mark) { gap: 5px; padding-inline: 8px; }
+}
+@media (max-width: 270px) {
+  #detail .detail-head { flex-wrap: wrap; padding-inline: 4px; gap: 4px; }
+  .phone-heading { flex-basis: 44px; }
+  #detail .ticket-tabs { flex-wrap: wrap; }
+}
+
 /* ---- end slice 14 --------------------------------------------------------- */
 
 /* ==== T-1890 slice 15: Phone message box: chips, and Start on the title ==== */

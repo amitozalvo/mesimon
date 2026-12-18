@@ -2453,6 +2453,212 @@ async function tierFlow(browser, engineName, size, viewport) {
   }
 }
 
+// The same Details controls survive board refreshes. Release belongs to
+// the session at pointerdown, including edits whose wire op names just a ticket.
+async function detailsFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    const f = window.fixture;
+    f.features.push("rename", "tag", "park", "archive", "workspace", "move", "crown", "transcript", "tiers");
+    f.tickets = [{
+      id: "csv", key: "T-9", title: "Export the stats table as CSV", column: "IN PROGRESS",
+      tags: [{ group: 1, name: "BUG", tint: 0 }],
+      workspace: { kind: "worktree", branch: "msmn/T-9" },
+      agent: { session: "first", provider: "claude", state: "idle", promptable: true, tier: "low" },
+    }];
+    f.features.push("notes", "keys");
+    f.notes.csv = [{ id: "csv-desc", name: "Description", by: "you", at: Date.now(), rev: 1, text: "Export the stats table as CSV." }];
+    f.stampNotes();
+    f.transcript = [
+      { at: 1, kind: "prompt", text: "Export the stats table as CSV. Scripts scrape the table today. Print the same numbers when --csv is passed, one row per link." },
+      { at: 2, kind: "reply", text: "The table is built in `stats::render`, so the flag goes on the same path. I’ll add a `--csv` writer beside it and a test on a three-link fixture." },
+    ];
+    const snapshot = f.snapshot.bind(f);
+    f.snapshot = () => ({ ...snapshot(), host_name: "studio", tiers: [{ id: "low", name: "haiku-low", provider: "claude" }] });
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) => route.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+  const page = await context.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const edits = () => page.evaluate(() => fixture.edits);
+  const expected = [];
+  const once = async (control, request) => {
+    await page.locator(control).click();
+    expected.push({ ticket: "csv", ...request });
+    assert.deepEqual(await edits(), expected);
+  };
+  const hold = async (control, session) => {
+    const node = page.locator(control);
+    await node.scrollIntoViewIfNeeded();
+    await node.hover();
+    await page.mouse.down();
+    await page.evaluate((session) => {
+      fixture.tickets[0].agent.session = session;
+      fixture.tickets[0].agent.provider = session;
+      fixture.update();
+    }, session);
+    await until(page, (s) => document.querySelector("#agent-word")?.textContent.startsWith(s), session, 5000);
+    await page.mouse.up();
+    assert.deepEqual(await edits(), expected, control + " never acts on the replacement session");
+  };
+  try {
+    await page.goto(origin);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="csv"]:visible').click();
+    await page.locator("#tab-details").click();
+    await page.locator("#details-park").waitFor();
+    const phone = size === "phone";
+    const expand = async (name) => {
+      if (phone) await page.locator("#details summary").filter({ hasText: name }).click();
+    };
+    if (!phone) {
+      // The modes bar tested by tabsFlow is absent on desktop. Exercise
+      // the four ticket tabs on both wide layouts as well.
+      for (const tab of ["chat", "terminal", "notes", "details"]) {
+        await page.locator("#tab-" + tab).click();
+        assert.equal(await page.locator('#ticket-tabs [aria-selected="true"]').getAttribute("id"), "tab-" + tab);
+      }
+    } else {
+      await page.locator("#detail-link").click();
+      await page.locator("#settings-sheet[open] #settings-done").click();
+      await page.mouse.move(0, 0);
+      await page.evaluate(() => document.fonts.ready);
+      for (const [width, height] of [[393, 851], [320, 568]]) {
+        await page.setViewportSize({ width, height });
+        for (const tab of ["chat", "terminal", "notes", "details"]) {
+          const target = page.locator("#tab-" + tab);
+          assert(await target.isEnabled(), tab);
+          await target.click();
+          assert.equal(await target.getAttribute("aria-selected"), "true");
+          await page.mouse.move(0, 0);
+          await page.screenshot({ path: path.join(output, tab + "-" + width + ".png") });
+        }
+        assert.deepEqual(await page.locator("#details .detail-group:first-child .detail-row").allTextContents(),
+          ["Rename", "ColumnIN PROGRESS", "TagsBUG", "Workspaceworktree", "Branchmsmn/T-9", "Computerstudio", "Tierhaiku-low"]);
+        assert.deepEqual(await page.evaluate(() => {
+          const bad = [];
+          for (const n of document.querySelectorAll(".detail-head button, #ticket-tabs button, #details :is(summary,button,input)")) {
+            if (!n.getClientRects().length) continue;
+            const r = n.getBoundingClientRect();
+            if (r.width < 44 || r.height < 44 || r.left < 0 || r.right > innerWidth) bad.push(n.id || n.textContent);
+          }
+          return bad;
+        }), [], "whole 44px targets at " + width);
+      }
+      for (const name of ["Column", "Tags", "Workspace"]) await expand(name);
+      assert.deepEqual(await page.locator("#details").evaluate(view => {
+        const bad = [...view.querySelectorAll("input, button, summary")].filter(n => {
+          const r = n.getBoundingClientRect();
+          return r.width < 44 || r.height < 44 || r.right > innerWidth || r.left < 0;
+        });
+        return [view.scrollWidth <= view.clientWidth, bad.map(n => n.id || n.textContent)];
+      }), [true, []], "expanded editors at 320");
+      const contrast = await page.evaluate(async () => {
+        const { THEMES } = await import("./themes.js");
+        const root = document.documentElement;
+        const old = root.dataset.theme;
+        const light = (rgb) => rgb.match(/[\d.]+/g).slice(0, 3).reduce((n, v, i) => {
+          const c = v / 255;
+          return n + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        }, 0);
+        const failures = [];
+        let min = Infinity;
+        for (const { id } of THEMES) {
+          root.dataset.theme = id;
+          for (const n of document.querySelectorAll(".detail-head *, #ticket-tabs *, #details *")) {
+            if (!n.getClientRects().length || n.closest(".sr-only") ||
+                ![...n.childNodes].some(c => c.nodeType === Node.TEXT_NODE && c.data.trim())) continue;
+            // Tag text is a child of the chip whose ::before paints its tint.
+            let ground = getComputedStyle(n.closest(".tag-chip") || n, "::before").backgroundColor;
+            for (let p = n; p && ground === "rgba(0, 0, 0, 0)"; p = p.parentElement)
+              ground = getComputedStyle(p).backgroundColor;
+            const a = light(getComputedStyle(n).color), b = light(ground);
+            const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+            if (ratio < 4.5) failures.push([id, n.textContent, ratio]);
+            min = Math.min(min, ratio);
+          }
+        }
+        root.dataset.theme = old;
+        return { failures, min, count: THEMES.length };
+      });
+      assert.equal(contrast.count, 15);
+      assert.deepEqual(contrast.failures, []);
+      console.log(engineName, "phone ticket minimum contrast", contrast.min.toFixed(2));
+      for (const name of ["Column", "Tags", "Workspace"]) await expand(name);
+      // Long, unbroken names used to widen the card sheet's grid.
+      await page.evaluate(() => {
+        const t = fixture.tickets[0];
+        t.workspace.branch = "msmn/" + "x".repeat(150);
+        t.tags.push({ group: 3, name: "תווית".repeat(20), tint: 1 });
+        fixture.update();
+      });
+      await page.locator("#details .detail-row").filter({ hasText: "תווית" }).waitFor();
+      await expand("Tags");
+      const fits = (el) => el.scrollWidth <= el.clientWidth;
+      assert(await page.locator("#details").evaluate(fits));
+      await expand("Tags");
+      await page.locator("#card-line").click();
+      assert(await page.locator("#card-sheet[open] .compose-body").evaluate(fits));
+      await page.locator("#card-done").click();
+    }
+    await page.locator(phone ? "#details-rename" : "#rename").click();
+    await page.locator("#rename-title").fill("תיקון CSV לדוח");
+    await hold("#rename-save", "agy");
+    await once("#rename-save", { op: "rename", title: "תיקון CSV לדוח" });
+    assert.equal(await page.locator("#selection").evaluate(n => getComputedStyle(n).direction), "rtl");
+    await expand("Tags");
+    const tag = '#details .tag-chip:has-text("FEATURE")';
+    await hold(tag, "codex");
+    await once(tag, { op: "tag", group: 1, name: "FEATURE" });
+    await expand("Tags");
+    await expand("Column");
+    const column = '#details input[value="TODO"]';
+    await hold(column, "claude");
+    await once(column, { op: "move", column: "TODO" });
+    await expand("Column");
+    await hold("#details-crown", "agy");
+    await once("#details-crown", { op: "crown", on: true });
+    if (phone) assert.equal(await page.locator("#selection.crowned").evaluate(n => getComputedStyle(n).direction), "rtl");
+    await hold("#details-park", "codex");
+    // Same session, ordinary refresh while pressed. The one tap still works.
+    await page.locator("#details-park").hover();
+    await page.mouse.down();
+    await page.evaluate(() => { fixture.tickets[0].title = "New title"; fixture.update(); });
+    await until(page, () => document.querySelector("#selection.crowned")?.textContent === "Wears the crown: New title");
+    await page.mouse.up();
+    expected.push({ op: "park", ticket: "csv", session: "codex" });
+    assert.deepEqual(await edits(), expected);
+    await page.evaluate(() => {
+      fixture.tickets[0].workspace = { kind: "shared", open: true };
+      fixture.update();
+    });
+    await expand("Workspace");
+    const workspace = '#details input[value="worktree"]';
+    await hold(workspace, "claude");
+    await once(workspace, { op: "workspace", worktree: true });
+    if (phone) await page.locator("#details-archive").evaluate(n => n.scrollIntoView({ block: "end" }));
+    await page.locator("#details-archive").click();
+    if (phone) assert(await page.locator("#details .archive-confirm").evaluate(n => {
+      const box = n.getBoundingClientRect(), view = n.closest("#details").getBoundingClientRect();
+      return box.top >= view.top && box.bottom <= view.bottom + 1;
+    }), "Archive reveals the whole question and both buttons at 320");
+    const confirm = "#details .archive-confirm button:last-child";
+    await hold(confirm, "agy");
+    assert.equal(await page.locator(confirm).count(), 0, "a changed session disarms the confirmation");
+    await page.locator("#details-archive").click();
+    await once(confirm, { op: "archive" });
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, "details-failure.png") });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 // Editing a card from here (T-530): the title written over itself, the
 // line's sheet moving and tagging the ticket a press at a time, a refusal
 // in the sheet's own words, drag and drop where the columns sit side by side,
@@ -2496,7 +2702,7 @@ async function editFlow(browser, engineName, size, viewport) {
     await mode("board");
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
     await page.locator('.ticket[data-id="ticket-3"]').click();
-    await page.locator("#rename").waitFor();
+    await page.locator(size === "phone" ? "#card-line" : "#rename").waitFor();
 
     // The crown (T-623): a ticket it touched says what was done and whose
     // agent did it, on its card and its page, for an hour; the ticket that
@@ -2521,7 +2727,7 @@ async function editFlow(browser, engineName, size, viewport) {
       fixture.tickets[3].crown = true;
       fixture.update();
     });
-    await until(page, () => !!document.querySelector("#selection.crowned #rename > .crown-mark:first-child"));
+    await page.locator(size === "phone" ? "#card-line #selection.crowned > bdi:first-child > .crown-mark:first-child" : "#selection.crowned #rename > .crown-mark:first-child").waitFor();
     assert.equal(await page.locator('.ticket.card[data-id="ticket-3"] .ticket-title.crowned > .crown-mark:first-child').count(), 1);
     assert.equal(
       await page.locator("#selection").evaluate((n) => getComputedStyle(n).color),
@@ -2544,8 +2750,11 @@ async function editFlow(browser, engineName, size, viewport) {
     });
     await until(page, () => !document.querySelector(".crown-word, .crown-mark, .crowned"));
 
+    // On phones the compact heading opens the sheet and Details starts Rename.
+    const rename = page.locator(size === "phone" ? "#details-rename" : "#rename");
+    if (size === "phone") await page.locator("#tab-details").click();
     // The title writes over itself: Escape puts it back and sends nothing.
-    await page.locator("#rename").click();
+    await rename.click();
     assert.equal(await page.evaluate(() => document.activeElement.id), "rename-title");
     assert.equal(await page.locator("#rename-title").inputValue(), "Agent task 3");
     assert.deepEqual(
@@ -2561,7 +2770,7 @@ async function editFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#selection").textContent(), "Agent task 3");
     assert.deepEqual(await edits(), []);
     // Enter saves: the page wears it at once, and the host's board agrees.
-    await page.locator("#rename").click();
+    await rename.click();
     await page.locator("#rename-title").fill("Renamed  from the\nphone");
     await shot("rename");
     await page.keyboard.press("Enter");
@@ -2574,7 +2783,11 @@ async function editFlow(browser, engineName, size, viewport) {
     // on, another on its group replaces it, and a press on the worn one
     // takes it off.
     assert.equal(await page.locator("#card-line .chip-column").textContent(), "TODO");
-    assert.equal(await page.locator("#card-line .add-tag").textContent(), "Tag");
+    if (size === "phone") {
+      assert.equal(await page.locator("summary").filter({hasText: "Tags"}).textContent(), "Tagsnone");
+      await page.locator("summary").filter({hasText: "Tags"}).click();
+      assert.equal(await page.locator("#details-pane .tag-chip:enabled:visible").count(), 3);
+    } else assert.equal(await page.locator("#card-line .add-tag").textContent(), "Tag");
     // The Details tab (T-1208) holds the sheet's choices in the page: a press
     // there moves the ticket as the sheet's does, and the tab before it is
     // the page again. The row's end opens the sheet too.
@@ -2584,6 +2797,7 @@ async function editFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#tab-details").getAttribute("aria-selected"), "true");
     assert.equal(await page.locator("#prompt").count(), 0, "Details has no message box");
     assert.match(await page.locator("#details-facts").textContent(), /agent/i);
+    if (size === "phone") await page.locator("summary").filter({hasText: "Column"}).click();
     assert(await page.locator('#details-pane input[name="details-column"][value="TODO"]').isChecked());
     await page.locator('#details-pane input[name="details-column"][value="IN PROGRESS"]').check();
     assert.deepEqual(await lastEdit(), { op: "move", ticket: "ticket-3", column: "IN PROGRESS" });
@@ -2606,7 +2820,7 @@ async function editFlow(browser, engineName, size, viewport) {
     await page.locator("#tab-terminal, #tab-chat").first().click();
     await page.locator("#details-pane").waitFor({ state: "detached" });
     await until(page, () => document.querySelector("#card-line .chip-column").textContent === "TODO");
-    await page.locator("#ticket-more").click();
+    await page.locator(size === "phone" ? "#card-line" : "#ticket-more").click();
     await sheet.waitFor({ state: "visible" });
     await page.locator("#card-done").click();
     await sheet.waitFor({ state: "hidden" });
@@ -2652,7 +2866,12 @@ async function editFlow(browser, engineName, size, viewport) {
     await page.locator("#card-done").click();
     await sheet.waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(() => document.activeElement.id), "card-line");
-    assert.deepEqual(await page.locator("#card-line .tag").allTextContents(), ["FEATURE"]);
+    if (size === "phone") {
+      await page.locator("#tab-details").click();
+      assert.equal(await page.locator("summary").filter({hasText: "Tags"}).textContent(), "TagsFEATURE");
+      await page.locator("summary").filter({hasText: "Tags"}).click();
+      assert.deepEqual(await page.locator('#details-pane .tag-chip[aria-pressed=true]').allTextContents(), ["FEATURE"]);
+    } else assert.deepEqual(await page.locator("#card-line .tag").allTextContents(), ["FEATURE"]);
     await page.evaluate(() => {
       fixture.editDisposition = "edited";
     });
@@ -2691,13 +2910,14 @@ async function editFlow(browser, engineName, size, viewport) {
     await closeOverlay();
     if (size === "phone") await page.locator('.column-tab[data-column="DONE"]').click();
     await page.locator('.ticket[data-id="ticket-3"]').click();
-    await page.locator("#rename").waitFor();
+    await page.locator(size === "phone" ? "#card-line" : "#rename").waitFor();
     await page.evaluate(() => {
       fixture.refuse = true;
       fixture.channel().close();
     });
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
-    assert.equal(await page.locator("#rename, #card-line").count(), 0);
+    if (size === "phone") await page.locator("#tab-details").click();
+    assert.equal(await page.locator("#rename, #details-rename, #card-line").count(), 0);
     assert.equal(await page.locator("#selection").textContent(), "Renamed from the phone");
     if (size === "desktop")
       assert.equal(await page.locator(".ticket.card[draggable=true]").count(), 0, "nothing drags while away");
@@ -2707,8 +2927,8 @@ async function editFlow(browser, engineName, size, viewport) {
       fixture.features = fixture.features.filter((f) => !["rename", "move", "tag"].includes(f));
     });
     await connected();
-    assert.equal(await page.locator("#rename, #card-line, .ticket.card[draggable=true]").count(), 0);
-    assert.deepEqual(await page.locator("#detail .chips .chip").allTextContents(), ["DONE"]);
+    assert.equal(await page.locator("#rename, #details-rename, #card-line, .ticket.card[draggable=true]").count(), 0);
+    assert.deepEqual(await page.locator(size === "phone" ? "#detail .phone-meta .chip-column" : "#detail .chips .chip").allTextContents(), ["DONE"]);
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: rename, the column-and-tags sheet, refusal, drag and drop, away and an older host passed`);
   } catch (error) {
@@ -2886,7 +3106,8 @@ async function archiveFlow(browser, engineName, size, viewport) {
   const editCount = () => page.evaluate(() => fixture.edits.length);
   const arm = async (surface, key) => {
     const before = await editCount();
-    await surface.getByRole("button", { name: "Archive", exact: true }).click();
+    const phonePane = size === "phone" && await surface.getAttribute("id") === "details-pane";
+    await surface.getByRole("button", { name: phonePane ? "Archive this ticket" : "Archive", exact: true }).click();
     await surface.getByRole("group", { name: `Archive ${key}?`, exact: true }).waitFor();
     assert.equal(await editCount() - before, 0, "opening the confirmation sends zero edits");
     return before;
@@ -2960,7 +3181,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
     await card("ticket-3").click();
     await page.locator("#card-line").waitFor();
     assert.equal(await page.locator("#card-line-hint").textContent(), "Move, tag or archive this ticket");
-    await page.locator("#ticket-more").click();
+    await page.locator(size === "phone" ? "#card-line" : "#ticket-more").click();
     await sheet.waitFor({ state: "visible" });
     assert.equal(await page.locator(".card-archive .field-note").count(), 0);
     if (size === "phone") {
@@ -2974,7 +3195,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
     await arm(sheet, "T-3");
     await page.locator("#card-done").click();
     await sheet.waitFor({ state: "hidden" });
-    await page.locator("#ticket-more").click();
+    await page.locator(size === "phone" ? "#card-line" : "#ticket-more").click();
     await arm(sheet, "T-3");
     assert.equal(await editCount(), beforeArchive, "cancel and closing the sheet send nothing");
     await confirm(sheet, beforeArchive);
@@ -3020,7 +3241,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
     });
     await until(page, () => document.querySelector("#connection").textContent === "Connected" &&
       document.querySelector("#card-line-hint")?.textContent === "Move or tag this ticket");
-    if (!await sheet.isVisible()) await page.locator("#ticket-more").click();
+    if (!await sheet.isVisible()) await page.locator(size === "phone" ? "#card-line" : "#ticket-more").click();
     assert.equal(await sheet.getByRole("button", { name: "Archive ticket" }).count(), 0);
     assert.equal(await editCount(), beforeReconnect);
     assert.equal(await page.locator("#card-archive").count(), 0);
@@ -6500,7 +6721,7 @@ async function bigBoardFlow(browser, engineName) {
       fixture.update();
     });
     await until(page, () => document.querySelector("#selection")?.textContent.includes("Finished worktree, renamed"));
-    await page.locator("#ticket-more").click();
+    await page.locator("#card-line").click();
     await page.locator("#card-sheet[open]").waitFor();
     assert.equal(await page.locator("#workspace-line").count(), 0);
     assert.doesNotMatch(await page.locator("#card-workspace").textContent(), /Its agent is running there/);
@@ -7649,13 +7870,17 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.locator(".need").first().waitFor();
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-now.png`) });
     await select(0);
+    if (size === "phone") {
+      assert.equal(await page.locator("#line-open").getAttribute("aria-expanded"), "false");
+      await page.locator("#line-open").click();
+    }
     assert.match(await page.locator("#detail .chips").textContent(), /BUG/);
     // The heading is the title alone; the key sits at the right of the
     // tags' line (T-510), and a tag wears its tint as the square before
     // its name (T-1208). No provider chip: the shin and the output say so.
     assert.equal(await page.locator("#detail .selection-key").textContent(), "T-0");
     assert(!(await page.locator("#selection").textContent()).endsWith("T-0"), "the key left the heading");
-    assert.deepEqual(await page.locator("#detail .chips .chip").allTextContents(), ["IN PROGRESS"]);
+    assert.deepEqual(await page.locator(size === "phone" ? "#detail .phone-meta .chip-column" : "#detail .chips .chip").allTextContents(), ["IN PROGRESS"]);
     assert.equal(await page.locator("#detail .agent-line").count(), 0, "a seated agent needs no line");
     const [tagGround, tint] = await page.locator("#detail .chips .tag.tint-0").evaluate((n) => {
       const hex = getComputedStyle(document.documentElement).getPropertyValue("--tag-0").trim().slice(1);
@@ -7663,6 +7888,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       return [getComputedStyle(n, "::before").backgroundColor, `rgb(${r}, ${g}, ${b})`];
     });
     assert.equal(tagGround, tint);
+    if (size === "phone") await page.locator("#line-open").click();
     await until(page, () =>
       document.querySelector("#preview").textContent.includes("line 49"),
     );
@@ -8930,7 +9156,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       ];
       fixture.channel().close();
     });
-    await until(page, () => document.querySelector("#shell").dataset.link === "live" && !!document.querySelector("#rename") && !!document.querySelector("#tab-chat"));
+    await until(page, () => document.querySelector("#shell").dataset.link === "live" && !!document.querySelector("#rename, .phone-heading #card-line") && !!document.querySelector("#tab-chat"));
     await page.locator("#tab-chat").click();
     await until(page, () => !!document.querySelector('.chat-reply .markdown a[href="https://example.org/review"]'));
     await responds('.chat-reply .markdown a[href="https://example.org/review"]', "normal reply link");
@@ -8947,8 +9173,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       t.title = "A";
       fixture.update();
     });
-    await until(page, () => document.querySelector("#rename")?.textContent.trim() === "A");
+    await until(page, () => document.querySelector("#rename, .phone-heading #selection")?.textContent.trim() === "A");
     assert.deepEqual(await hitIssues(["#rename", "#card-line"]), [], `${size} 1-char Rename >= 44x44 and hit-owned`);
+    if (size === "phone") {
+      await page.locator("#tab-details").click();
+      await page.locator("#details-rename").waitFor();
+      assert.deepEqual(await hitIssues(["#details-rename", "#card-line", "#detail-link"]), [], "phone Rename, title and chip own their presses");
+    }
     await page.locator("#tab-terminal").click();
     await page.evaluate(() => {
       const t = fixture.tickets.find((x) => x.id === "other") || fixture.tickets[0];
@@ -10514,43 +10745,33 @@ async function layoutBatch1Flow(browser, engineName) {
     await page.setViewportSize({ width: 375, height: 667 });
     await page.locator('.ticket[data-id="t-worker"]').click();
     await page.locator("#selection").waitFor({ state: "visible" });
-    const headMetrics = await page.evaluate(() => {
-      const titleWrap = document.querySelector(".detail-head > .detail-title");
-      const line = document.querySelector(".detail-head .ticket-line");
-      const back = document.querySelector("#back").getBoundingClientRect();
-      const more = document.querySelector("#ticket-more").getBoundingClientRect();
-      const lineRect = line.getBoundingClientRect();
-      const shownTags = [...line.querySelectorAll(".tag:not(.tag-off)")];
-      return {
-        contents: getComputedStyle(titleWrap).display,
-        lineW: lineRect.width,
-        backH: back.height,
-        moreH: more.height,
-        overlapBack: Math.max(0, back.bottom - lineRect.top),
-        overlapMore: Math.max(0, more.bottom - lineRect.top),
-        shownCount: shownTags.length,
-        firstText: shownTags[0]?.textContent,
-        firstClipped: shownTags[0] ? shownTags[0].scrollWidth > shownTags[0].clientWidth + 1 : true,
-      };
-    });
-    assert.equal(headMetrics.contents, "contents");
-    assert(headMetrics.lineW >= 340, `375px .ticket-line spans full header width (${headMetrics.lineW}px)`);
-    assert(headMetrics.backH >= 44 && headMetrics.moreH >= 44, "header icon buttons keep >= 44px hitboxes");
-    assert(headMetrics.overlapBack <= 0.5 && headMetrics.overlapMore <= 0.5, "header buttons do not overlap .ticket-line");
-    assert(headMetrics.shownCount >= 1 && !headMetrics.firstClipped, `IMPROVEMENT fits whole on 375px header: ${JSON.stringify(headMetrics)}`);
-
-    // L4 zoom fallback: when room < 48px (195px viewport), LineTags drops to fit = 0 (+3 alone).
-    await page.setViewportSize({ width: 195, height: 667 });
-    await until(page, () => document.querySelector(".line-tags .tags")?.classList.contains("tags-none"));
-    assert.equal(await page.locator(".line-tags .tags-more").textContent(), "+3 more");
-    await page.setViewportSize({ width: 375, height: 667 });
+    // The old second line moved into the sheet. All three tags must
+    // fit whole there even at zoom, and no header button steals title space.
+    for (const width of [375, 195]) {
+      await page.setViewportSize({ width, height: 667 });
+      const head = await page.evaluate(() => {
+        const box = (id) => document.querySelector(id).getBoundingClientRect();
+        const back = box("#back"), title = box("#card-line"), chip = box("#detail-link");
+        return {
+          compact: innerWidth < 320 || (box(".detail-head").height === 64 && title.right <= chip.left && chip.right <= innerWidth),
+          fits: back.right <= title.left && title.width >= 44 && title.right <= innerWidth,
+          targets: [back, title, chip].every(r => r.height >= 44 && r.width >= 44),
+        };
+      });
+      assert.deepEqual(head, { compact: true, fits: true, targets: true }, "one compact header at " + width);
+      await page.locator("#card-line").click();
+      const whole = await page.locator("#card-sheet .tag-chip[aria-pressed=true]").evaluateAll(nodes =>
+        nodes.filter(n => n.scrollWidth <= n.clientWidth + 1).map(n => n.textContent));
+      assert.deepEqual(whole.sort(), ["IMPROVEMENT", "REMOTE CONTROL", "RESEARCH"]);
+      await page.locator("#card-done").click();
+    }
 
     // Strict 44 px + hit-ownership check across Chat, Notes, and Details at 393x851 and 320x568 (T-1925 review).
     const auditEditable = async (where, w, h) => {
       await page.setViewportSize({ width: w, height: h });
       await page.waitForTimeout(60);
       const check = await page.evaluate(() => {
-        const small = [...document.querySelectorAll("button, a[href], input:not([type=hidden]), textarea, select")]
+        const small = [...document.querySelectorAll("button, a[href], input:not([type=hidden]), textarea, select, summary")]
           .filter((n) => {
             if (!n.getClientRects().length || getComputedStyle(n).visibility === "hidden") return false;
             const r = n.getBoundingClientRect();
@@ -10558,7 +10779,7 @@ async function layoutBatch1Flow(browser, engineName) {
           })
           .map((n) => `${n.id || n.className}(${Math.round(n.getBoundingClientRect().width * 10) / 10}x${Math.round(n.getBoundingClientRect().height * 10) / 10})`);
         const stolen = [];
-        for (const el of document.querySelectorAll("#back, #rename, #ticket-more, #card-line, #line-open, .ticket-tabs button")) {
+        for (const el of document.querySelectorAll("#back, #details-rename, #detail-link, #needs-mark, #card-line, #line-open, .ticket-tabs button")) {
           if (!el.getClientRects().length) continue;
           const r = el.getBoundingClientRect();
           const ix = Math.min(3, r.width / 4);
@@ -10605,7 +10826,9 @@ async function layoutBatch1Flow(browser, engineName) {
       fixture.features = window.prevBatchFeatures;
       fixture.channel().close();
     });
-    await until(page, () => !!document.querySelector("#rename") && !!document.querySelector("#card-line"));
+    await page.locator("#card-line").waitFor();
+    await page.locator("#tab-details").click();
+    await page.locator("#details-rename").waitFor();
     await page.setViewportSize({ width: 375, height: 667 });
 
     // P3: PaneBar buttons >= 44px height.
@@ -10776,17 +10999,17 @@ async function layoutBatch1Flow(browser, engineName) {
     assert.deepEqual(cardHandThemeFailures, []);
 
     await pressMode(page, "find");
-    // B2: on an agent-less phone ticket (375x667), `.chips-edit` negative margin must not steal `#back` or `#ticket-more`'s bottom 10px hit-box.
+    // B2: on an agent-less phone ticket (375x667), the title must not steal `#back` or `#detail-link`'s bottom 10px hit-box.
     await page.locator('.ticket[data-id="t-empty"]').click();
     await page.locator("#selection").waitFor({ state: "visible" });
     const hitTargets = await page.evaluate(() => {
       const back = document.querySelector("#back").getBoundingClientRect();
-      const more = document.querySelector("#ticket-more").getBoundingClientRect();
+      const more = document.querySelector("#detail-link").getBoundingClientRect();
       const atBackBottom = document.elementFromPoint(back.left + back.width / 2, back.bottom - 2)?.closest("button")?.id;
       const atMoreBottom = document.elementFromPoint(more.left + more.width / 2, more.bottom - 2)?.closest("button")?.id;
       return { atBackBottom, atMoreBottom };
     });
-    assert.deepEqual(hitTargets, { atBackBottom: "back", atMoreBottom: "ticket-more" });
+    assert.deepEqual(hitTargets, { atBackBottom: "back", atMoreBottom: "detail-link" });
     assert.equal(await page.locator(".agent-row").count(), 0, "no agent, no row");
     await page.locator("#back").click();
 
@@ -11344,8 +11567,9 @@ async function pinnedBurstWalk(context, size) {
 }
 
 // These two walks need exactly the old conversation height: the last
-// control fits but lies in the Jump strip. The resting shin adds 28 + 6.
-const fitHandViewport = { width: 390, height: 844 + 28 + 6 };
+// control fits but lies in the Jump strip. The resting shin adds 28 + 6,
+// the compact header and tab padding take 64 + 6 in place of 88.
+const fitHandViewport = { width: 390, height: 844 + 28 + 6 + 64 + 6 - 88 };
 
 // The fade is what is below (T-1888 review): the keyboard closed under a
 // reader at the top of a conversation that now fits leaves nothing below,
@@ -13919,7 +14143,7 @@ async function decisionFlow(browser, engine, size, viewport) {
 const flows = {
   decision: decisionFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
-  edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
+  edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, "one-call": oneCallFlow,
 };

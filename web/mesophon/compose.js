@@ -66,7 +66,7 @@ function TagChoices({ allowed, worn, onToggle, disabled = false }) {
     ${groups.map((g) => html`<div class="choice-row" key=${g.group} role="group" aria-label=${`Tag group ${g.group}`}>
       ${g.tags.map((tag) => {
         const on = worn.some((t) => t.group === tag.group && t.name === tag.name);
-        return html`<button type="button" class=${`tag-chip tint-${tag.tint}`} aria-pressed=${String(on)}
+        return html`<button type="button" key=${tag.name} class=${`tag-chip tint-${tag.tint}`} aria-pressed=${String(on)}
           onClick=${() => onToggle(tag)}><span class="tag-dot" aria-hidden="true"></span><span>${tag.name}</span></button>`;
       })}
     </div>`)}
@@ -361,7 +361,7 @@ export const parksAgent = (store, ticket) => store.canEdit("park") && PARKS.incl
 
 // The crown (T-1182), the board's `^o`: on this ticket, or off it while it
 // wears it. One ticket wears it, so the note names the one it would leave.
-function CrownChoice({ store, ticket, pre = "card" }) {
+function CrownChoice({ store, ticket, pre = "card", phone }) {
   if (!store.canEdit("crown")) return null;
   const holder = !ticket.crown && store.board.tickets.find((t) => t.crown);
   // The card's sheet offers no move of a crown another ticket wears (T-1600);
@@ -369,8 +369,8 @@ function CrownChoice({ store, ticket, pre = "card" }) {
   if (holder && pre === "card") return null;
   const noPlaybook = !ticket.crown && store.board.hasCrownDocs === false;
   return html`<div class="card-crown">
-    <button id=${`${pre}-crown`} type="button" class="btn btn-quiet" disabled=${store.editWaiting(ticket, "crown")}
-      onClick=${() => store.crownTicket(ticket.id, !ticket.crown)}><${Icon} name="crown" size=${16} width=${2.2} /><span>${ticket.crown ? "Take the crown off" : "Wear the crown"}</span></button>
+    <button id=${`${pre}-crown`} key=${ticket.crown ? "off" : holder?.id || "on"} type="button" class="btn btn-quiet" disabled=${store.editWaiting(ticket, "crown")}
+      onClick=${() => store.crownTicket(ticket.id, !ticket.crown)}><${Icon} name="crown" size=${16} width=${2.2} /><span>${ticket.crown ? "Take the crown off" : "Wear the crown"}</span>${phone && html`<${Icon} name="chevronRight" size=${18} />`}</button>
     ${holder && html`<p class="field-note">${holder.key} wears it now. This moves it here.</p>`}
     ${noPlaybook && html`<p class="field-note">No CROWN.md yet — basic board rules only until you add a playbook at the desk.</p>`}
   </div>`;
@@ -379,34 +379,42 @@ function CrownChoice({ store, ticket, pre = "card" }) {
 // Park the agent (T-1090): its pane closes and its conversation is kept,
 // and the ticket page's start field wakes it. A working agent offers no
 // park; it waits for its turn to end, as at the desk.
-function ParkChoice({ store, ticket, pre = "card" }) {
+function ParkChoice({ store, ticket, pre = "card", phone }) {
   if (!parksAgent(store, ticket)) return null;
   const waiting = store.editWaiting(ticket, "park");
   return html`<div class="card-archive">
     <button id=${`${pre}-park`} type="button" class="btn btn-quiet" disabled=${waiting}
-      onClick=${() => store.parkAgent(ticket.id)}><${Icon} name="moon" size=${16} /><span>Park ${ticket.agent.provider}</span></button>
+      onClick=${() => store.parkAgent(ticket.id)}>
+      ${phone ? html`<span class="park-icon" aria-hidden="true"></span>` : html`<${Icon} name="moon" size=${16} />`}
+      <span>Park ${phone ? "the agent" : ticket.agent.provider}</span></button>
   </div>`;
 }
 
 // Into the archive (T-737), the board's `a a`: off the board until the
 // toast's Restore, or the desk's, brings it back. An awake agent holds it
 // on the board, as at the desk; an idle one is parked first (T-1090).
-function ArchiveChoice({ store, ticket, pre = "card" }) {
+function ArchiveChoice({ store, ticket, pre = "card", phone }) {
   const [confirming, setConfirming] = useState(false);
+  const group = useRef();
   const live = store.canEdit("archive");
   const awake = !!ticket.agent && ticket.agent.state !== "sleeping";
   // A confirmation belongs to the live ticket and the surface that opened it.
   useLayoutEffect(() => setConfirming(false),
-    [ticket.id, store.connection, live, awake, store.detailOpen, store.cardSheet]);
+    [ticket.id, ticket.agent?.session, store.connection, live, awake, store.detailOpen, store.cardSheet]);
+  const armed = live && confirming && !awake;
+  // At the bottom of a short phone the question can push both buttons
+  // below the fold. Reveal the group once, when the question opens.
+  useLayoutEffect(() => {
+    if (phone && armed) group.current.scrollIntoView({ block: "nearest" });
+  }, [phone, armed]);
   if (!live) return null;
-  const armed = confirming && !awake;
   const why = parksAgent(store, ticket) ? "Its agent is awake. Park it first." : "Its agent is awake. Archive it once the agent sleeps.";
-  return html`<div class=${armed ? "card-archive archive-confirm" : "card-archive"} role="group"
+  return html`<div ref=${group} class=${armed ? "card-archive archive-confirm" : "card-archive"} role="group"
       aria-labelledby=${armed ? `${pre}-archive-question` : undefined}>
     ${armed && html`<p id=${`${pre}-archive-question`}>Archive ${ticket.key}?</p>`}
     <button id=${`${pre}-archive`} type="button" class="btn btn-quiet" disabled=${awake}
       onClick=${() => setConfirming(!armed)}>
-      ${!armed && html`<${Icon} name="archive" size=${16} />`}<span>${armed ? "Cancel" : "Archive"}</span></button>
+      ${!armed && html`<${Icon} name=${phone ? "leave" : "archive"} size=${16} />`}<span>${armed ? "Cancel" : phone ? "Archive this ticket" : "Archive"}</span></button>
     ${armed && html`<button type="button" class="btn" onClick=${() => store.archiveTicket(ticket.id)}>Archive ticket</button>`}
     ${awake && html`<p class="field-note">${why}</p>`}
   </div>`;
@@ -428,38 +436,65 @@ function WorkspaceLine({ ticket, pre = "card" }) {
   </p>`;
 }
 
-// What a ticket's sheet and its Details tab both hold (T-1208): where its
-// code lives, its column, its tags, its workspace, the crown, park and
-// archive. `pre` names the controls, so the two never share a radio group
-// or an id while both are drawn (a desktop's sheet beside its ticket page).
-function CardBody({ store, ticket, pre = "card" }) {
+// A snapshot can replace the session without replacing the pressed node.
+// The sheet, Details and Rename's Save all use the app's pointer guard.
+export const editScope = (store, ticket) =>
+  JSON.stringify(["edit", store.active?.pin.board, ticket.id, ticket.agent?.session]);
+
+// A phone row opens the same controls as the card sheet. Keep separate
+// names for the pane and the sheet when both are mounted.
+function CardBody({ store, ticket, pre = "card", phone, facts, shin }) {
   const board = store.board;
   const about = board.columnDescriptions[ticket.column];
-  return html`
-    <${WorkspaceLine} ticket=${ticket} pre=${pre} />
+  const columns = html`
     <fieldset class="choices" disabled=${!store.canEdit("move")}>
       <legend>Column</legend>
       <div class="choice-row">${board.columns.map((column) => html`<label class="choice" key=${column}>
         <input type="radio" name=${`${pre}-column`} value=${column} checked=${column === ticket.column}
           onChange=${() => store.moveTicket(ticket.id, column)} /><span>${column}</span></label>`)}</div>
       ${about && html`<p class="field-note" dir="auto">${about}</p>`}
-    </fieldset>
+    </fieldset>`;
+  const tags = html`
     <${TagChoices} allowed=${board.allowedTags} worn=${ticket.tags || []} disabled=${!store.canEdit("tag")}
-      onToggle=${(tag) => store.toggleTicketTag(ticket.id, tag)} />
-    <${WorkspaceChoice} store=${store} ticket=${ticket} pre=${pre} />
-    <${CrownChoice} store=${store} ticket=${ticket} pre=${pre} />
-    <${ParkChoice} store=${store} ticket=${ticket} pre=${pre} />
-    <${ArchiveChoice} store=${store} ticket=${ticket} pre=${pre} />`;
+      onToggle=${(tag) => store.toggleTicketTag(ticket.id, tag)} />`;
+  const workspace = html`<${WorkspaceChoice} store=${store} ticket=${ticket} pre=${pre} />`;
+  const crown = html`<${CrownChoice} store=${store} ticket=${ticket} pre=${pre} phone=${phone} />`;
+  const park = html`<${ParkChoice} store=${store} ticket=${ticket} pre=${pre} phone=${phone} />`;
+  const archive = html`<${ArchiveChoice} store=${store} ticket=${ticket} pre=${pre} phone=${phone} />`;
+  if (!phone) return html`<${WorkspaceLine} ticket=${ticket} pre=${pre} />
+    ${columns}${tags}${workspace}${crown}${park}${archive}`;
+
+  const row = (name, value, choices) => {
+    const label = html`<span>${name}</span><span dir="auto">${value}</span>`;
+    return choices
+      ? html`<details><summary class="detail-row">${label}</summary>${choices}</details>`
+      : html`<div class="detail-row">${label}</div>`;
+  };
+  const ws = ticket.workspace;
+  const computer = store.routeOf(ticket.id, ticket)?.name || (store.cluster.size === 1 && store.cluster.host(store.active.pin.board)?.name);
+  const tier = facts.find(([key]) => key === "Tier");
+  return html`
+    <div class="detail-group">
+      ${store.canEdit("rename") && html`<button id="details-rename" type="button" class="detail-row" disabled=${!!store.renaming || store.editWaiting(ticket, "rename")}
+        onClick=${() => store.startRename()}>Rename<${Icon} name="chevronRight" size=${18} /></button>`}
+      ${row("Column", ticket.column, store.canEdit("move") && columns)}
+      ${row("Tags", ticket.tags?.map(t => t.name).join(", ") || "none", store.canEdit("tag") && (board.allowedTags.length || ticket.tags?.length) && tags)}
+      ${ws && row("Workspace", ws.kind, store.canEdit("workspace") && workspace)}
+      ${ws?.branch && row("Branch", [ws.branch, worktreeWords(ws)].filter(Boolean).join(" · "))}
+      ${computer && row("Computer", computer)}
+      ${tier && row(...tier)}
+    </div>
+    <div class="detail-group detail-actions">${park}${crown}${archive}</div>
+    <div id="details-facts" class="detail-group">
+      ${facts.filter(f => f !== tier).map(([name, value]) => row(name, name === "Agent" ? html`${shin}${value}` : value))}
+    </div>`;
 }
 
-// The ticket page's Details tab (T-1208): the sheet's body in the page, under
-// what the agent is and since when. A form of its own, so its radios are
-// their own groups.
-export function DetailsPane({ store, ticket, facts }) {
-  return html`<form id="details-pane" class="details-pane" onSubmit=${(e) => e.preventDefault()}>
-    ${facts.length > 0 && html`<dl id="details-facts" class="details-facts">${facts.map(([name, value]) =>
+export function DetailsPane({ store, ticket, facts, phone, shin }) {
+  return html`<form id="details-pane" class="details-pane" data-acts-on=${editScope(store, ticket)} onSubmit=${(e) => e.preventDefault()}>
+    ${!phone && facts.length > 0 && html`<dl id="details-facts" class="details-facts">${facts.map(([name, value]) =>
       html`<dt key=${name}>${name}</dt><dd dir="auto">${value}</dd>`)}</dl>`}
-    <${CardBody} store=${store} ticket=${ticket} pre="details" />
+    <${CardBody} store=${store} ticket=${ticket} pre="details" phone=${phone} facts=${facts} shin=${shin} />
     ${store.editError && html`<p class="compose-error" role="alert">${store.editError}</p>`}
   </form>`;
 }
@@ -482,7 +517,7 @@ export function CardSheet({ store }) {
     if (!ticket && dialog.open) dialog.close();
   });
   if (!ticket) return html`<dialog id="card-sheet" class="compose" ref=${ref}></dialog>`;
-  return html`<dialog id="card-sheet" class="compose" ref=${ref} aria-labelledby="card-heading"
+  return html`<dialog id="card-sheet" class="compose" ref=${ref} aria-labelledby="card-heading" data-acts-on=${editScope(store, ticket)}
       onCancel=${(e) => {
         e.preventDefault();
         store.closeCardSheet();
