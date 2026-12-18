@@ -3709,7 +3709,9 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await page.evaluate(() => { fixture.holdAll = true; document.dispatchEvent(new Event("visibilitychange")); });
     assert.equal(await box.inputValue(), "");
     assert(await send.isDisabled());
-    await page.evaluate(() => document.querySelector("#prompt-form").requestSubmit());
+    // A submit event, not requestSubmit(): the masked field is empty and
+    // `required`, so validation would stop requestSubmit() before the store.
+    await page.evaluate(() => document.querySelector("#prompt-form").dispatchEvent(new SubmitEvent("submit", { cancelable: true })));
     assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.deposits.length]), [1, 0]);
     await page.evaluate(() => { fixture.holdAll = false; fixture.update(); fixture.releasePrompt("unknown"); });
     assert.equal(await box.inputValue(), "Check visibility");
