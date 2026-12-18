@@ -1,5 +1,5 @@
-//! The period a cost corner and the ticket page count (T-1894): today or
-//! this week, on the cost chart's own calendar. The ledger keeps tokens by
+//! The period a cost corner and the ticket page count: today, this week
+//! or this month, on the cost chart's own calendar. The ledger keeps tokens by
 //! UTC hour, so a period is a run of whole UTC hours: each hour's start,
 //! and the running hour's, projected through the local clock and grouped
 //! by civil date and the configured week start. In a half-hour zone the
@@ -9,15 +9,12 @@ use super::{calendar::Slot, Zone};
 use crate::prefs::CostPeriod;
 use mesimon_core::{
     command::Response,
-    cost::{HourSpan, WindowCost},
+    cost::{HourSpan, WindowCost, WINDOW_REACH_HOURS},
     keymap::CostView,
     snooze::Weekday,
 };
 use std::collections::{HashMap, HashSet};
 use ulid::Ulid;
-
-/// A week is at most seven days, plus an hour either side of a clock change.
-const REACH_HOURS: u64 = 24 * 8;
 
 /// How long a refused read waits before it is asked again (T-1894 review):
 /// a refusal is not an empty answer, and never the last word either.
@@ -25,26 +22,30 @@ pub const RETRY_MS: u64 = 30_000;
 
 /// The UTC hours (unix hours) of the period the running hour belongs to,
 /// from its first to just past its last, or `None` for all time or a clock
-/// that cannot say. Both ends come from the calendar, so a clock set back
-/// across midnight never stretches today over the next day's hours.
+/// that cannot say. The month runs through the current hour. Day and week
+/// end at their next calendar boundary.
 pub fn span(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod) -> Option<HourSpan> {
     let view = match period {
         CostPeriod::All => return None,
         CostPeriod::Today => CostView::Day,
         CostPeriod::Week => CostView::Week,
+        CostPeriod::Month => CostView::Month,
     };
     let of = |h: u64| Some(Slot::local(zone(h.checked_mul(3600)?)?).bucket(view, start));
     let now = now_secs / 3600;
     let here = of(now)?;
     let mut from = now;
-    for h in (now.saturating_sub(REACH_HOURS)..now).rev() {
+    for h in (now.saturating_sub(WINDOW_REACH_HOURS - 1)..now).rev() {
         if of(h)? != here {
             break;
         }
         from = h;
     }
     let mut to = now + 1;
-    for h in now + 1..=now + REACH_HOURS {
+    if period == CostPeriod::Month {
+        return Some(HourSpan { from, to });
+    }
+    for h in to..from + WINDOW_REACH_HOURS {
         if of(h)? != here {
             break;
         }
@@ -242,6 +243,35 @@ mod tests {
     }
     const DAY: CostPeriod = CostPeriod::Today;
     const MON: Weekday = Weekday::Monday;
+
+    #[test]
+    fn this_month_counts_from_the_local_first_through_the_running_hour() {
+        let plus2: Zone = |s| Some(utc_of(s + 7200));
+        let month = CostPeriod::from_key("month").expect("this month");
+        let dec = hour(2026, 11, 30, 22);
+        let jan = hour(2026, 12, 31, 22);
+        let before = jan * 3600 - 1;
+        let december = span(plus2, before, MON, month).unwrap();
+        assert_eq!(december, HourSpan { from: dec, to: jan });
+        let january = span(plus2, jan * 3600, MON, month).unwrap();
+        assert_eq!(january, HourSpan { from: jan, to: jan + 1 });
+        let costs = [(dec - 1, 8), (dec, 4), (jan - 1, 2), (jan, 1), (jan + 1, 16)];
+        let sum = |period: HourSpan| {
+            costs.iter().filter(|(h, _)| period.contains(*h)).map(|(_, usd)| usd).sum::<u32>()
+        };
+        assert_eq!(sum(december), 6);
+        assert_eq!(sum(january), 1);
+        // The day and week still end at the next calendar boundary.
+        let now = at(2026, 12, 16, 10, 20);
+        assert_eq!(span(plus2, now, MON, month), Some(HourSpan { from: dec, to: now / 3600 + 1 }));
+        assert_eq!(span(plus2, now, MON, DAY), Some(day(hour(2026, 12, 15, 22))));
+        let from = hour(2026, 12, 13, 22);
+        assert_eq!(
+            span(plus2, now, MON, CostPeriod::Week),
+            Some(HourSpan { from, to: from + 168 })
+        );
+        assert_eq!(span(plus2, now, MON, CostPeriod::All), None);
+    }
 
     #[test]
     fn today_turns_at_local_midnight_in_a_whole_hour_zone() {

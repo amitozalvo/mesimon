@@ -12,7 +12,7 @@
   │  New replies              ● on              machine  │
   │  Pull requests on cards   always            machine  │
   │  Card corner              age               machine  │
-  │  Cost covers              all time          machine  │
+  │  Cost covers              this month        machine  │
   │  Agent screen             horizon           machine  │
   │                                                      │
   │ tmux's bar over an agent's pane                      │

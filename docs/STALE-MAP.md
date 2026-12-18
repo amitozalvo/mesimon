@@ -65066,3 +65066,21 @@ reads, wakes or `get_ticket`.
 
 At 120×20 the saved row lets the global playbook starter fit. The editor fallback
 test now checks both sides of that boundary using a held move for the extra row.
+## Cost covers defaults to this month (T-1928, 2026-12-18)
+
+Settings › Appearance cycles all time, today, this week, this month. A missing machine file
+or missing `cost_period` key selects `month`. An existing `all` cannot tell us who chose it.
+The T-1894 writer filled it in even on an unrelated save, so all saved choices stand.
+That build's foreign-word test passed with `month` before this change. It reads all time
+and keeps the word on other saves. The same test now uses `future`.
+
+The month starts with the first UTC hour whose local start belongs to the chart's current
+`CostView::Month` bucket and includes the running hour. Day and week still end at their
+next calendar boundary. The old nine-day limit would refuse most of a month. The board and
+daemon now share a 32-day limit, allowing a 31-day month with a repeated hour. The Usage
+screen's rolling 30 days is a separate figure.
+
+The testboard walk at 80×24 and 120×40 showed $6 this month and $12 all time across the
+November–December boundary. The November-only card stayed blank and the page said
+`this month nothing counted`. Reopening kept the choice. The new board and page goldens
+cover both sizes, including a long all-time clause that gives way at 80.

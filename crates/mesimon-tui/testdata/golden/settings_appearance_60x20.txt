@@ -12,7 +12,7 @@
   │  New replies              ● on                       │
   │  Pull requests on cards   always                     │
   │  Card corner              ● age         ○ cost       │
-  │  Cost covers              all time                   │
+  │  Cost covers              this month                 │
   │  Agent screen             horizon                    │
   │                                                      │
   │ this board only ∙ the columns side by side           │

@@ -122,9 +122,9 @@ pub enum PrefKey {
     /// What a card's corner says (T-327): its `age` (the default) or its
     /// ticket's estimated `cost` — `$` on the board flips it.
     CardCorner,
-    /// The period a cost corner and the ticket page count (T-1894): `all`
-    /// time (the default), `today` or this `week`, by the cost chart's
-    /// calendar. Per machine, like the corner it qualifies.
+    /// The period a cost corner and the ticket page count: `all` time,
+    /// `today`, this `week` or this `month` (the default), by the cost
+    /// chart's calendar. Per machine, like the corner it qualifies.
     CostPeriod,
     /// How a ticket's `Summary` section shows on its card (T-696): the
     /// underline and the rows, the rows alone, or nothing. Per machine, a

@@ -795,7 +795,7 @@ pub enum Verb {
     /// shows the ticket's estimated cost rather than its age.
     CardCorner,
     /// The Appearance row under Card corner (T-1894): the period that cost
-    /// counts, all time, today or this week. `prefs.json`, per machine.
+    /// counts, all time, today, this week or this month. `prefs.json`, per machine.
     CostCovers,
     OpenCost,
     CostMove,
@@ -6558,6 +6558,8 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
                     ("week", Some(at)) => {
                         format!("since {} {at}: costs are kept by the UTC hour", c.week_start_word)
                     }
+                    ("month", None) => "since the first day of this month".into(),
+                    ("month", Some(at)) => format!("since the 1st at {at}, in whole UTC hours"),
                     _ => "every agent and conversation the ticket ever had".into(),
                 }
             }
@@ -7521,10 +7523,11 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::CardPrs => choice(&["always", "news", "off"], or(c.card_prs_word, "always")),
         Verb::CardCorner => pick(&["age", "cost"], c.card_cost),
         Verb::CostCovers => Value::choice(
-            &["all time", "today", "this week"],
+            &["all time", "today", "this week", "this month"],
             match c.cost_period_word {
                 "today" => 1,
                 "week" => 2,
+                "month" => 3,
                 _ => 0,
             },
         ),
@@ -14400,6 +14403,11 @@ mod tests {
         c.cost_since = None;
         assert_eq!(said(&c), "since Saturday, your week's first day");
         assert!(matches!(value(Verb::CostCovers, &c), Some(Value::Choice { at: 2, .. })));
+        c.cost_period_word = "month";
+        assert_eq!(said(&c), "since the first day of this month");
+        assert!(matches!(value(Verb::CostCovers, &c), Some(Value::Choice { at: 3, .. })));
+        c.cost_since = Some("00:30".into());
+        assert_eq!(said(&c), "since the 1st at 00:30, in whole UTC hours");
         c.cost_period_unsupported = true;
         assert_eq!(said(&c), "this daemon counts all time only");
         // Never cut: Settings has 52 detail cells at 60 columns.

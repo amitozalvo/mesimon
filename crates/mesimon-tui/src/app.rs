@@ -13312,6 +13312,9 @@ impl App {
                         crate::prefs::CostPeriod::Week => {
                             "cards estimate this week's cost at API prices"
                         }
+                        crate::prefs::CostPeriod::Month => {
+                            "cards estimate this month's cost at API prices"
+                        }
                     },
                     crate::prefs::CardCorner::Age => "cards show how long they have sat",
                 };
@@ -13319,12 +13322,7 @@ impl App {
             }
             Verb::CostCovers => {
                 let v = self.prefs.cost_period.next();
-                let word = match v {
-                    crate::prefs::CostPeriod::All => "costs count all time",
-                    crate::prefs::CostPeriod::Today => "costs count today",
-                    crate::prefs::CostPeriod::Week => "costs count this week",
-                };
-                self.set_pref(word, |p| p.set_cost_period(v));
+                self.set_pref(&format!("costs count {}", v.name()), |p| p.set_cost_period(v));
                 // Against a daemon that counts all time only, the choice is
                 // kept for the next one and the line says what is shown.
                 if v != crate::prefs::CostPeriod::All && self.periods.unsupported() {
@@ -25369,6 +25367,10 @@ mod tests {
         assert_eq!(app.status, words);
         // Choosing again says what is shown each time, never "saved" over
         // all-time figures.
+        let ctx = app.ctx();
+        app.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert_eq!(app.prefs.cost_period, CostPeriod::Month);
+        assert_eq!(app.status, "costs count all time ∙ this daemon can't count this month");
         let ctx = app.ctx();
         app.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(app.prefs.cost_period, CostPeriod::All);
@@ -39635,6 +39637,10 @@ mod tests {
         };
         let mut a = make_board(&path);
         let mut b = make_board(&path);
+        assert_eq!(a.prefs.cost_period, CostPeriod::Month);
+        let ctx = a.ctx();
+        a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert_eq!(a.prefs.cost_period, CostPeriod::All);
         let ctx = a.ctx();
         a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(a.prefs.cost_period, CostPeriod::Today);
@@ -39652,6 +39658,11 @@ mod tests {
         // The machine's other writers (T-1894 review): a theme committed on
         // B, and B's "never offer the crown starter", each before B's poll
         // looks, write A's latest choice and not B's stale one.
+        let ctx = a.ctx();
+        a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
+        assert_eq!(a.prefs.cost_period, CostPeriod::Month);
+        assert!(b.reconcile_cost_period());
+        assert_eq!(b.prefs.cost_period, CostPeriod::Month);
         let ctx = a.ctx();
         a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(a.prefs.cost_period, CostPeriod::All);
@@ -39683,7 +39694,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("prefs.json");
-        let foreign = r#"{"schema_version":1,"dark":"blue","light":"chalk","cost_period":"month"}"#;
+        let foreign =
+            r#"{"schema_version":1,"dark":"blue","light":"chalk","cost_period":"future"}"#;
         let word = |p: &std::path::Path| {
             let doc: serde_json::Value =
                 serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
@@ -39710,7 +39722,7 @@ mod tests {
             assert_eq!(b.prefs.cost_period, CostPeriod::All, "a word this build does not know");
             // The neighbour: no pick anywhere, and B's save keeps the word.
             write(&mut b);
-            assert_eq!(word(&path), "month", "{name}: the foreign word is kept unpicked");
+            assert_eq!(word(&path), "future", "{name}: the foreign word is kept unpicked");
             let ctx = a.ctx();
             a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
             assert_eq!(a.prefs.cost_period, CostPeriod::Today);

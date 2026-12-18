@@ -1047,11 +1047,16 @@ transcript its sessions held (subagents included), at each model's published API
 subscriber pays none of that; it is what the same work would cost on the API. `$` on the board
 switches every card's corner from its age to its cost and back; while the cards show their cost,
 the ticket page's facts line shows it too (`∙ $4.20`). **Settings › Appearance › Cost covers**
-picks what that cost counts: all time (the default), today or this week. A period is counted
-by the cost chart's calendar: the day turns at local midnight (at 00:30 in a half-hour zone,
-since costs are kept by the UTC hour) and the week on Settings › Week starts on. The board's
-title row names the period (`∙ costs today`), a card with nothing in it has a blank corner,
-and the page shows the period, then the all-time total (`∙ today $3.20 ∙ all time $12.10`).
+cycles through all time, today, this week and **this month**. This month is the default
+when the machine has no saved period. Older versions could save all time when you changed
+another setting. That choice stays in effect until you change it.
+
+This month runs from the first day of the local calendar month through the current hour.
+As in the cost chart, each UTC hour counts toward the local date when it began. The day
+turns at local midnight (00:30 in a half-hour zone) and the week starts on the day set in
+Settings › Week starts on. The board's title row names the period (`∙ costs this month`).
+A card with no costs in that period has a blank corner. The ticket page shows the period
+and, where space permits, the all-time total (`∙ this month $6.00 ∙ all time $12.00`).
 A corner of `$11+` is at least $11 plus usage with no known price; `?` is usage with no known
 price and under $1 priced. **Settings › Usage** shows the board's
 last 24 hours, 7 days and 30 days, and its **Details** row the costliest tickets (Enter opens one). A Codex ticket is

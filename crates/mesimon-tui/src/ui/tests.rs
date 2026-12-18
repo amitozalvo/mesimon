@@ -14350,8 +14350,9 @@ fn golden_cards_show_their_cost() {
     app.costs = cost_fixture();
     press(&mut app, '$');
     assert_eq!(app.prefs.card_corner, crate::prefs::CardCorner::Cost);
-    assert!(app.status.contains("an estimate at API prices"), "{}", app.status);
+    assert!(app.status.contains("estimate this month's cost at API prices"), "{}", app.status);
     let rows = render(&app, 120, 30);
+    assert!(rows[0].contains("∙ costs all time"), "waiting for the month's answer");
     let all = rows.join("\n");
     assert!(all.contains("Fix OSC-11 detection $12"), "{all}");
     assert!(all.contains("Decay treatments       <$1"), "{all}");
@@ -14407,7 +14408,7 @@ fn answer_period(app: &mut App, rows: &[(u128, f64, u64, u64)], refused: Option<
     app.take_period_answer(want, answer, 0);
 }
 
-/// Today's and this week's cost (T-1894) on the cards, the title row and
+/// The chosen period's cost on the cards, the title row and
 /// the page, against the proposal's frames: the period named once on the
 /// title row, a card with nothing counted blank, `$11+` for a floor with
 /// unpriced usage, and the page's period then its all-time total, the
@@ -14415,7 +14416,7 @@ fn answer_period(app: &mut App, rows: &[(u128, f64, u64, u64)], refused: Option<
 /// answer writes, and none is cut.
 #[test]
 fn golden_cards_and_page_count_a_period() {
-    use crate::prefs::CostPeriod::{Today, Week};
+    use crate::prefs::CostPeriod::{Month, Today, Week};
     let mut app = app_graphite(fixture(false));
     // A prefs file of its own, so each status line is the one a person
     // reads ("∙ saved"), not a test's "for this session".
@@ -14450,6 +14451,14 @@ fn golden_cards_and_page_count_a_period() {
     );
     let rows = shot(&app, "board_week", 120, 30);
     assert!(rows[0].contains("∙ costs this week"), "{}", rows[0]);
+    choose_period(&mut app, Month);
+    assert_eq!(app.status, "cards estimate this month's cost at API prices ∙ saved");
+    answer_period(&mut app, &[(3, 10.4, 3_500_000, 0)], None);
+    for (w, h) in [(80, 24), (120, 40)] {
+        let rows = shot(&app, "board_month", w, h);
+        assert!(rows[0].contains("∙ costs this month"), "{}", rows[0]);
+        assert!(rows[4].contains("$10"), "{}", rows[4]);
+    }
     choose_period(&mut app, Today);
     answer_period(&mut app, &[], None);
     let rows = shot(&app, "board_empty", 120, 30);
@@ -14510,12 +14519,19 @@ fn golden_cards_and_page_count_a_period() {
     answer_period(&mut app, &[(3, 9.4, 3_000_000, 0)], None);
     let rows = shot(&app, "page_week", 120, 40);
     assert!(rows[2].contains("∙ this week $9.40 ∙ all time $12.10"), "{}", rows[2]);
-    // Mixed: the lifetime account has unpriced usage too, worded as the
-    // period is, by the same function.
-    choose_period(&mut app, Today);
+    // Unpriced usage last month makes the all-time clause too long at 80.
     let lifetime = app.costs.iter_mut().find(|c| c.ticket == ulid_n(3)).unwrap();
     lifetime.unpriced = 40_000;
     lifetime.tokens += 40_000;
+    choose_period(&mut app, Month);
+    answer_period(&mut app, &[(3, 10.4, 3_500_000, 0)], None);
+    let rows = shot(&app, "page_month", 80, 24);
+    assert!(rows[2].ends_with("∙ this month $10.40"), "{}", rows[2]);
+    let rows = shot(&app, "page_month", 120, 40);
+    assert!(rows[2].ends_with("∙ this month $10.40 ∙ all time $12.10 + 40k tokens unpriced"));
+    // Mixed: the lifetime account has unpriced usage too, worded as the
+    // period is, by the same function.
+    choose_period(&mut app, Today);
     answer_period(&mut app, &[(3, 11.8, 340_000, 40_000)], None);
     let rows = shot(&app, "page_unpriced", 120, 40);
     assert!(
@@ -14632,6 +14648,7 @@ fn codex_costs_reach_the_dollar_corner_and_ticket_page() {
         session.kind = mesimon_core::board::SessionKind::Codex;
     });
     let mut app = app_graphite(board);
+    app.seed_pref(|p| p.set_cost_period(crate::prefs::CostPeriod::All));
     let mut cost = TicketCost { ticket, ..TicketCost::default() };
     cost.fold("gpt-6-astra", &Tokens { output: 100_000, ..Tokens::default() }, 0, 0);
     app.costs = vec![cost];
@@ -14660,11 +14677,11 @@ fn golden_ticket_page_says_what_it_cost() {
     assert!(!rows[2].contains("$12.10"), "the age corner hides it: {:?}", rows[2]);
     app.seed_pref(|p| p.card_corner = crate::prefs::CardCorner::Cost);
     let rows = render(&app, 120, 30);
-    assert!(rows[2].ends_with("∙ $12.10"), "{:?}", rows[2]);
+    assert!(rows[2].ends_with("∙ all time $12.10"), "{:?}", rows[2]);
     assert!(!rows[2].contains("API prices"), "{:?}", rows[2]);
     golden("ticket_cost_120x30", &rows);
     app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
-    assert!(render(&app, 120, 30)[2].contains("∙ 300k tokens"));
+    assert!(render(&app, 120, 30)[2].contains("∙ all time 300k tokens"));
 }
 
 /// The Usage dialog: the provider's numbers with their age and resets, the

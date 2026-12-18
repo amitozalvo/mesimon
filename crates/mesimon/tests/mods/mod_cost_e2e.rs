@@ -179,9 +179,14 @@ fn two_turns(name: &str, road: &str) -> Option<(Harness, u64, Usage, Road)> {
     assert!(usd > 0.0);
     assert_eq!(got.usd.to_bits(), usd.to_bits(), "{got:?} against {usd}");
     assert_eq!(got.unpriced, 0, "{got:?}");
-    // A span reaching past the nine days is refused, never a scan of the
-    // whole ledger.
-    let old = mesimon_core::cost::HourSpan { from: now_h - 24 * 10, to: now_h };
+    // A 31-day month with a repeated hour fits, but a read beyond the
+    // 32-day limit is still refused.
+    let month = mesimon_core::cost::HourSpan { from: now_h - 24 * 31, to: now_h + 1 };
+    let r = c.request(Command::TicketCostWindows { spans: vec![month], tickets: vec![ticket] });
+    let Response::CostWindows { spans, rows } = r else { panic!("missing month: {r:?}") };
+    assert_eq!(spans, [month]);
+    assert_eq!(rows[0].windows, [got]);
+    let old = mesimon_core::cost::HourSpan { from: now_h - 24 * 33, to: now_h };
     let r = c.request(Command::TicketCostWindows { spans: vec![old], tickets: vec![ticket] });
     assert!(matches!(&r, Response::Err { message } if message.contains("out of bounds")), "{r:?}");
     Some((h, tokens, usage, road_of))

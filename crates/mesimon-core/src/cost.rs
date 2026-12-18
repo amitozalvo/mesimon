@@ -537,10 +537,10 @@ pub struct TicketWindows {
 }
 
 /// How many spans one `TicketCostWindows` may name, and how long and how far
-/// back one may reach: a calendar week is at most seven days and an hour,
-/// so nine days bound a read the board could ever need.
+/// back one may reach. Allow a 31-day calendar month plus room for clock
+/// changes and the hour turning while the request travels.
 pub const WINDOW_BOUNDS: usize = 4;
-pub const WINDOW_REACH_HOURS: u64 = 24 * 9;
+pub const WINDOW_REACH_HOURS: u64 = 24 * 32;
 pub const WINDOW_TICKETS: usize = 10_000;
 
 /// One ticket's account, as the snapshot carries it.

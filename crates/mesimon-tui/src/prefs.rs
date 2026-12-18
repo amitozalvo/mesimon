@@ -216,22 +216,22 @@ pref_words!(ring CardCorner {
     Cost => "cost",
 });
 
-/// The period a cost corner and the ticket page count (T-1894): every
-/// conversation the ticket ever had, today or this week, by the cost
-/// chart's calendar (each UTC hour's start through the local clock). All
-/// time by default, so nothing changes until it is chosen.
+/// The period a cost corner and the ticket page count, by the cost
+/// chart's calendar (each UTC hour's start through the local clock).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum CostPeriod {
-    #[default]
     All,
     Today,
     Week,
+    #[default]
+    Month,
 }
 
 pref_words!(ring CostPeriod {
     All => "all",
     Today => "today",
     Week => "week",
+    Month => "month",
 });
 
 impl CostPeriod {
@@ -241,6 +241,7 @@ impl CostPeriod {
             CostPeriod::All => "all time",
             CostPeriod::Today => "today",
             CostPeriod::Week => "this week",
+            CostPeriod::Month => "this month",
         }
     }
 }
@@ -552,7 +553,7 @@ pub(crate) struct Prefs {
     pub usage_agy: bool,
     /// What the cards' corner says: age by default, cost on `$` (T-327).
     pub card_corner: CardCorner,
-    /// What period that cost counts (T-1894): all time by default.
+    /// What period that cost counts, this month by default.
     pub cost_period: CostPeriod,
     /// The release channel the update check follows (T-946), `None` while
     /// the file names none: then the running build's own channel, read by
@@ -628,7 +629,7 @@ impl Default for Prefs {
             usage_codex: true,
             usage_agy: true,
             card_corner: CardCorner::Age,
-            cost_period: CostPeriod::All,
+            cost_period: CostPeriod::default(),
             release_channel: None,
             summary: SummaryShow::Full,
             new_replies: true,
@@ -777,15 +778,11 @@ impl Prefs {
     /// it as, so a foreign word cached here never goes back over a choice
     /// made since, and one made elsewhere is kept as made.
     pub(crate) fn take_cost_period_word(&mut self, word: Option<Value>) {
-        self.cost_period = word
-            .as_ref()
-            .and_then(Value::as_str)
-            .and_then(CostPeriod::from_key)
-            .unwrap_or_default();
         match word {
             Some(w) => self.doc.insert(COST_PERIOD_KEY.into(), w),
             None => self.doc.remove(COST_PERIOD_KEY),
         };
+        self.cost_period = cost_period_in(&self.doc);
     }
 
     pub(crate) fn set_week_start(&mut self, day: Weekday) {
@@ -1543,23 +1540,23 @@ pub(crate) fn saved_keep_awake_remote(path: &Path) -> Option<bool> {
     Some(doc.get(KEEP_AWAKE_REMOTE_KEY).and_then(Value::as_bool).unwrap_or(false))
 }
 
-/// The period a cost corner counts, as a document names it (T-1894): all
-/// time where the key is absent or a word this build does not know.
+/// Only an absent key takes the default. Older builds also wrote "all"
+/// on unrelated saves. Keep it, and keep reading unknown words as all time.
 fn cost_period_in(doc: &serde_json::Map<String, Value>) -> CostPeriod {
-    doc.get(COST_PERIOD_KEY)
-        .and_then(Value::as_str)
-        .and_then(CostPeriod::from_key)
-        .unwrap_or_default()
+    match doc.get(COST_PERIOD_KEY) {
+        None => CostPeriod::default(),
+        Some(v) => v.as_str().and_then(CostPeriod::from_key).unwrap_or(CostPeriod::All),
+    }
 }
 
 /// The `cost_period` on disk (T-1894), for a save to take up a choice another
-/// open board made since this one looked: all time when absent (or no file),
+/// open board made since this one looked: the default when absent (or no file),
 /// `None` when unreadable so a transient error never flips the choice.
 #[cfg(test)]
 pub(crate) fn saved_cost_period(path: &Path) -> Option<CostPeriod> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(CostPeriod::All),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(CostPeriod::default()),
         Err(_) => return None,
     };
     let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else { return None };
@@ -2798,8 +2795,31 @@ mod tests {
         assert_eq!(v["week_start"], "saturday");
     }
 
-    /// The cost period (T-1894 review): absent is all time, a pick
-    /// round-trips, and a word this build does not know (`month`) reads as
+    #[test]
+    fn this_month_is_the_default_only_without_a_saved_cost_period() {
+        let p = scratch("cost-default");
+        let mut prefs = load(&p).prefs;
+        assert_eq!(prefs.cost_period.key(), "month");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, r#"{"schema_version":1,"dark":"blue","light":"chalk"}"#).unwrap();
+        assert_eq!(load(&p).prefs.cost_period.key(), "month");
+        for word in ["all", "today", "week", "month"] {
+            let next = prefs.cost_period.next();
+            assert_eq!(next.key(), word);
+            prefs.set_cost_period(next);
+            save(&p, &prefs).unwrap();
+            assert_eq!(saved_cost_period_word(&p), Some(Some(Value::from(word))));
+            prefs = load(&p).prefs;
+            assert_eq!(prefs.cost_period, next);
+        }
+        prefs.take_cost_period_word(Some(Value::from("all")));
+        assert_eq!(prefs.cost_period, CostPeriod::All);
+        prefs.take_cost_period_word(None);
+        assert_eq!(prefs.cost_period.name(), "this month");
+    }
+
+    /// The cost period (T-1894 review): a pick
+    /// round-trips, and a word this build does not know reads as
     /// all time, survives a save of something else, and is replaced by a
     /// pick here, which `saved_cost_period` then reads back.
     #[test]
@@ -2808,7 +2828,7 @@ mod tests {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(
             &p,
-            r#"{"schema_version":1,"dark":"blue","light":"chalk","cost_period":"month"}"#,
+            r#"{"schema_version":1,"dark":"blue","light":"chalk","cost_period":"future"}"#,
         )
         .unwrap();
         let mut l = load(&p);
@@ -2816,7 +2836,7 @@ mod tests {
         l.prefs.set(Ground::Dark, Flavor::Amber);
         save(&p, &l.prefs).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
-        assert_eq!(v["cost_period"], "month", "not written over by a theme pick");
+        assert_eq!(v["cost_period"], "future", "not written over by a theme pick");
         l.prefs.set_cost_period(CostPeriod::Today);
         save(&p, &l.prefs).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
