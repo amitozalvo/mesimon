@@ -183,7 +183,9 @@ export class Shaper {
     const servers = this.servers;
     this.servers = [];
     for (const s of servers) s.close();
-    setTimeout(async () => {
+    // A cut during a cut extends it: one reopening, never a second listen.
+    clearTimeout(this.reopen);
+    this.reopen = setTimeout(async () => {
       this.refusing = false;
       await this.listen(this.port, this.hosts);
       this.event("cut-over");

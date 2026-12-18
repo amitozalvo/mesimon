@@ -99,6 +99,21 @@ test("a cut resets every socket and refuses new ones, then admits again", async 
   done();
 });
 
+test("a cut during a cut extends it and admits again once", async () => {
+  const { shaper, done } = await rig("unshaped");
+  shaper.cut(0.2);
+  await new Promise((ok) => setTimeout(ok, 100));
+  shaper.cut(0.3);
+  await new Promise((ok) => setTimeout(ok, 200));
+  await assert.rejects(connect(shaper.port));
+  await new Promise((ok) => setTimeout(ok, 300));
+  const again = await connect(shaper.port);
+  assert.equal(await timed(again, "ok", 2) < 100, true);
+  assert.equal(shaper.servers.length, 1);
+  again.destroy();
+  done();
+});
+
 test("a stall holds bytes until it ends", async () => {
   const { shaper, done } = await rig("unshaped");
   const s = await connect(shaper.port);
