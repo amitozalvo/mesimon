@@ -7897,6 +7897,87 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           listPosition,
       ) < 3,
     );
+    const responds = async (selector, what) => {
+      const loc = page.locator(selector).first();
+      await loc.scrollIntoViewIfNeeded();
+      const rect = await loc.evaluate((el) => {
+        const r = el.getClientRects()[0] || el.getBoundingClientRect();
+        return r.width && r.height ? { x: r.left, y: r.top, width: r.width, height: r.height } : null;
+      });
+      assert(rect, `${what} (${selector}) is visible`);
+      const read = () =>
+        loc.evaluate(
+          (el) =>
+            new Promise((resolve) =>
+              requestAnimationFrame(() => {
+                const target = el.querySelector(".pill, .mode-disc") || el;
+                const s = getComputedStyle(target);
+                const es = getComputedStyle(el);
+                resolve({
+                  transform: s.transform,
+                  elTransform: es.transform,
+                  opacity: Number(s.opacity) * Number(es.opacity),
+                });
+              }),
+            ),
+        );
+      const rest = await read();
+      const isLink = await loc.evaluate((el) => el.tagName === "A" || !!el.closest("a"));
+      if (isLink) {
+        await page.evaluate(() =>
+          addEventListener("click", (e) => { if (e.target.closest?.("a")) e.preventDefault(); }, { capture: true, once: true }),
+        );
+      }
+      await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      await page.mouse.down();
+      const held = await read();
+      if (!isLink) await page.mouse.move(0, 0);
+      await page.mouse.up();
+      assert(
+        held.transform !== rest.transform || held.elTransform !== rest.elTransform || held.opacity < rest.opacity - 0.05,
+        `${what} (${selector}) responds to a press: rest=${JSON.stringify(rest)} held=${JSON.stringify(held)}`,
+      );
+    };
+    const hitIssues = (selectors) =>
+      page.evaluate((sels) => {
+        const bad = [];
+        for (const sel of sels) {
+          for (const el of document.querySelectorAll(sel)) {
+            if (!el.getClientRects().length || getComputedStyle(el).visibility === "hidden") continue;
+            const r = el.getBoundingClientRect();
+            const name = el.id || el.textContent.trim().slice(0, 18) || el.className || el.tagName;
+            if (r.width < 44 || r.height < 44) {
+              bad.push(`${name}:size(${Math.round(r.width * 10) / 10}x${Math.round(r.height * 10) / 10})`);
+              continue;
+            }
+            const insetX = Math.min(3, r.width / 4);
+            const insetY = Math.min(3, r.height / 4);
+            const pts = [
+              ["center", r.left + r.width / 2, r.top + r.height / 2],
+              ["top", r.left + r.width / 2, r.top + insetY],
+              ["bottom", r.left + r.width / 2, r.bottom - insetY],
+              ["left", r.left + insetX, r.top + r.height / 2],
+              ["right", r.right - insetX, r.top + r.height / 2],
+            ];
+            for (const [where, x, y] of pts) {
+              if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) continue;
+              const hit = document.elementFromPoint(x, y);
+              if (!hit || (!el.contains(hit) && !hit.contains(el))) {
+                const owner = hit ? hit.id || hit.closest("[id]")?.id || hit.className || hit.tagName : "none";
+                bad.push(`${name}:${where}->${owner}`);
+              }
+            }
+          }
+        }
+        return bad;
+      }, selectors);
+    if (size === "desktop") {
+      await responds('#sidebar .mode[data-mode="agents"][aria-pressed="true"]', "desktop sidebar selected Inbox");
+      await responds('#sidebar .mode[data-mode="board"][aria-pressed="false"]', "desktop sidebar unselected Board");
+    } else {
+      await responds('#modes .mode[data-mode="agents"][aria-pressed="true"]', "bar selected Inbox");
+      await responds('#modes .mode[data-mode="board"]', "bar unselected Board");
+    }
     if (size === "phone") {
       // No browser tap highlight over a rounded control (T-1908), and every
       // kind of press answers under the finger (T-1925, redesign slice 1).
@@ -7910,35 +7991,12 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         for (const c of tap)
           assert(/rgba\(0, 0, 0, 0\)|transparent/.test(c), `tap highlight is transparent (${c})`);
       }
-      const responds = async (selector, what) => {
-        const loc = page.locator(selector).first();
-        await loc.scrollIntoViewIfNeeded();
-        const box = await loc.boundingBox();
-        assert(box, `${what} (${selector}) is visible`);
-        const read = () =>
-          loc.evaluate((el) => {
-            const target = el.querySelector(".pill, .mode-disc") || el;
-            const s = getComputedStyle(target);
-            const es = getComputedStyle(el);
-            return { transform: s.transform, elTransform: es.transform, opacity: Number(s.opacity) * Number(es.opacity) };
-          });
-        const rest = await read();
-        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-        await page.mouse.down();
-        const held = await read();
-        await page.mouse.move(0, 0);
-        await page.mouse.up();
-        assert(
-          held.transform !== rest.transform || held.elTransform !== rest.elTransform || held.opacity < rest.opacity - 0.05,
-          `${what} (${selector}) responds to a press: rest=${JSON.stringify(rest)} held=${JSON.stringify(held)}`,
-        );
-      };
       await responds('.need-actions .btn, #new-ticket-fab', "button");
       await responds('.ticket.card[data-id="ticket-4"]', "ticket card");
       await responds("#board-mode", "tab");
-      await responds("#link-pill", "connection chip");
+      await responds("#board-header #link-pill", "connection chip");
 
-      // 44 px presses (height and width) and 320-wide fit on Inbox, Board and a ticket (T-1925).
+      // Strict 44 px presses (height and width) and 320-wide fit on Inbox, Board and a ticket (T-1925).
       const auditPhone = async (where, width, height) => {
         await page.setViewportSize({ width, height });
         await page.waitForTimeout(60);
@@ -7951,11 +8009,11 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             .filter((n) => {
               if (!n.getClientRects().length || getComputedStyle(n).visibility === "hidden") return false;
               const r = n.getBoundingClientRect();
-              return r.height < 43.5 || r.width < 43.5;
+              return r.height < 44 || r.width < 44;
             })
             .map((n) => {
               const r = n.getBoundingClientRect();
-              return `${n.id || n.className || n.tagName}(${Math.round(r.width)}x${Math.round(r.height)})`;
+              return `${n.id || n.className || n.tagName}(${Math.round(r.width * 10) / 10}x${Math.round(r.height * 10) / 10})`;
             });
           return {
             small,
@@ -7978,7 +8036,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.equal(await phoneTitlePx(), compactPx, "one density on phones");
       await page.evaluate(() => { document.documentElement.dataset.density = "compact"; });
 
-      for (const [w, h] of [[393, 851], [320, 568]]) {
+      for (const [w, h] of [[viewport.width, viewport.height], [393, 851], [320, 568]]) {
         await mode("agents");
         await auditPhone("Inbox", w, h);
         await mode("board");
@@ -7986,7 +8044,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       }
       await mode("agents");
       await select(2);
-      for (const [w, h] of [[393, 851], [320, 568]]) {
+      for (const [w, h] of [[viewport.width, viewport.height], [393, 851], [320, 568]]) {
         await auditPhone("Ticket", w, h);
       }
       await responds("#attach", "composer chip");
@@ -8024,7 +8082,48 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       await page.evaluate((theme) => {
         document.querySelector(`.theme-tile[data-theme-id="${theme}"]`).click();
       }, theme);
-      const contrast = await page.evaluate(() => {
+      // Probe real hovered + resting Notes row and Settings row alongside hovered + resting + selected Inbox cards.
+      await page.evaluate(() => {
+        let p = document.querySelector("#theme-hover-probe");
+        if (!p) {
+          p = document.createElement("div");
+          p.id = "theme-hover-probe";
+          Object.assign(p.style, { position: "fixed", left: "0", top: "0", zIndex: "9999" });
+          p.innerHTML =
+            '<div class="note-rows"><button type="button" class="note-row" id="p-note-hover"><span class="note-row-by">agent · 10m</span><span class="note-row-pics">1 picture</span></button>' +
+            '<button type="button" class="note-row" id="p-note-rest"><span class="note-row-by">you · 2h</span><span class="note-row-pics">1 picture</span></button></div>';
+          document.body.append(p);
+        }
+      });
+      let noteHoverRatios = [];
+      if (size !== "phone") {
+        await page.locator("#p-note-hover").hover();
+        noteHoverRatios = await page.evaluate(() => {
+          const rgb = (text) => {
+            const [r, g, b] = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(text).slice(1).map(Number);
+            return [r, g, b]
+              .map((c) => c / 255)
+              .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+              .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+          };
+          const hov = document.querySelector("#p-note-hover");
+          const rest = document.querySelector("#p-note-rest");
+          const rows = hov.parentElement;
+          return [
+            [hov.querySelector(".note-row-by"), hov],
+            [hov.querySelector(".note-row-pics"), hov],
+            [rest.querySelector(".note-row-by"), rows],
+            [rest.querySelector(".note-row-pics"), rows],
+          ].map(([fg, bg]) => {
+            const x = rgb(getComputedStyle(fg).color);
+            const y = rgb(getComputedStyle(bg).backgroundColor);
+            return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+          });
+        });
+        await page.locator('#tickets .ticket.card:not([aria-pressed="true"])').first().hover();
+      }
+      await page.evaluate(() => document.querySelector("#theme-hover-probe")?.remove());
+      const contrast = await page.evaluate((hasSidebarList) => {
         const style = getComputedStyle(document.documentElement);
         const luminance = (name) => {
           const hex = style.getPropertyValue(name).trim().slice(1);
@@ -8061,6 +8160,18 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
             .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
         };
+        const livePairs = [];
+        if (hasSidebarList) {
+          const hovered = document.querySelector('#tickets .ticket.card:not([aria-pressed="true"]):hover');
+          const resting = [...document.querySelectorAll('#tickets .ticket.card:not([aria-pressed="true"])')].find((c) => c !== hovered);
+          const selected = document.querySelector('#tickets .ticket.card[aria-pressed="true"]');
+          for (const card of [hovered, resting, selected]) {
+            if (!card) continue;
+            for (const sub of card.querySelectorAll(".tag, .ticket-meta")) {
+              livePairs.push([sub, card]);
+            }
+          }
+        }
         const probe = document.createElement("div");
         probe.innerHTML = '<button class="option"><span class="option-desc">x</span></button><div class="chat"><p class="chat-edge">x</p>' +
           // The thinking block's resting ink (T-1601), as its solid colour reads.
@@ -8073,11 +8184,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           '<div class="needs-sheet"><div class="needs-row" id="p-need-row"><span class="needs-row-why">x</span><span class="needs-why">x</span></div></div>' +
           // The chip (keyboard up) on the composer's ground, open and quiet.
           '<div class="composer" id="p-composer"><div class="composer-bar"><button class="hand-chip" id="p-chip"><span class="hand-chip-pill">1/3</span></button>' +
-          '<button class="hand-chip hand-chip-quiet" id="p-chip-quiet"><span class="hand-chip-pill">1/3</span></button></div></div>';
+          '<button class="hand-chip hand-chip-quiet" id="p-chip-quiet"><span class="hand-chip-pill">1/3</span></button></div></div>' +
+          '<div class="note-rows"><button class="note-row" id="p-note-rest"><span class="note-row-by">you · 2h</span><span class="note-row-pics">1 picture</span></button></div>';
         document.body.append(probe);
         const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), row = probe.querySelector("#p-need-row");
-        const composer = probe.querySelector("#p-composer");
+        const composer = probe.querySelector("#p-composer"), noteRest = probe.querySelector("#p-note-rest");
         const drawn = [
+          ...livePairs,
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
           [probe.querySelector(".chat-edge"), document.body],
           [probe.querySelector("#p-thought"), document.body],
@@ -8092,6 +8205,8 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           [row.querySelector(".needs-why"), row],
           [probe.querySelector("#p-chip"), composer],
           [probe.querySelector("#p-chip-quiet"), composer],
+          [noteRest.querySelector(".note-row-by"), probe.querySelector(".note-rows")],
+          [noteRest.querySelector(".note-row-pics"), probe.querySelector(".note-rows")],
         ].map(([text, ground]) => {
           const x = rgb(getComputedStyle(text).color),
             y = rgb(getComputedStyle(ground).backgroundColor);
@@ -8099,10 +8214,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         });
         probe.remove();
         return [...tokens, ...drawn];
-      });
+      }, size !== "phone");
       assert(
-        contrast.every((ratio) => ratio >= 4.5),
-        `${theme} text contrast: ${contrast}`,
+        [...contrast, ...noteHoverRatios].every((ratio) => ratio >= 4.5),
+        `${theme} text contrast: ${[...contrast, ...noteHoverRatios]}`,
       );
       assert(
         await page.evaluate(
@@ -8150,7 +8265,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert(
         await page
           .locator("#prompt")
-          .evaluate((n) => parseFloat(getComputedStyle(n).fontSize) >= 16),
+          .evaluate((n) => parseFloat(getComputedStyle(n).fontSize) >= 17),
       );
       assert(box.height >= 44);
       await page.screenshot({
@@ -8195,11 +8310,11 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert.equal(await page.locator("#settings-heading").textContent(), "Settings");
     assert(await settings.locator("#forget").isVisible());
     if (size === "phone") {
-      assert.deepEqual(await settings.locator("button, input:not([type=checkbox])").evaluateAll((all) =>
+      assert.deepEqual(await settings.locator("button, a[href], input").evaluateAll((all) =>
         all.filter((n) => {
           if (!n.getClientRects().length) return false;
           const r = n.getBoundingClientRect();
-          return r.height < 43.5 || r.width < 43.5;
+          return r.height < 44 || r.width < 44;
         }).map((n) => n.id || n.textContent)), []);
       const rowLoc = settings.locator("#settings-theme");
       const rowBox = await rowLoc.boundingBox();
@@ -8293,8 +8408,89 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           permission: { request: "permission-1", tool: "Bash", input: { command: "<script>window.bad=true</script>" }, expires_at: Date.now() + 40000 } } }];
       fixture.update();
     });
+    // Approve once wears neutral primary (--pri) like the approved prototype, while Deny stays --s2 (T-1925 review).
+    if (size === "phone" && (await page.locator("#back").isVisible())) await overview();
+    await page.locator("#tickets .need-actions button", { hasText: "Approve once" }).waitFor();
+    const inboxPermColors = await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.background = "var(--pri)";
+      probe.style.color = "var(--pri-ink)";
+      const s2Probe = document.createElement("div");
+      s2Probe.style.background = "var(--s2)";
+      s2Probe.style.color = "var(--ink)";
+      document.body.append(probe, s2Probe);
+      const wantPriBg = getComputedStyle(probe).backgroundColor;
+      const wantPriInk = getComputedStyle(probe).color;
+      const wantS2Bg = getComputedStyle(s2Probe).backgroundColor;
+      const wantS2Ink = getComputedStyle(s2Probe).color;
+      probe.remove();
+      s2Probe.remove();
+      const btns = [...document.querySelectorAll("#tickets .need-actions button")];
+      const approve = btns.find((b) => b.textContent.trim() === "Approve once");
+      const deny = btns.find((b) => b.textContent.trim() === "Deny");
+      return {
+        approveBg: getComputedStyle(approve).backgroundColor,
+        approveInk: getComputedStyle(approve).color,
+        denyBg: getComputedStyle(deny).backgroundColor,
+        denyInk: getComputedStyle(deny).color,
+        wantPriBg,
+        wantPriInk,
+        wantS2Bg,
+        wantS2Ink,
+      };
+    });
+    assert.deepEqual(
+      [inboxPermColors.approveBg, inboxPermColors.approveInk, inboxPermColors.denyBg, inboxPermColors.denyInk],
+      [inboxPermColors.wantPriBg, inboxPermColors.wantPriInk, inboxPermColors.wantS2Bg, inboxPermColors.wantS2Ink],
+      "Inbox Approve once wears neutral primary and Deny wears --s2",
+    );
+    // Inbox single-choice options with 1-char labels ("A" / "B" / "Review") keep >= 44x44 px and hit ownership while sharing a row.
+    await page.evaluate(() => {
+      fixture.tickets.push({
+        id: "m2-short",
+        key: "T-M3",
+        title: "Short options",
+        column: "IN PROGRESS",
+        agent: {
+          session: "m3-session",
+          provider: "claude",
+          state: "needs attention",
+          promptable: true,
+          dialog: {
+            request: "q-short",
+            kind: "questions",
+            questions: [{ question: "Which lane?", header: "Lane", multiSelect: false, options: [{ label: "A" }, { label: "B" }, { label: "Review" }] }],
+          },
+        },
+      });
+      fixture.update();
+    });
+    await page.locator("#tickets .option", { hasText: "Review" }).waitFor();
+    for (const [w, h] of size === "phone" ? [[320, 568], [viewport.width, viewport.height]] : [[viewport.width, viewport.height]]) {
+      if (size === "phone") await page.setViewportSize({ width: w, height: h });
+      assert.deepEqual(await hitIssues(["#tickets .option"]), [], `Inbox single-choice options >= 44x44 and hit-owned at ${w}x${h}`);
+      const sameRow = await page.evaluate(() => {
+        const opts = [...document.querySelectorAll("#tickets .option")].map((n) => n.getBoundingClientRect());
+        return opts.length === 3 && Math.abs(opts[0].top - opts[2].top) <= 1;
+      });
+      assert(sameRow, `Inbox A / B / Review share one row at ${w}x${h}`);
+    }
+    await page.evaluate(() => {
+      fixture.tickets = fixture.tickets.filter((t) => t.id !== "m2-short");
+      fixture.update();
+    });
     if (size === "phone" && !(await page.locator("#back").isVisible())) await page.locator("#tickets button").first().click();
     await until(page, () => document.querySelector("#attention").textContent.includes("Approve once"));
+    const chatPermColors = await page.evaluate(() => {
+      const probe = document.createElement("div");
+      probe.style.background = "var(--pri)";
+      document.body.append(probe);
+      const wantPriBg = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      const approve = [...document.querySelectorAll("#attention button")].find((b) => b.textContent.trim() === "Approve once");
+      return [getComputedStyle(approve).backgroundColor, wantPriBg];
+    });
+    assert.equal(chatPermColors[0], chatPermColors[1], "Ticket Approve once wears neutral primary");
     assert.equal(await page.locator("#attention script").count(), 0);
     await attention("Approve once").click();
     assert.deepEqual(await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").at(-1)),
@@ -8598,6 +8794,48 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await until(page, () => fixture.notice?.title === "Turn completed" && fixture.notice.body === "The other turn finished");
     await page.evaluate(() => fixture.notice.onclick());
     await until(page, () => document.querySelector("#selection")?.textContent.includes("The other ticket"));
+    // Reply and prompt links plus desktop/tablet/phone Rename + card-line hit ownership (T-1925 review).
+    await page.evaluate(() => {
+      window.prevNavFeatures = [...fixture.features];
+      for (const f of ["rename", "move", "tag", "transcript"])
+        if (!fixture.features.includes(f)) fixture.features.push(f);
+      const t = fixture.tickets.find((x) => x.id === "other") || fixture.tickets[0];
+      t.agent = { session: "other-s", provider: "claude", state: "idle", promptable: true };
+      t.tags = [{ group: 1, name: "BUG", tint: 0 }];
+      fixture.transcript = [
+        { at: 1, kind: "prompt", text: "Open https://example.org/spec" },
+        { at: 2, kind: "reply", text: "See https://example.org/review before shipping." },
+      ];
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "live" && !!document.querySelector("#rename") && !!document.querySelector("#tab-chat"));
+    await page.locator("#tab-chat").click();
+    await until(page, () => !!document.querySelector('.chat-reply .markdown a[href="https://example.org/review"]'));
+    await responds('.chat-reply .markdown a[href="https://example.org/review"]', "normal reply link");
+    await responds('.chat-prompt a[href="https://example.org/spec"]', "prompt bubble link");
+    assert.deepEqual(
+      await hitIssues(["#rename", "#card-line", ".ticket-tabs button"]),
+      [],
+      `${size} Rename, card-line, and tabs >= 44x44 and hit-owned`,
+    );
+    // Neighbour: 1-character title still gives Rename >= 44x44 px and full hit ownership.
+    await page.evaluate(() => {
+      const t = fixture.tickets.find((x) => x.id === "other") || fixture.tickets[0];
+      window.prevOtherTitle = t.title;
+      t.title = "A";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#rename")?.textContent.trim() === "A");
+    assert.deepEqual(await hitIssues(["#rename", "#card-line"]), [], `${size} 1-char Rename >= 44x44 and hit-owned`);
+    await page.locator("#tab-terminal").click();
+    await page.evaluate(() => {
+      const t = fixture.tickets.find((x) => x.id === "other") || fixture.tickets[0];
+      t.title = window.prevOtherTitle;
+      t.agent = null;
+      fixture.features = window.prevNavFeatures;
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "live" && !!document.querySelector("#preview"));
     // Zero and one ticket snapshots; selected identity falls back cleanly.
     await page.evaluate(() => {
       fixture.tickets = [];
@@ -9794,6 +10032,158 @@ async function handKeysFlow(browser, engineName) {
       const row = document.querySelector('#chat [data-hand="h1"]').getBoundingClientRect(), b = document.querySelector("#chat").getBoundingClientRect();
       return row.top >= b.top && row.bottom <= b.bottom;
     }), "a resize keeps the pinned hand in view");
+
+    // Keyboard up at 320x568 (visual viewport 280 px) with two tiers, Attach, Steer, and a single decision hand:
+    // hand-bar's last 4 px stay owned when keyboard is down, single #hand-chip stays >= 44x44 when keyboard is up,
+    // and Answer + question remain fully exposed in #chat (T-1925 review, plus 393x851@440 and keyboard-dismissed neighbours).
+    await page.evaluate(() => {
+      for (const f of ["tiers", "ask_pictures", "hand_decision_v1"])
+        if (!fixture.features.includes(f)) fixture.features.push(f);
+      fixture.tiers = [
+        { id: "sonnet", name: "Sonnet", provider: "claude" },
+        { id: "opus", name: "Opus", provider: "claude" },
+      ];
+      const snap = fixture.snapshot.bind(fixture);
+      fixture.snapshot = () => ({ ...snap(), tiers: fixture.tiers });
+      const now = Date.now();
+      const t = fixture.tickets[0];
+      t.agent.state = "working";
+      t.agent.doing = "Checking lanes";
+      t.agent.tier = "sonnet";
+      t.hand_board = "board-a";
+      t.person_hands = [
+        {
+          id: "h-lane",
+          session: t.agent.session,
+          asker: "claude",
+          kind: "decision",
+          ms: now - 1000,
+          revision: 1,
+          status: "open",
+          waits: true,
+          action: "answer_decision",
+          reason: "Which lane gets the review?",
+        },
+      ];
+      delete t.agent.hands;
+      fixture.decisionOptions = ["QA", "Review"];
+      t.hand = { reason: "Which lane gets the review?", more: 0 };
+      fixture.transcript = [
+        { at: 1, ms: now - 5000, kind: "prompt", text: "Check the lanes" },
+        { at: 2, ms: now - 1000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+      ];
+      fixture.channel().close();
+    });
+    await until(page, () => !!document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]') && !!document.querySelector("#prompt-tier"));
+    const setVisual = (w, h, viewH) =>
+      page.evaluate(
+        ([vw, vh]) => {
+          Object.assign(window.visualViewport, { width: vw, height: vh, offsetTop: 0, pageTop: 0 });
+          window.visualViewport.dispatchEvent(new Event("resize"));
+          window.visualViewport.dispatchEvent(new Event("scroll"));
+        },
+        [w, viewH ?? h],
+      );
+    await page.setViewportSize({ width: 320, height: 568 });
+    await setVisual(320, 568, 568);
+    await page.waitForTimeout(100);
+    // Keyboard down at 320x568: hand bar's last 4 px hit #hand-bar-main (never #prompt), and tier-pick wraps to row 2.
+    const barDown = await page.evaluate(() => {
+      const main = document.querySelector("#hand-bar-main");
+      const prompt = document.querySelector("#prompt");
+      const mr = main.getBoundingClientRect();
+      const pr = prompt.getBoundingClientRect();
+      const hitLast4 = document.elementFromPoint(mr.left + mr.width / 2, mr.bottom - 2);
+      const hitPromptTop = document.elementFromPoint(pr.left + pr.width / 2, pr.top + 2);
+      const modeR = document.querySelector(".mode-pick").getBoundingClientRect();
+      const tierR = document.querySelector(".tier-pick").getBoundingClientRect();
+      return {
+        mainSize: [mr.width >= 44, mr.height >= 44],
+        promptSize: [pr.width >= 44, pr.height >= 44],
+        barOwnsLast4: main.contains(hitLast4),
+        last4Owner: hitLast4?.id || hitLast4?.className || "none",
+        promptOwnsTop: hitPromptTop === prompt,
+        tierWrapped: tierR.top >= modeR.bottom - 1,
+      };
+    });
+    // Keyboard up at 320x568 with visualViewport = 280 px: type "Hello", tap single #hand-chip -> Answer stays 100% exposed.
+    await page.locator("#prompt").fill("Hello");
+    await page.locator("#prompt").focus();
+    await setVisual(320, 568, 280);
+    await until(page, () => document.documentElement.dataset.keyboard === "up");
+    await page.waitForTimeout(100);
+    await chip.tap();
+    await page.waitForTimeout(120);
+    const probeAnswer = () =>
+      page.evaluate(() => {
+        const chipEl = document.querySelector("#hand-chip");
+        const cr = chipEl.getBoundingClientRect();
+        const chipHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+        const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
+        const comp = document.querySelector(".composer-area").getBoundingClientRect();
+        const ans = document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]');
+        const ar = ans.getBoundingClientRect();
+        const q = document.querySelector('#chat [data-hand="h-lane"] .chat-hand-body').getBoundingClientRect();
+        const hitMid = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
+        const hitTop = document.elementFromPoint(ar.left + ar.width / 2, ar.top + 3);
+        const hitBot = document.elementFromPoint(ar.left + ar.width / 2, ar.bottom - 3);
+        const barSmall = [...document.querySelectorAll(".composer-bar button, .composer-bar select")]
+          .filter((n) => n.getClientRects().length)
+          .filter((n) => {
+            const r = n.getBoundingClientRect();
+            return r.width < 44 || r.height < 44;
+          })
+          .map((n) => `${n.id || n.className}(${Math.round(n.getBoundingClientRect().width)}x${Math.round(n.getBoundingClientRect().height)})`);
+        return {
+          chipW: Math.round(cr.width * 10) / 10,
+          chipH: Math.round(cr.height * 10) / 10,
+          chipOwned: chipEl.contains(chipHit),
+          barSmall,
+          exposedH: Math.round((Math.min(ar.bottom, comp.top) - Math.max(ar.top, tabs.bottom)) * 10) / 10,
+          questionVisible: q.bottom > tabs.bottom + 4 && q.top < comp.top,
+          ownsMid: ans.contains(hitMid),
+          ownsTop: ans.contains(hitTop),
+          ownsBot: ans.contains(hitBot),
+          midOwner: hitMid?.id || hitMid?.className || "none",
+          draft: document.querySelector("#prompt").value,
+        };
+      });
+    const kb280 = await probeAnswer();
+    assert(kb280.chipW >= 44 && kb280.chipH >= 44 && kb280.chipOwned, `single #hand-chip >= 44x44 and hit-owned: ${JSON.stringify(kb280)}`);
+    assert.deepEqual(kb280.barSmall, [], `320x280 keyboard-up composer-bar controls >= 44x44: ${JSON.stringify(kb280)}`);
+    assert(
+      kb280.exposedH >= 44 && kb280.ownsMid && kb280.ownsTop && kb280.ownsBot && kb280.questionVisible && kb280.draft === "Hello",
+      `320x280 keyboard-up Answer and question fully reachable: ${JSON.stringify(kb280)}`,
+    );
+    assert.deepEqual(
+      barDown,
+      { mainSize: [true, true], promptSize: [true, true], barOwnsLast4: true, last4Owner: barDown.last4Owner, promptOwnsTop: true, tierWrapped: true },
+      `320x568 keyboard-down hand-bar & prompt ownership: ${JSON.stringify(barDown)}`,
+    );
+    // Wider keyboard-up neighbour: 393x851 with 440 px visible.
+    await page.setViewportSize({ width: 393, height: 851 });
+    await setVisual(393, 851, 440);
+    await page.waitForTimeout(100);
+    const kb440 = await probeAnswer();
+    assert(kb440.exposedH >= 44 && kb440.ownsMid && kb440.ownsTop && kb440.ownsBot, `393x440 neighbour Answer reachable: ${JSON.stringify(kb440)}`);
+    // Dismissed-keyboard neighbour at 320x568.
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.evaluate(() => document.activeElement?.blur());
+    await setVisual(320, 568, 568);
+    await until(page, () => document.documentElement.dataset.keyboard !== "up");
+    await page.waitForTimeout(100);
+    const kbDown = await page.evaluate(() => {
+      const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
+      const comp = document.querySelector(".composer-area").getBoundingClientRect();
+      const ans = document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]');
+      const ar = ans.getBoundingClientRect();
+      return {
+        exposedH: Math.min(ar.bottom, comp.top) - Math.max(ar.top, tabs.bottom),
+        owned: ans.contains(document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2)),
+        draft: document.querySelector("#prompt").value,
+      };
+    });
+    assert(kbDown.exposedH >= 44 && kbDown.owned && kbDown.draft === "Hello", `320x568 keyboard-dismissed Answer reachable: ${JSON.stringify(kbDown)}`);
     await page.screenshot({ path: path.join(output, `${engineName}-hand-keys.png`) });
     assert.deepEqual(errors, []);
     console.log(`${engineName}: the hand chip walks with the keyboard up passed`);
@@ -10005,22 +10395,67 @@ async function layoutBatch1Flow(browser, engineName) {
     assert.equal(await page.locator(".line-tags .tags-more").textContent(), "+3 more");
     await page.setViewportSize({ width: 375, height: 667 });
 
-    // 320-wide and 44 px check on editable ticket (Chat, Terminal, Notes, Details) (T-1925).
-    for (const [w, h] of [[393, 851], [320, 568]]) {
+    // Strict 44 px + hit-ownership check across Chat, Notes, and Details at 393x851 and 320x568 (T-1925 review).
+    const auditEditable = async (where, w, h) => {
       await page.setViewportSize({ width: w, height: h });
-      const check320 = await page.evaluate(() => {
+      await page.waitForTimeout(60);
+      const check = await page.evaluate(() => {
         const small = [...document.querySelectorAll("button, a[href], input:not([type=hidden]), textarea, select")]
           .filter((n) => {
             if (!n.getClientRects().length || getComputedStyle(n).visibility === "hidden") return false;
             const r = n.getBoundingClientRect();
-            return r.height < 43.5 || r.width < 43.5;
+            return r.height < 44 || r.width < 44;
           })
-          .map((n) => `${n.id || n.className}(${Math.round(n.getBoundingClientRect().width)}x${Math.round(n.getBoundingClientRect().height)})`);
-        return { small, scrollWidth: document.documentElement.scrollWidth, innerWidth };
+          .map((n) => `${n.id || n.className}(${Math.round(n.getBoundingClientRect().width * 10) / 10}x${Math.round(n.getBoundingClientRect().height * 10) / 10})`);
+        const stolen = [];
+        for (const el of document.querySelectorAll("#back, #rename, #ticket-more, #card-line, #line-open, .ticket-tabs button")) {
+          if (!el.getClientRects().length) continue;
+          const r = el.getBoundingClientRect();
+          const ix = Math.min(3, r.width / 4);
+          const iy = Math.min(3, r.height / 4);
+          for (const [tag, x, y] of [
+            ["mid", r.left + r.width / 2, r.top + r.height / 2],
+            ["top", r.left + r.width / 2, r.top + iy],
+            ["bot", r.left + r.width / 2, r.bottom - iy],
+            ["left", r.left + ix, r.top + r.height / 2],
+            ["right", r.right - ix, r.top + r.height / 2],
+          ]) {
+            const hit = document.elementFromPoint(x, y);
+            if (!hit || (!el.contains(hit) && !hit.contains(el))) {
+              stolen.push(`${el.id || el.textContent.trim()}:${tag}->${hit?.id || hit?.closest("[id]")?.id || hit?.className || "none"}`);
+            }
+          }
+        }
+        return { small, stolen, scrollWidth: document.documentElement.scrollWidth, innerWidth };
       });
-      assert.deepEqual(check320.small, [], `layout-batch1 ticket at ${w}x${h}: every control >= 44 px`);
-      assert(check320.scrollWidth <= check320.innerWidth, `layout-batch1 ticket at ${w}x${h}: no sideways scroll`);
+      assert.deepEqual(check.small, [], `layout-batch1 ${where} at ${w}x${h}: every control >= 44 px`);
+      assert.deepEqual(check.stolen, [], `layout-batch1 ${where} at ${w}x${h}: every header/tab control owns its hit box`);
+      assert(check.scrollWidth <= check.innerWidth, `layout-batch1 ${where} at ${w}x${h}: no sideways scroll`);
+    };
+    for (const [w, h] of [[393, 851], [320, 568]]) {
+      await page.locator("#tab-chat").click();
+      await auditEditable("Chat", w, h);
+      await page.locator("#tab-notes").click();
+      await page.locator("#notes-list").waitFor({ state: "visible" });
+      await auditEditable("Notes", w, h);
+      await page.locator("#tab-details").click();
+      await page.locator(".details-pane").waitFor({ state: "visible" });
+      await auditEditable("Details", w, h);
     }
+    // Read-only header neighbour at 320x568: static title and #line-open also keep >= 44 px and full hit ownership.
+    await page.evaluate(() => {
+      window.prevBatchFeatures = [...fixture.features];
+      fixture.features = fixture.features.filter((f) => f !== "rename" && f !== "move" && f !== "tag");
+      fixture.channel().close();
+    });
+    await until(page, () => !document.querySelector("#rename") && !!document.querySelector("#line-open"));
+    await page.locator("#tab-chat").click();
+    await auditEditable("Chat-readonly", 320, 568);
+    await page.evaluate(() => {
+      fixture.features = window.prevBatchFeatures;
+      fixture.channel().close();
+    });
+    await until(page, () => !!document.querySelector("#rename") && !!document.querySelector("#card-line"));
     await page.setViewportSize({ width: 375, height: 667 });
 
     // P3: PaneBar buttons >= 44px height.
@@ -10051,13 +10486,64 @@ async function layoutBatch1Flow(browser, engineName) {
       await page.setViewportSize({ width: w, height: h });
       const termFit = await page.evaluate(() => ({
         small: [...document.querySelectorAll(".keys-area button, .keys-area input")]
-          .filter((n) => n.getClientRects().length && (n.getBoundingClientRect().height < 43.5 || n.getBoundingClientRect().width < 43.5))
+          .filter((n) => n.getClientRects().length && (n.getBoundingClientRect().height < 44 || n.getBoundingClientRect().width < 44))
           .map((n) => n.id || n.className),
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth,
       }));
       assert.deepEqual(termFit.small, [], `Terminal keys >= 44 px at ${w}x${h}`);
       assert(termFit.scrollWidth <= termFit.innerWidth, `Terminal fits at ${w}x${h}`);
+    }
+    // Normal motion + real touch-down press check (alongside reducedMotion: "reduce" neighbour on the main context).
+    assert(
+      await page.locator("#tab-terminal").evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration) <= 0.002),
+      "reduced-motion neighbour zeroes press transition duration",
+    );
+    const touchCtx = await browser.newContext({
+      viewport: { width: 393, height: 851 },
+      hasTouch: true,
+      colorScheme: "dark",
+      reducedMotion: "no-preference",
+      serviceWorkers: "block",
+    });
+    try {
+      await touchCtx.addInitScript(fixture);
+      await touchCtx.route("**/pkg/mesimon_web.js", (route) =>
+        route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+      );
+      const tp = await touchCtx.newPage();
+      let passiveTouchRegistered = false;
+      await tp.addInitScript(() => {
+        const orig = Document.prototype.addEventListener;
+        Document.prototype.addEventListener = function (type, fn, opts) {
+          if (type === "touchstart" && opts && opts.passive === true) window.hasPassiveTouchStart = true;
+          return orig.call(this, type, fn, opts);
+        };
+      });
+      await tp.goto(origin);
+      await until(tp, () => !document.querySelector("#pair").disabled);
+      passiveTouchRegistered = await tp.evaluate(() => !!window.hasPassiveTouchStart);
+      assert(passiveTouchRegistered, "document registers passive touchstart listener for iOS :active");
+      const dur = await tp.locator("#pair").evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration));
+      assert(dur >= 0.1, `normal motion keeps press transition duration (${dur}s)`);
+      await tp.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+      await tp.getByRole("button", { name: "Connect", exact: true }).click();
+      await tp.locator("#board-mode").waitFor();
+      await tp.evaluate(() => {
+        window.touchStarts = 0;
+        document.addEventListener("touchstart", () => { window.touchStarts++; }, { passive: true });
+      });
+      const tb = await tp.locator("#board-mode").boundingBox();
+      const restT = await tp.locator("#board-mode").evaluate((el) => getComputedStyle(el).transform);
+      await tp.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
+      await tp.mouse.down();
+      await until(tp, (r) => getComputedStyle(document.querySelector("#board-mode")).transform !== r, restT);
+      await tp.mouse.move(0, 0);
+      await tp.mouse.up();
+      await tp.touchscreen.tap(tb.x + tb.width / 2, tb.y + tb.height / 2);
+      assert((await tp.evaluate(() => window.touchStarts)) > 0, "touch tap triggers passive touchstart listener");
+    } finally {
+      await touchCtx.close();
     }
     await page.setViewportSize({ width: 375, height: 667 });
     const themeCheck = await page.evaluate(async () => {

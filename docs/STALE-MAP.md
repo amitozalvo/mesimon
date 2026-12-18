@@ -65186,34 +65186,53 @@ words into mail, a wake or a resume.
 Slice 1 of 21 of the Remote Control redesign (T-1890), folding in T-1908 (Android's native blue tap
 square):
 
-- **Foundation (`web/mesophon/style.css`, `web/mesophon/shell.js`, `web/mesophon/app.js`; 277
-  product lines added).** Shape tokens (`--r-pill: 999px`, `--r-sheet: 28px`, `--r-box: 24px`,
-  `--r-group: 20px`, `--r-card: 18px`, `--r-ctrl: 16px`), surface cards/pills/fields/sheets in place
-  of thin hairlines, `>= 44×44 px` targets across every visible control, `-webkit-tap-highlight-color:
-  transparent` paired with `:active` scale/opacity responses and a passive `touchstart` listener so
-  iOS Safari paints `:active`, LTR isolation (`direction: ltr; unicode-bidi: isolate`) on inline
-  `code`/`kbd` plus `unicode-bidi: plaintext; text-align: start` on `.markdown` block children so
-  mixed Hebrew/English replies align each paragraph to its own start edge, one phone density under
-  `@media (max-width: 700px)` with the Settings Density row hidden when `bp === "phone"` (`1.0625rem`
-  body/titles/chat/inputs, `1.5rem` list headings, `0.9375rem` secondary lines, `0.71875rem` mono
-  labels, and `@container (max-width: 345px)` wrapping `.tier-pick` cleanly at `320×568`), and empty
-  marked CSS blocks at the tail of `style.css` for slices 2–21 so parallel branches do not collide.
-  Desktop and tablet take the new surface/shape look and keep their layout and density toggle.
-- **Refuted.** Putting `--ink3` text or placeholders on `--s2` surfaces: `--ink3` against `--s2`
-  drops to `4.22–4.46:1` in 8 of 15 themes (`amber`, `solarized`, `nord`, `mocha`, `tokyo`,
-  `gruvbox`, `latte`, `gruvbox-light`), so controls and placeholders on `--s2` stay on `--ink` /
-  `--ink2` (`>= 4.5:1` across all 15 themes) and `.attention` stays on `--s1` until slice 19.
-  Full-pill `22px` corners on `.decision-confirm-controls button` before slice 5: `splitPressWalk`
-  probes `(x + 4, y + 4)` with `elementFromPoint`, which falls outside a `22px` corner arc; keeping
-  those confirm buttons at `13px` keeps corner hit-testing inside the button. Relying on outer
-  `.markdown[dir="auto"]` alone for mixed RTL/LTR replies: a reply opening in Hebrew forced later
-  English paragraphs RTL (`".reminted"`) until child paragraphs took `unicode-bidi: plaintext`.
+- **Foundation (`web/mesophon/style.css`, `web/mesophon/shell.js`, `web/mesophon/app.js`; 299 net
+  product lines, 302 insertions / 3 replacements).** Shape tokens (`--r-pill: 999px`, `--r-sheet:
+  28px`, `--r-box: 24px`, `--r-group: 20px`, `--r-card: 18px`, `--r-ctrl: 16px`), surface
+  cards/pills/fields/sheets in place of thin hairlines, neutral primary (`--pri` / `--pri-ink`) on
+  `Approve once` matching the approved prototype (`redesign-v2b/page/index.html:814`), strict `>=
+  44×44 px` non-overlapping hit boxes across every visible control (including `.title-button` on
+  desktop/tablet/phone, `.chips-edit` vs `.title-button` and `.ticket-tabs`, `.hand-bar` ending
+  above `#prompt`, single `#hand-chip`, and 1-character Inbox `.option` choices), `-webkit-tap-highlight-color:
+  transparent` paired with `:active` scale/opacity responses across all tappable controls (including
+  normal reply/prompt `a[href]` links and desktop `#sidebar .mode` items) and a passive `touchstart`
+  listener so iOS Safari paints `:active`, LTR isolation (`direction: ltr; unicode-bidi: isolate`)
+  on inline `code`/`kbd` plus `unicode-bidi: plaintext; text-align: start` on `.markdown` block
+  children so mixed Hebrew/English replies align each paragraph to its own start edge, one phone
+  density under `@media (max-width: 700px)` with the Settings Density row hidden when `bp ===
+  "phone"` (`1.0625rem` body/titles/chat/inputs, `1.5rem` list headings, `0.9375rem` secondary
+  lines, `0.71875rem` mono labels, `@container (max-width: 345px)` wrapping `.tier-pick` when the
+  keyboard is down while `:root[data-keyboard="up"]` keeps `.composer-bar` on one compact `44px`-hit
+  row so a hand's question and `Answer` stay fully exposed at `320×280`), and empty marked CSS
+  blocks at the tail of `style.css` for slices 2–21 so parallel branches do not collide. Desktop and
+  tablet take the new surface/shape look and keep their layout and density toggle.
+- **Refuted (including Astra review round on `e65b6a60`).** Wrapping `.tier-pick` onto row 2 while
+  `:root[data-keyboard="up"]`: at `320×568` with `280 px` visual viewport, a second composer row
+  shrank `#chat` to `23 px` and pushed `Answer` behind `.ticket-tabs`; gating the wrap on
+  `:root:not([data-keyboard="up"])` and compacting `--pill`/`--send` to `36px` (keeping `44×44 px`
+  hit boxes) keeps both the question and all `44 px` of `Answer` exposed. Negative vertical margins
+  on `.title-button`, `.chips-edit`, and `#prompt`: stole hit ownership (`elementFromPoint`) from
+  `#rename`'s bottom `10 px`, `#card-line`'s bottom `4 px`, and `#hand-bar-main`'s bottom `4 px`.
+  Leaving `--ink3` text on hovered/selected `--s2` surfaces (`.ticket.card:hover`, selected
+  desktop/tablet Inbox cards, `.note-row:hover`, `button.set-row:hover`) or `--ink2` on `--s3`
+  (selected Board cards, hovered/picked `.option-desc`): drops to `4.19–4.46:1` in 8 of 15 themes
+  (`amber`, `solarized`, `nord`, `mocha`, `tokyo`, `gruvbox`, `latte`, `gruvbox-light`); stepping
+  muted text to `--ink2` on `--s2` and `--ink` on `--s3` holds `>= 4.5:1` across all 15 themes.
+  Scoping `:active` to `#modes .mode` and `.hand-link a`: left desktop `#sidebar .mode` and normal
+  markdown links silent once native tap highlight was transparent. Full-pill `22px` corners on
+  `.decision-confirm-controls button` before slice 5: `splitPressWalk` probes `(x + 4, y + 4)` with
+  `elementFromPoint`, so `13px` radius keeps corner hit-testing inside the button. Relying on outer
+  `.markdown[dir="auto"]` alone for mixed RTL/LTR replies: forced later English paragraphs RTL until
+  child paragraphs took `unicode-bidi: plaintext`.
 - **Checks.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (333/333);
-  `ux.test.js` phone checks added to `navigation` and `layout-batch1` (red first before product
-  edits on tap highlight and sub-44 px `#rename`/`#attach`), desktop and tablet flows unchanged;
-  full 162/162 `ux.test.js` matrix across Chromium and WebKit, desktop/tablet/phone, 15-theme sweep
-  on all 6 cells (`chromium/*` and `webkit/desktop` + `webkit/tablet` green on the first run;
-  `webkit/phone` hit a `ResizeObserver loop completed` page error in `notes` on the 6-cell run and
-  a one-off S0 timing miss in `scroll` on the full-cell rerun, both green on standalone reruns and
-  all 34 `webkit/phone` flows verified green); 20 side-by-side Walk frames beside `redesign-v2b` at
-  `393×851` and `320×568` in dark and light (`review-artifacts/T-1925/`).
+  `ux.test.js` checks in `navigation`, `layout-batch1`, and `hand-keys` (each Astra finding proven
+  red at `e65b6a60` first, paired with its valid neighbour, strict `>= 44 px` and `elementFromPoint`
+  hit ownership across all three sizes, real hovered card and Notes contrast across all 15 themes,
+  `320×280` keyboard-up `Answer` reachability, and normal-motion + `touchscreen.tap` verification);
+  targeted `navigation` (all 15 themes, both engines, 3 sizes), `layout-batch1`, `hand-keys`, and
+  `decision` green; full 162/162 `ux.test.js` matrix across Chromium and WebKit, desktop/tablet/phone,
+  15-theme sweep on all 6 cells (`chromium/desktop`, `chromium/tablet`, and `webkit/desktop` green on
+  the 6-cell run; isolated parallel-load timeouts on `chromium/phone` `decision` `noteCloseWalk`,
+  `webkit/tablet` `ticket`, and `webkit/phone` `scroll` S0 each passed standalone on first rerun and
+  all remaining tail flows passed 162/162); 20 refreshed side-by-side Walk frames beside
+  `redesign-v2b` at `393×851` and `320×568` in dark and light (`review-artifacts/T-1925/`).

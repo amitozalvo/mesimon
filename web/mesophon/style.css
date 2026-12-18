@@ -7489,7 +7489,7 @@ code, kbd { direction: ltr; unicode-bidi: isolate; }
 .chat-hand-up { border-inline-start-color: var(--attn); }
 .hand-receipt { padding-left: 0; border-left: 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line2); }
 
-/* 44 px targets across every control, both axes. */
+/* 44 px targets across every control, both axes, with non-overlapping hit boxes. */
 .btn { min-height: 44px; min-width: 44px; padding: 0 18px; border-radius: var(--r-pill); }
 .decision-confirm-controls button { border-radius: 13px; }
 .btn-quiet { padding: 0 10px; }
@@ -7497,9 +7497,15 @@ code, kbd { direction: ltr; unicode-bidi: isolate; }
 .toast-action { min-height: 44px; min-width: 44px; margin-block: -10px; }
 @media (min-width: 1101px) { .side-toggle { width: 44px; height: 44px; border-radius: var(--r-pill); } }
 .side-pick.side-title, .column-tab, .ticket-tabs button, .pill-button, .segmented.density button, .pane-name, .pane-next,
-.chat-run, .chat-hand-lower, .chat-said-act, .code-more, .need-more, .link-press, .decision-close, .choice span, .tag-chip {
+.chat-run, .chat-hand-lower, .chat-said-act, .code-more, .need-more, .link-press, .decision-close, .choice span, .tag-chip,
+.option, .composer .hand-chip, .hand-chip-pill {
   min-width: 44px; min-height: 44px;
 }
+.composer .hand-chip, .hand-chip-pill { justify-content: center; }
+.detail-title { gap: 4px; }
+.title-button { min-width: 44px; min-height: 44px; padding-inline: 4px; margin-inline: -4px; }
+.title-button:not(.clamp) { display: inline-flex; align-items: center; }
+.chips-edit { margin: 0 -8px; padding: 6px 8px; display: flex; align-items: center; }
 .choice input { width: 100%; height: 100%; }
 .composer .attach-press { z-index: 0; width: 44px; height: 44px; margin: calc((var(--pill) - 44px) / 2); }
 .composer .attach-press::before { z-index: -1; inset: calc((44px - var(--pill)) / 2); border: 0; background: var(--s2); }
@@ -7515,10 +7521,10 @@ code, kbd { direction: ltr; unicode-bidi: isolate; }
   padding: 0 18px; border-radius: var(--r-pill); background: var(--s2); font-size: 0.9375rem;
 }
 .need-actions .btn:hover:not(:disabled), .attention-actions .btn:hover:not(:disabled) { background: var(--s3); }
-.need-actions .btn-attn, .attention-actions .btn-attn, .need-actions .btn-attn:hover:not(:disabled), .attention-actions .btn-attn:hover:not(:disabled) {
-  flex: 1 1 auto; background: var(--attn); color: var(--attn-ink);
+.need-actions :is(.btn-attn, .btn-pri), .attention-actions :is(.btn-attn, .btn-pri),
+.need-actions :is(.btn-attn, .btn-pri):hover:not(:disabled), .attention-actions :is(.btn-attn, .btn-pri):hover:not(:disabled) {
+  flex: 1 1 auto; background: var(--pri); color: var(--pri-ink);
 }
-.need-actions .btn-pri, .need-actions .btn-pri:hover:not(:disabled) { flex: 1 1 auto; background: var(--pri); color: var(--pri-ink); }
 .need-actions .btn::before, .attention-actions .btn::before { content: none; }
 .chat-hand-lower { border: 0; border-radius: var(--r-pill); background: var(--s2); padding: 0 18px; }
 .option, #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .option { border: 0; border-radius: var(--r-ctrl); background: var(--s2); padding: 9px 14px; }
@@ -7544,6 +7550,12 @@ code, kbd { direction: ltr; unicode-bidi: isolate; }
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need-open {
   margin: -12px -14px 0 -16px; padding: 12px 14px 0 16px; border-radius: var(--r-card) var(--r-card) 0 0;
 }
+#tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) :is(.ticket-meta, .tag),
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card[aria-pressed="true"], .need:has(.need-open[aria-pressed="true"])) :is(.ticket-meta, .tag),
+.note-row:hover :is(.note-row-by, .note-row-pics),
+button.set-row:hover :is(.set-value, .set-label small) { color: var(--ink2); }
+#shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] :is(.ticket-meta, .ticket-key, .headline, .tag),
+.option:is(:hover:not(:disabled), .option-picked) .option-desc { color: var(--ink); }
 
 .column-tabs { gap: 6px; padding-bottom: 4px; border-bottom: 0; }
 .column-tab { padding: 0 14px; border-radius: var(--r-pill); background: var(--s1); color: var(--ink2); font-size: 0.75rem; box-shadow: none; }
@@ -7570,10 +7582,12 @@ code, kbd { direction: ltr; unicode-bidi: isolate; }
 .composer { border: 0; border-radius: var(--r-box); padding: 8px 10px 8px 14px; box-shadow: 0 0 0 1px var(--line); }
 .composer:focus-within { box-shadow: 0 0 0 1.5px var(--line2); }
 .composer[data-shell="true"], .composer[data-shell="true"]:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--err) 70%, transparent); }
-.hand-bar { margin: -8px -10px 0 -14px; border-radius: calc(var(--r-box) - 1px) calc(var(--r-box) - 1px) 0 0; }
+.hand-bar { min-height: 40px; height: auto; margin: -8px -10px 0 -14px; border-radius: calc(var(--r-box) - 1px) calc(var(--r-box) - 1px) 0 0; }
+.hand-bar-main, .hand-bar-step { margin: -4px 0 0; }
+#prompt { min-height: 44px; margin: 0; padding: 11px 0; }
 .chip-pick, .hand-chip-pill { border: 0; background: var(--s2); }
 .chip-pick { color: var(--ink); }
-.chip-pick select { font-size: 0.875rem; background-image: linear-gradient(45deg, transparent 50%, var(--ink2) 50%), linear-gradient(135deg, var(--ink2) 50%, transparent 50%); }
+.chip-pick select { min-width: 44px; margin: calc((var(--pill) - 44px) / 2) 0; font-size: 0.875rem; background-image: linear-gradient(45deg, transparent 50%, var(--ink2) 50%), linear-gradient(135deg, var(--ink2) 50%, transparent 50%); }
 .tier-pick select { font-size: 0.8125rem; }
 .composer .hand-chip-quiet { color: var(--ink2); }
 
@@ -7602,12 +7616,12 @@ input[type="checkbox"][role="switch"]:checked::after { background: var(--pri-ink
 
 /* Every press answers under the finger. Reduced motion disables transitions via the global rule above. */
 .btn, .send, .icon-btn, #board-menu, .pill, .attach-press, .chip-pick, .hand-chip, .needs-mark, .latest, .option, .add-to-column,
-.column-tab, .ticket-tabs button, #modes .mode, #modes .mode-disc, .key, .choice span, .tag-chip, .theme-tile,
+.column-tab, .ticket-tabs button, .mode, #modes .mode-disc, .key, .choice span, .tag-chip, .theme-tile,
 input[type="checkbox"][role="switch"], .segmented button, .code-copy, .note-pic-drop, .ticket.card, .need-open,
-button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, .note-row, .summary-box, .side-board, .side-pick,
-.chips-edit, .title-button, .pane-name, .pane-next, .chat-run, .chat-hand-lower, .chat-said-act, .code-more, .need-more,
-.link-press, .decision-radio, .decision-close, .proposal-group-head, .proposal-group-fold, .attach-item, .attach-pick,
-.note-pic-add, .hand-bar-main, .hand-bar-step, .hand-link a {
+button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, label.setting-switch, .note-row, .summary-box,
+.side-board, .side-pick, .chips-edit, .title-button, .pane-name, .pane-next, .chat-run, .chat-hand-lower, .chat-said-act,
+.code-more, .need-more, .link-press, .decision-radio, .decision-close, .proposal-group-head, .proposal-group-fold, .attach-item,
+.attach-pick, .note-pic-add, .hand-bar-main, .hand-bar-step, a[href]:not(.btn) {
   transition: transform 0.12s, background-color 0.15s, opacity 0.15s, box-shadow 0.15s, color 0.15s;
 }
 .btn:not(.btn-quiet):active:not(:disabled) { transform: scale(0.97); }
@@ -7618,15 +7632,15 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .icon-btn:active:not(:disabled), #board-menu:active, .pill-button:active .pill, .attach-press:active:not(:disabled),
 .chip-pick:active:not(:has(:disabled)), .hand-chip:active, .needs-mark:active, .latest:active, .option:active:not(:disabled),
 .add-to-column:active:not(:disabled), .column-tab:active:not(:disabled), .ticket-tabs button:active:not(:disabled),
-#modes .mode:not(.mode-new):active:not(:disabled), .key:active:not(:disabled), .choice:active:not(:has(:disabled)) span,
+.mode:not(.mode-new):active:not(:disabled), .key:active:not(:disabled), .choice:active:not(:has(:disabled)) span,
 .tag-chip:active:not(:disabled), .theme-tile:active, input[type="checkbox"][role="switch"]:active, .segmented button:active,
 .code-copy:active, .note-pic-drop:active { translate: none; transform: scale(0.95); }
-.btn-quiet:active:not(:disabled), button.set-row:active, a.set-row:active, label.set-row:active, .note-row:active,
-.summary-box:active:not(:disabled), .side-board:active, .side-pick:active, .chips-edit:active, .title-button:active,
+.btn-quiet:active:not(:disabled), button.set-row:active, a.set-row:active, label.set-row:active, label.setting-switch:active,
+.note-row:active, .summary-box:active:not(:disabled), .side-board:active, .side-pick:active, .chips-edit:active, .title-button:active,
 .pane-name:active, .pane-next:active:not(:disabled), .chat-run:active, .chat-hand-lower:active:not(:disabled),
 .chat-said-act:active, .code-more:active, .need-more:active, .link-press:active:not(:disabled), .decision-radio:active,
 .decision-close:active, .proposal-group-head:active, .proposal-group-fold:active, .attach-item:active, .attach-pick:active,
-.note-pic-add:active, .hand-bar-main:active, .hand-bar-step:active:not(:disabled), .hand-link a:active { opacity: 0.55; }
+.note-pic-add:active, .hand-bar-main:active, .hand-bar-step:active:not(:disabled), a[href]:not(.btn):active { opacity: 0.55; }
 
 /* Phone: one density, larger type, and 320-wide fit. */
 @media (max-width: 700px) {
@@ -7634,8 +7648,10 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   body { font-size: 1.0625rem; line-height: 1.47; }
   #list-title { font-size: 1.5rem; line-height: 1.25; }
   #selection { font-size: 1.0625rem; line-height: 1.3; }
-  #selection:has(.title-button) { display: flex; align-items: center; }
-  .detail-head .title-button.clamp { display: block; width: 100%; min-height: 44px; margin-block: -11px; padding-block: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .detail-head { padding: 0 12px; row-gap: 0; }
+  .detail-head :is(#back, #detail-link, #needs-mark, #ticket-more) { margin-block: 0; }
+  .detail-head .ticket-line:not(:has(.chips-edit)) { min-height: 28px; padding-bottom: 4px; }
+  .detail-head .title-button.clamp { display: block; width: 100%; min-height: 44px; margin: 0; padding: 11px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pill, .pill[data-link="live"] { height: 44px; }
   .pill-compact .pill { width: 44px; }
   .ticket-title { font-size: 1.0625rem; line-height: 1.35; }
@@ -7650,15 +7666,24 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .set-label small { font-size: 0.84375rem; }
   .set-value { color: var(--ink2); font-size: 0.9375rem; }
   dialog.compose { border-radius: var(--r-sheet) var(--r-sheet) 0 0; }
+  .ticket-tabs { padding-bottom: 0; }
   .detail-scroll:has(> .output:not([hidden])) { padding-bottom: 0; }
-  .chat { padding-inline: 16px; }
+  .chat { padding: 4px 16px 6px; }
+  .composer-area { padding: 4px 12px; }
   .composer { gap: 2px; padding: 6px; border-radius: 26px; }
-  #prompt { margin: -4px 0; padding: 10px 12px; }
-  .hand-bar { margin: -6px -6px 2px; border-radius: 25px 25px 0 0; }
+  #prompt { margin: 0; padding: 9.5px 12px; }
+  .hand-bar { margin: -6px -6px 0; border-radius: 25px 25px 0 0; }
   .composer-bar { flex-wrap: wrap; }
+  :root[data-keyboard="up"] { --pill: 36px; --send: 36px; }
+  :root[data-keyboard="up"] .chat { padding-block: 4px; }
+  :root[data-keyboard="up"] .composer-area { padding: 2px 8px; }
+  :root[data-keyboard="up"] .composer { gap: 4px; padding: 4px 6px; border-radius: 22px; }
+  :root[data-keyboard="up"] .composer-bar { flex-wrap: nowrap; gap: 4px; }
+  :root[data-keyboard="up"] .composer-spacer { display: none; }
+  :root[data-keyboard="up"] .chip-pick select { padding: 0 20px 0 8px !important; background-position: calc(100% - 12px) center, calc(100% - 7px) center; }
   @container (max-width: 345px) {
-    .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick { order: 9; flex: 1 1 100%; }
-    .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick select { width: 100%; max-width: none; }
+    :root:not([data-keyboard="up"]) .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick { order: 9; flex: 1 1 100%; }
+    :root:not([data-keyboard="up"]) .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick select { width: 100%; max-width: none; }
   }
 }
 @media (max-width: 360px) { .ticket-tabs { gap: 0; padding-inline: 8px; } .ticket-tabs button { padding-inline: 10px; font-size: 0.875rem; } }
