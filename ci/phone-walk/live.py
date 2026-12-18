@@ -261,9 +261,14 @@ def pair(args):
     print(pair_link(run.wire()))
 
 
-def transcripts(run):
+def project_folder(run):
+    """Claude Code's folder for the run's repository under ~/.claude/projects."""
     mangled = run.repo.replace("/", "-").replace(".", "-").replace("_", "-")
-    return sorted(glob.glob(os.path.join(REAL_HOME, ".claude/projects", mangled, "*.jsonl")))
+    return os.path.join(REAL_HOME, ".claude/projects", mangled)
+
+
+def transcripts(run):
+    return sorted(glob.glob(os.path.join(glob.escape(project_folder(run)), "*.jsonl")))
 
 
 def tokens(args):
@@ -332,12 +337,8 @@ def down(args):
     if os.path.exists(run.paths.tmux_sock):
         subprocess.run(["tmux", "-S", run.paths.tmux_sock, "kill-server"], capture_output=True)
     shutil.rmtree(run.paths.rt_dir, ignore_errors=True)
-    for path in transcripts(run):
-        os.remove(path)
-    for folder in {os.path.dirname(p) for p in transcripts(run)} | set(
-            glob.glob(os.path.join(REAL_HOME, ".claude/projects",
-                                   run.repo.replace("/", "-").replace(".", "-")))):
-        shutil.rmtree(folder, ignore_errors=True)
+    # The transcripts and whatever Claude Code keeps beside them.
+    shutil.rmtree(project_folder(run), ignore_errors=True)
     if not args.keep_relay:
         compose("down", "-v")
     shutil.rmtree(run.dir, ignore_errors=True)
