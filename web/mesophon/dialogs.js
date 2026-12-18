@@ -646,6 +646,10 @@ function DecidableProposalGroup({ store, shown, group, index, busy }) {
 
 function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, busy }) {
   const { open } = shown;
+  const clarifyRef = useRef();
+  useLayoutEffect(() => {
+    if (open.mode === "clarify") clarifyRef.current?.focus({ preventScroll: true });
+  }, [open.mode]);
   const counts = sheet.counts || { applied: 0, skipped: 0, held: 0, refused: 0 };
   const applied = counts.applied ?? 0;
   const refused = counts.refused ?? 0;
@@ -664,7 +668,7 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
     ${open.error && html`<p class="compose-error proposal-error" role="alert">${open.error}</p>`}
     ${open.mode === "clarify" ? html`<div class="proposal-clarify">
       <label class="field"><span>Ask ${provider}</span>
-        <textarea rows="2" dir="auto" value=${open.clarifyText} disabled=${busy}
+        <textarea ref=${clarifyRef} rows="2" dir="auto" value=${open.clarifyText} disabled=${busy}
           aria-invalid=${String(clarifyOver)} aria-describedby="proposal-clarify-bytes"
           onInput=${(e) => store.setProposalClarify(e.currentTarget.value)}></textarea>
       </label>

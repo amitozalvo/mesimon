@@ -24,6 +24,7 @@ const arg = (name, fallback) => {
 const ENGINES = arg("engines", "chromium,webkit").split(",");
 const PROFILES = arg("profiles", "unshaped,4g,3g").split(",");
 const FLOWS = new Set(arg("flows", "pair,send,queue,note,offline,cut,stall,scroll,hand,terminal,stop").split(","));
+const EXPLICIT_FLOWS = process.argv.includes("--flows");
 const CONTROL = `http://127.0.0.1:${arg("control", "18455")}`;
 const RUN = arg("out", path.join(root, "target/phone-walk", new Date().toISOString().replace(/[:.]/g, "-")));
 fs.mkdirSync(RUN, { recursive: true });
@@ -659,7 +660,7 @@ for (const engine of ENGINES) {
     await phone.open();
     try {
       for (const name of Object.keys(FLOW_FNS)) {
-        if (!FLOWS.has(name) || (ONLY[name] && !ONLY[name].includes(profile))) continue;
+        if (!FLOWS.has(name) || (!EXPLICIT_FLOWS && ONLY[name] && !ONLY[name].includes(profile))) continue;
         if (name !== "pair" && !FLOWS.has("pair") && phone.n === 0) await pairFlow(phone);
         try {
           await FLOW_FNS[name](phone);

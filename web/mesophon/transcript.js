@@ -816,24 +816,93 @@ function Said({ store, line, rk }) {
 // The hand bar (T-1598) finds a row by its id (`board` for the one hand an
 // older host names) and rings the one it took you to.
 const CLOSED_WORDS = { answered: "answered", person: "lowered by you", agent: "withdrawn" };
+const phoneMedia = () => globalThis.matchMedia?.("(max-width: 700px)");
+function usePhone() {
+  const [phone, setPhone] = useState(() => !!phoneMedia()?.matches);
+  useLayoutEffect(() => {
+    const m = phoneMedia(), sync = () => m && setPhone(m.matches);
+    sync();
+    m?.addEventListener("change", sync);
+    return () => m?.removeEventListener("change", sync);
+  }, []);
+  return phone;
+}
+
+const HAND_TEXTS = new Map();
+function useHandText(store, ticket, hand, want) {
+  const rev = hand?.revision ?? 0;
+  const key = ticket && hand?.id ? `${store.active?.pin?.board || ""}/${ticket.hand_board || ""}/${ticket.id}/${hand.id}@${rev}` : "";
+  const [, bump] = useState(0);
+  const conn = ticket && (store.decisionConnection(ticket) || store.via?.(ticket.id));
+  const ready = !!(want && key && hand?.has_detail && store.live && conn?.online && !conn.nowhere && conn.features?.includes("hand_text_v1"));
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const cached = HAND_TEXTS.get(key);
+    if (cached?.done || cached?.conn === conn) return;
+    if (HAND_TEXTS.size > 128) HAND_TEXTS.delete(HAND_TEXTS.keys().next().value);
+    HAND_TEXTS.set(key, { conn, done: false });
+    const sent = conn.request({ op: "hand_text", ticket: ticket.id, hand: hand.id, revision: rev }, (reply) => {
+      if (reply?.result === "hand_text" && reply.hand === hand.id && reply.revision === rev)
+        HAND_TEXTS.set(key, { done: true, data: reply });
+      else HAND_TEXTS.delete(key);
+      bump((n) => n + 1);
+    });
+    if (sent == null) HAND_TEXTS.delete(key);
+  }, [ready, key, conn]);
+  return hand?.has_detail && key ? HAND_TEXTS.get(key)?.data : undefined;
+}
+
+function HandCode({ command }) {
+  const ref = useRef();
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    if (await copyText(command)) { setCopied(true); setTimeout(() => setCopied(false), 1500); return; }
+    if (!ref.current) return;
+    const r = document.createRange();
+    r.selectNodeContents(ref.current);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(r);
+  };
+  return html`<div class="hand-code"><span ref=${ref}
+    onPointerDown=${(e) => { if (e.currentTarget.scrollWidth > e.currentTarget.clientWidth) e.stopPropagation(); }}>${command}</span>
+    <button type="button" data-press="copy-command" onClick=${copy}>${copied ? "Copied" : "Copy"}</button></div>`;
+}
+
+function HandBody({ why, detail }) {
+  const [more, setMore] = useState(false);
+  const shown = [why, more && detail].filter(Boolean).join("\n\n");
+  if (!shown && !detail) return null;
+  return html`${shown && html`<div class="chat-hand-det" dir="auto"><${Markdown} text=${shown} /></div>`}
+    ${detail && html`<button type="button" class="hand-more" aria-expanded=${String(more)} data-press="more"
+      onClick=${() => setMore((m) => !m)}><span>${more ? "Less" : "More"}</span><${Icon} name=${more ? "chevronUp" : "chevronDown"} size=${15} width=${1.8} /></button>`}`;
+}
+
 // A crown's setup proposal (T-1573 S4) is never lowered here: while it is
 // up it says where it is answered and opens the sheet of its changes, which
 // applies nothing (D4).
 function Hand({ row, provider, store, ticket, target, rk }) {
+  const phone = usePhone();
   const hand = row.summary;
   const lowers = store.canLowerHand(ticket, hand);
   const proposal = (row.up || hand?.status === "waiting") && row.setup && row.id && ticket;
-  const closed = row.closedBy && !handStatus[hand?.status] && html`<span class="chat-hand-closed">${CLOSED_WORDS[row.closedBy] || "closed"}${row.closedMs != null &&
+  const closedText = row.closedBy && !handStatus[hand?.status] && (CLOSED_WORDS[row.closedBy] || "closed");
+  const closed = !phone && closedText && html`<span class="chat-hand-closed">${closedText}${row.closedMs != null &&
     html` <${Stamp} ms=${row.closedMs} />`}</span>`;
   const id = row.id || (row.up ? "board" : undefined);
+  const waiting = phone && row.up ? (store.currentHands(ticket) || handSource(ticket?.agent)).filter((h) => !h.closed_by && h.waits !== false) : [];
+  const pos = waiting.length > 1 && id ? waiting.findIndex((h) => h.id === id) + 1 : 0;
+  const asker = hand?.asker || provider || "claude";
   return html`<div class=${`chat-row chat-hand${row.up ? " chat-hand-up" : ""}${id && id === target ? " chat-hand-target" : ""}`}
     data-hand=${id} data-acts-on=${id && ticket ? JSON.stringify(["hand", ticket.id, id, hand?.revision ?? null]) : undefined} data-row-key=${rk} tabindex=${id ? "-1" : undefined} aria-label=${row.up ? "Raised hand, waiting on you" : "Raised hand"}>
-    <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${13} width=${2.2} /><span>${provider || "claude"} raised a hand</span>${row.ms != null &&
-      html`<${Stamp} ms=${row.ms} />`}${closed}</p>
+    <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${phone ? 16 : 13} width=${phone ? 1.8 : 2.2} /><span>${asker} raised a hand${phone && row.up && (hand?.revision ?? 0) > 1 && !hand?.review ? " · renewed" : ""}</span>${pos > 0
+      ? html`<span class="chat-hand-n">${pos} of ${waiting.length}</span>`
+      : row.ms != null && html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
-    ${lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button data-press="lower" type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
+    ${phone && closedText && html`<div class="hand-receipt"><span>Closed</span><p class="chat-hand-closed">${closedText}${row.closedMs != null &&
+      html` · <${Stamp} ms=${row.closedMs} />`}</p></div>`}
+    ${!phone && lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button data-press="lower" type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
       onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
-    ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} questionShown=${row.questionShown} />`}
+    ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} questionShown=${row.questionShown} phone=${phone} lowers=${lowers} />`}
     ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
     ${proposal && html`<${SetupLines} store=${store} ticket=${ticket} row=${row} />`}
 
@@ -901,11 +970,14 @@ export function handDraftContent(draft) {
   }
 }
 
-function Decision({ store, ticket, hand, questionShown }) {
+function Decision({ store, ticket, hand, questionShown, phone = false, lowers = false }) {
   const draft = store.handDraft(ticket,hand);
   const actions = store.handActions(ticket, hand);
   const can = actions.length > 0;
-  const open = draft?.open && can;
+  const reviewStatus = ["delivery_unknown","asker_unavailable","stale","unsafe_input"].includes(hand.status);
+  const review = reviewStatus || !!hand.review;
+  const autoOpen = phone && can && !review && hand.kind !== "plain";
+  const open = can && (draft?.open || autoOpen);
   const connected = !!store.decisionConnection(ticket);
   const receiptRow = useRef();
   useLayoutEffect(() => {
@@ -921,10 +993,40 @@ function Decision({ store, ticket, hand, questionShown }) {
   }, [connected, ticket.id, ticket.hand_board, hand.id, hand.revision, hand.status, hand.receipt_omitted]);
   const group = useRef();
   const answer = useRef();
+  const writeRef = useRef();
+  const noteWrapRef = useRef();
   const detail = draft?.detail;
+  const current = detail?.revision === (hand.revision ?? 0) &&
+    detail.review?.action === hand.review?.action && detail.review?.previous === hand.review?.previous;
+  const rev = hand.revision ?? 0;
+  const text = useHandText(store, ticket, hand, phone ? (hand.waits || hand.status === "waiting") : open);
+  useLayoutEffect(() => {
+    if (!phone || !connected || !can || review || current) return;
+    const conn = store.decisionConnection(ticket);
+    const d = conn && store.handDraft(ticket, hand, true);
+    const stamp = `${rev}:${conn?.generation ?? 0}`;
+    if (!d || d.loading || d.pending || d.error || d.autoRead === stamp || (d.open && d.detail)) return;
+    d.loading = true;
+    d.autoRead = stamp;
+    const id = conn.request({ op: "hand_detail", ticket: ticket.id, hand: hand.id }, (reply) => {
+      d.loading = false;
+      if (conn !== store.decisionConnection(ticket)) return;
+      if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === rev && !reply.review) {
+        Object.assign(d, { detail: reply, mode: d.open && d.mode && actions.includes(d.mode) ? d.mode : actions[0],
+          handKind: hand.kind, error: "", choice: d.open ? d.choice || "" : "", note: d.open ? d.note || "" : "",
+          words: d.open ? d.words || {} : {}, report: false, operation: undefined });
+      }
+      store.emit();
+    });
+    if (id == null) {
+      d.loading = false;
+      delete d.autoRead;
+    }
+  }, [phone, connected, can, review, current, ticket.id, ticket.hand_board, hand.id, rev, hand.kind]);
   useLayoutEffect(() => {
     const el = group.current;
     if (!el) return;
+    if (phone) { el.classList.remove("compact", "wrapping", "measure"); return; }
     const measure = () => {
       el.classList.add("measure");
       const width = (el.clientWidth - 8) / 2;
@@ -939,25 +1041,72 @@ function Decision({ store, ticket, hand, questionShown }) {
     watch.observe(el);
     document.fonts.ready.then(() => { if (el.isConnected) measure(); });
     return () => watch.disconnect();
-  }, [open,detail,draft?.mode]);
+  }, [phone, open, detail, draft?.mode]);
+  const activeMode = draft?.mode || (autoOpen ? actions[0] : undefined);
+  const mode = activeMode === "edit" ? detail?.original?.kind : activeMode;
+  const writing = mode === "clarify" || (mode === "answer" && hand.kind !== "decision");
+  const decision = mode === "answer" && hand.kind === "decision";
+  const report = !phone && mode === "done" && draft?.report;
+  const noteShown = phone && (!!draft?.noteOpen || !!draft?.note);
+  useLayoutEffect(() => {
+    if (!open || !current || !draft?.wantFocus) return;
+    const el = writing && draft.wantFocus === activeMode ? writeRef.current
+      : noteShown && draft.wantFocus === "note" ? noteWrapRef.current?.querySelector("textarea") : null;
+    if (!el) return;
+    delete draft.wantFocus;
+    el.focus({ preventScroll: true });
+  }, [open, current, writing, noteShown, activeMode, draft?.wantFocus]);
+  const ensureDraft = () => {
+    const d = store.handDraft(ticket, hand, true);
+    if (d && !d.mode) d.mode = actions[0];
+    return d;
+  };
   const change = (option) => {
-    if (draft.choice === option) return;
-    Object.assign(draft, { choice: option, note: "", operation: undefined, error: "" });
+    const d = ensureDraft();
+    if (!d || d.choice === option) return;
+    Object.assign(d, { open: true, choice: option, note: "", operation: undefined, error: "" });
+    if (phone && store.entry) store.entry.handAt = store.entry.handTarget = hand.id;
     store.emit();
   };
   const fold = () => {
+    if (!draft) return;
     draft.open = false;
+    draft.noteOpen = false;
     store.emit();
     requestAnimationFrame(() => answer.current?.focus({ preventScroll: true }));
   };
+  const openMode = (nextMode) => {
+    const d = ensureDraft();
+    const target = nextMode || actions[0];
+    if (d && (target === "clarify" || target === "edit" || (target === "answer" && hand.kind !== "decision")))
+      d.wantFocus = target;
+    if (phone && current && d && !review) {
+      if (d.mode !== target) d.error = "";
+      d.mode = target;
+      d.open = true;
+      if (store.entry) store.entry.handAt = hand.id;
+      store.emit();
+      return;
+    }
+    store.openDecision(ticket, hand, nextMode);
+  };
+  const openNote = () => {
+    const d = ensureDraft();
+    if (!d) return;
+    Object.assign(d, { open: true, noteOpen: true, wantFocus: "note" });
+    if (store.entry) store.entry.handAt = store.entry.handTarget = hand.id;
+    store.emit();
+  };
+  const backFromWrite = () => {
+    if (!draft) return;
+    if (!review && actions[0] && actions[0] !== activeMode) {
+      draft.mode = actions[0];
+      draft.error = "";
+      if (hand.kind === "question") draft.wantFocus = "answer";
+      store.emit();
+    } else fold();
+  };
   const status = hand.status === "waiting" ? `Waiting for ${hand.asker}` : handStatus[hand.status];
-  const review = ["delivery_unknown","asker_unavailable","stale","unsafe_input"].includes(hand.status);
-  const current = detail?.revision === (hand.revision ?? 0) &&
-    detail.review?.action === hand.review?.action && detail.review?.previous === hand.review?.previous;
-  const mode = draft?.mode === "edit" ? detail?.original?.kind : draft?.mode;
-  const writing = mode === "clarify" || (mode === "answer" && hand.kind !== "decision");
-  const decision = mode === "answer" && hand.kind === "decision";
-  const report = mode === "done" && draft.report;
   const label = mode === "clarify" ? `Ask ${hand.asker}` : "Your answer";
   const field = draft?.words?.[mode] || "";
   const wordsSent = field.trim() ? answerLines(field) : "";
@@ -973,71 +1122,135 @@ function Decision({ store, ticket, hand, questionShown }) {
   const button = (name, fn, cls = "btn btn-quiet", disabled = false, press = undefined) =>
     html`<button type="button" class=${cls} disabled=${disabled} data-press=${press} onClick=${fn}>${name}</button>`;
   const clarify = actions.includes("clarify") && mode !== "clarify" &&
-    button("Clarify…", () => store.openDecision(ticket,hand,"clarify"), "btn btn-quiet", draft?.pending, "clarify");
+    button("Clarify…", () => openMode("clarify"), "btn btn-quiet", draft?.pending, "clarify");
   const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending, "close");
   // Jump and reader scrolls can leave the field focused while releasing the hand.
   const resumeAnswer = () => {
-    if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
+    if (phone) {
+      if (store.entry && store.entry.handTarget !== hand.id) { store.entry.handAt = store.entry.handTarget = hand.id; store.emit(); }
+    } else if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
   };
-  const send = () => store.sendDecision(ticket,hand);
+  const send = () => { const d = ensureDraft(); if (d) d.open = true; store.sendDecision(ticket, hand); };
+  const sendDone = () => {
+    const d = ensureDraft();
+    if (d) Object.assign(d, { open: true, mode: "done", report: true });
+    store.sendDecision(ticket, hand);
+  };
   const urls = current ? [...new Set([detail.context_url, detail.resource_url])].filter(
     u => /^https?:\/\//i.test(u) && URL.canParse(u)).map(u => new URL(u)) : [];
-  const held = open && current ? draft.previousDraft : handDraftContent(draft) || draft?.previousDraft;
+  const held = open && current ? draft?.previousDraft : handDraftContent(draft) || draft?.previousDraft;
   const noAsker = connected && ticket.crown && !ticket.agent && hand.earlier_conversation;
   const reviewLabel = { edit: "Edit answer", resend: "Resend…", cancel: "Cancel the undelivered answer", inspect: "See the target" };
   const proposalControls = !!(hand.setup && !hand.closed_by && store.proposalDecisionConnection(ticket) &&
     store.boardAllows("proposal_decisions_v1") && (hand.can_undo_proposal || hand.undo_busy || hand.can_dismiss_proposal));
+  const whyText = current ? detail.why : text?.why;
+  const detailText = text?.kept !== false ? text?.detail : "";
+  const cmdText = text?.command || "";
+  const writeDisabled = !field.trim() || wordsOver || draft?.pending || (activeMode === "edit" && field === detail?.original?.text && !draft?.note) || draft?.error?.includes("provider command");
+  const canBack = review || mode === "clarify" || (mode === "answer" && hand.kind === "step");
+  const noteBlock = noteShown && html`<div ref=${noteWrapRef} class="hand-note">
+    <${LineField} aria-label="Optional note" placeholder="A note with your answer (optional)"
+      aria-describedby=${"note-bytes-" + hand.id} value=${draft?.note || ""} disabled=${draft?.pending}
+      invalid=${noteOver} room=${noteRoom}
+      onInput=${value => { const d = ensureDraft(); if (!d) return; d.open = true; d.note = value; d.operation = undefined; d.error = ""; store.emit(); }} />
+    <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${maxNote} /></div>`;
+  const quietRow = (!noteShown || clarify || review) && html`<div class="hand-actions hand-actions-quiet">
+    ${!noteShown && button("Add a note", openNote, "btn btn-quiet", draft?.pending, "note")}${clarify}${review && close}</div>`;
+  const openerLabel = reviewLabel[actions[0]] || (actions[0] === "clarify" ? "Clarify…" : "Answer");
   return html`${status && html`<div class="hand-receipt" ref=${receiptRow}><span>${status}</span>
-      ${hand.option && !questionShown && (hand.kind === "decision" ? html`<p>Your answer</p><strong>${hand.option}</strong>` :
-        html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p>${hand.note}</p>`}</div>`}
+      ${hand.option && !questionShown && (hand.kind === "decision" ? html`<p>${phone ? "Your choice" : "Your answer"}</p><strong>${hand.option}</strong>` :
+        html`<p class="hand-words" dir="auto">${hand.option}</p>`)}${hand.note && html`<p dir="auto">${hand.note}</p>`}</div>`}
     ${hand.status === "queued" && ticket.agent?.state === "sleeping" && html`<p class="hand-status">Waiting for ${hand.asker} to resume.</p>`}
-    ${review && !can && !proposalControls && hand.action !== "lower" && html`<p class="hand-status">Check on the board</p>`}
-    ${!can && !hand.setup && hand.waits && !review && hand.action !== "lower" && html`<p class="hand-status">
+    ${phone && hand.status === "waiting" && ticket.agent?.state !== "sleeping" && html`<p class="hand-wait"><i class="hand-spin" aria-hidden="true"></i><span>Answering unlocks when ${hand.asker} renews the hand.</span></p>`}
+    ${reviewStatus && !can && !proposalControls && hand.action !== "lower" && html`<p class="hand-status">Check on the board</p>`}
+    ${!can && !hand.setup && hand.waits && !reviewStatus && hand.action !== "lower" && html`<p class="hand-status">
       ${noAsker ? handStatus.asker_unavailable : "Answer on the board"}</p>`}
     ${proposalControls && html`<${ProposalOutcomeActions} store=${store} ticket=${ticket} hand=${hand} />`}
     ${draft?.open && held && html`<div class="hand-receipt">
       <span>Your draft</span><p class="hand-words">${held.text}</p>${held.note && html`<p>${held.note}</p>`}${!open && close}</div>`}
-    ${can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} data-press="open" onClick=${()=>store.openDecision(ticket,hand)}>
-      ${reviewLabel[actions[0]] || (actions[0] === "clarify" ? "Clarify…" : "Answer")}</button>`}
+    ${phone && !open && (lowers || can) && html`<${HandBody} why=${whyText} detail=${detailText} />`}
+    ${phone && !open && (lowers || can) && html`<div class="hand-actions">
+      ${lowers && html`<button type="button" class="btn chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
+        data-press="lower" onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
+      ${can && html`<button type="button" class=${review ? "btn" : "btn btn-quiet"} ref=${answer} data-press=${actions[0] === "clarify" && !review ? "clarify" : "open"}
+        onClick=${() => openMode()}>${openerLabel}</button>`}
+    </div>`}
+    ${!phone && can && !open && html`<button type="button" class="chat-hand-lower" ref=${answer} data-press="open" onClick=${() => openMode()}>${openerLabel}</button>`}
     ${open && html`<section class="decision-open hand-editor" onMouseDown=${e => {
         // Keep the keyboard and chat in place until the button receives the
         // click. A press that moved the focus onto a button (Chromium does)
         // held the editor in view (`holdEditor`) and scrolled the button
         // from under the press, so the click missed it (T-1888).
-        if (e.target.closest("button")) e.preventDefault();
+        if (e.target.closest("button, .decision-radio")) e.preventDefault();
       }} onFocusIn=${resumeAnswer} onInput=${resumeAnswer} onKeyDown=${e => {
-        if (e.key === "Escape" && !draft.pending) { e.preventDefault(); e.stopPropagation(); fold(); }
+        const t = e.target;
+        if (t?.tagName === "TEXTAREA" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Home" || e.key === "End")) {
+          e.preventDefault();
+          const at = e.key === "End" ? t.value.length : 0;
+          t.setSelectionRange(at, at);
+          return;
+        }
+        if (e.key !== "Escape" || draft?.pending) return;
+        if (!phone) { e.preventDefault(); e.stopPropagation(); fold(); }
+        else if (canBack) { e.preventDefault(); e.stopPropagation(); backFromWrite(); }
+        else if (draft?.noteOpen && !draft.note) { e.preventDefault(); e.stopPropagation(); draft.noteOpen = false; store.emit(); }
       }}>
-      ${current && mode !== "clarify" && detail.why && html`<p class="hand-status">${report ? `The optional note will go to ${hand.asker} with your report.` : detail.why}</p>`}
+      ${phone ? current && html`<${HandBody} why=${whyText} detail=${detailText} />`
+        : current && mode !== "clarify" && detail.why && html`<p class="hand-status">${report ? `The optional note will go to ${hand.asker} with your report.` : detail.why}</p>`}
       ${urls.map(url => html`<div class="hand-link" key=${url.href}><a href=${url.href} target="_blank" rel="noopener noreferrer">${url.host + url.pathname}</a>
         ${button("Copy link", () => copyText(url.href))}</div>`)}
       ${current && detail.target && html`<div class="hand-status hand-forge-target">${detail.target.project} · ${capital(detail.target.action)} · Head
         <code>${detail.target.head_oid}</code>${detail.target.run && html`<span>Run ${detail.target.run} · ${detail.target.environment}</span>`}</div>`}
+      ${current && cmdText && html`<${HandCode} command=${cmdText} />`}
       ${current && mode === "resend" && html`<p class="hand-status">These words may reach ${hand.asker} twice.</p>
-        <div class="hand-actions">${button("Send again", send, "btn btn-pri", draft.pending, "send-again")}${button("Back",fold,"btn btn-quiet",draft.pending,"back")}</div>`}
-      ${current && mode === "cancel" && html`<div class="hand-actions">${button("Cancel the undelivered answer",send,"chat-hand-lower",draft.pending,"cancel-confirm")}${close}</div>`}
-      ${current && mode === "inspect" && close}
-      ${current && draft.mode === "edit" && html`<p class="hand-status">Edit these words before sending.</p>`}
-      ${current && writing && html`<div class="decision-confirm decision-confirm-controls hand-write">
-        <label class="field">${label}<textarea rows="2" dir="auto" value=${field} disabled=${draft.pending}
-          aria-invalid=${String(wordsOver)} aria-describedby=${"hand-bytes-" + hand.id}
-          onInput=${e => { draft.words[mode] = e.currentTarget.value; draft.error = ""; store.emit(); }}></textarea></label>
-        <${ByteCount} id=${"hand-bytes-" + hand.id} text=${wordsSent} max=${ANSWER_MAX_BYTES} />
-        <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", !field.trim() || wordsOver || draft.pending || (draft.mode === "edit" && field === detail.original.text && !draft.note) || draft.error?.includes("provider command"), "send-words")}
-          ${clarify}${close}</div></div>`}
-      ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending,"acknowledge")}${clarify}${close}</div>`}
-      ${current && mode === "done" && !report && html`<div class="hand-actions">${button("I’ve done it", () => {
-          draft.report = true;
-          store.showHand(hand.id, "answer");
-        }, "chat-hand-lower", false, "report")}${actions.includes("answer") && button("Reply…", () => store.openDecision(ticket,hand,"answer"), "btn btn-quiet", false, "reply")}${clarify}${close}</div>`}
+        <div class="hand-actions">${button("Send again", send, phone ? "btn btn-pri btn-wide" : "btn btn-pri", draft?.pending, "send-again")}${button("Back", fold, phone ? "btn" : "btn btn-quiet", draft?.pending, "back")}</div>`}
+      ${current && mode === "cancel" && html`<div class="hand-actions">${button("Cancel the undelivered answer", send, phone ? "btn" : "chat-hand-lower", draft?.pending, "cancel-confirm")}${close}</div>`}
+      ${current && mode === "inspect" && (phone ? html`<div class="hand-actions">${close}</div>` : close)}
+      ${current && activeMode === "edit" && html`<p class="hand-status">Edit these words before sending.</p>`}
+      ${current && writing && (phone
+        ? html`<div class="decision-confirm decision-confirm-controls hand-write">
+            <textarea ref=${writeRef} rows="2" dir="auto" value=${field} disabled=${draft?.pending}
+              aria-label=${label} placeholder=${mode === "clarify" ? `Ask ${hand.asker}…` : `Write ${hand.asker} an answer…`}
+              aria-invalid=${String(wordsOver)} aria-describedby=${"hand-bytes-" + hand.id}
+              onInput=${e => { const d = ensureDraft(); if (!d) return; d.open = true; (d.words ||= {})[mode] = e.currentTarget.value; d.error = ""; store.emit(); }}></textarea>
+            <${ByteCount} id=${"hand-bytes-" + hand.id} text=${wordsSent} max=${ANSWER_MAX_BYTES} />
+            ${mode === "clarify" && html`<p class="hand-status">${hand.asker} gets this with the ask quoted; the hand goes back to ${hand.asker}.</p>`}
+            <div class="hand-actions">${button(mode === "clarify" ? "Send question" : hand.kind === "step" ? "Send reply" : "Send answer", send, canBack ? "btn btn-pri btn-wide" : "btn btn-attn btn-wide", writeDisabled, "send-words")}
+              ${canBack && button("Back", backFromWrite, "btn", draft?.pending, "back")}</div>
+            ${!canBack && clarify && html`<div class="hand-actions hand-actions-quiet">${clarify}</div>`}</div>`
+        : html`<div class="decision-confirm decision-confirm-controls hand-write">
+            <label class="field">${label}<textarea ref=${writeRef} rows="2" dir="auto" value=${field} disabled=${draft.pending}
+              aria-invalid=${String(wordsOver)} aria-describedby=${"hand-bytes-" + hand.id}
+              onInput=${e => { draft.words[mode] = e.currentTarget.value; draft.error = ""; store.emit(); }}></textarea></label>
+            <${ByteCount} id=${"hand-bytes-" + hand.id} text=${wordsSent} max=${ANSWER_MAX_BYTES} />
+            <div class="hand-actions">${button(mode === "clarify" ? "Send question" : "Send answer", send, "btn btn-pri", writeDisabled, "send-words")}
+              ${clarify}${close}</div></div>`)}
+      ${current && mode === "acknowledge" && (phone
+        ? html`<div class="decision-confirm decision-confirm-controls hand-step-box"><div class="hand-actions">${button("Got it", send, "btn btn-attn btn-wide", draft?.pending, "acknowledge")}</div></div>
+            ${(clarify || review) && html`<div class="hand-actions hand-actions-quiet">${clarify}${review && close}</div>`}`
+        : html`<div class="hand-actions">${button("Got it", send, "btn btn-pri", draft.pending, "acknowledge")}${clarify}${close}</div>`)}
+      ${current && mode === "done" && (phone
+        ? html`<div class="decision-confirm decision-confirm-controls hand-step-box">
+            ${noteBlock}
+            <div class="hand-actions">${button("I’ve done it", sendDone, "btn btn-attn btn-wide", !current || draft?.pending || noteOver, "done")}
+              ${actions.includes("answer") && button("Reply…", () => openMode("answer"), "btn", draft?.pending, "reply")}</div>
+          </div>${quietRow}`
+        : !report && html`<div class="hand-actions">${button("I’ve done it", () => {
+            draft.report = true;
+            store.showHand(hand.id, "answer");
+          }, "chat-hand-lower", false, "report")}${actions.includes("answer") && button("Reply…", () => openMode("answer"), "btn btn-quiet", false, "reply")}${clarify}${close}</div>`)}
       ${current && decision && html`<div ref=${group} class="decision-radios" role="radiogroup" aria-label=${hand.reason}>
-        ${detail.options.map(option=>html`<label class="decision-radio option-pick" key=${option} aria-checked=${String(draft.choice===option)}>
-          <input type="radio" data-press=${"option:" + option} name=${"decision-"+hand.id} checked=${draft.choice===option} aria-label=${option}
-            disabled=${draft.pending} onChange=${e => { e.currentTarget.focus({ preventScroll: true }); change(option); }} />
+        ${detail.options.map(option => html`<label class="decision-radio option-pick" key=${option} aria-checked=${String(draft?.choice === option)}>
+          <input type="radio" data-press=${"option:" + option} name=${"decision-" + hand.id} checked=${draft?.choice === option} aria-label=${option}
+            disabled=${draft?.pending} onChange=${e => { e.currentTarget.focus({ preventScroll: true }); change(option); }} />
           <span class="option-mark" aria-hidden="true"></span><span class="option-label" dir="auto">${option}</span>
-          ${detail.recommend===option && html`<small>recommended</small>`}</label>`)}
-        </div>`}
-      ${current && (decision && draft.choice || report) && html`<section class="decision-confirm" aria-label=${report ? "Confirm your report" : "Confirm your choice"}>
+          ${detail.recommend === option && html`<small>recommended</small>`}</label>`)}
+      </div>`}
+      ${phone && current && decision && html`<div class="decision-confirm decision-confirm-controls hand-choice-box">
+        ${noteBlock}
+        <div class="hand-actions">${button("Send answer", send, "btn btn-attn btn-wide", !draft?.choice || !current || draft?.pending || noteOver, "send")}</div>
+      </div>${quietRow}`}
+      ${!phone && current && (decision && draft.choice || report) && html`<section class="decision-confirm" aria-label=${report ? "Confirm your report" : "Confirm your choice"}>
         <div class="decision-confirm-line"><span>${report ? "Your report" : "Your choice"}</span><strong dir="auto">${report ? "I’ve done it" : draft.choice}</strong></div>
         <div class="decision-confirm-controls"><${LineField} aria-label="Optional note" placeholder="Optional note"
           aria-describedby=${"note-bytes-" + hand.id} value=${draft.note || ""} disabled=${draft.pending}
@@ -1047,9 +1260,11 @@ function Decision({ store, ticket, hand, questionShown }) {
             onClick=${()=>store.sendDecision(ticket,hand)}>Send</button>
           <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${maxNote} /></div>
         </section>`}
-      ${current && draft.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
-      ${(draft.loading || draft.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft.error || (draft.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
-      ${(!current || decision || report) && html`<div class="hand-actions">${current && clarify}${detail && !current && button("See the new ask", () => store.openDecision(ticket,hand), "btn btn-quiet", false, "reopen")}${close}</div>`}
+      ${current && draft?.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
+      ${(draft?.loading || draft?.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft?.error || (draft?.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
+      ${phone
+        ? !current && detail && html`<div class="hand-actions">${button("See the new ask", () => openMode(), "btn", false, "reopen")}${review && close}</div>`
+        : (!current || decision || report) && html`<div class="hand-actions">${current && clarify}${detail && !current && button("See the new ask", () => openMode(), "btn btn-quiet", false, "reopen")}${close}</div>`}
     </section>`}`;
 }
 
@@ -1294,11 +1509,12 @@ function Doing({ doing, said, scope, given, held }) {
 
 function editorGeometry(chat, controls, note, stepBottom) {
   const row = controls.closest(".chat-hand");
+  const open = controls.closest(".decision-open");
   return chatGeometry({ ...chatBox(chat), editor: {
     hand: row.getBoundingClientRect(), first: row === chat.querySelector("[data-row-key]"), stepBottom,
     question: row.querySelector(".chat-hand-body").getBoundingClientRect(),
     controls: controls.getBoundingClientRect(),
-    editorFoot: controls.closest(".decision-open").getBoundingClientRect().bottom,
+    editorFoot: (phoneMedia()?.matches ? row : open).getBoundingClientRect().bottom,
     // Use the same fractional border box as controls. offsetHeight rounds
     // before subtraction and can grow the cap by 1 px on the next render.
     noteOffsetHeight: note?.getBoundingClientRect().height,

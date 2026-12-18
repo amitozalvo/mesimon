@@ -67634,3 +67634,51 @@ request. Even with traffic, recover after twenty seconds if a request never
 completes. Thirty seconds kept the camera return waiting too long when its
 snapshot was lost while transcript polls succeeded (`tierFlow`). A real close
 still retries immediately on a stable connection. No write is replayed.
+## Phone hands: a hand is a card (T-1930, 2026-12-18)
+
+Slice 5 of 21 of the Remote Control redesign (T-1890, points 1 and 3 of the approved `redesign-v2b`
+prototype), folding in T-1905 (`Clarify…` cursor focus):
+
+- **Card & unfolding (`web/mesophon/transcript.js`, `web/mesophon/dialogs.js`, `web/mesophon/style.css`
+  Slice 5 block; 288 net product lines, 345 insertions / 57 deletions).** Under `@media (max-width:
+  700px)`, an open hand (`row.up`) renders as a raised `--s2` card (`border-radius: var(--r-group)`,
+  `box-shadow: 0 0 0 1px var(--line2), 0 10px 26px rgba(0, 0, 0, 0.16)`, `border-inline-start: 0`,
+  `16×16` `--attn` hand glyph, `" · renewed"` when `revision > 1 && !hand.review`, and `"1 of N"` when
+  more than one open waiting hand stands on the ticket else the timestamp), while closed/settled hands
+  collapse to quiet `--s1` rows with a `2px solid var(--line2)` `.hand-receipt` bar and zero buttons.
+  Phone hands pre-fetch `hand_detail` passively (without `showHand`'s scroll/focus jump) and read
+  `hand_text` (`hand_text_v1`) for `why`, foldable Markdown `detail` (`More` / `Less`), and step
+  `command` (`.hand-code` on `--bg2` with LTR `overflow-x: auto` and `Copy` / `Copied`). Decision
+  options stack as single-column `>= 48 px` `--bg` rows with a `20×20` radio ring, `recommended`
+  tag, and full-width `--attn` `Send answer` pill; step hands offer primary `--attn` `I’ve done it`
+  (direct send with any unfolded note) and `Reply…` (unfolding in place with `Send reply` + `Back`);
+  `Add a note` and `Clarify…` unfold in place, with `Clarify…` and step `Reply…` focusing their
+  textarea on open (and `ProposalFooter` in `dialogs.js` focusing `Ask <provider>` on `Clarify…`).
+  `Lower` renders only when `store.canLowerHand(ticket, hand)` holds (plain hands only, never live
+  decisions, steps, or proposals). Guarded `ONLY` in `ci/phone-walk/walk.mjs` (`+2/-1` lines) on
+  `!process.argv.includes("--flows")` so `--profiles 3g --flows hand` runs rather than skipping `hand`
+  outside `4g`. Desktop and tablet hand layouts stay unchanged.
+- **Refuted.** Unfolding forge-reviewed hands (`status === "open"`, `hand.review` set) via passive
+  `hand_detail`: the host requires explicit `review_hand`, so `review = reviewStatus || !!hand.review`
+  preserves explicit `Answer` / `Resend…` / `Edit answer` / `Cancel` / `See the target` openers.
+  Allowing browser default `mousedown` focus on `.decision-radio` inside tall 9-option phone cards:
+  focused `<input type="radio">` before `click`, firing `focusin` -> `holdDecision` and scrolling
+  Option 1 away mid-tap on Chromium; `e.preventDefault()` on `.decision-radio` `onMouseDown` lets
+  `onChange` focus on `click` without moving the card. Leaving bare `Home` / `End` keys unhandled in
+  `.decision-open` textareas on macOS Blink: mapped `End` to `ScrollToEndOfDocument`, launching a
+  250 ms smooth scroll on `#chat` across unfolded sibling cards; handling unmodified `Home` / `End`
+  caret placement and calling `keep(node, entry.handPin)` + `store.chatScrolled(node)` after
+  `holdDecision` keeps the card at `0 px` drift while typing and when live replies land. Skipping
+  `noteRoom` for unfocused `LineField`s broke keyboard-up height recalculation after blur/refocus in
+  `editorStillWalk`; reverted in favor of prototype-matching `.hand-note` / `.hand-actions` vertical
+  spacing (`15px` / `14px`) and `:root[data-keyboard="up"]` `.hand-write` compaction so `Clarify…` and
+  `Send question` fit together at `320×280`.
+- **Checks.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`354/354`);
+  `node --test ci/phone-walk/shaper.test.mjs` (`6/6`); full `168/168` `web/mesophon/ux.test.js` matrix
+  across Chromium and WebKit × desktop/tablet/phone with the 15-theme sweep on all 6 cells (`98/98`
+  desktop + tablet unchanged, `70/70` phone including `slice5CardWalk` at `393×851` and `320×568`;
+  one 6-cell parallel WebKit phone `handFadeWalk` programmatic-scroll race fixed deterministically by
+  dispatching `scroll` after `scrollTop` restore and re-verified `70/70` across all phone flows on
+  both engines); `ci/phone-walk/run.sh walk --profiles 3g --flows hand` green on Chromium (`393×851`)
+  and WebKit (`390×844`) against the real sandbox relay and daemon; 13 side-by-side Built vs Prototype
+  Walk frames at `393×851` and `320×568` (`review-artifacts/T-1930/`).

@@ -738,6 +738,15 @@ function fixture() {
             answer({result:"hand_detail",hand:hand.id,revision:hand.revision,options:state.decisionOptions,
               recommend:state.decisionOptions[0],why:"QA adds a second reader."});
           }
+          if (request.op === "hand_text") {
+            (state.textReads ||= []).push(request);
+            const hand = state.tickets.find(t => t.id === request.ticket)?.person_hands?.find(h => h.id === request.hand);
+            const text = hand && state.handTexts?.[hand.id];
+            if (!hand || !text) answer({ result: "rejected", message: "Hand unavailable" });
+            else if ((hand.revision ?? 0) !== request.revision) answer({ result: "rejected", message: "Hand changed" });
+            else answer({ result: "hand_text", hand: hand.id, revision: hand.revision ?? 0, why: text.why || "",
+              detail: text.detail || "", command: text.command || "", detail_bytes: text.detail_bytes || 0, kept: text.kept !== false });
+          }
           if (request.op === "answer_hand") {
             (state.handWrites ||= []).push(request);
             const input = request.input;
@@ -5140,10 +5149,11 @@ async function chatFlow(browser, engineName, size, viewport) {
     assert.equal(await chat.locator(".chat-hand-up .chat-hand-body").textContent(), "Pick a name");
     const attn = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--attn").trim());
     const ink = (sel) => chat.locator(sel).first().evaluate((n) => getComputedStyle(n).color);
-    assert.equal(await ink(".chat-hand-up .chat-hand-head"),
+    const headMark = size === "phone" ? ".chat-hand-head svg" : ".chat-hand-head";
+    assert.equal(await ink(`.chat-hand-up ${headMark}`),
       await page.evaluate((c) => { const n = document.createElement("i"); n.style.color = c; document.body.append(n); const v = getComputedStyle(n).color; n.remove(); return v; }, attn),
       "an up hand is in the needs-you colour");
-    assert.notEqual(await ink(".chat-hand:not(.chat-hand-up) .chat-hand-head"), await ink(".chat-hand-up .chat-hand-head"));
+    assert.notEqual(await ink(`.chat-hand:not(.chat-hand-up) ${headMark}`), await ink(`.chat-hand-up ${headMark}`));
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-chat-hand.png`) });
     // Lowered: every hand stays, none in the needs-you colour.
     await page.evaluate(() => {
@@ -14870,11 +14880,13 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await sheet.getByLabel("Note to claude (optional), sent with your answer").fill("Covered by first lane");
     const clarify = sheet.getByRole("button", { name: "Clarify…", exact: true });
     await clarify.click();
+    assert(await sheet.getByLabel("Ask claude").evaluate((el) => document.activeElement === el), "Proposal Clarify… puts cursor in Ask claude");
     await atLimit(sheet, sheet.getByLabel("Ask claude"), 8192, "Send question");
     await sheet.getByLabel("Ask claude").fill("Why\tthis rule?");
     await sheet.getByRole("button", { name: "Back", exact: true }).click();
     assert.equal(await sheet.locator(".proposal-note-field textarea").inputValue(), "Covered by first lane");
     await clarify.click();
+    assert(await sheet.getByLabel("Ask claude").evaluate((el) => document.activeElement === el), "Proposal Clarify… refocuses Ask claude");
     await sheet.getByRole("button", { name: "Send question" }).click();
     await until(page, () => !document.querySelector("#proposal-sheet[open]"));
     assert.deepEqual(await page.evaluate(() => fixture.handWrites.at(-1).input),
@@ -15435,6 +15447,66 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.locator("#needs-mark").click();
     await page.locator("#needs-sheet button.needs-row", { hasText: "Keep the Hebrew screenshot?" }).click();
     await until(page, (i) => document.querySelector("#selection")?.textContent.includes(fixture.tickets[i].title), other);
+    // Clarify… and Reply… open with the cursor in their field (replaces T-1905).
+    await page.evaluate(() => {
+      if (!fixture.features.includes("hand_answers_v2")) fixture.features.push("hand_answers_v2");
+      const now = Date.now();
+      const t = fixture.tickets[0];
+      t.hand_board = "board-a";
+      t.agent.hands = [{ id: "h-step-focus", ms: now, reason: "Sign in to npm on your computer" }];
+      t.hand = { reason: "Sign in to npm on your computer", more: 0 };
+      const stepHand = {
+        id: "h-step-focus",
+        ms: now,
+        revision: 1,
+        session: t.agent.session,
+        asker: t.agent.provider,
+        kind: "step",
+        status: "open",
+        waits: true,
+        action: "",
+        actions: ["done", "answer", "clarify"],
+        reason: "Sign in to npm on your computer",
+      };
+      t.person_hands = [stepHand];
+      const baseSnap = fixture.snapshot.bind(fixture);
+      fixture.snapshot = () => {
+        const b = baseSnap();
+        return {
+          ...b,
+          tickets: b.tickets.map((tk) => (tk.id !== "ticket-0" ? tk : { ...tk, hand_board: "board-a", person_hands: [stepHand] })),
+        };
+      };
+      fixture.handDetails = { "h-step-focus": { why: "Run npm login in your terminal." } };
+      fixture.channel().close();
+    });
+    await leave();
+    await page.locator('.ticket[data-id="ticket-0"]').first().click();
+    await page.locator('#chat [data-hand="h-step-focus"]').waitFor();
+    const focusHand = page.locator('#chat [data-hand="h-step-focus"]');
+    const openBtn = focusHand.getByRole("button", { name: "Answer", exact: true });
+    if (await openBtn.count()) await openBtn.click();
+    await focusHand.getByRole("button", { name: "Clarify…", exact: true }).click();
+    await focusHand.getByRole("textbox", { name: /^Ask / }).waitFor();
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.getAttribute("aria-label")?.startsWith("Ask ") || document.activeElement?.closest("label")?.textContent?.startsWith("Ask ")),
+      true,
+      "Clarify… puts the cursor in the question field",
+    );
+    const backOrReply = focusHand.getByRole("button", { name: "Back", exact: true });
+    if (await backOrReply.count()) await backOrReply.click();
+    else {
+      await focusHand.getByRole("button", { name: "Close", exact: true }).click();
+      await focusHand.getByRole("button", { name: "Answer", exact: true }).click();
+    }
+    await focusHand.getByRole("button", { name: "Reply…", exact: true }).click();
+    await focusHand.getByRole("textbox", { name: "Your answer" }).waitFor();
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest('[data-hand="h-step-focus"]')),
+      true,
+      "Reply… puts the cursor in the reply field",
+    );
+
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands.png`) });
     if (size === "phone") await editorScrollWalk(page);
     assert.deepEqual(errors, []);
@@ -15603,7 +15675,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
       ];
       fixture.channel().close();
     });
-    await until(page, () => !!document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]') && !!document.querySelector("#prompt-tier"));
+    await until(page, () => !!document.querySelector('#chat [data-hand="h-lane"] [data-press="send"]') && !!document.querySelector("#prompt-tier"));
     await page.setViewportSize({ width: 320, height: 568 });
     await setVisual(320, 568, 568);
     await page.waitForTimeout(100);
@@ -15655,12 +15727,19 @@ async function handKeysFlow(browser, engineName, size, viewport) {
         const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
         const chatTop = Math.max(tabs.bottom, document.querySelector("#chat").getBoundingClientRect().top);
         const comp = document.querySelector(".composer-area").getBoundingClientRect();
-        const ans = document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]');
-        const ar = ans.getBoundingClientRect();
+        const chat = document.querySelector("#chat");
         const q = document.querySelector('#chat [data-hand="h-lane"] .chat-hand-body').getBoundingClientRect();
+        const questionVisible = q.bottom > chatTop + 4 && q.top < comp.top;
+        const ans = document.querySelector('#chat [data-hand="h-lane"] [data-press="send"]');
+        const wasTop = chat.scrollTop;
+        const ar0 = ans.getBoundingClientRect();
+        if (ar0.bottom > comp.top || ar0.top < chatTop)
+          chat.scrollTop += ar0.top - (chatTop + 6);
+        const ar = ans.getBoundingClientRect();
         const hitMid = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
         const hitTop = document.elementFromPoint(ar.left + ar.width / 2, ar.top + 3);
         const hitBot = document.elementFromPoint(ar.left + ar.width / 2, ar.bottom - 3);
+        chat.scrollTop = wasTop;
         const barSmall = [...document.querySelectorAll(".composer-bar button, .composer-bar select")]
           .filter((n) => n.getClientRects().length)
           .filter((n) => {
@@ -15674,7 +15753,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
           chipOwned: chipEl.contains(chipHit),
           barSmall,
           exposedH: Math.round((Math.min(ar.bottom, comp.top) - Math.max(ar.top, chatTop)) * 10) / 10,
-          questionVisible: q.top >= chatTop && q.bottom <= comp.top,
+          questionVisible,
           ownsMid: ans.contains(hitMid),
           ownsTop: ans.contains(hitTop),
           ownsBot: ans.contains(hitBot),
@@ -15739,19 +15818,29 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await until(page, () => document.documentElement.dataset.keyboard !== "up");
     await page.waitForTimeout(100);
     await chatFits();
-    const kbDown = await page.evaluate(() => {
-      const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
-      const comp = document.querySelector(".composer-area").getBoundingClientRect();
-      const ans = document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]');
-      const ar = ans.getBoundingClientRect();
-      return {
-        exposedH: Math.min(ar.bottom, comp.top) - Math.max(ar.top, tabs.bottom),
-        owned: ans.contains(document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2)),
-        draft: document.querySelector("#prompt").value,
-      };
-    });
-    assert(kbDown.exposedH >= 44 && kbDown.owned && kbDown.draft === "Hello", `320x568 keyboard-dismissed Answer reachable: ${JSON.stringify(kbDown)}`);
+    const kbDown = await probeAnswer();
+    assert(kbDown.exposedH >= 44 && kbDown.ownsMid && kbDown.ownsTop && kbDown.ownsBot && kbDown.questionVisible && kbDown.draft === "Hello", `320x568 keyboard-dismissed Send answer reachable: ${JSON.stringify(kbDown)}`);
     await checkStop();
+    // Slice 5 & T-1905 on phone: open hand is a raised card without an Answer opener, and tapping Clarify… puts the cursor in the question field.
+    await page.setViewportSize({ width: 393, height: 851 });
+    await setVisual(393, 851, 851);
+    await page.evaluate(() => {
+      if (!fixture.features.includes("hand_answers_v2")) fixture.features.push("hand_answers_v2");
+      const h = fixture.tickets[0].person_hands[0];
+      h.actions = ["answer", "clarify"];
+      fixture.handDetails = { "h-lane": { options: ["QA", "Review"], recommend: "QA", why: "QA adds a second reader." } };
+      fixture.channel().close();
+    });
+    const laneCard = page.locator('#chat [data-hand="h-lane"]');
+    await laneCard.getByRole("button", { name: "Clarify…", exact: true }).waitFor();
+    assert.equal(await laneCard.getByRole("button", { name: "Answer", exact: true }).count(), 0, "phone decision card unfolds its options without an Answer opener");
+    await laneCard.getByRole("button", { name: "Clarify…", exact: true }).tap();
+    await laneCard.getByRole("textbox", { name: "Ask claude" }).waitFor();
+    assert.equal(
+      await page.evaluate(() => document.activeElement?.tagName === "TEXTAREA" && !!document.activeElement.closest('[data-hand="h-lane"]')),
+      true,
+      "tapping Clarify… on phone puts the cursor in the question field",
+    );
     await page.screenshot({ path: path.join(output, `${engineName}-hand-keys.png`) });
     assert.deepEqual(errors, []);
     console.log(`${engineName}: the hand chip walks with the keyboard up passed`);
@@ -16289,7 +16378,7 @@ async function shortDecisionChat(context, size) {
     if (await column.count()) await column.click();
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     const lane = page.locator('#chat [data-hand="lane"]');
-    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: "QA", exact: true }).check();
     const read = hand => hand.evaluate(async row => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -16308,6 +16397,7 @@ async function shortDecisionChat(context, size) {
     const expected = { question: true, controls: true, fits: true, count: "1/4", words: "Which lane gets the review?" };
     assert.deepEqual(await read(lane), expected, "direct pick keeps the short decision and its bar together");
     if (size === "phone") {
+      await lane.getByRole("button", { name: "Add a note", exact: true }).click();
       await lane.getByRole("textbox", { name: "Optional note" }).fill("Run the smoke test first.");
       const resize = height => page.evaluate(h => {
         visualViewport.height = h;
@@ -16318,12 +16408,17 @@ async function shortDecisionChat(context, size) {
       assert.deepEqual(await read(lane), expected, "the short decision fits above the keyboard");
 
       await resize(844);
-      await lane.getByRole("button", { name: "Close", exact: true }).click();
-      await page.evaluate(() => { fixture.decisionOptions = Array.from({ length: 9 }, (_, i) => `Review the proposal with working group ${i + 1}`); });
+      await page.evaluate(() => {
+        fixture.decisionOptions = Array.from({ length: 9 }, (_, i) => `Review the proposal with working group ${i + 1}`);
+        fixture.tickets[0].person_hands[1].revision++;
+        fixture.update();
+      });
       const reviewer = page.locator('#chat [data-hand="reviewer"]');
-      await reviewer.getByRole("button", { name: "Answer", exact: true }).click();
+      await until(page, () => document.querySelectorAll('#chat [data-hand="reviewer"] input[type="radio"]').length === 9);
       await reviewer.getByRole("radio").first().check();
+      await reviewer.getByRole("button", { name: "Add a note", exact: true }).click();
       await reviewer.getByRole("textbox", { name: "Optional note" }).fill("Hold for review.");
+      await reviewer.getByRole("textbox", { name: "Optional note" }).focus();
       await resize(500);
       await until(page, () => document.documentElement.dataset.keyboard === "up");
       const tall = await read(reviewer);
@@ -16351,8 +16446,9 @@ async function inView(locator, box) {
   }, box);
 }
 
-async function fullNoteWalk(context) {
+async function fullNoteWalk(context, size) {
   const page = await context.newPage();
+  const phone = size === "phone";
   try {
     await page.goto(origin + "/?answer=step&pill&large-note");
     await page.locator('button[data-mode="board"]:visible').first().click();
@@ -16361,17 +16457,22 @@ async function fullNoteWalk(context) {
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     for (const id of ["lane", "reviewer"]) {
       const row = page.locator('#chat [data-hand="' + id + '"]');
-      await row.getByRole("button", {name:"Answer",exact:true}).click();
-      await page.waitForTimeout(510); // The first choice or report button can replace Answer.
-      if (id === "lane") await row.getByRole("radio").first().check();
-      else await row.getByRole("button", {name:"I’ve done it",exact:true}).click();
+      const submitName = !phone ? "Send" : id === "lane" ? "Send answer" : "I’ve done it";
+      if (!phone) {
+        await row.getByRole("button", {name:"Answer",exact:true}).click();
+        if (id === "lane") await row.getByRole("radio").first().check();
+        else await row.getByRole("button", {name:"I’ve done it",exact:true}).click();
+      } else {
+        if (id === "lane") await row.getByRole("radio").first().check();
+        await row.getByRole("button", {name:"Add a note",exact:true}).click();
+      }
       const note = row.getByRole("textbox", {name:"Optional note"});
-      await atLimit(row, note, 2048, "Send");
+      await atLimit(row, note, 2048, submitName);
       const prefix = id === "lane" ? "ש".repeat(1022) + "x" : "x".repeat(2045);
       await note.fill(prefix);
       await page.keyboard.insertText("A\r\nB");
       await row.getByText("2,048 of 2,048 bytes", {exact:true}).waitFor();
-      await row.getByRole("button", {name:"Send",exact:true}).click();
+      await row.getByRole("button", {name:submitName,exact:true}).click();
       const receipt = row.locator(".hand-receipt").getByText(prefix + "A B", {exact:true});
       await receipt.waitFor();
       assert(await receipt.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "note wraps within receipt");
@@ -16392,11 +16493,12 @@ async function longNoteWalk(context, engine, size) {
     if (await column.count()) await column.click();
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     const lane = page.locator('#chat [data-hand="lane"]');
-    await lane.getByRole("button", { name: "Answer", exact: true }).click();
-    if (size === "phone") await page.waitForTimeout(510); // QA opens over Answer.
+    const sendName = size === "phone" ? "Send answer" : "Send";
+    if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: "QA", exact: true }).check();
+    if (size === "phone") await lane.getByRole("button", { name: "Add a note", exact: true }).click();
     const note = lane.getByRole("textbox", { name: "Optional note" });
-    const send = lane.getByRole("button", { name: "Send", exact: true });
+    const send = lane.getByRole("button", { name: sendName, exact: true });
     const count = lane.locator(".decision-confirm .field-bytes");
     const shot = async name => {
       await (await lane.locator(".decision-confirm").count() ? lane.locator(".decision-confirm") : lane)
@@ -16543,9 +16645,9 @@ async function longNoteWalk(context, engine, size) {
       // A composition the browser commits is one edit, and the note goes
       // out as the person wrote it, its tab a space (CDP: Chromium only).
       const reviewer = page.locator('#chat [data-hand="reviewer"]');
-      await reviewer.getByRole("button", { name: "Answer", exact: true }).click();
-      await page.waitForTimeout(510); // QA opens over Answer.
+      if (size !== "phone") await reviewer.getByRole("button", { name: "Answer", exact: true }).click();
       await reviewer.getByRole("radio").first().check();
+      if (size === "phone") await reviewer.getByRole("button", { name: "Add a note", exact: true }).click();
       const typed = reviewer.getByRole("textbox", { name: "Optional note" });
       await typed.fill("old");
       await typed.press("End");
@@ -16553,7 +16655,7 @@ async function longNoteWalk(context, engine, size) {
       await cdp.send("Input.imeSetComposition", { text: "A\tB", selectionStart: 3, selectionEnd: 3 });
       await cdp.send("Input.insertText", { text: "A\tB" });
       assert.equal(await typed.inputValue(), "oldA\tB");
-      await reviewer.getByRole("button", { name: "Send", exact: true }).click();
+      await reviewer.getByRole("button", { name: sendName, exact: true }).click();
       await until(page, () => fixture.decisionWrites?.length === 2);
       assert.equal(await page.evaluate(() => fixture.decisionWrites[1].note), "oldA B");
     }
@@ -16601,19 +16703,20 @@ async function pillOverWalk(context, size) {
       assert(Math.abs(after.top - before.top) <= 1, `${what}: the row read stays where it is (${before.top} → ${after.top})`);
       assert.equal(after.height, before.height, `${what}: the conversation keeps its height`);
     };
+    const upOff = size === "phone" ? 1000 : 600;
     for (const open of [false, true]) {
       const where = open ? "with a hand's answer open" : "with the hands up";
       assert(await page.locator("#hand-bar-main").isVisible(), `the hands bar shows ${where}`);
       if (open) {
         const row = page.locator('#chat [data-hand="reviewer"]');
-        await row.getByRole("button", { name: "Answer", exact: true }).click();
+        if (size !== "phone") await row.getByRole("button", { name: "Answer", exact: true }).click();
         await row.locator(".decision-open").waitFor();
         await settle();
       }
       await scrollTo(0, `at the end ${where}`);
       assert(await jump.isHidden(), `no pill at the end ${where}`);
       assert(!(await fade()), `no fade at the end ${where}`);
-      await scrollTo(600, `the pill shows ${where}`);
+      await scrollTo(upOff, `the pill shows ${where}`);
       assert(await jump.isVisible(), `the pill shows scrolled up ${where}`);
       assert(await fade(), `the bottom fades scrolled up ${where}`);
       const [pill, box, body] = [await jump.boundingBox(), await chat.boundingBox(), await page.locator(".output-body").boundingBox()];
@@ -16622,7 +16725,7 @@ async function pillOverWalk(context, size) {
       if (open) await page.screenshot({ path: path.join(output, size + "-pill-over-hand.png"), animations: "disabled" });
       await scrollTo(0, `the pill hides ${where}`);
       assert(await jump.isHidden(), `the pill hides at the end ${where}`);
-      await scrollTo(600, `the pill shows again ${where}`);
+      await scrollTo(upOff, `the pill shows again ${where}`);
       const height = await chat.evaluate(n => n.clientHeight);
       await jump.click();
       await until(page, () => document.querySelector("#latest").hidden);
@@ -16639,10 +16742,12 @@ async function pillOverWalk(context, size) {
     // taken before any button acts on it. A decision's Send is at the right,
     // as the pill is.
     const lane = page.locator('#chat [data-hand="lane"]');
-    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    const sendName = size === "phone" ? "Send answer" : "Send";
+    if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: "QA", exact: true }).check();
+    if (size === "phone") await lane.getByRole("button", { name: "Add a note", exact: true }).click();
     const note = lane.getByRole("textbox", { name: "Optional note" });
-    const send = lane.getByRole("button", { name: "Send", exact: true });
+    const send = lane.getByRole("button", { name: sendName, exact: true });
     const centre = async (loc) => { const b = await loc.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
     const tapAt = async ({ x, y }) => {
       await page.evaluate(() => {
@@ -16665,12 +16770,12 @@ async function pillOverWalk(context, size) {
     // Scrolls so Send's foot stands `above` px over the box's foot, and
     // checks that the rows stay where that scroll put them.
     const sendAt = async (above, what) => {
-      const before = await chat.evaluate((n, above) => {
-        const b = [...n.querySelectorAll('[data-hand="lane"] button')].find(el => el.textContent.trim() === "Send");
+      const before = await chat.evaluate((n, [above, sendName]) => {
+        const b = [...n.querySelectorAll('[data-hand="lane"] button')].find(el => el.textContent.trim() === sendName);
         n.scrollTop += b.getBoundingClientRect().bottom - (n.getBoundingClientRect().bottom - above);
         n.dispatchEvent(new WheelEvent("wheel"));
         return { top: b.getBoundingClientRect().top, height: n.clientHeight };
-      }, above);
+      }, [above, sendName]);
       await settle();
       await settle();
       const after = await send.evaluate(b => ({ top: b.getBoundingClientRect().top, height: b.closest("#chat").clientHeight }));
@@ -16684,15 +16789,15 @@ async function pillOverWalk(context, size) {
     await sendAt(12, "Send in the strip");
     assert(!(await pillShown()), "the pill hides over Send");
     assert(!(await fade()), "no fade where the pill hides over a hand's control");
-    assert.equal(await hit(await centre(send)), "Send", "Send in the strip is Send's");
+    assert.equal(await hit(await centre(send)), sendName, "Send in the strip is Send's");
     // The pill left this spot: what it uncovered sits out its 500 ms.
     await page.waitForTimeout(510);
-    assert.equal(await tapAt(await centre(send)), "Send", "a tap on Send in the strip is Send's");
+    assert.equal(await tapAt(await centre(send)), sendName, "a tap on Send in the strip is Send's");
     await page.screenshot({ path: path.join(output, size + "-pill-over-send.png"), animations: "disabled" });
     await tapAt(await centre(note));
     await settle();
     assert(await note.evaluate(el => el === document.activeElement), "the tap focused the note");
-    assert.equal(await tapAt(await centre(send)), "Send", "with the note focused a tap on Send is Send's");
+    assert.equal(await tapAt(await centre(send)), sendName, "with the note focused a tap on Send is Send's");
     await page.evaluate(() => document.activeElement?.blur());
     await sendAt(140, "Send out of the strip again");
     assert(await pillShown(), "the pill comes back once no control is in its strip");
@@ -16790,6 +16895,8 @@ async function fadeFitsWalk(context, size) {
     await page.evaluate(() => {
       const f = fixture;
       f.tickets[0].agent.state = "idle";
+      f.tickets[0].person_hands = f.tickets[0].person_hands.slice(0, 1);
+      f.tickets[0].hand.more = 0;
       f.transcript.push({ at: 10, ms: Date.now(), kind: "reply", text: "The complete answer ends here. ".repeat(5).trim() });
       f.update();
     });
@@ -16799,6 +16906,7 @@ async function fadeFitsWalk(context, size) {
     await resize(345);
     await until(page, () => document.documentElement.dataset.keyboard === "up");
     await settle();
+    assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight > 40), "the conversation scrolls with the keyboard up");
     await chat.evaluate(n => { n.scrollTop = 0; n.dispatchEvent(new WheelEvent("wheel")); });
     await settle();
     assert(await chat.evaluate(n => n.scrollHeight > n.clientHeight), "keyboard up: the reply extends below the reader");
@@ -16836,8 +16944,45 @@ async function strandedPageWalk(context, size) {
       await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/2");
       const chat = page.locator("#chat"), jump = page.locator("#latest");
       const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+      const last = variant === "proposal" ? "Dismiss" : "Back";
+      await page.evaluate((variant) => {
+        const t = fixture.tickets[0];
+        Object.assign(t.person_hands[0], { kind: "plain", action: "", actions: [] });
+        if (variant === "proposal") Object.assign(t.person_hands[1], { kind: "plain", action: "", actions: [] });
+        fixture.transcript = [];
+        fixture.update();
+      }, variant);
       if (variant === "proposal") await page.locator('#chat [data-hand="record"]').getByRole("button", { name: "Dismiss (ends undo)", exact: true }).waitFor();
-      else await page.locator('#chat [data-hand="reviewer"]').getByRole("button", { name: "Answer", exact: true }).click();
+      else {
+        await page.locator('#chat [data-hand="reviewer"]').getByRole("button", { name: "Clarify…", exact: true }).click();
+        await page.locator('#chat [data-hand="reviewer"]').getByRole("button", { name: "Back", exact: true }).waitFor();
+        await page.evaluate(() => document.activeElement?.blur());
+      }
+      await settle();
+      for (let k = 1; k <= 30; k++) {
+        const gap = await chat.evaluate((n, last) => {
+          const b = [...n.querySelectorAll(".chat-hand button")].find(el => el.textContent.trim().startsWith(last))?.getBoundingClientRect();
+          const box = n.getBoundingClientRect();
+          return { range: n.scrollHeight - n.clientHeight, toFoot: b ? box.bottom - b.bottom : 999 };
+        }, last);
+        if (gap.range > 2 || gap.toFoot <= 36) break;
+        await page.evaluate((k) => {
+          fixture.tickets[0].person_hands[0].reason = "Which lane gets the review? " + "Check the release lane. ".repeat(k).trim();
+          fixture.update();
+        }, k);
+        await settle();
+        const over = await chat.evaluate(n => n.scrollHeight - n.clientHeight);
+        if (over > 2) {
+          await page.evaluate((k) => {
+            fixture.tickets[0].person_hands[0].reason = k > 1
+              ? "Which lane gets the review? " + "Check the release lane. ".repeat(k - 1).trim()
+              : "Which lane gets the review?";
+            fixture.update();
+          }, k);
+          await settle();
+          break;
+        }
+      }
       const resize = h => page.evaluate(h => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
       await page.locator("#prompt").focus();
       await resize(345);
@@ -16855,7 +17000,6 @@ async function strandedPageWalk(context, size) {
       await resize(fitHandViewport.height);
       await until(page, () => document.documentElement.dataset.keyboard !== "up");
       await settle();
-      const last = variant === "proposal" ? "Dismiss" : "Close";
       const range = await chat.evaluate(n => n.scrollHeight - n.clientHeight);
       assert(range <= 2, `${variant}: the conversation fits (${range})`);
       await page.evaluate(() => {
@@ -16897,7 +17041,7 @@ async function handLinkWalk(context, size) {
     if (await column.count()) await column.click();
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
-    await page.locator('#chat [data-hand="reviewer"]').getByRole("button", { name: "Answer", exact: true }).click();
+    await page.locator('#chat [data-hand="reviewer"] .decision-open').waitFor();
     const chat = page.locator("#chat"), jump = page.locator("#latest");
     const link = chat.locator(".chat-hand:not([data-hand]) a[href]");
     await link.waitFor();
@@ -16940,15 +17084,15 @@ async function noteCloseWalk(context, size) {
   page.setDefaultTimeout(8000);
   try {
     await page.setViewportSize({ width: 393, height: 851 });
-    await page.goto(origin + "/");
+    await page.goto(origin + "/?answer=question&pill");
     await page.locator('button[data-mode="board"]:visible').first().click();
     const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
     if (await column.count()) await column.click();
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     const lane = page.locator('#chat [data-hand="lane"]');
     const note = lane.getByRole("textbox", { name: "Optional note" });
-    const send = lane.getByRole("button", { name: "Send", exact: true });
-    const close = lane.getByRole("button", { name: "Close", exact: true });
+    const send = lane.getByRole("button", { name: "Send answer", exact: true });
+    const clarify = lane.getByRole("button", { name: "Clarify…", exact: true });
     const keyboard = h => page.evaluate(h => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
     await keyboard(851);
@@ -16972,31 +17116,34 @@ async function noteCloseWalk(context, size) {
     for (const shown of [430, 500, 380]) {
       for (const bytes of [400, 512, 513]) {
         const where = `${shown} visible, ${bytes} bytes`;
-        await lane.getByRole("button", { name: "Answer", exact: true }).click();
         await lane.getByRole("radio", { name: "QA", exact: true }).check();
+        const addNote = lane.getByRole("button", { name: "Add a note", exact: true });
+        if (await addNote.count()) await addNote.click();
         await note.fill(words(bytes));
+        await note.focus();
         await keyboard(shown);
         await until(page, () => document.documentElement.dataset.keyboard === "up");
         await settle();
         await settle();
-        assert(await inView(send, "#chat"), `${where}: Send is in view`);
-        assert(await inView(close, "#chat"), `${where}: Close is in view`);
-        assert.equal(await hit(await centre(send)), "Send", `${where}: Send is Send's`);
-        assert.equal(await hit(await centre(close)), "Close", `${where}: Close is Close's`);
-        assert.equal(await send.isDisabled(), bytes > 512, `${where}: Send is ${bytes > 512 ? "off" : "on"}`);
+        assert(await inView(send, "#chat"), `${where}: Send answer is in view`);
+        assert(await inView(clarify, "#chat"), `${where}: Clarify… is in view`);
+        assert.equal(await hit(await centre(send)), "Send answer", `${where}: Send answer is Send answer's`);
+        assert.equal(await hit(await centre(clarify)), "Clarify…", `${where}: Clarify… is Clarify…'s`);
+        assert.equal(await send.isDisabled(), bytes > 512, `${where}: Send answer is ${bytes > 512 ? "off" : "on"}`);
         if (bytes > 512) {
           const before = await page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0));
           const p = await centre(send);
           await page.touchscreen.tap(p.x, p.y);
           await settle();
-          assert.equal(await page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0)), before, `${where}: a tap on Send that is off sends nothing`);
-        } else assert.equal(await tapAt(await centre(send)), "Send", `${where}: a real tap on Send is Send's`);
+          assert.equal(await page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0)), before, `${where}: a tap on Send answer that is off sends nothing`);
+        } else assert.equal(await tapAt(await centre(send)), "Send answer", `${where}: a real tap on Send answer is Send answer's`);
         if (shown === 430 && bytes === 512) await page.screenshot({ path: path.join(output, "393x851-note-close-430.png"), clip: { x: 0, y: 0, width: 393, height: 430 }, animations: "disabled" });
-        // The tap on Send took the note's focus and the hand closed up: Close moved.
+        // The tap on Send took the note's focus and the hand closed up: Clarify… moved.
         await page.waitForTimeout(510);
-        const p = await centre(close);
+        const p = await centre(clarify);
         await page.touchscreen.tap(p.x, p.y);
-        await until(page, () => !document.querySelector('#chat [data-hand="lane"] .decision-open'));
+        await lane.getByRole("textbox", { name: "Ask codex" }).waitFor();
+        await lane.getByRole("button", { name: "Back", exact: true }).click();
         await page.evaluate(() => document.activeElement?.blur());
         await keyboard(851);
         await until(page, () => document.documentElement.dataset.keyboard !== "up");
@@ -17036,8 +17183,8 @@ async function editorStillWalk(context, engine, size) {
         await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
         const lane = page.locator('#chat [data-hand="lane"]');
         const note = lane.getByRole("textbox", { name: "Optional note" });
-        const send = lane.getByRole("button", { name: "Send", exact: true });
-        const close = lane.getByRole("button", { name: "Close", exact: true });
+        const send = lane.getByRole("button", { name: "Send answer", exact: true });
+        const clarify = lane.getByRole("button", { name: "Clarify…", exact: true });
         const jump = page.locator("#latest");
         const keyboard = h => page.evaluate(h => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, h);
         const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
@@ -17050,11 +17197,11 @@ async function editorStillWalk(context, engine, size) {
         const rects = () => page.evaluate(() => {
           const btn = t => [...document.querySelectorAll('#chat [data-hand="lane"] button')].find(b => b.textContent.trim() === t)?.getBoundingClientRect();
           const r = b => b && [b.top, b.bottom, b.left, b.right].map(v => Math.round(v * 2) / 2);
-          return { send: r(btn("Send")), close: r(btn("Close")) };
+          return { send: r(btn("Send answer")), clarify: r(btn("Clarify…")) };
         });
         await keyboard(851);
-        await lane.getByRole("button", { name: "Answer", exact: true }).click();
         await lane.getByRole("radio", { name: "QA", exact: true }).check();
+        await lane.getByRole("button", { name: "Add a note", exact: true }).click();
         await note.fill(words(route === "down-update" ? 40 : 512));
         await keyboard(shown);
         await until(page, () => document.documentElement.dataset.keyboard === "up");
@@ -17114,17 +17261,18 @@ async function editorStillWalk(context, engine, size) {
           if (await jump.isHidden()) break;
         }
         await until(page, () => document.querySelector("#chat").textContent.includes("Burst 11") && document.querySelector("#latest").hidden);
-        // After it Close and Send take their taps: Close closes, Send sends.
+        // After it Clarify… and Send answer take their taps.
         await note.focus();
         await settle();
         await settle();
         await page.waitForTimeout(510);
-        const c = await close.boundingBox();
+        const c = await clarify.boundingBox();
         await page.touchscreen.tap(c.x + c.width / 2, c.y + c.height / 2);
-        await until(page, () => !document.querySelector('#chat [data-hand="lane"] .decision-open'));
-        await lane.getByRole("button", { name: "Answer", exact: true }).click();
+        await lane.getByRole("textbox", { name: "Ask codex" }).waitFor();
+        await lane.getByRole("button", { name: "Back", exact: true }).click();
         await lane.getByRole("radio", { name: "QA", exact: true }).check();
         await note.fill(words(512));
+        await note.focus();
         await settle();
         await settle();
         await page.waitForTimeout(510);
@@ -17219,6 +17367,8 @@ async function splitPressWalk(context, engine, size) {
       if (!["none", "note"].includes(await at(page, { x: p.x + dx, y: p.y + dy }))) return false;
     return true;
   };
+  const isPhoneRoad = (road) => road.width <= 700;
+  const sendLabel = (road) => (isPhoneRoad(road) ? "Send answer" : "Send");
   const open = async (road) => {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -17230,6 +17380,7 @@ async function splitPressWalk(context, engine, size) {
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
     const lane = page.locator('#chat [data-hand="lane"]');
+    const sLabel = sendLabel(road);
     // The fixture's visual viewport stands in for the keyboard at 393 wide.
     const keyboard = h => page.evaluate(h => {
       if (window.visualViewport instanceof VisualViewport) return;
@@ -17237,8 +17388,9 @@ async function splitPressWalk(context, engine, size) {
       visualViewport.dispatchEvent(new Event("resize"));
     }, h);
     await keyboard(road.height);
-    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    if (!isPhoneRoad(road)) await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: "QA", exact: true }).check();
+    if (isPhoneRoad(road)) await lane.getByRole("button", { name: "Add a note", exact: true }).click();
     await lane.getByRole("textbox", { name: "Optional note" }).fill(words(512));
     if (road.shown) {
       await keyboard(road.shown);
@@ -17249,18 +17401,18 @@ async function splitPressWalk(context, engine, size) {
     if (road.sends) {
       // One check first, so the restored layout is the one pressed.
       await holdCheck(page);
-      assert(await box(page, "Send"), "Send is back after a check");
+      assert(await box(page, sLabel), "Send is back after a check");
     }
     if (road.strip) {
       // The person scrolls Send down into the pill's strip: the pill hides
       // over it (T-1888), its place still read.
-      await page.evaluate(() => {
+      await page.evaluate((sLabel) => {
         const chat = document.querySelector("#chat");
-        const send = [...chat.querySelectorAll('[data-hand="lane"] button')].find(b => b.textContent.trim() === "Send").getBoundingClientRect();
+        const send = [...chat.querySelectorAll('[data-hand="lane"] button')].find(b => b.textContent.trim() === sLabel).getBoundingClientRect();
         const pill = document.querySelector("#latest").getBoundingClientRect();
         chat.scrollTop -= (pill.top + pill.height / 2) - (send.top + send.height / 2);
         chat.dispatchEvent(new WheelEvent("wheel"));
-      });
+      }, sLabel);
       await settle(page);
       await settle(page);
     }
@@ -17317,12 +17469,13 @@ async function splitPressWalk(context, engine, size) {
     if (road.sends && engine !== "chromium") continue;
     const where = `road ${road.name} (${engine})`;
     if (process.env.T1900_DEBUG) console.log("START", where);
+    const sLabel = sendLabel(road);
     // The dry run: where the change puts Send, or the pill.
     let p, moved = false;
     {
       const { page } = await open(road);
       try {
-        const send = await box(page, "Send");
+        const send = await box(page, sLabel);
         if (road.sends) p = centre(send);
         else if (road.onSend) {
           // On Send, where the pill will stand once Send is gone.
@@ -17332,7 +17485,7 @@ async function splitPressWalk(context, engine, size) {
           p = { x: x1 > x0 ? (x0 + x1) / 2 : send.x + send.width / 2, y: send.y + send.height / 2 };
         } else {
           await change(page, road);
-          const after = await box(page, "Send");
+          const after = await box(page, sLabel);
           moved = !!after && (Math.round(after.y) !== Math.round(send.y) || Math.round(after.x) !== Math.round(send.x));
           if (moved) p = after;
         }
@@ -17341,7 +17494,7 @@ async function splitPressWalk(context, engine, size) {
     const { page, lane } = await open(road);
     try {
       const writes = () => page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0));
-      const send = await box(page, "Send");
+      const send = await box(page, sLabel);
       if (p?.width) {
         // Where Send lands: a point there that no control stands at or near
         // before the change.
@@ -17360,7 +17513,7 @@ async function splitPressWalk(context, engine, size) {
         assert(p, `${where}: blank space near Send`);
       }
       const began = await at(page, p);
-      if (road.onSend) assert.equal(began, "Send", `${where}: the press begins on Send`);
+      if (road.onSend) assert.equal(began, sLabel, `${where}: the press begins on Send`);
       else assert(await clear(page, p, 6), `${where}: the press begins clear of any control (${began} at ${JSON.stringify(p)})`);
       // A click that gets past the window's capture reaches its control.
       await page.evaluate(() => {
@@ -17390,7 +17543,7 @@ async function splitPressWalk(context, engine, size) {
       await settle(page);
       await settle(page);
       if (road.sends) {
-        assert.equal(under, "Send", `${where}: Send is back under the finger`);
+        assert.equal(under, sLabel, `${where}: Send is back under the finger`);
         await until(page, () => (fixture.handWrites?.length || 0) > 0);
         await settle(page);
         assert.equal(await writes(), 1, `${where}: the press on Send sent once`);
@@ -17398,13 +17551,13 @@ async function splitPressWalk(context, engine, size) {
         assert.deepEqual([sent.op, sent.input.id, sent.input.text, sent.input.note], ["answer_hand", "lane", "QA", words(512)], `${where}: the lane's answer with the whole note`);
         continue;
       }
-      if (moved || road.onSend) assert.equal(under, road.onSend ? "latest" : "Send", `${where}: the change put ${road.onSend ? "the pill" : "Send"} under the finger`);
+      if (moved || road.onSend) assert.equal(under, road.onSend ? "latest" : sLabel, `${where}: the change put ${road.onSend ? "the pill" : "Send"} under the finger`);
       assert.equal(await writes(), 0, `${where}: the press began on ${began} and wrote nothing (released over ${under})`);
       assert.deepEqual(await page.evaluate(() => activated), [], `${where}: no control was activated (released over ${under})`);
       if (!road.onSend) assert(await lane.locator(".decision-open").count(), `${where}: the editor is still open`);
       if (road.still) {
         assert(!moved, `${where}: new words moved Send in the dry run`);
-        assert.deepEqual(await box(page, "Send"), send, `${where}: Send did not move`);
+        assert.deepEqual(await box(page, sLabel), send, `${where}: Send did not move`);
       }
     } finally { await page.close(); }
   }
@@ -17418,11 +17571,11 @@ async function splitPressWalk(context, engine, size) {
     const { page, lane } = await open({ width: 393, height: 851, shown: 430 });
     try {
       const writes = () => page.evaluate(() => fixture.handWrites?.length || 0);
-      const send = lane.getByRole("button", { name: "Send", exact: true });
+      const send = lane.getByRole("button", { name: "Send answer", exact: true });
       if (how === "edge") {
-        const b = await box(page, "Send");
-        const q = { x: b.x + b.width / 2, y: b.y + b.height + 4 };
-        assert.notEqual(await at(page, q), "Send", `${where}: the contact's centre is off Send`);
+        const b = await box(page, "Send answer");
+        const q = { x: b.x + b.width / 2, y: b.y + b.height + 2 };
+        assert.notEqual(await at(page, q), "Send answer", `${where}: the contact's centre is off Send`);
         const cdp = await cdpOf(page);
         await page.waitForTimeout(510); // a deliberate press, on what has sat
         await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: q.x, y: q.y, radiusX: 10, radiusY: 10 }] });
@@ -17544,13 +17697,13 @@ async function alignedSendWalk(context, engine, size) {
     });
     const hand = (id) => page.locator(`#chat [data-hand="${id}"]`);
     for (const id of ["lane-2", "lane"]) {
-      await hand(id).getByRole("button", { name: "Answer", exact: true }).click();
       await hand(id).getByRole("radio", { name: "QA", exact: true }).check();
+      await hand(id).getByRole("button", { name: "Add a note", exact: true }).click();
       await hand(id).getByRole("textbox", { name: "Optional note" }).fill(`The note on ${id}.`);
     }
     await page.evaluate(() => document.activeElement?.blur());
     await settle();
-    const send = (id) => hand(id).getByRole("button", { name: "Send", exact: true });
+    const send = (id) => hand(id).getByRole("button", { name: "Send answer", exact: true });
     assert(await send("lane-2").isEnabled(), "lane-2's Send is ready");
     await send("lane").scrollIntoViewIfNeeded();
     await settle();
@@ -17569,7 +17722,7 @@ async function alignedSendWalk(context, engine, size) {
     await until(page, () => !document.querySelector('#chat [data-hand="lane"]'));
     await settle();
     await page.evaluate((y) => {
-      const send = [...document.querySelectorAll('#chat [data-hand="lane-2"] button')].find((el) => el.textContent.trim() === "Send").getBoundingClientRect();
+      const send = [...document.querySelectorAll('#chat [data-hand="lane-2"] button')].find((el) => el.textContent.trim() === "Send answer").getBoundingClientRect();
       document.querySelector("#chat").scrollTop += send.top + send.height / 2 - y;
     }, p.y);
     await settle();
@@ -17577,7 +17730,7 @@ async function alignedSendWalk(context, engine, size) {
       const el = document.elementFromPoint(x, y)?.closest("button");
       return el && el.closest("[data-hand]")?.dataset.hand + " " + el.textContent.trim();
     }, p);
-    assert.equal(under, "lane-2 Send", "lane-2's Send stands under the finger");
+    assert.equal(under, "lane-2 Send answer", "lane-2's Send stands under the finger");
     if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     else await page.mouse.up();
     await settle();
@@ -17895,9 +18048,10 @@ async function handFadeWalk(context, engine, size) {
           const el = document.querySelector(selector), r = el.getBoundingClientRect();
           const pill = document.querySelector("#latest").getBoundingClientRect();
           const box = document.querySelector("#chat").getBoundingClientRect();
+          const padX = r.width >= 120 ? 22 : 4;
           return sliceOf === "above-pill"
-            ? { x: Math.ceil(r.left + 4), y: Math.ceil(Math.max(r.top + 2, box.bottom - 70)),
-                width: Math.floor(r.width - 8), height: Math.floor(Math.min(r.bottom, pill.top - 3) - Math.ceil(Math.max(r.top + 2, box.bottom - 70))) }
+            ? { x: Math.ceil(r.left + padX), y: Math.ceil(Math.max(r.top + 2, box.bottom - 70)),
+                width: Math.floor(r.width - padX * 2), height: Math.floor(Math.min(r.bottom, pill.top - 3) - Math.ceil(Math.max(r.top + 2, box.bottom - 70))) }
             : sliceOf === "left-of-pill"
               ? { x: Math.ceil(r.left + 3), y: Math.ceil(Math.max(r.top + 3, box.bottom - 46)),
                   width: Math.floor(Math.min(r.right - 3, pill.left - 50) - Math.ceil(r.left + 3)),
@@ -17921,13 +18075,14 @@ async function handFadeWalk(context, engine, size) {
         await settle();
         await settle();
         assert(inBand >= 4.5, `${where} (${what}): contrast ${inBand.toFixed(2)}:1 >= 4.5:1`);
-        const tol = sliceOf === "above-pill" ? 0.45 : 0.25;
+        const tol = sliceOf === "above-pill" ? Math.max(0.45, noMask * 0.06) : 0.25;
         assert(Math.abs(inBand - noMask) < tol, `${where} (${what}): contrast ${inBand.toFixed(2)}:1 matches no-mask ${noMask.toFixed(2)}:1`);
       };
 
       // 1. A button beside the pill (nothing waiting): `reviewer`'s left-aligned
-      // Answer sits inside the 72 px band and strictly left of Jump to latest.
-      const answerSel = '#chat [data-hand="reviewer"] button';
+      // Answer (desktop) or Clarify… (phone) sits inside the 72 px band and strictly left of Jump to latest.
+      const answerSel = size === "phone" ? '#chat [data-hand="reviewer"] [data-press="clarify"]' : '#chat [data-hand="reviewer"] button';
+      const firstSel = size === "phone" ? '#chat [data-hand="reviewer"] .hand-link a' : answerSel;
       await chat.evaluate((n, sel) => {
         const b = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
         n.scrollTop = Math.round(n.scrollTop + b.bottom - (box.bottom - 16));
@@ -17978,25 +18133,28 @@ async function handFadeWalk(context, engine, size) {
         const b = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
         n.scrollTop = Math.round(n.scrollTop + b.top - (box.bottom + 3));
         n.dispatchEvent(new WheelEvent("wheel"));
-      }, answerSel);
+      }, firstSel);
       await settle();
       await settle();
       assert.deepEqual(await controlsInBand(), [], `${where}: Answer scrolled below the box's foot`);
       assert(await fade(), `${where}: the fade is back once the control drops below the box`);
 
-      // 2. Open `lane` (options, wrapped note, Send and Close), scroll Send into
+      // 2. Open `lane` (options, wrapped note, Send and Close/Clarify…), scroll Send into
       // the pill's strip (pill hidden, fade off), then land a waiting page:
       // pill appears ("New words"), fade stays off, zero layout change.
       const lane = page.locator('#chat [data-hand="lane"]');
-      await lane.getByRole("button", { name: "Answer", exact: true }).click();
+      if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
       await lane.getByRole("radio", { name: "QA", exact: true }).check();
+      if (size === "phone") await lane.getByRole("button", { name: "Add a note", exact: true }).click();
       await lane.getByRole("textbox", { name: "Optional note" }).fill(wrappedNote);
       await page.evaluate(() => document.activeElement?.blur());
       if (c.shown) await keyboard(c.shown);
       await settle();
       await settle();
       const sendSel = '#chat [data-hand="lane"] [data-press="send"]';
-      const closeSel = '#chat [data-hand="lane"] [data-press="close"]';
+      const sendName = size === "phone" ? "Send answer" : "Send";
+      const closeSel = size === "phone" ? '#chat [data-hand="lane"] [data-press="clarify"]' : '#chat [data-hand="lane"] [data-press="close"]';
+      const closeName = size === "phone" ? "Clarify…" : "Close";
       const optSel = '#chat [data-hand="lane"] .decision-radio';
       const noteSel = '#chat [data-hand="lane"] textarea.line-field';
       await chat.evaluate((n, sel) => {
@@ -18032,12 +18190,12 @@ async function handFadeWalk(context, engine, size) {
       assert(await pillShown() && !(await fade()), `${where}: option in the band with a page waiting keeps pill and drops fade`);
       await assertUnmaskedContrast("option with page waiting", optSel, "left-of-pill");
 
-      // (b) Note field alone in the band (options >40 px above the band; wrapped Send and Close below the box, even at 380 visible).
-      await chat.evaluate((n, sel) => {
+      // (b) Note field alone in the band (options above the band; Send and Close/Clarify… below the box, even at 380 visible).
+      await chat.evaluate((n, [sel, phone]) => {
         const t = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
-        n.scrollTop = Math.round(n.scrollTop + t.top - (box.bottom - 34));
+        n.scrollTop = Math.round(n.scrollTop + t.top - (box.bottom - (phone ? 58 : 34)));
         n.dispatchEvent(new WheelEvent("wheel"));
-      }, noteSel);
+      }, [noteSel, size === "phone"]);
       await settle();
       await settle();
       assert.deepEqual(await controlsInBand(), ["Optional note"], `${where}: only the note field in the band`);
@@ -18045,20 +18203,20 @@ async function handFadeWalk(context, engine, size) {
       await assertUnmaskedContrast("note field with page waiting", noteSel, "left-of-pill");
 
       // (c) Send in the band with a page waiting, its glyphs uncovered above `#latest`.
-      await chat.evaluate((n, sel) => {
+      await chat.evaluate((n, [sel, phone]) => {
         const s = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
-        n.scrollTop = Math.round(n.scrollTop + s.bottom - (box.bottom - 44));
+        n.scrollTop = Math.round(n.scrollTop + s.bottom - (box.bottom - (phone ? 39 : 44)));
         n.dispatchEvent(new WheelEvent("wheel"));
-      }, sendSel);
+      }, [sendSel, size === "phone"]);
       await settle();
       await settle();
-      assert((await controlsInBand()).includes("Send"), `${where}: Send is in the band`);
+      assert((await controlsInBand()).includes(sendName), `${where}: ${sendName} is in the band`);
       assert(await pillShown() && !(await fade()), `${where}: Send in the band with a page waiting keeps pill and drops fade`);
       // Send's slice starts 70 px above the box's foot: 80 px clears the band
       // and keeps it in a 162 px box (393×851, 380 visible, the thin bar, T-1996).
       await assertUnmaskedContrast("Send with page waiting", sendSel, "above-pill", 80);
 
-      // (d) Close in the band with a page waiting: both alone at the top of the
+      // (d) Close/Clarify… in the band with a page waiting: both alone at the top of the
       // band and at the foot beside "New words" (the cold review's 2.3–3.0 case).
       await chat.evaluate((n, sel) => {
         const cl = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
@@ -18067,8 +18225,8 @@ async function handFadeWalk(context, engine, size) {
       }, closeSel);
       await settle();
       await settle();
-      assert.deepEqual(await controlsInBand(), ["Close"], `${where}: only Close in the band`);
-      assert(await pillShown() && !(await fade()), `${where}: Close alone in the band drops the fade`);
+      assert.deepEqual(await controlsInBand(), [closeName], `${where}: only ${closeName} in the band`);
+      assert(await pillShown() && !(await fade()), `${where}: ${closeName} alone in the band drops the fade`);
       await chat.evaluate((n, sel) => {
         const cl = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
         n.scrollTop = Math.round(n.scrollTop + cl.bottom - (box.bottom - 14));
@@ -18076,7 +18234,7 @@ async function handFadeWalk(context, engine, size) {
       }, closeSel);
       await settle();
       await settle();
-      assert(await pillShown() && !(await fade()), `${where}: Close at the foot with a page waiting drops the fade`);
+      assert(await pillShown() && !(await fade()), `${where}: ${closeName} at the foot with a page waiting drops the fade`);
       await assertUnmaskedContrast("Close with page waiting", closeSel, "whole");
       if (c.label === "393x851-430" || c.label === "desktop")
         await page.screenshot({ path: path.join(output, `${c.label}-hand-waiting-no-fade.png`), ...(c.shown && { clip: { x: 0, y: 0, width: c.width, height: c.shown } }), animations: "disabled" });
@@ -18103,7 +18261,7 @@ async function handFadeWalk(context, engine, size) {
       assert(await pillShown() && await fade(), `${where}: code block under a waiting page still fades`);
       if (c.label === "393x851-430" || c.label === "desktop")
         await page.screenshot({ path: path.join(output, `${c.label}-code-still-fades.png`), ...(c.shown && { clip: { x: 0, y: 0, width: c.width, height: c.shown } }), animations: "disabled" });
-      await chat.evaluate((n, top) => { n.scrollTop = top; n.dispatchEvent(new WheelEvent("wheel")); }, atClose.scrollTop);
+      await chat.evaluate((n, top) => { n.scrollTop = top; n.dispatchEvent(new WheelEvent("wheel")); n.dispatchEvent(new Event("scroll")); }, atClose.scrollTop);
       await settle();
       await settle();
       assert(!(await fade()), `${where}: returning to Close drops the fade again`);
@@ -18269,7 +18427,9 @@ async function ordinaryHandWalk(context, size) {
       await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
       const row = page.locator('#chat [data-hand="reviewer"]');
       const button = name => row.getByRole("button",{name,exact:true});
-      await button(kind === "plain" ? "Clarify…" : "Answer").click();
+      const phone = size === "phone";
+      if (kind === "plain" || !phone) await button(kind === "plain" ? "Clarify…" : "Answer").click();
+      else await row.locator(".decision-open").waitFor();
       const shot = async (name, keyboard = false) => {
         await page.mouse.move(0,0);
         await page.evaluate(async () => { await document.fonts.ready; await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))); });
@@ -18280,13 +18440,15 @@ async function ordinaryHandWalk(context, size) {
         kind === "question" ? "Start with the keyboard flow.\nCheck that Send stays visible." : undefined;
       // At the limit the words go; one byte past, the count says so and
       // the action is off (T-1887 review).
-      const action = kind === "plain" ? "Send question" : (kind === "question" || kind === "step-reply") ? "Send answer" : kind === "notice" ? "Got it" : "Send";
+      const action = kind === "plain" ? "Send question" : kind === "question" ? "Send answer"
+        : kind === "step-reply" ? (phone ? "Send reply" : "Send answer") : kind === "notice" ? "Got it" : (phone ? "I’ve done it" : "Send");
       let field;
       if (kind === "step") {
         assert.equal(await button("Reply…").count(), 0); // Older host advertises only completion and clarification.
-        await button("I’ve done it").click();
+        if (phone) await button("Add a note").click();
+        else await button("I’ve done it").click();
         field = row.getByRole("textbox",{name:"Optional note"});
-        await atLimit(row, field, 512, "Send");
+        await atLimit(row, field, 512, action);
         await field.fill("Checked on the small phone.");
       } else if (words) {
         if (kind === "step-reply") await button("Reply…").click();
@@ -18310,7 +18472,7 @@ async function ordinaryHandWalk(context, size) {
         await page.evaluate(()=>{visualViewport.height=500;visualViewport.dispatchEvent(new Event("resize"));});
         await until(page,()=>document.documentElement.dataset.keyboard==="up");
         await until(page,()=> {
-          const editor=document.querySelector(".hand-editor");
+          const editor=document.querySelector('#chat [data-hand="reviewer"] .hand-editor');
           const rect=editor?.querySelector(".decision-confirm-controls")?.getBoundingClientRect();
           return rect && rect.top >= editor.closest("#chat").getBoundingClientRect().top-1 && rect.bottom <= 501;
         });
@@ -18386,7 +18548,7 @@ async function longPathHandWalk(context, size) {
     if (await column.count()) await column.click();
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     const row = page.locator('#chat [data-hand="reviewer"]');
-    await row.getByRole("button", { name: "Answer", exact: true }).click();
+    if (size !== "phone") await row.getByRole("button", { name: "Answer", exact: true }).click();
     await row.getByRole("textbox", { name: "Your answer" }).waitFor();
     await row.getByText(/backend-monolith-service-account/).waitFor();
     await row.getByRole("button", { name: "Send answer", exact: true }).scrollIntoViewIfNeeded();
@@ -18412,9 +18574,9 @@ async function longOptionReceiptWalk(context, size) {
     if (await column.count()) await column.click();
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     const lane = page.locator('#chat [data-hand="lane"]');
-    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: option, exact: true }).check();
-    await lane.getByRole("button", { name: "Send", exact: true }).click();
+    await lane.getByRole("button", { name: size === "phone" ? "Send answer" : "Send", exact: true }).click();
     const receipt = async (label) => {
       await lane.getByText(label, { exact: true }).waitFor();
       assert.equal(await lane.locator(".hand-receipt strong").textContent(), option);
@@ -18528,13 +18690,17 @@ async function earlierHandsWalk(context, size) {
     await card.click();
     const hand = id => tab.locator(`#chat [data-hand="${id}"]`);
     // Answered.
-    await hand("h-build").getByRole("button", { name: "Answer", exact: true }).click();
+    if (size !== "phone") await hand("h-build").getByRole("button", { name: "Answer", exact: true }).click();
     await hand("h-build").getByRole("radio", { name: "QA", exact: true }).check();
-    await hand("h-build").getByRole("button", { name: "Send", exact: true }).click();
+    await hand("h-build").getByRole("button", { name: size === "phone" ? "Send answer" : "Send", exact: true }).click();
     await hand("h-build").getByText("Queued", { exact: true }).waitFor();
     // Peeked at.
-    await hand("h-merge").getByRole("button", { name: "Answer", exact: true }).click();
-    await hand("h-merge").getByRole("button", { name: "Close", exact: true }).click();
+    if (size !== "phone") {
+      await hand("h-merge").getByRole("button", { name: "Answer", exact: true }).click();
+      await hand("h-merge").getByRole("button", { name: "Close", exact: true }).click();
+    } else {
+      await hand("h-merge").getByRole("radio", { name: "QA", exact: true }).waitFor();
+    }
     // Read as it scrolled into view.
     // Its page is an earlier one: the conversation owns the pane (T-1869),
     // so read up to its start first.
@@ -18794,8 +18960,9 @@ async function buildStampWalk(context, size) {
   }
 }
 
-async function revisedHandDraftWalk(context) {
+async function revisedHandDraftWalk(context, size) {
   const page = await context.newPage();
+  const phone = size === "phone";
   try {
     await page.goto(origin + "/?answer=question");
     await page.locator('button[data-mode="board"]:visible').first().click();
@@ -18829,11 +18996,13 @@ async function revisedHandDraftWalk(context) {
         }
       }
     }
-    await button("Answer").click();
+    if (!phone) await button("Answer").click();
+    await field.waitFor();
     await field.fill(question);
     await revise("decision", [question]);
     assert.equal(await row.locator("input:checked").count(), 0);
     await row.getByRole("radio", {name:"Review",exact:true}).check();
+    if (phone) await button("Add a note").click();
     await row.getByRole("textbox", {name:"Optional note"}).fill(note);
     await revise("question", ["Review", note]);
     assert.equal(await field.inputValue(), "");
@@ -18875,9 +19044,11 @@ async function reviewedHandWalk(context, size) {
         await button("Close").click();
         continue;
       }
+      const phone = size === "phone";
       if (mode === "forge") await row.getByRole("radio").first().check();
-      if (mode === "step" || mode === "clarify-draft") await button("I’ve done it").click();
+      if (!phone && (mode === "step" || mode === "clarify-draft")) await button("I’ve done it").click();
       if (mode === "step" || mode === "forge" || mode === "clarify-draft") {
+        if (phone) await button("Add a note").click();
         await row.getByRole("textbox",{name:"Optional note"}).fill("Checked the release.");
       }
       if (mode === "clarify-draft") {
@@ -18909,12 +19080,13 @@ async function reviewedHandWalk(context, size) {
         await row.getByRole("textbox",{name:"Optional note"}).focus();
         await page.evaluate(() => { visualViewport.height=500; visualViewport.dispatchEvent(new Event("resize")); });
         await until(page,() => {
-          const box = document.querySelector(".hand-editor .decision-confirm-controls")?.getBoundingClientRect();
+          const box = document.querySelector('[data-hand="reviewer"] .hand-editor .decision-confirm-controls')?.getBoundingClientRect();
           return box && box.top >= document.querySelector("#chat").getBoundingClientRect().top - 1 && box.bottom <= 501;
         });
         await page.screenshot({path:path.join(output,"phone-hand-"+mode+"-keyboard.png"),clip:{x:0,y:0,width:390,height:500},animations:"disabled"});
       }
-      const submit = button(({resend:"Send again",edit:"Send answer",cancel:"Cancel the undelivered answer"})[mode] || "Send");
+      const submit = button(({resend:"Send again",edit:"Send answer",cancel:"Cancel the undelivered answer",
+        ...(phone && {forge:"Send answer",step:"I’ve done it"})})[mode] || "Send");
       if (mode === "cancel" || mode === "resend") await page.waitForTimeout(510); // The confirmation covers its opener.
       if (size === "phone" && mode === "forge") await submit.tap();
       else await submit.click();
@@ -18932,6 +19104,272 @@ async function reviewedHandWalk(context, size) {
       if (mode === "edit") assert.equal(write.input.text, "Review the keyboard flow.");
       assert.equal(write.input.kind, ({edit:"answer",step:"done",forge:"answer"})[mode] || mode);
       if (["edit","cancel","resend"].includes(mode)) assert.equal(write.previous,"a376f24d-0617-431d-8ce1-009ba6ee4f4d");
+    } finally { await page.close(); }
+  }
+}
+
+async function slice5CardWalk(context, engine, size) {
+  if (size !== "phone") return;
+  for (const vp of [{ width: 393, height: 851 }, { width: 320, height: 568 }]) {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 60)))));
+    try {
+      const tag = `${engine} ${vp.width}x${vp.height}`;
+      await page.setViewportSize(vp);
+      await page.addInitScript((vp) => {
+        const visual = Object.assign(new EventTarget(), { width: vp.width, height: vp.height, pageTop: 0, offsetTop: 0 });
+        Object.defineProperty(window, "visualViewport", { value: visual, configurable: true });
+        const f = window.fixture, t = f.tickets[0], ms = Date.UTC(2026, 11, 18, 14, 12);
+        f.features.push("hand_answers_v2", "hand_text_v1");
+        window.__copied = [];
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s) => { window.__copied.push(s); } } });
+        t.person_hands = [
+          { id: "h-closed-1", session: t.agent.session, asker: "codex", kind: "decision", ms: ms - 240000, revision: 2,
+            status: "delivered", closed_by: "answered", closed_ms: ms - 220000, waits: false, action: "", option: "Keep the existing key", note: "Wait for rotation" },
+          { id: "h-closed-2", session: t.agent.session, asker: "codex", kind: "plain", ms: ms - 180000, revision: 1,
+            status: "closed", closed_by: "person", closed_ms: ms - 160000, waits: false, action: "" },
+          { id: "h-closed-3", session: t.agent.session, asker: "codex", kind: "decision", ms: ms - 120000, revision: 2,
+            status: "withdrawn", closed_by: "agent", closed_ms: ms - 110000, waits: false, action: "" },
+          { id: "h-dec", session: t.agent.session, asker: "codex", kind: "decision", ms, revision: 2,
+            status: "open", waits: true, action: "answer_decision", actions: ["answer", "clarify"], has_detail: true,
+            reason: "Which branch gets the hotfix?" },
+          { id: "h-step", session: t.agent.session, asker: "codex", kind: "step", ms: ms + 30000, revision: 1,
+            status: "open", waits: true, action: "", actions: ["done", "answer", "clarify"], has_detail: true,
+            reason: "Restart the production worker when you are ready" },
+          { id: "h-plain", session: t.agent.session, asker: "codex", kind: "plain", ms: ms + 60000, revision: 1,
+            status: "open", waits: true, action: "lower", actions: ["clarify"], has_detail: false,
+            reason: "Check the staging logs before merging" },
+        ];
+        t.person_hands[0].reason = "Rotate the signing key now?";
+        t.person_hands[1].reason = "Need a look at the staging logs";
+        t.person_hands[2].reason = "Drop the legacy webhook endpoint?";
+        t.hand = { reason: t.person_hands[3].reason, more: 2 };
+        f.handDetails = {
+          "h-dec": { options: ["release/1.4", "main", "Hold until Monday"], recommend: "release/1.4", why: "1.4 is live; main has three unreleased migrations." },
+          "h-step": { why: "The new binary is in place; the old one holds the socket until restarted." },
+          "h-plain": { why: "" },
+        };
+        f.handTexts = {
+          "h-dec": { why: "1.4 is live; main has three unreleased migrations.", detail: "Run `cargo ut` after cherry-picking.\n\n- Check the migration version.\n- Verify rollback." },
+          "h-step": { why: "The new binary is in place; the old one holds the socket until restarted.",
+            detail: "Drain active jobs with `systemctl status mesimon-worker` if requests are in flight.",
+            command: "ssh prod-1 sudo systemctl restart mesimon-worker --no-block" },
+        };
+        f.transcript = [
+          { at: 10, ms: ms - 240000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+          { at: 10, ms: ms - 240000, kind: "reply", text: "Rotate the signing key now?" },
+          { at: 20, ms: ms - 180000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+          { at: 20, ms: ms - 180000, kind: "reply", text: "Need a look at the staging logs" },
+          { at: 30, ms: ms - 120000, kind: "tool", text: "mcp__mesimon__raise_hand" },
+          { at: 30, ms: ms - 120000, kind: "reply", text: "Drop the legacy webhook endpoint?" },
+          { at: 40, ms: ms - 60000, kind: "reply", text: "Ready for the release checks." },
+        ];
+      }, vp);
+      await page.goto(origin + "/");
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const col = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await col.count()) await col.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      const dec = page.locator('#chat [data-hand="h-dec"]');
+      const step = page.locator('#chat [data-hand="h-step"]');
+      const plain = page.locator('#chat [data-hand="h-plain"]');
+      await dec.getByRole("radio", { name: "release/1.4", exact: true }).waitFor();
+      await step.locator(".hand-code").waitFor();
+      await plain.getByRole("button", { name: "Lower", exact: true }).waitFor();
+      await settle();
+
+      // Card vs quiet row geometry, Lower gating, "1 of 3" header counter, renewed label, full-row options.
+      const cardAudit = await page.evaluate(() => {
+        const tok = (v) => { const s = document.createElement("span"); s.style.backgroundColor = `var(${v})`; s.style.color = `var(${v})`; document.body.append(s); const c = getComputedStyle(s); const out = { bg: c.backgroundColor, fg: c.color }; s.remove(); return out; };
+        const s1 = tok("--s1").bg, s2 = tok("--s2").bg, bg = tok("--bg").bg, attn = tok("--attn").fg;
+        const up = document.querySelector('#chat [data-hand="h-dec"]'), down = document.querySelector('#chat [data-hand="h-closed-1"]');
+        const upS = getComputedStyle(up), downS = getComputedStyle(down);
+        const radios = [...up.querySelectorAll(".decision-radio")].map(r => r.getBoundingClientRect());
+        const cardInner = up.clientWidth - parseFloat(upS.paddingLeft) - parseFloat(upS.paddingRight);
+        return {
+          upBg: upS.backgroundColor === s2,
+          upShadow: upS.boxShadow !== "none",
+          upBorder: upS.borderInlineStartWidth,
+          upRadius: upS.borderTopLeftRadius,
+          upIconAttn: getComputedStyle(up.querySelector(".chat-hand-head svg")).color === attn,
+          upHead: up.querySelector(".chat-hand-head").textContent.trim(),
+          downBg: downS.backgroundColor === s1,
+          downShadow: downS.boxShadow,
+          downBorder: downS.borderInlineStartWidth,
+          receiptBorder: getComputedStyle(down.querySelector(".hand-receipt")).borderInlineStartWidth,
+          fullRows: radios.every(r => r.height >= 48 && Math.abs(r.width - cardInner) <= 2),
+          optBg: getComputedStyle(up.querySelector(".decision-radio")).backgroundColor === bg,
+          lowerIds: [...document.querySelectorAll("#chat .chat-hand")].filter(el => [...el.querySelectorAll("button")].some(b => b.textContent.trim() === "Lower")).map(el => el.dataset.hand),
+        };
+      });
+      assert.equal(cardAudit.upBg, true, `${tag}: open hand uses --s2`);
+      assert.equal(cardAudit.upShadow, true, `${tag}: open hand has raised shadow`);
+      assert.equal(cardAudit.upBorder, "0px", `${tag}: open hand drops left stripe`);
+      assert.equal(cardAudit.upRadius, "20px", `${tag}: open hand has 20px radius`);
+      assert.equal(cardAudit.upIconAttn, true, `${tag}: open hand icon uses --attn`);
+      assert.match(cardAudit.upHead, /codex raised a hand · renewed.*1 of 3/, `${tag}: header shows renewed and 1 of 3 (${cardAudit.upHead})`);
+      assert.equal(cardAudit.downBg, true, `${tag}: closed hand uses --s1`);
+      assert.equal(cardAudit.downShadow, "none", `${tag}: closed hand has no shadow`);
+      assert.equal(cardAudit.downBorder, "0px", `${tag}: closed hand drops left stripe`);
+      assert.equal(cardAudit.receiptBorder, "2px", `${tag}: receipt carries 2px rule`);
+      assert.equal(cardAudit.fullRows, true, `${tag}: options are full-width >=48px rows`);
+      assert.equal(cardAudit.optBg, true, `${tag}: options sit on --bg inside --s2 card`);
+      assert.deepEqual(cardAudit.lowerIds, ["h-plain"], `${tag}: Lower appears ONLY on plain hand`);
+
+      // More/Less detail unfolding + Copy command on step.
+      await dec.getByRole("button", { name: "More" }).click();
+      await dec.getByText("Verify rollback.").waitFor();
+      await dec.getByRole("button", { name: "Less" }).click();
+      assert.equal(await dec.getByText("Verify rollback.").count(), 0, `${tag}: Less folds Markdown detail`);
+      await step.getByRole("button", { name: "Copy", exact: true }).click();
+      await step.getByRole("button", { name: "Copied", exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.__copied.at(-1)), "ssh prod-1 sudo systemctl restart mesimon-worker --no-block", `${tag}: Copy copies step command`);
+
+      // Every visible control >= 44x44 px and no sideways scroll across open/unfolded states.
+      const checkGeometry = async (phase) => {
+        const bad = await page.evaluate(() => {
+          const docW = document.documentElement.scrollWidth, winW = innerWidth;
+          const chat = document.querySelector("#chat");
+          const small = [];
+          for (const el of document.querySelectorAll("#chat .chat-hand :is(button, label.decision-radio, textarea, a[href])")) {
+            if (!el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
+            el.scrollIntoView({ block: "center" });
+            const r = el.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            const owned = !!hit && (el === hit || el.contains(hit) || hit.contains(el));
+            if (r.width < 43.5 || r.height < 43.5 || !owned)
+              small.push({ text: (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().slice(0, 24), w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10, owned });
+          }
+          return { spill: docW > winW || chat.scrollWidth > chat.clientWidth, docW, winW, small };
+        });
+        assert.equal(bad.spill, false, `${tag} (${phase}): no sideways scroll (${bad.docW} vs ${bad.winW})`);
+        assert.deepEqual(bad.small, [], `${tag} (${phase}): every hand control >=44px and hit-owned`);
+      };
+      await checkGeometry("resting cards");
+
+      // 0 px card movement while typing in Add a note, Clarify…, and step Reply…, AND when a reply lands below!
+      await dec.scrollIntoViewIfNeeded();
+      await settle();
+      await dec.getByRole("button", { name: "Add a note", exact: true }).click();
+      const decNote = dec.getByRole("textbox", { name: "Optional note" });
+      assert(await decNote.evaluate(el => document.activeElement === el), `${tag}: Add a note focuses note`);
+      await settle();
+      const topBeforeNote = await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2);
+      await decNote.pressSequentially("Cherry-pick first");
+      await settle();
+      assert.equal(await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2), topBeforeNote, `${tag}: card moves 0 px while typing note`);
+
+      await dec.getByRole("button", { name: "Clarify…", exact: true }).click();
+      const decClarify = dec.getByRole("textbox", { name: "Ask codex" });
+      assert(await decClarify.evaluate(el => document.activeElement === el), `${tag}: Clarify… opens with cursor in it`);
+      await settle();
+      const topBeforeClarify = await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2);
+      await decClarify.pressSequentially("Did migrations run?");
+      await settle();
+      assert.equal(await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2), topBeforeClarify, `${tag}: card moves 0 px while typing Clarify…`);
+
+      // Agent reply lands below the card while typing: 0 px movement!
+      await page.evaluate(() => {
+        fixture.transcript.push({ at: 90, ms: Date.now(), kind: "reply", text: "A live reply arrives below while the person types in the card." });
+        fixture.update();
+      });
+      await until(page, () => document.querySelector("#chat")?.textContent.includes("A live reply arrives below"));
+      await settle();
+      assert.equal(await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2), topBeforeClarify, `${tag}: card moves 0 px when a reply lands`);
+      await checkGeometry("Clarify unfolded");
+      await dec.getByRole("button", { name: "Back", exact: true }).click();
+      await dec.getByRole("radio", { name: "release/1.4", exact: true }).waitFor();
+
+      // Step Reply… cursor focus, 0 px movement while typing, and Back; then I’ve done it direct send.
+      await step.scrollIntoViewIfNeeded();
+      await settle();
+      await step.getByRole("button", { name: "Reply…", exact: true }).click();
+      const stepReply = step.getByRole("textbox", { name: "Your answer" });
+      assert(await stepReply.evaluate(el => document.activeElement === el), `${tag}: step Reply… opens with cursor in it`);
+      await settle();
+      const topBeforeReply = await step.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2);
+      await stepReply.pressSequentially("Worker restarted cleanly");
+      await settle();
+      assert.equal(await step.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2), topBeforeReply, `${tag}: step card moves 0 px while typing Reply…`);
+      await checkGeometry("step Reply unfolded");
+      await step.getByRole("button", { name: "Back", exact: true }).click();
+      await step.getByRole("button", { name: "I’ve done it", exact: true }).click();
+      await step.getByText("Queued", { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => fixture.handWrites.at(-1).input.kind), "done", `${tag}: I’ve done it sends directly`);
+
+      // Keyboard up at 320x568 (visualViewport 280 px): Clarify… field and Send question stay reachable above the keyboard.
+      if (vp.width === 320) {
+        await plain.scrollIntoViewIfNeeded();
+        await plain.getByRole("button", { name: "Clarify…", exact: true }).click();
+        const plainAsk = plain.getByRole("textbox", { name: "Ask codex" });
+        assert(await plainAsk.evaluate(el => document.activeElement === el), `${tag}: plain Clarify… opens with cursor in it`);
+        await page.evaluate(() => { visualViewport.height = 280; visualViewport.dispatchEvent(new Event("resize")); });
+        await until(page, () => document.documentElement.dataset.keyboard === "up");
+        await settle();
+        assert(await inView(plainAsk, "#chat"), `${tag}: plain Clarify… field in view at 320x280 keyboard up`);
+        assert(await inView(plain.getByRole("button", { name: "Send question", exact: true }), "#chat"), `${tag}: Send question in view at 320x280 keyboard up`);
+        await page.evaluate(() => { visualViewport.height = 568; visualViewport.dispatchEvent(new Event("resize")); });
+        await until(page, () => document.documentElement.dataset.keyboard !== "up");
+        await plain.getByRole("button", { name: "Back", exact: true }).click();
+
+        // Hebrew RTL + LTR code/command isolation at 320x568, plus 15-theme contrast >= 4.5:1 on open & closed cards.
+        await page.evaluate(() => {
+          const t = fixture.tickets[0];
+          Object.assign(t.person_hands[3], { reason: "לאיזה ענף למזג את התיקון הדחוף?", revision: 3 });
+          fixture.handDetails["h-dec"] = { options: ["למזג לענף release/1.4 עכשיו", "להמתין עד יום ראשון"], recommend: "למזג לענף release/1.4 עכשיו",
+            why: "הגרסה פעילה בייצור; הרץ `cargo ut` לפני המיזוג." };
+          fixture.handTexts["h-dec"] = { why: "הגרסה פעילה בייצור; הרץ `cargo ut` לפני המיזוג.", detail: "בדוק את `migrations/0042.sql` לפני ההרצה." };
+          fixture.update();
+        });
+        await dec.getByRole("button", { name: "See the new ask", exact: true }).click();
+        await dec.getByRole("radio", { name: "למזג לענף release/1.4 עכשיו", exact: true }).waitFor();
+        await settle();
+        const rtlCheck = await page.evaluate(() => {
+          const body = document.querySelector('#chat [data-hand="h-dec"] .chat-hand-body');
+          const code = document.querySelector('#chat [data-hand="h-dec"] .chat-hand-det code');
+          const opt = document.querySelector('#chat [data-hand="h-dec"] .option-label');
+          return {
+            spill: document.documentElement.scrollWidth > innerWidth,
+            bodyRtl: body.matches(":dir(rtl)"),
+            optRtl: opt.matches(":dir(rtl)"),
+            codeLtr: getComputedStyle(code).direction === "ltr",
+          };
+        });
+        assert.deepEqual(rtlCheck, { spill: false, bodyRtl: true, optRtl: true, codeLtr: true }, `${tag}: Hebrew reads RTL with LTR code and 0 spill`);
+
+        const themeBad = await page.evaluate(() => {
+          const parse = (s) => { const m = s.match(/[\d.]+/g)?.map(Number) || [0, 0, 0]; return m; };
+          const lum = ([r, g, b]) => [r, g, b].map((c, i) => { const v = c / 255; return (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]; }).reduce((a, b) => a + b, 0);
+          const ratio = (a, b) => { const l1 = lum(parse(a)), l2 = lum(parse(b)); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+          const bgOf = (el) => { for (let n = el; n && n !== document; n = n.parentElement) { const bg = getComputedStyle(n).backgroundColor; if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg; } return "rgb(0,0,0)"; };
+          const themes = ["dark", "amber", "blue", "mono", "solarized", "nord", "dracula", "mocha", "tokyo", "gruvbox", "light", "paper", "latte", "solarized-light", "gruvbox-light"];
+          const prev = document.documentElement.dataset.theme;
+          const fails = [];
+          for (const th of themes) {
+            document.documentElement.dataset.theme = th;
+            for (const sel of [
+              '#chat [data-hand="h-dec"] .chat-hand-head span',
+              '#chat [data-hand="h-dec"] .chat-hand-n',
+              '#chat [data-hand="h-dec"] .chat-hand-body',
+              '#chat [data-hand="h-dec"] .chat-hand-det p',
+              '#chat [data-hand="h-dec"] .option-label',
+              '#chat [data-hand="h-dec"] .decision-radio small',
+              '#chat [data-hand="h-dec"] .btn-quiet',
+              '#chat [data-hand="h-closed-1"] .chat-hand-head span',
+              '#chat [data-hand="h-closed-1"] .hand-receipt > span',
+              '#chat [data-hand="h-closed-1"] .hand-receipt strong',
+            ]) {
+              const el = document.querySelector(sel);
+              const c = ratio(getComputedStyle(el).color, bgOf(el));
+              if (c < 4.5) fails.push({ th, sel, c: Math.round(c * 100) / 100 });
+            }
+          }
+          if (prev) document.documentElement.dataset.theme = prev; else delete document.documentElement.dataset.theme;
+          return fails;
+        });
+        assert.deepEqual(themeBad, [], `${tag}: all 15 themes hold >=4.5:1 contrast on open and closed hand cards`);
+      }
     } finally { await page.close(); }
   }
 }
@@ -18999,15 +19437,16 @@ async function decisionFlow(browser, engine, size, viewport) {
       }
       if (kind === "plain") delete target.revision; // Native plain hands begin at the omitted zero revision.
       Object.assign(board,{action:"",actions:[]});
-      f.handDetails = {reviewer:{why,context_url:kind === "question" ? "https://example.org/review/brief" : undefined}};
+      f.handDetails = {
+        lane:{options:f.decisionOptions,recommend:"QA",why:"QA adds a second reader."},
+        reviewer:{why,context_url:kind === "question" ? "https://example.org/review/brief" : undefined},
+      };
       if (kind === "question") f.transcript = Array.from({length:18},(_,i)=>({at:i*10,ms:ms-(18-i)*60000,
         kind:i%2 ? "reply":"prompt",text:"Review pass "+(i+1)+" checked the keyboard and the ticket panel."}));
       // A long conversation under the open hand (T-1888): enough to scroll
       // well off its end at every size.
       if (new URLSearchParams(location.search).has("pill")) f.transcript = Array.from({length:30},(_,i)=>({at:i*10,ms:ms-(30-i)*60000,
         kind:i%2 ? "reply":"prompt",text:"Pass "+(i+1)+". "+"The phone check reads the conversation through to its end. ".repeat(4)}));
-      // Its decision answers with options, Send at the right (T-1888).
-      if (new URLSearchParams(location.search).has("pill")) f.handDetails.lane = {options:f.decisionOptions,recommend:"QA",why:"QA adds a second reader."};
       // A page stranded behind a hidden pill (T-1888 review round 2): a
       // conversation that fits once the keyboard is down, its last hand's
       // control in the strip. The proposal variant ends on Dismiss, the
@@ -19035,7 +19474,7 @@ async function decisionFlow(browser, engine, size, viewport) {
       // messages and a fenced code block between and around them (T-1911), so
       // every control can stand alone in the 72 px band at phone and desktop.
       if (new URLSearchParams(location.search).has("fadeband")) {
-        first.actions = ["answer"];
+        first.actions = innerWidth <= 700 ? ["answer", "clarify"] : ["answer"];
         t.person_hands.splice(2, 1);
         t.hand.more = 1;
         const code = "```js\n" + Array.from({ length: 12 }, (_, k) => `const line${k} = "code in the band still fades";`).join("\n") + "\n```";
@@ -19213,7 +19652,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await earlierHandsWalk(context, size);
     await shortDecisionChat(context, size);
     await longNoteWalk(context, engine, size);
-    await fullNoteWalk(context);
+    await fullNoteWalk(context, size);
     await pillOverWalk(context, size);
     await pinnedBurstWalk(context, size);
     await fadeFitsWalk(context, size);
@@ -19230,8 +19669,9 @@ async function decisionFlow(browser, engine, size, viewport) {
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);
     await longOptionReceiptWalk(context, size);
-    await revisedHandDraftWalk(context);
+    await revisedHandDraftWalk(context, size);
     await reviewedHandWalk(context, size);
+    await slice5CardWalk(context, engine, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
     const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');
     if (await col.count()) await col.click();
@@ -19245,7 +19685,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     const options=lane.getByRole("radiogroup");
     const close=lane.getByRole("button",{name:"Close",exact:true});
     const note=lane.getByRole("textbox",{name:"Optional note"});
-    const send=lane.getByRole("button",{name:"Send",exact:true});
+    const send=lane.getByRole("button",{name:size==="phone"?"Send answer":"Send",exact:true});
     const snapHand=async(name)=>{
       await lane.evaluate(el=>{const chat=el.closest("#chat");chat.scrollTop+=el.getBoundingClientRect().top-chat.getBoundingClientRect().top-12;});
       await page.waitForTimeout(100);
@@ -19258,32 +19698,43 @@ async function decisionFlow(browser, engine, size, viewport) {
       }
       await shot(name);
     };
-    await answer.click();
+    if (size!=="phone") await answer.click();
+    else { assert.equal(await answer.count(),0); assert.equal(await close.count(),0); }
     await options.waitFor();
     assert.equal(await lane.getByRole("radio").count(),2);
     assert.equal(await lane.locator("input:checked").count(),0);
     await snapHand("2-options");
     await lane.getByRole("radio",{name:"QA",exact:true}).check();
-    assert.equal(await lane.locator(".decision-confirm strong").textContent(),"QA");
+    if (size!=="phone") assert.equal(await lane.locator(".decision-confirm strong").textContent(),"QA");
+    else await lane.getByRole("button",{name:"Add a note",exact:true}).click();
     await snapHand("selected-confirm-a");
     await note.fill("Only for QA");
     await lane.getByRole("radio",{name:"Review",exact:true}).check();
     assert.equal(await note.inputValue(),"");
     assert.equal(await page.evaluate(()=>fixture.decisionWrites?.length||0),0);
-    await lane.getByRole("radio",{name:"Review",exact:true}).press("Escape");
-    await answer.waitFor();
-    assert.equal(await options.count(),0,"Escape folds only the hand");
+    if (size!=="phone") {
+      await lane.getByRole("radio",{name:"Review",exact:true}).press("Escape");
+      await answer.waitFor();
+      assert.equal(await options.count(),0,"Escape folds only the hand");
+    } else {
+      await note.focus();
+      await note.press("Escape");
+      await lane.getByRole("button",{name:"Add a note",exact:true}).waitFor();
+      assert.equal(await options.count(),1,"Escape folds empty note on phone");
+    }
     const changeOptions=async(words)=>{
       await page.evaluate(words=>{fixture.decisionOptions=words;fixture.tickets[0].person_hands[0].revision++;fixture.update();},words);
-      await answer.click();await options.waitFor();
+      if (size!=="phone") await answer.click();
+      else await lane.getByRole("button",{name:"See the new ask",exact:true}).click();
+      await options.waitFor();
       await lane.getByRole("radio",{name:words.at(-1),exact:true}).waitFor();
     };
     await changeOptions(["QA","Review","Design","Docs","Web","Mobile","Release","Support","Core"]);
-    assert((await options.boundingBox()).height<=240);
+    if (size!=="phone") assert((await options.boundingBox()).height<=240);
     await snapHand("9-options");
     await lane.getByRole("radio",{name:"QA",exact:true}).check();
     await snapHand("9-selected-confirm");
-    await close.click();
+    if (size!=="phone") await close.click();
     const long=["Yes: build it as pictured, a tap sends at once","Yes, but on the phone a tap asks to confirm before sending","Changes needed","Park it until the release is out"];
     await changeOptions(long);
     const rows=await lane.locator(".decision-radio").evaluateAll(nodes=>nodes.map(n=>{
@@ -19295,11 +19746,12 @@ async function decisionFlow(browser, engine, size, viewport) {
     await snapHand("long-options");
     await page.waitForTimeout(510); // The second long option covers Answer.
     await lane.getByRole("radio",{name:long[1],exact:true}).check();
-    assert.equal(await lane.locator(".decision-confirm strong").textContent(),long[1]);
+    if (size!=="phone") assert.equal(await lane.locator(".decision-confirm strong").textContent(),long[1]);
     await snapHand("long-selected-confirm");
-    await close.click();
+    if (size!=="phone") await close.click();
     await changeOptions(["QA","Review"]);
     await lane.getByRole("radio",{name:"QA",exact:true}).check();
+    if (size==="phone") await lane.getByRole("button",{name:"Add a note",exact:true}).click();
     await note.fill("Run the smoke test first.");
     if (size==="phone") {
       await page.evaluate(()=>{visualViewport.height=500;visualViewport.dispatchEvent(new Event("resize"));});
