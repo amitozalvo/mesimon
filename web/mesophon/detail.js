@@ -8,7 +8,7 @@ import { Shin, animOf } from "./shin.js";
 import { Attention, cardAnswers } from "./dialogs.js";
 import { CrownMark, StartButton, StartReceipt, WorktreeMark, agoWords, crownTouch, exitWords, loggedOut, stateAge, stoppedWhen } from "./lists.js";
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
-import { receiptTick, sentPrompt } from "./sessions.js";
+import { draftPictures, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { TicketHands, Chat } from "./transcript.js";
@@ -152,7 +152,7 @@ function StoppedLine({ store, ticket }) {
       : `${agent.provider}’s process ended. Its conversation is kept: Resume picks it up where it stopped, with what you type below if anything.`}</p>
     <div class="stopped-actions">
       <button id="resume-agent" type="button" class=${loggedOut(agent) ? "btn" : "btn btn-pri"}
-        disabled=${!store.canResume || waiting || !!entry?.sending || entry?.reading > 0}
+        disabled=${!store.canResume || waiting || !!entry?.sending || !!maskedBy(entry) || entry?.reading > 0}
         onClick=${() => (entry?.draft.trim() ? store.submitPrompt() : store.resumeAgent(ticket.id, "", entry?.tier || ""))}><${Icon} name="play" size=${15} /><span>Resume</span></button>
       <button id="fresh-agent" type="button" class="btn" disabled=${!store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>
@@ -375,7 +375,10 @@ function Composer({ store, ticket, entry, live }) {
   // Over an empty, a parked or a stopped seat the press works with no words
   // too (T-1208, the person's decision): a blank start is the ticket's own
   // title and description, a blank wake or resume a plain one.
-  const sendOff = sending || reading || !!letter || (starts
+  const mask = maskedBy(entry);
+  const draft = mask ? "" : entry?.draft || "";
+  const shownPictures = draftPictures(entry);
+  const sendOff = !!mask || sending || reading || !!letter || (starts
     ? startOff
     : mails
       ? !entry?.draft.trim()
@@ -388,6 +391,7 @@ function Composer({ store, ticket, entry, live }) {
   // to a host that keeps it with the ticket.
   const pictures = !!entry && !fieldOff && store.offersAskPictures;
   const caret = useRef();
+  if (mask) caret.current = 0;
   const mark = (e) => {
     caret.current = e.currentTarget.selectionStart;
   };
@@ -410,7 +414,6 @@ function Composer({ store, ticket, entry, live }) {
   const others = attach === "ticket" ? (store.board?.found() || []).filter((t) => t.id !== ticket?.id).slice(0, 6) : [];
   const named = ticket && attach ? store.panesOf(ticket).filter((p) => p.kind === "note") : [];
   const put = (words) => {
-    const draft = entry?.draft || "";
     const at = Math.min(caret.current ?? draft.length, draft.length);
     const lead = at > 0 && !/\s$/.test(draft.slice(0, at)) ? " " : "";
     store.setDraft(`${draft.slice(0, at)}${lead}${words} ${draft.slice(at)}`);
@@ -431,7 +434,10 @@ function Composer({ store, ticket, entry, live }) {
   // as small pills, the arrow at the bar's end. Why Steer is off is the
   // Steer option's own words, and a tier switch's the tier's (T-1312).
   // Words that begin with `!` run as a shell command (T-1284).
-  const shell = shellLine(entry?.draft);
+  const shell = shellLine(draft);
+  // Output renders Chat even on a sleeping seat without a cached page.
+  const drawsChat = ticket?.agent && store.chatShown && store.paneOnScreen(entry?.board, ticket.id);
+  const passive = mask && (entry.uploadingPrompt || entry.inheritedFrom || !drawsChat);
   // The field grows to its words (`field-sizing: content`); an engine
   // without it is measured by hand.
   const field = useRef();
@@ -440,10 +446,16 @@ function Composer({ store, ticket, entry, live }) {
     if (!node || CSS.supports("field-sizing", "content")) return;
     node.style.height = "";
     node.style.height = `${node.scrollHeight}px`;
-  }, [entry?.draft]);
+  }, [draft]);
   const hands = store.handBarShown(ticket);
   return html`<footer class="composer-area" data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
+    ${passive && html`<section id="sending-row" class="bubble-row" aria-label="Sending prompt">
+      <div class="bubble">
+        <pre id="sending-text" dir="auto">${mask.text}</pre>
+        <p class="bubble-meta">Sending… <${Tick} state="clock" /></p>
+      </div>
+    </section>`}
     <section id="letter-row" class="bubble-row" aria-label="Message waiting for your terminal" hidden=${!letter}>
       <div class="bubble">
         <pre id="letter-text" dir="auto">${letter?.text || ""}</pre>
@@ -471,10 +483,15 @@ function Composer({ store, ticket, entry, live }) {
     <section id="returned-row" class="returned" aria-label="Retained prompt text" hidden=${!entry?.returned}>
       <p class="returned-note">Retained text · your current draft is unchanged</p>
       <pre id="returned-text" dir="auto">${entry?.returned?.text || ""}</pre>
-      <button id="swap-returned" type="button" class="btn" onClick=${() => store.swapReturned()}>Swap with draft</button>
+      <button id="swap-returned" type="button" disabled=${sending} class="btn" onClick=${() => store.swapReturned()}>Swap with draft</button>
     </section>
-    <form id="prompt-form" onSubmit=${(e) => { e.preventDefault(); store.submitPrompt(); }}>
-      <p id="session-warning" hidden=${!entry?.review || !agent}>
+    <form id="prompt-form" onSubmit=${(e) => {
+      e.preventDefault();
+      const began = e.submitter?.id === "send" ? store.sendPress : undefined;
+      store.sendPress = undefined;
+      store.submitPrompt(began);
+    }}>
+      <p id="session-warning" hidden=${!!mask || !entry?.review || !agent}>
         <span>Session changed. Review the retained draft before sending to this session.</span>
         <button id="review-draft" type="button" class="btn" onClick=${() => store.reviewDraft()}>Use draft for this session</button>
       </p>
@@ -485,11 +502,11 @@ function Composer({ store, ticket, entry, live }) {
           : "No agent selected"}</p>
       <div class="composer" data-starts=${String(starts)} data-shell=${String(shell)}>
         ${hands && html`<${HandBar} store=${store} />`}
-        <${ShellNote} id="shell-note" text=${entry?.draft} />
+        <${ShellNote} id="shell-note" text=${draft} />
         <textarea id="prompt" ref=${field} aria-label=${starts ? "First prompt" : "Prompt"} aria-describedby="target" rows="1" dir="auto"
           placeholder=${entry?.why && agent ? "Say what to do differently…" : mails ? `Message ${agent.provider}…` : stopping ? `${agent.provider} is stopping · words wait here…` : agent ? `Message ${agent.provider}…` : starts ? (stopped && store.resumes ? `Resume ${ticket.agent.provider} with these words…` : startPlaceholder(store, ticket, asleep)) : "No agent to message"}
           required=${!starts} disabled=${fieldOff}
-          value=${entry?.draft || ""} onInput=${(e) => {
+          value=${draft} onInput=${(e) => {
             mark(e);
             store.setDraft(e.currentTarget.value);
           }}
@@ -502,7 +519,7 @@ function Composer({ store, ticket, entry, live }) {
               e.currentTarget.form.requestSubmit();
             }
           }}></textarea>
-        ${entry?.pictures.length > 0 && html`<div class="composer-pics"><${PictureList} draft=${entry} onRemove=${(n) => store.removePromptPicture(n)} /></div>`}
+        ${shownPictures.length > 0 && html`<div class="composer-pics"><${PictureList} draft=${{ pictures: shownPictures, sending }} onRemove=${(n) => store.removePromptPicture(n)} /></div>`}
         ${attaches && html`<div id="attach-menu" class="attach-menu" hidden=${!attach}>
           ${pictures && html`<${PicturePick} id="prompt-camera" draft=${entry} caret=${caret} onDone=${closeAttach} label="Take a photo" capture="environment"
             onAdd=${(files, at) => store.addPromptPictures(files, at)}><span>Take a photo</span></${PicturePick}>
@@ -544,12 +561,12 @@ function Composer({ store, ticket, entry, live }) {
           <button id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
           <button id="send" type="submit" class="send" hidden=${stops} disabled=${sendOff}
-            aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!entry?.draft.trim()) : mails ? "Queue for when your terminal is back" : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
+            aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? "Queue for when your terminal is back" : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
             ? html`<${Icon} name="play" size=${16} />`
             : html`<${Icon} name="up" size=${18} width=${2.2} />`}</button>
         </div>
       </div>
-      <p id="delivery" role="status" hidden=${chat || sending || (!entry?.error && (ghost || (!tick && !entry?.delivery)))}>${!entry?.error && tick && html`<${Tick} state=${tick} />`}<span>${entry?.error || entry?.delivery || ""}</span></p>
+      <p id="delivery" role="status" hidden=${chat || !!passive || sending || (!entry?.error && (ghost || (!tick && !entry?.delivery)))}>${!entry?.error && tick && html`<${Tick} state=${tick} />`}<span>${entry?.error || entry?.delivery || ""}</span></p>
     </form>
   </footer>`;
 }

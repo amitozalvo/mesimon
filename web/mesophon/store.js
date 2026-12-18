@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, dropPictures, ghostly, receiptTick } from "./sessions.js";
+import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox } from "./mailbox.js";
@@ -3280,6 +3280,8 @@ export class Store {
     const entry = this.entry;
     if (!entry || !files.length) return;
     if (!this.offersAskPictures) return this.refuse(entry, "Pictures need a compatible terminal.");
+    if (entry.sending) return;
+    if (this.editDraft(entry)) at = 0;
     const placed = await this.readPictures(entry, "draft", files, at, () => this.entry === entry);
     // A picture this browser cannot read is said where the words' news is.
     if (entry.error) this.refuseError(entry);
@@ -3293,11 +3295,15 @@ export class Store {
     if (!entry || !files.length) return;
     if (!this.offersAskFiles) return this.refuse(entry, "Files need a compatible terminal.");
     if (this.board.current?.file_tools_off) return this.refuse(entry, "Board tools are off for this ticket.");
+    if (entry.sending) return;
+    if (this.editDraft(entry)) at = 0;
     const placed = await this.readPictures(entry, "draft", files, at, () => this.entry === entry, true);
     if (entry.error) this.refuseError(entry);
     return placed;
   }
   removePromptPicture(n) {
+    if (!draftPictures(this.entry).some(p => p.n === n) || this.entry.sending) return;
+    this.editDraft(this.entry);
     this.dropPicture(this.entry, "draft", n);
   }
   // The notes of the ticket on screen, asked for again only when the board's
@@ -3543,7 +3549,7 @@ export class Store {
       this.emit();
       let made;
       try {
-        made = asFile ? await promptFile(file, draft) : await picture(file);
+        made = asFile ? await promptFile(file, { pictures: draftPictures(draft) }) : await picture(file);
       } catch (e) {
         draft.error = e.message;
       }
@@ -5272,8 +5278,13 @@ export class Store {
   }
 
   // ---- composer ------------------------------------------------------------
+  editDraft(entry) {
+    if (this.sendGuard?.board === entry.board && this.sendGuard.ticket === entry.ticket) this.sendGuard = undefined;
+    return editPrompt(entry);
+  }
   setDraft(text) {
-    if (!this.entry) return;
+    if (!this.entry || this.entry.sending) return;
+    this.editDraft(this.entry);
     this.entry.draft = text;
     this.emit();
   }
@@ -5343,7 +5354,8 @@ export class Store {
   }
   swapReturned() {
     const entry = this.entry;
-    if (!entry?.returned) return;
+    if (!entry?.returned || entry.sending) return;
+    this.editDraft(entry);
     const returned = entry.returned;
     entry.returned = entry.draft ? { text: entry.draft, session: entry.session } : undefined;
     entry.draft = returned.text;
@@ -5351,12 +5363,15 @@ export class Store {
     this.focus = "prompt";
     this.sync();
   }
-  submitPrompt() {
+  guardSend(entry, began) {
+    if (began !== undefined) this.sendGuard = { board: entry.board, ticket: entry.ticket, until: began + 500 };
+  }
+  submitPrompt(began) {
     const entry = this.entry;
     if (entry) entry.why = false;
     const agent = this.board?.current?.agent;
     // A picture still being read would be left out of the words (T-1219).
-    if (!entry || entry.sending || entry.reading > 0) return;
+    if (!entry || entry.sending || entry.reading > 0 || maskedBy(entry)) return;
     // Over an empty, a parked or a stopped seat a blank field is a plain
     // start, wake or resume (T-1208, the person's decision): the ticket's
     // own title and description are the first turn. Everywhere else a
@@ -5384,12 +5399,12 @@ export class Store {
         this.refuse(entry, "Attachments need a compatible terminal online.");
         return;
       }
-      this.sendPicturedPrompt(entry, pictures, starts);
+      this.sendPicturedPrompt(entry, pictures, starts, began);
       return;
     }
-    this.sendPrompt(entry, entry.draft, [], starts);
+    this.sendPrompt(entry, entry.draft, [], starts, undefined, began);
   }
-  async sendPicturedPrompt(entry, pictures, starts) {
+  async sendPicturedPrompt(entry, pictures, starts, began) {
     const words = entry.draft;
     const current = () => this.entry === entry && entry.draft === words;
     // Up to the computer the words go to (T-1618), where the agent reads
@@ -5398,10 +5413,14 @@ export class Store {
     const asleep = this.ownerAsleep(ticket);
     if (asleep) return this.refuse(entry, awayWords("Not sent", asleep));
     const conn = this.targetOf(ticket, starts);
+    if (!starts) {
+      entry.uploadingPrompt = { text: words };
+      this.guardSend(entry, began);
+    }
     const ids = await this.sendPictures(entry, pictures, entry.ticket, current, conn);
+    entry.uploadingPrompt = undefined;
     if (!ids && current() && entry.error) return this.refuseError(entry);
-    this.sync();
-    if (!ids || !current()) return;
+    if (!ids || !current()) return this.sync();
     const text = promptMarkers(words, pictures, (marker, p) => `${marker}(mesimon-attachment:${ids.get(p.n)})`);
     this.sendPrompt(entry, text, [...ids.values()], starts, conn);
   }
@@ -5409,7 +5428,7 @@ export class Store {
   // its pictures linked), with the pictures' ids. The receipt keeps the
   // draft's own words, so a refusal gives them back pictures and all.
   // `conn`, when given, is the computer the pictures already went to.
-  sendPrompt(entry, text, uploads, starts, conn) {
+  sendPrompt(entry, text, uploads, starts, conn, began) {
     if (new TextEncoder().encode(text).length > PROMPT_MAX_BYTES) {
       this.refuse(entry, "Prompt must fit in 32 KiB.");
       return;
@@ -5446,6 +5465,10 @@ export class Store {
     );
     if (id !== undefined) {
       this.sessions.sent(entry, id, c.incarnation, "prompt", entry.draft, text, c.entry?.pin);
+      // A reviewed retry after loss now has its own live receipt.
+      entry.inheritedFrom = undefined;
+      entry.receipt.composer = true;
+      this.guardSend(entry, began);
       // The pick is the ticket's now; the next board says so.
       entry.tier = undefined;
     } else return this.refuse(entry, "Delivery unknown. Check the agent before sending again.");
@@ -5473,7 +5496,7 @@ export class Store {
   }
   mailPrompt(entry) {
     const ticket = this.board?.current;
-    if (!this.mailsPrompt(ticket) || this.letterOf(ticket)) return;
+    if (maskedBy(entry) || !this.mailsPrompt(ticket) || this.letterOf(ticket)) return;
     if (entry.pictures.length) {
       this.refuse(entry, entry.pictures.some(p => p.name) ? "Files need your terminal online." : "Pictures need your terminal online.");
       return;
@@ -5509,7 +5532,7 @@ export class Store {
     if (this.boardReads.has(this.active?.pin.board)) return;
     const text = entry.draft;
     // The card can lose its agent while the away sheet is open (T-1667).
-    if (!text.trim() || !ticket?.agent || this.letterOf(ticket)) return;
+    if (maskedBy(entry) || !text.trim() || !ticket?.agent || this.letterOf(ticket)) return;
     const bytes = new TextEncoder().encode(text).length;
     if (bytes > MAIL_PROMPT_MAX_BYTES) {
       this.refuse(entry, tooLongToWait(bytes - MAIL_PROMPT_MAX_BYTES));

@@ -546,7 +546,8 @@ function fixture() {
           if (request.op === "snapshot")
             answer(state.refuseBoard ? { result: "rejected", message: state.refuseBoard } : state.snapshot());
           if (request.op === "ticket_detail") {
-            const reply = () => answer({ result: "ticket_detail", ticket: state.ticketDetails?.[request.ticket] });
+            const reply = () => answer(state.refuseDetail ? { result: "rejected", message: "detail too large" }
+              : { result: "ticket_detail", ticket: state.ticketDetails?.[request.ticket] });
             if (state.holdTicketDetail) state.releaseTicketDetail = reply;
             else reply();
           }
@@ -566,7 +567,8 @@ function fixture() {
                 result: "rejected",
                 message: "Session is no longer promptable",
               });
-            else if (state.disposition !== "hold") {
+            else if (state.disposition === "hold") state.releasePrompt = status => answer({ result: "delivery", status });
+            else {
               if (state.disposition === "queued")
                 state.tickets.find((t) => t.id === request.ticket).queued =
                   request.text;
@@ -579,7 +581,9 @@ function fixture() {
               (t) =>
                 t.id === request.ticket && t.agent?.session === request.session,
             );
-            if (ticket?.queued == null)
+            if (ticket?.queue?.entry != null && request.entry !== ticket.queue.entry)
+              answer({ result: "rejected", message: "the queued words changed" });
+            else if (ticket?.queued == null)
               answer({
                 result: "rejected",
                 message: "nothing queued on this session",
@@ -3261,6 +3265,230 @@ async function crownFlow(browser, engineName, size, viewport) {
 // carrying one answer per question, the T-567 receipts, the form kept through
 // a retry, and an older host leaving the dialog to the pane.
 // A submit receipt can arrive while the phone still awaits an older page.
+// A held reply makes the first paint observable. Count actual writes, including
+// Escape and away mail, even when a different button takes Send's place.
+async function sendOnceFlow(browser, engine, size, viewport) {
+  const failures = [];
+  async function check(name, run) {
+    const context = await browser.newContext({ viewport, hasTouch: size === "phone", reducedMotion: "reduce", serviceWorkers: "block" });
+    await context.addInitScript(fixture);
+    await context.addInitScript(name => {
+      const f = fixture;
+      f.features.push("start", "resume", "mail_prompts", "ask_pictures", "ticket_detail");
+      if (name !== "preview") f.features.push("transcript", "keys");
+      f.disposition = "hold";
+      f.transcript = [{ at: 0, kind: "reply", text: "The patch is ready for review." }];
+      localStorage.setItem("mesophon-away-explained", "1");
+    }, name);
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on("pageerror", error => errors.push(String(error)));
+    const box = page.locator("#prompt"), send = page.locator("#send");
+    const shot = label => page.screenshot({ path: path.join(output, `send-once-${label}.png`) });
+    const release = status => page.evaluate(s => fixture.releasePrompt(s), status);
+    const write = async words => { await box.fill(words); await send.click(); };
+    const photo = async () => {
+      const before = await box.inputValue();
+      await page.locator("#prompt-picture").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: noisePng(64, 48) });
+      await until(page, text => document.querySelector("#prompt").value !== text, before, 5000);
+    };
+    try {
+      await page.goto(origin);
+      await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.locator('.ticket[data-id="ticket-0"]').first().click();
+      await box.waitFor();
+      await run({ page, box, send, shot, release, write, photo });
+      assert.deepEqual(errors, []);
+    } catch (cause) {
+      await shot("failed-" + name);
+      failures.push(new Error(name, { cause }));
+    } finally { await context.close(); }
+  }
+
+  await check("first paint", async ({ page, box, send, write, shot, release }) => {
+    const text = "Run the checks on this branch";
+    await write(text);
+    const rows = page.locator("#chat .chat-prompt").filter({ hasText: text });
+    assert.equal(await rows.count(), 1);
+    assert.equal(await box.inputValue(), "");
+    await shot("pending");
+    await page.evaluate(text => {
+      fixture.transcript.push({ at: 10, kind: "prompt", text });
+      fixture.update();
+    }, text);
+    await page.locator("#chat .chat-prompt:not(.chat-ghost)").waitFor();
+    assert.equal(await rows.count(), 1);
+    assert.equal(await box.inputValue(), "");
+    await box.focus();
+    await page.keyboard.insertText("Now run the build");
+    await release("submitted");
+    assert.equal(await box.inputValue(), "Now run the build");
+    await send.click();
+    assert.deepEqual(await page.evaluate(() => fixture.prompts.map(p => p.text)), [text, "Now run the build"]);
+    await release("rejected");
+    assert.equal(await box.inputValue(), "Now run the build");
+    await shot("refusal");
+  });
+
+  await check("checking", async ({ page, box, send, write }) => {
+    await write("Check visibility");
+    await page.evaluate(() => { fixture.holdAll = true; document.dispatchEvent(new Event("visibilitychange")); });
+    assert.equal(await box.inputValue(), "");
+    assert(await send.isDisabled());
+    await page.evaluate(() => document.querySelector("#prompt-form").requestSubmit());
+    assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.deposits.length]), [1, 0]);
+    await page.evaluate(() => { fixture.holdAll = false; fixture.update(); fixture.releasePrompt("unknown"); });
+    assert.equal(await box.inputValue(), "Check visibility");
+  });
+
+  await check("stopped", async ({ page, box, send, write, release }) => {
+    await write("Do not resume");
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0].agent, { state: "exited", promptable: false });
+      fixture.update();
+    });
+    const resume = page.locator("#resume-agent");
+    await resume.waitFor();
+    assert(await resume.isDisabled());
+    assert(await send.isDisabled());
+    assert.equal(await box.inputValue(), "");
+    await release("rejected");
+    await resume.click();
+    assert.equal(await page.evaluate(() => fixture.resumes[0].prompt), "Do not resume");
+  });
+
+  await check("preview", async ({ page, box, write, release, shot }) => {
+    await write("Check the preview");
+    assert.equal(await page.locator("#sending-row:visible").count(), 1);
+    assert.equal(await page.locator("#sending-text").textContent(), "Check the preview");
+    assert(await page.locator("#delivery").isHidden());
+    assert.equal(await box.inputValue(), "");
+    await shot("preview");
+    await release("submitted");
+    assert(await page.locator("#sending-row").isHidden());
+    assert(await page.locator("#delivery").isVisible());
+  });
+
+  await check("photos", async ({ page, box, send, photo, release, shot }) => {
+    await photo();
+    await send.click();
+    await until(page, () => fixture.prompts.length === 1);
+    assert.equal(await page.locator(".composer-pics").count(), 0);
+    await photo();
+    assert.equal((await box.inputValue()).trim(), "[Image #2]");
+    await release("rejected");
+    const swap = page.locator("#swap-returned");
+    assert.equal((await page.locator("#returned-text").textContent()).trim(), "[Image #1]");
+    await page.evaluate(() => fixture.holdUploads = true);
+    await send.click();
+    await until(page, () => fixture.heldUploads.length === 1);
+    assert(await swap.isDisabled());
+    assert.equal(await box.inputValue(), "");
+    assert.equal((await page.locator("#sending-text").textContent()).trim(), "[Image #2]");
+    assert.equal(await page.locator("#sending-row button").count(), 0);
+    await shot("upload");
+    await page.evaluate(() => fixture.heldUploads.shift()());
+    await until(page, () => fixture.prompts.length === 2);
+    assert.match(await page.evaluate(() => fixture.prompts[1].text), /\[Image #2\]\(mesimon-attachment:pic-1\)/);
+    assert(await page.locator("#sending-row").isHidden());
+    await swap.click();
+    assert(await page.locator("#returned-row").isHidden());
+    await release("submitted");
+    assert.equal((await box.inputValue()).trim(), "[Image #1]");
+    assert.equal(await page.locator(".composer-pics canvas").count(), 1);
+  });
+
+  await check("replacement", async ({ page, box, send, photo, release }) => {
+    await box.fill("S1 only");
+    await photo();
+    await send.click();
+    await until(page, () => fixture.prompts.length === 1);
+    await page.evaluate(() => { fixture.tickets[0].agent.session = "second"; fixture.update(); });
+    assert.equal(await box.inputValue(), "");
+    await release("submitted");
+    assert.equal(await box.inputValue(), "");
+    assert(await page.locator("#session-warning").isHidden());
+    assert.equal(await page.locator(".composer-pics").count(), 0);
+    await box.fill("For S2");
+    await send.click();
+    assert.equal(await page.evaluate(() => fixture.prompts[1].session), "second");
+  });
+
+  for (const mode of ["accepted", "replacement", "drop", "held"]) {
+    await check("repeat " + mode, async ({ page, box, send, shot, release }) => {
+      await box.fill("Run the tests");
+      const r = await send.boundingBox();
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      const tap = () => size === "phone" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+      await tap();
+      await page.evaluate(mode => {
+        if (mode === "held") return;
+        if (mode === "drop") {
+          fixture.refuse = true;
+          fixture.channel().close();
+          return;
+        }
+        fixture.releasePrompt("submitted");
+        if (mode === "replacement") { fixture.tickets[0].agent.session = "second"; fixture.update(); }
+      }, mode);
+      await page.waitForTimeout(80);
+      await tap();
+      assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.keys.length, fixture.starts.length,
+        fixture.resumes.length, fixture.deposits.length]), [1, 0, 0, 0, 0]);
+      if (mode === "drop") {
+        await box.fill("Fresh away mail");
+        await send.click();
+        await until(page, () => fixture.deposits.length > 0);
+        assert.deepEqual(await page.evaluate(() => fixture.deposits.map(d => d.text)), ["Fresh away mail"]);
+      } else {
+        if (mode === "held") await release("submitted");
+        if (mode === "accepted") await shot("repeat");
+        await page.waitForTimeout(510);
+        await page.locator("#stop").click();
+        assert.equal(await page.evaluate(() => fixture.keys[0].key), "escape");
+        await box.fill("By keyboard");
+        await box.press("Control+Enter");
+        await release("submitted");
+        await page.locator("#stop").click();
+        assert.equal(await page.evaluate(() => fixture.keys.length), 2);
+      }
+    });
+  }
+
+  await check("queue", async ({ page, box, write, release, shot }) => {
+    await page.locator("#prompt-mode").selectOption("queue");
+    await write("Queue this follow-up");
+    await release("queued");
+    assert(await page.locator("#queued-row").isHidden());
+    await page.evaluate(() => {
+      fixture.refuseDetail = true;
+      Object.assign(fixture.tickets[0], { queued: "Queue this follow-up", queue: { entry: 37 }, detail_omitted: true, detail_stamp: "large" });
+      fixture.update();
+    });
+    await page.locator("#queued-row").waitFor();
+    await until(page, () => fixture.requests.some(r => r.op === "ticket_detail"));
+    await shot("queue");
+    // Another computer replaces the head before this page has its snapshot.
+    await page.evaluate(() => { fixture.tickets[0].queue.entry = 38; });
+    await page.locator("#send-now").click();
+    await page.locator("#chat").getByText(/the queued words changed/).waitFor();
+    assert.equal(await page.evaluate(() => fixture.requests.find(r => r.op === "send_now").entry), 37);
+    await page.locator("#take-back").click();
+    assert.equal(await page.evaluate(() => fixture.requests.find(r => r.op === "take_back").entry), 38);
+    assert.equal(await box.inputValue(), "Queue this follow-up");
+    await page.evaluate(() => {
+      Object.assign(fixture.tickets[0], { queued: "Legacy prompt", queue: undefined, detail_omitted: false });
+      fixture.update();
+    });
+    await page.locator("#send-now").click();
+    assert(!("entry" in await page.evaluate(() => fixture.requests.filter(r => r.op === "send_now").at(-1))));
+    assert.equal(await box.inputValue(), "Queue this follow-up");
+  });
+  if (failures.length) throw new AggregateError(failures, "send-once regressions");
+}
+
 async function sentBubblesFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
@@ -12853,7 +13081,7 @@ const flows = {
   decision: decisionFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
-  batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, terminal: terminalFlow,
+  batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, "one-call": oneCallFlow,
 };
 const phoneFlows = {

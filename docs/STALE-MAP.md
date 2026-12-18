@@ -65152,3 +65152,32 @@ runs) and I3 (order and capitalization drifting row to row).
   the full 162-case `ux.test.js` matrix (5/6 cells green on first pass; `webkit phone scroll` timed
   out on `#latest` under 6-cell load, passed alone in 27.6 s, and the remaining 13 `webkit phone`
   flows passed 13/13).
+
+## Clear the phone prompt on Send (T-1933, 2026-12-18)
+
+A live composer prompt used to paint its sent bubble immediately and clear the field on
+acceptance. Words typed in between joined the outgoing message. The field now shows an
+empty value from the tap, including during a picture upload. Chat owns the bubble and
+its handoff to the transcript. A passive row carries the words during upload or where
+that bubble cannot be seen. A visibility check or a stopped seat cannot turn hidden
+words into mail, a wake or a resume.
+
+- The draft and thumbnails stay with the entry for recovery. The first edit, including
+  a pick before decoding, starts with the displayed value. Text equality cannot tell
+  two drafts apart. Acceptance frees the sent pictures without touching the next
+  draft or retained markers. Swap waits for uploads. A replacement inheriting the
+  pending draft follows the original receipt until edited or settled, so acceptance
+  clears untouched copies before their shared thumbnails close.
+- Two presses are distinct even when each stays on its own button (T-1900). A live
+  Send guards that board and ticket's Send and Stop at click capture for 500 ms from
+  pointer down. A fresh edit cancels it. Upload time, receipt time and session
+  replacement cannot restart the clock. Keyboard activation remains independent.
+- **Refuted** an actionable queue built from the receipt (T-1895). It has neither the
+  host's entry ID nor the linked picture text needed for Send now and Take back.
+  The host card still owns both actions, even after a refused detail read. Also
+  refuted moving late refusals into a different session. Real loss still restores
+  the draft while Status checks the command. A later deliberate resend, the gap
+  before a queued card arrives and T-1929's older paths remain separate.
+- The state cases and `send-once` hold replies and uploads, inspect the field beside
+  the actual bubble and count prompt, Escape, launch and mail writes. Main reproduced
+  both an Escape and a separate envelope on the second tap, 80 ms after Send.

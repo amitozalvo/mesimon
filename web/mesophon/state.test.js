@@ -3705,6 +3705,236 @@ function twoAwake(t, opts) {
   return { ...ctx, b };
 }
 
+// Exercise the actual composer dispatch, including the distinction between a
+// composer receipt and a letter rerouted as a prompt.
+function liveBox(t) {
+  const ctx = clusterStore(t, { mailPrompts: true });
+  const { store, base } = ctx;
+  base.features.push("resume", "ask_files", "ask_pictures", "mail_prompts");
+  Object.assign(store.active, { resumes: true, starts: true });
+  store.onReply(boardOf([card("u1", working("s1"))]));
+  store.board.selected = "u1";
+  store.sync();
+  const e = store.entry;
+  const reply = status => store.sessions.reply(e, { result: "delivery", status });
+  return { ...ctx, e, reply };
+}
+
+test("live Send stays out of mail during a connection check, then allows fresh text without the accepted photo", async t => {
+  const { store, base, e, mail, reply } = liveBox(t);
+  base.answersUploads = true;
+  let closed = 0;
+  e.draft = "Look at [Image #1]";
+  e.pictures = [{ n: 1, bytes: new Uint8Array([1]), thumb: { close: () => closed++ } }];
+  await store.sendPicturedPrompt(e, e.pictures, false);
+  store.live = false;
+  assert(store.mailsPrompt(store.board.current));
+  store.submitPrompt();
+  assert.deepEqual(mail.filter(frame => frame.kind === "deposit"), []);
+  store.setDraft("Next");
+  reply("submitted");
+  assert.equal(closed, 1);
+  assert.deepEqual(e.pictures, []);
+  store.submitPrompt();
+  assert.equal(mail.at(-1).envelope.body.text, "Next");
+});
+
+test("live Send blocks even an outstanding mail confirmation while masked, a failed write leaves the draft", t => {
+  const { store, base, e, mail } = liveBox(t);
+  store.setDraft("only once");
+  base.online = false;
+  store.submitPrompt(100);
+  assert.equal(e.draft, "only once");
+  assert.equal(store.sendGuard, undefined);
+  base.online = true;
+  store.submitPrompt(200);
+  store.live = false;
+  store.awayAsk = { ticket: e.ticket };
+  store.confirmAway();
+  assert.deepEqual(mail.filter(frame => frame.kind === "deposit"), []);
+  assert.equal(base.sent.filter(x => x.op === "prompt").length, 1);
+});
+
+test("live Send times the guard from the picture press and a new pick cancels it", async t => {
+  const { store, base, e } = liveBox(t);
+  base.answersUploads = true;
+  e.draft = "[Image #1]";
+  e.pictures = [{ n: 1, bytes: new Uint8Array([1]) }];
+  const upload = store.sendPicturedPrompt(e, e.pictures, false, 123);
+  assert.equal(store.sendGuard?.until, 623);
+  await upload;
+  assert.equal(store.sendGuard.until, 623);
+  const picking = store.addPromptFiles([{ name: "new", size: 0, arrayBuffer: async () => new ArrayBuffer(0) }]);
+  assert.equal(store.sendGuard, undefined);
+  await picking;
+  assert.equal(e.draft.trim(), "[new]");
+});
+
+test("live Send on a reviewed replacement owns its own field while the original Status waits", t => {
+  const { store, base } = liveBox(t);
+  store.setDraft("after review");
+  store.submitPrompt();
+  store.onReply(boardOf([card("u1", working("s2"))]));
+  store.sessions.lost();
+  assert(store.entry.review);
+  store.reviewDraft();
+  store.submitPrompt();
+  assert.deepEqual(base.sent.filter(p => p.op === "prompt").map(p => p.session), ["s1", "s2"]);
+  store.board.current.agent.state = "exited";
+  store.submitPrompt();
+  assert.equal(base.sent.filter(p => p.op === "resume").length, 0);
+});
+
+test("live Send keeps a new picture even with its marker erased before reconnection", async t => {
+  const { store, e, base, reply } = liveBox(t);
+  base.answersUploads = true;
+  e.draft = "[Image #1]";
+  e.pictures = [{ n: 1, bytes: new Uint8Array([1]) }];
+  await store.sendPicturedPrompt(e, e.pictures, false);
+  store.setDraft("[Image #2]");
+  e.pictures.push({ n: 2, bytes: new Uint8Array([2]) });
+  store.setDraft("");
+  store.sessions.lost();
+  reply("submitted");
+  assert.deepEqual(e.pictures.map(p => p.n), [2]);
+  assert.equal(e.draft, "");
+});
+
+test("live Send never launches hidden words if the same seat stops or sleeps", t => {
+  const { store, base, reply } = liveBox(t);
+  store.setDraft("one");
+  store.submitPrompt();
+  assert.equal(base.sent.filter(r => r.op === "prompt").length, 1);
+  for (const state of ["sleeping", "exited"]) {
+    store.board.current.agent.state = state;
+    assert(store.composerStarts(store.board.current));
+    store.submitPrompt();
+  }
+  assert.deepEqual(base.sent.filter(r => ["start", "resume"].includes(r.op)), []);
+  reply("rejected");
+  store.submitPrompt();
+  assert.equal(base.sent.find(r => r.op === "resume").prompt, "one");
+});
+
+for (const status of ["submitted", "queued", "reconnect"]) {
+  test("live Send keeps a freshly typed identical follow-up on " + status, t => {
+    const { store, e, reply } = liveBox(t);
+    store.setDraft("yes");
+    store.submitPrompt();
+    store.setDraft("yes");
+    if (status === "reconnect") {
+      store.sessions.lost();
+      assert.equal(e.returned?.text, "yes");
+    }
+    reply(status === "queued" ? "queued" : "submitted");
+    assert.equal(e.draft, "yes");
+    assert.equal(e.receipt.waiting, status === "queued");
+  });
+}
+
+test("live Send keeps a fresh identical draft through queued status after loss", t => {
+  const { store, e, reply } = liveBox(t);
+  store.setDraft("yes");
+  store.submitPrompt();
+  reply("queued");
+  assert.equal(e.draft, "");
+  store.setDraft("yes");
+  store.sessions.lost();
+  reply("queued");
+  assert.equal(e.draft, "yes");
+  assert(e.receipt.waiting);
+});
+
+test("live Send retires only the accepted attachment, even with the next file at the limit", async t => {
+  const { store, e, base, reply } = liveBox(t);
+  base.answersUploads = true;
+  const closed = [];
+  e.pictures = Array.from({ length: 8 }, (_, n) => ({ n: n+1, bytes: new Uint8Array([n]), thumb: { close: () => closed.push(n+1) } }));
+  e.draft = e.pictures.map(p => `[Image #${p.n}]`).join(" ");
+  await store.sendPicturedPrompt(e, e.pictures, false);
+  await store.addPromptFiles([{ name: "next", size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }], 100);
+  assert.equal(e.draft.trim(), "[next]");
+  assert.equal(e.pictures.at(-1).n, 9);
+  reply("submitted");
+  assert.deepEqual(closed, [1,2,3,4,5,6,7,8]);
+  assert.deepEqual(e.pictures.map(p => p.name), ["next"]);
+});
+
+test("live Send detaches a pick before decoding, even if a refusal arrives inside the read", async t => {
+  const { store, e, reply } = liveBox(t);
+  store.setDraft("old");
+  store.submitPrompt();
+  let release;
+  const picked = store.addPromptFiles([{ name: "report", size: 0, arrayBuffer: () => new Promise(r => { release = r; }) }], 3);
+  reply("rejected");
+  release(new ArrayBuffer(0));
+  await picked;
+  assert.equal(e.draft.trim(), "[report]");
+  assert.equal(e.returned?.text, "old");
+  store.swapReturned();
+  assert.equal(e.draft, "old");
+  assert.equal(e.returned.text.trim(), "[report]");
+});
+
+test("live Send refuses Swap during upload and swaps only visible text after dispatch", async t => {
+  const { store, e, base, reply } = liveBox(t);
+  base.answersUploads = true;
+  e.draft = "[Image #2]";
+  e.returned = { text: "[Image #1]", session: e.session };
+  const a = { n: 1 }, b = { n: 2, bytes: new Uint8Array([2]) };
+  e.pictures = [a, b];
+  const upload = store.sendPicturedPrompt(e, [b], false);
+  store.swapReturned();
+  await upload;
+  assert.match(base.sent.find(r => r.op === "prompt")?.text || "", /^\[Image #2\]\(mesimon-attachment:/);
+  store.swapReturned();
+  assert.equal(e.draft, "[Image #1]");
+  assert.equal(e.returned, undefined);
+  reply("submitted");
+  assert.deepEqual(e.pictures, [a]);
+});
+
+test("live Send hands upload directly to the receipt without an intermediate sync", async t => {
+  const { store, e, base } = liveBox(t);
+  base.answersUploads = true;
+  e.draft = "[Image #1]";
+  e.pictures = [{ n: 1, bytes: new Uint8Array([2]) }];
+  const frames = [];
+  store.emit = () => frames.push(e.sending ? "upload" : e.receipt ? "receipt" : "exposed");
+  await store.sendPicturedPrompt(e, e.pictures, false);
+  assert.equal(frames[0], "upload");
+  assert.equal(frames.at(-1), "receipt");
+  assert(!frames.includes("exposed"));
+});
+
+for (const result of ["submitted", "queued", "unknown", "rejected", "lost", "edited"]) {
+  test("live Send replacement with a picture, " + result, async t => {
+    const { store, e, base, reply } = liveBox(t);
+    base.answersUploads = true;
+    const closed = [];
+    e.draft = "old [Image #1]";
+    e.pictures = [{ n: 1, bytes: new Uint8Array([1]), thumb: { close: () => closed.push(next.pictures.length) } }];
+    await store.sendPicturedPrompt(e, e.pictures, false);
+    const next = store.sessions.get(e.board, ticket(e.ticket, "s2"));
+    if (result === "edited") {
+      store.entry = next;
+      store.setDraft("new words");
+    }
+    if (result === "lost") store.sessions.lost();
+    else reply(result === "edited" ? "submitted" : result);
+    if (["rejected", "unknown", "lost"].includes(result)) {
+      assert.equal(next.draft, "old [Image #1]");
+      assert(next.review);
+      assert.equal(next.pictures.length, 1);
+      assert.deepEqual(closed, []);
+    } else {
+      assert.equal(next.draft, result === "edited" ? "new words" : "");
+      assert(!next.review);
+      assert.deepEqual(closed, [0], "detach the inheriting entry before closing the bitmap");
+    }
+  });
+}
+
 test("a pictured prompt lands on the uploaded link sent to the agent", async t => {
   const { store, base } = twoAwake(t);
   base.answersUploads = true;

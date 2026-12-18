@@ -164,7 +164,7 @@ function guardPresses(win) {
   let press = null;
   win.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary) return;
-    press = pressedAt(doc, event);
+    press = { controls: pressedAt(doc, event), began: event.timeStamp };
   }, true);
   win.addEventListener("pointercancel", (event) => {
     if (event.isPrimary) press = null;
@@ -180,15 +180,28 @@ function guardPresses(win) {
   win.addEventListener("click", (event) => {
     // `detail` counts the pointer's clicks: a keyboard's or a script's click
     // has none, is not this press's, and leaves it for the release.
-    if (!event.detail || !press) return;
-    const began = press;
+    store.sendPress = undefined;
+    if (!event.detail) return;
+    const down = press;
     press = null;
     const control = controlOf(event.target);
     if (!control) return;
+    const cancel = () => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    // A second press can start on Stop, retry, mail or a replacement
+    // session's launch. Only the two composer buttons share this guard.
+    const at = down?.began ?? event.timeStamp;
+    const guard = store.sendGuard;
+    if (guard && at < guard.until && guard.board === store.active?.pin.board &&
+        (control.id === "send" || control.id === "stop") &&
+        control.closest(SCOPE)?.dataset.actsOn === JSON.stringify(["composer", guard.ticket])) return cancel();
     const now = pressOf(control);
-    if (began.some((press) => sameControl(press, now))) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
+    if (down && !down.controls.some(p => sameControl(p, now))) return cancel();
+    // The submit default action follows click. requestSubmit() from the
+    // keyboard has no submitter and must never borrow a pointer's clock.
+    if (control.id === "send") store.sendPress = at;
   }, true);
 }
 

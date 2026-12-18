@@ -1,4 +1,5 @@
 // Drafts, receipts and reading positions never cross board/ticket/session keys.
+import { promptMarkers } from "./pictures.js";
 import { replacedWords } from "./queue.js";
 
 export const LATE_STATUS_MS = 10_000;
@@ -68,6 +69,55 @@ export const awaitingRows = (entry) => [...(entry?.ghosts || []), entry?.receipt
 // Queued words have their own row until submitted.
 export const ghostsOf = (entry) => awaitingRows(entry).filter(r => r.status !== "queued");
 
+// A live composer send still owns the backing draft until its first edit.
+// Loss restores it immediately. A route change or a landed row alone doesn't.
+export function maskedBy(entry) {
+  const r = entry?.inheritedFrom || entry?.receipt;
+  if (entry?.uploadingPrompt) return entry.uploadingPrompt;
+  if (r?.composer && !r.accepted && r.waiting && r.status === "awaiting_delivery" && !r.restored &&
+      (entry.inheritedFrom || !r.edited)) return r;
+}
+
+export function editPrompt(entry) {
+  const masked = maskedBy(entry);
+  if (entry.inheritedFrom) {
+    if (masked) {
+      entry.pictures = [];
+      entry.review = false;
+    }
+    entry.inheritedFrom = undefined;
+  } else if (entry.receipt?.composer && entry.receipt.unresolved) {
+    entry.receipt.edited = true;
+    entry.receipt.restored = false;
+  }
+  if (masked) entry.draft = "";
+  return !!masked;
+}
+
+// Keep numbers reserved while the prompt is outstanding. Its attachments
+// alone neither belong to the next draft nor count against its file limit.
+function sentOnly(entry, receipt) {
+  const sent = new Set();
+  const mark = (text, add) => promptMarkers(text, entry.pictures, (_, p) => {
+    if (add) sent.add(p);
+    else sent.delete(p);
+    return "";
+  });
+  mark(receipt.text, true);
+  if (!maskedBy(entry)) mark(entry.draft, false);
+  if (entry.returned) mark(entry.returned.text, false);
+  return sent;
+}
+
+export function draftPictures(entry) {
+  if (!entry?.pictures.length) return [];
+  if (maskedBy(entry) && !entry.sending) return [];
+  const r = entry.receipt;
+  if (!r?.composer || r.accepted || !r.unresolved || entry.sending) return entry.pictures;
+  const held = sentOnly(entry, r);
+  return entry.pictures.filter(p => !held.has(p));
+}
+
 // The pictures an entry held go with the words that named them (T-853):
 // once those are taken, or dropped, the thumbnails are let go.
 export function dropPictures(entry) {
@@ -90,7 +140,9 @@ export class Sessions {
     ]);
     if (!this.entries.has(key)) {
       const previous = this.entries.get(this.targets.get(target));
+      const mask = maskedBy(previous);
       this.entries.set(key, {
+        inheritedFrom: mask?.composer ? mask : undefined,
         key,
         board,
         ticket: ticket.id,
@@ -103,7 +155,7 @@ export class Sessions {
         // Pictures picked for the words (T-853), named `[Image #N]` in the
         // draft as a note's are; `reading` while one is decoded, `sending`
         // the words of the piece going up, `error` a picture refused.
-        pictures: previous?.draft ? [...previous.pictures] : [],
+        pictures: previous?.draft ? [...(mask ? previous.pictures : draftPictures(previous))] : [],
         reading: 0,
         sending: "",
         error: "",
@@ -145,8 +197,12 @@ export class Sessions {
       for (const receipt of [entry.answer, entry.receipt])
         if (receipt?.waiting && (!incarnation || receipt.incarnation === incarnation)) {
           receipt.waiting = false;
-          this.retain(entry, receipt.text);
-          receipt.restored = true;
+          if (receipt.edited && (entry.draft || entry.reading)) {
+            entry.returned = { text: receipt.text, session: entry.session };
+          } else {
+            this.retain(entry, receipt.text);
+            receipt.restored = true;
+          }
           entry.latest = receipt;
           entry.delivery =
             "Delivery unknown. Check the agent before sending again.";
@@ -225,19 +281,42 @@ export class Sessions {
     receipt.unresolved = receipt.waiting;
     if (reply.replaced) receipt.replaced = reply.replaced;
     if (said) entry.delivery = deliveryWords(status, reply, receipt);
+    if (receipt.composer && (accepted || !receipt.waiting)) {
+      // Remove untouched inherited copies before closing shared bitmaps.
+      for (const other of this.entries.values()) {
+        if (other.inheritedFrom !== receipt) continue;
+        other.inheritedFrom = undefined;
+        if (accepted) {
+          other.draft = "";
+          other.review = false;
+          other.pictures = [];
+        }
+      }
+    }
     if (
       accepted && clearDraft && (receipt.op === "prompt" || receipt.restored) &&
-      entry.draft === receipt.text
+      (!receipt.edited || receipt.restored) && entry.draft === receipt.text
     ) {
       entry.draft = "";
-      dropPictures(entry);
+      if (!receipt.composer) dropPictures(entry);
+    }
+    if (accepted && !receipt.accepted && receipt.composer && entry.pictures.length) {
+      const spent = !receipt.edited && !entry.draft && !entry.returned
+        ? new Set(entry.pictures) : sentOnly(entry, receipt);
+      entry.pictures = entry.pictures.filter(p => !spent.has(p));
+      // After loss a reviewed copy may already be in use on another seat.
+      for (const other of this.entries.values())
+        for (const p of other.pictures) spent.delete(p);
+      for (const p of spent) p.thumb?.close?.();
     }
     if (accepted) {
       receipt.accepted = true;
       receipt.restored = false;
     }
-    if (["unknown", "rejected"].includes(status))
-      this.retain(entry, receipt.text);
+    if (["unknown", "rejected"].includes(status)) {
+      if (receipt.edited && entry.reading) entry.returned = { text: receipt.text, session: entry.session };
+      else this.retain(entry, receipt.text);
+    }
     return true;
   }
   purge(board) {
