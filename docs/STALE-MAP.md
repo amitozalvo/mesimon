@@ -65420,3 +65420,32 @@ tabs retain their counts and selection behaviour. Tablet and desktop keep the tw
 - With 240 px visible at 320 × 568, a long Rename put Save's bottom at 276 px.
   The field follows the visual viewport. A value's bidi isolation now sits inside
   its trailing-aligned span so wrapped Hebrew keeps the same edge as English.
+
+## Remote Control reconnects after an unreadable frame (T-1902, 2026-12-18)
+
+The old `Connection` catch covered parsing, checking a packet and handling a checked
+reply. A throwing reply handler alone reproduced “did not verify” and sent the page
+to pairing. The words could not establish a failed host check. The original frame
+from T-1890 remains unknown.
+
+A failed frame now takes the socket-loss path. Retiring the socket immediately
+invalidates queued frames and late closes. Requests are dropped as before. The
+page reconnects with the saved pin, including for sibling computers, so the store
+no longer schedules a separate sibling retry (T-1628). A packet still has to pass
+`open` before it can say `revoked`. That answer still removes access. The relay's
+pre-authentication credential refusal (T-852) and bounded pairing-code retries stay
+separate.
+
+The board and mail retry immediately, then wait one second longer each time up to
+five seconds. A handled board resets the board delay. A welcome alone could loop on
+the same broken first snapshot. A returning board could also open mail while a
+retry was pending, then the timer replaced the live socket without closing it.
+The mailbox cancels that timer and keeps a single socket. Both failures were
+reproduced by state tests on the old page.
+
+The 4G walk left two control sockets in each engine after a 30 s stall and again
+65 s later. After a 10 s cut the board said Connected 655 ms after the link came
+back in Chromium and 926 ms in WebKit. The UX fixture now holds outages through
+the offline assertions. Its simulated sockets could reconnect even with Playwright
+offline, previously hidden by the three-second wait. The interrupted upload test
+also has to make its deliberate retry after the existing 500 ms repeat-tap guard.

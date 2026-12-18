@@ -1,3 +1,5 @@
+import { retryDelay } from "./connection.js";
+
 // The relay's mailbox (T-497): this browser's own socket, apart from the
 // host channel, where tickets wait for an away host. It opens whether or not
 // the host is reachable and carries only sealed envelopes and their answers.
@@ -8,7 +10,7 @@ export class Mailbox {
     this.generation = 0;
     this.ready = false;
     this.wanted = false;
-    this.delay = 3000;
+    this.attempt = 0;
   }
   // Keep a socket open while a paired board is on screen.
   want(wanted) {
@@ -19,19 +21,17 @@ export class Mailbox {
   // Try now rather than at the next retry: the network came back.
   poke() {
     if (!this.wanted || this.ready) return;
-    clearTimeout(this.retry);
-    this.delay = 3000;
-    this.stop(false);
+    this.stop();
     this.connect();
   }
-  stop(forget = true) {
+  stop() {
     ++this.generation;
     clearTimeout(this.retry);
     this.ready = false;
     const socket = this.socket;
     this.socket = undefined;
     socket?.close();
-    if (forget) this.delay = 3000;
+    this.attempt = 0;
   }
   send(frame) {
     if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) return false;
@@ -44,6 +44,9 @@ export class Mailbox {
     }
   }
   connect() {
+    // The board may be back and want mail before our retry fires.
+    clearTimeout(this.retry);
+    if (this.socket) return;
     if (!this.identity.credential || navigator.onLine === false) return;
     const gen = ++this.generation;
     const ws = (this.socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/control`));
@@ -64,7 +67,7 @@ export class Mailbox {
       if (wire.kind === "authenticated") {
         clearTimeout(deadline);
         this.ready = true;
-        this.delay = 3000;
+        this.attempt = 0;
         this.onReady();
       } else if (this.ready) this.onFrame(wire);
     };
@@ -76,8 +79,7 @@ export class Mailbox {
       this.socket = undefined;
       if (was) this.onDown();
       if (this.wanted) {
-        this.retry = setTimeout(() => this.connect(), this.delay);
-        this.delay = Math.min(this.delay * 2, 30000);
+        this.retry = setTimeout(() => this.connect(), retryDelay(this.attempt++));
       }
     };
     ws.onerror = () => ws.close();

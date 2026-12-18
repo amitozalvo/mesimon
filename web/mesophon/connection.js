@@ -13,6 +13,10 @@ const SURE = 2;
 // `authenticated` (`control::DENIED`).
 const DENIED = "denied";
 
+// A brief interruption costs no wait. Space out consecutive failures, but
+// keep probing even when the phone never reports an "online" transition.
+export const retryDelay = attempt => Math.min(attempt, 5) * 1000;
+
 export class Connection {
   constructor({ Browser, identity, save, onState, onReady, onReply, onLost }) {
     Object.assign(this, {
@@ -42,6 +46,7 @@ export class Connection {
     this.online = false;
     this.features = [];
     this.socket?.close();
+    this.socket = undefined;
     this.pending.clear();
     this.crypto?.free();
     this.crypto = undefined;
@@ -109,7 +114,7 @@ export class Connection {
     const ws = (this.socket = new WebSocket(
       `${location.origin.replace(/^http/, "ws")}/control`,
     ));
-    let terminal = false;
+    let registering = false;
     let welcomed = false;
     this.deadline = setTimeout(() => ws.close(), 12000);
     ws.onopen = () => {
@@ -174,19 +179,23 @@ export class Connection {
             const original = this.pending.get(id);
             this.pending.delete(id);
             if (reply.result === "revoked") {
-              terminal = true;
               this.stop();
               this.onState(
                 "revoked",
                 "Access revoked. Pair again from the host to restore access.",
               );
-            } else this.onReply(reply, original, id);
+            } else {
+              this.onReply(reply, original, id);
+              // A welcome followed by the same broken snapshot each time
+              // must still back off. Reset only after handling the board.
+              if (reply.result === "board") attempt = 0;
+            }
           } else if (wire.kind === "error") {
             // Before `authenticated` the relay speaks for this browser's own
             // credential, never a board: one it refuses (its database was
             // reset) is dropped and the next attempt registers again (T-852).
             if (!this.reached && wire.code === DENIED && credential) {
-              terminal = true;
+              registering = true;
               delete this.identity.credential;
               await this.save();
               if (gen !== this.generation) return;
@@ -198,30 +207,20 @@ export class Connection {
             ws.close();
           }
         })
-        .catch(() => {
-          if (gen !== this.generation) return;
-          terminal = true;
-          this.stop();
-          this.onState(
-            "unverified",
-            "Connection did not verify. Pair again from the host.",
-          );
-        });
+        .catch(lost);
     };
-    ws.onclose = () => {
-      if (gen !== this.generation || terminal) return;
-      ++this.generation;
-      clearTimeout(this.deadline);
-      this.online = false;
+    // Retire this generation immediately on a bad frame. Queued messages
+    // and a delayed close must not act on this socket or its replacement.
+    const lost = () => {
+      if (gen !== this.generation) return;
       this.relayReached = this.reached;
       if (!welcomed) this.misses++;
-      this.pending.clear();
-      this.onLost();
+      this.stop();
       if (entry) {
         this.onState("reconnecting", RECONNECTING);
         this.retry = setTimeout(
           () => this.connect(entry, undefined, attempt + 1),
-          3000,
+          retryDelay(attempt),
         );
       } else if (code && attempt < 3)
         this.retry = setTimeout(
@@ -233,6 +232,9 @@ export class Connection {
           "unpaired",
           "Pairing did not complete. Check Remote Control on your computer. If it says Waiting, let the linked computers finish syncing before pairing.",
         );
+    };
+    ws.onclose = () => {
+      if (!registering) lost();
     };
     ws.onerror = () => ws.close();
   }

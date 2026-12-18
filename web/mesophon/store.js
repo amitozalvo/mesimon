@@ -4004,7 +4004,6 @@ export class Store {
     clearAlerts();
     this.pairReady = false;
     this.cluster.stop(this.base);
-    this.peerRetries?.clear();
     this.emit();
     this.base.connect(undefined, code);
   }
@@ -4077,7 +4076,6 @@ export class Store {
     this.peerReads?.clear();
     this.revokedPeers.clear();
     this.peerSigs?.clear();
-    this.peerRetries?.clear();
     this.handDrafts?.clear();
     this.sessions.entries.clear();
     this.sessions.targets.clear();
@@ -4186,7 +4184,6 @@ export class Store {
     this.shelves = new Map();
     this.pendingShelfPeers?.delete(id);
     this.pendingShelfHost?.delete(id);
-    this.peerRetries?.clear();
     this.cluster.preferred = this.startOn;
     // Recheck stored discoveries on every open: another tab can have a newer
     // roster or revocation. Independent pairings can connect immediately.
@@ -4495,7 +4492,6 @@ export class Store {
     const chosen = this.active;
     if (!chosen || !this.cluster.host(key)) return undefined;
     this.cluster.took(key, reply, at);
-    this.peerRetries?.delete(key);
     if (key === chosen.pin.board) this.learnHost(chosen, reply, { at: this.cluster.host(key)?.at });
     const merged = this.cluster.merged();
     if (!merged) return undefined;
@@ -4556,26 +4552,11 @@ export class Store {
     // others keep it (T-1618). A frame that did not verify is no word from
     // that computer: it is reached again, never dropped for it (T-1628).
     if (state === "revoked") this.forgetPeer(key);
-    else if (state === "unverified") this.retryPeer(key);
     // The paired computer removed (T-1628): the others' tries are the
     // page's while none is awake, so it reads away and peeks their shelves.
     else if (this.active?.hostRevoked && !this.cluster.anyLive && ["connecting", "reconnecting", "loading"].includes(state))
       this.onState(state, message);
     else this.emit();
-  }
-  // Again after a pause that grows with each failure in a row, while the
-  // computer is still the board's.
-  retryPeer(key) {
-    const h = this.cluster.host(key);
-    if (h && !this.kept) {
-      const tries = (this.peerRetries ||= new Map());
-      const n = (tries.get(key) || 0) + 1;
-      tries.set(key, n);
-      setTimeout(() => {
-        if (this.cluster.host(key) === h && !h.conn.online) h.conn.connect({ pin: h.pin, title: this.active?.title });
-      }, Math.min(60000, 3000 * 2 ** (n - 1)));
-    }
-    this.emit();
   }
   onPeerLost(key) {
     if (this.cluster.host(key)) this.hostLost(key);
@@ -4867,7 +4848,7 @@ export class Store {
       this.status = "Terminal away · waiting for mesimon";
     if (["connecting", "reconnecting", "loading"].includes(state)) this.linkStatus = this.status;
     let revocationSaved;
-    if (state === "revoked" || state === "unverified") {
+    if (state === "revoked") {
       this.cluster.stop(this.base);
       if (this.active) {
         this.sessions.purge(this.active.pin.board);
@@ -4877,17 +4858,15 @@ export class Store {
         this.boards.delete(this.active.pin.board);
         this.forgetRemembered(this.active.pin.board);
         if (this.composer.board === this.active.pin.board) this.composer = emptyDraft(undefined);
-        if (state === "revoked") {
-          this.active.revoked = true;
-          revocationSaved = this.save();
-        }
+        this.active.revoked = true;
+        revocationSaved = this.save();
       }
       this.board = this.entry = undefined;
       this.mailbox?.want(false);
       clearAlerts();
       this.showPairing();
     }
-    if (["unpaired", "revoked", "unverified"].includes(state)) this.pairReady = true;
+    if (["unpaired", "revoked"].includes(state)) this.pairReady = true;
     this.sync();
     if (revocationSaved) {
       try {

@@ -11,6 +11,8 @@ import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, though
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
+import { Connection } from "./connection.js";
+import { Mailbox } from "./mailbox.js";
 import { enterSends, keyboardUp, viewportVars } from "./viewport.js";
 const ticket = (id, session) => ({
   id,
@@ -43,22 +45,137 @@ test("delivery acknowledgement clears only the submitted draft, not newer edits"
   assert.equal(entry.draft, "next draft");
   assert.equal(entry.receipt.waiting, false);
 });
-test("a failed pairing points to the host's waiting status", async (t) => {
-  const { Connection } = await import("./connection.js");
-  const states = [];
-  t.mock.method(globalThis, "WebSocket", function () { return {}; });
+
+class FrameBrowser {
+  connect(pin) { return pin; }
+  accept() { return JSON.stringify({ reply: { result: "ready" } }); }
+  open(data) {
+    if (JSON.parse(data).bad) throw new Error("packet failed its check");
+    return data;
+  }
+  free() {}
+}
+
+function mockSockets(t) {
+  const sockets = [];
+  t.mock.method(globalThis, "WebSocket", function () {
+    // A real close event can arrive long after close() was requested.
+    const socket = {
+      sent: [],
+      send(data) { this.sent.push(data); },
+      close() { this.closed = true; },
+      message(wire) { this.onmessage({ data: JSON.stringify(wire) }); },
+    };
+    sockets.push(socket);
+    return socket;
+  });
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
   t.after(() => {
     if (previous) Object.defineProperty(globalThis, "location", previous);
     else delete globalThis.location;
   });
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://example.test" } });
-  const connection = new Connection({ Browser: class {}, identity: {}, onLost() {},
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  return sockets;
+}
+
+test("a failed pairing points to the host's waiting status", async (t) => {
+  mockSockets(t);
+  const states = [];
+  const connection = new Connection({ Browser: FrameBrowser, identity: {}, onLost() {},
     onState: (state, message) => states.push({ state, message }) });
   await connection.connect(undefined, "pair-code", 3);
   connection.socket.onclose();
   assert.equal(states.at(-1).state, "unpaired");
   assert.match(states.at(-1).message, /Waiting.*linked computers finish syncing/);
+});
+
+test("a throwing reply reconnects with the same pairing and retires the failed socket", async t => {
+  const sockets = mockSockets(t);
+  const states = [], replies = [];
+  const entry = { pin: { board: "A" } };
+  const conn = new Connection({
+    Browser: FrameBrowser,
+    identity: { boards: [entry] },
+    onState: state => states.push(state),
+    onLost() {}, onReady() {},
+    onReply(reply) {
+      replies.push(reply.result);
+      if (reply.broken) throw new Error("render failed");
+    },
+  });
+  await conn.connect(entry);
+  const welcome = { kind: "welcome", welcome: {} };
+  const board = { kind: "packet", reply: { result: "board" } };
+  const revoked = { kind: "packet", reply: { result: "revoked" } };
+  const first = sockets[0];
+  first.message(welcome);
+  first.message({ kind: "packet", reply: { result: "board", broken: true } });
+  // Already queued when the handler throws. It cannot speak for a new socket.
+  first.message(revoked);
+  await conn.processing;
+  assert.equal(states.at(-1), "reconnecting");
+  assert(first.closed);
+  assert(!conn.online);
+  t.mock.timers.tick(0);
+  assert.equal(sockets.length, 2);
+  first.onclose();
+  sockets[1].message({ kind: "authenticated" });
+  await conn.processing;
+  assert.deepEqual(sockets[1].sent, [JSON.stringify(entry.pin)]);
+  sockets[1].message(welcome);
+  sockets[1].message({ ...revoked, bad: true });
+  await conn.processing;
+  assert.equal(states.at(-1), "reconnecting");
+  assert.deepEqual(replies, ["board"]);
+  t.mock.timers.tick(999);
+  assert.equal(sockets.length, 2, "a welcome alone cannot start a tight retry loop");
+  t.mock.timers.tick(1);
+  sockets[2].onclose();
+  t.mock.timers.tick(1999);
+  assert.equal(sockets.length, 3);
+  t.mock.timers.tick(1);
+  sockets[3].message(welcome);
+  sockets[3].message(board);
+  await conn.processing;
+  sockets[3].onclose();
+  t.mock.timers.tick(0);
+  assert.equal(sockets.length, 5, "a recovered board resets the delay");
+  sockets[4].message(welcome);
+  sockets[4].message(revoked);
+  await conn.processing;
+  assert.equal(states.at(-1), "revoked");
+  t.mock.timers.tick(60000);
+  assert.equal(sockets.length, 5, "an authenticated revocation stops retries");
+});
+
+test("switching boards closes the old socket and cancels its pending retry", async t => {
+  const sockets = mockSockets(t);
+  const conn = new Connection({ Browser: FrameBrowser, identity: {}, onLost() {}, onState() {} });
+  await conn.connect({ pin: { board: "A" } });
+  await conn.connect({ pin: { board: "B" } });
+  assert(sockets[0].closed);
+  sockets[0].onclose();
+  sockets[1].onmessage({ data: "truncated" });
+  await conn.processing;
+  assert(sockets[1].closed);
+  await conn.connect({ pin: { board: "C" } });
+  t.mock.timers.tick(5000);
+  assert.equal(sockets.length, 3);
+  assert.equal(conn.entry.pin.board, "C");
+});
+
+test("a board returning during mailbox backoff leaves only one mailbox socket", t => {
+  const sockets = mockSockets(t);
+  const mail = new Mailbox({ identity: { credential: "known" }, onReady() {}, onDown() {} });
+  mail.want(true);
+  sockets[0].onclose();
+  mail.want(true);
+  sockets[1].message({ kind: "authenticated" });
+  t.mock.timers.tick(3000);
+  assert.equal(sockets.length, 2, "the old retry must not replace the live mailbox");
+  assert.equal(mail.socket, sockets[1]);
+  assert(mail.ready);
 });
 
 test("disconnect preserves input and queryable receipts without a waiting lock", () => {
@@ -4261,36 +4378,32 @@ test("a seat's word that another computer was removed drops it and its pairing f
   assert.equal(store.cluster.size, 1);
 });
 
-test("a frame that did not verify does not drop a sibling pairing; Revoked does (T-1628 FABLE-L2)", (t) => {
-  const { store, entry, peers } = clusterStore(t);
+test("a frame that did not verify does not drop a sibling pairing; Revoked does (T-1628 FABLE-L2)", async t => {
+  const { store, entry } = clusterStore(t);
+  const sockets = mockSockets(t);
+  store.makePeer.mock.restore();
+  store.Browser = FrameBrowser;
   const sibling = { pin: { board: HEX("c"), grant: HEX("e") }, team: HEX("7"), device: HEX("b"), title: "Repo" };
   store.identity.boards.push(sibling);
-  t.mock.timers.enable({ apis: ["setTimeout"] });
   store.onReply(boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [] }));
   store.joinPeers(entry);
-  const s = peers.get(HEX("c"));
-  assert(s, "the sibling pairing is reached");
-  assert.equal(s.connects.length, 1);
-  s.onLost = () => store.onPeerLost(HEX("c"));
-  s.stop();
-  store.onPeerState(HEX("c"), "unverified");
+  const s = store.cluster.host(HEX("c")).conn;
+  const revoked = { kind: "packet", reply: { result: "revoked" } };
+  s.socket.message({ ...revoked, bad: true });
+  await s.processing;
   assert(store.cluster.host(HEX("c")), "still the board's");
   assert.equal(sibling.revoked, undefined);
   assert.equal(store.revokedPeers?.has(HEX("c")) || false, false);
-  t.mock.timers.tick(3000);
-  assert.equal(s.connects.length, 2, "reached again");
-  s.stop();
-  store.onPeerState(HEX("c"), "unverified");
-  t.mock.timers.tick(3000);
-  assert.equal(s.connects.length, 2, "a pause that grows");
-  t.mock.timers.tick(3000);
-  assert.equal(s.connects.length, 3);
-  // An explicit Revoked is for good.
-  store.onPeerState(HEX("c"), "revoked");
+  t.mock.timers.tick(0);
+  assert.equal(sockets.length, 2, "reached again");
+  s.socket.message(revoked);
+  await s.processing;
   assert.equal(store.cluster.host(HEX("c")), undefined);
   assert.equal(sibling.revoked, true);
   store.joinPeers(entry);
-  assert.equal(store.cluster.host(HEX("c")), undefined, "not reached again");
+  t.mock.timers.tick(60000);
+  assert.equal(store.cluster.host(HEX("c")), undefined);
+  assert.equal(sockets.length, 2, "not reached again");
 });
 
 // ---- T-1628 cold review (T-1543) ---------------------------------------------
@@ -4405,9 +4518,8 @@ test("a board that omits its own device still never speaks for its removal; retr
   store.onReply(boardOf([card("u2", working("s2"))], { revoked_hosts: [HEX("b")] }), undefined, undefined, HEX("c"));
   assert(store.cluster.host(HEX("c")), "Studio's own board does not remove Studio");
   assert.equal(b.online, true);
-  store.peerRetries = new Map([[HEX("c"), 4]]);
   store.openCluster(store.active);
-  assert.equal(store.peerRetries.size, 0);
+  assert.equal(b.stops, 1, "the old connection and its retries stop on a new board");
 });
 
 test("a cold reload of a board whose paired computer was removed waits for the kept computers before giving up (T-1628 review round 2)", async (t) => {

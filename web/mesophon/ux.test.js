@@ -438,8 +438,10 @@ function fixture() {
       this.readyState = 0;
       state.sockets.push(this);
       setTimeout(() => {
-        if (state.relayDown || state.relayMisses > 0) {
-          if (!state.relayDown) state.relayMisses--;
+        // Playwright's setOffline cannot block a simulated WebSocket. The
+        // immediate retry must meet the same outage as the real browser.
+        if (!navigator.onLine || state.relayDown || state.relayMisses > 0) {
+          if (navigator.onLine && !state.relayDown) state.relayMisses--;
           this.readyState = 3;
           this.onclose?.();
           return;
@@ -6361,6 +6363,9 @@ async function terminalFlow(browser, engineName, size, viewport) {
     assert(await page.getByRole("button", { name: "Remove sample.dat" }).isVisible());
     await page.evaluate(() => (fixture.holdUploads = true));
     await until(page, () => !document.querySelector("#send").disabled);
+    // The immediate reconnect can finish inside the 500 ms repeat-tap
+    // guard (T-1933). This is a deliberate retry of the same file.
+    await page.waitForTimeout(500);
     await page.locator("#send").click();
     const ring = page.locator('.composer-pics [role="progressbar"]');
     await ring.waitFor();
@@ -8128,6 +8133,9 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.evaluate(() => {
       fixture.disposition = "disconnect";
       fixture.receipt = "unknown";
+      // Hold the outage through the offline assertions, even if the
+      // browser tries a new socket before the next paint.
+      fixture.relayDown = true;
     });
     await page.locator("#prompt").press("Enter");
     await until(page, () =>
@@ -8137,6 +8145,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     );
     assert(await page.locator("#send").isDisabled());
     assert(await page.locator("#preview").isVisible());
+    await page.evaluate(() => { fixture.relayDown = false; });
     await until(
       page,
       () =>
@@ -8151,6 +8160,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       // Silent host sleep: an open socket alone is not proof of freshness.
       await page.evaluate(() => {
         fixture.holdAll = true;
+        fixture.refuse = true;
       });
       // The relay answered and the terminal fell silent: the retry's
       // line says the terminal is away (T-1219).
@@ -8160,6 +8170,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert(await page.locator("#send").isDisabled());
       await page.evaluate(() => {
         fixture.holdAll = false;
+        fixture.refuse = false;
       });
       await until(
         page,
