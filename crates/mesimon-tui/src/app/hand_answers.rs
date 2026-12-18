@@ -4,8 +4,8 @@
 //! answer sends at once. Nothing unsent is drawn as a message: the person's
 //! words live in the open hand's fields until they are sent, and the daemon
 //! composes what the agent receives (`person_hand::compose_answer`).
-use super::*;
 use super::hand_texts::has_detail;
+use super::*;
 use crate::image_paste::{self, DraftImage, Landing};
 use mesimon_core::person_hand::{AnswerInput, OpenHand};
 use ulid::Ulid;
@@ -623,8 +623,6 @@ impl App {
             && s.cursor_row(rows).is_some_and(|r| matches!(r.act, Act::Choose(_) | Act::Done))
     }
 
-    /// The open hand's words outlived it: its revision changed, it closed,
-    /// or it holds them unsent in a recovery state.
     /// A hand opened to read: the person's answer as its rows say it, each
     /// response's words and note (T-1931, Plan frame d).
     fn read_answer(s: &Sheet, h: &OpenHand) -> Option<String> {
@@ -643,6 +641,8 @@ impl App {
         (!words.is_empty()).then(|| words.join("\n"))
     }
 
+    /// The open hand's words outlived it: its revision changed, it closed,
+    /// or it holds them unsent in a recovery state.
     pub(crate) fn sheet_stale(s: &Sheet, h: &OpenHand) -> bool {
         !s.read
             && (s.closed.is_some() || s.revision != h.revision || Self::recovery(h))
@@ -742,8 +742,6 @@ impl App {
         Some(self.answers.drafts.remove(at))
     }
 
-    /// Folds the open hand, its unsent words kept for its next opening; one
-    /// closed under them is dropped.
     /// The open hand folded at once where the cursor is no longer on it
     /// (T-1884): its rows draw only under its own head, and no key reaches
     /// it from another's.
@@ -759,6 +757,8 @@ impl App {
         self.ctx_dirty();
     }
 
+    /// Folds the open hand, its unsent words kept for its next opening; one
+    /// closed under them is dropped.
     fn fold_sheet(&mut self) {
         let Some(mut s) = self.answers.sheet.take() else { return };
         if s.closed.is_some() {
@@ -876,7 +876,6 @@ impl App {
             self.answers.open.motion = None;
         }
         self.fold_sheet();
-        self.answers.sheet = None;
         self.status = UNDRAWN_FOLDED.into();
         self.ctx_dirty();
         true
@@ -1025,7 +1024,8 @@ impl App {
     /// key that opened the hand, come on its heels (T-1633).
     fn act_row(&mut self, act: Act, key: Option<KeyCode>) -> Result<()> {
         let sends = matches!(act, Act::Choose(_) | Act::GotIt | Act::Done | Act::Lower);
-        let held = key.is_some_and(|k| self.sheet_hand().is_some_and(|(s, _)| self.held_too_soon(s, k)));
+        let held =
+            key.is_some_and(|k| self.sheet_hand().is_some_and(|(s, _)| self.held_too_soon(s, k)));
         if sends && held {
             return Ok(());
         }
@@ -1358,11 +1358,8 @@ impl App {
         let Some(h) = self.open_hand(&id).cloned() else { return Ok(false) };
         match code {
             KeyCode::Enter if mods.is_empty() => {
-                let opens = Self::answerable(&h)
-                    || Self::recovery(&h)
-                    || (h.waiting() && super::proposals::live(&h));
                 // A plain hand the page does not show lets Enter through.
-                if opens
+                if Self::opens(&h)
                     && !self.proposal_elsewhere(&h.id)
                     && h.ask.is_none()
                     && !self.hand_visible(ticket)
@@ -1389,11 +1386,17 @@ impl App {
         }
     }
 
+    /// Whether hand `h` has anything to open for: an answer to take, a
+    /// recovery, or a live proposal waiting on its delivery.
+    fn opens(h: &OpenHand) -> bool {
+        Self::answerable(h) || Self::recovery(h) || (h.waiting() && super::proposals::live(h))
+    }
+
     /// Whether Enter on hand `h` opens it where it is: a hand waiting on
     /// the person or holding their words, never another computer's
     /// proposal (N9), nor a plain hand the page does not show.
     fn opens_in_place(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        (Self::answerable(h) || Self::recovery(h) || (h.waiting() && super::proposals::live(h)))
+        Self::opens(h)
             && !self.proposal_elsewhere(&h.id)
             && !(h.ask.is_none() && !self.hand_visible(ticket))
     }
@@ -1434,7 +1437,12 @@ impl App {
         true
     }
 
-    fn open_hand_where(&mut self, ticket: Ulid, id: &str, wants: &dyn Fn(&OpenHand) -> bool) -> bool {
+    fn open_hand_where(
+        &mut self,
+        ticket: Ulid,
+        id: &str,
+        wants: &dyn Fn(&OpenHand) -> bool,
+    ) -> bool {
         if let Some(h) = self.open_hand(id).filter(|h| wants(h)).cloned() {
             if !self.opens_in_place(ticket, &h) {
                 return false;

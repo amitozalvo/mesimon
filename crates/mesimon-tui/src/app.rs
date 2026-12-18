@@ -919,9 +919,6 @@ pub(crate) struct HeldArchive {
     stale: bool,
 }
 
-/// How often a tick looks for the snapshot in flight (T-911): its answer
-/// is drawn at most this long after it lands, and each look renders a frame
-/// (~3 ms on a 40-ticket board), writing only what changed.
 /// How long the page waits for a conversation it starts opening (T-1837):
 /// a newest page of 32 KiB reads in a few milliseconds, so the key's own
 /// frame has it; a cold multi-MB file past it fills in on a later frame
@@ -929,6 +926,9 @@ pub(crate) struct HeldArchive {
 const PAGE_OPEN_WAIT: Duration =
     if cfg!(test) { Duration::from_secs(10) } else { Duration::from_millis(25) };
 
+/// How often a tick looks for the snapshot in flight (T-911): its answer
+/// is drawn at most this long after it lands, and each look renders a frame
+/// (~3 ms on a 40-ticket board), writing only what changed.
 pub(crate) const SNAPSHOT_FRAME: Duration = Duration::from_millis(8);
 
 /// How long an ask is looked for at `SNAPSHOT_FRAME`: a daemon slower than
@@ -3524,11 +3524,10 @@ pub struct App {
     /// unrelated save here.
     keep_awake_remote_seen: Option<bool>,
     keep_awake_remote_checked: Option<Instant>,
-    /// `cost_period` as `prefs.json` held it when this board last looked
-    /// (T-1894), so another open board's choice is taken up, never
-    /// overwritten by an unrelated save here.
-    /// The `cost_period` word last seen on disk or written there (T-1894):
-    /// the word itself, so a foreign one is compared as written.
+    /// The `cost_period` word last seen on disk or written there (T-1894),
+    /// so another open board's choice is taken up, never overwritten by an
+    /// unrelated save here: the word itself, so a foreign one is compared
+    /// as written.
     cost_period_seen: Option<Option<serde_json::Value>>,
     /// What the board knows of the chosen cost period (T-1894): the bound,
     /// the last answer, and whether this daemon can count one at all.
@@ -13279,7 +13278,8 @@ impl App {
             Verb::OpenCost => {
                 if let Some(ticket) = self.ticket_page() {
                     self.let_go_link();
-                    self.mode = Mode::Cost(Box::new(crate::cost::Dialog::loading(ticket, self.input_generation)));
+                    let dialog = crate::cost::Dialog::loading(ticket, self.input_generation);
+                    self.mode = Mode::Cost(Box::new(dialog));
                     self.poll_cost();
                 }
             }
@@ -15114,8 +15114,7 @@ impl App {
             | Verb::AnswerClarify
             | Verb::AnswerNote
             | Verb::AnswerCopy
-            | Verb::HandRead
- => {}
+            | Verb::HandRead => {}
         }
         Ok(())
     }
@@ -23299,13 +23298,13 @@ fn column_index(board: &Board) -> (Vec<String>, Vec<bool>, Vec<ColumnWidth>, Vec
     (names, pinned, widths, under)
 }
 
-/// Test-only transport + constructor: canned snapshots, no daemon, no tmux.
 /// What the board shows against a daemon that cannot count `period`
 /// (T-1894): the figures are all time, said in so many words.
 fn old_daemon_words(period: crate::prefs::CostPeriod) -> String {
     format!("costs count all time ∙ this daemon can't count {}", period.name())
 }
 
+/// Test-only transport + constructor: canned snapshots, no daemon, no tmux.
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;

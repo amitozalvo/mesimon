@@ -289,25 +289,28 @@ impl App {
     /// `j`/`k` in the open hand whose detail is windowed: the words move
     /// under the head, the answer rows stay. True when the key was taken.
     pub(crate) fn scroll_detail(&mut self, down: bool) -> bool {
-        if !self.answers.open.windowed.get() {
-            return false;
-        }
-        let o = &self.answers.open;
-        let at = o.scroll.get();
-        o.scroll.set(if down { (at + 1).min(o.max_scroll.get()) } else { at.saturating_sub(1) });
-        true
+        self.shift_detail(down, 1)
     }
 
     /// PgDn/PgUp in the open hand whose detail is windowed: a page of its
     /// words, a row kept. True when the key was taken.
     pub(crate) fn page_detail(&mut self, down: bool) -> bool {
-        if !self.answers.open.windowed.get() {
+        let page = self.answers.open.page.get().max(1);
+        self.shift_detail(down, page)
+    }
+
+    /// The windowed detail moved `rows` down or up, within its scroll.
+    fn shift_detail(&mut self, down: bool, rows: usize) -> bool {
+        let o = &self.answers.open;
+        if !o.windowed.get() {
             return false;
         }
-        let o = &self.answers.open;
-        let page = o.page.get().max(1);
         let at = o.scroll.get();
-        o.scroll.set(if down { (at + page).min(o.max_scroll.get()) } else { at.saturating_sub(page) });
+        o.scroll.set(if down {
+            (at + rows).min(o.max_scroll.get())
+        } else {
+            at.saturating_sub(rows)
+        });
         true
     }
 

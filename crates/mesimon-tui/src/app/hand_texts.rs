@@ -66,7 +66,8 @@ impl App {
             .iter()
             .filter(|t| !t.is_archived())
             .flat_map(|t| {
-                let closed = t.closed_hands.iter().map(|c| &c.hand).filter(move |_| page == Some(t.id));
+                let closed =
+                    t.closed_hands.iter().map(|c| &c.hand).filter(move |_| page == Some(t.id));
                 t.open_hands
                     .iter()
                     .chain(closed)
@@ -79,7 +80,8 @@ impl App {
     /// The row a hand shows for a detail this computer cannot show (T-1884),
     /// once it has been read: in place of `+ detail ∙ tab more`.
     pub(crate) fn detail_gone(&self, ticket: Ulid, hand: &str) -> Option<String> {
-        let e = self.hand_texts.entries.iter().rev().find(|e| e.ticket == ticket && e.hand == hand)?;
+        let e =
+            self.hand_texts.entries.iter().rev().find(|e| e.ticket == ticket && e.hand == hand)?;
         if !matches!(e.text, Text::Ready { kept: false, .. }) {
             return None;
         }
