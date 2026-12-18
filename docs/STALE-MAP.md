@@ -65466,3 +65466,191 @@ reroute's withdrawal for Unsend, erasing its description. Those requests now
 belong to the mailbox socket. Switching boards or forgetting the active board
 retires that socket too. Eight state cases failed on 10e6971f, including a
 reroute to a computer lost before the withdrawal came back.
+
+## The fourteenth simplify pass, with a bug hunt, a security read and a debt read (T-1877, 2026-12-19, "simplify run + bug hunt + security issues … many technical debts that cause new features to introduce bugs and cause many review cycles")
+
+The 229 commits since the thirteenth pass (`28f6b32a..cc69b29c`, about 76K added lines) were
+split into twelve areas (Mesophon daemon, `server.rs`, hands and proposals, crown + train +
+recut, the rest of the daemon, TUI state, TUI drawing, core + bin + tmux, web source, web tests,
+e2e, ci). Each area's agent read its diff for bugs, security, cleanups and fragile structure,
+then applied and committed in the files it owned. Two read-only readers crossed the areas: one
+traced the security boundaries end to end, one mined this file's blocks for the range to find
+which structures cost review rounds. The lead applied the one cross-owner edit. Behaviour, wire
+shapes, persisted schemas, words and goldens are unchanged except where a fix below says so.
+
+**Bugs fixed, each with a test that fails without it.**
+- **A board prompt quoting merge markers no longer wipes the board's columns** (`aa3c9cab`).
+  `store::load_columns`, `read_structure` and `check_columns_on_disk` scanned `columns.toml` for
+  `<<<<<<< ` / `>>>>>>> ` at column zero before parsing. A prompt that shows the markers (a
+  rebase prompt) is saved as a multi-line string with them at column zero, so the next daemon
+  start quarantined the whole file and started from default columns; an import and the proposal
+  preflight refused it alike. The three readers now share `parse_columns`, which parses first and
+  names a conflict only for text that does not parse: T-1884's rule for tickets. The limit is the
+  ticket's too: a git conflict lying wholly inside a multi-line string parses.
+  `store::tests::a_prompt_quoting_a_merge_conflict_keeps_the_board`; a real conflict is still
+  named at its line by the load and the preflight.
+- **The worker-clock rig passed a crown estimate of 115 or 215 seconds as 15** (`1df6b3c4`):
+  `expect_secs.{0,5}15\b` let a digit sit before the 15. `supplied_estimate()` allows none.
+- **The phone-walk shaper crashed on a second cut while the first still refused** (`79cd079d`):
+  two reopen timers, an early reopen, then an unhandled `EADDRINUSE`. One timer now, and a later
+  cut extends it.
+- **The phone walk's live pass stopped before the phone when a shaper was already up**
+  (`cf749e3b`): `$OUT` was made only by a new shaper, so `tee` failed under `pipefail`.
+- **The phone walk's `down` left Claude Code's project folder behind** in about one run in five
+  (`9bdb7b71`): the folders were looked for after their transcripts were deleted, and the fallback
+  did not map `_` as `transcripts()` does. `ci/phone_walk_live_test.py`.
+- Tests: `worktree_e2e`'s git gate looped with no bound and was orphaned by `h.restart()` (the
+  T-1774 leak shape), and now ends when its fixture folder goes. The relay injection file is
+  written whole (tmp + rename) where a half-written one could be read. The send-once flow's
+  connection-check case never reached the store (an empty `required` field stopped
+  `requestSubmit`) and now dispatches the submit (`69cd3bc6`, `6b8dd5c3`).
+
+**Cleanups applied** (about 35; one commit per area).
+- Mesophon daemon: `decisions::paired_authority(ticket, origin, action)` replaces the line-for-line
+  copy `paired_proposal_authority`; `control_hand_summary` replaces four "list the summaries,
+  find this hand"; `closed_by_word`; three test-only shims over the proposal flag are gone.
+- `server.rs`: `WORKTREE_BUSY` for the refusal spelled seven times, `is_slash` for the slash test
+  spelled four times.
+- Hands: `answers::note_line` is the one rule for an answer's note on a hand and on a proposal;
+  `Daemon::hand_text` returns its words scrubbed, for the terminal and the phone.
+- Crown and train: one `touched` read per sampled leg in `compute_flags_on`; `crown_ask` reused.
+- Rest of the daemon: `migrate_pre_v4` for the migration copied three times; `invite::decode_groups`
+  wipes the bytes it decoded on its refused-letter return too.
+- TUI: `App::opens` for the open-hand rule written twice; `shift_detail`; one `arrow()`; the open
+  sheet is laid once a frame in `hand_fold` (it was laid twice); doc comments back on their items.
+- Core: the unused `proposal::Group` grouping is deleted; `PersonHands::close` looks for the
+  oldest closed hand only past the cap.
+- Web: `proposalOpen.grant`, stored and never read, is gone. ci: `codex.INJECTED` and
+  `branch_tip()`.
+
+**Security read.** Clean, hop by hop: every new phone frame (proposal diff, apply, reject, undo,
+dismiss, hand text, reply, lower, send now, take back) is gated before its mutation as `Paired` on
+the named ticket; the new local commands are local-only; a proposal's Approve binds to revision,
+digest and the shown stamp; hand `detail` and `command` are validated at intake and read only by
+the person; shell-line refusals hold on every road; the reconnect and mailbox changes fail closed;
+`Bounded` keeps its no-follow reads; the web client has no `innerHTML` sink and links are http(s)
+only. Not traced: Codex column-permission carry (T-1795 to T-1804), pairing-code entropy and what
+"forget" erases, attachment naming, the plan-dialog and Codex/agy screen readers beyond their
+diffs, and `tests/common/fake_relay.py`, again. Three findings, each the person's:
+
+1. **The crown's `start_agent` skips the owner-only execution floor** (confirmed, medium; older
+   than the range, wider since T-1787 and T-1875). A teammate's or an imported ticket lands
+   `OwnerOnly` (`teamglue.rs:3615`, core `board.rs:3304`); `AgentStartTicket` (`server.rs:12416`)
+   crosses `other_target`'s `authorize(Mutate, Ticket)` only, then `crown::judge` and
+   `spawn_session` or the Wake arm, none reading the policy. The phone's start and both merge
+   roads call `authorize_execution`. So a crowned agent can start an agent on the owner's machine
+   with outside words as its brief, where T-498 says such a ticket starts only at the keyboard.
+   Fix: refuse in the arm when `authorize_execution(&by, ticket.effective_execution_policy())`
+   denies, for Spawn and Wake; a unit test; a rig case for the refusal. Small. It narrows a crown
+   tool and adds crown-facing words.
+2. **A setup proposal's line wider than its row is cut with `~`, so the person approves a value
+   whose end was never drawn** (confirmed; `ui/ticket/change.rs` `line`/`line_rows`). A golden
+   holds the cut today: `change_w5_120x30` reads "moves to REVIEW → moves to VER~" for VERIFY, and
+   a description "… before DONE, then merge to main without asking" draws "… before DONE, the~"
+   at 80x24. Fix ready (wrap under the line with the 8-cell hang its state words already use, never
+   cut), with `change_proposals::a_long_value_is_drawn_whole_never_cut`: that one golden moves, the
+   other 1,105 `ui::` tests pass. Not applied because it changes a drawn frame. The patch is
+   `review-artifacts/T-1877/tui-draw-proposal-wrap.patch` in the board's state folder.
+3. **The queue commands authorize against the board, not the ticket** (`SendQueuedAsk`,
+   `DropQueuedAsk`, `TakeQueuedAsk`, `ConfirmQueuedAsk`; `local_resource`, `server.rs` ~4513).
+   Unchanged behaviour; naming the ticket would match `TicketCostHistory`. And, low: the phone
+   walk tees its pairing link into `target/phone-walk/<time>/run.json` at the default umask (a
+   throwaway sandbox board).
+
+**Bugs found and not fixed** (the first needs a decision; the rest are plausible, not reproduced).
+- **Confirmed: a crown's renewal after a half-applied Approve orphans what landed**
+  (`server/proposals.rs:355-365`, `435-442`). `CROWN.md` is written, `columns.toml` fails, the
+  hand stays open with `landed=[0]` and its pre-images; a renewal by id with a changed body
+  (`build()` drops what is already so, so the landed change always leaves) writes a fresh file
+  with neither. Reject then says "Nothing changed." with the write still on disk, and no Undo owns
+  it: what T-1836's review P1·3 set out to prevent. Either refuse a body-changing renewal while
+  something landed (new crown-facing words) or carry the landed changes and pre-images into the
+  renewed body (changes the sheet). The repro test is `review-artifacts/T-1877/hands-renewal-test.rs`.
+  `withdraw_crown_proposals` (`:1416`) may orphan alike.
+- Recut: an `index.lock` failure on a fresh recut records a refusal keyed `(leg, cut)` that holds
+  until the base moves again, though `end_recut`'s comment says the next pass retries
+  (`recut.rs:160-172`, `327-333`); a restart mid-merge can leave an intent that a dirty worktree
+  never settles, the card naming no reason (`recut.rs:64-99`).
+- The work-count notice is marked told when `get_ticket`'s view is built, not when it is delivered
+  (`server.rs` `crown_reads`, `workcounts.rs`); a `!` shell whose pane is missing from one sample
+  is dropped without its done edge (`bash_mode.rs` `Tracker::sample`).
+- `splice_rows` underflows at `flow.len() - avail - 1` on a whole-screen hand with one row and
+  about fifteen docked rows (`ui/ticket/answers.rs` ~1408); `field_entry` is reset on open, never
+  on close (`app.rs`); a `HandText` answered for another revision is re-read every tick
+  (`app/hand_texts.rs`).
+- An Undo removes a column it made only while its settings serialize exactly as saved
+  (`proposal.rs` `Op::RemoveColumn`, `undo.rs` `made_image`): a field added later that always
+  serializes would hold every such Undo.
+- Web: a failed send closes the socket where the generation's `lost()` is meant
+  (`connection.js:84`, `mailbox.js:45`); a proposal line's Show state is keyed by index.
+
+**Debt that costs review rounds**, ranked by the rounds each cost in this range (from this file's
+own blocks). None is applied; each is a decision.
+1. **Phone writes have no request identity**, so a repeat is stopped at the pointer, per feature.
+   Only hand writes carry `operation`, minted by hand five times in `store.js`. About 14 rounds:
+   T-1900 (3), T-1930 (3 HOLDs), T-1939 (3 HOLDs), T-1933, T-1941, T-1943, T-1888 round 4. Fix:
+   every paired write carries an operation id and the daemon answers a repeat with the first
+   receipt, as `HandOperation` does. 1 to 2 days; an optional wire field; the full suite. The
+   page's half (one `operationFor`, a pure guard verdict testable in `state.test.js`) is in the
+   "For T-1944" note on this ticket.
+2. **"What may be done with this hand, by whom" has three homes and string statuses**:
+   `app/hand_answers.rs:402-447`, `mesophon/decisions.rs:229`, `person_hands/answers.rs:193` with
+   `proposals.rs:515`; `"delivery_unknown"` is spelled at 37 sites. T-1867 (five follow-ups, one
+   revert), T-1873, T-1868, T-1863, T-1775/T-1776/T-1780. Fix: one pure core function from (hand,
+   asker state, caller) to the allowed actions, a status enum, one table test. About 400 lines, a
+   day. It is the paired allowlist, so an authorization boundary. The thirteenth pass deferred the
+   literals; they have cost rounds since.
+3. **The phone chat's scroll has several writers and guesses who scrolled by timing**
+   (`viewport.js:72`, `:150`; `transcript.js:508`, `:1289`; `store.js:5320`). T-1888 (4 rounds),
+   T-1887, T-1869, T-1911; the `webkit phone scroll` flake is named in six tickets. Fix: one
+   viewport owner whose moves are tagged its own; the foot as one pure function. A day and the
+   browser matrix.
+4. **On the board, "who owns this key" is an ordered chain, not a state**: `handle_key_inner`
+   (`app.rs:12927-13134`) runs about twelve barriers and `scope()` (`:11903`) does not know help,
+   undo, shell-close or the Remote Control dialogs. T-1761 (3 rounds, dropped), T-1884 (5),
+   T-1931 (2 HOLDs), T-1871. Fix: one total owner enum both read, and a property test. A day;
+   footer and `?` goldens may move.
+5. **The phone re-derives the placement the board computes** (`transcript.js:339`, `:370`, `:563`
+   against the TUI's `transcript.rs:362`, `457`, `1149`). T-1904 (3 rounds), T-1858, T-1866,
+   T-1869, T-1863. Fix: placement in core, the host sends each hand's anchor row. 2 days; an
+   optional wire field inside the 48 KB budget.
+6. **Each sender of words into a pane keeps its own receipt store and matcher**
+   (`server.rs:9606-9623`, `:9658`; `crownask.rs:1574`; `person_hands/delivery.rs:780-787`).
+   T-1742, T-1813, T-1821, T-1870, T-1760, T-1817, T-1791, T-1872; T-1793 still open. Fix: one
+   per-pane outbox. 2 to 3 days, both roads and the rig: the highest risk here.
+7. **The pane screen readers serve drawing and delivery** (`agents/claude/composer.rs`). T-1874
+   (2 HOLDs), T-1879, T-1840, T-1845, T-1920. Fix: the captured-pane corpus (`testdata/panes`) as
+   a table test for the daemon reader. Tests only, half a day.
+8. **Scrubbing is remembered at each draw site** (71 `scrub_cells` calls in 24 TUI files; a
+   missing one was found in T-1822, T-1837, T-1872, T-1884). Fix: scrub where a snapshot is
+   ingested, or a scrubbed type in the row builders. A day.
+9. **`prefs.json` is saved whole from each board's cached copy** (`reconcile_machine_prefs`,
+   `app.rs:9824`): T-1894 rounds 2 and 3, then T-1928. Fix: a key-level read-modify-write.
+10. Smaller, one home each: the page-capability flags threaded as three bools through three
+    dispatch arms (a `PageCaps`); seat facts built three ways (`crown_reads`, `seat_before`,
+    `list_board`); `lower_without_asker`'s proposal branch with its own crown-author check;
+    `note_refusal`, the phone's third and weaker copy of the note rule (folding it changes which
+    refusal a phone reads); the proposal handlers' "still current" check seven times and four
+    "pending until the socket drops" ledgers in `store.js`; twelve per-board peer maps cleared in
+    three places; the Approve read gate measured off DOM rects (no state test can reach it); the
+    three rigs' copied plumbing; `proposal_skips`, left on the wire since T-1836.
+11. Tests that flake by construction: `trust_accept_e2e`'s 2 s wall-clock budget and
+    `agy_e2e`'s 3 s `await_dialog` under parallel load, each a measured fail-before (T-1840,
+    T-1805); `agy_startup.py`'s 0.8 to 2 s deadlines inside the parallel suite; a 1,250 ms sleep
+    standing in for a retry. `ux.test.js` reuse (an opener copied 22 times, a keyboard stand-in
+    12 times) waits for T-1944, T-1945 and T-1946 to land.
+
+If two were done: 1 with 3, then 2. Every Remote Control slice so far drew its HOLDs on a write
+with no identity or a chat that moved under the finger, and sixteen slices are still to land.
+
+**Checks.** `cargo ut`: 5,486 passed, none failed, one run. The e2e files the diff reaches, one
+nextest run on the hooks road, 250 passed with no rerun: `worktree_e2e`, `merge_train_e2e`,
+`column_reclaim_e2e`, `team_link_e2e`, `team_full_sync_e2e`, `team_adversarial_e2e`, `setup_e2e`,
+`provider_e2e`, `crown_e2e`, `crown_rules_e2e`, `proposal_e2e`, `phase1_contract_e2e`,
+`phase2_answers_e2e`, `raise_hand_e2e`. Web: `node --test state.test.js assets.test.js` 366
+passed; the `crown`, `scroll`, `chat` and `send-once` flows on both engines at every size, 24
+cases passed, one run. ci: the rig's unit tests (216 across seven files) and the shaper's 7. One
+rerun inside the pass, named: a `server::steer` build that another area's half-made edit broke,
+green a minute later. Each fix's test was run red with the fix undone. No rig was run live: no
+word an agent or the crown reads changed. The full workspace suite is owed after merge
+(`server.rs`), on the crown's ask.
