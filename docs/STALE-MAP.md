@@ -65098,3 +65098,35 @@ The first version also repeated the old writer's mistake with `month`. A theme s
 or `$` wrote the default as a choice. The writer and the open board's record of its
 last save now use the document's raw key. Only a pick inserts it. An unrelated save,
 including `mesimon channel stable`, leaves a missing key absent.
+## Phone chat: tool lines read plainly (T-1926, 2026-12-18)
+
+Slice 17 of the Remote Control redesign (T-1890), closing findings N3 (raw tool names in folded
+runs) and I3 (order and capitalization drifting row to row).
+
+- **Plain words (`web/mesophon/transcript.js` `foldWords`).** Maps file reads, searches, page
+  fetches (`WebFetch`, `read_url_content`), edits, writes, commands, helpers and questions across
+  Claude Code, Codex (`web search …` included) and agy (`read_file`, `edit_file`, `write_file`,
+  `run_command`, subagent tools), plus all 28 mesimon MCP tools under `mcp__mesimon__`,
+  `tools.mcp__mesimon__`, `mcp_mesimon_`, `mesimon.` and bare spellings (`"read the ticket"` /
+  `"read N tickets"`, `"read the board"`, `"proposed a setup change"`, `"raised a hand"`, etc.).
+  Harness plumbing (`ToolSearch`, `TodoWrite`, `update_steps`, `update_plan`, plan/resource calls)
+  stays quiet beside real actions and falls back to `"N steps"` when alone. Any unrecognized tool
+  or natural-language summary line (`Bash` `description`, agy `toolSummary`, third-party `mcp__*`)
+  counts under `"N step(s)"` at the end of a fixed `SAID` table, so no internal identifier or
+  capitalized first-word pseudo-tool (`"26 Add"`, `"22 Tune"`) enters the plain line and clause
+  order never depends on call order.
+- **Presentation (`transcript.js`, `style.css` slice 17 block).** `.chat-run` draws the 3-bar
+  steps mark, the plain line (`0.875rem`, `44 px` minimum box, logical `text-align: start`,
+  `:active` opacity feedback) and a trailing up/down chevron, and unfolds to today's `<Row>` lines
+  indented `22 px` (`margin-inline-start` on `.chat-tool-in-run`). Single tool calls
+  (`FOLD_FROM = 2`) and ordinary messages stay unchanged.
+- **Refuted.** Changing `.chat-run`'s `margin-block` from `-11px` to `-12px` while letting user
+  fold toggles run the streaming `arrive` animation pushed a 2-row unfold's scroll delta past
+  `44 px` (`2 × 22 px`), extending `arrivalPlan` from 2 steps (`70 ms`) to 3 (`105 ms`) past
+  `one-call`'s `80 ms` frame settle on programmatic `.click()`. Kept `margin-block: -11px` and
+  skipped `arrive` on `toggle`.
+- **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (333/333);
+  `one-call`, `arrive` and `chat` (failing-first tool-run + single-call/message neighbour check)
+  18/18 across Chromium and WebKit on phone, tablet and desktop; full 162-case `ux.test.js` matrix
+  (15-theme contrast sweep on all 6 cells); and 8 Walk frames/audits against `redesign-v2b` at
+  `393×851` and `320×568` (ticket Walk note).

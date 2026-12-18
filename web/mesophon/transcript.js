@@ -84,44 +84,125 @@ export function stepParts(text) {
   return { name: m[1], arg };
 }
 
-// Two steps or more in a row fold to one line (T-701, from three; T-1208,
-// from two) that says what they did in words: files read, edited and
-// written counted once each, searches and commands by how many, any other
-// tool by its name. A press unfolds them, and folds them again.
+// Whether a step names mesimon's `raise_hand`, as Claude Code
+// (`mcp__mesimon__raise_hand`) or Codex spells it (core's `is_raise_hand`).
+const isRaiseHand = (name) => name === "raise_hand" || name.endsWith("__raise_hand") || name.endsWith(".raise_hand");
+
+// Two steps or more in a row fold to one plain line (T-701, T-1208, T-1926)
+// in one order and sentence case, with no internal tool names: files read,
+// pages fetched, files edited and files written counted once each, searches,
+// commands and board actions by how many, harness plumbing quiet beside real
+// work, and anything else counted as steps. A press opens today's rows.
 export const FOLD_FROM = 2;
+const MESIMON_PREFIX = /^(?:tools\.)?(?:mcp__mesimon__|mcp_mesimon_|mesimon\.)/;
 const KIND = {
-  Read: "read", Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", apply_patch: "edit", Write: "write",
-  Grep: "search", Glob: "search", WebSearch: "search", Bash: "run", shell: "run", exec_command: "run", local_shell: "run",
+  Read: "read", NotebookRead: "read", read_file: "read", view_file: "read", view_file_outline: "read", view_code_item: "read", view_image: "read",
+  Grep: "search", Glob: "search", LS: "search", WebSearch: "search", LSP: "search",
+  grep_search: "search", find_by_name: "search", list_dir: "search", search_web: "search", web_search: "search",
+  WebFetch: "fetch", read_url_content: "fetch",
+  Edit: "edit", MultiEdit: "edit", NotebookEdit: "edit", apply_patch: "edit",
+  edit_file: "edit", replace_file_content: "edit", multi_replace_file_content: "edit",
+  Write: "write", write_file: "write", write_to_file: "write",
+  Bash: "run", BashOutput: "run", KillBash: "run", KillShell: "run", Monitor: "run",
+  shell: "run", exec_command: "run", local_shell: "run", shell_command: "run", write_stdin: "run", exec: "run",
+  run_command: "run", command_status: "run", manage_task: "run", send_command_input: "run",
+  Task: "delegate", Agent: "delegate", SendMessage: "delegate", TaskOutput: "delegate", TaskStop: "delegate",
+  invoke_subagent: "delegate", define_subagent: "delegate", manage_subagents: "delegate", send_message: "delegate",
+  run_workflow: "delegate", swarm: "delegate", browser_subagent: "delegate",
+  spawn_agent: "delegate", send_input: "delegate", wait: "delegate", close_agent: "delegate", collab_agent: "delegate",
+  AskUserQuestion: "ask", request_user_input: "ask", ask_question: "ask",
+  ToolSearch: "quiet", TodoWrite: "quiet", TaskCreate: "quiet", TaskUpdate: "quiet", TaskList: "quiet", TaskGet: "quiet",
+  EnterPlanMode: "quiet", ExitPlanMode: "quiet", EnterWorktree: "quiet", ExitWorktree: "quiet",
+  Skill: "quiet", SlashCommand: "quiet", Config: "quiet",
+  update_steps: "quiet", update_plan: "quiet", task_boundary: "quiet", schedule: "quiet",
+  list_resources: "quiet", read_resource: "quiet", list_mcp_resources: "quiet", list_mcp_resource_templates: "quiet",
+  read_mcp_resource: "quiet", call_mcp_tool: "quiet",
 };
-const files = (n) => `${n} ${n === 1 ? "file" : "files"}`;
+const MESIMON = {
+  list_board: "board", ask_board: "board",
+  get_ticket: "ticket",
+  read_note: "noteRead",
+  read_attachment: "attachment",
+  read_shell: "shellRead",
+  sample_agent: "sample",
+  help: "help",
+  write_note: "noteWrite", edit_note: "noteWrite",
+  create_ticket: "createTicket",
+  move_ticket: "updateTicket", tag_ticket: "updateTicket", rename_ticket: "updateTicket",
+  set_workspace: "updateTicket", watch_ticket: "updateTicket", hold_ticket: "updateTicket",
+  archive_ticket: "archiveTicket",
+  merge_ticket: "mergeTicket",
+  start_agent: "startAgent",
+  sleep_agent: "sleepAgent",
+  ask_agent: "askAgent", answer_agent: "askAgent",
+  request_close_shell: "closeShell",
+  accept_plan: "plan",
+  propose_change: "propose",
+  raise_hand: "hand",
+  lower_hand: "lowerHand",
+};
+const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+const aOrCount = (n, a, one, many = `${one}s`) => (n === 1 ? `${a} ${one}` : `${n} ${many}`);
+const BY_ARG = new Set(["read", "fetch", "edit", "write"]);
 const SAID = {
-  read: (n) => `read ${files(n)}`,
-  edit: (n) => `edited ${files(n)}`,
-  write: (n) => `wrote ${files(n)}`,
+  read: (n) => `read ${count(n, "file")}`,
   search: (n) => (n === 1 ? "searched once" : `searched ${n} times`),
-  run: (n) => `ran ${n} ${n === 1 ? "command" : "commands"}`,
+  fetch: (n) => `fetched ${count(n, "page")}`,
+  edit: (n) => `edited ${count(n, "file")}`,
+  write: (n) => `wrote ${count(n, "file")}`,
+  run: (n) => `ran ${count(n, "command")}`,
+  board: () => "read the board",
+  ticket: (n) => (n === 1 ? "read the ticket" : `read ${n} tickets`),
+  noteRead: (n) => `read ${aOrCount(n, "a", "note")}`,
+  attachment: (n) => `read ${aOrCount(n, "an", "attachment")}`,
+  shellRead: (n) => `read ${aOrCount(n, "a", "shell")}`,
+  sample: (n) => `checked ${aOrCount(n, "an", "agent")}`,
+  help: () => "read help",
+  noteWrite: (n) => `updated ${aOrCount(n, "a", "note")}`,
+  createTicket: (n) => `filed ${aOrCount(n, "a", "ticket")}`,
+  updateTicket: (n) => `updated ${aOrCount(n, "a", "ticket")}`,
+  archiveTicket: (n) => `archived ${aOrCount(n, "a", "ticket")}`,
+  mergeTicket: (n) => `merged ${aOrCount(n, "a", "ticket")}`,
+  startAgent: (n) => `started ${aOrCount(n, "an", "agent")}`,
+  sleepAgent: (n) => `parked ${aOrCount(n, "an", "agent")}`,
+  askAgent: (n) => `messaged ${aOrCount(n, "an", "agent")}`,
+  closeShell: (n) => `closed ${aOrCount(n, "a", "shell")}`,
+  plan: (n) => `reviewed ${aOrCount(n, "a", "plan")}`,
+  propose: (n) => `proposed ${aOrCount(n, "a", "setup change")}`,
+  hand: (n) => `raised ${aOrCount(n, "a", "hand")}`,
+  lowerHand: (n) => `lowered ${aOrCount(n, "a", "hand")}`,
+  delegate: (n) => `ran ${aOrCount(n, "a", "helper")}`,
+  ask: (n) => `asked ${aOrCount(n, "a", "question")}`,
+  step: (n) => count(n, "step"),
 };
+function stepKind(name, arg) {
+  if (name === "web" && /^search(?:\s|$)/.test(arg)) return "search";
+  if (KIND[name]) return KIND[name];
+  const boardTool = name.replace(MESIMON_PREFIX, "");
+  if (MESIMON[boardTool]) return MESIMON[boardTool];
+  if (isRaiseHand(name)) return "hand";
+  return "step";
+}
 export function foldWords(rows) {
   const seen = new Map();
   for (const row of rows) {
     const { name, arg } = stepParts(row.text);
-    const kind = KIND[name] || `=${name || "step"}`;
+    const kind = stepKind(name, arg);
+    if (kind === "quiet") continue;
     if (!seen.has(kind)) seen.set(kind, { n: 0, args: new Set() });
     const of = seen.get(kind);
     of.n++;
     of.args.add(arg);
   }
-  const parts = [...seen].map(([kind, of]) =>
-    kind[0] === "="
-      ? `${of.n} ${kind.slice(1)}`
-      : SAID[kind](["read", "edit", "write"].includes(kind) ? of.args.size : of.n));
+  if (!seen.size || (seen.size === 1 && seen.has("step"))) return count(rows.length, "step");
+  const parts = [];
+  for (const [kind, say] of Object.entries(SAID)) {
+    const of = seen.get(kind);
+    if (of) parts.push(say(BY_ARG.has(kind) ? of.args.size : of.n));
+  }
   const said = parts.join(", ");
-  return said ? said[0].toUpperCase() + said.slice(1) : `${rows.length} steps`;
+  return said ? said[0].toUpperCase() + said.slice(1) : count(rows.length, "step");
 }
-
-// Whether a step names mesimon's `raise_hand`, as Claude Code
-// (`mcp__mesimon__raise_hand`) or Codex spells it (core's `is_raise_hand`).
-const isRaiseHand = (name) => name === "raise_hand" || name.endsWith("__raise_hand") || name.endsWith(".raise_hand");
 const isHandReason = (rows, i) => {
   const row = rows[i], step = rows[i - 1];
   return row?.kind === "reply" && step?.kind === "tool" && step.at === row.at && isRaiseHand(stepParts(step.text).name);
@@ -932,7 +1013,10 @@ function Step({ text, mark = true }) {
   return html`${mark && html`<${Icon} name="terminal" size=${12} width=${2.2} />`}${name && html`<span class="step-name">${name}</span>${" "}`}<span class="step-arg" onClick=${tapCopy}>${arg}</span>`;
 }
 
-function Row({ row, rk, running }) {
+const StepsMark = () =>
+  html`<svg class="icon chat-run-mark" width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 7h14M5 12h10M5 17h6" /></svg>`;
+
+function Row({ row, rk, running, inRun = false }) {
   if (row.kind === "prompt" && row.crown) return html`<${Crowned} row=${row} rk=${rk} />`;
   if (row.kind === "prompt")
     return html`<div class="chat-row chat-prompt" data-row-key=${rk}><p dir="auto"><${Linked} text=${row.answer ? row.answer.text : row.text} /></p></div>`;
@@ -941,10 +1025,11 @@ function Row({ row, rk, running }) {
   // The running call carries the live row's dot in its own place (T-1904).
   // Its Step stays unkeyed: the argument keeps its node as the call starts or
   // stops, so a tap across the change still copies it (T-1900).
+  const toolCls = `chat-row chat-tool${inRun ? " chat-tool-in-run" : ""}`;
   if (row.kind === "tool" && running)
-    return html`<p class="chat-row chat-tool chat-tool-live" dir="auto" data-row-key=${rk}><span class="dot" aria-hidden="true"></span><${Step} text=${row.text} mark=${false} /></p>`;
+    return html`<p class=${`${toolCls} chat-tool-live`} dir="auto" data-row-key=${rk}><span class="dot" aria-hidden="true"></span><${Step} text=${row.text} mark=${false} /></p>`;
   if (row.kind === "tool")
-    return html`<p class="chat-row chat-tool" dir="auto" data-row-key=${rk}><${Step} text=${row.text} /></p>`;
+    return html`<p class=${toolCls} dir="auto" data-row-key=${rk}><${Step} text=${row.text} /></p>`;
   return html`<p class="chat-row chat-notice" dir="auto" data-row-key=${rk}><span>${row.text}</span></p>`;
 }
 
@@ -1260,6 +1345,7 @@ export function Chat({ store, entry, agent, tail }) {
   const seen = useRef({});
   // The runs unfolded by a press, by their first row's key.
   const [open, setOpen] = useState(() => new Set());
+  const toggled = useRef(false);
   const chat = entry?.chat;
   const ghosts = ghostsOf(entry);
   const key = `${entry?.key}|${chat?.conversation}`;
@@ -1359,10 +1445,12 @@ export function Chat({ store, entry, agent, tail }) {
     // New rows under a follower come in line by line (T-1601): never on the
     // page's first draw, a page drawn away, a pin or a jump, an earlier page
     // put on top, the person's own words, or words already read live.
+    const toggledRun = toggled.current;
+    toggled.current = false;
     const box = node.firstElementChild;
     const kids = [...(box?.children || [])].filter((el) => el.dataset.rowKey);
     arrived.current = { key, keys: new Set(kids.map((el) => el.dataset.rowKey)), live: !!live && !away };
-    if (!following || pin || moved || away || !motion() || before.key !== key || last.key !== key || !last.visible) return;
+    if (toggledRun || !following || pin || moved || away || !motion() || before.key !== key || last.key !== key || !last.visible) return;
     let lastOld = -1;
     kids.forEach((el, i) => { if (before.keys.has(el.dataset.rowKey)) lastOld = i; });
     // An earlier page put on top: new rows before the last one known. With
@@ -1456,11 +1544,14 @@ export function Chat({ store, entry, agent, tail }) {
     : held.length || chat.floor != null || thinking
       ? ""
       : "Nothing said yet.";
-  const toggle = (key) => setOpen((was) => {
-    const now = new Set(was);
-    if (!now.delete(key)) now.add(key);
-    return now;
-  });
+  const toggle = (key) => {
+    toggled.current = true;
+    setOpen((was) => {
+      const now = new Set(was);
+      if (!now.delete(key)) now.add(key);
+      return now;
+    });
+  };
   return html`<div id="chat" ref=${ref} class="chat" aria-label="Conversation" tabindex="0"
       onWheel=${releaseEditor} onTouchMove=${releaseEditor}
       onFocusIn=${resumeEditor} onInput=${resumeEditor}
@@ -1499,10 +1590,10 @@ export function Chat({ store, entry, agent, tail }) {
       // The fold and its rows are one keyed item: an unkeyed one among
       // keyed siblings was placed above rows it came after (T-1354).
       return html`<${Fragment} key=${`run:${key}`}><button type="button" class="chat-row chat-run" aria-expanded=${String(shown)}
-        data-row-key=${`run:${key}`} onClick=${() => toggle(key)}><${Icon} name=${shown ? "chevronDown" : "chevronRight"} size=${12} width=${2.4} /><span>${foldWords(item.run)}</span></button>
+        data-row-key=${`run:${key}`} onClick=${() => toggle(key)}><${StepsMark} /><span dir="auto">${foldWords(item.run)}</span><${Icon} name=${shown ? "chevronUp" : "chevronDown"} size=${14} width=${1.8} /></button>
         ${shown && item.run.map((row, n) => {
           const k = rowKey(rows, item.i + n, chat?.conversation);
-          return html`<${Row} key=${k} rk=${k} row=${row} running=${k === runningKey} />`;
+          return html`<${Row} key=${k} rk=${k} row=${row} inRun=${true} running=${k === runningKey} />`;
         })}</${Fragment}>`;
     })}
     ${ghosts.map((ghost) => html`<div key=${`ghost:${ghost.incarnation}:${ghost.id}`} class="chat-row chat-prompt chat-ghost" data-row-key=${`ghost:${ghost.incarnation}:${ghost.id}`} aria-label="Sent, not yet in the conversation">

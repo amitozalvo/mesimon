@@ -3580,6 +3580,53 @@ async function chatFlow(browser, engineName, size, viewport) {
       ["run:Ran 8 comman", "reply:order-canary", "doing:Run the whol"],
       "the fold, the reply after it, then the step",
     );
+    // A run of tool calls across providers and MCP tools reads as one plain
+    // line with no internal tool names and opens to today's rows; its
+    // neighbours, a single tool call and ordinary messages, read as before
+    // (T-1926).
+    await page.evaluate(() => {
+      fixture.conversation = "conversation-plain-tools";
+      fixture.transcript = [
+        { at: 0, kind: "prompt", text: "Export the stats table as CSV." },
+        { at: 10, kind: "tool", text: "ToolSearch select:get_ticket" },
+        { at: 20, kind: "tool", text: "run_command cargo test --lib" },
+        { at: 30, kind: "tool", text: "mcp__mesimon__get_ticket" },
+        { at: 40, kind: "tool", text: "Read src/stats.rs" },
+        { at: 50, kind: "tool", text: "read_file src/render.rs" },
+        { at: 60, kind: "tool", text: "Read src/csv.rs" },
+        { at: 70, kind: "tool", text: "Bash(cargo test plain-run-canary)" },
+        { at: 80, kind: "reply", text: "The table is built in `stats::render`, with **three** columns." },
+        { at: 90, kind: "tool", text: "Read solo-neighbour.rs" },
+      ];
+    });
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("solo-neighbour.rs"));
+    const plainRun = chat.locator(".chat-run");
+    assert.equal(await plainRun.count(), 1, "only the multi-call run folds");
+    assert.equal(await plainRun.textContent(), "Read 3 files, ran 2 commands, read the ticket");
+    assert.equal(await plainRun.getAttribute("aria-expanded"), "false");
+    assert.equal(await plainRun.locator("svg").count(), 2, "steps mark and chevron");
+    const runBox = await plainRun.boundingBox();
+    assert(runBox.height >= 44 && runBox.width >= 44, `44 px press: ${runBox.width}x${runBox.height}`);
+    assert(!(await chat.textContent()).includes("plain-run-canary"), "folded rows are hidden");
+    assert.equal(await chat.locator(".chat-prompt").textContent(), "Export the stats table as CSV.");
+    assert.equal(await chat.locator(".chat-reply code").textContent(), "stats::render");
+    assert.equal(await chat.locator(".chat-reply strong").textContent(), "three");
+    assert.equal(await chat.locator(".chat-tool").count(), 1, "a single tool call stays its own row");
+    assert.deepEqual(await chat.locator(".chat-tool span").allTextContents(), ["Read", "solo-neighbour.rs"]);
+    await plainRun.click();
+    await until(page, () => document.querySelector("#chat")?.textContent.includes("plain-run-canary"));
+    assert.equal(await plainRun.getAttribute("aria-expanded"), "true");
+    assert.equal(await chat.locator(".chat-tool").count(), 8, "opens to today's seven rows plus the single-call neighbour");
+    assert.deepEqual(await chat.locator(".chat-tool").nth(6).locator("span").allTextContents(), ["Bash", "cargo test plain-run-canary"]);
+    const [runLeft, unfoldedLeft, soloLeft] = await chat.evaluate((n) => [
+      n.querySelector(".chat-run").getBoundingClientRect().left,
+      n.querySelector(".chat-tool").getBoundingClientRect().left,
+      [...n.querySelectorAll(".chat-tool")].at(-1).getBoundingClientRect().left,
+    ]);
+    assert(unfoldedLeft > runLeft + 16 && soloLeft === runLeft, `unfolded rows indent under the plain line: ${runLeft}, ${unfoldedLeft}, ${soloLeft}`);
+    await plainRun.click();
+    await until(page, () => !document.querySelector("#chat")?.textContent.includes("plain-run-canary"));
+    assert.equal(await chat.locator(".chat-tool").count(), 1);
     // A new conversation (`/clear`) starts over at its tail.
     await page.evaluate(() => {
       fixture.conversation = "conversation-b";

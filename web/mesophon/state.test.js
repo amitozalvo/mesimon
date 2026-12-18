@@ -1844,14 +1844,26 @@ test("a step splits into its tool's name and what it took; three or more in a ro
   ];
   const items = groupRows(rows);
   // Two steps or more fold to one item at the first's index (T-1208), and
-  // its line says what they did: a file counted once, a tool with no word
-  // of its own by its name.
+  // its line says what they did in one fixed order and sentence case, with no
+  // internal tool names (T-1926).
   assert.deepEqual(items.map((i) => (i.run ? `run@${i.i}:${i.run.length}` : `row@${i.i}`)), ["row@0", "run@1:2", "row@3", "run@4:4"]);
   assert.equal(foldWords(items[1].run), "Read 2 files");
-  assert.equal(foldWords(items[3].run), "Edited 2 files, ran 1 command, read 1 file");
+  assert.equal(foldWords(items[3].run), "Read 1 file, edited 2 files, ran 1 command");
+  assert.equal(foldWords([...items[3].run].reverse()), "Read 1 file, edited 2 files, ran 1 command", "canonical order regardless of call order");
   assert.equal(foldWords([tool(1, "Grep foo"), tool(2, "Glob *.rs"), tool(3, "Edit a.rs"), tool(4, "Edit a.rs"), tool(5, "WebFetch https://x"), tool(6, "Bash(ls)"), tool(7, "Bash(ls)")]),
-    "Searched 2 times, edited 1 file, 1 WebFetch, ran 2 commands");
+    "Searched 2 times, fetched 1 page, edited 1 file, ran 2 commands");
   assert.equal(foldWords([tool(1, "Grep foo"), tool(2, "(no name)")]), "Searched once, 1 step");
+  assert.equal(foldWords([tool(1, "ToolSearch select:get_ticket"), tool(2, "mcp__mesimon__get_ticket")]), "Read the ticket");
+  assert.equal(foldWords([tool(1, "ToolSearch select:list_board"), tool(2, "mcp__mesimon__list_board"), tool(3, "mcp__mesimon__propose_change")]),
+    "Read the board, proposed a setup change");
+  assert.equal(foldWords([tool(1, "mcp_mesimon_get_ticket T-1"), tool(2, "get_ticket T-2"), tool(3, "read_note n1"), tool(4, "write_note n2"), tool(5, "tools.mcp__mesimon__raise_hand")]),
+    "Read 2 tickets, read a note, updated a note, raised a hand");
+  assert.equal(foldWords([tool(1, "read_file a.rs"), tool(2, "web search rust"), tool(3, "edit_file a.rs"), tool(4, "write_file b.rs"), tool(5, "run_command cargo test"), tool(6, "invoke_subagent reviewer"), tool(7, "AskUserQuestion")]),
+    "Read 1 file, searched once, edited 1 file, wrote 1 file, ran 1 command, ran a helper, asked a question");
+  assert.equal(foldWords([tool(1, "Read a.rs"), tool(2, "Add rate-limit test"), tool(3, "Tune token bucket")]), "Read 1 file, 2 steps");
+  assert.equal(foldWords([tool(1, "Tune token bucket"), tool(2, "Read a.rs"), tool(3, "Add rate-limit test")]), "Read 1 file, 2 steps");
+  assert.equal(foldWords([tool(1, "mcp__sentry__search_issues"), tool(2, "Sleep for 25 seconds")]), "2 steps");
+  assert.equal(foldWords([tool(1, "ToolSearch a"), tool(2, "TodoWrite b")]), "2 steps");
   assert.deepEqual(groupRows([tool(1, "Read a.rs"), { at: 2, kind: "reply", text: "ok" }]).map((i) => !!i.run), [false, false], "one step is its own row");
 });
 test("a thought is never a row, and the newest one of the turn is its thinking (T-1536, T-1601)", () => {
