@@ -1959,37 +1959,6 @@ pub enum Target {
     Tag(u8, String),
 }
 
-/// One group: consecutive changes on one target.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Group {
-    pub changes: Vec<usize>,
-    pub target: Option<Target>,
-}
-
-impl Group {
-    /// A `CROWN.md` group: its one change is a diff to be read.
-    pub fn doc(&self) -> bool {
-        matches!(self.target, Some(Target::Doc(_)))
-    }
-}
-
-/// The groups of `p`, in its order.
-pub fn groups(p: &Proposal) -> Vec<Group> {
-    let mut out: Vec<Group> = Vec::new();
-    for i in 0..p.changes.len() {
-        let t = target(p, i);
-        match out.last_mut() {
-            Some(g) if g.target == t && t.is_some() => g.changes.push(i),
-            _ => out.push(Group { changes: vec![i], target: t }),
-        }
-    }
-    out
-}
-
-pub fn verdict_lands(plan: &Plan, i: usize) -> bool {
-    matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo))
-}
-
 pub fn target(p: &Proposal, i: usize) -> Option<Target> {
     Some(match &p.changes.get(i)?.op {
         Op::CrownDoc { scope, .. } => Target::Doc(*scope),

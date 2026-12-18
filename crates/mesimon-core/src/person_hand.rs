@@ -735,16 +735,16 @@ impl PersonHands {
     pub fn close(&mut self, index: usize, closed_by: String, now_ms: u64) {
         let hand = self.open_hands.remove(index);
         self.closed_hands.push(ClosedHand { hand, closed_by, closed_ms: now_ms });
-        // Which is oldest goes by when, then by id, as a merge of two
-        // computers' copies orders them (T-1884), so both keep the same.
-        let oldest_plain = self
-            .closed_hands
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| c.hand.ask.is_none())
-            .min_by(|(_, a), (_, b)| closed_order(a).cmp(&closed_order(b)))
-            .map(|(i, _)| i);
         if self.closed_hands.iter().filter(|h| h.hand.ask.is_none()).count() > MAX_CLOSED {
+            // Which is oldest goes by when, then by id, as a merge of two
+            // computers' copies orders them (T-1884), so both keep the same.
+            let oldest_plain = self
+                .closed_hands
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.hand.ask.is_none())
+                .min_by_key(|&(_, c)| closed_order(c))
+                .map(|(i, _)| i);
             if let Some(i) = oldest_plain {
                 self.closed_hands.remove(i);
             }
