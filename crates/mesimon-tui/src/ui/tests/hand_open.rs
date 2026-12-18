@@ -613,16 +613,17 @@ fn an_answered_hand_whose_detail_is_gone_says_so_and_opens_nothing() {
     assert!(matches!(p.app.mode, crate::app::Mode::Editor(_)), "the reader, as before");
 }
 
-/// WALK FAIL 3: a hand without a detail opens on `tab` in the reader, as
-/// it always did, and Enter opens it as before (`hand_detail.rs`).
+/// WALK FAIL 3, T-1931: a hand without a detail opens on `tab` on the
+/// whole screen, as one with a detail does, and Enter opens it in place
+/// as before (`hand_detail.rs`).
 #[test]
-fn tab_on_a_hand_without_a_detail_reads_it_as_before() {
+fn tab_on_a_hand_without_a_detail_opens_it_on_the_whole_screen() {
     let mut h = hand_of("decision");
     h["detail_bytes"] = json!(0);
     let mut p = page_of(vec![h], Vec::new(), BIG);
     p.press(KeyCode::Tab);
-    assert!(p.app.answers.sheet.is_none(), "no sheet");
-    assert!(matches!(p.app.mode, crate::app::Mode::Editor(_)), "the reader");
+    assert!(p.app.hand_full(), "on the whole screen");
+    assert!(matches!(p.app.mode, crate::app::Mode::Normal));
 }
 
 /// Carbon C1a: a hand folding is drawn under its own head alone. A opens
@@ -1278,7 +1279,9 @@ fn an_answer_is_sent_only_from_a_frame_that_shows_its_hand() {
                 let t = now() - T0;
                 p.press(opener);
                 assert!(p.app.answers.sheet.is_some(), "{what}: open");
-                let seen = preview_rows(&at(&p, t + ms));
+                // On the whole screen (T-1931) the screen is the hand's.
+                let frame = at(&p, t + ms);
+                let seen = if opener == KeyCode::Tab { frame } else { preview_rows(&frame) };
                 if kind == "question" {
                     p.app.on_paste("Send it as written").unwrap();
                     p.enter();
@@ -1292,5 +1295,145 @@ fn an_answer_is_sent_only_from_a_frame_that_shows_its_hand() {
                 assert!(sent, "{what}: the answer\n{}", seen.join("\n"));
             }
         }
+    }
+}
+
+// ---- T-1931: `tab` opens the hand on the whole screen ----------------------
+
+/// The whole screen's rows: the HAND header, and nothing of the page's
+/// rail, its headings or the shin's rows beside the hand.
+fn whole_screen(p: &Page) -> Vec<String> {
+    let lines = settle(p, 0);
+    assert!(p.app.hand_full(), "on the whole screen:\n{}", lines.join("\n"));
+    assert!(lines[0].contains(" HAND "), "{}", lines.join("\n"));
+    for gone in ["SESSIONS", "NEEDS YOU", "PREVIEW"] {
+        assert!(!holds(&lines, gone), "{gone}:\n{}", lines.join("\n"));
+    }
+    lines
+}
+
+/// Every kind of hand opens on the whole screen on `tab` (T-1931), with or
+/// without a detail, an answered one to read: its head, its question
+/// barless, its detail under the rule where it has one, a step's command a
+/// stop copied whole, the answer rows docked under it.
+#[test]
+fn tab_opens_every_hand_on_the_whole_screen() {
+    for size in [BIG, SMALL] {
+        for kind in ["decision", "step", "question", "notice", "link"] {
+            let mut p = page(kind, size);
+            p.press(KeyCode::Tab);
+            let lines = whole_screen(&p);
+            let lead: String = reason(kind).chars().take(24).collect();
+            let at = row(&lines, &lead);
+            assert!(!lines[at].contains('▎'), "{kind} {size:?}: no bar beside the words");
+            assert!(lines[at - 1].contains("raised a hand") && lines[at - 1].contains('▎'));
+            assert!(holds(&lines, "─ detail"), "{kind} {size:?}");
+            assert!(holds(&lines, "Clarify") || kind == "notice", "{kind} {size:?}");
+            if kind == "step" {
+                assert_eq!(sheet_walk(&mut p).last().map(String::as_str), Some(TRIAL), "{size:?}");
+            }
+        }
+        // A hand without a detail: its why whole, no rule.
+        let mut h = hand_of("decision");
+        h["detail_bytes"] = json!(0);
+        let mut p = page_of(vec![h], Vec::new(), size);
+        p.press(KeyCode::Tab);
+        let lines = whole_screen(&p);
+        assert!(!holds(&lines, "─ detail") && holds(&lines, "fixing it first costs"), "{size:?}\n{}", lines.join("\n"));
+        assert!(holds(&lines, "Ship now, track the hint"), "{size:?}");
+        // An answered hand, to read: its answer docked, nothing to send.
+        let mut p = answered(page("decision", size), "decision");
+        p.press(KeyCode::Tab);
+        let lines = whole_screen(&p);
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}");
+        assert!(holds(&lines, "Your answer") && holds(&lines, "Gate at"), "{size:?}");
+        p.press(KeyCode::Char('1'));
+        assert!(p.writes().iter().all(|w| w["cmd"] != "send_hand_answers"), "{size:?}");
+    }
+}
+
+/// An answer sent from the whole screen is the hand's it shows (T-1931):
+/// the cursor on the second of two hands, `tab`, then `2`; the screen goes
+/// back to the page with it.
+#[test]
+fn an_answer_from_the_whole_screen_lands_on_its_hand() {
+    for size in [BIG, SMALL] {
+        let b = hand(
+            "b",
+            "Pick the paper",
+            json!({"kind":"decision","why":"For the cover.","options":["Matte","Silk"]}),
+            1730973900000,
+        );
+        let texts = vec![("decision", SHIP_DETAIL, "", true)];
+        let mut p = page_of(vec![hand_of("decision"), b], texts, size);
+        p.press(KeyCode::Char('j'));
+        assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("b".to_string()), "{size:?}");
+        p.press(KeyCode::Tab);
+        let lines = whole_screen(&p);
+        assert!(holds(&lines, "Pick the paper") && !holds(&lines, SHIP), "{size:?}: B alone");
+        p.press(KeyCode::Char('2'));
+        let wire = p.writes();
+        let last = wire.iter().rev().find(|w| w["cmd"] == "send_hand_answers").expect("sent");
+        assert_eq!(last["answers"][0]["id"], "b", "{size:?}: {wire:?}");
+        assert_eq!(last["answers"][0]["text"], "Silk");
+        assert!(!p.app.hand_full(), "{size:?}: back on the page");
+    }
+}
+
+/// `tab` or Esc from the whole screen leaves the page where it was (T-1931):
+/// the cursor's row and the page's window, from a closed hand and from one
+/// open in place, whose step and draft come back with it.
+#[test]
+fn leaving_the_whole_screen_leaves_the_page_where_it_was() {
+    for size in [BIG, SMALL] {
+        for back in [KeyCode::Esc, KeyCode::Tab] {
+            for in_place in [false, true] {
+                let b = hand(
+                    "b",
+                    "Pick the paper",
+                    json!({"kind":"decision","why":"For the cover.","options":["Matte","Silk"]}),
+                    1730973900000,
+                );
+                let texts = vec![("decision", SHIP_DETAIL, "", true)];
+                let mut p = page_of(vec![hand_of("decision"), b], texts, size);
+                p.press(KeyCode::Char('j'));
+                if in_place {
+                    p.enter();
+                    p.press(KeyCode::Down);
+                }
+                let what = format!("{size:?} {back:?} in place {in_place}");
+                let before = settle(&p, 0);
+                let rail = p.app.rail_hand().map(|(r, _)| r.id);
+                let sheet = format!("{:?}", p.app.answers.sheet);
+                p.press(KeyCode::Tab);
+                whole_screen(&p);
+                p.press(back);
+                assert!(!p.app.hand_full(), "{what}");
+                assert_eq!(settle(&p, 1000), before, "{what}: the page as it was");
+                assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), rail, "{what}: the cursor row");
+                if in_place {
+                    assert_eq!(format!("{:?}", p.app.answers.sheet), sheet, "{what}: its step");
+                }
+                p.untouched();
+            }
+        }
+    }
+}
+
+/// A drag over the hand's words on the whole screen copies its words alone
+/// (T-1931): no bar, no rail, a row the board wrapped joined to the one
+/// above; on to the detail, the rule left out.
+#[test]
+fn a_drag_on_the_whole_screen_copies_the_hands_words_alone() {
+    let why = "The release gate is green and stamped. One cosmetic hint is wrong on a remote-held ticket; fixing it first costs a re-stamp.";
+    for size in [BIG, SMALL] {
+        let mut p = page("decision", size);
+        p.press(KeyCode::Tab);
+        whole_screen(&p);
+        assert_eq!(dragged(&mut p, SHIP, "re-stamp."), format!("{SHIP}\n{why}"), "{size:?}");
+        let both = dragged(&mut p, SHIP, "• hooks");
+        assert!(both.ends_with("• hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns"), "{both}");
+        assert!(!both.contains('▎') && !both.contains("detail") && !both.contains("NEEDS"), "{both}");
+        p.untouched();
     }
 }

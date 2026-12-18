@@ -1796,9 +1796,8 @@ pub struct Ctx {
     pub answer_scrolls: bool,
     /// ... and its field holds the keys: `pgdn`/`pgup` page it (T-1884).
     pub answer_pages: bool,
-    /// The open hand is drawn whole with its detail: `tab` has nothing more
-    /// to read (T-1884).
-    pub answer_whole: bool,
+    /// The open hand is on the whole screen (T-1931): `tab` goes back.
+    pub answer_full: bool,
     /// The focused hand opens in place with its detail on `tab` (T-1884).
     pub hand_detail: bool,
     /// The open hand is an answered one, opened to read (T-1884): it has no
@@ -3695,13 +3694,12 @@ static TICKET: &[Binding] = &[
         prio: 0,
     },
     Binding {
-        // The whole hand in the reader (T-1786), or one with a detail opened
-        // where it is (T-1884); the hand's own row says `tab more`, so the
-        // footer keeps its room.
+        // The whole hand on the whole screen (T-1931); the hand's own row
+        // says `tab more`, so the footer keeps its room.
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |c| if c.hand_detail { "open the hand" } else { "read the hand" },
+        hint: |_| "full screen",
         avail: |c| c.hand_focused,
         class: Class::Plain,
         group: Group::Ticket,
@@ -8573,14 +8571,13 @@ static LINKS: &[Binding] = &[
 /// digits' hint counts the choices; every send is at once.
 static ANSWER: &[Binding] = &[
     Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
-        // An open hand with a detail is already whole (T-1884).
+        // The open hand on the whole screen and back (T-1931), its step
+        // and draft as they stand; the footer keeps its room.
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |_| "read the hand",
-        avail: |c| !c.answer_whole,
+        hint: |c| if c.answer_full { "back" } else { "full screen" },
+        avail: always,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
@@ -8723,12 +8720,12 @@ static ANSWER: &[Binding] = &[
 /// nothing here.
 static CHANGE: &[Binding] = &[
     Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
+        // The open hand on the whole screen and back (T-1931), its step
+        // and draft as they stand; the footer keeps its room.
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |_| "read the hand",
+        hint: |c| if c.answer_full { "back" } else { "full screen" },
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -8811,14 +8808,13 @@ const HAND_PASTE: Binding = Binding {
 /// question back. A barrier, as every field is.
 static CLARIFY: &[Binding] = &[
     Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
-        // An open hand with a detail is already whole (T-1884).
+        // The open hand on the whole screen and back (T-1931), its step
+        // and draft as they stand; the footer keeps its room.
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |_| "read the hand",
-        avail: |c| !c.answer_whole,
+        hint: |c| if c.answer_full { "back" } else { "full screen" },
+        avail: always,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
@@ -8900,14 +8896,13 @@ static CLARIFY: &[Binding] = &[
 /// The open ask's note field (T-1607, T-1633): one line, in its foot row.
 static ANSWER_NOTE: &[Binding] = &[
     Binding {
-        // The whole hand in the reader (T-1786); the hand's own row says
-        // `tab more` where its words are folded, so the footer keeps its room.
-        // An open hand with a detail is already whole (T-1884).
+        // The open hand on the whole screen and back (T-1931), its step
+        // and draft as they stand; the footer keeps its room.
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |_| "read the hand",
-        avail: |c| !c.answer_whole,
+        hint: |c| if c.answer_full { "back" } else { "full screen" },
+        avail: always,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
@@ -12162,21 +12157,17 @@ mod tests {
             assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
         }
         // On a raised hand, and in its open sheet whatever it holds, `tab`
-        // reads the whole hand (T-1786); the hand's own row says so, never
-        // the footer. A hand with a detail opens in place on it (T-1884),
-        // and open it is the whole hand: `tab` there has nothing more.
+        // opens the hand on the whole screen (T-1931) and, there, goes back;
+        // the hand's own row says so, never the footer.
         let hand = Ctx { hand_focused: true, ..card.clone() };
         assert_eq!(resolve(Scope::Ticket, Key::Tab, &hand), Some(Verb::HandRead));
         assert!(!footer_items(Scope::Ticket, &hand).iter().any(|b| b.verb == Verb::HandRead));
-        let detailed = Ctx { hand_detail: true, ..hand.clone() };
-        assert_eq!(hint_for(Scope::Ticket, Verb::HandRead, &hand), Some(("tab", "read the hand")));
-        assert_eq!(hint_for(Scope::Ticket, Verb::HandRead, &detailed), Some(("tab", "open the hand")));
-        let whole = Ctx { answer_whole: true, ..card.clone() };
+        assert_eq!(hint_for(Scope::Ticket, Verb::HandRead, &hand), Some(("tab", "full screen")));
+        let full = Ctx { answer_full: true, ..card.clone() };
         for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify, Scope::Change] {
             assert_eq!(resolve(scope, Key::Tab, &card), Some(Verb::HandRead), "{scope:?}");
-        }
-        for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify] {
-            assert_eq!(resolve(scope, Key::Tab, &whole), None, "{scope:?}");
+            assert_eq!(hint_for(scope, Verb::HandRead, &card), Some(("tab", "full screen")));
+            assert_eq!(hint_for(scope, Verb::HandRead, &full), Some(("tab", "back")), "{scope:?}");
         }
         // `j`/`k` scroll a detail longer than the room; the arrows choose;
         // pgdn pgup page it, the field's keys too.

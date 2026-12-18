@@ -12381,7 +12381,7 @@ impl App {
             answer_stale: false,
             answer_scrolls: false,
             answer_pages: false,
-            answer_whole: false,
+            answer_full: false,
             hand_detail: false,
             answer_reading: false,
             hand_focused: false,

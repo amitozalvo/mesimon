@@ -137,6 +137,9 @@ pub(crate) struct Sheet {
     /// A crown's setup proposal, once its body is read (T-1573 S3): its
     /// groups, skips and plan. The cursor walks its items.
     pub change: Option<super::change_sheet::ChangeSheet>,
+    /// Open on the whole screen (T-1931, `tab`): `Some(true)` where it came
+    /// from the hand open in place, which `tab` or `esc` returns to.
+    pub full: Option<bool>,
 }
 
 impl Sheet {
@@ -162,6 +165,7 @@ impl Sheet {
             opened_by: None,
             read: false,
             change: None,
+            full: None,
         }
     }
 
@@ -670,7 +674,7 @@ impl App {
         c.answer_stale = Self::sheet_stale(s, h);
         c.answer_scrolls = self.answers.open.windowed.get() && !c.answer_typing;
         c.answer_pages = self.answers.open.windowed.get() && c.answer_typing;
-        c.answer_whole = has_detail(h) && !Self::change_live(s, h);
+        c.answer_full = s.full.is_some();
         c.answer_reading = s.read;
         // A link picked in the open hand holds the pick's keys; a command
         // is the person's to run, so Enter is not offered (T-1884).
@@ -744,6 +748,7 @@ impl App {
         s.pictures.editing.clear();
         s.link = None;
         s.armed = false;
+        s.full = None;
         self.answers.drafts.retain(|d| !(d.ticket == s.ticket && d.id == s.id));
         self.answers.drafts.push(s);
     }
@@ -1101,6 +1106,13 @@ impl App {
         if sh.note_edit.take().is_some() {
             return;
         }
+        let folds = matches!(sh.step, Step::Clarify(Back::Page) | Step::Choose)
+            || (matches!(sh.step, Step::Write) && !step_reply);
+        // Whole-screen from the hand open in place (T-1931): back to it.
+        if folds && sh.full == Some(true) {
+            sh.full = None;
+            return;
+        }
         match sh.step {
             Step::Write if step_reply => sh.step = Step::Choose,
             Step::Clarify(Back::Choose) => sh.step = Step::Choose,
@@ -1116,6 +1128,19 @@ impl App {
                 self.fold_sheet();
             }
         }
+    }
+
+    /// The whole-screen hand opened from the page closed (T-1931), as `esc`
+    /// folds it from its first step: its words kept as a draft.
+    fn sheet_back_to_page(&mut self) {
+        self.answers.error.clear();
+        self.fold_in_place(false);
+        self.fold_sheet();
+    }
+
+    /// Whether the open hand is on the whole screen (T-1931).
+    pub(crate) fn hand_full(&self) -> bool {
+        self.sheet_hand().is_some_and(|(s, _)| s.full.is_some())
     }
 
     /// Whether the keys go into one of the open hand's fields.
@@ -1231,17 +1256,30 @@ impl App {
         }
         // No key reaches a hand whose question is not the cursor's (T-1884).
         self.fold_off_cursor();
-        // `tab` on a hand with a detail opens it where it is (T-1884), the
-        // whole hand, an answered one to read; open, it is already whole.
-        // Any other hand keeps the reader on its whole words (T-1786).
+        // `tab` opens the hand on the whole screen (T-1931): the hand open
+        // in place goes there as it stands, its draft and step kept, and
+        // comes back on `tab` or `esc`; a closed one opens there, an
+        // answered one to read. A hand that cannot open here keeps the
+        // reader on its whole words (T-1786).
         if code == KeyCode::Tab && mods.is_empty() {
-            let id = match self.sheet_hand() {
-                Some((s, h)) if has_detail(h) && !Self::change_live(s, h) => return Ok(true),
-                Some((s, _)) => Some(s.id.clone()),
-                None => self.reading_hand(ticket),
-            };
-            if let Some(id) = id {
-                if self.sheet_hand().is_none() && self.open_with_detail(ticket, &id) {
+            if let Some(full) = self.sheet_hand().map(|(s, _)| s.full) {
+                // No pick crosses the trip, either way (T-1786).
+                self.let_go_hand_picks();
+                match full {
+                    Some(true) => self.answers.sheet.as_mut().expect("open").full = None,
+                    Some(false) => self.sheet_back_to_page(),
+                    None => self.answers.sheet.as_mut().expect("open").full = Some(true),
+                }
+                self.ctx_dirty();
+                return Ok(true);
+            }
+            if let Some(id) = self.reading_hand(ticket) {
+                self.let_go_hand_picks();
+                if self.open_whole(ticket, &id) {
+                    if let Some(s) = self.answers.sheet.as_mut() {
+                        s.full = Some(false);
+                    }
+                    self.ctx_dirty();
                     return Ok(true);
                 }
                 if self.open_hand_reader(ticket, id) {
@@ -1325,7 +1363,18 @@ impl App {
     /// to answer, or the answered hand the cursor is on, to read. False
     /// where it has none this computer can show.
     fn open_with_detail(&mut self, ticket: Ulid, id: &str) -> bool {
-        if let Some(h) = self.open_hand(id).filter(|h| has_detail(h)).cloned() {
+        let detailed = |h: &OpenHand| has_detail(h);
+        self.open_hand_where(ticket, id, &detailed)
+    }
+
+    /// Hand `id` opened, to go on the whole screen (T-1931): any hand that
+    /// opens in place, an answered one to read with or without a detail.
+    fn open_whole(&mut self, ticket: Ulid, id: &str) -> bool {
+        self.open_hand_where(ticket, id, &|_| true)
+    }
+
+    fn open_hand_where(&mut self, ticket: Ulid, id: &str, wants: &dyn Fn(&OpenHand) -> bool) -> bool {
+        if let Some(h) = self.open_hand(id).filter(|h| wants(h)).cloned() {
             if !self.opens_in_place(ticket, &h) {
                 return false;
             }
@@ -1335,7 +1384,7 @@ impl App {
         let Some(c) = self.lit_answered().filter(|c| c.hand.id == id).cloned() else {
             return false;
         };
-        if !has_detail(&c.hand) || self.detail_gone(ticket, id).is_some() {
+        if !wants(&c.hand) || (has_detail(&c.hand) && self.detail_gone(ticket, id).is_some()) {
             return false;
         }
         self.answers.error.clear();

@@ -192,9 +192,9 @@ impl App {
     /// leaves alone.
     pub(crate) fn sheet_stops(&self, h: &OpenHand) -> Vec<Stop> {
         let mut urls = Self::sheet_links(h);
-        // A hand without a detail walks its links as it always did; its
-        // why's are the reader's (T-1786).
-        if !super::hand_texts::has_detail(h) {
+        // A hand without a detail walks its links as it always did in place;
+        // its why's are walked on the whole screen (T-1931).
+        if !super::hand_texts::has_detail(h) && !self.hand_full() {
             return urls.into_iter().map(Stop::Link).collect();
         }
         let mut words: Vec<String> = h.ask.iter().map(|a| a.why.clone()).collect();

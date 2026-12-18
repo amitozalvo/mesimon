@@ -77,6 +77,8 @@ fn screen_word(app: &App) -> String {
             "HAND".into()
         }
         (_, Mode::Editor(ed)) if !ed.composing() && !ed.asking() => "NOTE".into(),
+        // The open hand on the whole screen (T-1931).
+        (Screen::Ticket { .. }, Mode::Normal) if app.hand_full() => "HAND".into(),
         (Screen::Board, _) => "BOARD".into(),
         (Screen::Ticket { ticket, .. }, _) => match app.board.ticket(*ticket) {
             Some(t) => format!("TICKET ({})", t.short_key),

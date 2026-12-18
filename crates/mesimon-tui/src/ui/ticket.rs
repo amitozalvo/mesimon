@@ -298,6 +298,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     app.answers.tail.take();
     app.answers.drawn.borrow_mut().take();
     app.page_width.set(area.width);
+    // The open hand on the whole screen (T-1931): nothing of the page.
+    if app.hand_full() {
+        return draw_full_hand(f, app, ticket, area);
+    }
     // The conversation's zone, where the page's bolt lands (T-1162).
     let mut page_zone: Option<Rect> = None;
     // Where PREVIEW draws, for the lit ask's recede and its sheet (T-1607).
@@ -1342,6 +1346,38 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     if let Some(zone) = page_zone {
         crate::strike::draw_page(f, app, ticket_id, zone);
     }
+}
+
+/// The open hand on the whole screen (T-1931, `tab`): the header, the hand
+/// alone as the page draws it open, its answer rows under it, the footer.
+/// No rail, shin or page text shares a row with it, so a drag in the
+/// terminal copies only the hand's words.
+fn draw_full_hand(f: &mut Frame, app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) {
+    let Some((s, _)) = app.sheet_hand() else { return };
+    let id = s.id.clone();
+    let hand = crate::app::VisitHand {
+        id: id.clone(),
+        by: s.seen.by.clone(),
+        reason: s.seen.reason.clone(),
+    };
+    super::chrome::draw_header(f, Rect { height: 1, ..area }, app, Some(&ticket.title));
+    let body = Rect {
+        x: area.x + 1,
+        y: area.y + 2,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(3),
+    };
+    app.answers.room.set(body.height as usize);
+    let asker = app.hand_asker(ticket.id, &hand);
+    let width = (body.width as usize).saturating_sub(GUTTER.len());
+    let mut rows = alone_layout(app, ticket.id, &hand, asker, width).rows;
+    rows.truncate(body.height as usize);
+    preview_ground(f, body, &app.theme);
+    f.render_widget(Paragraph::new(rows), body);
+    answers::overlay_full(f, app, body);
+    app.hand_shown.set(crate::app::HandShown::Drawn(Some((ticket.id, id))));
+    let footer = Rect { y: area.bottom().saturating_sub(1), height: 1, ..area };
+    f.render_widget(Paragraph::new(vec![chrome::ticket_footer(app, area.width)]), footer);
 }
 
 /// Paint through the left page margin while keeping text in its inset.

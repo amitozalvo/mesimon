@@ -525,6 +525,36 @@ pub(super) fn overlay(
     if mine && (sp.head..sp.head + sp.run).any(|doc| y_of(doc).is_some()) {
         app.answers.shown.set(true);
     }
+    place(f, app, preview, x, &y_of, &drawn, sp);
+}
+
+/// The whole-screen hand's document drawn from `area`'s top (T-1931): its
+/// rows take the pointer, its field the cursor, its words the drag.
+pub(super) fn overlay_full(f: &mut Frame, app: &App, area: Rect) {
+    let Some(drawn) = app.answers.drawn.borrow().clone() else { return };
+    let Some(sp) = app.answers.spliced.get() else { return };
+    let y_of = |doc: usize| -> Option<u16> {
+        let y = area.y as usize + doc;
+        (y < area.bottom() as usize).then_some(y as u16)
+    };
+    let sheet = app.answers.sheet.as_ref().map(|s| s.id.clone());
+    if sheet.is_some() && *app.answers.spliced_id.borrow() == sheet && y_of(sp.head).is_some() {
+        app.answers.shown.set(true);
+    }
+    place(f, app, area, area.x, &y_of, &drawn, sp);
+}
+
+/// The open hand's drawn lines where `y_of` puts them on screen: the
+/// pointer's rows, the drag's, the field's cursor.
+fn place(
+    f: &mut Frame,
+    app: &App,
+    preview: Rect,
+    x: u16,
+    y_of: &dyn Fn(usize) -> Option<u16>,
+    drawn: &Drawn,
+    sp: Spliced,
+) {
     let mut hits = app.hits.borrow_mut();
     let width = preview.right().saturating_sub(x);
     let mut copy = app.answers.open.rows.borrow_mut();
@@ -1278,7 +1308,8 @@ fn splice_rows(
     // While it moves, laid for the room it opens into.
     let room_now = room;
     let room = if moving { room + app.answers.open.room_gain.get() } else { room };
-    if whole_open(s, h) && (moving || docks(room, lines.len())) {
+    let full = s.full.is_some();
+    if whole(s, h) && (moving || docks(room, lines.len())) {
         let lit = needs(app, h);
         let f = app.hand_open_fraction(&h.id).unwrap_or(1.0);
         let body = end - head - 1;
@@ -1290,7 +1321,14 @@ fn splice_rows(
         // The rule and the detail under it, where there is one.
         let ruled = usize::from(detailed);
         let dock_n = lines.len();
-        let rule = || Built::of(super::detail_rows::rule(theme, lit, f, width));
+        // On the whole screen the rule wears no bar either (T-1931).
+        let rule = || {
+            let mut l = super::detail_rows::rule(theme, lit, f, width);
+            if full {
+                l.spans.remove(0);
+            }
+            Built::of(l)
+        };
         if detailed {
             *app.answers.open.folding.borrow_mut() = Some(Folding {
                 id: h.id.clone(),
@@ -1312,7 +1350,15 @@ fn splice_rows(
             if let Some(k) = app.answers.open.folding.borrow_mut().as_mut().filter(|_| detailed) {
                 k.detail = mid.iter().map(|b| b.line.clone()).collect();
             }
-            let pre = if detailed { vec![rule()] } else { Vec::new() };
+            // On the whole screen its words come with it, barless, to copy.
+            let mut pre = if full { full_words(theme, &rows[head + 1..end], width) } else { Vec::new() };
+            if detailed {
+                pre.push(rule());
+            }
+            if full {
+                let (lines, caret) = reveal(pre, mid, lines, caret, f, room_now.saturating_sub(1));
+                return Some(put(app, key, rows, head, head + 1, body + cut + tail, lines, caret));
+            }
             let cap = room_now.saturating_sub(1 + body);
             let (lines, caret) = reveal(pre, mid, lines, caret, f, cap);
             return Some(put(app, key, rows, head, end, cut + tail, lines, caret));
@@ -1320,7 +1366,11 @@ fn splice_rows(
         {
             // Longer than the room: the head stays, the why, rule and detail
             // scroll under it (`j`/`k`), the answer rows stay docked.
-            let mut flow: Vec<Built> = rows[head + 1..end].iter().cloned().map(Built::of).collect();
+            let mut flow: Vec<Built> = if full {
+                full_words(theme, &rows[head + 1..end], width)
+            } else {
+                rows[head + 1..end].iter().cloned().map(Built::of).collect()
+            };
             if detailed {
                 flow.push(rule());
             }
@@ -1515,6 +1565,37 @@ pub(super) fn whole_open(s: &Sheet, h: &OpenHand) -> bool {
         && !crate::app::App::change_live(s, h)
 }
 
+/// `whole_open`, or any hand but a live setup proposal on the whole screen
+/// (T-1931): its why whole, detail or not.
+fn whole(s: &Sheet, h: &OpenHand) -> bool {
+    whole_open(s, h) || (s.full.is_some() && !crate::app::App::change_live(s, h))
+}
+
+/// The hand's word rows on the whole screen (T-1931): no bar beside them,
+/// so a drag copies only words, and each a row a drag that starts in it
+/// copies as the detail's are, a row the board wrapped joining the one
+/// above with a space.
+fn full_words(theme: &crate::theme::Theme, rows: &[Line<'static>], width: usize) -> Vec<Built> {
+    let glyph = format!("{} ", bar_char(theme));
+    let mut prev = String::new();
+    rows.iter()
+        .map(|l| {
+            let mut line = l.clone();
+            if line.spans.first().is_some_and(|sp| sp.content == glyph) {
+                line.spans.remove(0);
+            }
+            let drawn: String = line.spans.iter().map(|sp| sp.content.as_ref()).collect();
+            let drawn = drawn.trim_end().to_string();
+            // Wrapped where the next word would not have fit on the row above.
+            let first = drawn.split(' ').next().unwrap_or("").width();
+            let joins = !prev.is_empty() && !drawn.is_empty() && prev.width() + 1 + first > width;
+            prev.clone_from(&drawn);
+            let copy = CopyRow { x: 0, drawn, whole: None, joins, in_word: false };
+            Built { line, row: None, clarify: None, bare: false, copy: Some(copy) }
+        })
+        .collect()
+}
+
 /// Whether `dock` answer rows leave a `room` its head, three rows of words
 /// and the scroll cue: else the hand folds its words as before (T-1786)
 /// and every row windows as one.
@@ -1525,7 +1606,7 @@ fn docks(room: usize, dock: usize) -> bool {
 /// Whether hand `id`'s open sheet draws it whole (`whole_open`, `docks`).
 pub(super) fn opens_whole(app: &App, id: &str, width: usize) -> bool {
     match app.sheet_hand() {
-        Some((s, h)) if s.id == id && whole_open(s, h) => {
+        Some((s, h)) if s.id == id && whole(s, h) => {
             app.hand_open_fraction(id).is_some()
                 || docks(app.answers.room.get().max(4), block(app, s, h, width).0.len())
         }
