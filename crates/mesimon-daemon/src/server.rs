@@ -320,6 +320,8 @@ const AT_A_DIALOG: &str = "at_a_dialog";
 const NOTHING_OF_YOURS_QUEUED: &str = "nothing of yours queued on this ticket";
 /// A person's key on queued words that have since gone or changed (T-1872).
 const QUEUED_WORDS_CHANGED: &str = "the queued words changed ∙ look again";
+/// The refusal while a ticket's worktree is being recut or otherwise held.
+const WORKTREE_BUSY: &str = "worktree is busy";
 /// The same refusal in words, where a receipt or an error says why.
 const PERSON_AT_PANE: &str = "a person has its pane open, so the board typed nothing into it";
 /// The refusal past an idle client (T-966): the box holds words nobody sent.
@@ -3519,6 +3521,12 @@ fn next_delivery_order() -> u64 {
 /// (`None`: a person typed in the pane while ours waited) take any.
 fn forgotten_by_ack(queued_order: u64, sent_order: Option<u64>) -> bool {
     sent_order.is_none_or(|order| queued_order <= order)
+}
+
+/// Whether words are a slash command (`road::is_command`'s `/` half),
+/// leading blanks included.
+fn is_slash(text: &str) -> bool {
+    text.trim_start().starts_with('/')
 }
 
 /// The feed's word for a pasted line of the box's own (T-894): what kind.
@@ -7368,7 +7376,7 @@ impl Daemon {
                         .owed
                         .get(&id)
                         .and_then(|o| o.sent.as_ref())
-                        .is_some_and(|w| w.text.trim_start().starts_with('/'));
+                        .is_some_and(|w| is_slash(&w.text));
                     if let Some(owed) = self.owed.get_mut(&id) {
                         owed.expires = slash.then(|| now + composer_wait_ms());
                         if slash {
@@ -12715,7 +12723,7 @@ impl Daemon {
                 // Before refusing, read this branch if the board is still
                 // refreshing or the last sample had it behind (T-1183).
                 if self.recutting(target) {
-                    return Response::Err { message: "worktree is busy".into() };
+                    return Response::Err { message: WORKTREE_BUSY.into() };
                 }
                 if self.wt_refresh_pending
                     || self.merge_state_word(target).as_deref() == Some("needs_rebase")
@@ -16785,8 +16793,6 @@ impl Daemon {
                 }),
                 held,
                 news_from: self.crown_news_from(),
-                entry: 0,
-                boards: false,
                 ..pending_row(crown, PendingAction::CrownWake)
             });
         }
@@ -18499,7 +18505,7 @@ impl Daemon {
 
     fn set_workspace(&mut self, id: ulid::Ulid, workspace: Option<WorkspaceStrategy>) -> Response {
         if self.recutting(id) {
-            return Response::Err { message: "worktree is busy".into() };
+            return Response::Err { message: WORKTREE_BUSY.into() };
         }
         if self.board.ticket(id).is_none() {
             return no_such_ticket();
@@ -18672,7 +18678,7 @@ impl Daemon {
     /// resolve conflicts — that is MergeToAgent's job.
     fn merge_ticket(&mut self, id: ulid::Ulid, by: &Principal) -> Response {
         if self.recutting(id) {
-            return Response::Err { message: "worktree is busy".into() };
+            return Response::Err { message: WORKTREE_BUSY.into() };
         }
         self.attempt_merge(id, by, &mut None)
     }
@@ -19618,7 +19624,7 @@ impl Daemon {
             self.refuse_before_keys(id, ticket, why);
             return Err("a prompt is already waiting for this session".into());
         }
-        if rec.state == SessionState::Running && text.trim_start().starts_with('/') {
+        if rec.state == SessionState::Running && is_slash(text) {
             let why = "Codex takes slash commands at idle";
             self.refuse_before_keys(id, ticket, why);
             return Err(why.into());
@@ -22667,7 +22673,7 @@ impl Daemon {
     }
 
     fn running_codex_slash(&self, seat: &QueuedSeat, text: &str) -> bool {
-        text.trim_start().starts_with('/')
+        is_slash(text)
             && matches!(seat, QueuedSeat::Pane(id) if self.board.session(*id)
                 .is_some_and(|r| r.kind == SessionKind::Codex && r.state == SessionState::Running))
     }
@@ -22730,7 +22736,7 @@ impl Daemon {
 
     fn dispatch_queued_ask(&mut self, ticket: ulid::Ulid, deliver: Option<Deliver>) -> Response {
         if self.recutting(ticket) {
-            return Response::Err { message: "worktree is busy".into() };
+            return Response::Err { message: WORKTREE_BUSY.into() };
         }
         let Some(i) = self.queued.iter().position(|q| q.ticket == ticket) else {
             return Response::Err { message: "nothing queued on this ticket".into() };
@@ -28013,7 +28019,7 @@ impl Daemon {
                     rec.ticket,
                 );
                 if self.recutting(ticket) {
-                    return Response::Err { message: "worktree is busy".into() };
+                    return Response::Err { message: WORKTREE_BUSY.into() };
                 }
                 if self.tearing_down.contains(&ticket) {
                     return Response::Err {
@@ -28399,7 +28405,7 @@ impl Daemon {
             return Response::Err { message: "a terminal is already opening".into() };
         }
         if ticket.is_some_and(|id| self.recutting(id)) {
-            return Response::Err { message: "worktree is busy".into() };
+            return Response::Err { message: WORKTREE_BUSY.into() };
         }
         if ticket.is_some_and(|id| self.tearing_down.contains(&id)) {
             return Response::Err {

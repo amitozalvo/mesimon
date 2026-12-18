@@ -256,7 +256,7 @@ impl Daemon {
         let key = rec.pane_key.clone();
         let has_side_chats = rec.codex_has_side_chats;
         let bound = if self.codex_input_seat(id).is_some_and(|s| !s.native_send)
-            && !text.trim_start().starts_with('/')
+            && !super::is_slash(text)
         {
             let turn = rec.codex_turn_id.clone().ok_or("Codex turn identity is unavailable")?;
             if let Some(command) = text.strip_prefix('!') {

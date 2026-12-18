@@ -70,7 +70,7 @@ impl Daemon {
             || b.status != BindingStatus::Attached
             || self.pending_teardown.iter().any(|t| t.ticket == id)
         {
-            return Err("worktree is busy".into());
+            return Err(WORKTREE_BUSY.into());
         }
         if self
             .eviction_holders(id, &b)
