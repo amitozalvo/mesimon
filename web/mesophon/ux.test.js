@@ -10447,10 +10447,11 @@ async function editorStillWalk(context, engine, size) {
         await settle();
         await settle();
         assert.deepEqual(await rects(), before, `${where}: arriving words moved nothing in the editor`);
-        // A page waiting: the pill is drawn over the editor's foot and the
-        // fade is on; a tap on it shows the newest and writes nothing.
+        // A page waiting: the pill is drawn over the editor's foot, with no
+        // fade over the hand's controls (T-1911); a tap on the pill shows the
+        // newest and writes nothing.
         assert(await jump.evaluate(el => getComputedStyle(el).visibility === "visible"), `${where}: the pill shows over a waiting page`);
-        assert(await page.locator("#chat").evaluate(n => (getComputedStyle(n).maskImage || getComputedStyle(n).webkitMaskImage || "none") !== "none"), `${where}: the fade is on`);
+        assert(!(await page.locator("#chat").evaluate(n => (getComputedStyle(n).maskImage || getComputedStyle(n).webkitMaskImage || "none") !== "none")), `${where}: no fade over the editor's controls`);
         if (shown === 430) await page.screenshot({ path: path.join(output, "393x851-waiting-over-editor.png"), clip: { x: 0, y: 0, width: 393, height: 430 }, animations: "disabled" });
         // With the note focused the first tap blurs it and the page moves
         // under the finger, so the tap misses the pill (older, on main too,
@@ -11105,6 +11106,346 @@ async function samePressWalk(context, engine, size) {
       await row.locator(".hand-editor").getByRole("button", { name: "Cancel the undelivered answer", exact: true }).click();
       await until(page, () => (fixture.handWrites || []).some((w) => w.op === "reply_hand"));
       assert.equal(await page.evaluate(() => fixture.handWrites.filter((w) => w.op === "reply_hand" && w.input.kind === "cancel").length), 1, `${where}: a tap on the confirmation cancels once`);
+    } finally { await page.close(); }
+  }
+}
+
+// Contrast from the pixels a screenshot actually drew, mask and theme ground
+// included: a computed style cannot see `.chat`'s `mask-image`.
+function pngContrast(buf) {
+  let off = 8, width = 0, height = 0, bpp = 4;
+  const idats = [];
+  while (off < buf.length) {
+    const len = buf.readUInt32BE(off);
+    const type = buf.toString("ascii", off + 4, off + 8);
+    const data = buf.subarray(off + 8, off + 8 + len);
+    off += 12 + len;
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      assert.equal(data[8], 8, "8-bit screenshot PNG");
+      bpp = data[9] === 2 ? 3 : 4;
+    } else if (type === "IDAT") idats.push(data);
+    else if (type === "IEND") break;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idats));
+  const stride = width * bpp;
+  const px = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y++) {
+    const f = raw[y * (stride + 1)], src = y * (stride + 1) + 1, dst = y * stride;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[src + i];
+      const a = i >= bpp ? px[dst + i - bpp] : 0;
+      const b = y > 0 ? px[dst - stride + i] : 0;
+      const c = i >= bpp && y > 0 ? px[dst - stride + i - bpp] : 0;
+      let pr = 0;
+      if (f === 1) pr = a;
+      else if (f === 2) pr = b;
+      else if (f === 3) pr = (a + b) >> 1;
+      else if (f === 4) {
+        const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        pr = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      px[dst + i] = (x + pr) & 0xff;
+    }
+  }
+  const lin = (c) => { const v = c / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  let lo = Infinity, hi = -Infinity;
+  for (let i = 0; i < px.length; i += bpp) {
+    const lum = 0.2126 * lin(px[i]) + 0.7152 * lin(px[i + 1]) + 0.0722 * lin(px[i + 2]);
+    if (lum < lo) lo = lum;
+    if (lum > hi) hi = lum;
+  }
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// No fade over a hand's buttons (T-1911, the person's choice): whenever any
+// tappable part of a hand sits in the 72 px band the fade would cover, the
+// fade is off — beside the pill while nothing waits, and over Send, Close, an
+// option or a note field while a page of new words waits with the pill shown.
+// As soon as no hand control sits in the band, the fade comes back over plain
+// messages and code blocks, and no row moves across any transition.
+async function handFadeWalk(context, engine, size) {
+  if (size !== "phone" && size !== "desktop") return;
+  const cases = size === "desktop"
+    ? [{ label: "desktop", width: 1440, height: 950 }]
+    : [
+      { label: "393x851-430", width: 393, height: 851, shown: 430 },
+      { label: "393x851-500", width: 393, height: 851, shown: 500 },
+      { label: "393x851-380", width: 393, height: 851, shown: 380 },
+      { label: "393x680", width: 393, height: 680 },
+    ];
+  const wrappedNote = "The release waits for the phone layout check, then the store review. ".repeat(4).slice(0, 220);
+  for (const c of cases) {
+    const where = `${engine} ${c.label}`;
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      await page.setViewportSize({ width: c.width, height: c.height });
+      await page.goto(origin + "/?answer=question&pill&fadeband");
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await column.count()) await column.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/2");
+      const chat = page.locator("#chat"), jump = page.locator("#latest");
+      const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
+      const keyboard = h => page.evaluate(h => {
+        if (window.visualViewport instanceof VisualViewport) return;
+        visualViewport.height = h;
+        visualViewport.dispatchEvent(new Event("resize"));
+      }, h);
+      if (size === "phone") await keyboard(c.height);
+      if (c.shown) {
+        await page.locator("#prompt").focus();
+        await keyboard(c.shown);
+        await until(page, () => document.documentElement.dataset.keyboard === "up");
+        await page.evaluate(() => document.activeElement?.blur());
+      }
+      await settle();
+      await settle();
+
+      const fade = () => chat.evaluate(n => { const s = getComputedStyle(n); return (s.maskImage || s.webkitMaskImage || "none") !== "none"; });
+      const pillShown = () => jump.evaluate(el => !!el.getClientRects().length && getComputedStyle(el).visibility === "visible");
+      const layout = () => chat.evaluate(n => ({
+        scrollTop: Math.round(n.scrollTop * 2) / 2,
+        clientHeight: n.clientHeight,
+        scrollHeight: n.scrollHeight,
+        tops: [...n.querySelectorAll("[data-row-key]")].map(el => [el.dataset.rowKey, Math.round(el.getBoundingClientRect().top * 2) / 2]),
+      }));
+      const controlsInBand = () => chat.evaluate(n => {
+        const box = n.getBoundingClientRect(), top = Math.max(box.top, box.bottom - 72);
+        return [...n.querySelectorAll(".chat-hand :is(button, input, textarea, select, a[href], label)")].filter(el => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && r.right > box.left && r.left < box.right && r.bottom > top && r.top < box.bottom;
+        }).map(el => el.getAttribute("aria-label") || el.textContent.trim() || el.tagName);
+      });
+      const placeDelta = async (delta) => {
+        await chat.evaluate((n, d) => {
+          n.scrollTop = Math.round(n.scrollTop + d);
+          n.dispatchEvent(new WheelEvent("wheel"));
+        }, delta);
+        await settle();
+        await settle();
+      };
+      // Measure a slice of `selector` (clear of `#latest` and its 44 px drop
+      // shadow) in place and again shifted `lift` integer px above the 72 px band.
+      const assertUnmaskedContrast = async (what, selector, sliceOf, lift = 96) => {
+        const inClip = await page.evaluate(({ selector, sliceOf }) => {
+          const el = document.querySelector(selector), r = el.getBoundingClientRect();
+          const pill = document.querySelector("#latest").getBoundingClientRect();
+          const box = document.querySelector("#chat").getBoundingClientRect();
+          return sliceOf === "above-pill"
+            ? { x: Math.ceil(r.left + 4), y: Math.ceil(Math.max(r.top + 2, box.bottom - 70)),
+                width: Math.floor(r.width - 8), height: Math.floor(Math.min(r.bottom, pill.top - 3) - Math.ceil(Math.max(r.top + 2, box.bottom - 70))) }
+            : sliceOf === "left-of-pill"
+              ? { x: Math.ceil(r.left + 3), y: Math.ceil(Math.max(r.top + 3, box.bottom - 46)),
+                  width: Math.floor(Math.min(r.right - 3, pill.left - 50) - Math.ceil(r.left + 3)),
+                  height: Math.floor(Math.min(r.bottom - 3, box.bottom - 6) - Math.ceil(Math.max(r.top + 3, box.bottom - 46))) }
+              : { x: Math.ceil(r.left + 2), y: Math.ceil(r.top + 3), width: Math.floor(r.width - 4), height: Math.floor(r.height - 6) };
+        }, { selector, sliceOf });
+        assert(inClip.width >= 16 && inClip.height >= 6, `${where} (${what}): uncovered slice ${JSON.stringify(inClip)}`);
+        const relY = await page.evaluate(({ selector, y }) => y - document.querySelector(selector).getBoundingClientRect().top, { selector, y: inClip.y });
+        const inBand = pngContrast(await page.screenshot({ clip: inClip, animations: "disabled" }));
+        const wasTop = await chat.evaluate(n => n.scrollTop);
+        await placeDelta(lift);
+        const aboveY = await page.evaluate(({ selector, relY, height }) => {
+          const r = document.querySelector(selector).getBoundingClientRect();
+          const box = document.querySelector("#chat").getBoundingClientRect();
+          const y = Math.round(r.top + relY);
+          return { y, clear: y >= box.top + 2 && y + height <= box.bottom - 72 };
+        }, { selector, relY, height: inClip.height });
+        assert(aboveY.clear, `${where} (${what}): lifted slice stands clear of the 72 px band`);
+        const noMask = pngContrast(await page.screenshot({ clip: { ...inClip, y: aboveY.y }, animations: "disabled" }));
+        await chat.evaluate((n, top) => { n.scrollTop = top; n.dispatchEvent(new WheelEvent("wheel")); }, wasTop);
+        await settle();
+        await settle();
+        assert(inBand >= 4.5, `${where} (${what}): contrast ${inBand.toFixed(2)}:1 >= 4.5:1`);
+        const tol = sliceOf === "above-pill" ? 0.45 : 0.25;
+        assert(Math.abs(inBand - noMask) < tol, `${where} (${what}): contrast ${inBand.toFixed(2)}:1 matches no-mask ${noMask.toFixed(2)}:1`);
+      };
+
+      // 1. A button beside the pill (nothing waiting): `reviewer`'s left-aligned
+      // Answer sits inside the 72 px band and strictly left of Jump to latest.
+      const answerSel = '#chat [data-hand="reviewer"] button';
+      await chat.evaluate((n, sel) => {
+        const b = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + b.bottom - (box.bottom - 16));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, answerSel);
+      await settle();
+      await settle();
+      const beside = await page.evaluate((sel) => {
+        const b = document.querySelector(sel).getBoundingClientRect();
+        const p = document.querySelector("#latest").getBoundingClientRect();
+        const box = document.querySelector("#chat").getBoundingClientRect();
+        return { leftOfPill: b.right < p.left - 8, inBand: b.bottom > box.bottom - 72 && b.bottom <= box.bottom };
+      }, answerSel);
+      assert(beside.leftOfPill && beside.inBand, `${where}: Answer sits in the band beside the pill (${JSON.stringify(beside)})`);
+      assert(await pillShown(), `${where}: pill stays shown beside Answer`);
+      assert(!(await fade()), `${where}: no fade over a button beside the pill`);
+      await assertUnmaskedContrast("Answer beside pill", answerSel, "whole");
+      if (c.label === "393x851-430" || c.label === "desktop")
+        await page.screenshot({ path: path.join(output, `${c.label}-hand-beside-pill.png`), ...(c.shown && { clip: { x: 0, y: 0, width: c.width, height: c.shown } }), animations: "disabled" });
+
+      // Crossing the 72 px threshold (2 px inside -> 2 px above -> back, and
+      // 2 px below the box's foot): the fade returns immediately over the plain
+      // message, and no layout changes across the transition.
+      await chat.evaluate((n, sel) => {
+        const b = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + b.bottom - (box.bottom - 70));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, answerSel);
+      await settle();
+      await settle();
+      assert(!(await fade()), `${where}: 2 px in the band keeps the fade off`);
+      const beforeCross = await layout();
+      await placeDelta(4);
+      assert.deepEqual(await controlsInBand(), [], `${where}: 2 px above the band leaves no control in it`);
+      assert(await fade(), `${where}: the fade is back over a plain message as soon as no control is in the band`);
+      const crossed = await layout();
+      assert.equal(crossed.scrollTop, beforeCross.scrollTop + 4, `${where}: scroll moved by exact 4 px`);
+      assert.equal(crossed.clientHeight, beforeCross.clientHeight, `${where}: height unchanged across fade on`);
+      assert.equal(crossed.scrollHeight, beforeCross.scrollHeight, `${where}: scrollHeight unchanged across fade on`);
+      for (let i = 0; i < beforeCross.tops.length; i++)
+        assert(Math.abs((crossed.tops[i][1] - beforeCross.tops[i][1]) + 4) <= 0.5, `${where}: row ${beforeCross.tops[i][0]} did not reflow`);
+      await placeDelta(-4);
+      assert(!(await fade()), `${where}: returning 2 px into the band drops the fade again`);
+      assert.deepEqual(await layout(), beforeCross, `${where}: every row's top and scrollTop equal before and after`);
+
+      // Leaving out the bottom of `.chat` (`r.top >= box.bottom`) also brings the fade back.
+      await chat.evaluate((n, sel) => {
+        const b = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + b.top - (box.bottom + 3));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, answerSel);
+      await settle();
+      await settle();
+      assert.deepEqual(await controlsInBand(), [], `${where}: Answer scrolled below the box's foot`);
+      assert(await fade(), `${where}: the fade is back once the control drops below the box`);
+
+      // 2. Open `lane` (options, wrapped note, Send and Close), scroll Send into
+      // the pill's strip (pill hidden, fade off), then land a waiting page:
+      // pill appears ("New words"), fade stays off, zero layout change.
+      const lane = page.locator('#chat [data-hand="lane"]');
+      await lane.getByRole("button", { name: "Answer", exact: true }).click();
+      await lane.getByRole("radio", { name: "QA", exact: true }).check();
+      await lane.getByRole("textbox", { name: "Optional note" }).fill(wrappedNote);
+      await page.evaluate(() => document.activeElement?.blur());
+      if (c.shown) await keyboard(c.shown);
+      await settle();
+      await settle();
+      const sendSel = '#chat [data-hand="lane"] [data-press="send"]';
+      const closeSel = '#chat [data-hand="lane"] [data-press="close"]';
+      const optSel = '#chat [data-hand="lane"] .decision-radio';
+      const noteSel = '#chat [data-hand="lane"] textarea.line-field';
+      await chat.evaluate((n, sel) => {
+        const s = n.querySelector(sel).getBoundingClientRect(), p = document.querySelector("#latest").getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + s.bottom - p.bottom);
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, sendSel);
+      await settle();
+      await settle();
+      assert(!(await fade()), `${where}: no fade before the waiting page`);
+      const beforeBurst = await layout();
+      await page.evaluate(() => {
+        fixture.transcript.push(...Array.from({ length: 12 }, (_, i) => ({ at: 900 + i * 10, ms: Date.now(), kind: "reply", text: `Burst ${i}` })));
+        fixture.update();
+      });
+      await until(page, () => document.querySelector("#latest span")?.textContent === "New words · Jump to latest");
+      await settle();
+      await settle();
+      assert(await pillShown(), `${where}: waiting page shows New words`);
+      assert(!(await fade()), `${where}: waiting page keeps the fade off over the hand's controls`);
+      assert.deepEqual(await layout(), beforeBurst, `${where}: waiting page moved no row and changed no scrollTop`);
+
+      // Each of the four controls in the band with a page waiting, and its contrast:
+      // (a) Option alone in the band (note, Send and Close below the box's foot).
+      await chat.evaluate((n, sel) => {
+        const o = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + o.bottom - (box.bottom - 14));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, optSel);
+      await settle();
+      await settle();
+      assert((await controlsInBand()).every(name => name === "QA" || name.startsWith("QA") || name === "Review"), `${where}: only options in the band`);
+      assert(await pillShown() && !(await fade()), `${where}: option in the band with a page waiting keeps pill and drops fade`);
+      await assertUnmaskedContrast("option with page waiting", optSel, "left-of-pill");
+
+      // (b) Note field alone in the band (options >40 px above the band; wrapped Send and Close below the box, even at 380 visible).
+      await chat.evaluate((n, sel) => {
+        const t = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + t.top - (box.bottom - 34));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, noteSel);
+      await settle();
+      await settle();
+      assert.deepEqual(await controlsInBand(), ["Optional note"], `${where}: only the note field in the band`);
+      assert(await pillShown() && !(await fade()), `${where}: note field in the band with a page waiting keeps pill and drops fade`);
+      await assertUnmaskedContrast("note field with page waiting", noteSel, "left-of-pill");
+
+      // (c) Send in the band with a page waiting, its glyphs uncovered above `#latest`.
+      await chat.evaluate((n, sel) => {
+        const s = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + s.bottom - (box.bottom - 44));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, sendSel);
+      await settle();
+      await settle();
+      assert((await controlsInBand()).includes("Send"), `${where}: Send is in the band`);
+      assert(await pillShown() && !(await fade()), `${where}: Send in the band with a page waiting keeps pill and drops fade`);
+      await assertUnmaskedContrast("Send with page waiting", sendSel, "above-pill");
+
+      // (d) Close in the band with a page waiting: both alone at the top of the
+      // band and at the foot beside "New words" (the cold review's 2.3–3.0 case).
+      await chat.evaluate((n, sel) => {
+        const cl = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + cl.top - (box.bottom - 68));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, closeSel);
+      await settle();
+      await settle();
+      assert.deepEqual(await controlsInBand(), ["Close"], `${where}: only Close in the band`);
+      assert(await pillShown() && !(await fade()), `${where}: Close alone in the band drops the fade`);
+      await chat.evaluate((n, sel) => {
+        const cl = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + cl.bottom - (box.bottom - 14));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      }, closeSel);
+      await settle();
+      await settle();
+      assert(await pillShown() && !(await fade()), `${where}: Close at the foot with a page waiting drops the fade`);
+      await assertUnmaskedContrast("Close with page waiting", closeSel, "whole");
+      if (c.label === "393x851-430" || c.label === "desktop")
+        await page.screenshot({ path: path.join(output, `${c.label}-hand-waiting-no-fade.png`), ...(c.shown && { clip: { x: 0, y: 0, width: c.width, height: c.shown } }), animations: "disabled" });
+
+      // 3. Neighbours with the waiting page still up: scroll Close 3 px above
+      // the band into the plain message, then into the fenced code block —
+      // both fade, and returning Close into the band leaves layout identical.
+      const atClose = await layout();
+      const toOut = await chat.evaluate((n, sel) => {
+        const cl = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
+        return Math.round(cl.bottom - (box.bottom - 75));
+      }, closeSel);
+      await placeDelta(toOut);
+      assert.deepEqual(await controlsInBand(), [], `${where}: Close cleared the band above the plain message`);
+      assert(await pillShown() && await fade(), `${where}: plain message under a waiting page still fades`);
+      await chat.evaluate(n => {
+        const pre = n.querySelector("pre").getBoundingClientRect(), box = n.getBoundingClientRect();
+        n.scrollTop = Math.round(n.scrollTop + pre.bottom - (box.bottom - 8));
+        n.dispatchEvent(new WheelEvent("wheel"));
+      });
+      await settle();
+      await settle();
+      assert.deepEqual(await controlsInBand(), [], `${where}: no hand control beside the code block`);
+      assert(await pillShown() && await fade(), `${where}: code block under a waiting page still fades`);
+      if (c.label === "393x851-430" || c.label === "desktop")
+        await page.screenshot({ path: path.join(output, `${c.label}-code-still-fades.png`), ...(c.shown && { clip: { x: 0, y: 0, width: c.width, height: c.shown } }), animations: "disabled" });
+      await chat.evaluate((n, top) => { n.scrollTop = top; n.dispatchEvent(new WheelEvent("wheel")); }, atClose.scrollTop);
+      await settle();
+      await settle();
+      assert(!(await fade()), `${where}: returning to Close drops the fade again`);
+      assert.deepEqual(await layout(), atClose, `${where}: returning across the transition leaves every row's top and scrollTop equal`);
     } finally { await page.close(); }
   }
 }
@@ -12007,6 +12348,25 @@ async function decisionFlow(browser, engine, size, viewport) {
         f.transcript.splice(-4, 1, {...at, kind:"tool", text:"mcp__mesimon__raise_hand"},
           {...at, kind:"reply", text:"See https://example.org/review/long-path"});
       }
+      // Eight tail rows spanning both hands (`lane` and `reviewer`) with plain
+      // messages and a fenced code block between and around them (T-1911), so
+      // every control can stand alone in the 72 px band at phone and desktop.
+      if (new URLSearchParams(location.search).has("fadeband")) {
+        first.actions = ["answer"];
+        t.person_hands.splice(2, 1);
+        t.hand.more = 1;
+        const code = "```js\n" + Array.from({ length: 12 }, (_, k) => `const line${k} = "code in the band still fades";`).join("\n") + "\n```";
+        f.transcript = [
+          { at: 10, ms: ms - 180000, kind: "reply", text: "Earlier conversation above the hand. ".repeat(24).trim() },
+          { at: 20, ms: ms - 120000, kind: "prompt", text: "Keep checking the conversation above the hand. ".repeat(16).trim() },
+          { at: 30, ms: ms - 60000, kind: "reply", text: "More words above the hand so it scrolls anywhere. ".repeat(24).trim() },
+          { at: 40, ms: ms + 10000, kind: "reply", text: "The plain message under the hand still fades. ".repeat(24).trim() },
+          { at: 50, ms: ms + 20000, kind: "reply", text: code },
+          { at: 60, ms: ms + 70000, kind: "reply", text: "Trailing conversation below the second hand. ".repeat(28).trim() },
+          { at: 70, ms: ms + 80000, kind: "reply", text: "More trailing conversation below the second hand. ".repeat(28).trim() },
+          { at: 80, ms: ms + 90000, kind: "reply", text: "Final trailing conversation below the second hand. ".repeat(28).trim() },
+        ];
+      }
       // The owner's hand (T-1785): words that hold a path no line can break.
       if (new URLSearchParams(location.search).has("long-path")) {
         target.reason = "Local stack now runs without the v1 key: your step, move backend-monolith.json out of the workspace";
@@ -12182,6 +12542,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await changedRequestWalk(context, engine, size);
     await alignedSendWalk(context, engine, size);
     await samePressWalk(context, engine, size);
+    await handFadeWalk(context, engine, size);
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);

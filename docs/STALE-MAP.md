@@ -64968,3 +64968,38 @@ if another host on the board offers more. Older pages need no new request fields
   no answer note. Ordinary phone replies have 48 KiB, while boards and ticket detail
   use 68 KiB (72 KiB less 4 KiB). A crowded response drops receipt words with
   `receipt_omitted` and the phone reads the exact receipt by hand ID on demand.
+## Phone chat: no fade over a hand's buttons (T-1911, 2026-12-18)
+
+**The person's decision (2026-12-18).** Asked "Phone chat fade: drop it over a hand's buttons?",
+they chose **"No fade over a hand's buttons."** On `fe5ccca7` (T-1888), `.chat`'s 72 px bottom
+`mask-image` turned off only under `data-covers` (a hand control inside `#latest`'s own rectangle
+with no waiting page), so it still dimmed controls in two places: (1) whenever a page of new words
+waited ("New words · Jump to latest", where Close measured 2.3–3.0:1 under the mask), and (2) any
+hand control in the 72 px band beside `#latest` (left-aligned `Answer`, `Lower`, `Close`, options
+and note fields).
+
+- **Separate the pill's rectangle from the fade's band in one geometry pass (`markMore` /
+  `handInFoot`, `web/mesophon/transcript.js`; `web/mesophon/style.css`).** `handInFoot` scans
+  `HAND_CONTROLS` once per `markMore` call and reports both `underPill` (against `#latest`'s own
+  rect with 4 px slop, keeping the pill's rules unchanged: `data-covers` hides `#latest` via
+  `visibility: hidden` when nothing waits, and keeps `#latest` visible when `chatPendingTail`
+  waits) and `inBand` (`data-hand-band`, true whenever any visible `HAND_CONTROLS` overlaps
+  `[Math.max(box.top, box.bottom - FADE_PX), box.bottom]` across `.chat`'s width, `FADE_PX = 72`).
+  `style.css` keeps `scroll-padding-bottom: 56px` on `:not([data-covers="true"])` and gates
+  `mask-image` / `-webkit-mask-image` on `:not([data-covers="true"]):not([data-hand-band="true"])`.
+- **Same-frame resize ordering (`Chat`).** `keepAtEnd`'s `ResizeObserver` now registers before
+  `markMore`'s `ResizeObserver`, so a viewport or keyboard resize places `scrollTop` (`holdDecision`
+  / `revealHand` / bottom-edge hold) before `markMore` reads the band in the same frame before
+  paint, with no second observer and no layout change.
+- **Refuted.** Reusing `data-covers` for the mask when a page waits: hiding `#latest` on a waiting
+  page strands `chatPendingTail` when the conversation fits (T-1888 round 3). Moving `#latest` or
+  charging its 56 px strip to `usableBottom`: shifts `Send` under a held finger (T-1888 round 4,
+  T-1900).
+- **Checks.** `state.test.js` (`markMore` unit permutations) and `assets.test.js` (332/332);
+  `ux.test.js` `decision` (`handFadeWalk` and `editorStillWalk`, red first on `cd39a70d` on both
+  Chromium and WebKit at 393×851 with 430/500/380 visible, 393×680 and 1440×950 desktop: `Answer`
+  beside the pill, `option`, `Optional note`, `Send` and `Close` in the band with a waiting page,
+  decoded PNG pixel contrast `>= 4.5:1` and matching the lifted unmasked slice, immediate fade
+  restoration over both plain messages and fenced code blocks once no hand control is in the band,
+  and identical row `top`s and `scrollTop` across transitions); `proposal`, `hands`, `hand-keys`,
+  `scroll`; and the full 162/162 `ux.test.js` matrix (with the 15-theme sweep on all 6 cells).

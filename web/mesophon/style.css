@@ -2900,21 +2900,24 @@ select {
    conversation's bottom edge fades under it. The mask is the box's own, so
    the pane shows through on every theme. Both follow what is below
    (`data-more`, `markMore` in transcript.js), not only the store's word on
-   following: nothing below, nothing shown. Over a hand's control the pill
-   and the fade are off (below). */
+   following: nothing below, nothing shown. */
 .output-body:has(> .chat:not([data-more="true"])) > #latest {
   display: none;
 }
 /* Over a hand's control, nothing waiting, the pill is hidden (T-1888, the
-   person's choice) and so is the fade, which left a live Send looking off:
-   its place is still read (`coversHand`), so no layout and no row moves. */
+   person's choice): its place is still read (`handInFoot`), so no layout and
+   no row moves. */
 .output-body:has(> .chat[data-covers="true"]) > #latest {
   visibility: hidden;
 }
 .output-body:has(> #latest:not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]) {
+  scroll-padding-bottom: 56px;
+}
+/* Never fade over a hand's controls (T-1911, the person's choice): neither
+   under a waiting page's pill nor beside the pill. */
+.output-body:has(> #latest:not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]):not([data-hand-band="true"]) {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 72px), transparent);
-  scroll-padding-bottom: 56px;
 }
 /* Chat or the screen (T-626): since T-701 a small pill on the divider,
    there only when Settings puts it there. */

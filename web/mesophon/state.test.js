@@ -2340,7 +2340,7 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
 });
 
 // ---- the hand bar (T-1598) ---------------------------------------------------
-import { boxHands, handDone, handSource, proposalsToRead, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
+import { boxHands, handDone, handSource, markMore, proposalsToRead, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, FADE_PX, PILL_CUT } from "./transcript.js";
 import { handCounts, needsYou, newHands } from "./board.js";
 import { keepAtEnd } from "./viewport.js";
 
@@ -2400,6 +2400,47 @@ test("a hand's row is found by its id as data, whatever the id holds", () => {
   assert.equal(shown.row, rows[0]);
   assert.equal(node.scrollTop, shown.top);
   assert.equal(revealHand(node, "gone", true), null);
+});
+
+test("markMore separates the pill's rectangle from the full-width 72 px fade band (T-1911)", () => {
+  const rect = (left, top, right, bottom) => ({
+    left, top, right, bottom, width: right - left, height: bottom - top,
+  });
+  const run = (controls, { scrollTop = 100, pending = null, pill = rect(220, 344, 381, 388) } = {}) => {
+    const dataset = {};
+    const node = {
+      dataset, clientHeight: 400, scrollHeight: 1000, scrollTop,
+      getClientRects: () => [1],
+      getBoundingClientRect: () => rect(0, 0, 393, 400),
+      parentElement: {
+        querySelector: () => pill && ({ getClientRects: () => [1], getBoundingClientRect: () => pill }),
+      },
+      querySelectorAll: () => controls.map((r) => ({ getBoundingClientRect: () => r })),
+    };
+    markMore(node, { chatPendingTail: pending, chatFollowing: false }, true);
+    return dataset;
+  };
+  assert.equal(FADE_PX, 72);
+  assert.deepEqual(run([]), { more: "true", strip: "false", covers: "false", handBand: "false" }, "messages alone fade and show the pill");
+  assert.deepEqual(run([rect(20, 340, 90, 384)]), { more: "true", strip: "false", covers: "false", handBand: "true" },
+    "a button beside the pill keeps the pill and drops the fade");
+  assert.deepEqual(run([rect(300, 340, 373, 384)]), { more: "true", strip: "true", covers: "true", handBand: "true" },
+    "a button under the pill with nothing waiting hides the pill and drops the fade");
+  assert.deepEqual(run([rect(300, 340, 373, 384)], { pending: { rows: [] } }),
+    { more: "true", strip: "true", covers: "false", handBand: "true" },
+    "a waiting page keeps the pill over the button and still drops the fade");
+  assert.deepEqual(run([rect(20, 280, 90, 400 - FADE_PX)]),
+    { more: "true", strip: "false", covers: "false", handBand: "false" },
+    "a control ending at the top of the 72 px band brings the fade back");
+  assert.deepEqual(run([rect(20, 400, 90, 444)]),
+    { more: "true", strip: "false", covers: "false", handBand: "false" },
+    "a control scrolled below the box brings the fade back");
+  assert.deepEqual(run([rect(20, 350, 20, 350)]),
+    { more: "true", strip: "false", covers: "false", handBand: "false" },
+    "a hidden control with zero size is ignored");
+  assert.deepEqual(run([rect(20, 340, 90, 384)], { scrollTop: 599 }),
+    { more: "false", strip: "false", covers: "false", handBand: "false" },
+    "at the end neither pill nor fade is marked");
 });
 
 test("the chip walks from the selected hand to each older one and round to the newest", () => {

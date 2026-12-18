@@ -1115,6 +1115,9 @@ function noteRoom(el) {
 // Where an open hand's editor ends: its last row, Close among them.
 const editorFoot = (inside) => (inside.closest(".decision-open") || inside).getBoundingClientRect().bottom;
 
+// The bottom band of `.chat` that `style.css` fades while there is more below.
+export const FADE_PX = 72;
+
 // Whether there is more below (T-1888): Jump to latest and the fade under
 // it show only then (style.css), whatever the store's word on following,
 // which this never changes. Below is what the box can still scroll to, a
@@ -1122,20 +1125,22 @@ const editorFoot = (inside) => (inside.closest(".decision-open") || inside).getB
 // Jump), or, while the connection is checked, the live rows a reader kept
 // scrolled up will have again (T-1599, S1). A hand pinned at the end, or a
 // conversation that fits once the keyboard is down, has nothing below.
-function markMore(node, entry, live) {
+export function markMore(node, entry, live) {
   if (!node?.getClientRects().length || !entry) return;
   const more = String(node.scrollHeight - node.clientHeight - node.scrollTop > 2 || !!entry.chatPendingTail ||
     ((!live || !!entry.chatAway) && entry.chatFollowing === false));
   if (node.dataset.more !== more) node.dataset.more = more;
   // A page waiting behind Jump (T-1599's held tail) keeps the pill: it is
   // the only way to those words, scroll range or none (the crown's reading
-  // of the person's choice, T-1888 round 3).
-  // `strip`: a hand's control sits in the pill's strip, by geometry alone.
-  // `covers`: so the pill and the fade are off, which a page waiting undoes.
-  const strip = String(more === "true" && coversHand(node));
+  // of the person's choice, T-1888 round 3). The fade never draws over a
+  // hand's control anywhere in its 72 px band (T-1911, the person's choice).
+  const foot = more === "true" ? handInFoot(node) : { underPill: false, inBand: false };
+  const strip = String(foot.underPill);
   if (node.dataset.strip !== strip) node.dataset.strip = strip;
-  const covers = String(strip === "true" && !entry.chatPendingTail);
+  const covers = String(foot.underPill && !entry.chatPendingTail);
   if (node.dataset.covers !== covers) node.dataset.covers = covers;
+  const band = String(foot.inBand);
+  if (node.dataset.handBand !== band) node.dataset.handBand = band;
 }
 
 // What on a hand can be tapped (T-1888): its buttons, fields, options and
@@ -1143,21 +1148,25 @@ function markMore(node, entry, live) {
 // `data-hand`) included. Message rows, pictures and code are not.
 const HAND_CONTROLS = ".chat-hand :is(button, input, textarea, select, a[href], label)";
 
-// Whether Jump to latest would stand over one of a hand's controls (T-1888,
-// the person's choice over moving the pill aside or leaving it): then it is
-// hidden (style.css), never moved, and the fade is off with it, unless a
-// page waits behind it (`markMore`): then both stay.
-// The pill is hidden by `visibility`, so its place is still read.
-function coversHand(node) {
+// Whether any of a hand's controls stands under Jump to latest (`underPill`,
+// T-1888: hides the pill by `visibility` when nothing waits, so its place is
+// still read and no row moves) or anywhere in the 72 px band the fade would
+// cover (`inBand`, T-1911: drops the fade across the whole width, waiting
+// page or not). Read in one geometry pass with `data-more`.
+function handInFoot(node) {
   const pill = node.parentElement?.querySelector(":scope > #latest:not([hidden])");
-  if (!pill?.getClientRects().length) return false;
-  const p = pill.getBoundingClientRect(), box = node.getBoundingClientRect(), slop = 4;
+  const p = pill?.getClientRects().length ? pill.getBoundingClientRect() : null;
+  const box = node.getBoundingClientRect(), bandTop = Math.max(box.top, box.bottom - FADE_PX), slop = 4;
+  let underPill = false, inBand = false;
   for (const el of node.querySelectorAll(HAND_CONTROLS)) {
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height || r.bottom <= box.top || r.top >= box.bottom) continue;
-    if (r.right > p.left - slop && r.left < p.right + slop && r.bottom > p.top - slop && r.top < p.bottom + slop) return true;
+    if (r.right > box.left && r.left < box.right && r.bottom > bandTop) inBand = true;
+    if (p && r.right > p.left - slop && r.left < p.right + slop && r.bottom > p.top - slop && r.top < p.bottom + slop)
+      underPill = true;
+    if (inBand && (underPill || !p)) break;
   }
-  return false;
+  return { underPill, inBand };
 }
 
 // The conversation's usable foot (T-1887, T-1888): what the person sees of
@@ -1378,8 +1387,17 @@ export function Chat({ store, entry, agent, tail }) {
     return () => { for (const e of events) node.removeEventListener(e, land); };
   }, [ref.current]);
   // A resize while a hand is pinned shows the hand again; else the end holds.
-  // Read on every render, scroll and resize: a box that changes height
-  // (the keyboard going down) changes what is below without a scroll.
+  // Placed before `markMore`'s observer so a resize (the keyboard going up or
+  // down) moves the box first and marks `data-more` and the fade band in the
+  // same pass before paint.
+  useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => {
+    const decision = holdDecision(ref.current);
+    if (decision) return decision;
+    return entry?.handPin && (() => {
+      const again = revealHand(ref.current, entry.handPin.id, true);
+      if (again?.top != null) entry.handPin.top = again.top;
+    });
+  }));
   const mark = useRef();
   mark.current = () => markMore(ref.current, entry, store.live);
   useLayoutEffect(() => mark.current());
@@ -1391,14 +1409,6 @@ export function Chat({ store, entry, agent, tail }) {
     if (node.firstElementChild) watch.observe(node.firstElementChild);
     return () => watch.disconnect();
   }, [ref.current]);
-  useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => {
-    const decision = holdDecision(ref.current);
-    if (decision) return decision;
-    return entry?.handPin && (() => {
-      const again = revealHand(ref.current, entry.handPin.id, true);
-      if (again?.top != null) entry.handPin.top = again.top;
-    });
-  }));
   const split = splitThoughts(chat?.rows || []);
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
