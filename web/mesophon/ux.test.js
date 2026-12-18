@@ -2453,10 +2453,8 @@ async function tierFlow(browser, engineName, size, viewport) {
   }
 }
 
-// The same Details controls survive board refreshes. Release belongs to
-// the session at pointerdown, including edits whose wire op names just a ticket.
-async function detailsFlow(browser, engineName, size, viewport) {
-  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+async function detailsFixture(browser, viewport, hasTouch = false) {
+  const context = await browser.newContext({ viewport, hasTouch, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
     const f = window.fixture;
@@ -2478,8 +2476,163 @@ async function detailsFlow(browser, engineName, size, viewport) {
     f.snapshot = () => ({ ...snapshot(), host_name: "studio", tiers: [{ id: "low", name: "haiku-low", provider: "claude" }] });
   });
   await context.route("**/pkg/mesimon_web.js", (route) => route.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
-  const page = await context.newPage();
+  return context;
+}
+
+async function openDetails(page) {
   page.setDefaultTimeout(5000);
+  await page.goto(origin);
+  await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.locator('.ticket[data-id="csv"]:visible').click();
+  await page.locator("#tab-details").click();
+  await page.locator("#details-park").waitFor();
+}
+
+// Two taps at the *same coordinates*. A locator's second click would follow
+// the old control or wait for a disabled replacement to become enabled.
+async function detailsTouch(browser, engineName) {
+  const small = { width: 320, height: 568 }, large = { width: 393, height: 851 };
+  const check = async (name, viewport, run) => {
+    const context = await detailsFixture(browser, viewport, true);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    const edits = () => page.evaluate(() => fixture.edits);
+    const twice = async (node, ms = 60, point) => {
+      const box = await node.boundingBox();
+      const [x, y] = point || [box.x + box.width / 2, box.y + box.height / 2];
+      assert(await node.evaluate((n, [x, y]) => n.contains(document.elementFromPoint(x, y)), [x, y]), name);
+      await page.touchscreen.tap(x, y);
+      await page.waitForTimeout(ms);
+      await page.touchscreen.tap(x, y);
+    };
+    try {
+      await openDetails(page);
+      await run(page, edits, twice);
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      await page.screenshot({ path: path.join(output, "details-" + name + "-failure.png") });
+      throw new Error(engineName + " Details " + name, { cause: error });
+    } finally {
+      await context.close();
+    }
+  };
+  const feature = async page => {
+    await page.locator("#details summary").filter({ hasText: "Tags" }).tap();
+    return page.locator('#details .tag-chip:has-text("FEATURE")');
+  };
+  const add = { op: "tag", ticket: "csv", group: 1, name: "FEATURE" };
+  const remove = { op: "tag", ticket: "csv", group: 1 };
+  await check("held-tag", large, async (page, edits) => {
+    const chip = await feature(page);
+    assert.equal(await chip.getAttribute("aria-pressed"), "false");
+    await chip.hover();
+    await page.mouse.down();
+    await page.evaluate(() => {
+      fixture.tickets[0].tags = [{ group: 1, name: "FEATURE", tint: 6 }];
+      fixture.update();
+    });
+    await page.locator('#details .tag-chip[aria-pressed=true]:has-text("FEATURE")').waitFor();
+    await page.mouse.up();
+    assert.deepEqual(await edits(), [], "an add must not become a removal");
+    await chip.tap();
+    assert.deepEqual(await edits(), [remove]);
+    await chip.tap();
+    assert.deepEqual(await edits(), [remove, add]);
+  });
+  for (const pending of [true, false]) await check(pending ? "pending-tag" : "fast-tag", large, async (page, edits, twice) => {
+    const chip = await feature(page);
+    if (pending) await page.evaluate(() => { fixture.editDisposition = "hold"; });
+    await twice(chip, 120);
+    assert.deepEqual(await edits(), [add]);
+    const other = page.locator('#details .tag-chip:has-text("QUESTION")');
+    assert.equal(await other.isDisabled(), pending, "the whole set waits only for the reply");
+    await page.waitForTimeout(1000);
+    if (pending) {
+      assert(await chip.isDisabled());
+      await twice(chip);
+      assert.deepEqual(await edits(), [add]);
+    } else {
+      await chip.tap();
+      assert.deepEqual(await edits(), [add, remove]);
+    }
+  });
+  await check("park", large, async (page, edits, twice) => {
+    const park = { op: "park", ticket: "csv", session: "first" };
+    await twice(page.locator("#details-park"));
+    assert.deepEqual(await edits(), [park]);
+    await page.waitForTimeout(1000);
+    await page.locator("#details-crown").tap();
+    assert.deepEqual(await edits(), [park, { op: "crown", ticket: "csv", on: true }]);
+  });
+  await check("archive", small, async (page, edits, twice) => {
+    await page.evaluate(() => { fixture.tickets[0].agent.state = "sleeping"; fixture.update(); });
+    const arm = page.locator("#details-archive:enabled");
+    await arm.evaluate(n => n.scrollIntoView({ block: "end" }));
+    await twice(arm, 120, [160, 526]);
+    assert.deepEqual(await edits(), []);
+    await page.waitForTimeout(1000);
+    await page.getByRole("button", { name: "Archive ticket", exact: true }).tap();
+    assert.deepEqual(await edits(), [{ op: "archive", ticket: "csv" }]);
+  });
+  await check("save", small, async (page, edits, twice) => {
+    await page.locator("#details-rename").tap();
+    await page.locator("#rename-title").fill("New name");
+    await twice(page.locator("#rename-save"));
+    const saved = [{ op: "rename", ticket: "csv", title: "New name" }];
+    assert.deepEqual(await edits(), saved);
+    assert.equal(await page.locator("#rename-form").count(), 0);
+    await page.waitForTimeout(1000);
+    await page.locator("#details-rename").tap();
+    assert.equal(await page.locator("#rename-title").inputValue(), "New name");
+    await page.locator("#rename-cancel").tap();
+    assert.deepEqual(await edits(), saved);
+  });
+  await check("keyboard", small, async (page, edits) => {
+    await page.locator("#details-rename").tap();
+    const title = "A long title with several lines of text ".repeat(10).trim();
+    await page.locator("#rename-title").fill(title);
+    // iOS leaves the layout viewport (and dvh) at 568.
+    for (const height of [568, 240]) {
+      const controls = await page.evaluate(height => {
+        Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
+        visualViewport.dispatchEvent(new Event("resize"));
+        return ["rename-title", "rename-save", "rename-cancel"].map(id => {
+          const n = document.getElementById(id);
+          const r = n.getBoundingClientRect();
+          return [id, r.top, r.bottom, n.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))];
+        });
+      }, height);
+      assert(controls.every(([, top, bottom, hit]) => top >= 0 && bottom <= height && bottom - top >= 44 && hit),
+        "visible and reachable at " + height + " " + JSON.stringify(controls));
+    }
+    await page.screenshot({ path: path.join(output, "rename-keyboard.png"), clip: { x: 0, y: 0, width: 320, height: 240 } });
+    await page.locator("#rename-save").tap();
+    assert.deepEqual(await edits(), [{ op: "rename", ticket: "csv", title }]);
+  });
+  await check("trailing", small, async page => {
+    for (const value of ["development branch ".repeat(3).trim(), "בדיקה של ערך ארוך מאוד עם כמה מילים נוספות"]) {
+      await page.evaluate(value => { fixture.tickets[0].workspace.branch = value; fixture.update(); }, value);
+      const branch = page.locator(".detail-row > span:last-child").filter({ hasText: value });
+      const lines = await branch.evaluate(n => {
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        const right = n.getBoundingClientRect().right;
+        return [...range.getClientRects()].filter(r => r.width).map(r => right - r.right);
+      });
+      assert(lines.length > 1 && lines.every(gap => Math.abs(gap) <= 1), value + " line gaps " + lines);
+    }
+    await page.screenshot({ path: path.join(output, "details-hebrew.png") });
+  });
+}
+
+// The same Details controls survive board refreshes. Release belongs to
+// the session at pointerdown, including edits whose wire op names just a ticket.
+async function detailsFlow(browser, engineName, size, viewport) {
+  if (size === "phone") await detailsTouch(browser, engineName);
+  const context = await detailsFixture(browser, viewport);
+  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   const edits = () => page.evaluate(() => fixture.edits);
@@ -2504,12 +2657,7 @@ async function detailsFlow(browser, engineName, size, viewport) {
     assert.deepEqual(await edits(), expected, control + " never acts on the replacement session");
   };
   try {
-    await page.goto(origin);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
-    await page.locator('.ticket[data-id="csv"]:visible').click();
-    await page.locator("#tab-details").click();
-    await page.locator("#details-park").waitFor();
+    await openDetails(page);
     const phone = size === "phone";
     const expand = async (name) => {
       if (phone) await page.locator("#details summary").filter({ hasText: name }).click();
@@ -2646,6 +2794,7 @@ async function detailsFlow(browser, engineName, size, viewport) {
       return box.top >= view.top && box.bottom <= view.bottom + 1;
     }), "Archive reveals the whole question and both buttons at 320");
     const confirm = "#details .archive-confirm button:last-child";
+    await page.locator(confirm + ":enabled").waitFor();
     await hold(confirm, "agy");
     assert.equal(await page.locator(confirm).count(), 0, "a changed session disarms the confirmation");
     await page.locator("#details-archive").click();

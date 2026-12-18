@@ -48,9 +48,22 @@ function destination(store, pictured) {
     note: "Sending needs your terminal." };
 }
 
+// Even a fast reply can leave the opposite edit or a new button under
+// the second tap. Keep the pressed choice unavailable for one double tap.
+export function useTapPause() {
+  const [paused, setPaused] = useState(false);
+  const timer = useRef();
+  useLayoutEffect(() => () => clearTimeout(timer.current), []);
+  return [paused, (choice = true) => {
+    clearTimeout(timer.current);
+    setPaused(choice);
+    timer.current = setTimeout(() => setPaused(false), 500);
+  }];
+}
+
 // The board's tags as pressable chips, a row per group: the New ticket
 // sheet's and the column-and-tags sheet's (T-530).
-function TagChoices({ allowed, worn, onToggle, disabled = false }) {
+function TagChoices({ allowed, worn, onToggle, disabled = false, paused }) {
   const groups = [];
   // A tag the ticket wears that the host no longer offers is still shown
   // (T-1219): the sheet is where every tag of the ticket can be read.
@@ -66,7 +79,8 @@ function TagChoices({ allowed, worn, onToggle, disabled = false }) {
     ${groups.map((g) => html`<div class="choice-row" key=${g.group} role="group" aria-label=${`Tag group ${g.group}`}>
       ${g.tags.map((tag) => {
         const on = worn.some((t) => t.group === tag.group && t.name === tag.name);
-        return html`<button type="button" key=${tag.name} class=${`tag-chip tint-${tag.tint}`} aria-pressed=${String(on)}
+        return html`<button type="button" key=${`${tag.name}:${on}`} class=${`tag-chip tint-${tag.tint}`} aria-pressed=${String(on)}
+          disabled=${paused?.group === tag.group && paused.name === tag.name}
           onClick=${() => onToggle(tag)}><span class="tag-dot" aria-hidden="true"></span><span>${tag.name}</span></button>`;
       })}
     </div>`)}
@@ -380,11 +394,14 @@ function CrownChoice({ store, ticket, pre = "card", phone }) {
 // and the ticket page's start field wakes it. A working agent offers no
 // park; it waits for its turn to end, as at the desk.
 function ParkChoice({ store, ticket, pre = "card", phone }) {
-  if (!parksAgent(store, ticket)) return null;
-  const waiting = store.editWaiting(ticket, "park");
+  const [paused, pause] = useTapPause();
+  const waiting = paused || store.editWaiting(ticket, "park");
+  // Keep Park's place above Crown even after the optimistic sleep.
+  const parking = waiting && ticket.agent?.state === "sleeping" && store.canEdit("park");
+  if (!parking && !parksAgent(store, ticket)) return null;
   return html`<div class="card-archive">
     <button id=${`${pre}-park`} type="button" class="btn btn-quiet" disabled=${waiting}
-      onClick=${() => store.parkAgent(ticket.id)}>
+      onClick=${() => { pause(); store.parkAgent(ticket.id); }}>
       ${phone ? html`<span class="park-icon" aria-hidden="true"></span>` : html`<${Icon} name="moon" size=${16} />`}
       <span>Park ${phone ? "the agent" : ticket.agent.provider}</span></button>
   </div>`;
@@ -395,6 +412,7 @@ function ParkChoice({ store, ticket, pre = "card", phone }) {
 // on the board, as at the desk; an idle one is parked first (T-1090).
 function ArchiveChoice({ store, ticket, pre = "card", phone }) {
   const [confirming, setConfirming] = useState(false);
+  const [paused, pause] = useTapPause();
   const group = useRef();
   const live = store.canEdit("archive");
   const awake = !!ticket.agent && ticket.agent.state !== "sleeping";
@@ -413,9 +431,9 @@ function ArchiveChoice({ store, ticket, pre = "card", phone }) {
       aria-labelledby=${armed ? `${pre}-archive-question` : undefined}>
     ${armed && html`<p id=${`${pre}-archive-question`}>Archive ${ticket.key}?</p>`}
     <button id=${`${pre}-archive`} type="button" class="btn btn-quiet" disabled=${awake}
-      onClick=${() => setConfirming(!armed)}>
+      onClick=${() => { if (!armed) pause(); setConfirming(!armed); }}>
       ${!armed && html`<${Icon} name=${phone ? "leave" : "archive"} size=${16} />`}<span>${armed ? "Cancel" : phone ? "Archive this ticket" : "Archive"}</span></button>
-    ${armed && html`<button type="button" class="btn" onClick=${() => store.archiveTicket(ticket.id)}>Archive ticket</button>`}
+    ${armed && html`<button type="button" class="btn" key=${paused} disabled=${paused} onClick=${() => store.archiveTicket(ticket.id)}>Archive ticket</button>`}
     ${awake && html`<p class="field-note">${why}</p>`}
   </div>`;
 }
@@ -443,7 +461,8 @@ export const editScope = (store, ticket) =>
 
 // A phone row opens the same controls as the card sheet. Keep separate
 // names for the pane and the sheet when both are mounted.
-function CardBody({ store, ticket, pre = "card", phone, facts, shin }) {
+function CardBody({ store, ticket, pre = "card", phone, facts, shin, saved }) {
+  const [pausedTag, pauseTag] = useTapPause();
   const board = store.board;
   const about = board.columnDescriptions[ticket.column];
   const columns = html`
@@ -455,8 +474,9 @@ function CardBody({ store, ticket, pre = "card", phone, facts, shin }) {
       ${about && html`<p class="field-note" dir="auto">${about}</p>`}
     </fieldset>`;
   const tags = html`
-    <${TagChoices} allowed=${board.allowedTags} worn=${ticket.tags || []} disabled=${!store.canEdit("tag")}
-      onToggle=${(tag) => store.toggleTicketTag(ticket.id, tag)} />`;
+    <${TagChoices} allowed=${board.allowedTags} worn=${ticket.tags || []} paused=${pausedTag}
+      disabled=${!store.canEdit("tag") || store.editWaiting(ticket, "tag")}
+      onToggle=${(tag) => { pauseTag(tag); store.toggleTicketTag(ticket.id, tag); }} />`;
   const workspace = html`<${WorkspaceChoice} store=${store} ticket=${ticket} pre=${pre} />`;
   const crown = html`<${CrownChoice} store=${store} ticket=${ticket} pre=${pre} phone=${phone} />`;
   const park = html`<${ParkChoice} store=${store} ticket=${ticket} pre=${pre} phone=${phone} />`;
@@ -465,7 +485,7 @@ function CardBody({ store, ticket, pre = "card", phone, facts, shin }) {
     ${columns}${tags}${workspace}${crown}${park}${archive}`;
 
   const row = (name, value, choices) => {
-    const label = html`<span>${name}</span><span dir="auto">${value}</span>`;
+    const label = html`<span>${name}</span><span><bdi>${value}</bdi></span>`;
     return choices
       ? html`<details><summary class="detail-row">${label}</summary>${choices}</details>`
       : html`<div class="detail-row">${label}</div>`;
@@ -475,7 +495,7 @@ function CardBody({ store, ticket, pre = "card", phone, facts, shin }) {
   const tier = facts.find(([key]) => key === "Tier");
   return html`
     <div class="detail-group">
-      ${store.canEdit("rename") && html`<button id="details-rename" type="button" class="detail-row" disabled=${!!store.renaming || store.editWaiting(ticket, "rename")}
+      ${store.canEdit("rename") && html`<button id="details-rename" type="button" class="detail-row" disabled=${saved || !!store.renaming || store.editWaiting(ticket, "rename")}
         onClick=${() => store.startRename()}>Rename<${Icon} name="chevronRight" size=${18} /></button>`}
       ${row("Column", ticket.column, store.canEdit("move") && columns)}
       ${row("Tags", ticket.tags?.map(t => t.name).join(", ") || "none", store.canEdit("tag") && (board.allowedTags.length || ticket.tags?.length) && tags)}
@@ -490,11 +510,11 @@ function CardBody({ store, ticket, pre = "card", phone, facts, shin }) {
     </div>`;
 }
 
-export function DetailsPane({ store, ticket, facts, phone, shin }) {
+export function DetailsPane({ store, ticket, facts, phone, shin, saved }) {
   return html`<form id="details-pane" class="details-pane" data-acts-on=${editScope(store, ticket)} onSubmit=${(e) => e.preventDefault()}>
     ${!phone && facts.length > 0 && html`<dl id="details-facts" class="details-facts">${facts.map(([name, value]) =>
       html`<dt key=${name}>${name}</dt><dd dir="auto">${value}</dd>`)}</dl>`}
-    <${CardBody} store=${store} ticket=${ticket} pre="details" phone=${phone} facts=${facts} shin=${shin} />
+    <${CardBody} store=${store} ticket=${ticket} pre="details" phone=${phone} facts=${facts} shin=${shin} saved=${saved} />
     ${store.editError && html`<p class="compose-error" role="alert">${store.editError}</p>`}
   </form>`;
 }

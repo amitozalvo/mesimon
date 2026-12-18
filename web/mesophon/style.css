@@ -7860,7 +7860,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .detail-head:has(#rename-form) { flex-wrap: wrap; }
   .detail-head #rename-form { order: 2; flex-basis: 100%; }
   .detail-head:has(#rename-form) #back { margin-inline-end: auto; }
-  .detail-head #rename-title { min-width: 0; }
+  .detail-head #rename-title { min-width: 0; max-height: calc(var(--viewport-height, 100dvh) * 0.3); }
   .detail-head #rename-save:disabled { opacity: 1; color: var(--ink2); background: var(--s2); }
   #detail .ticket-tabs button.on { color: var(--ink); }
   #detail .ticket-tabs button:disabled { opacity: 1; color: var(--ink3); }

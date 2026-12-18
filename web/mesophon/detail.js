@@ -12,7 +12,7 @@ import { draftPictures, maskedBy, receiptTick, sentPrompt } from "./sessions.js"
 import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { TicketHands, Chat } from "./transcript.js";
-import { DetailsPane, ShellNote, editScope } from "./compose.js";
+import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
 import { swipeAway, swipePanes } from "./swipe.js";
@@ -614,7 +614,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
 
 // The heading and its editor (T-530). Details opens it on the phone,
 // a press on the title on wider screens. Enter saves and Escape cancels.
-function Title({ store, ticket, open, phone, setOpen }) {
+function Title({ store, ticket, open, phone, setOpen, pauseRename }) {
   const ask = ticket && store.renaming?.ticket === ticket.id ? store.renaming : undefined;
   const field = useRef();
   // The caret starts at the end: a rename is most often a tweak.
@@ -625,6 +625,7 @@ function Title({ store, ticket, open, phone, setOpen }) {
   if (ask)
     return html`<form id="rename-form" class="rename" data-acts-on=${editScope(store, ticket)} onSubmit=${(e) => {
       e.preventDefault();
+      if (phone) pauseRename();
       store.confirmRename();
     }}>
       <textarea id="rename-title" ref=${field} aria-label=${`Title of ${ticket.key}`} rows="2" dir="auto" maxlength="2048"
@@ -904,6 +905,7 @@ export function Detail({ store, bp }) {
   ].filter(Boolean);
   // The header opened in place (T-1219), for one ticket at a time.
   const [opened, setOpened] = useState();
+  const [saved, pauseRename] = useTapPause();
   const open = !!ticket && opened === ticket.id;
   const setOpen = (on) => setOpened(on ? ticket.id : undefined);
   const shin = agent && html`<span class="detail-shin"><${Shin} scale=${2} anim=${anim} /></span>`;
@@ -912,7 +914,7 @@ export function Detail({ store, bp }) {
       <button id="back" type="button" class="icon-btn" aria-label="Back" onClick=${() => store.back()}><${Icon} name=${phone ? "chevronLeft" : "back"} size=${22} /></button>
       <button id="close-detail" type="button" class="icon-btn" aria-label="Close" onClick=${() => store.back()}><${Icon} name="x" size=${20} /></button>
       <div class="detail-title">
-        <${Title} store=${store} ticket=${ticket} phone=${phone} open=${open} setOpen=${setOpen} />
+        <${Title} store=${store} ticket=${ticket} phone=${phone} open=${open} setOpen=${setOpen} pauseRename=${pauseRename} />
         ${agent && html`<span id="agent-word" class="sr-only">${agent.provider} · ${agent.state}${since ? ` · ${since}` : ""}</span>`}
         ${ticket && !phone && html`<div class="ticket-line">
           ${shin}
@@ -931,7 +933,7 @@ export function Detail({ store, bp }) {
     ${ticket && html`<${TicketTabs} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${ticket && at > 0 && !view && html`<${PaneBar} store=${store} ticket=${ticket} panes=${panes} at=${at} />`}
     ${details && html`<section id="details" class="details-scroll" aria-label="Details">
-      <${DetailsPane} key=${ticket.id} store=${store} ticket=${ticket} facts=${facts} phone=${phone} shin=${shin} />
+      <${DetailsPane} key=${ticket.id} store=${store} ticket=${ticket} facts=${facts} phone=${phone} shin=${shin} saved=${saved} />
     </section>`}
     ${view === "notes" && html`<section id="notes" class="details-scroll" aria-label="Notes">
       <${NotesList} store=${store} ticket=${ticket} panes=${panes} />

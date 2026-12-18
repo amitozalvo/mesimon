@@ -65407,3 +65407,16 @@ tabs retain their counts and selection behaviour. Tablet and desktop keep the tw
 - A long Hebrew tag widened the sheet to 850 px at 320. Its grid now fits the viewport
   and choices wrap. The compact header and tab padding free 18 px for chat, so the two
   T-1888 exact-fit walks use a viewport 18 px shorter and keep their geometry assertions.
+
+## A second tap on phone Details (T-1943 review, 2026-12-18)
+
+- The same session can change what a held tag press means. A chip now has a new key
+  when its worn state changes. While a tag write waits, the group choices are disabled.
+- Waiting for the reply alone missed fast replies. On 21c9cfb4, two taps 60 ms apart
+  parked then crowned, or saved then reopened Rename. At 120 ms two taps could archive
+  without a separate confirmation or undo a tag. For 500 ms Park keeps its place, the
+  confirmation and Rename stay disabled after arming and saving respectively, and the
+  touched tag cannot toggle back. Other tags work as soon as the host replies.
+- With 240 px visible at 320 × 568, a long Rename put Save's bottom at 276 px.
+  The field follows the visual viewport. A value's bidi isolation now sits inside
+  its trailing-aligned span so wrapped Hebrew keeps the same edge as English.
