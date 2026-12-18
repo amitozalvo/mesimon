@@ -65477,30 +65477,10 @@ then applied and committed in the files it owned. Two read-only readers crossed 
 traced the security boundaries end to end, one mined this file's blocks for the range to find
 which structures cost review rounds. The lead applied the one cross-owner edit. Behaviour, wire
 shapes, persisted schemas, words and goldens are unchanged except where a fix below says so.
+One fix, for merge markers in `columns.toml`, was reverted after two review rounds: it is the
+first entry under "Bugs found and not fixed", and the third round at the end says what shipped.
 
 **Bugs fixed, each with a test that fails without it.**
-- **A board prompt quoting merge markers no longer wipes the board's columns** (`aa3c9cab`).
-  `store::load_columns`, `read_structure` and `check_columns_on_disk` scanned `columns.toml` for
-  `<<<<<<< ` / `>>>>>>> ` at column zero before parsing. A prompt that shows the markers (a
-  rebase prompt) is saved as a multi-line string with them at column zero, so the next daemon
-  start quarantined the whole file and started from default columns; an import and the proposal
-  preflight refused it alike. The three readers now share `parse_columns`, which parses first and
-  names a conflict only for text that does not parse: T-1884's rule for tickets.
-  `store::tests::a_prompt_quoting_a_merge_conflict_keeps_the_board`; a real conflict is still
-  named at its line by the load and the preflight.
-  **Parsing alone was refuted by the cold review** (`6d146366`). A conflict git leaves wholly
-  inside a multi-line `prompt_merged` parses, so the daemon started with both sides active and
-  the next merge pasted them to a worker, where the scan had quarantined the file. "The same
-  limit as a ticket" was wrong: a ticket's text is read by a person, a template is delivered by
-  the board. The bytes are a quoted merge's, so git's index decides: text that holds markers and
-  parses is a conflict while `git ls-files --unmerged` lists the file, for the load (quarantine,
-  mesimon's own words) and the import (refused at its line). The fork is paid only by a file that
-  holds markers, at daemon start and on the import's own thread, never on the writer. The
-  preflight takes nothing from the file and keeps the parse alone. Limits: markers a person
-  staged unresolved (`git add`) are their words by their own act, and a board folder outside any
-  repository has no index to ask. `store::tests::an_unresolved_merge_inside_a_template_is_never_the_words_an_agent_gets`
-  makes the conflict with git and reads the rendered merged notice, then commits the same bytes
-  and reads them whole.
 - **The worker-clock rig passed a crown estimate of 115 or 215 seconds as 15** (`1df6b3c4`):
   `expect_secs.{0,5}15\b` let a digit sit before the 15. `supplied_estimate()` allows none.
   The review found it still matched digits: `expect_secs: 15 * 2` and the string `"15"` (which
@@ -65514,7 +65494,7 @@ shapes, persisted schemas, words and goldens are unchanged except where a fix be
 - **The phone walk's live pass stopped before the phone when a shaper was already up**
   (`cf749e3b`): `$OUT` was made only by a new shaper, so `tee` failed under `pipefail`.
   `ci/phone_walk_run_test.py` (`094df576`) runs `run.sh live` with `curl`, `python3` and `node`
-  stubbed on `PATH`: exit 1 at `tee` before the fix, `drive.mjs` reached after it.
+  stubbed on `PATH`: exit 1 at `tee` before the fix (`cf749e3b^`), `drive.mjs` reached after it.
 - **The phone walk's `down` left Claude Code's project folder behind** in about one run in five
   (`9bdb7b71`): the folders were looked for after their transcripts were deleted, and the fallback
   did not map `_` as `transcripts()` does. `ci/phone_walk_live_test.py`.
@@ -65585,7 +65565,35 @@ diffs, and `tests/common/fake_relay.py`, again. Three findings, each the person'
    walk tees its pairing link into `target/phone-walk/<time>/run.json` at the default umask (a
    throwaway sandbox board).
 
-**Bugs found and not fixed** (the first needs a decision; the rest are plausible, not reproduced).
+**Bugs found and not fixed** (the first was fixed twice and reverted, the second needs a
+decision, the third is the second round's follow-ups; the rest are plausible, not reproduced).
+- **Confirmed, fixed twice, reverted; now T-1948: a board prompt that quotes merge markers
+  quarantines the board file.** `store::load_columns`, `read_structure` and
+  `check_columns_on_disk` scan `columns.toml` for `<<<<<<< ` / `>>>>>>> ` at column zero before
+  parsing. A prompt that shows the markers (a rebase prompt) is saved as a multi-line string with
+  them at column zero, so the next daemon start quarantines the whole file and starts from
+  default columns; an import and the proposal preflight refuse it alike. Rare, and main's
+  behaviour: it stands until T-1948.
+  **Parse first, scan only what does not parse** (`aa3c9cab`, T-1884's rule for tickets) was
+  refuted by the first cold review. A conflict git leaves wholly inside a multi-line
+  `prompt_merged` parses, so the daemon started with both sides active and the next merge pasted
+  them to a worker, where the scan had quarantined the file. "The same limit as a ticket" was
+  wrong: a ticket's text is read by a person, a template is delivered by the board.
+  **Asking git's index on top of the parse** (`6d146366`: text that holds markers and parses is
+  a conflict while `git ls-files --unmerged` lists the file) was refuted by the second. It
+  quarantined the whole parseable file and loaded defaults, so one conflicted line in one
+  template dropped the person's custom columns and turned back on the agent tools they had
+  switched off (`mcp_tools = false`, a column's read-only tools); its test used default columns
+  and asserted the quarantine, so it saw none of the three. And both sides still reached an agent
+  with a `conflict-marker-size` other than 7 in `.gitattributes`, when the git lookup failed
+  (read as a clean index), or when the unresolved file was copied to a checkout without its
+  index state: bytes alone cannot tell a copied conflict from a quotation.
+  Two rounds on one rule did not converge and the second wrote something the person never meant,
+  so both commits are reverted. `store.rs`'s conflict handling and its tests are `cc69b29c`'s
+  again; the pass's cleanups there (`migrate_pre_v4`, `COLUMNS_READ`) stay. T-1948's shape, from
+  the review: keep the parsed board, bar writes while the file is unresolved, isolate only the
+  affected template, tell a clean index from a failed lookup, and assert custom columns,
+  restrictions and the original disk contents beside the rendered words.
 - **Confirmed: a crown's renewal after a half-applied Approve orphans what landed**
   (`server/proposals.rs:355-365`, `435-442`). `CROWN.md` is written, `columns.toml` fails, the
   hand stays open with `landed=[0]` and its pre-images; a renewal by id with a changed body
@@ -65595,6 +65603,16 @@ diffs, and `tests/common/fake_relay.py`, again. Three findings, each the person'
   something landed (new crown-facing words) or carry the landed changes and pre-images into the
   renewed body (changes the sheet). The repro test is `review-artifacts/T-1877/hands-renewal-test.rs`.
   `withdraw_crown_proposals` (`:1416`) may orphan alike.
+- **Now T-1949 (ci), from the second cold review.** The phone walk's `down --dir` with no
+  `run.json` still tears down a directory it never verified (`live.py:381-408`: daemon shutdown,
+  tmux cleanup, runtime state, Compose down with its volumes, then the recursive delete; only the
+  Claude cleanup checks the run's claim). Older than this pass and not made worse by it, though
+  the new missing-metadata test expects the directory to go, and an `up` that refused leaves no
+  metadata for a later `down`. Two smaller ones: the worker-clock judge still credits
+  `{expect_secs: 15, expect_secs: 30}` read through native Codex evidence, where JS sends 30,
+  and fails `expect_secs: (5 * 3)` because the extraction drops the closing parenthesis
+  (`ci/rig/judgement.py:178-201`, `299-303`); `POST /cut?secs=bad` during a cut gives `Math.max`
+  a NaN and reopens the address at once (`shaper.mjs:188-195`, `229-235`).
 - Recut: an `index.lock` failure on a fresh recut records a refusal keyed `(leg, cut)` that holds
   until the base moves again, though `end_recut`'s comment says the next pass retries
   (`recut.rs:160-172`, `327-333`); a restart mid-merge can leave an intent that a dirty worktree
@@ -65685,13 +65703,36 @@ word an agent or the crown reads changed. The full workspace suite is owed after
 
 **Second round, after the cold review's HOLD** (`cc69b29c..0120d43e`; every cleanup commit was
 read as behaviour-preserving, three fixes and two smaller points went back). Five commits,
-`16300164` to `41c64c66`, described beside each fix above. Each new test fails on `0120d43e`: the
-three ci test files against that commit's scripts in a scratch folder (5 of 6 tests red, 1 of 2,
-2 of 27), the shaper's against that commit's `shaper.mjs` (1 of 8), and the store test placed in
-that commit's `store.rs` (`read_structure` answers `Ok` with both sides in `prompt_merged`).
+`16300164` to `41c64c66`, described beside each fix above (the store one, `6d146366`, is reverted:
+third round). Each new test fails on `0120d43e` except `ci/phone_walk_run_test.py`'s two:
+`phone_walk_live_test.py` and `rig_judgement_test.py` against that commit's scripts in a scratch
+folder (5 of 6 tests red, 2 of 27), the shaper's against that commit's `shaper.mjs` (1 of 8), and
+the store test placed in that commit's `store.rs` (`read_structure` answers `Ok` with both sides
+in `prompt_merged`). **This record first said one of the run test's two was red on `0120d43e`;
+that was wrong, and the second cold review caught it.** `run.sh` there already holds its fix
+(`cf749e3b`, first round), so both pass on `0120d43e`; the fresh-folder test fails only on
+`cf749e3b^` (exit 1 at `tee`), and the existing-folder one passes on every revision. Measured
+again in the third round with each revision's `run.sh` in a scratch folder.
 `cargo ut`: 5,487 passed, none failed, one run. The e2e files the columns reader and the merged
 notice reach, one nextest run on the hooks road, 27 passed: `setup_e2e`, `column_e2e`,
 `column_description_e2e`, `proposal_e2e`, `doctor_e2e`, `boardlink_e2e`, `merge_train_e2e`. ci:
 `rig_judgement_test.py`, `phone_walk_live_test.py` and `phone_walk_run_test.py`, 35 passed; the
 shaper's 8; one run each. No rerun in the round. No rig was run live: the judge's change is to what the rig credits, not to
 a word a model reads.
+
+**Third round, after the second HOLD** (`0120d43e..4c5aeec8`; the crown's choice: narrow by
+reverting, ship the rest). `aa3c9cab` and `6d146366` are reverted, newest first, for the reasons
+under "Bugs found and not fixed". The second revert conflicted with `36fc924d`, written on top of
+it, and was resolved as main's `store.rs` with that commit's two cleanups put back, so
+`git diff cc69b29c -- crates/mesimon-daemon/src/store.rs` shows `migrate_pre_v4`, `COLUMNS_READ`
+and their five call sites, nothing else. Everything else in the pass ships as recorded: the
+cleanups, the judge and shaper fixes, the `run.sh` test and the Claude-history collision fix.
+`cargo ut`: 5,485 passed, none failed, one run (the two reverted store tests are the difference
+from 5,487). The twelve e2e files that read `columns.toml`, one nextest run on the hooks road,
+244 passed with no retry: `agy_e2e`, `column_e2e`, `column_description_e2e`, `setup_e2e`,
+`crown_e2e`, `crown_reads_e2e`, `worktree_e2e`, `boardlink_e2e`, `brief_offer_e2e`, `doctor_e2e`,
+`proposal_e2e`, `tags_e2e`. ci: `phone_walk_live_test.py`, `phone_walk_run_test.py` and
+`rig_judgement_test.py`, 35 passed; the shaper's 8; one run each. One rerun, named: the
+`run.sh` fail-before check above ran twice, the first with a zsh quoting slip in my own loop
+(`$rev:ci` read as a modifier) that fetched no script. The full workspace suite is still owed
+after merge, on the crown's ask.
