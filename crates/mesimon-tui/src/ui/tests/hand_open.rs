@@ -1096,7 +1096,12 @@ fn no_ticket_verb(p: &Page, what: &str, title: &str, note: &str, tags: &str) {
 fn the_first_frames_of_the_unfold_send_no_key_to_the_ticket() {
     type Input = (&'static str, fn(&mut Page));
     let inputs: [Input; 5] = [
-        ("paste", |p| drop(p.app.on_paste("use --release").unwrap())),
+        ("paste", |p| {
+            // Taken without an error; whether it redrew is either answer
+            // here (it reaches the hand or does nothing), and where it
+            // landed is asserted after the input.
+            let _redrawn: bool = p.app.on_paste("use --release").unwrap();
+        }),
         ("r…", |p| {
             p.typed("run it");
             p.enter();
