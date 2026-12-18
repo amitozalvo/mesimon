@@ -1,4 +1,4 @@
-import { retryDelay } from "./connection.js";
+import { retryDelay, stableSince } from "./connection.js";
 
 // The relay's mailbox (T-497): this browser's own socket, apart from the
 // host channel, where tickets wait for an away host. It opens whether or not
@@ -15,8 +15,10 @@ export class Mailbox {
   // Keep a socket open while a paired board is on screen.
   want(wanted) {
     this.wanted = wanted;
-    if (!wanted) this.stop();
-    else if (!this.socket) this.connect();
+    if (!wanted) {
+      this.stop();
+      this.attempt = 0;
+    } else if (!this.socket && this.retry === undefined) this.connect();
   }
   // Try now rather than at the next retry: the network came back.
   poke() {
@@ -27,11 +29,12 @@ export class Mailbox {
   stop() {
     ++this.generation;
     clearTimeout(this.retry);
+    this.retry = undefined;
+    clearTimeout(this.deadline);
     this.ready = false;
     const socket = this.socket;
     this.socket = undefined;
     socket?.close();
-    this.attempt = 0;
   }
   send(frame) {
     if (!this.ready || this.socket?.readyState !== WebSocket.OPEN) return false;
@@ -44,13 +47,25 @@ export class Mailbox {
     }
   }
   connect() {
-    // The board may be back and want mail before our retry fires.
-    clearTimeout(this.retry);
     if (this.socket) return;
     if (!this.identity.credential || navigator.onLine === false) return;
     const gen = ++this.generation;
     const ws = (this.socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}/control`));
-    const deadline = setTimeout(() => ws.close(), 12000);
+    let authenticatedAt;
+    const lost = () => {
+      if (gen !== this.generation) return;
+      const was = this.ready;
+      this.stop();
+      if (stableSince(authenticatedAt)) this.attempt = 0;
+      if (this.wanted) {
+        this.retry = setTimeout(() => {
+          this.retry = undefined;
+          this.connect();
+        }, retryDelay(this.attempt++));
+      }
+      if (was) this.onDown();
+    };
+    this.deadline = setTimeout(lost, 12000);
     ws.onopen = () => {
       if (gen === this.generation)
         ws.send(this.crypto.auth(this.identity.credential, this.identity.name || "My browser"));
@@ -61,27 +76,16 @@ export class Mailbox {
       try {
         wire = JSON.parse(event.data);
       } catch {
-        ws.close();
-        return;
+        return lost();
       }
       if (wire.kind === "authenticated") {
-        clearTimeout(deadline);
+        if (this.ready) return;
+        clearTimeout(this.deadline);
         this.ready = true;
-        this.attempt = 0;
+        authenticatedAt = Date.now();
         this.onReady();
       } else if (this.ready) this.onFrame(wire);
     };
-    ws.onclose = () => {
-      clearTimeout(deadline);
-      if (gen !== this.generation) return;
-      const was = this.ready;
-      this.ready = false;
-      this.socket = undefined;
-      if (was) this.onDown();
-      if (this.wanted) {
-        this.retry = setTimeout(() => this.connect(), retryDelay(this.attempt++));
-      }
-    };
-    ws.onerror = () => ws.close();
+    ws.onclose = ws.onerror = lost;
   }
 }

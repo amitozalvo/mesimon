@@ -16,6 +16,8 @@ const DENIED = "denied";
 // A brief interruption costs no wait. Space out consecutive failures, but
 // keep probing even when the phone never reports an "online" transition.
 export const retryDelay = attempt => Math.min(attempt, 5) * 1000;
+// A socket can fail right after a good first frame on every attempt.
+export const stableSince = since => since !== undefined && Date.now() - since >= 5000;
 
 export class Connection {
   constructor({ Browser, identity, save, onState, onReady, onReply, onLost }) {
@@ -43,6 +45,7 @@ export class Connection {
     ++this.generation;
     clearTimeout(this.retry);
     clearTimeout(this.deadline);
+    this.lost = undefined;
     this.online = false;
     this.features = [];
     this.socket?.close();
@@ -86,14 +89,10 @@ export class Connection {
     return [...this.pending.values()].some((p) => p.body.op === op);
   }
   tick() {
-    if ([...this.pending.values()].some((p) => Date.now() - p.at > 10000)) {
-      this.online = false;
-      this.relayReached = true;
+    if ([...this.pending.values()].some((p) => Date.now() - p.at >= 10000)) {
       // Ten seconds of silence on an open socket is already a reading.
       this.misses = SURE;
-      this.onLost();
-      this.onState("reconnecting", RECONNECTING);
-      this.socket?.close();
+      this.lost();
     }
   }
   async connect(entry, code, attempt = 0) {
@@ -116,7 +115,7 @@ export class Connection {
     ));
     let registering = false;
     let welcomed = false;
-    this.deadline = setTimeout(() => ws.close(), 12000);
+    let firstBoardAt;
     ws.onopen = () => {
       if (gen === this.generation)
         ws.send(
@@ -186,9 +185,7 @@ export class Connection {
               );
             } else {
               this.onReply(reply, original, id);
-              // A welcome followed by the same broken snapshot each time
-              // must still back off. Reset only after handling the board.
-              if (reply.result === "board") attempt = 0;
+              if (reply.result === "board") firstBoardAt ??= Date.now();
             }
           } else if (wire.kind === "error") {
             // Before `authenticated` the relay speaks for this browser's own
@@ -217,6 +214,7 @@ export class Connection {
       if (!welcomed) this.misses++;
       this.stop();
       if (entry) {
+        if (stableSince(firstBoardAt)) attempt = 0;
         this.onState("reconnecting", RECONNECTING);
         this.retry = setTimeout(
           () => this.connect(entry, undefined, attempt + 1),
@@ -233,6 +231,9 @@ export class Connection {
           "Pairing did not complete. Check Remote Control on your computer. If it says Waiting, let the linked computers finish syncing before pairing.",
         );
     };
+    // A dead link can take tens of seconds to acknowledge close().
+    this.lost = lost;
+    this.deadline = setTimeout(lost, 12000);
     ws.onclose = () => {
       if (!registering) lost();
     };

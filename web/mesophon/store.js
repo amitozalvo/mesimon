@@ -709,7 +709,7 @@ export class Store {
     if (shown) {
       this.cluster.stop(this.base);
       this.base.stop();
-      this.mailbox?.want(false);
+      this.stopMail();
       clearAlerts();
       this.live = false;
       this.active = this.board = this.entry = undefined;
@@ -2792,10 +2792,18 @@ export class Store {
     this.depositing.add(item.id);
     return true;
   }
-  // The mailbox socket is up: ask what became of what is at the relay, and
-  // hand over what waited in this browser.
-  mailReady() {
+  // Deposits and withdrawals belong to the mailbox socket. A host can
+  // reconnect or a storage read finish while their answers are in flight.
+  clearMailRequests() {
     this.depositing.clear();
+    this.rerouting?.clear();
+  }
+  stopMail() {
+    this.mailbox?.want(false);
+    this.clearMailRequests();
+  }
+  // Ask what became of what is at the relay and hand over what waited here.
+  mailReady() {
     const board = this.active?.pin.board;
     if (!board || !this.sent) return;
     const atRelay = [...this.sent.forBoard(board), ...this.noteMail.forBoard(board), ...this.promptMail.forBoard(board)]
@@ -2809,7 +2817,6 @@ export class Store {
     for (const item of this.noteMail.waiting(board)) this.deposit(item);
     for (const item of this.promptMail.waiting(board)) this.deposit(item);
     for (const key of this.clusterKeys) this.peeks.again(key);
-    this.rerouting?.clear();
     this.rerouteMail();
     this.peekShelf();
     this.emit();
@@ -3999,6 +4006,7 @@ export class Store {
       return;
     }
     this.identity.name = this.deviceName.trim() || "My browser";
+    this.stopMail();
     this.active = this.board = this.entry = undefined;
     this.live = false;
     clearAlerts();
@@ -4012,6 +4020,7 @@ export class Store {
     if (chosen) this.openBoard(chosen);
   }
   openBoard(chosen) {
+    if (this.active && this.active.pin.board !== chosen.pin.board) this.stopMail();
     this.live = false;
     this.down = false;
     this.refused = undefined;
@@ -4103,7 +4112,7 @@ export class Store {
     this.composer = emptyDraft(undefined);
     this.active = this.board = this.entry = this.returnBoard = undefined;
     clearAlerts();
-    this.mailbox?.want(false);
+    this.stopMail();
     const crypto = new this.Browser();
     this.identity = { seed: crypto.seed(), boards: [] };
     crypto.free();
@@ -4862,7 +4871,7 @@ export class Store {
         revocationSaved = this.save();
       }
       this.board = this.entry = undefined;
-      this.mailbox?.want(false);
+      this.stopMail();
       clearAlerts();
       this.showPairing();
     }
@@ -5905,10 +5914,13 @@ export class Store {
     this.mailbox = new Mailbox({
       crypto: this.crypto,
       identity,
-      onReady: () => this.mailReady(),
+      onReady: () => {
+        this.clearMailRequests();
+        this.mailReady();
+      },
       onFrame: (wire) => this.onMail(wire),
       onDown: () => {
-        this.depositing.clear();
+        this.clearMailRequests();
         this.emit();
       },
     });

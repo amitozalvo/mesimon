@@ -65437,8 +65437,8 @@ pre-authentication credential refusal (T-852) and bounded pairing-code retries s
 separate.
 
 The board and mail retry immediately, then wait one second longer each time up to
-five seconds. A handled board resets the board delay. A welcome alone could loop on
-the same broken first snapshot. A returning board could also open mail while a
+five seconds. A welcome alone could loop on the same broken first snapshot.
+A returning board could also open mail while a
 retry was pending, then the timer replaced the live socket without closing it.
 The mailbox cancels that timer and keeps a single socket. Both failures were
 reproduced by state tests on the old page.
@@ -65449,3 +65449,20 @@ back in Chromium and 926 ms in WebKit. The UX fixture now holds outages through
 the offline assertions. Its simulated sockets could reconnect even with Playwright
 offline, previously hidden by the three-second wait. The interrupted upload test
 also has to make its deliberate retry after the existing 500 ms repeat-tap guard.
+
+## Short reconnects and mail still in flight (T-1902, Carbon review)
+
+One good board or mailbox authentication did not prove recovery. A bad frame
+immediately afterwards could restart the zero-delay retry forever. Each socket
+now earns another immediate retry after five seconds from its first handled
+board or mailbox authentication. A malformed mailbox frame retires that socket
+before closing it. A ten-second unanswered request or twelve-second handshake
+deadline starts recovery directly, since the browser can take seconds to report
+the close.
+
+A host reconnect and a late read from storage can each ask the same live mailbox
+to sync. Clearing pending requests there deposited a ticket twice or mistook a
+reroute's withdrawal for Unsend, erasing its description. Those requests now
+belong to the mailbox socket. Switching boards or forgetting the active board
+retires that socket too. Eight state cases failed on 10e6971f, including a
+reroute to a computer lost before the withdrawal came back.

@@ -62,6 +62,7 @@ function mockSockets(t) {
     // A real close event can arrive long after close() was requested.
     const socket = {
       sent: [],
+      readyState: 1,
       send(data) { this.sent.push(data); },
       close() { this.closed = true; },
       message(wire) { this.onmessage({ data: JSON.stringify(wire) }); },
@@ -74,8 +75,8 @@ function mockSockets(t) {
     if (previous) Object.defineProperty(globalThis, "location", previous);
     else delete globalThis.location;
   });
-  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://example.test" } });
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "https://example.test", hash: "" } });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   return sockets;
 }
 
@@ -138,6 +139,7 @@ test("a throwing reply reconnects with the same pairing and retires the failed s
   sockets[3].message(welcome);
   sockets[3].message(board);
   await conn.processing;
+  t.mock.timers.tick(5000);
   sockets[3].onclose();
   t.mock.timers.tick(0);
   assert.equal(sockets.length, 5, "a recovered board resets the delay");
@@ -148,6 +150,102 @@ test("a throwing reply reconnects with the same pairing and retires the failed s
   t.mock.timers.tick(60000);
   assert.equal(sockets.length, 5, "an authenticated revocation stops retries");
 });
+
+for (const channel of ["board", "mailbox"]) {
+  test(`${channel} backs off through short sessions and retries immediately after five stable seconds`, async t => {
+    const sockets = mockSockets(t);
+    const options = { identity: { credential: "known" }, onReady() {}, onDown() {},
+      Browser: FrameBrowser, onLost() {}, onReply() {}, onState() {} };
+    const conn = channel === "board" ? new Connection(options) : new Mailbox(options);
+    if (channel === "board") await conn.connect({ pin: { board: "A" } });
+    else conn.want(true);
+    for (let i = 0; i <= 20; i++) {
+      const ws = sockets[i];
+      ws.message({ kind: "authenticated" });
+      if (channel === "board") {
+        ws.message({ kind: "welcome", welcome: {} });
+        ws.message({ kind: "packet", reply: { result: "board" } });
+        await conn.processing;
+      }
+      const stable = i === 20;
+      if (stable) t.mock.timers.tick(5000);
+      else {
+        if (channel === "board") ws.message({ kind: "packet", bad: true });
+        else ws.onmessage({ data: "truncated" });
+        await conn.processing;
+      }
+      ws.onclose();
+      const delay = stable ? 0 : Math.min(i, 5) * 1000;
+      if (delay) {
+        t.mock.timers.tick(delay - 1);
+        assert.equal(sockets.length, i + 1, "short sessions keep the backoff");
+      }
+      t.mock.timers.tick(delay ? 1 : 0);
+      assert.equal(sockets.length, i + 2);
+    }
+  });
+}
+
+test("malformed mailbox JSON retires the socket before a queued frame or delayed close", t => {
+  const sockets = mockSockets(t);
+  const frames = [];
+  let downs = 0;
+  const mail = new Mailbox({ identity: { credential: "known" }, onReady() {},
+    onDown() { downs++; }, onFrame(frame) { frames.push(frame.id); } });
+  mail.want(true);
+  const old = sockets[0];
+  old.message({ kind: "authenticated" });
+  old.message({ kind: "deposited", id: "before" });
+  let atClose;
+  old.close = () => { atClose = [mail.ready, mail.socket]; };
+  old.onmessage({ data: "truncated" });
+  old.message({ kind: "deposited", id: "stale" });
+  assert.deepEqual(frames, ["before"]);
+  assert.deepEqual(atClose, [false, undefined]);
+  t.mock.timers.tick(0);
+  sockets[1].message({ kind: "authenticated" });
+  old.onclose();
+  sockets[1].message({ kind: "deposited", id: "after" });
+  assert.deepEqual(frames, ["before", "after"]);
+  assert.equal(downs, 1);
+});
+
+for (const phase of ["handshake", "reply"]) {
+  test(`${phase} deadline retires a silent socket without waiting for close`, async t => {
+    const sockets = mockSockets(t);
+    const conn = new Connection({ Browser: FrameBrowser, identity: {}, onState() {}, onReady() {}, onLost() {} });
+    await conn.connect({ pin: { board: "A" } });
+    const old = sockets[0];
+    const welcome = { kind: "welcome", welcome: {} };
+    old.message({ kind: "authenticated" });
+    if (phase === "reply") old.message(welcome);
+    await conn.processing;
+    if (phase === "reply") conn.pending.set(1, { at: Date.now() });
+    t.mock.timers.tick(phase === "reply" ? 9999 : 11999);
+    conn.tick();
+    assert(!old.closed, "still within the deadline");
+    t.mock.timers.tick(phase === "reply" ? 2 : 1);
+    conn.tick();
+    t.mock.timers.tick(0);
+    assert(old.closed);
+    assert.equal(sockets.length, 2);
+    assert.equal(conn.pending.size, 0);
+    old.onclose();
+    sockets[1].message(welcome);
+    await conn.processing;
+    if (phase === "reply") {
+      conn.onReply = () => {};
+      conn.pending.set(2, { at: Date.now() });
+      t.mock.timers.tick(9999);
+      sockets[1].message({ kind: "packet", id: 2, reply: { result: "board" } });
+      await conn.processing;
+    }
+    t.mock.timers.tick(12000);
+    conn.tick();
+    assert(conn.online && !sockets[1].closed, "a timely response keeps the socket");
+    assert.equal(sockets.length, 2);
+  });
+}
 
 test("switching boards closes the old socket and cancels its pending retry", async t => {
   const sockets = mockSockets(t);
@@ -171,6 +269,7 @@ test("a board returning during mailbox backoff leaves only one mailbox socket", 
   mail.want(true);
   sockets[0].onclose();
   mail.want(true);
+  t.mock.timers.tick(0);
   sockets[1].message({ kind: "authenticated" });
   t.mock.timers.tick(3000);
   assert.equal(sockets.length, 2, "the old retry must not replace the live mailbox");
@@ -3708,6 +3807,82 @@ test("a start offers each awake computer, the sticky pick first, and goes straig
   b.online = false;
   store.onPeerLost(HEX("c"));
   assert.deepEqual(store.startChoices(fresh), []);
+});
+
+test("a fast board reconnect preserves a mailbox withdrawal in flight", t => {
+  const { store, base, peers, entry, mail } = clusterStore(t);
+  store.onReply(boardOf([card("u1", null)], { team_board: HEX("7"), host_device: HEX("a"), peer_hosts: [studio] }));
+  base.online = false;
+  store.onBaseLost();
+  const item = store.sent.add("ctl-a", { title: "Important offline ticket", description: "keep these words", column: "TODO" },
+    1, { id: "env-1" });
+  assert(store.deposit(item));
+  store.onMail({ kind: "deposited", id: item.id });
+  const c = peers.get(HEX("c"));
+  c.online = true;
+  store.onReply(boardOf([card("u1", null)], { host_device: HEX("b") }), undefined, undefined, HEX("c"));
+  assert.equal(mail.filter(f => f.kind === "withdraw").length, 1);
+  c.online = false;
+  store.onPeerLost(HEX("c"));
+  base.online = true;
+  store.onReady(entry);
+  store.onMail({ kind: "withdrawn", id: item.id, removed: true });
+  assert.equal(item.description, "keep these words");
+  assert.equal(item.status, "rejected");
+  assert.match(item.message, /Send it again/);
+  assert.equal(mail.filter(f => f.kind === "withdraw").length, 1);
+  // A real Unsend still drops the description.
+  const back = store.sent.add("ctl-a", { title: "Unsend", description: "remove me" }, 2, { id: "env-2" });
+  store.sent.deposited(back);
+  store.onMail({ kind: "withdrawn", id: back.id, removed: true });
+  assert.deepEqual([back.status, back.description], ["withdrawn", ""]);
+});
+
+test("only a new mailbox re-deposits a local ticket, once per socket", async t => {
+  mockSockets(t);
+  const { store, entry } = clusterStore(t, { open: false });
+  t.mock.method(store, "detail", () => {});
+  store.Browser = FrameBrowser;
+  await store.boot(store.storage, { boards: [entry], credential: "known" });
+  const first = store.mailbox.socket;
+  const item = store.sent.add("ctl-a", { title: "Here", description: "keep me" }, 1, { id: "local" });
+  const deposits = ws => ws.sent.map(s => JSON.parse(s)).filter(f => f.kind === "deposit").map(f => f.envelope.id);
+  first.message({ kind: "authenticated" });
+  assert.deepEqual(deposits(first), [item.id]);
+  store.onReady(entry);
+  assert.deepEqual(deposits(first), [item.id], "board reconnect leaves the deposit alone");
+  first.message({ kind: "authenticated" });
+  assert.deepEqual(deposits(first), [item.id], "only a new socket is a new mailbox");
+  first.onclose();
+  t.mock.timers.tick(0);
+  const next = store.mailbox.socket;
+  assert.notEqual(next, first);
+  next.message({ kind: "authenticated" });
+  store.onReady(entry);
+  assert.deepEqual(deposits(next), [item.id]);
+  next.message({ kind: "deposited", id: item.id });
+  assert.equal(item.status, "relay");
+});
+
+test("a board switch drops pending mail requests and ignores the old withdrawal", async t => {
+  mockSockets(t);
+  const { store, entry } = clusterStore(t, { open: false });
+  t.mock.method(store, "detail", () => {});
+  store.Browser = FrameBrowser;
+  const other = { pin: { board: "other" }, title: "Other" };
+  await store.boot(store.storage, { boards: [entry, other], credential: "known" });
+  const ws = store.mailbox.socket;
+  ws.message({ kind: "authenticated" });
+  const item = store.sent.add("ctl-a", { title: "Waiting", description: "keep me" }, 1, { id: "waiting" });
+  store.sent.deposited(item);
+  store.rerouting = new Map([[item.id, { kind: "sent", item }]]);
+  store.depositing.add("pending");
+  store.switchBoard("other");
+  assert(ws.closed);
+  assert.equal(store.rerouting.size, 0);
+  assert.equal(store.depositing.size, 0);
+  ws.message({ kind: "withdrawn", id: item.id, removed: true });
+  assert.equal(item.description, "keep me");
 });
 
 test("withdraw first: a letter waiting on the asleep computer goes live only once the relay removed it (T-1618)", (t) => {
