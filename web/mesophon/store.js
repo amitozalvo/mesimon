@@ -1572,11 +1572,9 @@ export class Store {
     if (!ticket || !hand) return;
     const board = this.active?.pin.board;
     const host = ticket.hand_board;
-    const grant = (host && this.cluster?.host(host)?.pin?.grant) ?? this.active?.pin.grant;
     this.proposalOpen = {
       board,
       host,
-      grant,
       ticket: ticket.id,
       hand,
       openGroups: new Map(),

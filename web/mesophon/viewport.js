@@ -138,11 +138,6 @@ export function keepAtEnd(node, following, hold) {
   });
 }
 
-// Whether a list's scroll is its resize's (T-1599): one that comes while
-// the box is not the height last seen (a box that grows clamps the offset
-// before the resize is seen), or the move the resize made to keep the
-// bottom edge. Neither says where the reader wants to be. The list's own
-// scroll handler runs before `keepAtEnd`'s, which forgets the move.
 // Whether the box was scrolled since anything here last placed it or heard
 // it (T-1869): not by a render, this watcher's own move or a scroll event
 // already heard, and at the height last seen. Only the reader moves it so,
@@ -152,6 +147,11 @@ export function unheardScroll(node) {
   return !!end && node.scrollTop !== end.top && node.clientHeight === end.height;
 }
 
+// Whether a list's scroll is its resize's (T-1599): one that comes while
+// the box is not the height last seen (a box that grows clamps the offset
+// before the resize is seen), or the move the resize made to keep the
+// bottom edge. Neither says where the reader wants to be. The list's own
+// scroll handler runs before `keepAtEnd`'s, which forgets the move.
 export function resizeScroll(node) {
   const end = ends.get(node);
   if (!end) return false;
