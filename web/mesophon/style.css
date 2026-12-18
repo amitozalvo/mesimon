@@ -7495,6 +7495,23 @@ a.set-row {
 .chat-tool-in-run {
   margin-inline-start: 22px;
 }
+.chat-tool,
+.chat-doing {
+  min-width: 0;
+}
+.step-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.step-arg {
+  flex: 0 999 auto;
+}
+.step-arg:not(:empty) {
+  min-width: min(4ch, 35%);
+}
 @media (prefers-reduced-motion: reduce) {
   .chat-run {
     transition: none;

@@ -1855,9 +1855,9 @@ test("a step splits into its tool's name and what it took; three or more in a ro
   assert.equal(foldWords([tool(1, "Grep foo"), tool(2, "(no name)")]), "Searched once, 1 step");
   assert.equal(foldWords([tool(1, "ToolSearch select:get_ticket"), tool(2, "mcp__mesimon__get_ticket")]), "Read the ticket");
   assert.equal(foldWords([tool(1, "ToolSearch select:list_board"), tool(2, "mcp__mesimon__list_board"), tool(3, "mcp__mesimon__propose_change")]),
-    "Read the board, proposed a setup change");
+    "Read the board, asked to propose a setup change");
   assert.equal(foldWords([tool(1, "mcp_mesimon_get_ticket T-1"), tool(2, "get_ticket T-2"), tool(3, "read_note n1"), tool(4, "write_note n2"), tool(5, "tools.mcp__mesimon__raise_hand")]),
-    "Read 2 tickets, read a note, updated a note, raised a hand");
+    "Read 2 tickets, read a note, asked to update a note, asked to raise a hand");
   assert.equal(foldWords([tool(1, "read_file a.rs"), tool(2, "web search rust"), tool(3, "edit_file a.rs"), tool(4, "write_file b.rs"), tool(5, "run_command cargo test"), tool(6, "invoke_subagent reviewer"), tool(7, "AskUserQuestion")]),
     "Read 1 file, searched once, edited 1 file, wrote 1 file, ran 1 command, ran a helper, asked a question");
   assert.equal(foldWords([tool(1, "Read a.rs"), tool(2, "Add rate-limit test"), tool(3, "Tune token bucket")]), "Read 1 file, 2 steps");
@@ -1865,6 +1865,46 @@ test("a step splits into its tool's name and what it took; three or more in a ro
   assert.equal(foldWords([tool(1, "mcp__sentry__search_issues"), tool(2, "Sleep for 25 seconds")]), "2 steps");
   assert.equal(foldWords([tool(1, "ToolSearch a"), tool(2, "TodoWrite b")]), "2 steps");
   assert.deepEqual(groupRows([tool(1, "Read a.rs"), { at: 2, kind: "reply", text: "ok" }]).map((i) => !!i.run), [false, false], "one step is its own row");
+});
+test("foldWords distinguishes reads from requests and counts launches, not polls (T-1926 review)", () => {
+  const tool = (at, text) => ({ at, kind: "tool", text });
+  // 1. Outbound message vs board lookup, and lookup-only neighbour.
+  assert.equal(foldWords([tool(1, "mcp__mesimon__list_board"), tool(2, "mcp__mesimon__ask_board")]),
+    "Read the board, asked to message a board");
+  assert.equal(foldWords([tool(1, "ToolSearch select:list_board"), tool(2, "mcp__mesimon__list_board")]),
+    "Read the board");
+  // 2. Mutations use request wording (row has no outcome); pure reads stay lookups.
+  assert.equal(foldWords([tool(1, "ToolSearch select:request_close_shell"), tool(2, "mcp__mesimon__request_close_shell")]),
+    "Asked to close a shell");
+  assert.equal(foldWords([tool(1, "ToolSearch select:merge_ticket"), tool(2, "mcp__mesimon__merge_ticket")]),
+    "Asked to merge a ticket");
+  assert.equal(foldWords([
+    tool(1, "edit_note n1"), tool(2, "create_ticket t"), tool(3, "move_ticket T-1"), tool(4, "tag_ticket T-1"),
+    tool(5, "rename_ticket T-1"), tool(6, "set_workspace T-1"), tool(7, "watch_ticket T-1"), tool(8, "hold_ticket T-1"),
+    tool(9, "archive_ticket T-2"), tool(10, "start_agent T-3"), tool(11, "sleep_agent T-4"), tool(12, "ask_agent T-5"),
+    tool(13, "answer_agent T-6"), tool(14, "accept_plan T-7"), tool(15, "lower_hand h1"),
+  ]), "Asked to update a note, asked to file a ticket, asked to update 6 tickets, asked to archive a ticket, asked to start an agent, asked to park an agent, asked to message an agent, asked to answer an agent, asked to answer a plan, asked to lower a hand");
+  assert.equal(foldWords([tool(1, "read_note n"), tool(2, "read_attachment a"), tool(3, "read_shell s"), tool(4, "sample_agent T-1"), tool(5, "help keys")]),
+    "Read a note, read an attachment, read a shell, checked an agent, read help");
+  // 3. Command and helper counts count launches, not polls/management; two launches count two.
+  assert.equal(foldWords([tool(1, "exec_command cargo test"), tool(2, "write_stdin"), tool(3, "write_stdin")]),
+    "Ran 1 command");
+  assert.equal(foldWords([tool(1, "exec_command cargo test"), tool(2, "write_stdin"), tool(3, "exec_command git status")]),
+    "Ran 2 commands");
+  assert.equal(foldWords([tool(1, "spawn_agent reviewer"), tool(2, "wait"), tool(3, "close_agent")]),
+    "Ran a helper");
+  assert.equal(foldWords([tool(1, "spawn_agent reviewer"), tool(2, "spawn_agent verifier"), tool(3, "wait"), tool(4, "close_agent")]),
+    "Ran 2 helpers");
+  assert.equal(foldWords([tool(1, "Bash cargo test"), tool(2, "BashOutput 1"), tool(3, "KillShell 1")]),
+    "Ran 1 command");
+  assert.equal(foldWords([tool(1, "run_command cargo test"), tool(2, "manage_task status"), tool(3, "send_command_input y")]),
+    "Ran 1 command");
+  assert.equal(foldWords([tool(1, "Task reviewer"), tool(2, "TaskOutput 1"), tool(3, "SendMessage ok"), tool(4, "TaskStop 1")]),
+    "Ran a helper");
+  assert.equal(foldWords([tool(1, "invoke_subagent reviewer"), tool(2, "send_message hi"), tool(3, "manage_subagents list")]),
+    "Ran a helper");
+  assert.equal(foldWords([tool(1, "write_stdin"), tool(2, "write_stdin")]), "Checked a command");
+  assert.equal(foldWords([tool(1, "wait"), tool(2, "close_agent")]), "Checked a helper");
 });
 test("a thought is never a row, and the newest one of the turn is its thinking (T-1536, T-1601)", () => {
   const working = [

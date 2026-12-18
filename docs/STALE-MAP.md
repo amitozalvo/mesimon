@@ -65107,26 +65107,48 @@ runs) and I3 (order and capitalization drifting row to row).
   fetches (`WebFetch`, `read_url_content`), edits, writes, commands, helpers and questions across
   Claude Code, Codex (`web search …` included) and agy (`read_file`, `edit_file`, `write_file`,
   `run_command`, subagent tools), plus all 28 mesimon MCP tools under `mcp__mesimon__`,
-  `tools.mcp__mesimon__`, `mcp_mesimon_`, `mesimon.` and bare spellings (`"read the ticket"` /
-  `"read N tickets"`, `"read the board"`, `"proposed a setup change"`, `"raised a hand"`, etc.).
+  `tools.mcp__mesimon__`, `mcp_mesimon_`, `mesimon.` and bare spellings. Only the 7 read-only board
+  tools (`list_board`, `get_ticket`, `read_note`, `read_attachment`, `read_shell`, `sample_agent`,
+  `help`) use lookup words (`"read the board"`, `"read the ticket"` / `"read N tickets"`, `"checked
+  an agent"`, etc.); `ask_board` is separated from `list_board` (`"asked to message a board"`), and
+  every non-read board call uses request wording (`"asked to close a shell"`, `"asked to merge a
+  ticket"`, `"asked to update a note"`, `"asked to propose a setup change"`, `"asked to raise a
+  hand"`, etc.) because transcript tool rows carry the call, never its outcome (confirmed `CrownAct`
+  `Act` rows stay unchanged). Command polls/management (`write_stdin`, `BashOutput`, `KillBash`,
+  `KillShell`, `command_status`, `manage_task`, `send_command_input`) and helper polls/management
+  (`wait`, `close_agent`, `send_input`, `SendMessage`, `TaskOutput`, `TaskStop`, `define_subagent`,
+  `manage_subagents`, `send_message`, `swarm`) are omitted beside a launch (`"run"` / `"delegate"`)
+  so launches—not polls—are counted, and read `"checked a command"` / `"checked a helper"` alone.
   Harness plumbing (`ToolSearch`, `TodoWrite`, `update_steps`, `update_plan`, plan/resource calls)
   stays quiet beside real actions and falls back to `"N steps"` when alone. Any unrecognized tool
   or natural-language summary line (`Bash` `description`, agy `toolSummary`, third-party `mcp__*`)
   counts under `"N step(s)"` at the end of a fixed `SAID` table, so no internal identifier or
   capitalized first-word pseudo-tool (`"26 Add"`, `"22 Tune"`) enters the plain line and clause
   order never depends on call order.
-- **Presentation (`transcript.js`, `style.css` slice 17 block).** `.chat-run` draws the 3-bar
-  steps mark, the plain line (`0.875rem`, `44 px` minimum box, logical `text-align: start`,
-  `:active` opacity feedback) and a trailing up/down chevron, and unfolds to today's `<Row>` lines
-  indented `22 px` (`margin-inline-start` on `.chat-tool-in-run`). Single tool calls
-  (`FOLD_FROM = 2`) and ordinary messages stay unchanged.
-- **Refuted.** Changing `.chat-run`'s `margin-block` from `-11px` to `-12px` while letting user
-  fold toggles run the streaming `arrive` animation pushed a 2-row unfold's scroll delta past
-  `44 px` (`2 × 22 px`), extending `arrivalPlan` from 2 steps (`70 ms`) to 3 (`105 ms`) past
-  `one-call`'s `80 ms` frame settle on programmatic `.click()`. Kept `margin-block: -11px` and
-  skipped `arrive` on `toggle`.
-- **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (333/333);
-  `one-call`, `arrive` and `chat` (failing-first tool-run + single-call/message neighbour check)
-  18/18 across Chromium and WebKit on phone, tablet and desktop; full 162-case `ux.test.js` matrix
-  (15-theme contrast sweep on all 6 cells); and 8 Walk frames/audits against `redesign-v2b` at
-  `393×851` and `320×568` (ticket Walk note).
+- **Presentation and 320 px unfolded rows (`transcript.js`, `style.css` slice 17 block).**
+  `.chat-run` draws the 3-bar steps mark, the plain line (`0.875rem`, `44 px` minimum box,
+  `margin-block: -11px`, logical `text-align: start`, `:active` opacity feedback) and a trailing
+  up/down chevron, and unfolds to today's `<Row>` lines indented `22 px` (`margin-inline-start` on
+  `.chat-tool-in-run`). Single tool calls (`FOLD_FROM = 2`) and ordinary messages stay unchanged.
+  On `.chat-tool` / `.chat-doing` (`min-width: 0`), `.step-arg` shrinks first (`flex: 0 999 auto`)
+  down to `.step-arg:not(:empty) { min-width: min(4ch, 35%) }`, after which Flexbox freezes
+  `.step-arg` and shrinks `.step-name` (`flex: 0 1 auto; min-width: 0; text-overflow: ellipsis`),
+  keeping short tool names whole, long unfolded MCP calls (`mcp__mesimon__read_attachment <id>`,
+  `mcp__github__list_pull_request_reviews 123`) free of sideways scroll with a visible, tappable
+  argument at `320×568`, and fitting names (`mcp__mesimon__get_ticket T-1`) unclipped.
+- **Refuted.** User fold toggles originally ran the streaming `arrive` animation, extending
+  programmatic unfold past `one-call`'s `80 ms` frame settle. `toggledRun` in `transcript.js`
+  (skipping `arrive` when a render comes from `toggle`) is the whole fix (directly asserted in
+  `arriveFlow`: `0` animated frames on open and close); changing `.chat-run`'s `margin-block`
+  between `-12px` and `-11px` made no difference to the unfold delta (`+53 px` either way because
+  the header stands on both sides of the toggle). Also refuted: `min-width: min(5.5ch, 40%)` on
+  `.step-arg:not(:empty)`, which forced `"T-1"` (`3ch`) to reserve `39.6 px` at `320×568` and
+  clipped `mcp__mesimon__get_ticket` by ~3 px; `min(4ch, 35%)` (`28.8 px`) leaves `mcp__mesimon__get_ticket`
+  unclipped in both engines while keeping long arguments tappable.
+- **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (334/334);
+  `one-call`, `arrive` and `chat` (all review inputs failing first at `c02ebd39` plus valid
+  neighbours) 12/12 across Chromium and WebKit on default phone and desktop plus 6/6 on `320×568`
+  phone; 10 Walk frames/audits at `393×851` and `320×568` (`walk-long-{393,320}.png` included); and
+  the full 162-case `ux.test.js` matrix (5/6 cells green on first pass; `webkit phone scroll` timed
+  out on `#latest` under 6-cell load, passed alone in 27.6 s, and the remaining 13 `webkit phone`
+  flows passed 13/13).

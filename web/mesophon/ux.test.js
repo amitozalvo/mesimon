@@ -3627,6 +3627,92 @@ async function chatFlow(browser, engineName, size, viewport) {
     await plainRun.click();
     await until(page, () => !document.querySelector("#chat")?.textContent.includes("plain-run-canary"));
     assert.equal(await chat.locator(".chat-tool").count(), 1);
+    // Review siblings (T-1926): outbound messages vs lookups, request words for
+    // mutations whose outcome the row cannot know (while confirmed Act rows
+    // stay completed facts), launch vs poll/management counts, and 320x568
+    // unfolded long tool names keeping a visible, tappable argument without
+    // horizontal scroll.
+    await page.evaluate(() => {
+      const t0 = Date.now() - 120000;
+      fixture.conversation = "conversation-review-siblings";
+      fixture.transcript = [
+        { at: 0, ms: t0, kind: "tool", text: "mcp__mesimon__list_board" },
+        { at: 10, ms: t0 + 1000, kind: "tool", text: "mcp__mesimon__ask_board" },
+        { at: 20, ms: t0 + 2000, kind: "reply", text: "Asked the linked board." },
+        { at: 30, ms: t0 + 3000, kind: "tool", text: "ToolSearch select:request_close_shell" },
+        { at: 40, ms: t0 + 4000, kind: "tool", text: "mcp__mesimon__request_close_shell" },
+        { at: 50, ms: t0 + 5000, kind: "reply", text: "Requested confirmation." },
+        { at: 60, ms: t0 + 6000, kind: "tool", text: "ToolSearch select:merge_ticket" },
+        { at: 70, ms: t0 + 7000, kind: "tool", text: "mcp__mesimon__merge_ticket" },
+        { at: 80, ms: t0 + 8000, kind: "reply", text: "Checked merge." },
+        { at: 90, ms: t0 + 9000, kind: "tool", text: "exec_command cargo test" },
+        { at: 100, ms: t0 + 10000, kind: "tool", text: "write_stdin" },
+        { at: 110, ms: t0 + 11000, kind: "tool", text: "write_stdin" },
+        { at: 120, ms: t0 + 12000, kind: "reply", text: "Command finished." },
+        { at: 130, ms: t0 + 13000, kind: "tool", text: "spawn_agent reviewer" },
+        { at: 140, ms: t0 + 14000, kind: "tool", text: "wait" },
+        { at: 150, ms: t0 + 15000, kind: "tool", text: "close_agent" },
+      ];
+      fixture.acts = [{ ms: t0 + 7500, text: "crown merged T-2" }];
+      fixture.update();
+    });
+    await until(page, () => document.querySelectorAll("#chat .chat-run").length === 5);
+    assert.deepEqual(await chat.locator(".chat-run").allTextContents(), [
+      "Read the board, asked to message a board",
+      "Asked to close a shell",
+      "Asked to merge a ticket",
+      "Ran 1 command",
+      "Ran a helper",
+    ]);
+    assert.equal(await chat.locator(".chat-act span").textContent(), "Crown merged T-2", "confirmed Act row stays as before");
+    await page.evaluate(() => { fixture.acts = undefined; fixture.update(); });
+    if (size === "phone") await page.setViewportSize({ width: 320, height: 568 });
+    try {
+      for (const [label, call, wantArg, fitName, fitArg] of [
+        ["attachment", "mcp__mesimon__read_attachment 01MA4GNMTZP4JAJ1B9Y8D6WQ5B", "01MA4GNMTZP4JAJ1B9Y8D6WQ5B", false, false],
+        ["long-mcp", "mcp__github__list_pull_request_reviews 123", "123", false, true],
+        ["neighbour-fit", "mcp__mesimon__get_ticket T-1", "T-1", true, true],
+        ["neighbour-short-name", "Bash cargo test --workspace --no-fail-fast --test agents", "cargo test --workspace --no-fail-fast --test agents", true, false],
+      ]) {
+        await page.evaluate(({ label, call }) => {
+          window.copiedText = undefined;
+          fixture.conversation = `conversation-320-${label}`;
+          fixture.transcript = [
+            { at: 0, kind: "tool", text: "Read x" },
+            { at: 10, kind: "tool", text: call },
+          ];
+        }, { label, call });
+        await until(page, (label) =>
+          document.querySelector(`#chat [data-row-key="run:conversation-320-${label}|tool:0.0"]`)?.getAttribute("aria-expanded") === "false", label);
+        await chat.locator(".chat-run").click();
+        await until(page, () => document.querySelectorAll("#chat .chat-tool").length === 2);
+        const geom = await chat.evaluate((n) => {
+          const scroll = document.querySelector(".pane-transcript .detail-scroll");
+          const row = n.querySelectorAll(".chat-tool")[1];
+          const name = row.querySelector(".step-name");
+          const arg = row.querySelector(".step-arg");
+          const ar = arg.getBoundingClientRect();
+          return {
+            chatScroll: n.scrollWidth, chatClient: n.clientWidth,
+            outerScroll: scroll.scrollWidth, outerClient: scroll.clientWidth,
+            nameClipped: name.scrollWidth > name.clientWidth,
+            argClipped: arg.scrollWidth > arg.clientWidth,
+            argWidth: ar.width, argHeight: ar.height,
+            x: ar.left + ar.width / 2, y: ar.top + ar.height / 2,
+          };
+        });
+        assert.equal(geom.chatScroll, geom.chatClient, `${label}: #chat never scrolls sideways (${geom.chatScroll}/${geom.chatClient})`);
+        assert.equal(geom.outerScroll, geom.outerClient, `${label}: outer scroller never scrolls sideways`);
+        assert(geom.argWidth >= 20 && geom.argHeight > 0, `${label}: argument stays visible (${geom.argWidth}x${geom.argHeight})`);
+        if (label === "attachment") assert(geom.argWidth >= 28, `attachment ID keeps a tappable box: ${geom.argWidth}`);
+        if (fitName) assert.equal(geom.nameClipped, false, `${label}: fitting tool name stays unclipped`);
+        if (fitArg) assert.equal(geom.argClipped, false, `${label}: short argument stays unclipped`);
+        await page.mouse.click(geom.x, geom.y);
+        await until(page, (wantArg) => window.copiedText === wantArg, wantArg);
+      }
+    } finally {
+      if (size === "phone") await page.setViewportSize(viewport);
+    }
     // A new conversation (`/clear`) starts over at its tail.
     await page.evaluate(() => {
       fixture.conversation = "conversation-b";
@@ -4218,6 +4304,21 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(500);
     const first = await recorded();
     assert(first.frames.some((f) => f.running > 0), "a conversation's first rows come in line by line");
+    // Toggling a folded run open or closed is a local press, never a streamed
+    // arrival (T-1926 review).
+    await frames();
+    await record();
+    await chat.locator(".chat-run").click();
+    await until(page, () => document.querySelectorAll("#chat .chat-tool").length === 2);
+    await page.waitForTimeout(200);
+    const openedRun = await recorded();
+    assert(openedRun.frames.every((f) => f.running === 0), "opening a tool run starts no arrive animation");
+    await record();
+    await chat.locator(".chat-run").click();
+    await until(page, () => document.querySelectorAll("#chat .chat-tool").length === 0);
+    await page.waitForTimeout(200);
+    const closedRun = await recorded();
+    assert(closedRun.frames.every((f) => f.running === 0), "closing a tool run starts no arrive animation");
     // Motion reduced: the same words, nothing moving.
     await page.emulateMedia({ reducedMotion: "reduce" });
     await push([{ kind: "thought", ms: Date.now() + 6000, text: "Measuring at 80 columns." }, { kind: "tool", text: "Read live.rs" },
@@ -9699,10 +9800,11 @@ async function layoutBatch1Flow(browser, engineName) {
 }
 
 const engines = { chromium, webkit };
+const [phoneW, phoneH] = (process.env.MESOPHON_PHONE_VIEWPORT || "").split("x").map(Number);
 const viewports = {
   desktop: { width: 1440, height: 950 },
   tablet: { width: 900, height: 900 },
-  phone: { width: 390, height: 844 },
+  phone: phoneW > 0 && phoneH > 0 ? { width: phoneW, height: phoneH } : { width: 390, height: 844 },
 };
 // Exercise the served page with the negotiated host contract. Only transport is faked.
 // Directly answer an older hand in a conversation short enough to follow its tail.
