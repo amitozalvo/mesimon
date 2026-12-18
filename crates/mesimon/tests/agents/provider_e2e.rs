@@ -2176,18 +2176,7 @@ fn codex_thread_command(command: &str, road: ClearRoad) {
         refuse_immediate(&mut c);
         // A person's now queues the slash command; a forced ^y cannot
         // remove those words or turn them into a mid-turn steer.
-        let reply = c.request(Command::PromptSession {
-            ticket: worker,
-            text: command.into(),
-            queued: false,
-            immediately: false,
-            accept_plan: false,
-            plan: false,
-            tier: None,
-            recipient: None,
-            resend: false,
-            uploads: vec![],
-        });
+        let reply = c.prompt(worker, command);
         assert!(matches!(reply, Response::Queued { .. }), "{reply:?}");
         assert!(matches!(
             c.request(Command::SendQueuedAsk { ticket: worker, entry: None }),
@@ -2211,18 +2200,7 @@ fn codex_thread_command(command: &str, road: ClearRoad) {
     });
     let words = "read the ticket again";
     if person {
-        let reply = c.request(Command::PromptSession {
-            ticket: worker,
-            text: command.into(),
-            queued: false,
-            immediately: false,
-            accept_plan: false,
-            plan: false,
-            tier: None,
-            recipient: None,
-            resend: false,
-            uploads: vec![],
-        });
+        let reply = c.prompt(worker, command);
         assert!(matches!(reply, Response::Ok), "{reply:?}");
         wait_until(Duration::from_secs(6), "clear entered", || {
             session(&mut c, id).codex_submit_sent

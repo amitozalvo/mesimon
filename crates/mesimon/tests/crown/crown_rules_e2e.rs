@@ -1130,18 +1130,18 @@ fn crown_ticket_bytes_across_context_boundaries() {
             if !first {
                 let worker = shim.call_ok("get_ticket", peer.clone());
                 let bytes = serde_json::to_vec(&worker).unwrap().len();
-                println!("{edge} peer {bytes}");
-                assert!(bytes <= if edge == "restart" { 2100 } else { 25000 });
+                let cap = if edge == "restart" { 2100 } else { 25000 };
+                assert!(bytes <= cap, "{edge} peer: {bytes} bytes over {cap}");
                 assert_eq!(worker["crown_rules"].is_string(), edge != "restart");
             }
             let own = shim.call_ok("get_ticket", json!({}));
             let bytes = serde_json::to_vec(&own).unwrap().len();
-            println!("{edge} own first={first} {bytes}");
             assert_eq!(own["open_hands"].as_array().unwrap().len(), usize::from(edge != "clear"));
             let due = first && edge != "restart";
             assert_eq!(own["crown"].is_string(), due);
             assert_eq!(own["crown_rules_at"].is_string(), !due);
-            assert!(bytes <= if due { 27000 } else { 4000 });
+            let cap = if due { 27000 } else { 4000 };
+            assert!(bytes <= cap, "{edge} own first={first}: {bytes} bytes over {cap}");
             if edge == "clear" {
                 assert!(
                     own.get("resolved_asks").is_none()

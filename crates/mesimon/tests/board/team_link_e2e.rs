@@ -311,7 +311,7 @@ fn cold_join_and_offline_contributor_tentative_catchup_e2e() {
     });
     let before = rig.state(&kai);
     let log = rig.paths(&kai.home, &kai.repo).activity_log();
-    fs::write(rig.dir().join("inject.json"), serde_json::to_vec(&inject).unwrap()).unwrap();
+    rig.inject_spec(&inject);
     wait_until(LONG, "Kai refuses the stranger's key", || {
         fs::read_to_string(&log).is_ok_and(|l| l.contains("team_seat_refused"))
     });

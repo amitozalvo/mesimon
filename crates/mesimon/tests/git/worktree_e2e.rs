@@ -784,7 +784,9 @@ fn pending_cut_survives_restart_and_an_orphan_landing_never_reads_merged() {
 case " $* " in
   *" --no-overwrite-ignore "*)
     if mkdir "$RECUT_GATE/started" 2>/dev/null; then
-      while [ ! -f "$RECUT_GATE/release" ]; do sleep .05; done
+      # Orphaned by the restart, this shell outlives the fixture's reaper:
+      # it gives up once the fixture's folder is gone.
+      while [ ! -f "$RECUT_GATE/release" ]; do [ -d "$RECUT_GATE" ] || exit 1; sleep .05; done
     else
       echo "fatal: index.lock already exists" >&2
       exit 128

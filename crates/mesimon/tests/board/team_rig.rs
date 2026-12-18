@@ -112,10 +112,18 @@ impl Rig {
                 serde_json::json!({ "object": object.to_hex(), "revision": revision, "record": record })
             })
             .collect();
-        let inject = serde_json::json!({ "board": board.to_hex(), "records": records });
+        self.inject_spec(&serde_json::json!({ "board": board.to_hex(), "records": records }));
+    }
+
+    /// Hands the relay an `inject.json` (members, keys, epoch, records:
+    /// `fake_relay.py`'s header) and waits for it to be taken. Written whole
+    /// by a rename: the relay reads it at any request.
+    pub(crate) fn inject_spec(&self, spec: &serde_json::Value) {
         let done = self.dir().join("inject.done");
         let _ = fs::remove_file(&done);
-        fs::write(self.dir().join("inject.json"), serde_json::to_vec(&inject).unwrap()).unwrap();
+        let staged = self.dir().join("inject.json.tmp");
+        fs::write(&staged, serde_json::to_vec(spec).unwrap()).unwrap();
+        fs::rename(staged, self.dir().join("inject.json")).unwrap();
         wait_until(LONG, "the relay serves the injected records", || done.exists());
     }
 }
