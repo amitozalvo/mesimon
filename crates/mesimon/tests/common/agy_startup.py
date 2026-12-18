@@ -251,6 +251,7 @@ def fallback(w, ticket):
         rec = next(s for s in w.board()["sessions"] if s["id"] == sid)
         return (rec.get("unsent") or {}).get("brief")
     until("the person's launch is visibly unsent", unsent, deadline)
+    assert rows("closing") and cursor_in_composer(name), "published before Escape restored the box"
     # Late provider readiness must not submit the held brief or press a key.
     before = rows("input")
     hold.unlink(missing_ok=True)
@@ -438,7 +439,7 @@ def unsent(w, sid):
     return session_record(w, sid).get("unsent") or {}
 
 
-def timed_out_panel(w, ticket):
+def reopened_panel(w, ticket):
     hold.touch()
     sid = w.spawn(ticket, "agy")["id"]
     name = sid.replace("-", "")[:16]
@@ -446,26 +447,33 @@ def timed_out_panel(w, ticket):
 
     until("timeout published the original unsent brief", lambda: public(name) and unsent(w, sid).get("brief"),
           time.monotonic() + limit)
+    assert cursor_in_composer(name)
+    # The person opens the menu again after the daemon has released the seat.
+    tm("send-keys", "-t", name, "-l", "/mcp")
+    tm("send-keys", "-t", name, "Enter")
+    until("person's registry opened", lambda: len(rows("panel-open")) == 2
+          and "MCP Servers" in tm("capture-pane", "-p", "-t", name), time.monotonic() + 2)
     panel = tm("capture-pane", "-p", "-t", name).splitlines()
     x, y = map(int, tm("display-message", "-p", "-t", name, "#{cursor_x} #{cursor_y}").split())
     assert "MCP Servers" in panel and x == 0 and "mesimon" in panel[y], (x, y, panel)
     return sid
 
 
+def cursor_in_composer(name):
+    x, y = map(int, tm("display-message", "-p", "-t", name, "#{cursor_x} #{cursor_y}").split())
+    lines = tm("capture-pane", "-p", "-t", name).splitlines()
+    return x == 2 and y < len(lines) and lines[y].startswith("> ") and "MCP Servers" not in lines
+
+
 def close_registry(sid):
     name = sid.replace("-", "")[:16]
     tm("send-keys", "-t", name, "Escape")
-
-    def cursor_in_composer():
-        x, y = map(int, tm("display-message", "-p", "-t", name, "#{cursor_x} #{cursor_y}").split())
-        lines = tm("capture-pane", "-p", "-t", name).splitlines()
-        return x == 2 and y < len(lines) and lines[y].startswith("> ") and "MCP Servers" not in lines
-
-    until("the cursor returned to the original composer", cursor_in_composer, time.monotonic() + 2)
+    until("the cursor returned to the original composer", lambda: cursor_in_composer(name),
+          time.monotonic() + 2)
 
 
 def resend(w, ticket):
-    sid = timed_out_panel(w, ticket)
+    sid = reopened_panel(w, ticket)
     before = rows("input")
     retry = {"cmd": "prompt_session", "ticket": ticket, "text": "", "resend": True}
     with contextlib.suppress(WireError):
@@ -493,7 +501,7 @@ def pending_words(w, ticket):
 
 
 def ordinary_prompt(w, ticket):
-    sid = timed_out_panel(w, ticket)
+    sid = reopened_panel(w, ticket)
     words = "Check the two totals again."
     if case == "prompt-closed":
         close_registry(sid)

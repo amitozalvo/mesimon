@@ -64900,3 +64900,16 @@ it is.
   from `$12.10+` to `$12.10 + 40k tokens unpriced`.
 - **Not here (T-1918):** more than 10,000 active tickets, the refusal after a reconnect, the `$`
   status line's order, and the pump's cost.
+
+## T-1920 · agy 1.6.0 shortens the MCP tool list (2026-12-18)
+
+The checked `mesimon` row can end in `+23 more` after five alphabetized tools.
+T-1498's requirement that `get_ticket` be visible mistook a connected server for
+a stalled one. On a disposable Carbon High seat the row showed no `get_ticket`,
+yet the first turn used it and answered the one-line brief.
+
+`drive_initialize` now checks for `✓ mesimon` and `Tools:` on the same row.
+A failed connection or a timeout with the panel open also sends Escape, keeping
+the brief unsent. Closing allows at least 500 ms for two empty composer frames
+even when the 2.5 s registry window has expired. The resend and ordinary prompt
+tests reopen the menu from the public pane to keep covering a person's own menu.

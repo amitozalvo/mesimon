@@ -63,13 +63,17 @@ fn drive_initialize(
         Composer,
         Command,
         Registry,
-        Closing,
+        Closing { ready: bool },
     }
     let mut view = View::Composer;
     let mut restored = false;
-    let boot_deadline = now() + boot_wait;
-    let mut registry_deadline = None;
-    while now() < registry_deadline.unwrap_or(boot_deadline) {
+    let mut deadline = now() + boot_wait;
+    loop {
+        let expired = now() >= deadline;
+        // After Enter, take a final look so Escape only goes to our open panel.
+        if expired && view != View::Registry {
+            break;
+        }
         let screen = read_screen()?;
         let lines = &screen.lines;
         let panel = lines.iter().any(|l| l.trim() == "MCP Servers");
@@ -83,30 +87,34 @@ fn drive_initialize(
         match view {
             View::Composer if empty => {
                 send_key(RegistryKey::List)?;
-                registry_deadline = Some(now() + REGISTRY_WAIT);
+                deadline = now() + REGISTRY_WAIT;
                 view = View::Command;
             }
             View::Command if !panel && composer::holds_only_as(composer::AGY, &screen, "/mcp") => {
                 send_key(RegistryKey::Enter)?;
                 view = View::Registry;
             }
-            View::Registry if panel && footer => {
-                let listed = lines.iter().any(|line| {
-                    let mut words = line.trim_start_matches([' ', '>']).split_whitespace();
-                    words.next() == Some("✓")
-                        && words.next() == Some("mesimon")
-                        && words.next() == Some("Tools:")
-                        && words.any(|w| w.trim_end_matches(',') == "get_ticket")
-                });
-                if listed {
+            View::Registry if expired && !panel => break,
+            View::Registry if panel && (footer || expired) => {
+                // agy 1.6 shows only the first five tools. get_ticket can be in "+N more".
+                let ready = !expired
+                    && lines.iter().any(|line| {
+                        let mut words = line.trim_start_matches([' ', '>']).split_whitespace();
+                        words.next() == Some("✓")
+                            && words.next() == Some("mesimon")
+                            && words.any(|word| word == "Tools:")
+                    });
+                if ready || expired || lines.iter().any(|line| line.contains("✗ mesimon")) {
                     send_key(RegistryKey::Close)?;
-                    view = View::Closing;
-                } else if lines.iter().any(|line| line.contains("✗ mesimon")) {
-                    return Ok(Publication::Unsent);
+                    // Even a timeout needs time for agy to repaint the empty composer.
+                    deadline = deadline.max(now() + Duration::from_millis(500));
+                    view = View::Closing { ready };
                 }
             }
-            View::Closing if empty && restored => return Ok(Publication::Ready),
-            View::Closing => restored = empty,
+            View::Closing { ready } if empty && restored => {
+                return Ok(if ready { Publication::Ready } else { Publication::Unsent });
+            }
+            View::Closing { .. } => restored = empty,
             _ => {}
         }
         pause();
@@ -993,6 +1001,94 @@ mod tests {
         d.agy_published(id, token, Ok((pane.into(), Publication::Ready)));
         assert!(!d.owed.contains_key(&id));
         assert_eq!(d.board.session(id).unwrap().pane_key.as_deref(), Some(pane));
+    }
+
+    fn registry_run(rows: &[&str], expected: Publication) -> Duration {
+        use mesimon_backend_tmux::InputScreen;
+        use std::cell::Cell;
+
+        let start = Instant::now();
+        let clock = Cell::new(start);
+        let last_key = Cell::new(None);
+        let mut keys = Vec::new();
+        let mut restored = 0;
+        let rule = "─".repeat(80);
+        let got = drive_initialize(
+            Duration::from_secs(30),
+            || clock.get(),
+            || {
+                let mut lines = vec![rule.clone(), "> ".into(), rule.clone()];
+                let cursor = match last_key.get() {
+                    None => (2, 1),
+                    Some(RegistryKey::List) => {
+                        lines[1] = "> /mcp".into();
+                        (6, 1)
+                    }
+                    Some(RegistryKey::Enter) => {
+                        lines.push("MCP Servers".into());
+                        lines.push("Plugins (~/.gemini/config/plugins)".into());
+                        lines.extend(rows.iter().map(|s| s.to_string()));
+                        lines.push("Keyboard: ↑/↓ Navigate  enter Actions  esc Exit".into());
+                        (0, 5)
+                    }
+                    Some(RegistryKey::Close) => {
+                        restored += 1;
+                        (2, 1)
+                    }
+                    Some(RegistryKey::Clear) => panic!("cleared an open registry"),
+                };
+                Ok(InputScreen { lines, cursor: Some(cursor) })
+            },
+            |key| {
+                keys.push(key);
+                last_key.set(Some(key));
+                Ok(())
+            },
+            || clock.set(clock.get() + Duration::from_millis(50)),
+        )
+        .unwrap();
+        assert_eq!(got, expected);
+        assert_eq!(keys, [RegistryKey::List, RegistryKey::Enter, RegistryKey::Close]);
+        assert_eq!(restored, 2, "publish only after two empty composer frames");
+        clock.get() - start
+    }
+
+    const SENTRY: &str = "   ✓ sentry  [Authed]  Tools: add_issue_note, add_team_to_project, analyze_issue_with_seer, create_alert_rule, create_dashboard, +80 more";
+
+    #[test]
+    fn registry_accepts_agy_1_6_truncated_tools() {
+        registry_run(
+            &[">  ✓ mesimon  Tools: accept_plan, answer_agent, archive_ticket, ask_agent, ask_board, +23 more", SENTRY],
+            Publication::Ready,
+        );
+    }
+
+    #[test]
+    fn registry_closes_on_timeout() {
+        let elapsed = registry_run(&[">  mesimon  Initializing…", SENTRY], Publication::Unsent);
+        assert!(elapsed >= REGISTRY_WAIT);
+    }
+
+    #[test]
+    fn registry_requires_tools_on_the_checked_mesimon_row() {
+        registry_run(&[">  ✓ mesimon", SENTRY], Publication::Unsent);
+    }
+
+    #[test]
+    fn registry_closes_on_connection_failure() {
+        let elapsed =
+            registry_run(&[">  ✗ mesimon  Connection closed", SENTRY], Publication::Unsent);
+        assert!(elapsed < REGISTRY_WAIT);
+    }
+
+    #[test]
+    fn registry_requires_mesimon_even_when_sentry_is_connected() {
+        registry_run(&[SENTRY], Publication::Unsent);
+    }
+
+    #[test]
+    fn registry_accepts_full_tools() {
+        registry_run(&[">  ✓ mesimon  Tools: get_ticket, list_board"], Publication::Ready);
     }
 
     #[test]
