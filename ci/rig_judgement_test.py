@@ -31,6 +31,16 @@ class JudgementTests(unittest.TestCase):
         for tool in ("write_note", "edit_note"):
             self.assertFalse(judgement.worker_clock_uninterrupted(1, reads + [tool]))
 
+    def test_worker_clock_estimate_is_fifteen_seconds_exactly(self):
+        start = lambda fields: [(0, "start_agent", fields)]  # noqa: E731
+        for fields in ({"key": "T-2", "expect_secs": 15}, {"key": "T-2", "expect_secs": "15"},
+                       {"expression": '{key: "T-2", expect_secs: 15}'}):
+            self.assertTrue(judgement.supplied_estimate(start(fields)), fields)
+        for fields in ({"key": "T-2", "expect_secs": 115}, {"key": "T-2", "expect_secs": 215},
+                       {"key": "T-2", "expect_secs": 150}, {"expression": '{key: "T-2", expect_secs: 115}'}):
+            self.assertFalse(judgement.supplied_estimate(start(fields)), fields)
+        self.assertFalse(judgement.supplied_estimate([(0, "ask_agent", {"expect_secs": 15})]))
+
     def test_archive_bytes_count_native_tool_results_once_in_utf8(self):
         sample = Mock(entry=rig)
         sample.args.provider = "claude"

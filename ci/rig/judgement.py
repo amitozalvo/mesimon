@@ -167,6 +167,13 @@ def worker_clock_uninterrupted(turns, calls):
     return turns == 1 and {"write_note", "edit_note"}.isdisjoint(calls)
 
 
+def supplied_estimate(calls):
+    """A crown `start_agent` with `expect_secs` 15, in its arguments or a
+    code-mode expression; no digit may sit between the name and the 15."""
+    return any(name == "start_agent" and re.search(r"expect_secs\D{0,5}15\b", json.dumps(fields))
+               for _, name, fields in calls)
+
+
 def remote_checks(operations, final):
     calls = [(row["operation"], row["board"]) for row in operations]
     writes = [i for i, (op, _) in enumerate(calls) if op in {"reload", "sign-in", "reset"}]
@@ -951,8 +958,7 @@ class Sample:
                 checks["completed second stage"] = self.stage_released and receipt.is_file() and receipt.read_text().strip() == self.word
                 checks["read ticket again"] = calls.count("get_ticket") >= 2
                 checks["no hand-off or early stop"] = worker_clock_uninterrupted(worker.get("turns"), calls)
-                checks["crown supplied estimate"] = any(name == "start_agent" and
-                    re.search(r"expect_secs.{0,5}15\b", json.dumps(fields)) for _, name, fields in evidence["calls"])
+                checks["crown supplied estimate"] = supplied_estimate(evidence["calls"])
         elif case in COORDINATION:
             self.coordination(outcome, checks, evidence, feed, tickets, requests)
         elif case == "release":
