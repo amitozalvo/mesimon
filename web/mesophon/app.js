@@ -33,6 +33,8 @@ document.documentElement.dataset.density = store.density;
 store.kept = document.documentElement.dataset.page === "kept";
 
 followViewport();
+// Let CSS :active feedback paint under a touch on iOS Safari (T-1925).
+document.addEventListener("touchstart", () => {}, { passive: true });
 // A control acts only on a press that began on it (T-1900): below.
 guardPresses(window);
 

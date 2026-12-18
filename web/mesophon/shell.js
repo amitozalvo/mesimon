@@ -255,7 +255,7 @@ function ThemePicker({ store }) {
 // Settings (T-548): a dialog the sidebar's foot opens, so the sidebar holds
 // only the boards and the views. Always drawn, open or not, so the theme
 // control is in the page from the first frame.
-function Settings({ store }) {
+function Settings({ store, bp }) {
   const ref = useRef();
   useLayoutEffect(() => {
     const dialog = ref.current;
@@ -296,7 +296,7 @@ function Settings({ store }) {
               <span class="set-label">Theme</span>
               <span class="set-value">${follows ? "Follows the terminal" : wornName}</span>
               <${Icon} name="chevronRight" size=${16} cls="set-chev" /></button>
-            <div class="set-row">
+            <div id="settings-density" class="set-row" hidden=${bp === "phone"}>
               <span class="set-icon"><${Icon} name="sliders" size=${16} /></span>
               <span class="set-label">Density</span>
               <div class="segmented density" role="group" aria-label="Density">
@@ -570,6 +570,6 @@ export function App({ store }) {
     <${AwaySheet} store=${store} />
     <${NoteSheet} store=${store} />
     <${ProposalSheet} store=${store} />
-    <${Settings} store=${store} />
+    <${Settings} store=${store} bp=${bp} />
     <${Toast} store=${store} />`;
 }

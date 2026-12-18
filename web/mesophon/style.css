@@ -7473,7 +7473,259 @@ a.set-row {
 .proposal-line-note { margin: 18px 0 2px; color: var(--ink2); }
 .proposal-blocked { margin: 0 0 10px; color: var(--ink2); }
 
-/* ---- slice 17: phone chat tool lines (T-1926) ---- */
+/* ==== T-1890 slice 1: Phone: the new look on today's screens ================ */
+:root { --r-pill: 999px; --r-sheet: 28px; --r-box: 24px; --r-group: 20px; --r-card: 18px; --r-ctrl: 16px; }
+html { -webkit-tap-highlight-color: transparent; }
+/* Inline code and commands stay left-to-right; each markdown block picks its own paragraph direction. */
+code, kbd { direction: ltr; unicode-bidi: isolate; }
+.markdown :is(p, h4, .md-text) { unicode-bidi: plaintext; text-align: start; }
+.markdown-code, .need-code, .attention-code, #preview, #code, #keys-text, .md-raw { direction: ltr; }
+.md-d1 { padding-left: 0; padding-inline-start: 18px; }
+.md-d2 { padding-left: 0; padding-inline-start: 36px; }
+.md-d3 { padding-left: 0; padding-inline-start: 54px; }
+.md-quote { padding-left: 0; border-left: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--line2); }
+.crown-mark { margin-right: 0; margin-inline-end: 6px; }
+.chat-crowned, .chat-hand { padding-left: 0; border-left: 0; padding-inline-start: 11px; border-inline-start: 2px solid var(--line); }
+.chat-hand-up { border-inline-start-color: var(--attn); }
+.hand-receipt { padding-left: 0; border-left: 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--line2); }
+
+/* 44 px targets across every control, both axes. */
+.btn { min-height: 44px; min-width: 44px; padding: 0 18px; border-radius: var(--r-pill); }
+.decision-confirm-controls button { border-radius: 13px; }
+.btn-quiet { padding: 0 10px; }
+.bubble-actions .btn { min-height: 44px; }
+.toast-action { min-height: 44px; min-width: 44px; margin-block: -10px; }
+@media (min-width: 1101px) { .side-toggle { width: 44px; height: 44px; border-radius: var(--r-pill); } }
+.side-pick.side-title, .column-tab, .ticket-tabs button, .pill-button, .segmented.density button, .pane-name, .pane-next,
+.chat-run, .chat-hand-lower, .chat-said-act, .code-more, .need-more, .link-press, .decision-close, .choice span, .tag-chip {
+  min-width: 44px; min-height: 44px;
+}
+.choice input { width: 100%; height: 100%; }
+.composer .attach-press { z-index: 0; width: 44px; height: 44px; margin: calc((var(--pill) - 44px) / 2); }
+.composer .attach-press::before { z-index: -1; inset: calc((44px - var(--pill)) / 2); border: 0; background: var(--s2); }
+.note-pic-drop { z-index: 0; width: 44px; height: 44px; top: -16px; right: -16px; border: 0; background: transparent; }
+.note-pic-drop::before { content: ""; position: absolute; z-index: -1; inset: 10px; border-radius: 50%; background: var(--s2); }
+.note-pic-drop::after { content: none; }
+
+/* Surfaces and rounder shapes in place of thin lines. */
+.pill, .pill[data-link="live"] { height: 36px; padding: 0 13px; border-radius: var(--r-pill); background: var(--s1); color: var(--ink2); }
+.pill-compact .pill { width: 36px; padding: 0; }
+.need-actions, .attention-actions { margin-block: 0; gap: 8px; }
+.need-actions .btn, .attention-actions .btn, .need-actions .btn:not(.btn-attn):not(.btn-pri), .attention-actions .btn:not(.btn-attn) {
+  padding: 0 18px; border-radius: var(--r-pill); background: var(--s2); font-size: 0.9375rem;
+}
+.need-actions .btn:hover:not(:disabled), .attention-actions .btn:hover:not(:disabled) { background: var(--s3); }
+.need-actions .btn-attn, .attention-actions .btn-attn, .need-actions .btn-attn:hover:not(:disabled), .attention-actions .btn-attn:hover:not(:disabled) {
+  flex: 1 1 auto; background: var(--attn); color: var(--attn-ink);
+}
+.need-actions .btn-pri, .need-actions .btn-pri:hover:not(:disabled) { flex: 1 1 auto; background: var(--pri); color: var(--pri-ink); }
+.need-actions .btn::before, .attention-actions .btn::before { content: none; }
+.chat-hand-lower { border: 0; border-radius: var(--r-pill); background: var(--s2); padding: 0 18px; }
+.option, #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .option { border: 0; border-radius: var(--r-ctrl); background: var(--s2); padding: 9px 14px; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .option:hover:not(:disabled) { background: var(--s3); }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .option-picked { background: var(--s3); box-shadow: inset 0 0 0 2px var(--attn); }
+
+.ticket.card, .need { border-radius: var(--r-card); box-shadow: none; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets { gap: 16px; padding-inline: 16px; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets > :not(.group) { margin-inline: 0; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.group, .cards, .needs) { gap: var(--row-gap); }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .group-label { padding: 4px 4px 0; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card, .need) { border-radius: var(--r-card); background: var(--s1); }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card { padding: var(--card-pad); }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need { gap: 10px; padding: 12px 14px 13px 16px; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.cards, .needs) > * + * { border-top: 0; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card:hover { background: var(--s2); }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"] { background: var(--s1); }
+@media (min-width: 701px) {
+  #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"],
+  #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need:has(.need-open[aria-pressed="true"]) { background: var(--s2); }
+}
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card, .need)[data-tint]::after { inset: 0 auto 0 0; border-radius: 0; }
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need-open {
+  margin: -12px -14px 0 -16px; padding: 12px 14px 0 16px; border-radius: var(--r-card) var(--r-card) 0 0;
+}
+
+.column-tabs { gap: 6px; padding-bottom: 4px; border-bottom: 0; }
+.column-tab { padding: 0 14px; border-radius: var(--r-pill); background: var(--s1); color: var(--ink2); font-size: 0.75rem; box-shadow: none; }
+.column-tab[aria-pressed="true"] { background: var(--pri); color: var(--pri-ink); box-shadow: none; }
+.column-tab[aria-pressed="true"] .group-count { color: inherit; opacity: 1; }
+.add-to-column { min-height: 48px; padding: 10px 14px; border-radius: var(--r-card); border-width: 1px; color: var(--ink2); font-size: 0.9375rem; }
+
+.ticket-tabs { gap: 2px; padding: 0 10px 6px; border-bottom: 0; }
+.ticket-tabs button { padding: 0 12px; border-radius: var(--r-pill); color: var(--ink2); font-size: 0.9375rem; box-shadow: none; }
+.ticket-tabs button.on { background: var(--s2); color: var(--ink); font-weight: 500; box-shadow: none; }
+.tab-count, .ticket-tabs button.on .tab-count { color: var(--ink2); }
+
+.stopped-line, .stopping-line { border: 0; border-radius: var(--r-group); background: var(--s1); padding: 13px 14px; }
+.attention, .set-list, .summary-card, .details-facts { border-radius: var(--r-group); }
+.attention { box-shadow: none; }
+.note-rows { margin-inline: 0; border-radius: var(--r-group); background: var(--s1); overflow: hidden; }
+.note-row:hover { background: var(--s2); }
+#preview { border-radius: var(--r-card); }
+.keys-area, .composer-area, .compose-foot { border-top: 0; }
+.key { border: 0; border-radius: 14px; background: var(--s1); font-size: 0.875rem; }
+
+.chat-prompt, .bubble, .sent-bubble { border-radius: 22px; border-end-end-radius: 6px; }
+.chat-prompt { padding: 10px 15px; background: var(--s2); }
+.composer { border: 0; border-radius: var(--r-box); padding: 8px 10px 8px 14px; box-shadow: 0 0 0 1px var(--line); }
+.composer:focus-within { box-shadow: 0 0 0 1.5px var(--line2); }
+.composer[data-shell="true"], .composer[data-shell="true"]:focus-within { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--err) 70%, transparent); }
+.hand-bar { margin: -8px -10px 0 -14px; border-radius: calc(var(--r-box) - 1px) calc(var(--r-box) - 1px) 0 0; }
+.chip-pick, .hand-chip-pill { border: 0; background: var(--s2); }
+.chip-pick { color: var(--ink); }
+.chip-pick select { font-size: 0.875rem; background-image: linear-gradient(45deg, transparent 50%, var(--ink2) 50%), linear-gradient(135deg, var(--ink2) 50%, transparent 50%); }
+.tier-pick select { font-size: 0.8125rem; }
+.composer .hand-chip-quiet { color: var(--ink2); }
+
+.field input, .field textarea, .field select, .search input, .rename textarea { border: 0; border-radius: var(--r-ctrl); }
+.decision-confirm-controls .line-field, .hand-write textarea, .proposal-note-field textarea, .proposal-clarify textarea {
+  border: 0; border-radius: var(--r-ctrl); background: var(--s2); padding: 10px 14px;
+}
+:is(.field input, .field textarea, .rename textarea, .decision-confirm-controls .line-field, .hand-write textarea, .proposal-note-field textarea, .proposal-clarify textarea)::placeholder { color: var(--ink2); }
+:is(.field input, .field textarea, .search input, .rename textarea, .decision-confirm-controls .line-field, .hand-write textarea, .proposal-note-field textarea, .proposal-clarify textarea):focus {
+  outline: none; box-shadow: inset 0 0 0 1.5px var(--line2);
+}
+
+dialog.compose { background: var(--bg); border-radius: var(--r-box); }
+.settings-sheet .hop-icon { width: 40px; height: 40px; border-radius: 50%; background: var(--s1); }
+.segmented.density button, .set-danger .set-icon { color: var(--ink2); }
+.set-danger { color: var(--ink); }
+.theme-tile { border: 0; border-radius: var(--r-ctrl); background: var(--s1); }
+.theme-tile[aria-checked="true"] { box-shadow: inset 0 0 0 2px var(--ink); }
+input[type="checkbox"][role="switch"]::before { border: 0; background: var(--s3); }
+input[type="checkbox"][role="switch"]::after { background: var(--ink2); }
+input[type="checkbox"][role="switch"]:checked::before { background: var(--pri); }
+input[type="checkbox"][role="switch"]:checked::after { background: var(--pri-ink); }
+:is(dialog.compose, .details-pane) .choice-row { margin-block: 0; gap: 6px; }
+:is(dialog.compose, .details-pane) :is(.choice span, .tag-chip) { padding: 0 14px; border-radius: var(--r-pill); font-size: 0.75rem; }
+:is(dialog.compose, .details-pane) :is(.choice span, .tag-chip)::before { inset: 0; border: 0; border-radius: var(--r-pill); background: var(--s1); }
+
+/* Every press answers under the finger. Reduced motion disables transitions via the global rule above. */
+.btn, .send, .icon-btn, #board-menu, .pill, .attach-press, .chip-pick, .hand-chip, .needs-mark, .latest, .option, .add-to-column,
+.column-tab, .ticket-tabs button, #modes .mode, #modes .mode-disc, .key, .choice span, .tag-chip, .theme-tile,
+input[type="checkbox"][role="switch"], .segmented button, .code-copy, .note-pic-drop, .ticket.card, .need-open,
+button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, .note-row, .summary-box, .side-board, .side-pick,
+.chips-edit, .title-button, .pane-name, .pane-next, .chat-run, .chat-hand-lower, .chat-said-act, .code-more, .need-more,
+.link-press, .decision-radio, .decision-close, .proposal-group-head, .proposal-group-fold, .attach-item, .attach-pick,
+.note-pic-add, .hand-bar-main, .hand-bar-step, .hand-link a {
+  transition: transform 0.12s, background-color 0.15s, opacity 0.15s, box-shadow 0.15s, color 0.15s;
+}
+.btn:not(.btn-quiet):active:not(:disabled) { transform: scale(0.97); }
+.send:active:not(:disabled) { transform: scale(0.94); }
+#modes .mode-new:active:not(:disabled) .mode-disc { transform: scale(0.92); }
+.ticket.card:active:not(:disabled), .need-open:active:not(:disabled), button.sent-bubble:active:not(:disabled), button.needs-row:active:not(:disabled) { transform: scale(0.985); }
+.ticket.card:has(button:active) { transform: none; }
+.icon-btn:active:not(:disabled), #board-menu:active, .pill-button:active .pill, .attach-press:active:not(:disabled),
+.chip-pick:active:not(:has(:disabled)), .hand-chip:active, .needs-mark:active, .latest:active, .option:active:not(:disabled),
+.add-to-column:active:not(:disabled), .column-tab:active:not(:disabled), .ticket-tabs button:active:not(:disabled),
+#modes .mode:not(.mode-new):active:not(:disabled), .key:active:not(:disabled), .choice:active:not(:has(:disabled)) span,
+.tag-chip:active:not(:disabled), .theme-tile:active, input[type="checkbox"][role="switch"]:active, .segmented button:active,
+.code-copy:active, .note-pic-drop:active { translate: none; transform: scale(0.95); }
+.btn-quiet:active:not(:disabled), button.set-row:active, a.set-row:active, label.set-row:active, .note-row:active,
+.summary-box:active:not(:disabled), .side-board:active, .side-pick:active, .chips-edit:active, .title-button:active,
+.pane-name:active, .pane-next:active:not(:disabled), .chat-run:active, .chat-hand-lower:active:not(:disabled),
+.chat-said-act:active, .code-more:active, .need-more:active, .link-press:active:not(:disabled), .decision-radio:active,
+.decision-close:active, .proposal-group-head:active, .proposal-group-fold:active, .attach-item:active, .attach-pick:active,
+.note-pic-add:active, .hand-bar-main:active, .hand-bar-step:active:not(:disabled), .hand-link a:active { opacity: 0.55; }
+
+/* Phone: one density, larger type, and 320-wide fit. */
+@media (max-width: 700px) {
+  :root, :root[data-density="comfortable"] { --row-gap: 8px; --card-pad: 13px 14px 13px 16px; --title-size: 1.0625rem; --pill: 44px; --send: 44px; }
+  body { font-size: 1.0625rem; line-height: 1.47; }
+  #list-title { font-size: 1.5rem; line-height: 1.25; }
+  #selection { font-size: 1.0625rem; line-height: 1.3; }
+  #selection:has(.title-button) { display: flex; align-items: center; }
+  .detail-head .title-button.clamp { display: block; width: 100%; min-height: 44px; margin-block: -11px; padding-block: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pill, .pill[data-link="live"] { height: 44px; }
+  .pill-compact .pill { width: 44px; }
+  .ticket-title { font-size: 1.0625rem; line-height: 1.35; }
+  .headline, .need-question, .option-label { font-size: 0.9375rem; line-height: 1.4; }
+  .headline-step { font-size: 0.8125rem; }
+  .ticket-meta, .group-label, .set-head { font-size: 0.71875rem; letter-spacing: 0.07em; }
+  .chat-prompt, .chat-reply .markdown, .chat-hand-body, .note-pane-body .markdown, #prompt, .field input, .field textarea, .search input { font-size: 1.0625rem; line-height: 1.47; }
+  .chat-tool, .chat-doing, .chat-run, .hand-bar-main { font-size: 0.875rem; }
+  .btn { font-size: 1rem; }
+  .btn-quiet { font-size: 0.9375rem; }
+  .set-row { min-height: 52px; padding: 6px 14px; font-size: 1rem; }
+  .set-label small { font-size: 0.84375rem; }
+  .set-value { color: var(--ink2); font-size: 0.9375rem; }
+  dialog.compose { border-radius: var(--r-sheet) var(--r-sheet) 0 0; }
+  .detail-scroll:has(> .output:not([hidden])) { padding-bottom: 0; }
+  .chat { padding-inline: 16px; }
+  .composer { gap: 2px; padding: 6px; border-radius: 26px; }
+  #prompt { margin: -4px 0; padding: 10px 12px; }
+  .hand-bar { margin: -6px -6px 2px; border-radius: 25px 25px 0 0; }
+  .composer-bar { flex-wrap: wrap; }
+  @container (max-width: 345px) {
+    .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick { order: 9; flex: 1 1 100%; }
+    .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick select { width: 100%; max-width: none; }
+  }
+}
+@media (max-width: 360px) { .ticket-tabs { gap: 0; padding-inline: 8px; } .ticket-tabs button { padding-inline: 10px; font-size: 0.875rem; } }
+@media (max-width: 280px) { .pill, .pill[data-link="live"] { height: 34px; padding-inline: 9px; } .ticket-tabs { padding-inline: 4px; } .ticket-tabs button { min-width: 0; padding-inline: 6px; font-size: 0.75rem; } }
+/* ---- end slice 1 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 2: Phone Inbox: a sentence and surface cards ============ */
+
+/* ---- end slice 2 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 3: Phone header: the larger mascot and one connection chip */
+
+/* ---- end slice 3 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 4: Phone chat: the mascot's row with Stop =============== */
+
+/* ---- end slice 4 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 5: Phone hands: a hand is a card ======================== */
+
+/* ---- end slice 5 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 6: Phone hands: walk them from the mascot's row ========= */
+
+/* ---- end slice 6 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 7: Phone offline: said once, in the chip ================ */
+
+/* ---- end slice 7 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 8: Phone motion: screens slide ========================== */
+
+/* ---- end slice 8 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 9: Phone motion: tabs, columns and the moving marker ==== */
+
+/* ---- end slice 9 ---------------------------------------------------------- */
+
+/* ==== T-1890 slice 10: Phone motion: sheets, cards and rows ================ */
+
+/* ---- end slice 10 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 11: Phone: tab pill, round New ticket, Sent under Find == */
+
+/* ---- end slice 11 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 12: Phone New ticket: the full form in the new sheet ==== */
+
+/* ---- end slice 12 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 13: Phone Board: one card shape and the column rail ===== */
+
+/* ---- end slice 13 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 14: Phone ticket page: header, tabs, Details ============ */
+
+/* ---- end slice 14 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 15: Phone message box: chips, and Start on the title ==== */
+
+/* ---- end slice 15 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 16: Phone chat: one status under the bubble ============= */
+
+/* ---- end slice 16 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 17: Phone chat: tool lines read plainly ================= */
 .chat-run {
   min-width: 44px;
   min-height: 44px;
@@ -7518,3 +7770,20 @@ a.set-row {
     transition: none;
   }
 }
+/* ---- end slice 17 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 18: Phone hands: a crown's proposal answers in its card = */
+
+/* ---- end slice 18 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 19: Phone: the permission card, in the chat and on the Inbox */
+
+/* ---- end slice 19 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 20: Phone pairing: code first, progress, plain errors === */
+
+/* ---- end slice 20 --------------------------------------------------------- */
+
+/* ==== T-1890 slice 21: Phone: faster first open ============================ */
+
+/* ---- end slice 21 --------------------------------------------------------- */

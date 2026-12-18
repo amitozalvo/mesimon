@@ -7898,20 +7898,123 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       ) < 3,
     );
     if (size === "phone") {
-      const shortControls = await page.evaluate(() =>
-        [
-          ...document.querySelectorAll(
-            "button, input:not([type=checkbox]), textarea, select",
-          ),
-        ]
-          .filter(
-            (n) =>
-              n.getClientRects().length &&
-              n.getBoundingClientRect().height < 44,
-          )
-          .map((n) => n.id),
-      );
-      assert.deepEqual(shortControls, []);
+      // No browser tap highlight over a rounded control (T-1908), and every
+      // kind of press answers under the finger (T-1925, redesign slice 1).
+      if (engineName === "chromium") {
+        const tap = await page.evaluate(() =>
+          [...document.querySelectorAll("button, a[href], select, summary")]
+            .filter((b) => b.getClientRects().length)
+            .map((b) => getComputedStyle(b).webkitTapHighlightColor),
+        );
+        assert(tap.length > 0, "a control is drawn");
+        for (const c of tap)
+          assert(/rgba\(0, 0, 0, 0\)|transparent/.test(c), `tap highlight is transparent (${c})`);
+      }
+      const responds = async (selector, what) => {
+        const loc = page.locator(selector).first();
+        await loc.scrollIntoViewIfNeeded();
+        const box = await loc.boundingBox();
+        assert(box, `${what} (${selector}) is visible`);
+        const read = () =>
+          loc.evaluate((el) => {
+            const target = el.querySelector(".pill, .mode-disc") || el;
+            const s = getComputedStyle(target);
+            const es = getComputedStyle(el);
+            return { transform: s.transform, elTransform: es.transform, opacity: Number(s.opacity) * Number(es.opacity) };
+          });
+        const rest = await read();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        const held = await read();
+        await page.mouse.move(0, 0);
+        await page.mouse.up();
+        assert(
+          held.transform !== rest.transform || held.elTransform !== rest.elTransform || held.opacity < rest.opacity - 0.05,
+          `${what} (${selector}) responds to a press: rest=${JSON.stringify(rest)} held=${JSON.stringify(held)}`,
+        );
+      };
+      await responds('.need-actions .btn, #new-ticket-fab', "button");
+      await responds('.ticket.card[data-id="ticket-4"]', "ticket card");
+      await responds("#board-mode", "tab");
+      await responds("#link-pill", "connection chip");
+
+      // 44 px presses (height and width) and 320-wide fit on Inbox, Board and a ticket (T-1925).
+      const auditPhone = async (where, width, height) => {
+        await page.setViewportSize({ width, height });
+        await page.waitForTimeout(60);
+        const res = await page.evaluate(() => {
+          const small = [
+            ...document.querySelectorAll(
+              "button, a[href], input:not([type=hidden]), textarea, select, summary",
+            ),
+          ]
+            .filter((n) => {
+              if (!n.getClientRects().length || getComputedStyle(n).visibility === "hidden") return false;
+              const r = n.getBoundingClientRect();
+              return r.height < 43.5 || r.width < 43.5;
+            })
+            .map((n) => {
+              const r = n.getBoundingClientRect();
+              return `${n.id || n.className || n.tagName}(${Math.round(r.width)}x${Math.round(r.height)})`;
+            });
+          return {
+            small,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth,
+          };
+        });
+        assert.deepEqual(res.small, [], `${where} at ${width}x${height}: every control >= 44 px`);
+        assert(
+          res.scrollWidth <= res.innerWidth,
+          `${where} at ${width}x${height}: no sideways scroll (${res.scrollWidth} > ${res.innerWidth})`,
+        );
+      };
+      // One density on phones: toggling density leaves phone card title size unchanged.
+      const phoneTitlePx = () =>
+        page.locator('.ticket.card[data-id="ticket-4"] .ticket-title').evaluate((n) => parseFloat(getComputedStyle(n).fontSize));
+      const compactPx = await phoneTitlePx();
+      assert(compactPx >= 17, `phone card title uses larger type (${compactPx}px)`);
+      await page.evaluate(() => { document.documentElement.dataset.density = "comfortable"; });
+      assert.equal(await phoneTitlePx(), compactPx, "one density on phones");
+      await page.evaluate(() => { document.documentElement.dataset.density = "compact"; });
+
+      for (const [w, h] of [[393, 851], [320, 568]]) {
+        await mode("agents");
+        await auditPhone("Inbox", w, h);
+        await mode("board");
+        await auditPhone("Board", w, h);
+      }
+      await mode("agents");
+      await select(2);
+      for (const [w, h] of [[393, 851], [320, 568]]) {
+        await auditPhone("Ticket", w, h);
+      }
+      await responds("#attach", "composer chip");
+      await responds("#line-open, #card-line", "ticket line press");
+      // Hebrew reads right, mixed English paragraphs keep LTR order, and inline code stays isolated left-to-right.
+      const bidi = await page.evaluate(() => {
+        const probe = document.createElement("div");
+        probe.className = "markdown";
+        probe.setAttribute("dir", "auto");
+        probe.innerHTML = "<p>תתקן את הרמזים של <code>--help</code> ותבדוק.</p><p>Done, and the goldens are reminted.</p>";
+        document.body.append(probe);
+        const [p1, p2] = probe.querySelectorAll("p");
+        const c = probe.querySelector("code");
+        const attachBeforeZ = Number(getComputedStyle(document.querySelector("#attach"), "::before").zIndex);
+        const out = {
+          rootDir: getComputedStyle(probe).direction,
+          pBidi: getComputedStyle(p1).unicodeBidi,
+          p2Align: getComputedStyle(p2).textAlign,
+          codeDir: getComputedStyle(c).direction,
+          codeBidi: getComputedStyle(c).unicodeBidi,
+          attachBeforeZ,
+        };
+        probe.remove();
+        return out;
+      });
+      assert.deepEqual(bidi, { rootDir: "rtl", pBidi: "plaintext", p2Align: "start", codeDir: "ltr", codeBidi: "isolate", attachBeforeZ: -1 });
+      await page.setViewportSize(viewport);
+      await overview();
     }
     await select(2); // long title and 50-line output at every width/theme
     await page.locator("#prompt").fill("A comfortable composer");
@@ -8044,11 +8147,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       );
       const box = await page.locator("#send").boundingBox();
       assert(box.y >= 0 && box.y + box.height <= 500);
-      assert.equal(
+      assert(
         await page
           .locator("#prompt")
-          .evaluate((n) => getComputedStyle(n).fontSize),
-        "16px",
+          .evaluate((n) => parseFloat(getComputedStyle(n).fontSize) >= 16),
       );
       assert(box.height >= 44);
       await page.screenshot({
@@ -8078,8 +8180,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert.equal(await settings.locator("#about .hop").count(), 3);
     // Settings is rows (T-1208); the Theme row opens the picker's own
     // page, and its Back is the rows again.
-    for (const id of ["settings-theme", "density-compact", "alerts", "forget"])
+    for (const id of ["settings-theme", ...(size === "phone" ? [] : ["density-compact"]), "alerts", "forget"])
       assert(await settings.locator(`#${id}`).isVisible(), id);
+    if (size === "phone")
+      assert(!(await settings.locator("#density-compact").isVisible()), "density row is off on phones");
     assert(!(await settings.locator("#theme-follow").isVisible()), "the picker is its own page");
     await settings.locator("#settings-theme").click();
     assert.equal(await page.locator("#settings-heading").textContent(), "Theme");
@@ -8090,9 +8194,26 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await settings.locator("#settings-back").click();
     assert.equal(await page.locator("#settings-heading").textContent(), "Settings");
     assert(await settings.locator("#forget").isVisible());
-    if (size === "phone")
+    if (size === "phone") {
       assert.deepEqual(await settings.locator("button, input:not([type=checkbox])").evaluateAll((all) =>
-        all.filter((n) => n.getClientRects().length && n.getBoundingClientRect().height < 44).map((n) => n.id || n.textContent)), []);
+        all.filter((n) => {
+          if (!n.getClientRects().length) return false;
+          const r = n.getBoundingClientRect();
+          return r.height < 43.5 || r.width < 43.5;
+        }).map((n) => n.id || n.textContent)), []);
+      const rowLoc = settings.locator("#settings-theme");
+      const rowBox = await rowLoc.boundingBox();
+      const rowRest = await rowLoc.evaluate((el) => Number(getComputedStyle(el).opacity));
+      await page.mouse.move(rowBox.x + rowBox.width / 2, rowBox.y + rowBox.height / 2);
+      await page.mouse.down();
+      const rowHeld = await rowLoc.evaluate((el) => Number(getComputedStyle(el).opacity));
+      await page.mouse.move(0, 0);
+      await page.mouse.up();
+      assert(rowHeld < rowRest - 0.1, `Settings row responds to a press (${rowRest} -> ${rowHeld})`);
+      await page.setViewportSize({ width: 320, height: 568 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Settings fits at 320x568");
+      await page.setViewportSize(viewport);
+    }
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-settings.png`) });
     await page.keyboard.press("Escape");
     await settings.waitFor({ state: "hidden" });
@@ -9884,6 +10005,24 @@ async function layoutBatch1Flow(browser, engineName) {
     assert.equal(await page.locator(".line-tags .tags-more").textContent(), "+3 more");
     await page.setViewportSize({ width: 375, height: 667 });
 
+    // 320-wide and 44 px check on editable ticket (Chat, Terminal, Notes, Details) (T-1925).
+    for (const [w, h] of [[393, 851], [320, 568]]) {
+      await page.setViewportSize({ width: w, height: h });
+      const check320 = await page.evaluate(() => {
+        const small = [...document.querySelectorAll("button, a[href], input:not([type=hidden]), textarea, select")]
+          .filter((n) => {
+            if (!n.getClientRects().length || getComputedStyle(n).visibility === "hidden") return false;
+            const r = n.getBoundingClientRect();
+            return r.height < 43.5 || r.width < 43.5;
+          })
+          .map((n) => `${n.id || n.className}(${Math.round(n.getBoundingClientRect().width)}x${Math.round(n.getBoundingClientRect().height)})`);
+        return { small, scrollWidth: document.documentElement.scrollWidth, innerWidth };
+      });
+      assert.deepEqual(check320.small, [], `layout-batch1 ticket at ${w}x${h}: every control >= 44 px`);
+      assert(check320.scrollWidth <= check320.innerWidth, `layout-batch1 ticket at ${w}x${h}: no sideways scroll`);
+    }
+    await page.setViewportSize({ width: 375, height: 667 });
+
     // P3: PaneBar buttons >= 44px height.
     await page.locator("#tab-notes").click();
     await page.locator("#notes .note-row").first().click();
@@ -9897,6 +10036,30 @@ async function layoutBatch1Flow(browser, engineName) {
     // P4 + R5: Terminal tab .keys-prompt uses --ink3 when working and --attn only when needs-attention, with >= 4.5:1 AA contrast across all 15 themes.
     await page.locator("#tab-terminal").click();
     await page.locator(".keys-prompt").waitFor({ state: "visible" });
+    for (const sel of ["#keys-send", '.key[data-key="escape"]']) {
+      const loc = page.locator(sel);
+      const box = await loc.boundingBox();
+      const rest = await loc.evaluate((el) => getComputedStyle(el).transform);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      const held = await loc.evaluate((el) => getComputedStyle(el).transform);
+      await page.mouse.move(0, 0);
+      await page.mouse.up();
+      assert.notEqual(held, rest, `${sel} responds to a press`);
+    }
+    for (const [w, h] of [[393, 851], [320, 568]]) {
+      await page.setViewportSize({ width: w, height: h });
+      const termFit = await page.evaluate(() => ({
+        small: [...document.querySelectorAll(".keys-area button, .keys-area input")]
+          .filter((n) => n.getClientRects().length && (n.getBoundingClientRect().height < 43.5 || n.getBoundingClientRect().width < 43.5))
+          .map((n) => n.id || n.className),
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth,
+      }));
+      assert.deepEqual(termFit.small, [], `Terminal keys >= 44 px at ${w}x${h}`);
+      assert(termFit.scrollWidth <= termFit.innerWidth, `Terminal fits at ${w}x${h}`);
+    }
+    await page.setViewportSize({ width: 375, height: 667 });
     const themeCheck = await page.evaluate(async () => {
       const { THEMES } = await import("./themes.js");
       const parseRgb = (s) => {
