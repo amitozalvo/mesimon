@@ -14,6 +14,31 @@ import { RECENT_MS, omittedWords, needsYou } from "./board.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const lastSeen = (board) => (board?.receivedAt ? clock(board.receivedAt) : "");
+const phoneMedia = () => globalThis.matchMedia?.("(max-width: 700px)");
+function usePhone() {
+  const [phone, setPhone] = useState(() => !!phoneMedia()?.matches);
+  useLayoutEffect(() => {
+    const m = phoneMedia(), sync = () => m && setPhone(m.matches);
+    sync();
+    m?.addEventListener("change", sync);
+    return () => m?.removeEventListener("change", sync);
+  }, []);
+  return phone;
+}
+const COUNT_WORDS = ["Nothing", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
+export function needsSentence(count) {
+  if (!count) return "Nothing needs you";
+  return count === 1 ? "One thing needs you" : `${COUNT_WORDS[count] || count} things need you`;
+}
+const HAND_WORDS = { decision: "Decision", question: "Question", step: "Step", notice: "Notice", proposal: "Setup change", plain: "Hand" };
+export function inboxHandKind(ticket) {
+  const open = ticket?.person_hands?.filter((h) => h.waits);
+  const count = open?.length || (ticket?.hand ? 1 + (ticket.hand.more || 0) : 0);
+  if (count > 1) return { text: `${count} hands`, many: true };
+  if (!count) return null;
+  const first = open?.[0];
+  return { text: first?.row?.setup || first?.setup ? "Setup change" : HAND_WORDS[first?.kind] || "Hand", many: false };
+}
 // How long ago `at` was, by the host's clock, in the board's short words. A
 // remembered board says none: it is not now.
 export function ageWords(board, at) {
@@ -59,7 +84,7 @@ function CrownWord({ board, ticket }) {
 // the crown's ink (T-623), as the TUI's card draws its holder.
 export function CrownMark({ ticket, size }) {
   if (!ticket?.crown) return null;
-  return html`<${Icon} name="crown" size=${size} width=${2.2} cls="crown-mark" /><span class="sr-only">Wears the crown: </span>`;
+  return html`<${Icon} name="crown" size=${size} width=${2.2} cls="crown-mark" /><span class="sr-only" dir="ltr">Wears the crown: </span>`;
 }
 
 // A worktree's state as the TUI's card marks it (T-642): one character
@@ -184,9 +209,31 @@ function StateMark({ ticket, board }) {
   const state = ticket.agent?.state;
   if (state === "needs attention") return html`<span class="title-glyph"><span class="mark mark-attn" aria-hidden="true"></span></span>`;
   if (state === "starting" || state === "working" || state === "stopping") return html`<span class="title-glyph"><${Icon} name="spinner" size=${15} width=${2.4} cls="spin mark-icon" /></span>`;
-  if (board.stoppedNow(ticket)) return html`<span class="title-glyph"><span class="mark mark-stopped" aria-hidden="true"></span><span class="sr-only">stopped: </span></span>`;
+  if (board.stoppedNow(ticket)) return html`<span class="title-glyph"><span class="mark mark-stopped" aria-hidden="true"></span><span class="sr-only" dir="ltr">stopped: </span></span>`;
   if (!ticket.agent) return null;
   return html`<span class="title-glyph"><span class=${`mark ${state === "sleeping" || state === "exited" ? "mark-asleep" : "mark-idle"}`} aria-hidden="true"></span></span>`;
+}
+
+function InboxMark({ ticket, board }) {
+  const agent = ticket.agent;
+  const state = agent?.state;
+  const working = state === "starting" || state === "working" || state === "stopping";
+  const wakeOnly = ticket.crown_wake_notice && !ticket.hand && state !== "needs attention";
+  if (board.stoppedNow(ticket))
+    return html`<span class="inbox-mark mark-stopped"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6v12M15 6v12" /></svg><span class="sr-only" dir="ltr">stopped: </span></span>`;
+  if (ticket.hand)
+    return html`<span class="inbox-mark mark-attn" aria-hidden="true"><${Icon} name="hand" size=${16} width=${1.8} /></span>`;
+  if (agent?.permission || agent?.trust || agent?.permission_omitted || agent?.permission_refusal)
+    return html`<span class="inbox-mark mark-attn" aria-hidden="true"><${Icon} name="shield" size=${16} width=${1.8} /></span>`;
+  if (state === "needs attention" || (ticket.crown_wake_notice && !working))
+    return html`<span class="inbox-mark mark-attn" aria-hidden="true"><${Icon} name=${wakeOnly ? "crown" : "hand"} size=${16} width=${1.8} /></span>`;
+  if (working)
+    return html`<span class="inbox-mark mark-work" aria-hidden="true"><${Icon} name="spinner" size=${15} width=${2.2} cls="spin" /></span>`;
+  if (!agent)
+    return html`<span class="inbox-mark" aria-hidden="true"><${Icon} name="file" size=${16} width=${1.8} /></span>`;
+  if (state === "sleeping")
+    return html`<span class="inbox-mark mark-asleep" aria-hidden="true"><${Icon} name="moon" size=${15} width=${1.8} /></span>`;
+  return html`<span class="inbox-mark mark-idle" aria-hidden="true"><${Icon} name="check" size=${16} width=${1.8} /></span>`;
 }
 
 // Why an agent's process ended (T-1208), in the card's words.
@@ -224,9 +271,39 @@ const tintOf = (ticket) => ticket.tags?.[0]?.tint;
 // crown's word has no line of its own (T-886). Each word keeps to one line:
 // a line too narrow sends a whole word to the next. An archived ticket
 // (T-665) says so where its column would be.
-function Face({ store, ticket, board, column, archived }) {
+function InboxMeta({ store, ticket, board, column, archived, cls = "" }) {
+  const tags = ticket.tags || [];
+  const showCrown = !ticket.crown && crownTouch(board, ticket);
+  return html`<span class=${`ticket-meta${cls ? ` ${cls}` : ""}`}><span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} />${(column || archived) && html`<span aria-hidden="true">·</span><span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}</span>`}${showCrown && html`<span aria-hidden="true">·</span><${CrownWord} board=${board} ticket=${ticket} />`}${tags.map((t) => html`<span aria-hidden="true">·</span><span class="tag" key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>`;
+}
+
+function Face({ store, ticket, board, column, archived, inbox = false, showMeta = true, sub = false }) {
   const agent = ticket.agent;
   const since = stateAge(board, agent);
+  if (inbox) {
+    const kind = inboxHandKind(ticket);
+    const state = agent?.state;
+    const hasHeadline = !!(state === "stopping" || agent?.startup_notice || agent?.said || agent?.doing);
+    const quietSub = !agent
+      ? "No agent yet"
+      : !hasHeadline && !needsYou(ticket)
+        ? state === "sleeping"
+          ? "Asleep"
+          : state === "idle" || state === "exited"
+            ? "Idle"
+            : ""
+        : "";
+    return html`<span class="face">
+      <span class=${`ticket-title${ticket.crown ? " crowned" : ""}`} dir="auto"><${CrownMark} ticket=${ticket} size=${15} />${ticket.title}</span>
+      <span class="card-corner">${kind
+        ? html`<span class=${`card-kind${kind.many ? " card-hand-more" : ""}`}>${kind.text}</span>`
+        : html`<${WorktreeMark} ticket=${ticket} />${!sub && since && html`<span class="card-age">${since}</span>`}`}</span>
+      ${ticket.hand?.reason && html`<span class="card-hand" dir="auto"><span class="card-hand-text">${ticket.hand.reason}</span></span>`}
+      ${!ticket.hand && ticket.crown_wake_notice && html`<span class="card-hand"><span class="card-hand-text">${ticket.crown_wake_notice}</span></span>`}
+      ${!ticket.hand && !ticket.crown_wake_notice && !sub && (hasHeadline ? html`<${Headline} agent=${agent} />` : quietSub && html`<span class="inbox-sub">${quietSub}</span>`)}
+      ${showMeta && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${column} archived=${archived} />`}
+    </span>`;
+  }
   const tagged = ticket.tags?.length > 0;
   const showCrown = !ticket.crown && crownTouch(board, ticket);
   const meta = html`<span class="ticket-meta">${showCrown && html`<${CrownWord} board=${board} ticket=${ticket} /><span aria-hidden="true">·</span>`}${(column || archived) && html`<span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}<span aria-hidden="true">·</span></span>`}<span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} /></span>`;
@@ -242,7 +319,7 @@ function Face({ store, ticket, board, column, archived }) {
 
 // On a desktop's Board a card drags (T-530): `drag` is its column's drop
 // state, absent where nothing drags.
-function Card({ store, ticket, board, column, drag, onBoard }) {
+function Card({ store, ticket, board, column, drag, onBoard, inbox = false }) {
   const needs = needsYou(ticket);
   const cls = `ticket card${needs ? " card-attn" : ""}${drag?.before === ticket.id ? " drop-before" : ""}`;
   return html`<button data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-press="open" type="button" class=${cls} data-id=${ticket.id} data-tint=${tintOf(ticket)}
@@ -257,7 +334,8 @@ function Card({ store, ticket, board, column, drag, onBoard }) {
       dragged = undefined;
       drag.end();
     })}>
-    <${Face} store=${store} ticket=${ticket} board=${board} column=${column} />
+    ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
+    <${Face} store=${store} ticket=${ticket} board=${board} column=${column} inbox=${inbox} />
     ${onBoard && store.live && !board.cached && ticket.work_notice && html`<span class="work-notice">${ticket.work_notice}</span>`}
     ${onBoard && store.live && !board.cached && !ticket.work_notice && ticket.repeated_asks && html`
       <span class="repeated-asks">${ticket.repeated_asks.count} asks<span class="ask-span"> · ${Math.floor(ticket.repeated_asks.minutes / 60)}h</span>${ticket.repeated_asks.cost && html`<span class="ask-cost"> · ~${ticket.repeated_asks.cost}</span>`}</span>`}
@@ -274,7 +352,7 @@ function Ghost({ store, item, column }) {
 
 // A needs-you card is a card that answers what it can in place; the rest
 // opens the ticket.
-function NeedCard({ store, ticket, board, live }) {
+function NeedCard({ store, ticket, board, live, inbox = false }) {
   const pressed = ticket.id === board.selected;
   // A ticket can need you for its hand alone (T-1598), with no agent at all.
   const agent = ticket.agent || {};
@@ -292,13 +370,19 @@ function NeedCard({ store, ticket, board, live }) {
   const asked = permission ? requestFields(permission) : undefined;
   const whole = !!asked && asked.command !== undefined && asked.fields.every((f) => f.name === "description");
   const more = asked && !whole ? asked.fields.length : 0;
-  return html`<article class="need" data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-tint=${tintOf(ticket)}>
+  const hasBody = !!(permission || trust || question || agent.permission_refusal || agent.pane_review || agent.dialog_omitted);
+  const hasActions = !live
+    ? !wakeOnly
+    : !!(permission || trust || dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted);
+  const rich = inbox && (hasBody || hasActions || !!entry?.delivery);
+  return html`<article class=${`need${rich ? " need-rich" : ""}`} data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-tint=${tintOf(ticket)}>
     <button data-press="open" type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(pressed)}
       onClick=${() => store.select(ticket.id)}>
-      <${Face} store=${store} ticket=${ticket} board=${board} column=${true} />
+      ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
+      <${Face} store=${store} ticket=${ticket} board=${board} column=${true} inbox=${inbox} showMeta=${!rich} sub=${inbox && hasBody} />
     </button>
     ${permission && html`<div class="need-body" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
-      <p class="need-line"><${Icon} name="shield" size=${15} cls="attn-ink" /><span>Wants to use ${permission.tool}</span></p>
+      <p class="need-line">${!inbox && html`<${Icon} name="shield" size=${15} cls="attn-ink" />`}<span>${inbox ? `Permission · wants to use ${permission.tool}` : `Wants to use ${permission.tool}`}</span></p>
       ${whole
         ? html`<${RequestFields} permission=${permission} cls="need-code" />`
         : html`${asked.command !== undefined && html`<${CodeBox} key=${`${permission.request}:command`} cls="need-code" text=${asked.command} what="command" />`}
@@ -306,7 +390,7 @@ function NeedCard({ store, ticket, board, live }) {
             <span>${asked.command !== undefined ? `${more} more ${more === 1 ? "field" : "fields"}` : `${more} ${more === 1 ? "field" : "fields"}`} · open the ticket to read ${more === 1 ? "it" : "them"}</span></button>`}
     </div>`}
     ${trust && html`<div class="need-body" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}>
-      <p class="need-line"><${Icon} name="shield" size=${15} cls="attn-ink" /><span>Asks to trust this folder before it starts</span></p>
+      <p class="need-line">${!inbox && html`<${Icon} name="shield" size=${15} cls="attn-ink" />`}<span>Asks to trust this folder before it starts</span></p>
       ${trust.folder && html`<${CodeBox} key=${trust.request} cls="need-code" text=${trust.folder} what="folder" />`}
     </div>`}
     ${question && html`<div class="need-body" data-acts-on=${JSON.stringify(["dialog", ticket.id, dialog.request])}>
@@ -337,30 +421,33 @@ function NeedCard({ store, ticket, board, live }) {
           ? html`<div class="need-actions"><button data-press="review" type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
           : null}
     ${entry?.delivery && html`<p class="need-delivery" role="status">${tick && html`<${Tick} state=${tick} />`}<span>${entry.delivery}</span></p>`}
+    ${rich && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${true} cls="need-meta" />`}
   </article>`;
 }
 
 // An agent whose process ended unasked (T-1208): its conversation is kept,
 // and Resume takes it up again from here. Start fresh begins a new one.
-function StoppedCard({ store, ticket, board, live }) {
+function StoppedCard({ store, ticket, board, live, inbox = false }) {
   const waiting = startWaiting(store.startOf(ticket));
   const out = loggedOut(ticket.agent);
   const status = store.toast?.inline === ticket.id ? store.toast.text : "";
-  return html`<article class="need stopped" data-acts-on=${JSON.stringify(["stopped", ticket.id, ticket.agent.session])} data-tint=${tintOf(ticket)}>
+  return html`<article class=${`need stopped${inbox ? " need-rich" : ""}`} data-acts-on=${JSON.stringify(["stopped", ticket.id, ticket.agent.session])} data-tint=${tintOf(ticket)}>
     <button data-press="open" type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(ticket.id === board.selected)}
       onClick=${() => store.select(ticket.id)}>
-      <${Face} store=${store} ticket=${ticket} board=${board} column=${true} />
+      ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
+      <${Face} store=${store} ticket=${ticket} board=${board} column=${true} inbox=${inbox} showMeta=${!inbox} sub=${inbox} />
     </button>
     <div class="need-body"><p class="need-line stopped-message">
       <span aria-hidden=${!!status}>${stoppedWhen(board, ticket.agent)} · ${out ? "log in at your terminal first, then Resume" : "its conversation is kept"}</span>
       <span role="status" title=${status}>${status}</span>
     </p></div>
     <div class="need-actions">
-      <button data-press="resume" type="button" class=${`btn${out ? "" : " btn-pri"} resume-agent`} disabled=${!live || !store.canResume || waiting}
-        onClick=${() => store.resumeAgent(ticket.id)}><${Icon} name="play" size=${14} /><span>Resume</span></button>
-      <button data-press="fresh" type="button" class="btn fresh-agent" disabled=${!live || !store.canStart || waiting}
-        onClick=${() => store.openStart(ticket.id)}>Start fresh</button>
+      <button data-press="resume" type="button" class=${`btn${inbox || out ? "" : " btn-pri"} resume-agent`} disabled=${!live || !store.canResume || waiting}
+        onClick=${() => store.resumeAgent(ticket.id)}><${Icon} name="play" size=${inbox ? 16 : 14} /><span>Resume</span></button>
+      ${!inbox && html`<button data-press="fresh" type="button" class="btn fresh-agent" disabled=${!live || !store.canStart || waiting}
+        onClick=${() => store.openStart(ticket.id)}>Start fresh</button>`}
     </div>
+    ${inbox && html`<${InboxMeta} store=${store} ticket=${ticket} board=${board} column=${true} cls="need-meta" />`}
   </article>`;
 }
 
@@ -413,8 +500,31 @@ function NoTickets({ store }) {
 }
 
 export function NowList({ store, board, live }) {
+  const phone = usePhone();
   const { needs, stopped, working, idle, created } = board.sections();
   const empty = !needs.length && !stopped.length && !working.length && !idle.length && !created.length;
+  if (phone) {
+    return html`
+      <h2 class="inbox-sentence">${needsSentence(needs.length)}</h2>
+      ${needs.length > 0 && html`<div class="needs inbox-brief">${needs.map((t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${true} />`)}</div>`}
+      <${Waiting} store=${store} />
+      ${working.length > 0 && html`<${Group} label="Working" count=${working.length}>
+        <div class="cards">${working.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
+      </${Group}>`}
+      ${stopped.length > 0 && html`<${Group} label="Stopped" count=${stopped.length}>
+        <div class="needs">${stopped.map((t) => html`<${StoppedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${true} />`)}</div>
+      </${Group}>`}
+      ${idle.length > 0 && html`<${Group} label="Idle" count=${idle.length}>
+        <div class="cards">${idle.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
+      </${Group}>`}
+      ${created.length > 0 && html`<${Group} label="Recently created" count=${created.length}>
+        <div class="cards">${created.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
+      </${Group}>`}
+      ${empty && (!board.search && !board.tickets.length
+        ? html`<${NoTickets} store=${store} />`
+        : html`<p class="empty">${board.search ? "No tickets match your search." : "Nothing in the last hour. Open Board to see every ticket."}</p>`)}
+    `;
+  }
   return html`
     <${Waiting} store=${store} />
     ${needs.length > 0 && html`<${Group} label="Needs you" count=${needs.length} attn=${true}>

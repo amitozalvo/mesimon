@@ -10672,3 +10672,41 @@ for (const kind of ["permission", "dialog"]) test("submission: only a matching t
   tap(choice);
   assert.equal(count(), 2);
 });
+
+test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several and >12 items (T-1939)", async () => {
+  const { inboxHandKind, needsSentence } = await import("./lists.js");
+  assert.equal(needsSentence(0), "Nothing needs you");
+  assert.equal(needsSentence(1), "One thing needs you");
+  assert.equal(needsSentence(2), "Two things need you");
+  assert.equal(needsSentence(4), "Four things need you");
+  assert.equal(needsSentence(12), "Twelve things need you");
+  assert.equal(needsSentence(13), "13 things need you");
+
+  assert.equal(inboxHandKind({}), null);
+  assert.deepEqual(inboxHandKind({ hand: { reason: "Plain", more: 0 } }), { text: "Hand", many: false });
+  assert.deepEqual(inboxHandKind({ hand: { reason: "Two", more: 1 } }), { text: "2 hands", many: true });
+  assert.deepEqual(
+    inboxHandKind({
+      hand: { reason: "Three", more: 2 },
+      person_hands: [
+        { id: "h1", kind: "decision", waits: true },
+        { id: "h2", kind: "decision", waits: true },
+        { id: "h3", kind: "plain", waits: true },
+        { id: "h0", kind: "step", waits: false },
+      ],
+    }),
+    { text: "3 hands", many: true },
+  );
+  assert.deepEqual(
+    inboxHandKind({ person_hands: [{ id: "h1", kind: "step", waits: true }] }),
+    { text: "Step", many: false },
+  );
+  assert.deepEqual(
+    inboxHandKind({ person_hands: [{ id: "h1", kind: "decision", waits: true }] }),
+    { text: "Decision", many: false },
+  );
+  assert.deepEqual(
+    inboxHandKind({ person_hands: [{ id: "h1", kind: "plain", setup: true, waits: true }] }),
+    { text: "Setup change", many: false },
+  );
+});

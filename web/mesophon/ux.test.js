@@ -3526,7 +3526,7 @@ async function crownFlow(browser, engineName, size, viewport) {
       t.hand = { reason: "Which branch?", more: 1 };
       fixture.update();
     });
-    await until(page, () => document.querySelector(".need .card-hand-more")?.textContent.trim() === "+1");
+    await until(page, (want) => document.querySelector(".need .card-hand-more")?.textContent.trim() === want, size === "phone" ? "2 hands" : "+1");
     assert.equal(await need.locator(".card-hand-text").textContent(), "Which branch?");
     assert.equal(await page.locator(".needs .ticket").count(), 1);
     await page.evaluate(() => { delete fixture.tickets[0].hand; fixture.update(); });
@@ -9023,8 +9023,14 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.update();
     });
     await page.locator(`${card("ticket-4")} .mark-idle`).waitFor();
-    assert.deepEqual(await glyphs("ticket-new"), [], "a busy shell is no work of the agent's");
-    assert.deepEqual(await glyphs("ticket-4"), [[true, "mark-idle"]]);
+    if (size === "phone") {
+      assert.equal(await page.locator(`${card("ticket-new")} .inbox-mark`).count(), 1, "agentless phone Inbox card wears the file mark");
+      assert.equal(await page.locator(`${card("ticket-4")} .inbox-mark.mark-idle`).count(), 1);
+      assert.equal(await page.locator("#tickets .title-glyph").count(), 0, "phone Inbox uses leading surface marks");
+    } else {
+      assert.deepEqual(await glyphs("ticket-new"), [], "a busy shell is no work of the agent's");
+      assert.deepEqual(await glyphs("ticket-4"), [[true, "mark-idle"]]);
+    }
     assert.equal(await page.locator(".shell-mark").count(), 0);
     await page.evaluate(() => {
       delete fixture.tickets[4].shell;
@@ -9032,13 +9038,26 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.update();
     });
     await until(page, () => !document.querySelector('.ticket[data-id="ticket-new"]'));
-    // A ticket is one card in Now and on the Board (T-533): its tags
-    // show in both, a needs-you card wears the same face, and Now adds
-    // only the column, which the Board says by where the card stands.
+    // A ticket is one card in Now and on the Board (T-533) on desktop and
+    // tablet; on phone Inbox (T-1939, slice 2) key, column and tag sit in one
+    // bottom line while Board cards await slice 13.
     assert.equal(await page.locator('.ticket[data-id="ticket-0"] .tag').textContent(), "BUG");
-    assert.equal(await page.locator('.ticket[data-id="ticket-0"] .ticket-meta').textContent(), "IN PROGRESS·T-0");
+    assert.equal(
+      await page.locator('.ticket[data-id="ticket-0"] .ticket-meta').textContent(),
+      size === "phone" ? "T-0·IN PROGRESS·BUG" : "IN PROGRESS·T-0",
+    );
     assert.equal(await page.locator('.need .ticket[data-id="ticket-1"] .tag').textContent(), "FEATURE");
+    if (size === "phone") {
+      assert.equal(await page.locator('.need .ticket[data-id="ticket-1"] .ticket-meta').textContent(), "T-1·TODO·FEATURE");
+    }
     assert.equal(await page.locator('.need .ticket[data-id="ticket-1"] .mark-attn').count(), 1);
+    // Needs-you cards have a raised surface with no coloured edge on every
+    // screen size; Board cards keep their tag edge until slice 13 (T-1939).
+    const needEdge = await page.locator('.need:has(.ticket[data-id="ticket-1"])').evaluate((el) => ({
+      after: getComputedStyle(el, "::after").content,
+      shadow: getComputedStyle(el).boxShadow,
+    }));
+    assert.deepEqual(needEdge, { after: "none", shadow: "none" });
     // No word on a card breaks across lines (T-855): the tags, the
     // crown's word, the column, the key and the corner each keep to
     // one, on a card that carries all of them at once, and the key's
@@ -9086,7 +9105,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     const inNow = await anatomy();
     await mode("board");
     if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
-    assert.deepEqual(await anatomy(), inNow);
+    const onBoard = await anatomy();
+    if (size === "phone") {
+      assert(inNow.includes("inbox-mark mark-work") && !inNow.includes("card-line"), `phone Inbox anatomy: ${JSON.stringify(inNow)}`);
+      assert(!onBoard.includes("inbox-mark mark-work") && onBoard.includes("card-line"), `phone Board anatomy unchanged until slice 13: ${JSON.stringify(onBoard)}`);
+    } else {
+      assert.deepEqual(onBoard, inNow);
+    }
     // The quiet statistic belongs only to the live Board card.
     const askLine = page.locator('#tickets .ticket[data-id="ticket-0"] .repeated-asks');
     await page.evaluate(() => {
@@ -9202,9 +9227,14 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.equal(await pressed(), "TODO", "no column before the first");
       await swipe(-120);
       await until(page, () => document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "IN PROGRESS");
-      assert.deepEqual(await anatomy(), inNow);
+      assert.deepEqual(await anatomy(), onBoard);
     }
     assert.equal(await page.locator('.ticket[data-id="ticket-0"] .ticket-meta').textContent(), "T-0");
+    assert.notEqual(
+      await page.locator('.ticket.card[data-id="ticket-0"]').evaluate((el) => getComputedStyle(el, "::after").content),
+      "none",
+      "Board card neighbour keeps its tag edge until slice 13",
+    );
     assert.equal(await page.locator('.ticket[data-id="ticket-6"] .mark-idle').count(), 1);
     assert.equal(await page.locator('.ticket[data-id="ticket-6"] .card-age').textContent(), "2h");
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-board.png`) });
@@ -9760,6 +9790,277 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.deepEqual(bidi, { rootDir: "rtl", pBidi: "plaintext", p2Align: "start", codeDir: "ltr", codeBidi: "isolate", attachBeforeZ: -1 });
       await page.setViewportSize(viewport);
       await overview();
+
+      // Slice 2 (T-1939): Phone Inbox sentence heading, raised needs-you surface
+      // without coloured edges, unified KEY · COLUMN · TAG line, "N hands" and
+      // single-hand kind labels, Hebrew RTL title alignment, and Stopped Resume.
+      const savedInbox = await page.evaluate(() => ({
+        tickets: structuredClone(fixture.tickets),
+        features: [...fixture.features],
+        resumes: [...fixture.resumes],
+      }));
+      await page.evaluate(() => {
+        if (!fixture.features.includes("resume")) fixture.features.push("resume");
+        fixture.resumes.length = 0;
+        window.s2BaseSnapshot = fixture.snapshot;
+        fixture.snapshot = () => ({
+          ...window.s2BaseSnapshot.call(fixture),
+          columns: ["TODO", "IN PROGRESS", "REVIEW", "CROWN WORK", "DONE"],
+        });
+        const now = Date.now();
+        fixture.tickets = [
+          {
+            id: "t12",
+            key: "T-12",
+            title: "Add a --version flag",
+            column: "TODO",
+            tags: [{ group: 1, name: "FEATURE", tint: 6 }],
+            agent: { session: "s-t12", provider: "claude", state: "idle", since: now - 120000, promptable: true },
+            hand: { reason: "Should --version print the commit too?", more: 2 },
+            person_hands: [
+              { id: "h1", kind: "decision", waits: true },
+              { id: "h2", kind: "decision", waits: true },
+              { id: "h5", kind: "plain", waits: true },
+            ],
+          },
+          {
+            id: "t11",
+            key: "T-11",
+            title: "Publish the docs package",
+            column: "IN PROGRESS",
+            tags: [{ group: 1, name: "CHANGE", tint: 5 }],
+            agent: { session: "s-t11", provider: "codex", state: "idle", since: now - 180000, promptable: true },
+            hand: { reason: "Sign in to npm on your computer", more: 0 },
+            person_hands: [{ id: "h3", kind: "step", waits: true }],
+          },
+          {
+            id: "t2",
+            key: "T-2",
+            title: "Run this board",
+            column: "CROWN WORK",
+            crown: true,
+            tags: [],
+            agent: { session: "s-t2", provider: "claude", state: "idle", since: now - 240000, promptable: true },
+            hand: { reason: "Add a tag: QA", more: 0 },
+            person_hands: [{ id: "h4", kind: "proposal", setup: true, waits: true }],
+          },
+          {
+            id: "t5",
+            key: "T-5",
+            title: "Bump the minimum Rust version",
+            column: "IN PROGRESS",
+            tags: [{ group: 1, name: "MAINTENANCE", tint: 3 }],
+            agent: {
+              session: "s-t5",
+              provider: "claude",
+              state: "needs attention",
+              since: now - 60000,
+              promptable: true,
+              permission: {
+                request: "perm-t5",
+                tool: "Bash",
+                input: { command: "cargo update -p syn --precise 2.0.87" },
+                expires_at: now + 600000,
+              },
+            },
+          },
+          {
+            id: "t9",
+            key: "T-9",
+            title: "Export the stats table as CSV",
+            column: "IN PROGRESS",
+            tags: [{ group: 1, name: "BUG", tint: 0 }],
+            agent: { session: "s-t9", provider: "claude", state: "working", since: now - 300000, doing: "Running the tests", promptable: true },
+          },
+          {
+            id: "t7",
+            key: "T-7",
+            title: "סוגריים הפוכים במקלדת עברית",
+            column: "REVIEW",
+            tags: [{ group: 1, name: "BUG", tint: 0 }],
+            agent: null,
+            stopped: { session: "s-t7", provider: "claude", state: "exited", promptable: false, since: now - 1500000, exit: { reason: "crashed", at: now - 1500000 } },
+          },
+          {
+            id: "t8",
+            key: "T-8",
+            title: "Keep quiet idle row",
+            column: "REVIEW",
+            tags: [{ group: 1, name: "CHANGE", tint: 5 }],
+            agent: { session: "s-t8", provider: "claude", state: "idle", since: now - 600000, promptable: true },
+          },
+          {
+            id: "t14",
+            key: "T-14",
+            title: "Write the release notes",
+            column: "TODO",
+            tags: [{ group: 1, name: "CHANGE", tint: 5 }],
+            agent: null,
+            created: now - 300000,
+          },
+        ];
+        fixture.channel().close();
+      });
+      await until(page, () => document.querySelector(".inbox-sentence")?.textContent === "Four things need you");
+      for (const [w, h] of [[393, 851], [320, 568]]) {
+        await auditPhone("Inbox slice 2 full", w, h);
+        const s2 = await page.evaluate(() => {
+          const brief = document.querySelector("#tickets .inbox-brief");
+          const s1 = getComputedStyle(document.documentElement).getPropertyValue("--s1").trim();
+          const probe = document.createElement("div");
+          probe.style.background = s1;
+          document.body.append(probe);
+          const s1Rgb = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          const needs = [...brief.querySelectorAll(":scope > .need")];
+          const groups = [...document.querySelectorAll("#tickets .group .group-label > span:first-child")].map((n) => n.textContent);
+          const countRects = [...document.querySelectorAll("#tickets .group .group-count")].map((n) => {
+            const r = n.getBoundingClientRect();
+            return [Math.round(r.width), Math.round(r.height)];
+          });
+          const cardOf = (id) => document.querySelector(`.ticket[data-id="${id}"]`)?.closest(".need") || document.querySelector(`.ticket[data-id="${id}"]`);
+          const metaOf = (id) => cardOf(id)?.querySelector(".ticket-meta")?.textContent;
+          const kindOf = (id) => cardOf(id)?.querySelector(".card-kind")?.textContent || "";
+          const t12Title = document.querySelector('.ticket[data-id="t12"] .ticket-title').getBoundingClientRect();
+          const t12Kind = document.querySelector('.ticket[data-id="t12"] .card-kind.card-hand-more').getBoundingClientRect();
+          const t5Acts = cardOf("t5").querySelector(".need-actions").getBoundingClientRect();
+          const t5Meta = cardOf("t5").querySelector(".need-meta").getBoundingClientRect();
+          const t7Acts = cardOf("t7").querySelector(".need-actions").getBoundingClientRect();
+          const t7Meta = cardOf("t7").querySelector(".need-meta").getBoundingClientRect();
+          const textBox = (id) => {
+            const title = document.querySelector(`.ticket[data-id="${id}"] .ticket-title`);
+            const box = title.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(title.lastChild);
+            const tr = range.getBoundingClientRect();
+            return { dir: getComputedStyle(title).direction, leftGap: tr.left - box.left, rightGap: box.right - tr.right };
+          };
+          return {
+            toolsH: Math.round(document.querySelector("#work-list .list-tools").getBoundingClientRect().height),
+            needsGroupLabels: [...document.querySelectorAll("#tickets .group-label")].filter((n) => /needs you/i.test(n.textContent)).length,
+            briefBgMatchesS1: getComputedStyle(brief).backgroundColor === s1Rgb,
+            briefRadius: getComputedStyle(brief).borderRadius,
+            needAfters: needs.map((n) => getComputedStyle(n, "::after").content),
+            needBorders: needs.map((n) => Math.round(parseFloat(getComputedStyle(n).borderTopWidth))),
+            tagBefores: [...document.querySelectorAll("#tickets .tag")].map((t) => getComputedStyle(t, "::before").content),
+            groups,
+            countRects,
+            kinds: [kindOf("t12"), kindOf("t11"), kindOf("t2"), kindOf("t5")],
+            t12KindBesideTitle: t12Kind.top < t12Title.bottom && t12Kind.left >= t12Title.right - 2,
+            metas: [metaOf("t12"), metaOf("t11"), metaOf("t2"), metaOf("t5"), metaOf("t9"), metaOf("t7"), metaOf("t8"), metaOf("t14")],
+            t2CornerMeta: document.querySelector('.ticket[data-id="t2"] .card-corner .ticket-meta') !== null,
+            t5Line: cardOf("t5").querySelector(".need-line").textContent,
+            t5MetaBelowActions: t5Meta.top >= t5Acts.bottom - 1,
+            t7MetaBelowActions: t7Meta.top >= t7Acts.bottom - 1,
+            t7FreshCount: cardOf("t7").querySelectorAll(".fresh-agent").length,
+            t7ResumeGrow: getComputedStyle(cardOf("t7").querySelector(".resume-agent")).flexGrow,
+            t8Sub: cardOf("t8").querySelector(".inbox-sub")?.textContent,
+            t14Sub: cardOf("t14").querySelector(".inbox-sub")?.textContent,
+            t14SubBelowTitle:
+              cardOf("t14").querySelector(".inbox-sub").getBoundingClientRect().top >=
+              cardOf("t14").querySelector(".ticket-title").getBoundingClientRect().bottom - 1,
+            t7AgeCount: cardOf("t7").querySelectorAll(".card-age").length,
+            hebrew: textBox("t7"),
+            english: textBox("t9"),
+          };
+        });
+        assert.equal(s2.toolsH, 0, `${w}x${h}: list-tools collapses when live single-host`);
+        assert.equal(s2.needsGroupLabels, 0, `${w}x${h}: sentence replaces Needs you group label`);
+        assert(s2.briefBgMatchesS1 && s2.briefRadius === "22px", `${w}x${h}: raised needs-you surface`);
+        assert.deepEqual(s2.needAfters, ["none", "none", "none", "none"], `${w}x${h}: no coloured edge on needs-you cards`);
+        assert.deepEqual(s2.needBorders, [0, 1, 1, 1], `${w}x${h}: hairline divider only between stacked needs-you cards`);
+        assert(s2.tagBefores.every((c) => c === "none"), `${w}x${h}: no tag colour dot on phone Inbox`);
+        assert.deepEqual(s2.groups, ["Working", "Stopped", "Idle", "Recently created"]);
+        assert(s2.countRects.every(([cw, ch]) => cw <= 1 && ch <= 1), `${w}x${h}: group counts hidden visually`);
+        assert.deepEqual(s2.kinds, ["3 hands", "Step", "Setup change", ""]);
+        assert(s2.t12KindBesideTitle, `${w}x${h}: "3 hands" stays on row 1 beside title`);
+        assert.deepEqual(s2.metas, [
+          "T-12·TODO·FEATURE",
+          "T-11·IN PROGRESS·CHANGE",
+          "T-2·CROWN WORK",
+          "T-5·IN PROGRESS·MAINTENANCE",
+          "T-9·IN PROGRESS·BUG",
+          "T-7·REVIEW·BUG",
+          "T-8·REVIEW·CHANGE",
+          "T-14·TODO·CHANGE",
+        ]);
+        assert.equal(s2.t2CornerMeta, false, `${w}x${h}: untagged card puts key and column in bottom meta, never corner`);
+        assert.equal(s2.t5Line, "Permission · wants to use Bash");
+        assert(s2.t5MetaBelowActions && s2.t7MetaBelowActions, `${w}x${h}: rich card meta sits below actions`);
+        assert.equal(s2.t7FreshCount, 0, `${w}x${h}: Stopped Inbox card shows Resume alone`);
+        assert.equal(s2.t7ResumeGrow, "0", `${w}x${h}: Stopped Resume pill is sized to its label`);
+        assert.equal(s2.t8Sub, "Idle");
+        assert.equal(s2.t14Sub, "No agent yet");
+        assert(s2.t14SubBelowTitle, `${w}x${h}: quiet subtitle sits on row 2 below title`);
+        assert.equal(s2.t7AgeCount, 0, `${w}x${h}: Stopped card omits duplicate corner age above stoppedWhen`);
+        assert(s2.hebrew.dir === "rtl" && s2.hebrew.rightGap <= 4, `${w}x${h}: Hebrew title reads right (${JSON.stringify(s2.hebrew)})`);
+        assert(s2.english.dir === "ltr" && s2.english.leftGap <= 4, `${w}x${h}: English neighbour reads left (${JSON.stringify(s2.english)})`);
+        await page.evaluate(() => { document.querySelector("#tickets").scrollTop = 0; });
+        assert.deepEqual(
+          await hitIssues(['.ticket[data-id="t12"]', '.ticket[data-id="t11"]', '.ticket[data-id="t2"]']),
+          [],
+          `${w}x${h}: top Phone Inbox cards >= 44x44 and hit-owned`,
+        );
+        await page.locator('.need:has(.ticket[data-id="t5"])').scrollIntoViewIfNeeded();
+        assert.deepEqual(
+          await hitIssues(['.ticket[data-id="t5"]', '.need:has(.ticket[data-id="t5"]) .need-actions .btn']),
+          [],
+          `${w}x${h}: permission Phone Inbox card and buttons >= 44x44 and hit-owned`,
+        );
+        await page.locator(".need.stopped").scrollIntoViewIfNeeded();
+        assert.deepEqual(
+          await hitIssues(['.ticket[data-id="t7"]', '.need.stopped .resume-agent']),
+          [],
+          `${w}x${h}: Stopped Phone Inbox card and Resume >= 44x44 and hit-owned`,
+        );
+        await page.locator('.ticket[data-id="t14"]').scrollIntoViewIfNeeded();
+        assert.deepEqual(
+          await hitIssues(['.ticket[data-id="t14"]']),
+          [],
+          `${w}x${h}: bottom Phone Inbox card >= 44x44 and hit-owned`,
+        );
+        await page.evaluate(() => { document.querySelector("#tickets").scrollTop = 0; });
+      }
+      // Resume on the Stopped Inbox card sends resume for that session.
+      await page.locator('.need.stopped:has(.ticket[data-id="t7"]) .resume-agent').click();
+      await until(page, () => fixture.resumes.length === 1);
+      assert.deepEqual(await page.evaluate(() => fixture.resumes[0]), { op: "resume", ticket: "t7", session: "s-t7" });
+      // Singular ("One thing needs you") and zero/empty ("Nothing needs you") neighbours.
+      await page.evaluate(() => {
+        fixture.tickets = [fixture.tickets[1], fixture.tickets[4]];
+        fixture.update();
+      });
+      await until(page, () => document.querySelector(".inbox-sentence")?.textContent === "One thing needs you");
+      assert.equal(
+        await page.locator("#tickets .inbox-brief > .need").evaluate((n) => Math.round(parseFloat(getComputedStyle(n).borderTopWidth))),
+        0,
+        "single needs-you card has no top divider",
+      );
+      await page.evaluate(() => {
+        fixture.tickets = [fixture.tickets[1]];
+        fixture.update();
+      });
+      await until(page, () => document.querySelector(".inbox-sentence")?.textContent === "Nothing needs you");
+      assert.equal(await page.locator("#tickets .inbox-brief").count(), 0);
+      await page.evaluate(() => {
+        fixture.tickets = [{ id: "old", key: "T-1", title: "Older idle", column: "DONE", agent: { session: "s-old", provider: "claude", state: "idle", since: Date.now() - 7200000, promptable: true } }];
+        fixture.update();
+      });
+      await until(page, () => /Nothing in the last hour/.test(document.querySelector("#tickets")?.textContent || ""));
+      assert.equal(await page.locator(".inbox-sentence").textContent(), "Nothing needs you");
+      for (const [w, h] of [[393, 851], [320, 568]]) await auditPhone("Inbox slice 2 empty", w, h);
+
+      // Restore original navigation fixture before continuing.
+      await page.evaluate((saved) => {
+        fixture.snapshot = window.s2BaseSnapshot;
+        delete window.s2BaseSnapshot;
+        fixture.tickets = saved.tickets;
+        fixture.features = saved.features;
+        fixture.resumes = saved.resumes;
+        fixture.channel().close();
+      }, savedInbox);
+      await page.setViewportSize(viewport);
+      await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     }
     await select(2); // long title and 50-line output at every width/theme
     await page.locator("#prompt").fill("A comfortable composer");
@@ -9875,8 +10176,18 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           // The chip (keyboard up) on the composer's ground, open and quiet.
           '<div class="composer" id="p-composer"><div class="composer-bar"><button class="hand-chip" id="p-chip"><span class="hand-chip-pill">1/3</span></button>' +
           '<button class="hand-chip hand-chip-quiet" id="p-chip-quiet"><span class="hand-chip-pill">1/3</span></button></div></div>' +
-          '<div class="note-rows"><button class="note-row" id="p-note-rest"><span class="note-row-by">you · 2h</span><span class="note-row-pics">1 picture</span></button></div>';
+          '<div class="note-rows"><button class="note-row" id="p-note-rest"><span class="note-row-by">you · 2h</span><span class="note-row-pics">1 picture</span></button></div>' +
+          '<h2 class="inbox-sentence" id="p-inbox-sentence">Four things need you</h2>';
         document.body.append(probe);
+        let inboxProbe = null;
+        if (!hasSidebarList) {
+          inboxProbe = document.createElement("div");
+          inboxProbe.className = "ticket card";
+          inboxProbe.innerHTML =
+            '<span class="inbox-mark mark-attn" id="p-mark-attn">!</span><span class="inbox-mark" id="p-mark-rest">✓</span>' +
+            '<span class="card-kind" id="p-card-kind">3 hands</span><span class="inbox-sub" id="p-inbox-sub">No agent yet</span>';
+          document.querySelector("#tickets").append(inboxProbe);
+        }
         const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), row = probe.querySelector("#p-need-row");
         const composer = probe.querySelector("#p-composer"), noteRest = probe.querySelector("#p-note-rest");
         if (matchMedia("(max-width: 700px)").matches) {
@@ -9885,7 +10196,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           livePairs.push([running.querySelector(".agent-activity"), running], [running.querySelector("time"), running],
             [stop, stop], [off, off], [probe.querySelector(".agent-row:not(.running) .agent-activity"), document.body]);
         }
-        const drawn = [
+        const pairs = [
           ...livePairs,
           [probe.querySelector(".option-desc"), probe.querySelector(".option")],
           [probe.querySelector(".chat-edge"), document.body],
@@ -9903,11 +10214,22 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           [probe.querySelector("#p-chip-quiet"), composer],
           [noteRest.querySelector(".note-row-by"), probe.querySelector(".note-rows")],
           [noteRest.querySelector(".note-row-pics"), probe.querySelector(".note-rows")],
-        ].map(([text, ground]) => {
+        ];
+        if (inboxProbe) {
+          pairs.push(
+            [probe.querySelector("#p-inbox-sentence"), document.body],
+            [inboxProbe.querySelector("#p-mark-attn"), inboxProbe.querySelector("#p-mark-attn")],
+            [inboxProbe.querySelector("#p-mark-rest"), inboxProbe.querySelector("#p-mark-rest")],
+            [inboxProbe.querySelector("#p-card-kind"), inboxProbe],
+            [inboxProbe.querySelector("#p-inbox-sub"), inboxProbe],
+          );
+        }
+        const drawn = pairs.map(([text, ground]) => {
           const x = rgb(getComputedStyle(text).color),
             y = rgb(getComputedStyle(ground).backgroundColor);
           return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
         });
+        inboxProbe?.remove();
         probe.remove();
         return [...tokens, ...drawn];
       }, size !== "phone");

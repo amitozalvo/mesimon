@@ -66562,3 +66562,46 @@ The walker still meets and scores the login screen, then runs `ci/newuser/rig si
   `mac-codex-only` went to a working Codex (folder and hook trust, then a test run it asked to
   approve). After stop, both runs held no token, no 20-character end of one, and no account
   email. `linux` signin (a file piped into the container, which `stop` removes) was not walked.
+  declined) or waiting, or stranded with no recovery offered. A stranded ask's Lower is
+  admitted while the page shows Cancel, Edit or Resend instead, and never offered on the
+  older page.
+**Still to come:** S2 the rule and the asks table on the phone allowlist and the
+`person_hands` writers, S3 proposals, S4 the board and the decision hand for the cells where
+a surface and its writer disagree today.
+## Phone Inbox: a sentence and surface cards (T-1939, 2026-12-18)
+
+Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the Inbox):
+
+- **Changed (`web/mesophon/lists.js`, `web/mesophon/style.css` inside slice 2's marked block; 175
+  net product lines, 193 insertions / 18 deletions).** Removed coloured `[data-tint]::after` edges
+  and `box-shadow` from `.need` across all breakpoints while keeping Board `.ticket.card` tag edges
+  until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in `NowList`), Phone Inbox opens
+  with a sentence heading (`needsSentence`: `"Nothing needs you"`, `"One thing needs you"`, `"Four
+  things need you"`, etc.), stacks needs-you cards inside a single raised `.inbox-brief` surface
+  (`--s1`, `22px` radius, `1px` `--line` dividers), draws `28×28` `.inbox-mark` state circles
+  (amber hand/shield/crown, calm spinner, stopped pause bars, file mark for agentless cards, moon,
+  idle check), shows `"N hands"` or single-hand kind words (`"Step"`, `"Setup change"`,
+  `"Decision"`, `"Question"`, `"Notice"`, `"Hand"`) via `inboxHandKind` on row 1 col 2 even at
+  `320px` (overriding `@container (max-width: 300px)`), places a unified uppercase mono
+  `KEY · COLUMN · TAG` line (`InboxMeta`) at the bottom of every card (below inline actions on
+  permission/dialog/trust `NeedCard`s and `StoppedCard`), keeps `Waiting` → `Working` → `Stopped`
+  (with label-sized `Resume`) → `Idle` → `Recently created`, and adds `dir="ltr"` to `.sr-only`
+  prefixes in `CrownMark` and `StateMark` so `dir="auto"` aligns Hebrew titles right-to-left.
+  Desktop and tablet take the surface `.need` look and keep their layout unchanged.
+- **Refuted.** Single-line `text-overflow: ellipsis` on `.ticket-meta`: in Blink LayoutNG,
+  ellipsizing an inline `.tag` mid-word splits its text node across two `DOMRect`s (failing the
+  `T-886` whole-word invariant) and clips tags (`FEAT…`) at `320px`; `display: flex; flex-wrap:
+  wrap` with `white-space: nowrap` children fits on one line at `393px` and wraps whole tokens at
+  `320px`. Also refuted `display: none` on `#list-title`, `#count`, and `.group-count` (kept as
+  `1×1` sr-only so screen readers and existing `#list-title` / `#count` queries work, while
+  preserving `.chip-quiet` `"As of …"` and `#host-chips` when present), and refuted showing a
+  duplicate `.card-age` corner badge on `StoppedCard` / rich `NeedCard`s where it squeezed Hebrew
+  titles off one line at `320×568`.
+- **Verified.** Unit test (`state.test.js` 356/356 + `assets.test.js`) and `ux.test.js` checks
+  failed first on `main`; `navigation`, `batch`, `hands`, `start`, and `crown` passed across
+  Chromium and WebKit on `phone`, `tablet`, and `desktop` (15-theme contrast sweep on every cell;
+  desktop and tablet unchanged = neighbour proof), plus `layout-batch1` and standalone `decision`
+  reruns on Chromium and WebKit phone (named reruns: an initial 6-cell `ux.test.js` run hit a
+  `tablet`/`desktop` phone-only contrast-probe guard bug that was fixed, and `phone` `decision`
+  `editorStillWalk` `281.5` vs `282.5`, which passed standalone on both engines); side-by-side Walk
+  frames posted against `redesign-v2b` at `393×851` and `320×568` (`review-artifacts/T-1939/`).
