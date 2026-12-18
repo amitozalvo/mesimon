@@ -5,6 +5,7 @@
 use super::answers::{error, normal_why};
 use super::{Daemon, Principal, Response};
 use mesimon_core::person_hand::{AskSpec, HandEdit, OpenHand, DETAIL_MAX_BYTES};
+use mesimon_core::text::{scrub_lines, scrub_text};
 use sha2::{Digest, Sha256};
 use ulid::Ulid;
 
@@ -50,12 +51,12 @@ pub(in crate::server) fn validate(edit: &HandEdit, ask: Option<&AskSpec>) -> Res
         if c.contains(['\n', '\r']) {
             return Err("command is one line: the person copies and runs it whole".into());
         }
-        if mesimon_core::text::scrub_text(c) != c {
+        if scrub_text(c) != c {
             return Err("command needs readable text: no control characters".into());
         }
     }
     if let Some(d) = detail {
-        if mesimon_core::text::scrub_lines(d) != d {
+        if scrub_lines(d) != d {
             return Err("detail needs readable text: line breaks, no other controls".into());
         }
     }
@@ -97,7 +98,8 @@ pub(in crate::server) fn same(hand: &OpenHand, edit: &HandEdit) -> bool {
         && hand.command == edit.command.as_deref().unwrap_or_default()
 }
 
-/// One version of one hand as the person reads it.
+/// One version of one hand as the person reads it, every word scrubbed on
+/// the way out as every drawn word is (`hand_text`).
 pub(in crate::server) struct HandText {
     pub revision: u64,
     pub why: String,
@@ -135,17 +137,16 @@ impl Daemon {
         };
         Ok(HandText {
             revision,
-            why: version.ask.as_ref().map(|a| a.why.clone()).unwrap_or_default(),
-            detail: version.detail.clone(),
-            command: version.command.clone(),
+            why: version.ask.as_ref().map_or_else(String::new, |a| scrub_lines(&a.why)),
+            detail: scrub_lines(&version.detail),
+            command: scrub_text(&version.command),
             detail_bytes: version.detail_bytes,
             kept: version.detail_bytes == 0 || version.has_detail(),
         })
     }
 
-    /// `ReadHandText`: the open hand's words for this terminal. Scrubbed on
-    /// the way out as every drawn word is; the board draws through
-    /// `scrub_cells` besides.
+    /// `ReadHandText`: the open hand's words for this terminal, scrubbed by
+    /// `hand_text`; the board draws through `scrub_cells` besides.
     pub(in crate::server) fn read_hand_text(
         &self,
         by: &Principal,
@@ -158,9 +159,9 @@ impl Daemon {
                 ticket,
                 hand: hand.to_string(),
                 revision: t.revision,
-                why: mesimon_core::text::scrub_lines(&t.why),
-                detail: mesimon_core::text::scrub_lines(&t.detail),
-                command: mesimon_core::text::scrub_text(&t.command),
+                why: t.why,
+                detail: t.detail,
+                command: t.command,
                 detail_bytes: t.detail_bytes,
                 kept: t.kept,
             },

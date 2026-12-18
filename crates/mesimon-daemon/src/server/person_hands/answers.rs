@@ -56,6 +56,15 @@ fn valid_words(words: &str, max: usize) -> bool {
     !words.trim().is_empty() && words.len() <= max && mesimon_core::text::scrub_text(words) == words
 }
 
+/// An answer's note, on a hand's answer and on a proposal's Approve or
+/// Reject alike: one readable line of at most `ANSWER_NOTE_MAX_BYTES`.
+/// `scrub_text` already refuses every control, a line feed included; the
+/// Unicode line and paragraph separators are refused besides.
+pub(in crate::server) fn note_line(n: &str) -> bool {
+    valid_words(n, mesimon_core::person_hand::ANSWER_NOTE_MAX_BYTES)
+        && !n.contains(['\u{2028}', '\u{2029}'])
+}
+
 /// An ask's `why` may span lines (T-1786): Markdown the ticket page draws
 /// folded. Every other control still refuses, never deleted in silence.
 fn valid_lines(words: &str, max: usize) -> bool {
@@ -654,10 +663,7 @@ impl Daemon {
                 (None, ..) | (Some(_), "answer", "decision") | (Some(_), "done", "step") => {}
                 _ => return error("a note goes only with a chosen option or a step report"),
             }
-            if a.note.as_deref().is_some_and(|n| {
-                !valid_words(n, mesimon_core::person_hand::ANSWER_NOTE_MAX_BYTES)
-                    || n.contains(['\n', '\u{2028}', '\u{2029}'])
-            }) {
+            if a.note.as_deref().is_some_and(|n| !note_line(n)) {
                 return error("a note is one readable line");
             }
             if command_input(&a.text) {

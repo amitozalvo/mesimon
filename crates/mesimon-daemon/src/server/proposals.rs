@@ -9,7 +9,7 @@
 //! and writes it only if all of it stands, each write checked, before the
 //! crown is told through the hand's ordinary answer road.
 
-use super::person_hands::answers::{error, revise};
+use super::person_hands::answers::{error, note_line, revise};
 use super::*;
 use crate::store::proposals::{self as files, Outcome, PreImage, ProposalFile};
 use mesimon_core::command::{AgentCrownDocView, CrownScope};
@@ -720,15 +720,7 @@ impl Daemon {
     fn note_ok(note: &Option<String>) -> Result<Option<String>, String> {
         match note.as_deref().map(str::trim) {
             None | Some("") => Ok(None),
-            Some(n)
-                if n.len() <= mesimon_core::person_hand::ANSWER_NOTE_MAX_BYTES
-                    && !n.contains('\n')
-                    && !n.chars().any(char::is_control)
-                    && !n.contains(['\u{2028}', '\u{2029}'])
-                    && mesimon_core::text::scrub_text(n) == n =>
-            {
-                Ok(Some(n.to_string()))
-            }
+            Some(n) if note_line(n) => Ok(Some(n.to_string())),
             Some(_) => Err("a note is one readable line".into()),
         }
     }
@@ -1037,17 +1029,15 @@ impl Daemon {
             // What landed is the proposal's from now on (T-1836): the next
             // press finds it already so, Undo and Reject put it back. The
             // save ahead claimed the whole press; this narrows it.
-            {
-                let mut all = earlier;
-                all.extend(landed);
-                all.sort_unstable();
-                all.dedup();
-                file.outcome = None;
-                file.pre.retain(|x| all.contains(&x.change));
-                file.proposal.landed = all;
-                if let Err(e) = files::write(&self.paths, &file) {
-                    self.journal.line(&format!("proposal's partial write not recorded: {e:#}"));
-                }
+            let mut all = earlier;
+            all.extend(landed);
+            all.sort_unstable();
+            all.dedup();
+            file.outcome = None;
+            file.pre.retain(|x| all.contains(&x.change));
+            file.proposal.landed = all;
+            if let Err(e) = files::write(&self.paths, &file) {
+                self.journal.line(&format!("proposal's partial write not recorded: {e:#}"));
             }
             return error(message);
         }
