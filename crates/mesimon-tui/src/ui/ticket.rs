@@ -343,7 +343,8 @@ fn rise(f: &mut Frame, app: &App, shot: &ratatui::buffer::Buffer, e: f32) {
     if e >= 0.5 {
         copy_row(buf, area.y, area.y);
     }
-    let last = (top..foot).rev().find(|&y| (area.x..area.right()).any(|x| shot[(x, y)].symbol() != " "));
+    let last =
+        (top..foot).rev().find(|&y| (area.x..area.right()).any(|x| shot[(x, y)].symbol() != " "));
     for y in top..=last.unwrap_or(top) {
         if y + dy < foot {
             copy_row(buf, y, y + dy);
@@ -1279,9 +1280,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         // rail scrolled to it, so its detail is in view however many ask.
         let step_aside = {
             let detailed = asked.as_ref().is_some_and(|h| {
-                app.sheet_hand().is_some_and(|(s, o)| {
-                    s.id == h.id && crate::app::hand_texts::has_detail(o)
-                })
+                app.sheet_hand()
+                    .is_some_and(|(s, o)| s.id == h.id && crate::app::hand_texts::has_detail(o))
             });
             let rows = if detailed { 1 } else { app.visit_hands(ticket_id).len() as u16 };
             rail_h.saturating_sub(2 + rows).max(NARROW_PREVIEW_ROWS.min(rail_h))
@@ -4247,10 +4247,7 @@ const NARROW_PREVIEW_ROWS: u16 = 6;
 
 /// A typed hand's parts where this computer cannot show its detail
 /// (T-1884): its row says so in place of `+ detail ∙ tab more`.
-fn gone_parts(
-    app: &App,
-    h: &crate::transcript::PersonHand,
-) -> Option<crate::transcript::AskParts> {
+fn gone_parts(app: &App, h: &crate::transcript::PersonHand) -> Option<crate::transcript::AskParts> {
     let p = h.parts.as_ref().filter(|p| p.detail > 0)?;
     let gone = app.detail_gone(app.ticket_page()?, &h.id)?;
     Some(crate::transcript::AskParts { gone: Some(gone), ..p.clone() })
@@ -4277,12 +4274,14 @@ fn narrow_hand_preview(
     let mut out = narrow_heading(&app.theme, room);
     // Let a growing answer note borrow the heading gap before it pushes
     // the other choices off the short page. Detail and proposals own their windows.
-    if out.len() == 2 && app.sheet_hand().is_some_and(|(s, h)| {
-        s.note_edit.is_some()
-            && s.change.is_none()
-            && !answers::whole_open(s, h)
-            && answers::sheet_lines(app, &s.id, width) + 3 > room - out.len()
-    }) {
+    if out.len() == 2
+        && app.sheet_hand().is_some_and(|(s, h)| {
+            s.note_edit.is_some()
+                && s.change.is_none()
+                && !answers::whole_open(s, h)
+                && answers::sheet_lines(app, &s.id, width) + 3 > room - out.len()
+        })
+    {
         out.pop();
     }
     let heading_gap = out.len() == 2;
@@ -4549,14 +4548,17 @@ fn hand_fold(
         return Some(hand_words::Fold::Reason);
     }
     // Open with its detail, or folding back (T-1884): the why whole, its
-    // detail scrolling under the head where the room is short.
-    if answers::opens_whole(app, &h.id, width)
+    // detail scrolling under the head where the room is short. Its sheet's
+    // rows are laid at most once for both questions.
+    let laid = std::cell::OnceCell::new();
+    let below = || *laid.get_or_init(|| answers::sheet_lines(app, &h.id, width));
+    if answers::opens_whole(app, &h.id, &below)
         || app.hand_folding().is_some_and(|(id, _)| id == h.id)
     {
         return Some(hand_words::Fold::Whole);
     }
     let fixed = hand_words::fixed_rows(parts, main);
-    let below = answers::sheet_lines(app, &h.id, width);
+    let below = below();
     Some(hand_words::Fold::Open(hand_words::fit(app.answers.room.get(), fixed, below)))
 }
 

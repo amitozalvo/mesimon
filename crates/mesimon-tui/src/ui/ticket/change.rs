@@ -18,14 +18,6 @@ pub(super) struct Laid {
     pub focus: Option<(usize, usize)>,
 }
 
-fn arrow(app: &App) -> &'static str {
-    if app.theme.glyph_tier() == crate::glyphs::Tier::Ascii {
-        "->"
-    } else {
-        "→"
-    }
-}
-
 /// A row of `left` spans with `right` at the row's right edge, the cursor's
 /// ground behind it where selected. The left side gives up its last cells
 /// to the right side's words.
@@ -94,7 +86,7 @@ fn change_words(app: &App, l: &mesimon_core::proposal::Line) -> String {
     let words = if l.before.is_empty() {
         l.after.clone()
     } else {
-        format!("{} {} {}", l.before, arrow(app), l.after)
+        format!("{} {} {}", l.before, arrow(&app.theme), l.after)
     };
     mesimon_core::text::scrub_cells(&words, false)
 }

@@ -70,6 +70,15 @@ fn needs(app: &App, h: &OpenHand) -> bool {
         && !app.sheet_hand().is_some_and(|(s, o)| o.id == h.id && s.closed.is_some())
 }
 
+/// The arrow a row leads by or a change reads through: `→`, `->` in ASCII.
+fn arrow(theme: &crate::theme::Theme) -> &'static str {
+    if theme.glyph_tier() == crate::glyphs::Tier::Ascii {
+        "->"
+    } else {
+        "→"
+    }
+}
+
 /// The words an earlier occurrence's `→ latest ask` row says.
 pub(crate) const LATEST_WORDS: &str = "latest ask";
 
@@ -84,7 +93,7 @@ pub(super) fn latest_link(id: &str) -> crate::app::TicketLink {
 
 /// An earlier occurrence's `→ latest ask` row, the pick's ink while picked.
 pub(super) fn latest_row(theme: &crate::theme::Theme, picked: bool) -> Line<'static> {
-    let arrow = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "->" } else { "→" };
+    let arrow = arrow(theme);
     let style = if picked {
         theme.selected_row().fg(theme.sel.base).add_modifier(Modifier::BOLD)
     } else {
@@ -232,13 +241,12 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     // so does one opened to read (T-1884).
     // A hand opened to read says how it closed, whoever closed it (T-1931).
     let read = open.filter(|(s, _)| s.read).map(|(s, _)| s.ticket);
-    let record = read.and_then(|t| app.board.ticket(t)).and_then(|t| {
-        t.closed_hands.iter().rev().find(|c| c.hand.id == h.id)
-    });
+    let record = read
+        .and_then(|t| app.board.ticket(t))
+        .and_then(|t| t.closed_hands.iter().rev().find(|c| c.hand.id == h.id));
     let read = read.is_some();
-    let answered = record.or_else(|| {
-        app.lit_answered().filter(|c| (open.is_none() || read) && c.hand.id == h.id)
-    });
+    let answered = record
+        .or_else(|| app.lit_answered().filter(|c| (open.is_none() || read) && c.hand.id == h.id));
     // While it opens or folds (T-1884), the closed head's tail fades out
     // or back in with it, as the approved motion has it.
     let moving = app.hand_open_fraction(&h.id).filter(|f| *f < 1.0);
@@ -1172,7 +1180,8 @@ pub(super) fn splice(
     mark_pick(app, &mut doc[run]);
     #[cfg(test)]
     {
-        let words = |l: &Line<'static>| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+        let words =
+            |l: &Line<'static>| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
         app.answers.spliced_doc.borrow_mut().insert(key, doc.iter().map(words).collect());
     }
     Some((doc, sp))
@@ -1205,9 +1214,9 @@ fn mark_pick(app: &App, lines: &mut [Line<'static>]) {
         }
         let (a, b) = (text(&lines[i]), text(&lines[i + 1]));
         let (a_end, b_lead) = (a.trim_end().len(), b.len() - b.trim_start().len());
-        let cut = (1..needle.len()).filter(|&k| needle.is_char_boundary(k)).find(|&k| {
-            a[..a_end].ends_with(&needle[..k]) && b[b_lead..].starts_with(&needle[k..])
-        });
+        let cut = (1..needle.len())
+            .filter(|&k| needle.is_char_boundary(k))
+            .find(|&k| a[..a_end].ends_with(&needle[..k]) && b[b_lead..].starts_with(&needle[k..]));
         if let Some(k) = cut {
             marks[i].push(a_end - k..a_end);
             marks[i + 1].push(b_lead..b_lead + needle.len() - k);
@@ -1231,7 +1240,8 @@ fn marked(line: Line<'static>, ranges: &[std::ops::Range<usize>]) -> Line<'stati
         for (i, c) in sp.content.char_indices() {
             let is = inside(at + i);
             if run_in.is_some_and(|r| r != is) {
-                let style = if run_in == Some(true) { crate::rich::picked(sp.style) } else { sp.style };
+                let style =
+                    if run_in == Some(true) { crate::rich::picked(sp.style) } else { sp.style };
                 spans.push(Span::styled(std::mem::take(&mut run), style));
             }
             run_in = Some(is);
@@ -1364,11 +1374,14 @@ fn splice_rows(
             }
             mid.extend(detail);
             // Its fold folds the rows it drew, the blank under the rule too.
-            if let Some(k) = app.answers.open.folding.borrow_mut().as_mut().filter(|_| detailed && !full) {
+            if let Some(k) =
+                app.answers.open.folding.borrow_mut().as_mut().filter(|_| detailed && !full)
+            {
                 k.detail = mid.iter().map(|b| b.line.clone()).collect();
             }
             // On the whole screen its words come with it, barless, to copy.
-            let mut pre = if full { full_words(theme, &rows[head + 1..end], h) } else { Vec::new() };
+            let mut pre =
+                if full { full_words(theme, &rows[head + 1..end], h) } else { Vec::new() };
             if detailed {
                 pre.push(rule());
             }
@@ -1414,7 +1427,16 @@ fn splice_rows(
                 k.detail = mid.iter().map(|b| b.line.clone()).collect();
             }
             let (lines, caret) = reveal(window, mid, lines, caret, f, room_now.saturating_sub(1));
-            return Some(put(app, key, rows, head, head + 1, end - head - 1 + cut + tail, lines, caret));
+            return Some(put(
+                app,
+                key,
+                rows,
+                head,
+                head + 1,
+                end - head - 1 + cut + tail,
+                lines,
+                caret,
+            ));
         }
     }
     if detailed {
@@ -1465,12 +1487,9 @@ fn splice_rows(
         let want = room - 1;
         let lit = needs(app, h);
         let cue = |n: usize, up: bool| {
-            let arrow = match (theme.glyph_tier() == crate::glyphs::Tier::Ascii, up) {
-                (true, true) => "^",
-                (true, false) => "v",
-                (false, true) => "↑",
-                (false, false) => "↓",
-            };
+            let tier = theme.glyph_tier();
+            let arrow =
+                if up { crate::glyphs::ahead_mark(tier) } else { crate::glyphs::behind_mark(tier) };
             let words = if n == 1 { "1 more row".to_string() } else { format!("{n} more rows") };
             let spans = vec![Span::styled(format!("  {arrow} {words}"), theme.dim2())];
             bar_row(theme, lit, spans, width, Style::default())
@@ -1590,9 +1609,7 @@ impl Drop for Windowed<'_> {
 /// setup proposal, which keeps its own rows. A hand without a detail opens
 /// as it always did, its `why` folded and read whole on `tab` (T-1786).
 pub(super) fn whole_open(s: &Sheet, h: &OpenHand) -> bool {
-    h.ask.is_some()
-        && crate::app::hand_texts::has_detail(h)
-        && !crate::app::App::change_live(s, h)
+    h.ask.is_some() && crate::app::hand_texts::has_detail(h) && !crate::app::App::change_live(s, h)
 }
 
 /// `whole_open`, or any hand but a live setup proposal on the whole screen
@@ -1695,12 +1712,12 @@ fn docks(room: usize, dock: usize) -> bool {
     dock + 5 <= room
 }
 
-/// Whether hand `id`'s open sheet draws it whole (`whole_open`, `docks`).
-pub(super) fn opens_whole(app: &App, id: &str, width: usize) -> bool {
+/// Whether hand `id`'s open sheet draws it whole (`whole_open`, `docks`),
+/// `below` the rows its sheet lays (`sheet_lines`), asked only at rest.
+pub(super) fn opens_whole(app: &App, id: &str, below: impl Fn() -> usize) -> bool {
     match app.sheet_hand() {
         Some((s, h)) if s.id == id && whole(s, h, app.hand_full()) => {
-            app.hand_open_fraction(id).is_some()
-                || docks(app.answers.room.get().max(4), block(app, s, h, width).0.len())
+            app.hand_open_fraction(id).is_some() || docks(app.answers.room.get().max(4), below())
         }
         _ => false,
     }

@@ -298,7 +298,7 @@ pub(super) fn rule(
 /// keys that scroll them.
 /// `keys` is the keymap's words for them (T-1884).
 pub(super) fn more(theme: &crate::theme::Theme, n: usize, keys: Option<String>) -> Line<'static> {
-    let arrow = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "v" } else { "↓" };
+    let arrow = crate::glyphs::behind_mark(theme.glyph_tier());
     let rows = if n == 1 { "row" } else { "rows" };
     let how = keys.map(|k| format!(" ∙ {k}")).unwrap_or_default();
     Line::from(Span::styled(format!("{arrow} {n} more {rows}{how}"), theme.dim3()))
