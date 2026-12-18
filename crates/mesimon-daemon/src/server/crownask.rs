@@ -112,9 +112,8 @@ impl Daemon {
         let Some(o) = self.owed.get(&session).filter(|o| o.screen_acked) else { return };
         let (Some(ask), Some(at)) = (o.ask, o.sent_at) else { return };
         let Some(words) = self
-            .crown_asks
-            .get(&o.ticket)
-            .and_then(|asks| asks.iter().find(|a| a.id == ask && a.stage == Stage::Sent))
+            .crown_ask(o.ticket, ask)
+            .filter(|a| a.stage == Stage::Sent)
             .and_then(|a| a.text.as_deref())
             .map(str::trim)
         else {

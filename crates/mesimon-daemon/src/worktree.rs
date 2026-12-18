@@ -1956,14 +1956,10 @@ fn compute_flags_on(
             // leg: the tips' failure first, else this count's.
             let trouble = read_trouble.clone().or_else(|| read.as_ref().err().map(git_trouble));
             let counts = read.ok();
+            // The branch holds work past its cut (or past a pending recut's target).
+            let touched = !tip.oid.is_empty() && Recut::touched(&i.base_oid, &i.recut, &tip.oid);
             let (ancestor, mut ahead, mut ff) = match counts {
-                Some((behind, ahead)) => (
-                    !tip.oid.is_empty()
-                        && Recut::touched(&i.base_oid, &i.recut, &tip.oid)
-                        && ahead == 0,
-                    ahead,
-                    behind == 0,
-                ),
+                Some((behind, ahead)) => (touched && ahead == 0, ahead, behind == 0),
                 None => (false, 0, false),
             };
             // Ancestry stays the local base's (the ordinary merge is still
@@ -1987,7 +1983,7 @@ fn compute_flags_on(
             let mut merged_oid = String::new();
             let mut seen = None;
             let mut unchecked = false;
-            if !ancestor && !tip.oid.is_empty() && Recut::touched(&i.base_oid, &i.recut, &tip.oid) {
+            if !ancestor && touched {
                 let scan = Scan {
                     repo,
                     tip: &tip,
@@ -2016,8 +2012,7 @@ fn compute_flags_on(
             let moved_only =
                 merged && !i.since.is_empty() && only_moved(repo, &i.branch, &tip.oid, &i.since);
             let contributed = trouble.is_none()
-                && !tip.oid.is_empty()
-                && Recut::touched(&i.base_oid, &i.recut, &tip.oid)
+                && touched
                 && match &i.landing_tip {
                     Some((oid, credited)) if oid == &tip.oid => *credited,
                     _ => contributed_tip(repo, &i.branch, &tip.oid),
