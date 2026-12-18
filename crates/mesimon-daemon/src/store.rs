@@ -556,6 +556,33 @@ fn conflict_marker_line(text: &str) -> Option<usize> {
     text.lines().position(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> ")).map(|i| i + 1)
 }
 
+/// Why a `columns.toml`'s text is no board this build reads.
+enum ColumnsFault {
+    /// A merge conflict git left in the file, at this line.
+    Conflict(usize),
+    /// Written by a newer build, at this stamp.
+    Newer(u32),
+    /// Not TOML, or not a board's shape.
+    Unreadable(toml::de::Error),
+}
+
+/// `columns.toml`'s text as the file and the stamp it was written at, for
+/// every reader of it. Parsed before it is scanned, as a ticket is (T-1884):
+/// a prompt's words may quote a merge inside a multi-line string, and a
+/// conflict git left in the file never parses.
+fn parse_columns(text: &str) -> std::result::Result<(ColumnsFile, u32), ColumnsFault> {
+    let v = toml::from_str::<toml::Value>(text).map_err(|e| match conflict_marker_line(text) {
+        Some(line) => ColumnsFault::Conflict(line),
+        None => ColumnsFault::Unreadable(e),
+    })?;
+    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
+    if let Verdict::Newer(n) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
+        return Err(ColumnsFault::Newer(n));
+    }
+    let cf = v.try_into::<ColumnsFile>().map_err(ColumnsFault::Unreadable)?;
+    Ok((cf, found))
+}
+
 /// What to do with a file whose stamp we managed to read.
 enum Verdict {
     /// Version equals ours, or is absent (16 §6.2: "absent -> treat as 1").
@@ -695,52 +722,37 @@ fn load_columns(
         }
     };
 
-    let fault = if let Some(line) = conflict_marker_line(&text) {
-        Some(format!("unresolved merge conflict at line {line}"))
-    } else {
-        // Pass 1 keeps the parser's span for the common case (a truncated
-        // write, a hand-edit typo); pass 2 keeps the field path for a shape
-        // error. One from_str into an untagged enum would erase both.
-        match toml::from_str::<toml::Value>(&text) {
-            Err(e) => Some(e.to_string()),
-            Ok(v) => {
-                let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, COLUMNS_SCHEMA_BLOCKED_TAGS) {
-                    Verdict::Newer(n) => {
-                        notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_BLOCKED_TAGS));
-                        return (defaults(), true, true, None);
-                    }
-                    Verdict::Load => match v.try_into::<ColumnsFile>() {
-                        Ok(cf) => {
-                            let legacy = cf.legacy_crown.as_deref().map(|value| {
-                                ColumnsMigration::RetireCrownSetting {
-                                    notify: value == "supervised",
-                                }
-                            });
-                            let mut b = board_of(cf);
-                            // v3 → v4 (T-117): the template columns get the
-                            // rules they had as literals, once, on the way
-                            // to the new stamp.
-                            let mut migration = None;
-                            if found < 4 {
-                                if b.seed_template_settings() {
-                                    migration = Some(ColumnsMigration::SeedTemplate);
-                                }
-                                // Migration restores historical rules, never a new destructive opt-in.
-                                for column in &mut b.columns {
-                                    column.settings.free_worktree = false;
-                                }
-                            }
-                            return (b, false, false, legacy.or(migration));
-                        }
-                        Err(e) => Some(e.to_string()),
-                    },
+    // Pass 1 keeps the parser's span for the common case (a truncated
+    // write, a hand-edit typo); pass 2 keeps the field path for a shape
+    // error. One from_str into an untagged enum would erase both.
+    let detail = match parse_columns(&text) {
+        Ok((cf, found)) => {
+            let legacy = cf.legacy_crown.as_deref().map(|value| {
+                ColumnsMigration::RetireCrownSetting { notify: value == "supervised" }
+            });
+            let mut b = board_of(cf);
+            // v3 → v4 (T-117): the template columns get the rules they had
+            // as literals, once, on the way to the new stamp.
+            let mut migration = None;
+            if found < 4 {
+                if b.seed_template_settings() {
+                    migration = Some(ColumnsMigration::SeedTemplate);
+                }
+                // Migration restores historical rules, never a new destructive opt-in.
+                for column in &mut b.columns {
+                    column.settings.free_worktree = false;
                 }
             }
+            return (b, false, false, legacy.or(migration));
         }
+        Err(ColumnsFault::Newer(n)) => {
+            notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_BLOCKED_TAGS));
+            return (defaults(), true, true, None);
+        }
+        Err(ColumnsFault::Conflict(line)) => format!("unresolved merge conflict at line {line}"),
+        Err(ColumnsFault::Unreadable(e)) => e.to_string(),
     };
 
-    let detail = fault.unwrap_or_default();
     let moved = quarantine(cols_path);
     let barred = moved.is_none(); // could not move it: never write over it
     notices.push(quarantine_notice(cols_path, moved.as_deref(), detail));
@@ -1132,18 +1144,13 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
         std::io::ErrorKind::NotFound => format!("{name} has no board yet"),
         _ => format!("{name}'s board could not be read: {e}"),
     })?;
-    if let Some(line) = conflict_marker_line(&text) {
-        return Err(format!("{name}'s board has an unresolved merge conflict at line {line}"));
-    }
-    let v = toml::from_str::<toml::Value>(&text)
-        .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
-    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
-    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
-        return Err(format!("{name}'s board was written by a newer mesimon"));
-    }
-    let cf = v
-        .try_into::<ColumnsFile>()
-        .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
+    let (cf, found) = parse_columns(&text).map_err(|fault| match fault {
+        ColumnsFault::Conflict(line) => {
+            format!("{name}'s board has an unresolved merge conflict at line {line}")
+        }
+        ColumnsFault::Newer(_) => format!("{name}'s board was written by a newer mesimon"),
+        ColumnsFault::Unreadable(e) => format!("{name}'s board could not be read: {}", e.message()),
+    })?;
     let mut b = board_of(cf);
     if found < 4 {
         b.seed_template_settings();
@@ -1321,23 +1328,13 @@ pub(crate) fn check_columns_on_disk(
         "columns.toml could not be read and is being preserved — columns.toml is not valid UTF-8"
             .to_string()
     })?;
-    if let Some(line) = conflict_marker_line(&disk_text) {
-        return Err(format!(
-            "columns.toml could not be read and is being preserved — unresolved merge conflict at line {line}"
-        ));
-    }
-    let v = toml::from_str::<toml::Value>(&disk_text).map_err(|e| {
-        format!("columns.toml could not be read and is being preserved — {}", e.message())
-    })?;
-    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
-    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
-        return Err(
-            "columns.toml could not be read and is being preserved — columns.toml was written by a newer mesimon"
-                .into(),
-        );
-    }
-    let cf = v.try_into::<ColumnsFile>().map_err(|e| {
-        format!("columns.toml could not be read and is being preserved — {}", e.message())
+    let (cf, found) = parse_columns(&disk_text).map_err(|fault| {
+        let why = match fault {
+            ColumnsFault::Conflict(line) => format!("unresolved merge conflict at line {line}"),
+            ColumnsFault::Newer(_) => "columns.toml was written by a newer mesimon".into(),
+            ColumnsFault::Unreadable(e) => e.message().to_string(),
+        };
+        format!("columns.toml could not be read and is being preserved — {why}")
     })?;
     let in_memory = columns_text(board).ok();
     let matches_baseline = if !written.is_empty() && in_memory.as_deref() == Some(written) {
@@ -3210,6 +3207,36 @@ order = "a0"
         write(&tp, &format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> topic\n"));
         let again = load(&paths).unwrap();
         assert!(again.board.tickets.is_empty());
+        let said = again.notices.iter().filter_map(|n| n.detail.clone()).collect::<String>();
+        assert!(said.contains("unresolved merge conflict at line 1"), "{said}");
+        cleanup(&dir, &paths);
+    }
+
+    /// T-1877: a board prompt quoting a merge (a rebase prompt showing the
+    /// markers) is a multi-line string with them at column zero. The board
+    /// loads, imports and passes the proposal preflight; a conflict git left
+    /// in the file is still named one.
+    #[test]
+    fn a_prompt_quoting_a_merge_conflict_keeps_the_board() {
+        let (dir, paths) = scratch("conflict-prompt");
+        let mut b = Board::with_default_columns();
+        let words = "Resolve markers like:\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> topic\n";
+        b.prompts.rebase = Some(words.into());
+        save_columns(&paths, &b).unwrap();
+        let cols = columns_file(&paths);
+        assert!(std::fs::read_to_string(&cols).unwrap().contains("\n<<<<<<< HEAD"));
+        let loaded = load(&paths).unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert!(!loaded.columns_write_barred);
+        assert_eq!(loaded.board.prompts.rebase.as_deref(), Some(words));
+        assert_eq!(read_structure(&dir).unwrap().prompts.rebase.as_deref(), Some(words));
+        assert_eq!(check_columns_on_disk(&paths, &loaded.board, ""), Ok(()));
+
+        let text = std::fs::read_to_string(&cols).unwrap();
+        write(&cols, &format!("<<<<<<< HEAD\n{text}=======\n{text}>>>>>>> topic\n"));
+        let said = check_columns_on_disk(&paths, &loaded.board, "").unwrap_err();
+        assert!(said.ends_with("unresolved merge conflict at line 1"), "{said}");
+        let again = load(&paths).unwrap();
         let said = again.notices.iter().filter_map(|n| n.detail.clone()).collect::<String>();
         assert!(said.contains("unresolved merge conflict at line 1"), "{said}");
         cleanup(&dir, &paths);
