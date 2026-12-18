@@ -207,7 +207,7 @@ fn pr_rows(
     use mesimon_core::text::scrub_cells;
     let theme = &app.theme;
     let d2 = Style::default().fg(ink.dim2);
-    let prs = app.prs_of(ticket);
+    let prs = app.inline_prs(ticket);
     let own_repo = prs.first().map(|p| p.repo.clone()).unwrap_or_default();
     let mut rows = Vec::new();
     for (i, p) in prs.iter().enumerate() {

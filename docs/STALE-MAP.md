@@ -65050,3 +65050,19 @@ Refuted: "[200~" after Stop was the stand-in's (B6). Changed: Stop works, but "S
 turn…" never resolves (B8); real hands offer Yes/No (I5). New: the agent-facing hand wrapper
 drawn as the person's bubble after a reconnect, one shell call drawn twice, raw MCP tool names,
 a reply arriving whole after a minute of one tool row, and four smaller ones.
+
+## The crown keeps its MR list behind Ctrl+H (T-1927)
+
+The seven rows on simbly’s T-856 came from pre-T-1779 acts. Six workers opened the
+drafts and the crown marked them ready and merged them. T-1779 stopped new acts
+binding to the crown, but saved forge rows kept those seven across restarts.
+Dropping tracking would also discard status for work carried only by the crown.
+Waiting for a last deployment leaves rows forever where a repo skips an environment.
+
+The TUI uses `inline_prs` for the card and page header. The current crown gets no
+rows or count. `prs_of` still supplies the full Ctrl+H dialog. Moving the crown restores
+the previous ticket’s normal display on the next frame, with no change to forge
+reads, wakes or `get_ticket`.
+
+At 120×20 the saved row lets the global playbook starter fit. The editor fallback
+test now checks both sides of that boundary using a held move for the extra row.

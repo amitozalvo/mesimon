@@ -6057,6 +6057,66 @@ fn app_prs() -> App {
     app
 }
 
+/// T-1927: the same seven MRs stay bound across a crown transfer.
+fn crown_mrs() -> App {
+    let mut app = app_graphite(fixture(false));
+    app.board_mut().crown = Some(ulid_n(5));
+    let mr = |ticket, number| mesimon_core::command::PrItem {
+        ticket: ulid_n(ticket),
+        forge: "gitlab".into(),
+        repo: "g/api".into(),
+        number,
+        url: format!("https://gitlab.com/g/api/-/merge_requests/{number}"),
+        state: "merged".into(),
+        pipeline: "passed".into(),
+        ..Default::default()
+    };
+    app.prs = (215..=221).rev().map(|n| mr(5, n)).collect();
+    app.prs.push(mr(3, 42));
+    app
+}
+
+#[test]
+fn crown_mrs_leave_no_card_row_or_count_and_return_on_transfer() {
+    let mut app = crown_mrs();
+    let before = render(&app, 120, 40);
+    let mut worker_only = crown_mrs();
+    worker_only.prs.retain(|p| p.ticket == ulid_n(3));
+    assert_eq!(before, render(&worker_only, 120, 40), "no marks, count or extra space");
+    assert!(before.iter().any(|l| l.contains("!42")));
+
+    app.board_mut().crown = Some(ulid_n(3));
+    let after = render(&app, 120, 40).join("\n");
+    assert!(after.contains("!221 +6"), "{after}");
+    assert!(!after.contains("!42"), "{after}");
+}
+
+#[test]
+fn crown_mrs_leave_no_page_rows_or_count_and_return_on_transfer() {
+    let mut app = crown_mrs();
+    app.screen = crate::app::Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    assert!(render(&app, 120, 40).join("\n").contains("MR !42 merged"));
+    app.screen = crate::app::Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    let before = render(&app, 120, 40).join("\n");
+    assert!(!before.contains("MR !") && !before.contains("+4 more"), "{before}");
+
+    app.board_mut().crown = Some(ulid_n(3));
+    let after = render(&app, 120, 40).join("\n");
+    assert!(after.contains("MR !221 merged") && after.contains("+4 more"), "{after}");
+}
+
+#[test]
+fn crown_mrs_all_remain_in_ctrl_h() {
+    let mut app = crown_mrs();
+    app.screen = crate::app::Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    app.handle_key(KeyCode::Char('h'), KeyModifiers::CONTROL).unwrap();
+    let dialog = render(&app, 120, 40).join("\n");
+    assert!(dialog.contains("PULL REQUESTS ∙ T-5 ∙ 7"), "{dialog}");
+    for number in 215..=221 {
+        assert!(dialog.contains(&format!("!{number} ")), "{dialog}");
+    }
+}
+
 /// A ticket's pull requests on its page (T-739): one row each under the
 /// branch row, newest first, in the card's glyphs — the failing pipeline
 /// named, the review's word, a repository named only when it is not this
@@ -21390,11 +21450,20 @@ fn crown_ghost_without_room_for_the_starter_opens_the_editor() {
     use mesimon_core::command::CrownScope;
     let (mut app, sent) = crown_ghost_app(&[], &[], graphite());
     on_crown_row(&mut app, CrownScope::Global);
-    // Wide enough for the zone, too short for the starter's first rows.
+    // The crown's MR takes no header space (T-1927). The starter just
+    // fits until a held move takes the last row at minimum height.
     app.board_mut().ticket_mut(ulid_n(1)).unwrap().workspace =
         Some(mesimon_core::board::WorkspaceStrategy::Worktree);
     app.take_prs(vec![pr_on(ulid_n(1))]);
     let frame = render(&app, 120, 20);
+    assert!(frame.last().unwrap().contains("enter add starter"), "{frame:#?}");
+    app.automation.held.push(mesimon_core::command::HeldMove {
+        ticket: ulid_n(1),
+        words: "worktree unmerged — before DONE".into(),
+        at_ms: mesimon_core::clock::now_ms(),
+    });
+    let frame = render(&app, 120, 20);
+    assert!(frame.iter().any(|l| l.contains("held: worktree unmerged")), "{frame:#?}");
     assert!(frame.iter().any(|l| l.contains("No global playbook yet.")), "{frame:#?}");
     assert!(
         matches!(app.ghost_drawn.get(), Some(crate::app::GhostDrawn::Bare(CrownScope::Global))),

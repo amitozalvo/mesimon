@@ -20802,12 +20802,21 @@ impl App {
         self.all_prs().filter(|p| p.ticket == ticket).collect()
     }
 
+    /// The standing crown's history stays in ^h, off its card and page
+    /// header. A change of crown takes effect on the next frame (T-1927).
+    pub(crate) fn inline_prs(&self, ticket: ulid::Ulid) -> Vec<&mesimon_core::command::PrItem> {
+        if self.board.is_crowned(ticket) {
+            return Vec::new();
+        }
+        self.prs_of(ticket)
+    }
+
     /// The pull requests a card's line shows (T-797): those open or merged,
     /// the closed ones too where every one is closed. A PR set aside beside
     /// one that carries the work is history the page and `^h` keep; on a
     /// ticket whose PRs are all closed it is why the board merges nothing.
     pub fn card_prs(&self, ticket: ulid::Ulid) -> Vec<&mesimon_core::command::PrItem> {
-        let prs = self.prs_of(ticket);
+        let prs = self.inline_prs(ticket);
         if prs.iter().all(|p| p.state == "closed") {
             return prs;
         }
