@@ -7133,9 +7133,11 @@ async function forgetFlow(browser, engineName, size, viewport) {
           };
         }),
     );
+  const role = size === "desktop" ? "menuitem" : "button";
   const picker = async () => {
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-    if (!(await page.locator("#board-list").isVisible())) await page.locator(size === "desktop" ? "#board-picker" : "#board-menu").click();
+    if (!(await page.locator("#board-list").isVisible()))
+      await page.locator(size === "desktop" ? "#board-picker" : "#board-title").click();
     await page.locator("#board-list").waitFor();
   };
   try {
@@ -7167,12 +7169,12 @@ async function forgetFlow(browser, engineName, size, viewport) {
     const rows = page.locator("#board-list .side-board-row");
     assert.equal(await rows.count(), 2);
     await page.screenshot({ path: path.join(output, `${engineName}-forget-list.png`) });
-    await page.getByRole(size === "desktop" ? "menuitem" : "button", { name: "Forget Old test board on this browser" }).click();
+    await page.getByRole(role, { name: "Forget Old test board on this browser" }).click();
     assert.match(await page.locator("#board-list .side-board-ask").textContent(), /Forget Old test board here\?/);
     await page.screenshot({ path: path.join(output, `${engineName}-forget-ask.png`) });
     await page.locator("#board-list .side-board-no").click();
     assert.equal(await rows.count(), 2, "Keep forgets nothing");
-    await page.getByRole(size === "desktop" ? "menuitem" : "button", { name: "Forget Old test board on this browser" }).click();
+    await page.getByRole(role, { name: "Forget Old test board on this browser" }).click();
     await page.locator("#board-list .side-board-yes").click();
     await until(page, () => document.querySelector("#connection").textContent.includes("Forgot Old test board"));
     assert.match(await page.locator("#connection").textContent(), /Forgot Old test board/);
@@ -7196,7 +7198,7 @@ async function forgetFlow(browser, engineName, size, viewport) {
     await picker();
     assert.equal(await rows.count(), 1);
     assert(!(await page.locator("#board-list").textContent()).includes("Old test board"));
-    await page.getByRole(size === "desktop" ? "menuitem" : "button", { name: /^Forget .* on this browser$/ }).click();
+    await page.getByRole(role, { name: /^Forget .* on this browser$/ }).click();
     await page.locator("#board-list .side-board-yes").click();
     await until(page, () => !document.querySelector("#pair").disabled);
     assert.deepEqual((await identity()).boards, []);
@@ -7397,8 +7399,8 @@ async function tabsFlow(browser, engineName, size, viewport) {
 // load with no network opens the kept copy. It shows the remembered board,
 // takes a ticket with a clock, opens no socket, and becomes the relay's own
 // page when the network is back, where the ticket goes out.
-async function keptFlow(browser, engineName) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark", reducedMotion: "reduce" });
+async function keptFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce" });
   await context.addInitScript(fixture);
   const page = await context.newPage();
   const errors = [];
@@ -7440,6 +7442,20 @@ async function keptFlow(browser, engineName) {
     assert.equal(await page.locator("#away-note, .hero").count(), 0);
     assert.equal(await page.locator("#shell").getAttribute("data-link"), "relay");
     assert.equal(await page.locator("#link-pill .pill-word").textContent(), "Relay unreachable");
+    if (size === "phone") {
+      for (const [width, height] of [[195, 422], [280, 568], [281, 568], [320, 568], [393, 851]]) {
+        await page.setViewportSize({ width, height });
+        const room = await page.locator("#link-pill").evaluate(el => {
+          const chip = el.getBoundingClientRect(), name = document.querySelector("#board-title").getBoundingClientRect();
+          const word = el.querySelector(".pill-word").getBoundingClientRect();
+          return name.width >= 44 && name.right <= chip.left && chip.right <= innerWidth &&
+            word.top >= chip.top && word.bottom <= chip.bottom && word.right <= chip.right &&
+            document.documentElement.scrollWidth <= innerWidth;
+        });
+        assert(room, `the board and the full outage word fit at ${width}`);
+      }
+      await page.setViewportSize(viewport);
+    }
     assert.equal(await page.locator("#connection").getAttribute("class"), "sr-only");
     assert(await page.locator(".chip.chip-quiet", { hasText: /^As of / }).first().isVisible(), "the Inbox still says when it was read");
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "the kept page opens no socket");
@@ -7454,14 +7470,14 @@ async function keptFlow(browser, engineName) {
       await page.setViewportSize({ width, height });
       await page.screenshot({ path: path.join(output, engineName + "-pair-kept-" + width + ".png") });
     }
-    await page.setViewportSize({ width: 390, height: 844 });
+    await page.setViewportSize(viewport);
     await page.locator("#code").fill("7K2M");
     assert.equal(await status.getAttribute("role"), "status");
     assert.doesNotMatch(await status.textContent(), /back online/);
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0);
     await page.locator("#cancel-pair").click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
-    await page.locator("#new-ticket-fab").click();
+    await page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /stays in this browser/);
     await page.locator("#new-title").fill("Written on the kept page");
@@ -7868,6 +7884,44 @@ async function emptyBootFlow(browser, engineName, size, viewport) {
   }
 }
 
+async function homeHeader(page, viewport) {
+  const title = page.locator("#board-title");
+  const chip = page.locator("#board-header .pill-button");
+  for (const [width, height, name, dir, clipped] of [
+    [393, 851, "Mesimon", "ltr", false],
+    [320, 568, "לוח", "rtl", false],
+    [320, 568, "לוח משימות ארוך מאוד עבור Mesimon", "rtl", true],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(title => fixture.reply({ ...fixture.snapshot(), title }), name);
+    await until(page, expected => document.querySelector("#board-title").textContent === expected, name);
+    const sprite = await page.locator("#board-menu .shin svg").evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [el.getAttribute("viewBox"), width, height, Number.isInteger(x), Number.isInteger(y)];
+    });
+    assert.deepEqual(sprite, ["0 0 20 16", 40, 32, true, true], "medium shin on whole pixels");
+    assert.equal(await title.evaluate(el => getComputedStyle(el).direction), dir);
+    assert.equal(await title.evaluate(el => el.scrollWidth > el.clientWidth), clipped);
+    assert.equal(await page.locator("#board-menu .label").textContent(), "Remote Control");
+    assert.equal(await chip.getAttribute("aria-label"), "Live. Settings");
+    assert.equal(await chip.count(), 1);
+    assert.equal(await chip.innerText(), "Live");
+    assert.equal(await chip.locator(".dot:visible").count(), 1);
+    assert.equal(await chip.locator(".pips").count(), 0);
+    assert.equal(await chip.locator("svg path").getAttribute("d"), await page.locator("#settings svg path").getAttribute("d"));
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await title.click();
+  await page.locator("#board-list").waitFor();
+  await page.locator(".side-close").click();
+  await page.locator("#sidebar").waitFor({ state: "hidden" });
+  await chip.locator("svg").click();
+  await page.locator("#settings-done").click();
+  await page.locator("#settings-sheet").waitFor({ state: "hidden" });
+  await page.evaluate(() => fixture.update());
+  await page.setViewportSize(viewport);
+}
+
 async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
   const context = await browser.newContext({
     viewport,
@@ -7932,6 +7986,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       .getByRole("button", { name: "Connect", exact: true })
       .click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    if (size === "phone") await homeHeader(page, viewport);
     // The projection's newer facts (T-497): how long an agent has been
     // at it, the step it is on or its last reply line, and tags.
     await page.evaluate(() => {
@@ -8997,10 +9052,9 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-settings.png`) });
     await page.keyboard.press("Escape");
     await settings.waitFor({ state: "hidden" });
-    if (size !== "desktop") {
+    if (size === "tablet") {
       await pillClean("the board's own agents");
-      // No agent running, the idle ones alone (T-1656): a phone has no
-      // room for idle's count, and the pill is its word alone.
+      // Tablets retain the agent counts, including idle on its own.
       await page.evaluate(() => {
         window.keptTickets = structuredClone(fixture.tickets);
         for (const t of fixture.tickets) {
@@ -9011,7 +9065,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       });
       await until(page, () => !document.querySelector("#board-header .pip-count-working, #board-header .pip-count-needs"));
       const idle = await pillClean("no agent running");
-      if (size === "phone") assert.equal(idle.drawn, 0, "a phone draws no idle count");
+      assert.equal(idle.drawn, 1);
       await page.evaluate(() => {
         fixture.tickets = window.keptTickets;
         fixture.update();
@@ -14470,7 +14524,7 @@ const phoneFlows = {
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
 };
 const bySize = {
-  desktop: { ...flows, ...pairFlows },
+  desktop: { ...flows, ...pairFlows, kept: keptFlow },
   tablet: { ...flows, tabs: tabsFlow },
   phone: { ...flows, tabs: tabsFlow, ...phoneFlows },
 };

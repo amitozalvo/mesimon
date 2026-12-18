@@ -577,17 +577,25 @@ function Strip({ store }) {
 function Shell({ store, bp, hidden }) {
   const board = store.board;
   const mode = board?.mode || "agents";
+  const phone = bp === "phone";
+  const title = board?.title || store.active?.title || "Paired board";
   return html`<div id="shell" hidden=${hidden} data-mode=${mode} data-detail=${String(store.detailOpen)} data-link=${store.link}
     data-side=${store.rail ? "rail" : "full"}>
     <${Sidebar} store=${store} bp=${bp} />
     <header id="board-header">
       <button id="board-menu" type="button" aria-expanded=${String(store.sheetOpen)} aria-controls="sidebar"
         onClick=${() => store.openSheet(!store.sheetOpen)}>
-        <${Shin} light=${lightOf(store)} />
-        <span id="board-title">${board?.title || store.active?.title || "Paired board"}</span>
+        <${Shin} size=${phone ? "medium" : "small"} scale=${2} light=${phone && store.live ? "calm" : lightOf(store)} />
+        ${phone
+          ? html`<span class="board-heading">
+              <span id="board-title" dir="auto">${title}</span>
+              <span class="label" aria-hidden="true">Remote Control</span>
+              <span class="sr-only">. Switch boards</span>
+            </span>`
+          : html`<span id="board-title">${title}</span>`}
         <${Icon} name="chevronDown" size=${16} cls="muted" />
       </button>
-      ${bp !== "desktop" && html`<${Pill} store=${store} id="link-pill" />`}
+      ${bp !== "desktop" && html`<${Pill} store=${store} id="link-pill" home=${phone} />`}
     </header>
     ${!hidden && html`<${Strip} store=${store} />`}
     <div class="workspace">

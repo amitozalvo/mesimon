@@ -2,7 +2,7 @@
 // its link stands. The phone's and tablet's header wear it, the desktop's
 // sidebar under the board's name (compact on the rail), and a phone's ticket
 // page, which hides the header, a compact one while the link is not live.
-import { html, useEffect, useState } from "./html.js";
+import { html } from "./html.js";
 import { Icon } from "./icons.js";
 
 export const linkLabel = {
@@ -30,36 +30,11 @@ function LinkIcon({ link, size = 14 }) {
   return html`<${Icon} name=${link === "asleep" ? "moon" : "wifiOff"} size=${size} />`;
 }
 
-// The header's strip (T-1208): how many agents need you, stopped, work and
-// idle, each a dot and its count (T-1219: a dot per agent pushed the board's
-// name out), and the link's word. A press opens Settings, where the
-// connection's hops are spelled out. On a narrow page the quieter counts
-// give way first, so the board's name keeps its room; a count that gives
-// way is not drawn at all, so no divider stands beside nothing.
+// Only the full desktop sidebar and tablet header show agent counts.
+// The phone uses that space for the board name and a single Settings chip.
 const PIPS = ["needs", "stopped", "working", "idle"];
-const pillRoom = () =>
-  matchMedia("(max-width: 280px)").matches
-    ? []
-    : matchMedia("(max-width: 340px)").matches
-      ? PIPS.slice(0, 2)
-      : matchMedia("(max-width: 420px)").matches
-        ? PIPS.slice(0, 3)
-        : PIPS;
 
-function usePillRoom() {
-  const [room, setRoom] = useState(pillRoom);
-  useEffect(() => {
-    const update = () => setRoom(pillRoom());
-    addEventListener("resize", update);
-    return () => removeEventListener("resize", update);
-  }, []);
-  return room;
-}
-
-export function Pill({ store, compact = false, id }) {
-  const room = usePillRoom();
-  const link = store.link;
-  const board = store.board;
+function AgentCounts({ board }) {
   const counts = {};
   for (const t of board?.tickets || [])
     if (t.agent) {
@@ -68,12 +43,23 @@ export function Pill({ store, compact = false, id }) {
       if (pip === "idle" && ["sleeping", "exited"].includes(t.agent.state)) continue;
       counts[pip] = (counts[pip] || 0) + 1;
     }
-  const pips = compact ? [] : room.filter((p) => counts[p]);
+  const pips = PIPS.filter((p) => counts[p]);
+  if (!pips.length) return null;
+  return html`<span class="pips" aria-hidden="true">${pips.map((p) => html`<span class=${`pip-count pip-count-${p}`} key=${p}><i class=${`pip pip-${p}`}></i>${counts[p]}</span>`)}</span>`;
+}
+
+export function Pill({ store, compact = false, home = false, id }) {
+  const link = store.link;
+  const word = linkWord(store);
   return html`<button id=${id} type="button" class=${compact ? "pill-button pill-compact" : "pill-button"}
-    aria-label=${`Connection: ${linkWord(store)}`} title=${compact ? linkWord(store) : undefined}
+    aria-label=${home ? `${word}. Settings` : `Connection: ${word}`} title=${compact ? word : undefined}
     aria-haspopup="dialog" onClick=${() => store.openSettings(true)}>
     <span class="pill" data-link=${link}>
-      ${link === "live" && pips.length > 0 && html`<span class="pips" aria-hidden="true">${pips.map((p) => html`<span class=${`pip-count pip-count-${p}`} key=${p}><i class=${`pip pip-${p}`}></i>${counts[p]}</span>`)}</span>`}
-      ${(link !== "live" || compact) && html`<${LinkIcon} link=${link} />`}<span class=${compact ? "pill-word sr-only" : "pill-word"}>${linkWord(store)}</span></span>
+      ${home || compact || link !== "live"
+        ? html`<${LinkIcon} link=${link} />`
+        : html`<${AgentCounts} board=${store.board} />`}
+      <span class=${compact ? "pill-word sr-only" : "pill-word"}>${word}</span>
+      ${home && html`<${Icon} name="settings" size=${17} />`}
+    </span>
   </button>`;
 }

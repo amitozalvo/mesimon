@@ -65774,3 +65774,17 @@ entry and Enter checks it too. Back restores readiness without waiting for
 a computer that may be away or removed. A new QR code stops the unfinished
 pairing and its retry, then waits for Connect. The kept page's offline alert
 clears on edit. The state and browser regressions failed on cc125525.
+
+## Phone Home header and connection chip (T-1946, 2026-12-19)
+
+Slice 3 of T-1890. The phone board title opens the boards drawer. Its 20×16 shin draws
+at 2× and dims on press so the pixels stay whole. One chip opens Settings and keeps
+the current connection words. The old count breakpoints served only phones. Tablet
+and the full desktop sidebar keep all four agent counts, and the rail stays compact.
+
+At 281 px, allowing 104 px for “Relay unreachable” left 4 px for the board name.
+Wrapping at the space and dropping the extra status icon below 320 px keeps the gear
+and name visible. Breaking anywhere at minimum content width instead stacked the
+letters at 195 px. The kept-page test covers 195, 280, 281, 320 and 393 px. Navigation
+checks integer sprite placement, Hebrew truncation and both buttons. Forget and kept
+now also exercise the desktop picker and New ticket button.
