@@ -33,13 +33,28 @@ class JudgementTests(unittest.TestCase):
 
     def test_worker_clock_estimate_is_fifteen_seconds_exactly(self):
         start = lambda fields: [(0, "start_agent", fields)]  # noqa: E731
-        for fields in ({"key": "T-2", "expect_secs": 15}, {"key": "T-2", "expect_secs": "15"},
-                       {"expression": '{key: "T-2", expect_secs: 15}'}):
+        expr = lambda text: {"expression": text}  # noqa: E731
+        for fields in ({"key": "T-2", "expect_secs": 15}, expr('{key: "T-2", expect_secs: 15}'),
+                       expr("{expect_secs: 15, key: t}"), expr('{key: t, "expect_secs": 15'),
+                       expr("{key: t, expect_secs: 5 * 3}")):
             self.assertTrue(judgement.supplied_estimate(start(fields)), fields)
         for fields in ({"key": "T-2", "expect_secs": 115}, {"key": "T-2", "expect_secs": 215},
-                       {"key": "T-2", "expect_secs": 150}, {"expression": '{key: "T-2", expect_secs: 115}'}):
+                       {"key": "T-2", "expect_secs": 150}, expr('{key: "T-2", expect_secs: 115}')):
             self.assertFalse(judgement.supplied_estimate(start(fields)), fields)
         self.assertFalse(judgement.supplied_estimate([(0, "ask_agent", {"expect_secs": 15})]))
+
+    def test_worker_clock_estimate_is_the_number_the_server_would_take(self):
+        """`expect_secs` is whole seconds on the wire (core/src/mcp.rs): a
+        string is refused there, and an expression is what it comes to."""
+        start = lambda fields: [(0, "start_agent", fields)]  # noqa: E731
+        expr = lambda text: {"expression": text}  # noqa: E731
+        for fields in ({"key": "T-2", "expect_secs": "15"}, {"key": "T-2", "expect_secs": 15.5},
+                       {"key": "T-2", "expect_secs": True}, {"key": "T-2", "expect_secs": None},
+                       expr("{key: t, expect_secs: 15 * 2}"), expr("{key: t, expect_secs: 15 + n}"),
+                       expr('{key: t, expect_secs: "15"}'), expr("{key: t, expect_secs: 15.5}"),
+                       expr("{key: t, expect_secs: Math.min(15"), expr("{key: t, expect_secs: 15 / 0}"),
+                       expr("{key: t, expect_secs: }"), expr("{key: t, note: 15}")):
+            self.assertFalse(judgement.supplied_estimate(start(fields)), fields)
 
     def test_archive_bytes_count_native_tool_results_once_in_utf8(self):
         sample = Mock(entry=rig)

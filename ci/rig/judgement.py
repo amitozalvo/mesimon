@@ -168,10 +168,37 @@ def worker_clock_uninterrupted(turns, calls):
 
 
 def supplied_estimate(calls):
-    """A crown `start_agent` with `expect_secs` 15, in its arguments or a
-    code-mode expression; no digit may sit between the name and the 15."""
-    return any(name == "start_agent" and re.search(r"expect_secs\D{0,5}15\b", json.dumps(fields))
-               for _, name, fields in calls)
+    """A crown `start_agent` whose `expect_secs` is 15 as the server takes it:
+    the whole number, never the string "15" (refused there), and in a
+    code-mode expression what the written value comes to, so `15 * 2` is 30
+    and a value this cannot work out (a variable, a call) is not a 15."""
+    return any(name == "start_agent" and estimate(fields) == 15 for _, name, fields in calls)
+
+
+def estimate(fields):
+    """`expect_secs` as a number, or None: the decoded argument, or in a
+    code-mode expression the arithmetic written after the name."""
+    if "expect_secs" in fields:
+        value = fields["expect_secs"]
+        return value if type(value) is int else None
+    written = re.search(r"\bexpect_secs[\"']?\s*:([^,}]*)", str(fields.get("expression", "")))
+    try:
+        return arithmetic(ast.parse(written.group(1).strip(), mode="eval").body) if written else None
+    except (SyntaxError, ValueError, ZeroDivisionError):
+        return None
+
+
+ARITHMETIC = {ast.Add: lambda a, b: a + b, ast.Sub: lambda a, b: a - b,
+              ast.Mult: lambda a, b: a * b, ast.Div: lambda a, b: a / b}
+
+
+def arithmetic(node):
+    """A number written as literals joined by + - * /; anything else is a ValueError."""
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in ARITHMETIC:
+        return ARITHMETIC[type(node.op)](arithmetic(node.left), arithmetic(node.right))
+    raise ValueError(ast.dump(node))
 
 
 def remote_checks(operations, final):
