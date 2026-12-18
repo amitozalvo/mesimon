@@ -2335,6 +2335,12 @@ impl Binding {
     fn verb_for(&self, ctx: &Ctx) -> Verb {
         if self.verb == Verb::CopyTicket && lowercase_collect(ctx) {
             Verb::CollectTicket
+        } else if self.verb == Verb::Foot
+            && ctx.hand_focused
+            && self.keys.contains(&Key::Char(']'))
+        {
+            // `]` on a focused hand is `}` (T-1919); End keeps the foot.
+            Verb::HalfPageDown
         } else {
             self.verb
         }
@@ -3789,11 +3795,28 @@ static TICKET: &[Binding] = &[
     },
     Binding {
         // The zone to its foot. The conversation's pill shows the primary
-        // key, and End continues to work as an alias (T-1174).
-        keys: &[Key::Char(']'), Key::End],
+        // key (T-1174). On a focused hand `]` is `}` instead (T-1919): the
+        // same quarter page and glide, leaving the hand for its asker's
+        // conversation, so it is live there even where the reply fits, and
+        // unhinted there, `}` names it (`verb_for`).
+        keys: &[Key::Char(']')],
         verb: Verb::Foot,
         show: "]",
-        hint: |_| "jump to bottom",
+        hint: |c| if c.preview_scrolls && !c.hand_focused { "jump to bottom" } else { "" },
+        avail: |c| c.preview_scrolls || c.hand_focused,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        // End, the foot's alias (T-1174), on a hand too, which it keeps, as
+        // PageDown does; unhinted, `]` spells the foot. Only where the zone
+        // scrolls: a stationary End would unpin a fitting hand (T-1919).
+        keys: &[Key::End],
+        verb: Verb::Foot,
+        show: "end",
+        hint: |_| "",
         avail: |c| c.preview_scrolls,
         class: Class::Plain,
         group: Group::Navigate,
@@ -12273,6 +12296,21 @@ mod tests {
         assert_eq!(resolve(Scope::Ticket, bracket, &scrollable), Some(Verb::Foot));
         assert_eq!(resolve(Scope::Ticket, Key::End, &scrollable), Some(Verb::Foot));
         assert_eq!(resolve(Scope::Ticket, bracket, &Ctx::default()), None);
+        // On a focused hand `]` is `}`, scrolling or not (T-1919), and End
+        // stays the foot's, unbound where the reply fits.
+        let hand = Ctx { hand_focused: true, ..Default::default() };
+        let both = Ctx { hand_focused: true, ..scrollable.clone() };
+        for ctx in [&hand, &both] {
+            assert_eq!(resolve(Scope::Ticket, bracket, ctx), Some(Verb::HalfPageDown));
+            assert_eq!(resolve(Scope::Ticket, Key::Char('}'), ctx), Some(Verb::HalfPageDown));
+            assert_ne!(hint_for(Scope::Ticket, Verb::HalfPageDown, ctx).map(|h| h.0), Some("]"));
+        }
+        assert_eq!(hint_for(Scope::Ticket, Verb::HalfPageDown, &hand), Some(("}", "leave hand")));
+        assert_eq!(resolve(Scope::Ticket, Key::End, &hand), None);
+        assert_eq!(resolve(Scope::Ticket, Key::End, &both), Some(Verb::Foot));
+        // The pill's `]`: the foot's spelling where no hand is focused.
+        assert_eq!(hint_for(Scope::Ticket, Verb::Foot, &scrollable), Some(("]", "jump to bottom")));
+        assert_eq!(hint_for(Scope::Ticket, Verb::Foot, &both), None);
     }
 
     /// `^g` opens the user's own editor on the body, and the footer names

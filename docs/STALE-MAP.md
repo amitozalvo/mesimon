@@ -64913,3 +64913,34 @@ A failed connection or a timeout with the panel open also sends Escape, keeping
 the brief unsent. Closing allows at least 500 ms for two empty composer frames
 even when the 2.5 s registry window has expired. The resend and ordinary prompt
 tests reopen the menu from the public pane to keep covering a person's own menu.
+## `]` leaves a focused hand, as `}` does (T-1919, 2026-12-18, "] on a raised hand should leave it and go back to transcript — just like { } on it")
+
+- **What changed.** On a focused hand (the cursor on its NEEDS YOU row), `]` now does exactly what
+  `}` does: the same quarter page with the same glide, and it leaves the hand for the asker's
+  session row (`leave_ask_for_reading`). It does this whether or not the reply fits. In the keymap,
+  `]` has its own binding, live on a focused hand, and `Binding::verb_for` turns it into
+  `HalfPageDown` there. It is unhinted there because `}` names the move, and the jump pill is not
+  drawn while a hand is focused. With no hand focused, `]` is the foot as before.
+- **End.** End is split into its own unhinted binding, still gated on `preview_scrolls`. It is
+  the foot and keeps the hand, as PageDown does; the person confirmed this.
+- **Refuted (review round 1, HOLD).**
+  - *`]` as a jump to the foot that also leaves the hand.* On a long conversation it skipped
+    every reply between the hand and the tail and resumed following. The person asked for `}`'s
+    move.
+  - *End made live on a fitting hand*, which happened because `]` and End shared one binding.
+    Its stationary jump counted as the reader's move, so it unpinned the hand, and later replies
+    scrolled the hand away.
+  - A second `]` binding of its own also failed: `no_key_bound_twice_in_a_chain` forbids binding
+    a key twice in one chain, hence the `verb_for` remap.
+- **Unchanged.** On an opened hand (after Enter) every key is the hand's: `{`, `}` and `]` do
+  nothing there, and a typed `]` is text. `[` has no binding on the ticket page.
+- **Tests.**
+  - Core: `right_bracket_jumps_to_bottom_of_a_scrollable_ticket_preview`, widened.
+  - TUI: `right_bracket_on_a_hand_reads_on_exactly_as_the_closing_brace` (`}` and `]` from one
+    start give the same offset, glide and asker; the neighbour is `]` with no hand, which jumps
+    to the latest).
+  - TUI: `end_on_a_fitting_hand_keeps_it_in_view_as_replies_arrive` (the neighbour is End on a
+    long conversation, which takes the foot and keeps the hand).
+  - TUI: `closing_brace_leaves_a_focused_hand_at_the_bottom`, now run for `}` and `]`, and
+    `a_bracket_typed_into_an_answer_stays_a_character`.
+  - Each new test fails at round 1's tip, 5af566ea. No golden changed.
