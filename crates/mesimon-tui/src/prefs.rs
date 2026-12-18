@@ -749,6 +749,14 @@ impl Prefs {
         }
     }
 
+    /// The period a cost corner counts (T-1894), the week's shape: a word
+    /// from a newer build survives every other save, and a pick here
+    /// replaces it.
+    pub(crate) fn set_cost_period(&mut self, period: CostPeriod) {
+        self.cost_period = period;
+        self.doc.insert(COST_PERIOD_KEY.into(), Value::from(period.key()));
+    }
+
     pub(crate) fn set_week_start(&mut self, day: Weekday) {
         self.week_start = day;
         self.doc.insert(WEEK_START_KEY.into(), Value::from(day.key()));
@@ -1806,6 +1814,20 @@ pub fn train_doctor_line() -> String {
     }
 }
 
+/// `mesimon doctor`'s `cost covers` line (T-1894): the period the `$`
+/// corner and the ticket page count, and whether the corner shows cost.
+pub fn cost_period_doctor_line() -> String {
+    cost_period_words(&load_home().prefs)
+}
+
+fn cost_period_words(p: &Prefs) -> String {
+    let corner = match p.card_corner {
+        CardCorner::Cost => "the corner shows cost",
+        CardCorner::Age => "the corner shows age ($ turns it to cost)",
+    };
+    format!("{} ∙ {corner}", p.cost_period.name())
+}
+
 /// `mesimon doctor`'s `status line` line (T-264): which side of an agent's
 /// pane the private tmux server's bar sits on.
 pub fn status_line_doctor_line() -> String {
@@ -2730,6 +2752,38 @@ mod tests {
         save(&p, &l.prefs).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(v["week_start"], "saturday");
+    }
+
+    /// The cost period (T-1894 review): absent is all time, a pick
+    /// round-trips, and a word this build does not know (`month`) reads as
+    /// all time, survives a save of something else, and is replaced by a
+    /// pick here, which `saved_cost_period` then reads back.
+    #[test]
+    fn the_cost_period_round_trips_and_a_pick_replaces_a_foreign_word() {
+        let p = scratch("costperiod");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(
+            &p,
+            r#"{"schema_version":1,"dark":"blue","light":"chalk","cost_period":"month"}"#,
+        )
+        .unwrap();
+        let mut l = load(&p);
+        assert_eq!(l.prefs.cost_period, CostPeriod::All);
+        l.prefs.set(Ground::Dark, Flavor::Amber);
+        save(&p, &l.prefs).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["cost_period"], "month", "not written over by a theme pick");
+        l.prefs.set_cost_period(CostPeriod::Today);
+        save(&p, &l.prefs).unwrap();
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(v["cost_period"], "today", "a pick replaces it");
+        assert_eq!(saved_cost_period(&p), Some(CostPeriod::Today));
+        assert_eq!(load(&p).prefs.cost_period, CostPeriod::Today);
+        let mut prefs = load(&p).prefs;
+        assert_eq!(cost_period_words(&prefs), "today ∙ the corner shows age ($ turns it to cost)");
+        prefs.card_corner = CardCorner::Cost;
+        prefs.set_cost_period(CostPeriod::Week);
+        assert_eq!(cost_period_words(&prefs), "this week ∙ the corner shows cost");
     }
 
     /// The reply row's rung (T-365): absent is off — every board opened

@@ -1,6 +1,6 @@
  TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
 
- IN PROGRESS for >1y ∙ created >1y ago ∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10
+ IN PROGRESS for >1y ∙ created >1y ago ∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10+
 
   PREVIEW                                                                                  SESSIONS                  2
 
@@ -37,4 +37,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- cards show what their agents cost today ∙ an estimate at API prices for this session
+ costs count today ∙ saved

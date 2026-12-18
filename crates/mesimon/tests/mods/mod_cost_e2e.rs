@@ -105,8 +105,14 @@ fn two_turns(name: &str, road: &str) -> Option<(Harness, u64, Usage, Road)> {
     );
     let road_of = c.board().sessions.iter().find(|s| s.id == sid).unwrap().road;
 
-    // Turn one, before any report: the transcript's.
-    append(&transcript, &line("m1", 100, "2026-01-01T00:00:00.000Z"));
+    // Turn one, before any report: the transcript's, stamped this hour so
+    // the board's period read (T-1894) counts it.
+    let t = mesimon_core::usage::utc_of(mesimon_core::clock::now_ms() / 1000);
+    let this_hour = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.000Z",
+        t.year, t.mon, t.mday, t.hour, t.min, t.sec
+    );
+    append(&transcript, &line("m1", 100, &this_hour));
     hook_send(&hook, &sid_s, "Stop", r#"{"stop_hook_active":false}"#);
     wait_until(Duration::from_secs(10), "turn one counted", || snapshot(&mut c).0 == 101);
     // Its end as the mod reports it: on the mod road, the fence.
@@ -148,17 +154,35 @@ fn two_turns(name: &str, road: &str) -> Option<(Harness, u64, Usage, Road)> {
     assert_eq!(id, ticket);
     assert_eq!(total.tokens, tokens);
     assert_eq!(hours.iter().map(|h| h.tokens).sum::<u64>(), tokens);
-    // The board's period read (T-1894) sums the same hours from a bound
-    // within its nine days: the hours from there, one row; and a bound
-    // older than the reach is refused, never a scan of the whole ledger.
-    let bound = mesimon_core::clock::now_ms() / 3_600_000 - 24;
-    let from: u64 = hours.iter().filter(|h| h.hour >= bound).map(|h| h.tokens).sum();
-    let r = c.request(Command::TicketCostWindows { from_hours: vec![bound], tickets: vec![ticket] });
-    let Response::CostWindows { rows, .. } = r else { panic!("missing cost windows: {r:?}") };
-    assert_eq!(rows.iter().map(|r| r.windows[0].tokens).sum::<u64>(), from, "{rows:?}");
-    assert!(rows.iter().all(|r| r.ticket == ticket));
-    let old = hours.iter().map(|h| h.hour).min().unwrap().min(bound - 24 * 10);
-    let r = c.request(Command::TicketCostWindows { from_hours: vec![old], tickets: vec![ticket] });
+    // The board's period read (T-1894): a span around this hour counts
+    // turn one's hour and the same dollars the chart's hours do; turn two,
+    // stamped in 2099 by its transcript where the transcript is the count
+    // (the hook road; the mod's report is stamped when it lands), is the
+    // later hour a clock set back must never count. One row, priced in full.
+    let now_h = mesimon_core::clock::now_ms() / 3_600_000;
+    let span = mesimon_core::cost::HourSpan { from: now_h - 2, to: now_h + 2 };
+    let later = hours.iter().any(|h| h.hour > now_h + 24 * 365 * 50);
+    assert_eq!(later, road_of == Road::Hooks, "a 2099 hour on the hook road only: {hours:?}");
+    let inside: Vec<_> = hours.iter().filter(|h| span.contains(h.hour)).collect();
+    assert!(!inside.is_empty(), "this hour's turn: {hours:?}");
+    let r = c.request(Command::TicketCostWindows { spans: vec![span], tickets: vec![ticket] });
+    let Response::CostWindows { spans, rows } = r else { panic!("missing cost windows: {r:?}") };
+    assert_eq!(spans, vec![span]);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].ticket, ticket);
+    let got = rows[0].windows[0];
+    assert_eq!(got.tokens, inside.iter().map(|h| h.tokens).sum::<u64>(), "{rows:?} {hours:?}");
+    if later {
+        assert_eq!(got.tokens, 101, "the 2099 hour is outside: {got:?}");
+    }
+    let usd = inside.iter().fold(0.0, |sum, h| sum + h.usd);
+    assert!(usd > 0.0);
+    assert_eq!(got.usd.to_bits(), usd.to_bits(), "{got:?} against {usd}");
+    assert_eq!(got.unpriced, 0, "{got:?}");
+    // A span reaching past the nine days is refused, never a scan of the
+    // whole ledger.
+    let old = mesimon_core::cost::HourSpan { from: now_h - 24 * 10, to: now_h };
+    let r = c.request(Command::TicketCostWindows { spans: vec![old], tickets: vec![ticket] });
     assert!(matches!(&r, Response::Err { message } if message.contains("out of bounds")), "{r:?}");
     Some((h, tokens, usage, road_of))
 }

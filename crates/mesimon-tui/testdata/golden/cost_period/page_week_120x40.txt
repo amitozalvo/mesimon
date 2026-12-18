@@ -37,4 +37,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- cards show what their agents cost today ∙ an estimate at API prices for this session
+ costs count this week ∙ saved

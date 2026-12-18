@@ -513,7 +513,22 @@ impl WindowCost {
     }
 }
 
-/// One ticket's costs from each bound a `TicketCostWindows` named, in order.
+/// A run of UTC hours (unix hours), `from` counted and `to` not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub struct HourSpan {
+    #[serde(default)]
+    pub from: u64,
+    #[serde(default)]
+    pub to: u64,
+}
+
+impl HourSpan {
+    pub fn contains(&self, hour: u64) -> bool {
+        (self.from..self.to).contains(&hour)
+    }
+}
+
+/// One ticket's costs in each span a `TicketCostWindows` named, in order.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct TicketWindows {
     pub ticket: ulid::Ulid,
@@ -521,9 +536,9 @@ pub struct TicketWindows {
     pub windows: Vec<WindowCost>,
 }
 
-/// How many bounds one `TicketCostWindows` may name, and how far back one
-/// may reach: a calendar week is at most 7 days and its first hour, so nine
-/// days bound a read the board could ever need.
+/// How many spans one `TicketCostWindows` may name, and how long and how far
+/// back one may reach: a calendar week is at most seven days and an hour,
+/// so nine days bound a read the board could ever need.
 pub const WINDOW_BOUNDS: usize = 4;
 pub const WINDOW_REACH_HOURS: u64 = 24 * 9;
 pub const WINDOW_TICKETS: usize = 10_000;
@@ -594,7 +609,11 @@ pub fn usd_word(usd: f64) -> String {
     if usd < 1000.0 {
         return format!("${usd:.2}");
     }
-    let whole = usd.round() as u64;
+    whole_dollars(usd.round() as u64)
+}
+
+/// `$1,240`: whole dollars with thousands marked.
+fn whole_dollars(whole: u64) -> String {
     let s = whole.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
@@ -604,6 +623,17 @@ pub fn usd_word(usd: f64) -> String {
         out.push(c);
     }
     format!("${out}")
+}
+
+/// `usd_word` rounded down, never up, at the precision it shows: a lower
+/// bound (`$412.59+`, `$1,000+`) must not promise more than is known.
+pub fn usd_floor_word(usd: f64) -> String {
+    // A hair over the float error of a sum, so 0.29 reads 0.29, not 0.28.
+    if usd < 1000.0 {
+        let cents = (usd * 100.0 + 1e-6).floor() / 100.0;
+        return format!("${cents:.2}");
+    }
+    whole_dollars((usd + 1e-6).floor() as u64)
 }
 
 /// A dollar figure as a card's corner says it, in a few cells: `<$1`, `$4`,
@@ -629,9 +659,9 @@ pub fn corner_word(c: &WindowCost) -> String {
     } else if c.usd < 1.0 {
         "?".into()
     } else if c.usd < 1000.0 {
-        format!("${}+", c.usd.floor() as u64)
+        format!("${}+", (c.usd + 1e-6).floor() as u64)
     } else {
-        format!("${:.1}k+", (c.usd / 100.0).floor() / 10.0)
+        format!("${:.1}k+", ((c.usd + 1e-6) / 100.0).floor() / 10.0)
     }
 }
 
@@ -660,7 +690,7 @@ pub fn total_word(c: &WindowCost) -> String {
     if c.unpriced == 0 || c.usd < 0.005 || c.unpriced >= c.tokens {
         page_words(c).0
     } else {
-        format!("{}+", usd_word((c.usd * 100.0).floor() / 100.0))
+        format!("{}+", usd_floor_word(c.usd))
     }
 }
 
@@ -967,6 +997,12 @@ mod tests {
         );
         assert_eq!(total_word(&w(412.6, 10, 0)), "$412.60");
         assert_eq!(total_word(&w(412.598, 10, 4)), "$412.59+");
+        // A lower bound never rounds up (T-1894 review): $1,000.75 is
+        // $1,000+, and a float a hair under 0.29 still reads 0.29.
+        assert_eq!(total_word(&w(1000.75, 10, 1)), "$1,000+");
+        assert_eq!(total_word(&w(12345.99, 10, 1)), "$12,345+");
+        assert_eq!(total_word(&w(0.1 + 0.19, 10, 1)), "$0.29+");
+        assert_eq!(corner_word(&w(1099.99, 10, 1)), "$1.0k+");
         assert_eq!(total_word(&w(0., 10, 10)), "10 tokens unpriced");
         assert_eq!(tokens_word(48_500), "48k");
         assert_eq!(tokens_word(1_900_000), "1.9M");

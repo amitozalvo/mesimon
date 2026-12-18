@@ -14305,23 +14305,34 @@ fn golden_cards_show_their_cost() {
     assert!(render(&app, 120, 30).join("\n").contains(">1y"));
 }
 
-/// Fold a period's answer into `app` (T-1894), as the pump would:
-/// `(ticket, usd, tokens, unpriced)` per row, or a refusal.
-fn answer_period(
-    app: &mut App,
-    period: crate::prefs::CostPeriod,
-    rows: &[(u128, f64, u64, u64)],
-    refused: Option<&str>,
-) {
+/// Choose `period` in Settings, then turn the corner off and on with `$`,
+/// so the status line is what that press says (T-1894).
+fn choose_period(app: &mut App, period: crate::prefs::CostPeriod) {
+    use mesimon_core::keymap::{Key, Scope, Verb};
+    while app.prefs.cost_period != period {
+        let ctx = app.ctx();
+        app.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
+    }
+    press(app, '$');
+    press(app, '$');
+}
+
+/// Hand `app` the daemon's answer for the period it shows, through the
+/// pump's own road (`App::take_period_answer`): `(ticket, usd, tokens,
+/// unpriced)` per row, or a refusal's words.
+fn answer_period(app: &mut App, rows: &[(u128, f64, u64, u64)], refused: Option<&str>) {
     use mesimon_core::command::Response;
     use mesimon_core::cost::{TicketWindows, WindowCost};
-    app.prefs.cost_period = period;
-    app.periods = Default::default();
-    let want = crate::cost::period::Want { period, from_hour: 7, tickets: vec![], epoch: 0 };
+    let period = app.prefs.cost_period;
+    let now = (app.now)() / 1000;
+    let span = crate::cost::period::span(app.clock, now, app.prefs.week_start, period).unwrap();
+    let mut tickets: Vec<ulid::Ulid> = app.ticket_page().into_iter().collect();
+    tickets.extend(app.board.tickets.iter().map(|t| t.id));
+    let want = crate::cost::period::Want { period, span, tickets, epoch: 0 };
     let answer = match refused {
         Some(message) => Response::Err { message: message.into() },
         None => Response::CostWindows {
-            from_hours: vec![7],
+            spans: vec![span],
             rows: rows
                 .iter()
                 .map(|&(n, usd, tokens, unpriced)| TicketWindows {
@@ -14331,59 +14342,69 @@ fn answer_period(
                 .collect(),
         },
     };
-    app.periods.receive(want, answer);
+    app.periods.clear();
+    app.periods.want(want.clone());
+    app.take_period_answer(want, answer, 0);
 }
 
 /// Today's and this week's cost (T-1894) on the cards, the title row and
 /// the page, against the proposal's frames: the period named once on the
 /// title row, a card with nothing counted blank, `$11+` for a floor with
 /// unpriced usage, and the page's period then its all-time total, the
-/// total given up first.
+/// total given up first. Every status line is the one its own press or
+/// answer writes, and none is cut.
 #[test]
 fn golden_cards_and_page_count_a_period() {
     use crate::prefs::CostPeriod::{Today, Week};
     let mut app = app_graphite(fixture(false));
+    // A prefs file of its own, so each status line is the one a person
+    // reads ("∙ saved"), not a test's "for this session".
+    let dir = std::env::temp_dir().join(format!("msmn-cost-period-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    app.prefs_path = Some(dir.join(format!("prefs-{}.json", line!())));
     app.costs = cost_fixture();
-    app.prefs.cost_period = Today;
     press(&mut app, '$');
-    assert!(app.status.contains("agents cost today ∙"), "{}", app.status);
+    choose_period(&mut app, Today);
+    assert_eq!(app.status, "cards estimate today's cost at API prices ∙ saved");
     let shot = |app: &App, name: &str, w: u16, h: u16| {
         let rows = render(app, w, h);
         golden(&format!("cost_period/{name}_{w}x{h}"), &rows);
+        // Nothing on a saved screen ends mid-word at its edge.
+        let last = rows.iter().rev().find(|r| !r.trim().is_empty()).unwrap();
+        assert!(last.trim_end().width() < w as usize - 1 || last.ends_with("keys"), "{last}");
         rows
     };
     // Today: T-3 $3.20, T-5 unpriced, T-1 nothing.
-    answer_period(&mut app, Today, &[(3, 3.2, 900_000, 0), (5, 0.0, 300_000, 300_000)], None);
+    answer_period(&mut app, &[(3, 3.2, 900_000, 0), (5, 0.0, 300_000, 300_000)], None);
     let rows = shot(&app, "board_today", 120, 30);
-    assert!(rows[0].ends_with("∙ costs today") || rows[0].contains("∙ costs today"), "{}", rows[0]);
+    assert!(rows[0].contains("∙ costs today"), "{}", rows[0]);
     assert_eq!(app.card_corner(ulid_n(1)).as_deref(), Some(""));
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$3"));
     assert_eq!(app.card_corner(ulid_n(5)).as_deref(), Some("?"));
+    choose_period(&mut app, Week);
+    assert_eq!(app.status, "cards estimate this week's cost at API prices ∙ saved");
     answer_period(
         &mut app,
-        Week,
         &[(1, 0.42, 48_000, 0), (3, 9.4, 3_000_000, 0), (5, 0.0, 300_000, 300_000)],
         None,
     );
     let rows = shot(&app, "board_week", 120, 30);
     assert!(rows[0].contains("∙ costs this week"), "{}", rows[0]);
-    answer_period(&mut app, Today, &[], None);
+    choose_period(&mut app, Today);
+    answer_period(&mut app, &[], None);
     let rows = shot(&app, "board_empty", 120, 30);
     assert!(rows[0].contains("∙ costs today"), "the label stays when every corner is blank");
-    answer_period(&mut app, Today, &[(3, 11.8, 340_000, 40_000), (5, 0.0, 300_000, 300_000)], None);
+    answer_period(&mut app, &[(3, 11.8, 340_000, 40_000), (5, 0.0, 300_000, 300_000)], None);
     shot(&app, "board_unpriced", 120, 30);
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$11+"));
-    answer_period(
-        &mut app,
-        Today,
-        &[],
-        Some("bad envelope: unknown variant `ticket_cost_windows`"),
-    );
+    answer_period(&mut app, &[], Some("bad envelope: unknown variant `ticket_cost_windows`"));
     let rows = shot(&app, "board_old_daemon", 120, 30);
     assert!(rows[0].contains("∙ costs all time"), "{}", rows[0]);
+    assert_eq!(app.status, "costs count all time ∙ this daemon can't count today");
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$12"));
-    // The title row at 60: the label shortens and never drops.
-    answer_period(&mut app, Today, &[(3, 3.2, 900_000, 0)], None);
+    // The title row at 60: the label never drops.
+    choose_period(&mut app, Today);
+    answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
     let rows = shot(&app, "board_today", 60, 20);
     assert!(rows[0].contains("costs today") || rows[0].contains("∙ $ today"), "{}", rows[0]);
     shot(&app, "board_today", 80, 24);
@@ -14393,26 +14414,66 @@ fn golden_cards_and_page_count_a_period() {
     let row = render(&app, 60, 20)[0].clone();
     assert!(row.contains("7 tickets ∙ $ today   ptys"), "{row}");
     app.resources.pty_used = 0;
+    // A 29-character repository name at 60 gives up its tail to the label.
+    let root = std::mem::replace(
+        &mut app.repo_root,
+        std::path::PathBuf::from("/repo/a-very-long-repository-name"),
+    );
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.contains("7 tickets ∙ $ today"), "{row}");
+    assert!(row.contains("a-very-long-repo"), "{row}");
+    app.repo_root = root.clone();
+    // The merge train's word gives way whole to the period at 60, never
+    // ending the row mid-word ("∙ merge tr"); at 80 both fit.
+    app.automation.merge_train = true;
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.trim_end().ends_with("7 tickets ∙ $ today"), "{row}");
+    app.periods.clear();
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.trim_end().ends_with("7 tickets ∙ $ all time"), "{row}");
+    app.repo_root = std::path::PathBuf::from("/repo/r");
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.trim_end().ends_with("7 tickets ∙ $ all time ∙ merge train"), "{row}");
+    app.repo_root = root.clone();
+    let row = render(&app, 80, 24)[0].clone();
+    assert!(row.contains("7 tickets ∙ costs all time ∙ merge train"), "{row}");
+    app.prefs.cost_period = Today;
+    app.automation.merge_train = false;
+    answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
 
     // The page: the period, then all time.
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
     let rows = shot(&app, "page_today", 120, 40);
     assert!(rows[2].contains("∙ today $3.20 ∙ all time $12.10"), "{}", rows[2]);
-    answer_period(&mut app, Week, &[(3, 9.4, 3_000_000, 0)], None);
+    choose_period(&mut app, Week);
+    answer_period(&mut app, &[(3, 9.4, 3_000_000, 0)], None);
     let rows = shot(&app, "page_week", 120, 40);
     assert!(rows[2].contains("∙ this week $9.40 ∙ all time $12.10"), "{}", rows[2]);
-    answer_period(&mut app, Today, &[(3, 11.8, 340_000, 40_000)], None);
+    // Mixed: the lifetime account has unpriced usage too, so its total is
+    // a lower bound, rounded down.
+    choose_period(&mut app, Today);
+    let lifetime = app.costs.iter_mut().find(|c| c.ticket == ulid_n(3)).unwrap();
+    lifetime.unpriced = 40_000;
+    lifetime.tokens += 40_000;
+    answer_period(&mut app, &[(3, 11.8, 340_000, 40_000)], None);
     let rows = shot(&app, "page_unpriced", 120, 40);
     assert!(
-        rows[2].contains("∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10"),
+        rows[2].contains("∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10+"),
         "{}",
         rows[2]
     );
-    answer_period(&mut app, Today, &[], None);
+    app.costs = cost_fixture();
+    answer_period(&mut app, &[], None);
     let rows = shot(&app, "page_empty", 80, 24);
     assert!(rows[2].contains("∙ today nothing counted"), "{}", rows[2]);
+    // Until the period's answer is in, the page's figure says all time.
+    app.periods.clear();
+    let rows = render(&app, 120, 40);
+    assert!(rows[2].contains("∙ all time $12.10"), "{}", rows[2]);
+    choose_period(&mut app, Week);
     for (w, h) in [(80, 24), (60, 20)] {
-        answer_period(&mut app, Week, &[(3, 9.4, 3_000_000, 0)], None);
+        answer_period(&mut app, &[(3, 9.4, 3_000_000, 0)], None);
         let rows = shot(&app, "page_week", w, h);
         let facts = &rows[2];
         // Whole or absent: never a cut amount.
@@ -14432,14 +14493,18 @@ fn golden_repeated_asks_say_all_time_beside_a_period() {
     ticket.asks_sent = 3;
     ticket.first_ask_ms = Some(mesimon_core::clock::now_ms() - 92 * 60_000);
     let mut app = app_graphite(b);
+    let dir = std::env::temp_dir().join(format!("msmn-cost-period-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    app.prefs_path = Some(dir.join(format!("prefs-{}.json", line!())));
     app.costs.push(mesimon_core::cost::TicketCost {
         ticket: ulid_n(3),
         usd: 26.37,
         tokens: 10,
         ..Default::default()
     });
-    app.prefs.card_corner = crate::prefs::CardCorner::Cost;
-    answer_period(&mut app, crate::prefs::CostPeriod::Today, &[(3, 3.2, 10, 0)], None);
+    press(&mut app, '$');
+    choose_period(&mut app, crate::prefs::CostPeriod::Today);
+    answer_period(&mut app, &[(3, 3.2, 10, 0)], None);
     let lines = render(&app, 80, 24);
     assert!(lines.iter().any(|line| line.contains("3 asks · 1h · ~$26 all time")), "{lines:#?}");
     golden("cost_period/board_repeated_asks_80x24", &lines);

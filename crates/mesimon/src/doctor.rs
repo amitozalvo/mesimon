@@ -251,6 +251,8 @@ fn environment(repo: &std::path::Path, verbose: bool) -> Section {
     // The merge train (2026-09-04): the one standing consent for mesimon to
     // prompt an agent with no per-press gesture, so doctor says when it is on.
     records.push(rec(Level::Note, "merge train", mesimon_tui::train_status()));
+    // What the `$` corner and the ticket page count (T-1894).
+    records.push(rec(Level::Note, "cost covers", mesimon_tui::cost_period_status()));
     // Where the private tmux server's status line sits over a pane (T-264).
     records.push(rec(Level::Note, "status line", mesimon_tui::status_line_status()));
     // What the board does to the terminal's own tab (T-492).

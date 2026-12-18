@@ -162,7 +162,8 @@ fn parse(line: &str) -> Vec<(char, Color, Color, bool)> {
 
 #[test]
 fn cost_matches_day1() {
-    // Frozen day1.py --all, without any changes. No visible departures.
+    // Frozen day1.py --all; the one departure is the header's word, `ticket`
+    // become `all time` (T-1894). No other visible departure.
     // Compare the entire dialog including its frame and hints. The live
     // ticket outside it varies. A space has background but no visible ink.
     let mut frames = include_str!("../../../testdata/cost/day1.ansi").trim_end().split("\n\n");

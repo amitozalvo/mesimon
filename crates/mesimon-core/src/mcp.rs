@@ -5350,7 +5350,10 @@ mod tests {
             Command::ReadCrownDoc { scope: crate::command::CrownScope::Global },
             Command::ReadNotes { notes: vec![crate::command::NoteRef { ticket: t, note: t }] },
             Command::TicketCostHistory { ticket: t },
-            Command::TicketCostWindows { from_hours: vec![1], tickets: vec![t] },
+            Command::TicketCostWindows {
+                spans: vec![crate::cost::HourSpan { from: 1, to: 2 }],
+                tickets: vec![t],
+            },
             Command::TicketSessions { ticket: t },
             Command::ArchivedTickets,
             Command::ResolveTicketKeys { keys: vec!["T-1".into()] },

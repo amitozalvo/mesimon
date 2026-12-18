@@ -116,7 +116,20 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
             spans.push(Span::raw("   ".to_string()));
         }
     }
+    let repo_at = spans.len() + 2;
     spans.extend(breadcrumb(app, ink));
+    // The cost period's label (T-1894) never leaves the board's row: its
+    // short form and the ticket count are reserved before the repository's
+    // name, which gives up its tail to them on a narrow row.
+    if let Some(period) = app.cost_label().filter(|_| word == "BOARD") {
+        let n = app.board.tickets.iter().filter(|t| !t.is_archived()).count();
+        let reserve = format!("   {n} tickets ∙ $ {period}").width() + 1;
+        let over = (super::spans_width(&spans) + reserve).saturating_sub(area.width as usize);
+        if let Some(repo) = spans.get_mut(repo_at).filter(|_| over > 0) {
+            let keep = repo.content.width().saturating_sub(over).max(4);
+            repo.content = truncate(&repo.content, keep).into();
+        }
+    }
     let mut awake = awake_mark(app);
     // Where the awake chip ends and Remote Control's mark begins.
     let awake_w = super::spans_width(&awake);
@@ -219,6 +232,13 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
             used = used - label_w + short_w;
             awake_at = awake_at - label_w + short_w;
             spans[label_at] = Span::styled(short, theme.dim2());
+        }
+        // Still over: the workflow word gives way whole to the period
+        // (T-1894), never cut mid-word at the edge.
+        if flow_n > 0 && label.is_some() && used + 1 > area.width as usize {
+            spans.splice(flow_at..flow_at + flow_n, []);
+            used -= flow_w;
+            flow_w = 0;
         }
         // One cell of page padding at the right edge (06 §5.5), and never
         // less than a three-cell gap — a chip touching the state text reads

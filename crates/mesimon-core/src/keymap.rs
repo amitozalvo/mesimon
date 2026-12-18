@@ -6521,25 +6521,20 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
     MenuItem {
         verb: Verb::CostCovers,
         label: |_| "Cost covers".into(),
+        // One fact a line, in the 52 cells Settings has at 60 columns.
         detail: |c| {
-            let page = "the ticket page keeps the all-time total";
             if !c.card_cost {
                 "shows once $ on the board turns the corner to cost".into()
             } else if c.cost_period_unsupported && c.cost_period_word != "all" {
-                "this daemon counts all time only ∙ U hands over to the new one".into()
+                "this daemon counts all time only".into()
             } else {
                 match (c.cost_period_word, c.cost_since.as_deref()) {
-                    ("today", None) => format!("since local midnight ∙ {page}"),
-                    ("today", Some(at)) => format!(
-                        "since {at} here: costs are kept by the UTC hour ∙ the page keeps all time"
-                    ),
-                    ("week", None) => {
-                        format!("since {}, your week's first day ∙ {page}", c.week_start_word)
+                    ("today", None) => "since local midnight".into(),
+                    ("today", Some(at)) => format!("since {at}: costs are kept by the UTC hour"),
+                    ("week", None) => format!("since {}, your week's first day", c.week_start_word),
+                    ("week", Some(at)) => {
+                        format!("since {} {at}: costs are kept by the UTC hour", c.week_start_word)
                     }
-                    ("week", Some(at)) => format!(
-                        "since {} {at} here: costs are kept by the UTC hour ∙ the page keeps all time",
-                        c.week_start_word
-                    ),
                     _ => "every agent and conversation the ticket ever had".into(),
                 }
             }
@@ -14346,33 +14341,33 @@ mod tests {
     fn cost_covers_says_what_the_period_counts() {
         let row = SETTINGS_ITEMS.iter().find(|i| i.verb == Verb::CostCovers).expect("row");
         let mut c = Ctx { week_start_word: "Monday", ..Ctx::default() };
-        assert_eq!((row.detail)(&c), "shows once $ on the board turns the corner to cost");
+        let mut lines = vec![];
+        let mut said = |c: &Ctx| {
+            let line = (row.detail)(c);
+            lines.push(line.clone());
+            line
+        };
+        assert_eq!(said(&c), "shows once $ on the board turns the corner to cost");
         c.card_cost = true;
         c.cost_period_word = "all";
-        assert_eq!((row.detail)(&c), "every agent and conversation the ticket ever had");
+        assert_eq!(said(&c), "every agent and conversation the ticket ever had");
         assert!(matches!(value(Verb::CostCovers, &c), Some(Value::Choice { at: 0, .. })));
         c.cost_period_word = "today";
-        assert_eq!(
-            (row.detail)(&c),
-            "since local midnight ∙ the ticket page keeps the all-time total"
-        );
+        assert_eq!(said(&c), "since local midnight");
         c.cost_since = Some("00:30".into());
-        assert_eq!(
-            (row.detail)(&c),
-            "since 00:30 here: costs are kept by the UTC hour ∙ the page keeps all time"
-        );
-        c.cost_since = None;
+        assert_eq!(said(&c), "since 00:30: costs are kept by the UTC hour");
         c.cost_period_word = "week";
-        assert_eq!(
-            (row.detail)(&c),
-            "since Monday, your week's first day ∙ the ticket page keeps the all-time total"
-        );
+        c.week_start_word = "Saturday";
+        assert_eq!(said(&c), "since Saturday 00:30: costs are kept by the UTC hour");
+        c.cost_since = None;
+        assert_eq!(said(&c), "since Saturday, your week's first day");
         assert!(matches!(value(Verb::CostCovers, &c), Some(Value::Choice { at: 2, .. })));
         c.cost_period_unsupported = true;
-        assert_eq!(
-            (row.detail)(&c),
-            "this daemon counts all time only ∙ U hands over to the new one"
-        );
+        assert_eq!(said(&c), "this daemon counts all time only");
+        // Never cut: Settings has 52 detail cells at 60 columns.
+        for line in &lines {
+            assert!(line.chars().count() <= 52, "{line}");
+        }
         assert_eq!(pref_key(Verb::CostCovers), Some(PrefKey::CostPeriod));
         assert_eq!(SettingsSection::for_verb(Verb::CostCovers), SettingsSection::Appearance);
     }

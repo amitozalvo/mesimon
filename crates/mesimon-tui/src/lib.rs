@@ -125,6 +125,8 @@ pub use notify::doctor_line as notify_status;
 /// What `mesimon doctor` says about the link opener (`^k`, T-256).
 pub use opener::doctor_line as opener_status;
 pub use prefs::board_doctor_line as board_prefs_status;
+/// What `mesimon doctor` says about the period a cost counts (T-1894).
+pub use prefs::cost_period_doctor_line as cost_period_status;
 /// What `mesimon doctor` says about the theme picks (`prefs.rs`).
 pub use prefs::doctor_line as theme_status;
 /// What `mesimon doctor` says about the idle snake (T-870).

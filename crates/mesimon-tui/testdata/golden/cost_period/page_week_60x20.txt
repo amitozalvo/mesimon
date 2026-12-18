@@ -17,4 +17,4 @@
 
 
 
- cards show what their agents cost today ∙ an estimate at AP
+ costs count this week ∙ saved

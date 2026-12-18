@@ -613,14 +613,13 @@ impl Ledger {
         let mut hours = Vec::with_capacity(t.hours.len());
         for (&hour, models) in &t.hours {
             let at = hour.saturating_mul(3_600_000);
-            let mut bucket = TicketCost::default();
             for (model, tokens) in models {
                 let price = prices
                     .entry((model.as_str(), rate_epoch(model, at)))
                     .or_insert_with(|| price_at(model, at));
                 total.fold_at(price.as_ref(), tokens, hour, now_ms);
-                bucket.fold_at(price.as_ref(), tokens, hour, now_ms);
             }
+            let bucket = hour_subtotal(&mut prices, hour, models, now_ms);
             if bucket.tokens > 0 {
                 hours.push(CostHour {
                     hour,
@@ -633,18 +632,27 @@ impl Ledger {
         (Some(total), hours)
     }
 
-    /// What each of `tickets` cost from each hour in `from_hours` on
-    /// (T-1894), priced as `view` prices it. Reads only the hours from the
-    /// earliest bound, which the caller bounds to days. A ticket the ledger
-    /// does not know, or with nothing counted from any bound, has no row.
+    /// What each of `tickets` cost in each of `spans` (T-1894): both ends
+    /// bound the read, so an hour past a span's end (the clock set back
+    /// over a later record) is never in it. Each span adds the hours' own
+    /// subtotals in hour order, as the cost chart adds its buckets, so a
+    /// day and that day's bar agree to the cent. A ticket the ledger does
+    /// not know, or with nothing counted in any span, has no row.
     pub(crate) fn windows(
         &self,
         tickets: &[ulid::Ulid],
-        from_hours: &[u64],
+        spans: &[mesimon_core::cost::HourSpan],
         now_ms: u64,
     ) -> Vec<mesimon_core::cost::TicketWindows> {
-        use mesimon_core::cost::{price_at, rate_epoch, TicketWindows, WindowCost};
-        let Some(&first) = from_hours.iter().min() else { return Vec::new() };
+        use mesimon_core::cost::{TicketWindows, WindowCost};
+        let (Some(first), Some(end)) =
+            (spans.iter().map(|s| s.from).min(), spans.iter().map(|s| s.to).max())
+        else {
+            return Vec::new();
+        };
+        if end <= first {
+            return Vec::new();
+        }
         let mut prices = HashMap::new();
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
@@ -653,23 +661,19 @@ impl Ledger {
                 continue;
             }
             let Some(t) = self.tickets.get(ticket) else { continue };
-            let mut sums = vec![TicketCost::default(); from_hours.len()];
-            for (&hour, models) in t.hours.range(first..) {
-                let at = hour.saturating_mul(3_600_000);
-                for (model, tokens) in models {
-                    let price = prices
-                        .entry((model.as_str(), rate_epoch(model, at)))
-                        .or_insert_with(|| price_at(model, at));
-                    for (sum, from) in sums.iter_mut().zip(from_hours) {
-                        if hour >= *from {
-                            sum.fold_at(price.as_ref(), tokens, hour, now_ms);
-                        }
+            let mut sums = vec![WindowCost::default(); spans.len()];
+            for (&hour, models) in t.hours.range(first..end) {
+                let bucket = hour_subtotal(&mut prices, hour, models, now_ms);
+                for (sum, span) in sums.iter_mut().zip(spans) {
+                    if span.contains(hour) {
+                        sum.usd += bucket.usd;
+                        sum.tokens += bucket.tokens;
+                        sum.unpriced += bucket.unpriced;
                     }
                 }
             }
             if sums.iter().any(|c| c.tokens > 0) {
-                let windows = sums.iter().map(WindowCost::of).collect();
-                rows.push(TicketWindows { ticket: *ticket, windows });
+                rows.push(TicketWindows { ticket: *ticket, windows: sums });
             }
         }
         rows
@@ -1446,6 +1450,27 @@ pub fn transcript_of(record: &mesimon_core::board::SessionRecord) -> Option<(Pat
     }
 }
 
+/// One hour's cost, every model at the hour's price (T-1894): the figure
+/// the chart's bar and a period both add up, so they add the same floats.
+type Prices<'a> = HashMap<(&'a str, bool), Option<mesimon_core::cost::Price>>;
+fn hour_subtotal<'a>(
+    prices: &mut Prices<'a>,
+    hour: u64,
+    models: &'a BTreeMap<String, Tokens>,
+    now_ms: u64,
+) -> TicketCost {
+    use mesimon_core::cost::{price_at, rate_epoch};
+    let at = hour.saturating_mul(3_600_000);
+    let mut bucket = TicketCost::default();
+    for (model, tokens) in models {
+        let price = prices
+            .entry((model.as_str(), rate_epoch(model, at)))
+            .or_insert_with(|| price_at(model, at));
+        bucket.fold_at(price.as_ref(), tokens, hour, now_ms);
+    }
+    bucket
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,13 +1505,14 @@ mod tests {
     /// way: each bound its own sum, unpriced tokens kept apart, a ticket
     /// with nothing in any window (or unknown) left out, a repeat once.
     #[test]
-    fn windows_sum_the_hours_from_each_bound() {
+    fn windows_sum_the_hours_in_each_span() {
+        use mesimon_core::cost::HourSpan;
         let mut ledger = Ledger::default();
         let (a, b, quiet) = (ulid::Ulid(1), ulid::Ulid(2), ulid::Ulid(3));
         let now_h = 500_000u64;
         let tokens = Tokens { input: 1_000_000, ..Default::default() };
         let mut row = TicketLedger::default();
-        for h in [now_h - 200, now_h - 30, now_h - 5, now_h] {
+        for h in [now_h - 200, now_h - 30, now_h - 5, now_h, now_h + 3] {
             row.hours.entry(h).or_default().insert("claude-opus-5-5".into(), tokens);
         }
         row.hours.entry(now_h - 5).or_default().insert("no-such-model".into(), tokens);
@@ -1495,22 +1521,103 @@ mod tests {
         old.hours.entry(now_h - 100).or_default().insert("claude-opus-5-5".into(), tokens);
         ledger.tickets.insert(quiet, Arc::new(old));
         let now_ms = now_h * 3_600_000 + 60_000;
-        let rows = ledger.windows(&[a, b, quiet, a], &[now_h - 24, now_h - 168], now_ms);
+        let day = HourSpan { from: now_h - 24, to: now_h + 1 };
+        let week = HourSpan { from: now_h - 168, to: now_h + 1 };
+        let rows = ledger.windows(&[a, b, quiet, a], &[day, week], now_ms);
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert_eq!(rows[0].ticket, a);
-        let (day, week) = (rows[0].windows[0], rows[0].windows[1]);
+        let (d, w) = (rows[0].windows[0], rows[0].windows[1]);
         let per = mesimon_core::cost::price("claude-opus-5-5")
             .map(|p| mesimon_core::cost::usd_at(&p, &tokens))
             .unwrap();
-        assert!((day.usd - 2.0 * per).abs() < 1e-9, "{day:?}");
-        assert_eq!((day.tokens, day.unpriced), (3_000_000, 1_000_000));
-        assert!((week.usd - 3.0 * per).abs() < 1e-9, "{week:?}");
-        assert_eq!((week.tokens, week.unpriced), (4_000_000, 1_000_000));
+        // The hour past the span's end (now + 3) is in neither.
+        assert!((d.usd - 2.0 * per).abs() < 1e-9, "{d:?}");
+        assert_eq!((d.tokens, d.unpriced), (3_000_000, 1_000_000));
+        assert!((w.usd - 3.0 * per).abs() < 1e-9, "{w:?}");
+        assert_eq!((w.tokens, w.unpriced), (4_000_000, 1_000_000));
         // Before the day, inside the week: the day is known empty.
         assert_eq!(rows[1].ticket, quiet);
         assert_eq!(rows[1].windows[0], mesimon_core::cost::WindowCost::default());
         assert_eq!(rows[1].windows[1].tokens, 1_000_000);
         assert!(ledger.windows(&[a], &[], now_ms).is_empty());
+    }
+
+    /// A clock set back (T-1894 review): $4 on Sunday 13 Dec at 23:00 UTC
+    /// and $8 on Monday at 00:05, read from the transcript as any record
+    /// is, then the clock corrected to Sunday 23:55. Today and this week
+    /// (Monday first) are Sunday's and the week before's, as the chart has
+    /// them: the Monday record is in neither.
+    #[test]
+    fn a_later_record_is_outside_the_period_after_the_clock_goes_back() {
+        use mesimon_core::cost::HourSpan;
+        let line = |id: &str, at: &str, input: u64| {
+            format!(
+                r#"{{"type":"assistant","requestId":"{id}","timestamp":"2026-12-{at}.000Z","message":{{"id":"{id}","model":"claude-opus-5-5","usage":{{"input_tokens":{input},"output_tokens":0}}}}}}"#
+            )
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("s.jsonl");
+        let text = format!(
+            "{}\n{}\n",
+            line("sun", "13T23:00:00", 800_000),
+            line("mon", "14T00:05:00", 1_600_000)
+        );
+        std::fs::write(&main, text).unwrap();
+        let t = ulid::Ulid::new();
+        let mut ledger = Ledger::default();
+        ledger.learn(t, &main.display().to_string(), Reader::Claude, true);
+        let now = mesimon_core::usage::rfc3339_ms("2026-12-13T23:55:00Z").unwrap();
+        ledger.apply(scan(ledger.jobs(), now));
+        let sunday = mesimon_core::usage::rfc3339_ms("2026-12-13T00:00:00Z").unwrap() / 3_600_000;
+        let monday = sunday + 24;
+        let today = HourSpan { from: sunday, to: monday };
+        let week = HourSpan { from: monday - 7 * 24, to: monday };
+        let rows = ledger.windows(&[t], &[today, week], now);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let (_, hours) = ledger.history(t, now);
+        let sunday_hour = hours.iter().find(|h| h.hour == monday - 1).expect("Sunday's record");
+        assert_eq!(hours.len(), 2, "both records are in the ledger: {hours:?}");
+        for w in &rows[0].windows {
+            assert_eq!(w.tokens, 800_000, "{w:?}");
+            assert_eq!(w.usd, sunday_hour.usd);
+            assert!(w.usd > 0.0);
+        }
+    }
+
+    /// The period adds the same floats the chart adds (T-1894 review): two
+    /// hours today, the second with two models, and the day's chart bar
+    /// (hour subtotals in hour order) and the period agree exactly, so
+    /// they agree to the cent ($0.06, not $0.05 beside a $0.06 bar).
+    #[test]
+    fn a_period_adds_the_charts_hourly_subtotals() {
+        use mesimon_core::cost::{usd_word, HourSpan};
+        let now_h = 500_000u64;
+        let mut row = TicketLedger::default();
+        let input = |n| Tokens { input: n, ..Default::default() };
+        row.hours.entry(now_h - 1).or_default().insert("claude-opus-5-5".into(), input(250));
+        let two = row.hours.entry(now_h).or_default();
+        two.insert("claude-opus-5-5".into(), input(2_500));
+        two.insert("gpt-6.3-astra".into(), input(5_500));
+        let t = ulid::Ulid(9);
+        let mut ledger = Ledger::default();
+        ledger.tickets.insert(t, Arc::new(row));
+        let now = now_h * 3_600_000 + 60_000;
+        let (_, hours) = ledger.history(t, now);
+        let bar = hours.iter().fold(0.0, |sum, h| sum + h.usd);
+        let span = HourSpan { from: now_h - 1, to: now_h + 1 };
+        let period = ledger.windows(&[t], &[span], now)[0].windows[0].usd;
+        assert_eq!(period.to_bits(), bar.to_bits(), "{period} vs {bar}");
+        assert_eq!(usd_word(period), usd_word(bar));
+        assert_eq!(usd_word(period), "$0.06");
+        // The fixture tells the two sums apart: one fold over every model,
+        // as the period was first added, falls a hair under and reads $0.05.
+        let mut folded = TicketCost::default();
+        for (&hour, models) in &ledger.tickets[&t].hours {
+            for (model, tokens) in models {
+                folded.fold(model, tokens, hour, now);
+            }
+        }
+        assert_eq!(usd_word(folded.usd), "$0.05", "{}", folded.usd);
     }
 
     fn line(id: &str, out: u64) -> String {

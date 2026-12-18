@@ -625,12 +625,16 @@ pub enum Command {
     TicketCostHistory {
         ticket: ulid::Ulid,
     },
-    /// What each named ticket cost from each UTC hour in `from_hours` to
-    /// now (T-1894): the board's own calendar day or week, its bounds
-    /// projected through the board's clock. Local only, at most
-    /// `cost::WINDOW_BOUNDS` bounds reaching back `cost::WINDOW_REACH_HOURS`.
+    /// What each named ticket cost in each span of UTC hours (T-1894): the
+    /// board's own calendar day or week, its first and last hours projected
+    /// through the board's clock. Both ends bound it, so a clock set back
+    /// never counts a later hour. Local only, at most `cost::WINDOW_BOUNDS`
+    /// spans of at most `cost::WINDOW_REACH_HOURS` hours, none starting
+    /// further back than that.
     TicketCostWindows {
-        from_hours: Vec<u64>,
+        #[serde(default)]
+        spans: Vec<crate::cost::HourSpan>,
+        #[serde(default)]
         tickets: Vec<ulid::Ulid>,
     },
     /// The sessions, cost and worktree for one ticket. The page and picker
@@ -2803,11 +2807,13 @@ pub enum Response {
         total: Option<crate::cost::TicketCost>,
         hours: Vec<crate::cost::CostHour>,
     },
-    /// `TicketCostWindows`' answer: the bounds it counted from, and one row
-    /// per ticket the ledger knows, a cost per bound in the same order. A
-    /// ticket with nothing counted at all has no row.
+    /// `TicketCostWindows`' answer: the spans it counted, and one row per
+    /// ticket the ledger knows, a cost per span in the same order. A ticket
+    /// with nothing counted in any span has no row.
     CostWindows {
-        from_hours: Vec<u64>,
+        #[serde(default)]
+        spans: Vec<crate::cost::HourSpan>,
+        #[serde(default)]
         rows: Vec<crate::cost::TicketWindows>,
     },
     /// The records and details for a single ticket, read on demand.

@@ -7,16 +7,27 @@
 //! need finer buckets than the ledger keeps.
 use super::{calendar::Slot, Zone};
 use crate::prefs::CostPeriod;
-use mesimon_core::{command::Response, cost::WindowCost, keymap::CostView, snooze::Weekday};
-use std::collections::HashMap;
+use mesimon_core::{
+    command::Response,
+    cost::{HourSpan, WindowCost},
+    keymap::CostView,
+    snooze::Weekday,
+};
+use std::collections::{HashMap, HashSet};
 use ulid::Ulid;
 
 /// A week is at most seven days, plus an hour either side of a clock change.
 const REACH_HOURS: u64 = 24 * 8;
 
-/// The first UTC hour (unix hours) of the period the running hour belongs
-/// to, or `None` for all time or a clock that cannot say.
-pub fn first_hour(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod) -> Option<u64> {
+/// How long a refused read waits before it is asked again (T-1894 review):
+/// a refusal is not an empty answer, and never the last word either.
+pub const RETRY_MS: u64 = 30_000;
+
+/// The UTC hours (unix hours) of the period the running hour belongs to,
+/// from its first to just past its last, or `None` for all time or a clock
+/// that cannot say. Both ends come from the calendar, so a clock set back
+/// across midnight never stretches today over the next day's hours.
+pub fn span(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod) -> Option<HourSpan> {
     let view = match period {
         CostPeriod::All => return None,
         CostPeriod::Today => CostView::Day,
@@ -25,23 +36,36 @@ pub fn first_hour(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod)
     let of = |h: u64| Some(Slot::local(zone(h.checked_mul(3600)?)?).bucket(view, start));
     let now = now_secs / 3600;
     let here = of(now)?;
-    let mut first = now;
+    let mut from = now;
     for h in (now.saturating_sub(REACH_HOURS)..now).rev() {
         if of(h)? != here {
             break;
         }
-        first = h;
+        from = h;
     }
-    Some(first)
+    let mut to = now + 1;
+    for h in now + 1..=now + REACH_HOURS {
+        if of(h)? != here {
+            break;
+        }
+        to = h + 1;
+    }
+    Some(HourSpan { from, to })
 }
 
-/// One read the board wants: the period, its first hour, the tickets it
-/// draws, and what makes an answer stale (the snapshot's costs, the
+/// The first hour of `span`, for the calendar's tests.
+#[cfg(test)]
+pub fn first_hour(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod) -> Option<u64> {
+    span(zone, now_secs, start, period).map(|s| s.from)
+}
+
+/// One read the board wants: the period, its hours, the tickets it draws,
+/// and what makes an answer worth asking again (the snapshot's costs, the
 /// connection).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Want {
     pub period: CostPeriod,
-    pub from_hour: u64,
+    pub span: HourSpan,
     pub tickets: Vec<Ulid>,
     pub epoch: u64,
 }
@@ -49,69 +73,120 @@ pub struct Want {
 #[derive(Debug, Clone, PartialEq)]
 struct Shown {
     period: CostPeriod,
-    from_hour: u64,
+    span: HourSpan,
+    tickets: HashSet<Ulid>,
     costs: HashMap<Ulid, WindowCost>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    Answered,
+    /// Refused at this clock (ms): asked again after `RETRY_MS`.
+    Refused(u64),
+}
+
+/// What became of an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Received {
+    Drawn,
+    /// For other hours than were asked: dropped.
+    Stale,
+    /// A daemon from before T-1894: it counts all time only.
+    OldDaemon,
+    Refused,
+}
+
 /// What the board knows of the chosen period. Corners, the page and the
-/// title row's label all read one answer, so they change in one frame.
+/// title row's label all read one answer, and only while that answer is
+/// for the hours and the tickets the board wants now: after midnight, a
+/// new ticket or a refusal, the board shows all time, labelled so, until
+/// the answer for now is in.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Periods {
-    bound: Option<(u64, CostPeriod, Weekday, Option<u64>)>,
-    answered: Option<Want>,
+    bound: Option<(u64, CostPeriod, Weekday, Option<HourSpan>)>,
+    current: Option<Want>,
+    asked: Option<(Want, Asked)>,
     shown: Option<Shown>,
     unsupported: bool,
 }
 
 impl Periods {
-    /// `first_hour`, worked out once per clock hour, period and week start.
+    /// `span`, worked out once per clock hour, period and week start.
     pub fn bound(
         &mut self,
         zone: Zone,
         now_secs: u64,
         start: Weekday,
         period: CostPeriod,
-    ) -> Option<u64> {
+    ) -> Option<HourSpan> {
         let hour = now_secs / 3600;
         if let Some((h, p, s, b)) = self.bound {
             if (h, p, s) == (hour, period, start) {
                 return b;
             }
         }
-        let b = first_hour(zone, now_secs, start, period);
+        let b = span(zone, now_secs, start, period);
         self.bound = Some((hour, period, start, b));
         b
     }
 
-    /// True once `want` has had its answer: nothing to ask again.
-    pub fn settled(&self, want: &Want) -> bool {
-        self.answered.as_ref() == Some(want)
+    /// What the board draws now; an answer counts only while it matches.
+    pub fn want(&mut self, want: Want) {
+        self.current = Some(want);
     }
 
-    /// Take a daemon's answer to `want`. An answer for other bounds is
-    /// stale and dropped; a daemon that does not know the command (one from
-    /// before T-1894) leaves the board on all time, labelled; any other
-    /// refusal keeps what is drawn.
-    pub fn receive(&mut self, want: Want, answer: Response) {
+    /// The hours the board wants now, answered or not.
+    pub fn current_span(&self, period: CostPeriod) -> Option<HourSpan> {
+        self.current.as_ref().filter(|w| w.period == period).map(|w| w.span)
+    }
+
+    /// True once `want` has its answer, or was refused under `RETRY_MS` ago.
+    pub fn settled(&self, want: &Want, now_ms: u64) -> bool {
+        match &self.asked {
+            Some((asked, Asked::Answered)) => asked == want,
+            Some((asked, Asked::Refused(at))) => {
+                asked == want && now_ms.saturating_sub(*at) < RETRY_MS
+            }
+            None => false,
+        }
+    }
+
+    /// Take a daemon's answer to `want`. An answer for other hours is stale
+    /// and dropped; a daemon that does not know the command (one from
+    /// before T-1894) leaves the board on all time; any other refusal is
+    /// asked again later and changes nothing drawn, since what is drawn is
+    /// judged against what the board wants.
+    pub fn receive(&mut self, want: Want, answer: Response, now_ms: u64) -> Received {
         match answer {
-            Response::CostWindows { from_hours, rows } => {
-                if from_hours != [want.from_hour] {
-                    return;
+            Response::CostWindows { spans, rows } => {
+                if spans != [want.span] {
+                    return Received::Stale;
                 }
                 let costs = rows
                     .into_iter()
                     .filter_map(|r| Some((r.ticket, *r.windows.first()?)))
                     .collect();
-                self.shown = Some(Shown { period: want.period, from_hour: want.from_hour, costs });
+                self.shown = Some(Shown {
+                    period: want.period,
+                    span: want.span,
+                    tickets: want.tickets.iter().copied().collect(),
+                    costs,
+                });
                 self.unsupported = false;
+                self.asked = Some((want, Asked::Answered));
+                Received::Drawn
             }
             Response::Err { message } if old_daemon(&message) => {
                 self.shown = None;
                 self.unsupported = true;
+                self.asked = Some((want, Asked::Answered));
+                Received::OldDaemon
             }
-            _ => {}
+            _ => {
+                self.asked = Some((want, Asked::Refused(now_ms)));
+                Received::Refused
+            }
         }
-        self.answered = Some(want);
     }
 
     /// Forget every answer: the corner or the choice went back to all time.
@@ -119,12 +194,21 @@ impl Periods {
         *self = Self { bound: self.bound, ..Self::default() };
     }
 
-    /// The period the board draws for `chosen`: the chosen one once its
-    /// answer is in, all time before it or on a daemon that cannot count it.
+    /// The period the board draws for `chosen`: the chosen one while an
+    /// answer for the hours and tickets it wants now is in, else all time.
     pub fn counted(&self, chosen: CostPeriod) -> CostPeriod {
-        match &self.shown {
-            Some(s) if s.period == chosen && !self.unsupported => chosen,
-            _ => CostPeriod::All,
+        let (Some(now), Some(s)) = (&self.current, &self.shown) else {
+            return CostPeriod::All;
+        };
+        let fits = !self.unsupported
+            && now.period == chosen
+            && s.period == chosen
+            && s.span == now.span
+            && now.tickets.iter().all(|t| s.tickets.contains(t));
+        if fits {
+            chosen
+        } else {
+            CostPeriod::All
         }
     }
 
@@ -132,11 +216,6 @@ impl Periods {
     /// answer has no row for it.
     pub fn cost(&self, ticket: Ulid) -> WindowCost {
         self.shown.as_ref().and_then(|s| s.costs.get(&ticket).copied()).unwrap_or_default()
-    }
-
-    /// The first hour of the drawn period, for the Settings row's word.
-    pub fn from_hour(&self) -> Option<u64> {
-        self.shown.as_ref().map(|s| s.from_hour)
     }
 
     pub fn unsupported(&self) -> bool {
@@ -241,9 +320,30 @@ mod tests {
         assert_eq!(first_hour(india, now, Weekday::Monday, week), Some(hour(2026, 12, 6, 19)));
     }
 
-    fn answer(from: u64, ticket: Ulid, usd: f64) -> Response {
+    #[test]
+    fn a_period_ends_where_its_day_or_week_does() {
+        let utc: Zone = |s| Some(utc_of(s));
+        // The clock set back to Sunday 23:55: today ends at Monday 00:00,
+        // and with Monday first so does this week, so Monday's hours are
+        // in neither (T-1894 review).
+        let sun = at(2026, 12, 13, 23, 55);
+        let mon = hour(2026, 12, 14, 0);
+        assert_eq!(span(utc, sun, MON, DAY), Some(HourSpan { from: mon - 24, to: mon }));
+        let week = CostPeriod::Week;
+        assert_eq!(span(utc, sun, MON, week), Some(HourSpan { from: mon - 168, to: mon }));
+        // Mid-afternoon: the rest of the day is in the span already.
+        let wed = at(2026, 12, 16, 15, 10);
+        let day = hour(2026, 12, 16, 0);
+        assert_eq!(span(utc, wed, MON, DAY), Some(HourSpan { from: day, to: day + 24 }));
+        // India: the 00:30 bucket opens a day, so the day ends with 23:30's.
+        let india: Zone = |s| Some(utc_of(s + 19_800));
+        let s = span(india, at(2026, 12, 17, 6, 0), MON, DAY).unwrap();
+        assert_eq!((s.from, s.to), (hour(2026, 12, 16, 19), hour(2026, 12, 17, 19)));
+    }
+
+    fn answer(span: HourSpan, ticket: Ulid, usd: f64) -> Response {
         Response::CostWindows {
-            from_hours: vec![from],
+            spans: vec![span],
             rows: vec![TicketWindows {
                 ticket,
                 windows: vec![WindowCost { usd, tokens: 10, unpriced: 0 }],
@@ -251,52 +351,83 @@ mod tests {
         }
     }
 
+    fn day(from: u64) -> HourSpan {
+        HourSpan { from, to: from + 24 }
+    }
+
     fn want(from: u64) -> Want {
-        Want { period: DAY, from_hour: from, tickets: vec![Ulid(1)], epoch: 0 }
+        Want { period: DAY, span: day(from), tickets: vec![Ulid(1)], epoch: 0 }
     }
 
     #[test]
-    fn an_answer_is_drawn_whole_and_a_stale_one_is_dropped() {
+    fn an_answer_is_drawn_only_while_it_is_for_now() {
         let mut p = Periods::default();
+        p.want(want(10));
         assert_eq!(p.counted(DAY), CostPeriod::All, "all time until the answer");
-        p.receive(want(10), answer(10, Ulid(1), 3.2));
+        assert_eq!(p.receive(want(10), answer(day(10), Ulid(1), 3.2), 0), Received::Drawn);
         assert_eq!(p.counted(DAY), DAY);
         assert_eq!(p.cost(Ulid(1)).usd, 3.2);
         assert_eq!(p.cost(Ulid(2)), WindowCost::default(), "no row: nothing counted");
-        assert!(p.settled(&want(10)));
-        // Yesterday's bounds answering after the rollover asked today's.
-        p.receive(want(34), answer(10, Ulid(1), 9.0));
-        assert_eq!(p.cost(Ulid(1)).usd, 3.2, "the stale answer changes nothing");
+        assert!(p.settled(&want(10), 0));
+        // Midnight: the board wants the new day, and yesterday's $3.20 is
+        // not today's, answered or not.
+        p.want(want(34));
+        assert_eq!(p.counted(DAY), CostPeriod::All);
+        // Yesterday's hours answering now are stale and change nothing.
+        assert_eq!(p.receive(want(34), answer(day(10), Ulid(1), 9.0), 0), Received::Stale);
+        assert_eq!(p.counted(DAY), CostPeriod::All);
+        assert!(!p.settled(&want(34), 0));
+        assert_eq!(p.receive(want(34), answer(day(34), Ulid(1), 0.4), 0), Received::Drawn);
+        assert_eq!((p.counted(DAY), p.cost(Ulid(1)).usd), (DAY, 0.4));
+        // A ticket the answer was not asked for (a new card, an archived
+        // page opened) is not "nothing counted": all time until asked.
+        let more = Want { tickets: vec![Ulid(1), Ulid(2)], ..want(34) };
+        p.want(more);
+        assert_eq!(p.counted(DAY), CostPeriod::All);
+        p.want(want(34));
         assert_eq!(p.counted(CostPeriod::Week), CostPeriod::All, "another period is not drawn");
         p.clear();
         assert_eq!(p.counted(DAY), CostPeriod::All);
     }
 
     #[test]
-    fn an_old_daemon_leaves_all_time_and_a_passing_refusal_keeps_the_period() {
+    fn a_refusal_is_asked_again_and_an_old_daemon_counts_all_time() {
         let mut p = Periods::default();
-        p.receive(want(10), answer(10, Ulid(1), 3.2));
-        p.receive(want(11), Response::Err { message: "daemon restarting".into() });
-        assert_eq!(p.counted(DAY), DAY);
+        p.want(want(10));
+        p.receive(want(10), answer(day(10), Ulid(1), 3.2), 0);
+        // Midnight, and the new day's read is refused (too many tickets,
+        // a restart): nothing of yesterday's is drawn as today's.
+        p.want(want(34));
+        let busy = Response::Err { message: "cost windows out of bounds".into() };
+        assert_eq!(p.receive(want(34), busy, 1_000), Received::Refused);
+        assert_eq!(p.counted(DAY), CostPeriod::All);
+        assert!(p.settled(&want(34), 1_000 + RETRY_MS - 1));
+        assert!(!p.settled(&want(34), 1_000 + RETRY_MS), "asked again after the wait");
         let refused = "bad envelope: unknown variant `ticket_cost_windows`, expected one of …";
-        p.receive(want(12), Response::Err { message: refused.into() });
+        let old = Response::Err { message: refused.into() };
+        assert_eq!(p.receive(want(34), old, 2_000), Received::OldDaemon);
         assert!(p.unsupported());
         assert_eq!(p.counted(DAY), CostPeriod::All);
-        assert!(p.settled(&want(12)), "not asked again until something changes");
+        assert!(p.settled(&want(34), u64::MAX), "not asked again until something changes");
     }
 
     #[test]
-    fn a_wall_clock_jump_moves_the_bound() {
+    fn a_wall_clock_jump_moves_the_bound_either_way() {
         let utc: Zone = |s| Some(utc_of(s));
         let mut p = Periods::default();
+        let first =
+            |p: &mut Periods, at, start, period| p.bound(utc, at, start, period).unwrap().from;
         let mon = at(2026, 12, 14, 9, 0);
-        assert_eq!(p.bound(utc, mon, MON, DAY), Some(hour(2026, 12, 14, 0)));
+        assert_eq!(first(&mut p, mon, MON, DAY), hour(2026, 12, 14, 0));
         // Asleep over two nights: the next poll's hour is a new bound.
         let wed = at(2026, 12, 16, 9, 30);
-        assert_eq!(p.bound(utc, wed, MON, DAY), Some(hour(2026, 12, 16, 0)));
+        assert_eq!(first(&mut p, wed, MON, DAY), hour(2026, 12, 16, 0));
+        // And the clock corrected back to Sunday night.
+        let sun = at(2026, 12, 13, 23, 55);
+        assert_eq!(p.bound(utc, sun, MON, DAY), Some(day(hour(2026, 12, 13, 0))));
         // Week starts on changed while open.
         let week = CostPeriod::Week;
-        assert_eq!(p.bound(utc, wed, MON, week), Some(hour(2026, 12, 14, 0)));
-        assert_eq!(p.bound(utc, wed, Weekday::Sunday, week), Some(hour(2026, 12, 13, 0)));
+        assert_eq!(first(&mut p, wed, MON, week), hour(2026, 12, 14, 0));
+        assert_eq!(first(&mut p, wed, Weekday::Sunday, week), hour(2026, 12, 13, 0));
     }
 }

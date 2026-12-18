@@ -4813,21 +4813,23 @@ impl Daemon {
             // The board's own period (T-1894): bounds the board projected
             // through its clock, summed from the ledger in memory. Local
             // only, as the chart's read is, and bounded by the core's caps.
-            Command::TicketCostWindows { from_hours, tickets } => {
+            Command::TicketCostWindows { spans, tickets } => {
                 use mesimon_core::cost::{WINDOW_BOUNDS, WINDOW_REACH_HOURS, WINDOW_TICKETS};
                 let now = now_ms();
                 let oldest = (now / 3_600_000).saturating_sub(WINDOW_REACH_HOURS);
                 if !matches!(env.principal, Principal::Local) || self.costs_barred {
                     Response::Err { message: "cost windows unavailable".into() }
-                } else if from_hours.is_empty()
-                    || from_hours.len() > WINDOW_BOUNDS
+                } else if spans.is_empty()
+                    || spans.len() > WINDOW_BOUNDS
                     || tickets.len() > WINDOW_TICKETS
-                    || from_hours.iter().any(|h| *h < oldest)
+                    || spans.iter().any(|s| {
+                        s.from < oldest || s.to <= s.from || s.to - s.from > WINDOW_REACH_HOURS
+                    })
                 {
                     Response::Err { message: "cost windows out of bounds".into() }
                 } else {
-                    let rows = self.costs.windows(&tickets, &from_hours, now);
-                    Response::CostWindows { from_hours, rows }
+                    let rows = self.costs.windows(&tickets, &spans, now);
+                    Response::CostWindows { spans, rows }
                 }
             }
             Command::TicketSessions { ticket } => self.ticket_sessions(ticket),

@@ -27,4 +27,4 @@
 
 
  T-1 Decay treatments ∙ created >1y ago
- cards show what their agents cost today ∙ an estimate at API prices for this session
+ cards estimate today's cost at API prices ∙ saved

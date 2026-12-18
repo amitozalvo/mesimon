@@ -64805,3 +64805,53 @@ stress-test)"); the person said "Build it as proposed".
     roads' tests, including a refused bound past the reach.
 - **Walk:** `~/.local/state/mesimon/<board>/review-artifacts/T-1894/` (outside the repository) holds frames at 120×40 and 80×24 from `cost-period.toml`,
   whose hours are generated around now by `mkscen.py`, driven by `drive.py`.
+
+## T-1894 review round: periods end, answers expire, a choice survives (2026-12-18)
+
+Astra's HOLD at 626ec767 named five wrong numbers or lost settings; each is fixed with a test that
+fails there.
+
+- **A period has two ends.** The read is now `TicketCostWindows { spans: [HourSpan { from, to }] }`
+  (exclusive end), answered as `CostWindows { spans, rows }`. With the clock set back, a later hour
+  in the ledger counted as today and this week; the scan is now `range(first..end)`. Refused
+  besides: `to <= from` and a span wider than the reach. Test:
+  `a_later_record_is_outside_the_period_after_the_clock_goes_back` (real transcript lines, Sunday
+  23:55 after Monday's 00:05 record). In `mod_cost_e2e` turn one is stamped this hour, and the 2099
+  turn is the negative control on the hook road. On the mod road the mod's report is stamped when
+  it lands, so no 2099 hour exists there, and the test says so. It checks one row, bit-equal
+  dollars, and zero unpriced.
+- **An answer is drawn only while it is for now.** `Periods` keeps what the board wants
+  (`current`: period, span, tickets) apart from what was answered (`shown`). It draws the chosen
+  period only while they match, else all time, labelled `all time` on the title row and the page.
+  The old build kept yesterday's figure under "today" after midnight and after a refusal. A refusal
+  is now no empty result: it changes nothing drawn and is asked again after 30 s. Test:
+  `a_cost_period_rolls_over_on_its_own_and_never_draws_yesterday_as_today` (the real pump, across
+  midnight, a stale reply, a refusal, its retry, and an old daemon).
+- **A choice is the file's.** The theme commit and the crown starter's "never" saved this session's
+  stale `cost_period` over another board's choice. All three machine-prefs savers now run
+  `reconcile_machine_prefs` (release, keep-awake, cost period) first. An explicit pick writes the
+  doc's key as `set_week_start` does, so a foreign word (`"month"`) no longer survives it. Tests:
+  `two_open_boards_keep_one_cost_period` (both writers, and `load` from disk), and prefs
+  `the_cost_period_round_trips_and_a_pick_replaces_a_foreign_word`.
+- **A lower bound rounds down.** `$1,000.75` with unpriced tokens showed `$1,001+`.
+  `usd_floor_word` and `corner_word` now floor at the precision shown (`$1,000+`, `$1.0k+`).
+- **The period adds the chart's hours.** `history` and `windows` share `hour_subtotal`, and a
+  period adds those subtotals in hour order, as the chart's day does. Folding every model once gave
+  `$0.05` beside the chart's `$0.06` on Astra's input. Test:
+  `a_period_adds_the_charts_hourly_subtotals` (bit-equal, and it proves the old fold differs).
+- **Words.** No line promises `U`. An old daemon reads "costs count all time ∙ this daemon can't
+  count today" each time a period is chosen against it, never "saved". The `$` toggle words are
+  "cards estimate today's cost at API prices", which fits with "∙ saved" at 60. The Settings detail
+  lines are one fact each, 52 cells at most (tested), and drop "the page keeps the all-time total",
+  which was false at 60.
+- **Title row at 60:** the label's short form and the ticket count are reserved before the
+  repository name, which gives up its tail (a 29-character name, tested). Where the shortened label
+  still leaves no room, the workflow word (`merge train`, which has no short form) gives way whole.
+  It used to end the row `∙ merge tr` beside `∙ $ this week`.
+- **Refuted:** making the 2099 hour the negative control on both roads. The mod road never stores
+  it.
+- **Not here (filed by the reviewer):** the chart turning to tokens on any unpriced history, the
+  fixed Settings sample, and the 2 s prefs read.
+- **Walk:** `review-artifacts/T-1894/round2/` in the board's state folder, at 120×40, 80×24 and
+  60×20. The 60 run crossed UTC midnight on its first try: the board rolled over on its own and the
+  page read "today nothing counted".

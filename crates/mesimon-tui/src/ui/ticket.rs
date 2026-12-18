@@ -393,7 +393,9 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         let (amount, tail) = page_words(&shown);
         let start = ident_spans.len();
         ident_spans.push(Span::styled(" ∙ ".to_string(), app.theme.dim3()));
-        if !all {
+        // A period chosen and not yet (or not here) counted: the lifetime
+        // figure says it is all time, as the title row does.
+        if !all || app.cost_label().is_some() {
             ident_spans.push(Span::styled(format!("{} ", counted.name()), app.theme.dim3()));
         }
         ident_spans.push(Span::styled(amount, d2));

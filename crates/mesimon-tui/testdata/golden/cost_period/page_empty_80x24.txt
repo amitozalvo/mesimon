@@ -21,4 +21,4 @@
 
 
 
- cards show what their agents cost today ∙ an estimate at API prices for this se
+ costs count today ∙ saved
