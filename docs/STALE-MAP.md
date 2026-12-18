@@ -65485,20 +65485,48 @@ shapes, persisted schemas, words and goldens are unchanged except where a fix be
   rebase prompt) is saved as a multi-line string with them at column zero, so the next daemon
   start quarantined the whole file and started from default columns; an import and the proposal
   preflight refused it alike. The three readers now share `parse_columns`, which parses first and
-  names a conflict only for text that does not parse: T-1884's rule for tickets. The limit is the
-  ticket's too: a git conflict lying wholly inside a multi-line string parses.
+  names a conflict only for text that does not parse: T-1884's rule for tickets.
   `store::tests::a_prompt_quoting_a_merge_conflict_keeps_the_board`; a real conflict is still
   named at its line by the load and the preflight.
+  **Parsing alone was refuted by the cold review** (`6d146366`). A conflict git leaves wholly
+  inside a multi-line `prompt_merged` parses, so the daemon started with both sides active and
+  the next merge pasted them to a worker, where the scan had quarantined the file. "The same
+  limit as a ticket" was wrong: a ticket's text is read by a person, a template is delivered by
+  the board. The bytes are a quoted merge's, so git's index decides: text that holds markers and
+  parses is a conflict while `git ls-files --unmerged` lists the file, for the load (quarantine,
+  mesimon's own words) and the import (refused at its line). The fork is paid only by a file that
+  holds markers, at daemon start and on the import's own thread, never on the writer. The
+  preflight takes nothing from the file and keeps the parse alone. Limits: markers a person
+  staged unresolved (`git add`) are their words by their own act, and a board folder outside any
+  repository has no index to ask. `store::tests::an_unresolved_merge_inside_a_template_is_never_the_words_an_agent_gets`
+  makes the conflict with git and reads the rendered merged notice, then commits the same bytes
+  and reads them whole.
 - **The worker-clock rig passed a crown estimate of 115 or 215 seconds as 15** (`1df6b3c4`):
   `expect_secs.{0,5}15\b` let a digit sit before the 15. `supplied_estimate()` allows none.
+  The review found it still matched digits: `expect_secs: 15 * 2` and the string `"15"` (which
+  `core/src/mcp.rs` refuses) were credited. It now grades the number (`872f99bc`): a decoded
+  argument must be the whole number 15, a code-mode expression is worked out from its literals,
+  and a value holding a variable or a call is not a 15.
 - **The phone-walk shaper crashed on a second cut while the first still refused** (`79cd079d`):
-  two reopen timers, an early reopen, then an unhandled `EADDRINUSE`. One timer now, and a later
-  cut extends it.
+  two reopen timers, an early reopen, then an unhandled `EADDRINUSE`. One timer now. "A later cut
+  extends it" was untrue: each cut replaced the deadline, so a 10 s cut then a 1 s cut opened at
+  1.1 s. The address now opens at the later of the two ends (`41c64c66`).
 - **The phone walk's live pass stopped before the phone when a shaper was already up**
   (`cf749e3b`): `$OUT` was made only by a new shaper, so `tee` failed under `pipefail`.
+  `ci/phone_walk_run_test.py` (`094df576`) runs `run.sh live` with `curl`, `python3` and `node`
+  stubbed on `PATH`: exit 1 at `tee` before the fix, `drive.mjs` reached after it.
 - **The phone walk's `down` left Claude Code's project folder behind** in about one run in five
   (`9bdb7b71`): the folders were looked for after their transcripts were deleted, and the fallback
   did not map `_` as `transcripts()` does. `ci/phone_walk_live_test.py`.
+  **That fix deleted too much, and the review caught it** (`16300164`). Claude Code names a
+  project's folder with `/`, `.` and `_` all turned to `-`, so a run in `walk_a/repo` shares one
+  folder with a project in `walk-a/repo`, and the recursive delete took that project's subagent
+  transcripts and `MEMORY.md`. `up` now refuses a run whose folder already exists, before the
+  relay or the daemon starts, and records the claim in `run.json`; `down` removes only the
+  transcripts whose records name the run's repository (`cwd`), each with its session folder, then
+  the folder if that emptied it, and touches nothing for a run with no recorded claim. The token
+  count reads the same transcripts. A run whose folder is left over from an older `up` that was
+  never taken down is refused too: delete that folder by hand.
 - Tests: `worktree_e2e`'s git gate looped with no bound and was orphaned by `h.restart()` (the
   T-1774 leak shape), and now ends when its fixture folder goes. The relay injection file is
   written whole (tmp + rename) where a half-written one could be read. The send-once flow's
@@ -65654,3 +65682,16 @@ rerun inside the pass, named: a `server::steer` build that another area's half-m
 green a minute later. Each fix's test was run red with the fix undone. No rig was run live: no
 word an agent or the crown reads changed. The full workspace suite is owed after merge
 (`server.rs`), on the crown's ask.
+
+**Second round, after the cold review's HOLD** (`cc69b29c..0120d43e`; every cleanup commit was
+read as behaviour-preserving, three fixes and two smaller points went back). Five commits,
+`16300164` to `41c64c66`, described beside each fix above. Each new test fails on `0120d43e`: the
+three ci test files against that commit's scripts in a scratch folder (5 of 6 tests red, 1 of 2,
+2 of 27), the shaper's against that commit's `shaper.mjs` (1 of 8), and the store test placed in
+that commit's `store.rs` (`read_structure` answers `Ok` with both sides in `prompt_merged`).
+`cargo ut`: 5,487 passed, none failed, one run. The e2e files the columns reader and the merged
+notice reach, one nextest run on the hooks road, 27 passed: `setup_e2e`, `column_e2e`,
+`column_description_e2e`, `proposal_e2e`, `doctor_e2e`, `boardlink_e2e`, `merge_train_e2e`. ci:
+`rig_judgement_test.py`, `phone_walk_live_test.py` and `phone_walk_run_test.py`, 35 passed; the
+shaper's 8; one run each. No rerun in the round. No rig was run live: the judge's change is to what the rig credits, not to
+a word a model reads.
