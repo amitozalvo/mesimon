@@ -272,7 +272,97 @@ fn merged_word(w: &mesimon_core::command::WorktreeItem) -> String {
     }
 }
 
+/// The ticket page, or the open hand on the whole screen (T-1931), and the
+/// 180 ms between them: the page recedes, at half ink and then gone, as the
+/// hand rises from its row to the top, and the way back is the same played
+/// backwards. Whatever ends the whole screen (`tab`, Esc, an answer, the
+/// hand closing) plays it; with Card moves off or the terminal unfocused,
+/// one frame.
 pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
+    let open = &app.answers.open;
+    let full = app.hand_full();
+    app.mark_full_motion();
+    let e = app.full_fraction();
+    if !full {
+        draw_page(f, app, ticket_id, rail_idx);
+        if let (Some(e), Some(shot)) = (e, open.full_shot.borrow().as_ref()) {
+            rise(f, app, shot, e, false);
+        }
+        return;
+    }
+    // The page as it stands, drawn under the motion in: nothing of it takes
+    // the pointer, a drag or the tip.
+    let under = e.map(|_| {
+        open.underlay.set(true);
+        let mark = app.hits.borrow().mark();
+        draw_page(f, app, ticket_id, rail_idx);
+        app.hits.borrow_mut().rewind(mark);
+        open.underlay.set(false);
+        open.rows.borrow_mut().clear();
+        app.tip_area.replace(None);
+        let page = f.buffer_mut().clone();
+        f.buffer_mut().reset();
+        page
+    });
+    draw_page(f, app, ticket_id, rail_idx);
+    let shot = f.buffer_mut().clone();
+    if let (Some(e), Some(page)) = (e, under) {
+        *f.buffer_mut() = page;
+        rise(f, app, &shot, e, true);
+    }
+    *open.full_shot.borrow_mut() = Some(shot);
+}
+
+/// One frame of the whole screen's motion (T-1931) over the page drawn in
+/// `f`: the page at half ink for the first half and gone after, the
+/// hand's rows from `shot` standing `round(shift·(1−e))` below their own,
+/// lifted from the page's lit head, as the narrow page's open hand rises
+/// (T-1884). The header is the hand's from half way; the footer the keys
+/// of where it is going.
+fn rise(f: &mut Frame, app: &App, shot: &ratatui::buffer::Buffer, e: f32, opening: bool) {
+    let area = f.area();
+    if shot.area != area || area.height < 4 {
+        return;
+    }
+    let theme = &app.theme;
+    let foot = area.bottom() - 1;
+    let top = area.y + 2;
+    let from = app.answers.open.lit_at.get().unwrap_or(top).max(top);
+    let dy = ((from - top) as f32 * (1.0 - e)).round() as u16;
+    let ground = Style::default().bg(theme.bg.unwrap_or(Color::Reset));
+    let buf = f.buffer_mut();
+    for y in area.y..foot {
+        for x in area.x..area.right() {
+            let cell = &mut buf[(x, y)];
+            if e < 0.5 {
+                cell.fg = theme.recede(cell.fg);
+            } else {
+                cell.reset();
+                cell.set_style(ground);
+            }
+        }
+    }
+    // Whole rows: nothing of the page shows beside the hand's words.
+    let copy_row = |buf: &mut ratatui::buffer::Buffer, from_y: u16, to_y: u16| {
+        for x in area.x..area.right() {
+            buf[(x, to_y)] = shot[(x, from_y)].clone();
+        }
+    };
+    if e >= 0.5 {
+        copy_row(buf, area.y, area.y);
+    }
+    let last = (top..foot).rev().find(|&y| (area.x..area.right()).any(|x| shot[(x, y)].symbol() != " "));
+    for y in top..=last.unwrap_or(top) {
+        if y + dy < foot {
+            copy_row(buf, y, y + dy);
+        }
+    }
+    if opening {
+        copy_row(buf, foot, foot);
+    }
+}
+
+fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let theme = &app.theme;
     let mut area = f.area();
     if let Some(bg) = theme.selected_bg {

@@ -1303,7 +1303,7 @@ fn an_answer_is_sent_only_from_a_frame_that_shows_its_hand() {
 /// The whole screen's rows: the HAND header, and nothing of the page's
 /// rail, its headings or the shin's rows beside the hand.
 fn whole_screen(p: &Page) -> Vec<String> {
-    let lines = settle(p, 0);
+    let lines = settle(p, now() - T0);
     assert!(p.app.hand_full(), "on the whole screen:\n{}", lines.join("\n"));
     assert!(lines[0].contains(" HAND "), "{}", lines.join("\n"));
     for gone in ["SESSIONS", "NEEDS YOU", "PREVIEW"] {
@@ -1435,5 +1435,107 @@ fn a_drag_on_the_whole_screen_copies_the_hands_words_alone() {
         assert!(both.ends_with("• hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns"), "{both}");
         assert!(!both.contains('▎') && !both.contains("detail") && !both.contains("NEEDS"), "{both}");
         p.untouched();
+    }
+}
+
+/// The hand goes onto the whole screen and off it in 180 ms (T-1931): its
+/// head rises from its row on the page to the top as the page recedes, the
+/// header the hand's from half way, and comes back down the same way.
+/// With Card moves off it is one frame; a key never waits for it.
+#[test]
+fn the_hand_rises_to_the_whole_screen_and_back() {
+    let head = |lines: &[String]| row(lines, "raised a hand");
+    for size in [BIG, SMALL] {
+        let mut p = page("decision", size);
+        let before = settle(&p, 0);
+        let on_page = head(&before);
+        let t = now() - T0;
+        p.press(KeyCode::Tab);
+        at(&p, t);
+        let early = at(&p, t + 48);
+        assert!(early[0].contains("TICKET"), "{size:?}: the page's header at first\n{}", early.join("\n"));
+        assert!((2..on_page).contains(&head(&early)), "{size:?}: rising\n{}", early.join("\n"));
+        let late = at(&p, t + 112);
+        assert!(late[0].contains(" HAND "), "{size:?}: the hand's from half way");
+        assert!(head(&late) <= head(&early), "{size:?}");
+        let up = settle(&p, t + 112);
+        assert_eq!(head(&up), 2, "{size:?}: at the top");
+        let t = now() - T0;
+        p.press(KeyCode::Esc);
+        at(&p, t);
+        let down = at(&p, t + 48);
+        assert!((2..on_page + 1).contains(&head(&down)) && down[0].contains(" HAND "), "{size:?}");
+        assert_eq!(settle(&p, t + 1000), before, "{size:?}: the page as it was");
+        // A key mid-rise answers at once.
+        let t = now() - T0;
+        p.press(KeyCode::Tab);
+        at(&p, t + 16);
+        p.press(KeyCode::Char('1'));
+        assert!(p.writes().iter().any(|w| w["cmd"] == "send_hand_answers"), "{size:?}");
+        // Card moves off: there in one frame.
+        let mut p = page("decision", size);
+        p.app.prefs.card_moves = false;
+        p.press(KeyCode::Tab);
+        let t = now() - T0;
+        assert_eq!(head(&at(&p, t + 1)), 2, "{size:?}: one frame");
+    }
+}
+
+/// A plain hand of words alone leaves the whole screen on Esc and `tab`
+/// as an ask does (T-1931), from the page and from its sheet open in place.
+#[test]
+fn a_plain_hand_leaves_the_whole_screen_on_esc_and_tab() {
+    for size in [BIG, SMALL] {
+        for back in [KeyCode::Esc, KeyCode::Tab] {
+            for in_place in [false, true] {
+                let plain = hand("plain", "The proofs are back from the printer.", Value::Null, 1730973600000);
+                let mut p = page_of(vec![plain], Vec::new(), size);
+                if in_place {
+                    p.enter();
+                }
+                let what = format!("{size:?} {back:?} in place {in_place}");
+                let before = settle(&p, now() - T0);
+                p.press(KeyCode::Tab);
+                assert!(holds(&whole_screen(&p), "The proofs are back"), "{what}");
+                p.press(back);
+                assert!(!p.app.hand_full(), "{what}: back on the page");
+                assert_eq!(p.app.answers.sheet.is_some(), in_place, "{what}");
+                assert_eq!(settle(&p, now() - T0), before, "{what}: the page as it was");
+                p.untouched();
+            }
+        }
+    }
+}
+
+/// A hand answered and still on its way to its agent opens on the whole
+/// screen to read on `tab` (T-1931): its answer under it, nothing to send,
+/// and Esc back to the page as it was.
+#[test]
+fn a_hand_answered_on_its_way_reads_on_the_whole_screen() {
+    for size in [BIG, SMALL] {
+        let mut h = hand(
+            "paper",
+            "Which paper for the winter catalogue?",
+            json!({"kind":"decision","why":"The printer holds both until Friday.","options":["Matte","Silk"]}),
+            1730973600000,
+        );
+        h["status"] = json!("queued");
+        h["responses"] = json!([{"kind":"answer","text":"Matte","revision":1,"operation":uuid_n(9),
+            "position":0,"queued_ms":1730973800000u64}]);
+        let mut p = page_of(vec![h], Vec::new(), size);
+        let before = settle(&p, now() - T0);
+        p.press(KeyCode::Tab);
+        let lines = whole_screen(&p);
+        let shown = lines.join("\n");
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}\n{shown}");
+        assert!(holds(&lines, "The printer holds both") && holds(&lines, "Matte"), "{size:?}\n{shown}");
+        assert!(!holds(&lines, "❯") && !holds(&lines, "Clarify"), "{size:?}: nothing to send\n{shown}");
+        for k in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Char('2')] {
+            p.press(k);
+        }
+        p.untouched();
+        p.press(KeyCode::Esc);
+        assert!(!p.app.hand_full() && p.app.answers.sheet.is_none(), "{size:?}");
+        assert_eq!(settle(&p, now() - T0), before, "{size:?}: the page as it was");
     }
 }

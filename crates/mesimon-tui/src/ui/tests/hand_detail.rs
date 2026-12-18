@@ -192,7 +192,15 @@ fn reader_words(p: &Page) -> String {
 
 /// The hand on the whole screen (T-1931), and the screen's words: the
 /// HAND header, nothing of the page's rail.
+/// A frozen-clock page taken past the whole screen's rise in or out, which
+/// its clock never ends (`hand_open` walks the rise on a moving one).
+pub(super) fn still(p: &Page) {
+    p.frame();
+    p.app.answers.open.full_motion.set(None);
+}
+
 pub(super) fn full_text(p: &Page) -> String {
+    still(p);
     assert!(p.app.hand_full(), "not on the whole screen: {:?}", p.app.answers.sheet);
     let text = p.text();
     assert!(text.lines().next().is_some_and(|l| l.contains(" HAND ")), "{text}");
@@ -250,6 +258,7 @@ fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
             let lead: String = why.chars().take(20).collect();
             assert!(words.contains(&lead), "{what}: {words}");
             p.press(back);
+            still(&p);
             let in_field = matches!(what, "replying" | "noting");
             if back == KeyCode::Esc && in_field {
                 assert!(p.app.hand_full(), "{what}: Esc leaves the field first");
@@ -315,6 +324,7 @@ fn opening_the_reader_lets_the_picked_link_go() {
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert!(p.app.picked_link().is_some_and(|l| l.text.contains("example.com/proofs")));
     p.press(KeyCode::Tab);
+    still(&p);
     p.press(KeyCode::Esc);
     assert_eq!(p.app.picked_link(), None);
 }
@@ -333,6 +343,7 @@ fn owners_hand_frames() {
         p.enter();
         golden_at("folded_answer", &p);
         p.press(KeyCode::Tab);
+        still(&p);
         golden_at("folded_full", &p);
     }
 }
@@ -390,6 +401,7 @@ fn a_listed_step_reads_its_first_words_and_its_steps_on_their_rows() {
         row(&lines, "tab more");
         golden_at("listed_step", &p);
         p.press(KeyCode::Tab);
+        still(&p);
         let lines = p.lines();
         for step in ["1. Settings › Vendors", "2. Quarterly terms", "3. Check that build"] {
             assert!(lines[row(&lines, step)].trim_start().starts_with(step), "{size:?} {step}");
@@ -456,6 +468,7 @@ fn the_hint_takes_a_row_only_where_rows_are_cut() {
 fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
     let mut p = Page::new(snapshot(vec![tail_links()]), (120, 30));
     p.press(KeyCode::Tab);
+    still(&p);
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     let link = || p.app.answers.sheet.as_ref().and_then(|s| s.link);
     assert!(link().is_some(), "a link picked on the whole screen");
@@ -476,6 +489,7 @@ fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert!(p.app.answers.sheet.as_ref().unwrap().link.is_some());
     p.press(KeyCode::Tab);
+    still(&p);
     p.press(KeyCode::Esc);
     assert_eq!(p.app.answers.sheet.as_ref().unwrap().link, None, "no pick survives the trip");
     p.enter();

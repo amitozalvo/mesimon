@@ -499,6 +499,8 @@ pub(super) fn overlay(
         latest_hits(f, app, preview);
     }
     let lit = lit_rows(f, app, preview);
+    // Where the whole screen's motion lifts the hand from (T-1931).
+    app.answers.open.lit_at.set(lit.as_ref().map(|(_, rows)| rows.start));
     if app.lit_hand().is_some() || app.sheet_hand().is_some() {
         if let Some((x, rows)) = lit.clone() {
             let keep = rows.start..answer_end(f, app, preview, x, rows.end);
@@ -1308,8 +1310,8 @@ fn splice_rows(
     // While it moves, laid for the room it opens into.
     let room_now = room;
     let room = if moving { room + app.answers.open.room_gain.get() } else { room };
-    let full = s.full.is_some();
-    if whole(s, h) && (moving || docks(room, lines.len())) {
+    let full = app.hand_full();
+    if whole(s, h, full) && (moving || docks(room, lines.len())) {
         let lit = needs(app, h);
         let f = app.hand_open_fraction(&h.id).unwrap_or(1.0);
         let body = end - head - 1;
@@ -1413,6 +1415,19 @@ fn splice_rows(
         focus = focus.map(|(a, b)| (a + n, b + n));
     }
     let body = end - head - 1;
+    // On the whole screen its words wear no bar here either (T-1931).
+    let unbarred: Vec<Line<'static>>;
+    let rows = if full {
+        let glyph = format!("{} ", bar_char(theme));
+        unbarred = rows
+            .iter()
+            .enumerate()
+            .map(|(i, l)| if (head + 1..end).contains(&i) { unbar(l, &glyph) } else { l.clone() })
+            .collect();
+        &unbarred[..]
+    } else {
+        rows
+    };
     let mut drawn = Drawn::default();
     app.answers.diff_more.set(false);
     app.answers.diff_at.set(0);
@@ -1567,8 +1582,17 @@ pub(super) fn whole_open(s: &Sheet, h: &OpenHand) -> bool {
 
 /// `whole_open`, or any hand but a live setup proposal on the whole screen
 /// (T-1931): its why whole, detail or not.
-fn whole(s: &Sheet, h: &OpenHand) -> bool {
-    whole_open(s, h) || (s.full.is_some() && !crate::app::App::change_live(s, h))
+fn whole(s: &Sheet, h: &OpenHand, full: bool) -> bool {
+    whole_open(s, h) || (full && !crate::app::App::change_live(s, h))
+}
+
+/// `l` without the bar `glyph` that leads it.
+fn unbar(l: &Line<'static>, glyph: &str) -> Line<'static> {
+    let mut line = l.clone();
+    if line.spans.first().is_some_and(|sp| sp.content == glyph) {
+        line.spans.remove(0);
+    }
+    line
 }
 
 /// The hand's word rows on the whole screen (T-1931): no bar beside them,
@@ -1580,10 +1604,7 @@ fn full_words(theme: &crate::theme::Theme, rows: &[Line<'static>], width: usize)
     let mut prev = String::new();
     rows.iter()
         .map(|l| {
-            let mut line = l.clone();
-            if line.spans.first().is_some_and(|sp| sp.content == glyph) {
-                line.spans.remove(0);
-            }
+            let line = unbar(l, &glyph);
             let drawn: String = line.spans.iter().map(|sp| sp.content.as_ref()).collect();
             let drawn = drawn.trim_end().to_string();
             // Wrapped where the next word would not have fit on the row above.
@@ -1606,7 +1627,7 @@ fn docks(room: usize, dock: usize) -> bool {
 /// Whether hand `id`'s open sheet draws it whole (`whole_open`, `docks`).
 pub(super) fn opens_whole(app: &App, id: &str, width: usize) -> bool {
     match app.sheet_hand() {
-        Some((s, h)) if s.id == id && whole(s, h) => {
+        Some((s, h)) if s.id == id && whole(s, h, app.hand_full()) => {
             app.hand_open_fraction(id).is_some()
                 || docks(app.answers.room.get().max(4), block(app, s, h, width).0.len())
         }

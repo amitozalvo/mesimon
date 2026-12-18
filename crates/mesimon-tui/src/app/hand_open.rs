@@ -100,6 +100,35 @@ pub(crate) struct Open {
     /// The rows SESSIONS has still to give the open hand this frame: its
     /// rows are laid for the room it opens into.
     pub room_gain: std::cell::Cell<usize>,
+    /// The whole screen (T-1931): whether the last frame drew the hand
+    /// there, its motion in or out, the last such frame (what the motion
+    /// out moves), the lit head's row on the page drawn this frame, and a
+    /// page drawn under the hand's motion in.
+    pub was_full: std::cell::Cell<bool>,
+    pub full_motion: std::cell::Cell<Option<FullMotion>>,
+    pub full_shot: std::cell::RefCell<Option<ratatui::buffer::Buffer>>,
+    pub lit_at: std::cell::Cell<Option<u16>>,
+    pub underlay: std::cell::Cell<bool>,
+}
+
+/// The hand going on or off the whole screen (T-1931), on the app's clock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FullMotion {
+    pub opening: bool,
+    pub at_ms: u64,
+}
+
+impl FullMotion {
+    /// How far onto the whole screen at `now`, eased out, 0 to 1; `None`
+    /// once it stands.
+    pub fn full_at(&self, now: u64) -> Option<f32> {
+        let t = now.saturating_sub(self.at_ms) as f32 / HAND_GROW_MS as f32;
+        if t >= 1.0 {
+            return None;
+        }
+        let e = 1.0 - (1.0 - t) * (1.0 - t);
+        Some(if self.opening { e } else { 1.0 - e })
+    }
 }
 
 /// One stop `^n`/`^p` walks in the open hand: a link, or a step's command.
@@ -140,6 +169,26 @@ impl App {
     pub(crate) fn hand_moving(&self) -> bool {
         self.answers.open.motion.as_ref().is_some_and(|m| !m.done((self.now)()))
             || self.command_ack_ms().is_some()
+            || self.full_fraction().is_some()
+    }
+
+    /// The hand gone on or off the whole screen since the last look begins
+    /// its motion now (T-1931): at the key or click that sent it, or at the
+    /// frame that first drew a change the wire made. Card moves off or the
+    /// terminal unfocused, it is there at once.
+    pub(crate) fn mark_full_motion(&self) {
+        let full = self.hand_full();
+        let open = &self.answers.open;
+        if open.was_full.replace(full) != full {
+            let motion = FullMotion { opening: full, at_ms: (self.now)() };
+            open.full_motion.set(self.page_motion().then_some(motion));
+        }
+    }
+
+    /// How far the hand is onto the whole screen while it goes on or off
+    /// (T-1931), 0 to 1; `None` when it stands.
+    pub(crate) fn full_fraction(&self) -> Option<f32> {
+        self.answers.open.full_motion.get()?.full_at((self.now)())
     }
 
     /// Ms into the copied command's flash, while it runs.

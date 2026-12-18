@@ -1460,3 +1460,27 @@ fn the_samples_80x24_frames() {
     );
     assert!(rows[said + 1].contains("asking you."), "the sentence whole:\n{}", rows.join("\n"));
 }
+
+/// A setup proposal opens on the whole screen on `tab` too (T-1931): its
+/// changes where a hand's answer rows go, the cursor on the first, and an
+/// Approve from there sends the whole proposal, as in place.
+#[test]
+fn a_proposal_opens_on_the_whole_screen_and_approves_from_there() {
+    for size in [(80, 24), (120, 40)] {
+        let (mut p, prop) = qa_page(size);
+        p.press(KeyCode::Tab);
+        super::hand_detail::still(&p);
+        assert!(p.app.hand_full(), "{size:?}");
+        let text = p.text();
+        assert!(text.lines().next().unwrap().contains(" HAND "), "{text}");
+        assert!(!text.contains("SESSIONS") && !text.contains("NEEDS YOU"), "{text}");
+        assert!(cursor_row(&p).contains("New column QA"), "{size:?}: {text}");
+        golden_of("full", &p);
+        cursor_to(&mut p, "Approve");
+        p.enter();
+        let w = sent_of(&p, "apply_proposal");
+        assert_eq!(w.len(), 1, "{size:?}");
+        assert_eq!(w[0]["digest"], json!(prop.digest()));
+        assert!(!p.app.hand_full() && p.app.answers.sheet.is_none(), "{size:?}: back on the page");
+    }
+}

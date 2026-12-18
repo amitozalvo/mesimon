@@ -1,0 +1,46 @@
+# Every hand on the whole screen (T-1931): a decision with its detail, a
+# plain hand of words alone, a step with the command the person runs, and a
+# paper choice the person answers first so the page also has an answered
+# hand. Enter opens a hand in place beside the rail, as before; Tab opens it
+# on the whole screen, where a drag copies the hand's words and nothing of
+# the page. Scripted agents, offline: `--check` asserts the four asks landed.
+
+title = "Hands on the whole screen"
+start_here = [
+    "Space on the release ticket opens its page. NEEDS YOU lists four asks: the up arrow from the session enters them. First answer the paper ask (Enter, then 1): it stays on the page, answered.",
+    "On any hand, Enter opens it in place beside the rail, as before, and Tab opens it on the whole screen: no rail, no page, its words without the bar. Tab or Esc comes back to the page as it was. Tab from a hand open in place goes to the whole screen with what you typed kept, and back.",
+    "On the whole screen, drag over the words: only the hand's words are copied. The answered paper ask opens there to read. To quit: Esc back to the board, then q stops the test board and removes everything.",
+]
+
+[[ticket]]
+name = "Release"
+title = "Release unstable"
+steps = [
+    { say = "Checking the gate…" },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Ship unstable from 5f92faf2 now, or fix one hint first?", ask = { kind = "decision", why = "The release gate is green and stamped. One cosmetic hint is wrong on a remote-held ticket; fixing it first costs a re-stamp.", options = ["Ship now, track the hint", "Fix the hint, re-stamp first"], recommend = "Ship now, track the hint", detail = "**Gate at 5f92faf2**, stamped in target/suite-passed.json:\n- hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns\n- Mesophon 266 of 266 ∙ clippy clean\n- Remote round 2: relay, Postgres and Chromium all passed\n\n**The hint**, on a remote-held ticket opened fresh:\n- now: the footer says enter start agent, and Enter refuses safely\n- fixed: the footer says open it there or via Remote Control\n\nShip now: I cut the release from this stamp and file the hint.\nFix first: I fix it and re-stamp both roads, about 20 minutes, then ship." } } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "The winter catalogue's proofs are back from the printer and waiting in the studio; nothing is needed before Monday, when the run is booked." } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Try the held ticket-page build, then mark it done", ask = { kind = "step", why = "It opens a practice board on the held build; your real board is untouched. The layout decision comes after.", detail = "Run in any terminal:\nThen:\n1. Space opens T-1.\n2. Look at the ticket header and the pane edges, at 80×24 and full screen.\n3. Esc twice quits. Nothing is saved.", command = "python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729-ticket-page-layout-and-style/target/approval/0d670902/trial.py" } } },
+    { wait = 1 },
+    { call = "raise_hand", args = { reason = "Which paper for the winter catalogue?", ask = { kind = "decision", why = "The printer holds both until Friday.", options = ["Matte", "Silk"] } }, mark = "asked" },
+    { turn = "end" },
+]
+
+[[check]]
+until = "Release:asked"
+
+[[check]]
+settle = 1
+
+[[check]]
+expect = "the four asks are open, in raise order"
+ticket = "Release"
+reasons = [
+    "Ship unstable from 5f92faf2 now, or fix one hint first?",
+    "The winter catalogue's proofs are back from the printer and waiting in the studio; nothing is needed before Monday, when the run is booked.",
+    "Try the held ticket-page build, then mark it done",
+    "Which paper for the winter catalogue?",
+]
+kinds = ["decision", "plain", "step", "decision"]

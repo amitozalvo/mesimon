@@ -65236,3 +65236,41 @@ square):
   `webkit/tablet` `ticket`, and `webkit/phone` `scroll` S0 each passed standalone on first rerun and
   all remaining tail flows passed 162/162); 20 refreshed side-by-side Walk frames beside
   `redesign-v2b` at `393×851` and `320×568` in dark and light (`review-artifacts/T-1925/`).
+## Every hand on the whole screen on Tab (T-1931, 2026-12-18)
+
+The person decided on 2026-12-18 that every hand opens on the whole screen, so that a terminal
+selection copies the hand's words without the ticket page beside them. Then they amended it:
+"enter should open in-place tab full screen". Enter keeps T-1884's sheet beside the rail, with
+its 80×24 step-aside and its unfold. Tab opens the cursor's hand alone on the whole screen,
+detail or not, including an answered hand opened to read. The answered hand may be closed, or
+still queued to its agent (the testboard walk found that one opening the old reader). The
+header says HAND. Tab or Esc goes back. Tab from a sheet open in place takes its step, cursor
+and draft to the whole screen, and Tab or Esc there returns to the sheet as it was. Esc in a
+field leaves the field first, as it does in place. A setup proposal opens there too.
+
+The whole screen is the in-place sheet's own splice laid alone (`alone_layout`) at the full
+width. The `▎` bar stays on the head and the answer rows only. The question, the why, the rule
+and the detail drop it after `run_of` has measured the run. The word rows register as copy rows
+(`full_words`), so a drag that starts in them copies words only. A row the board wrapped joins
+the row above it. The join is judged by width (the next word would not have fit), so it can
+join two short lines an agent broke on purpose. The detail keeps its own exact join. With no
+detail, `^n` on the whole screen walks the why's links and commands. In place it walks only
+the ask's links, as before.
+
+The motion lasts 180 ms. The page drops to half ink for the first half and then is gone, while
+the hand's rows rise `round(shift·(1−e))` from its lit head on the page to the top. The header
+becomes the hand's at the halfway point. Leaving plays the same backwards onto the page as it
+now stands. It starts at the key or click (`mark_full_motion`), or at the first frame that draws
+a change from the wire. With Card moves off or the terminal unfocused it takes one frame, and a
+key mid-rise acts at once. The page under the rise is drawn with its hit spots rewound and its
+copy rows cleared, so nothing under the hand takes the pointer. The rise could not be caught
+over tmux on a debug build, which takes longer than 180 ms to capture. Unit frames at 48 ms and
+112 ms cover it.
+
+What went: the HAND reader for hands. Its `w unwrap` remains only for a hand that cannot open,
+such as a lowered row with no record or a detail that is gone. The keymap's `answer_whole`
+became `answer_full`. Tab's hint reads `full screen`, or `back` on the whole screen. Refuted
+during the walk: "Esc does not leave a plain hand's whole screen". The driver had sent tmux
+`Esc`, which types E, s, c (the `c` copied the ticket id). The key name is `Escape`.
+`ci/demo/scenarios/hands-full-screen.toml` lays a decision with a detail, a plain hand, a step
+with a command and a paper choice that the person answers first.

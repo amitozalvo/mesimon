@@ -1139,8 +1139,10 @@ impl App {
     }
 
     /// Whether the open hand is on the whole screen (T-1931).
+    /// Not while the page is drawn under its motion in.
     pub(crate) fn hand_full(&self) -> bool {
         self.sheet_hand().is_some_and(|(s, _)| s.full.is_some())
+            && !self.answers.open.underlay.get()
     }
 
     /// Whether the keys go into one of the open hand's fields.
@@ -1370,7 +1372,15 @@ impl App {
     /// Hand `id` opened, to go on the whole screen (T-1931): any hand that
     /// opens in place, an answered one to read with or without a detail.
     fn open_whole(&mut self, ticket: Ulid, id: &str) -> bool {
-        self.open_hand_where(ticket, id, &|_| true)
+        if self.open_hand_where(ticket, id, &|_| true) {
+            return true;
+        }
+        // Answered and on its way to its agent: it reads there too.
+        let Some(h) = self.open_hand(id).filter(|h| !h.responses.is_empty()).cloned() else {
+            return false;
+        };
+        self.open_to_read(ticket, &h);
+        true
     }
 
     fn open_hand_where(&mut self, ticket: Ulid, id: &str, wants: &dyn Fn(&OpenHand) -> bool) -> bool {
@@ -1387,17 +1397,22 @@ impl App {
         if !wants(&c.hand) || (has_detail(&c.hand) && self.detail_gone(ticket, id).is_some()) {
             return false;
         }
+        self.open_to_read(ticket, &c.hand);
+        true
+    }
+
+    /// Hand `h` opened with nothing in it to send: answered, to read.
+    fn open_to_read(&mut self, ticket: Ulid, h: &OpenHand) {
         self.answers.error.clear();
         if self.page_link.borrow().is_some() {
             self.let_go_link();
         }
-        let mut s = Sheet::new(ticket, &c.hand, Step::Choose, (self.now)());
+        let mut s = Sheet::new(ticket, h, Step::Choose, (self.now)());
         s.closed = Some(String::new());
         s.read = true;
         self.install_sheet(s);
-        self.move_hand(ticket, &c.hand, true);
+        self.move_hand(ticket, h, true);
         self.ctx_dirty();
-        true
     }
 
     /// Hand `h` opened where it is, its detail unfolding (T-1884).

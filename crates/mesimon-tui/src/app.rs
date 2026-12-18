@@ -7061,6 +7061,7 @@ impl App {
         let acted = self.on_mouse_event(ev);
         // A click that moved the cursor off an open hand folds it (T-1884).
         self.fold_off_cursor();
+        self.mark_full_motion();
         acted
     }
 
@@ -12789,6 +12790,7 @@ impl App {
             }
         }
         self.rail_after(before);
+        self.mark_full_motion();
         done
     }
 
