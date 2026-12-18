@@ -65736,3 +65736,24 @@ from 5,487). The twelve e2e files that read `columns.toml`, one nextest run on t
 `run.sh` fail-before check above ran twice, the first with a zsh quoting slip in my own loop
 (`$rev:ci` read as a modifier) that fetched no script. The full workspace suite is still owed
 after merge, on the crown's ask.
+## Phone pairing with the keyboard open (T-1945, T-1890 slice 20, 2026-12-19)
+
+On phones the code, optional device name and Connect precede the folded
+instructions. The larger sprite in the approved phone frame is the medium
+shin at 60 × 48. The name follows the direction of the typed text while
+the code stays left to right. Desktop and tablet keep the steps above the form.
+
+Folding the steps alone left Connect 25 px below a 508 px visual viewport
+after a failed attempt. While typing, feedback follows the controls. At
+short heights the heading folds away and the form returns to the top even
+after scrolling through the steps. The browser tests cover 393 × 851 and
+320 × 568 with 508 and 240 px visible, a Hebrew name, failure and retry.
+
+The page is already loaded when Connect works. The progress list uses the
+existing authentication and pairing request instead of timing the steps.
+Reusing a real code gave the same unavailable answer that an unreachable
+computer can give. The page suggests a used or expired code and shows how
+to make another. The folded steps retain the Waiting advice (T-1692).
+A code the browser cannot read and a lost connection get their own next
+steps. None of those messages decides access, alters the bounded retries
+or changes the checks on a welcome or a packet (T-852, T-1902).

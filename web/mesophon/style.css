@@ -7995,6 +7995,47 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 
 /* ==== T-1890 slice 20: Phone pairing: code first, progress, plain errors === */
 
+@media (max-width: 700px) {
+  #onboarding { container: pairing / size; overflow-anchor: none; }
+  .onboarding-inner { margin: 0 auto; padding: 22px 22px 20px; gap: 0; min-width: 0; height: fit-content; }
+  #welcome-title { margin-top: 14px; font-size: .71875rem; line-height: 16px; letter-spacing: .07em; }
+  .onboarding-hero { margin-top: 6px; font-size: 1.75rem; line-height: 33px; letter-spacing: -.02em; }
+  #pair-form { margin-top: 14px; gap: 8px; grid-template-columns: minmax(0, 1fr); }
+  #pair-form .field { font-size: .875rem; font-weight: 400; grid-template-columns: minmax(0, 1fr); }
+  .pair-label { margin-inline: 2px; }
+  #code { font-size: 1rem; line-height: 24px; letter-spacing: .01em; }
+  #device-name { line-height: 24px; text-align: start; }
+  .pair-actions { margin-top: 4px; }
+  .pair-actions .btn { padding: 0 8px; font-weight: 500; border-radius: 22px; }
+  .onboarding-status { margin-inline: 2px; background: none; padding: 0; font-size: .9375rem; line-height: 21px; }
+  .onboarding-status strong { display: block; font-weight: 500; color: var(--err); }
+  .pair-help { margin-top: 12px; font-size: .9375rem; line-height: 22px; color: var(--ink2); }
+  .pair-help summary { display: flex; align-items: center; gap: 8px; min-height: 44px; color: var(--ink); cursor: pointer; }
+  .pair-help p { margin-top: 10px; }
+  .pair-help summary::-webkit-details-marker { display: none; }
+  .pair-help[open] summary .icon { transform: rotate(90deg); }
+  .onboarding-tip, .onboarding-note {
+    margin-top: 10px; font-size: .875rem; line-height: 20px; color: var(--ink2); padding: 0; background: none;
+  }
+  .onboarding-tip .icon { color: inherit; }
+  .pair-progress { margin: 22px 2px; padding: 0; list-style: none; font-size: 1rem; }
+  .pair-progress li { display: flex; gap: 10px; align-items: center; min-height: 36px; }
+  .pair-progress [aria-current] ~ li { color: var(--ink3); }
+  .pair-progress .hop-dot { background: currentColor; }
+  .pair-progress .icon:not(.spin) { color: var(--calm); }
+
+  /* The visible height follows the keyboard even where 100dvh doesn't.
+     Keep the controls together when a message would separate them. */
+  :root[data-keyboard="up"] #pair-form .onboarding-status { order: 1; }
+  @container pairing (max-height: 480px) {
+    .onboarding-inner:has(#pair-form) { padding-block: 8px; }
+    .onboarding-inner:has(#pair-form) :is(.shin, .onboarding-hero) { display: none; }
+    .onboarding-inner:has(#pair-form) #welcome-title { position: absolute; clip-path: inset(50%); }
+    #pair-form { margin-top: 0; }
+    #pair-form .onboarding-status { order: 1; }
+  }
+}
+
 /* ---- end slice 20 --------------------------------------------------------- */
 
 /* ==== T-1890 slice 21: Phone: faster first open ============================ */

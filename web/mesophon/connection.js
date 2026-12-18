@@ -13,6 +13,11 @@ const SURE = 2;
 // `authenticated` (`control::DENIED`).
 const DENIED = "denied";
 
+// A closed socket doesn't tell us a code expired. Even after authentication
+// the computer may be away or waiting for the other computers on the board.
+const CHECK_HOST = "If Remote Control says Waiting, let the linked computers finish syncing.";
+const NEW_CODE = "For a new code on your computer, press Esc, then Sharing › Remote Control › Pair a browser.";
+
 // A brief interruption costs no wait. Space out consecutive failures, but
 // keep probing even when the phone never reports an "online" transition.
 export const retryDelay = attempt => Math.min(attempt, 5) * 1000;
@@ -115,6 +120,7 @@ export class Connection {
     ));
     let registering = false;
     let welcomed = false;
+    let pairFailure;
     let firstBoardAt;
     ws.onopen = () => {
       if (gen === this.generation)
@@ -137,11 +143,13 @@ export class Connection {
               await this.save();
               if (gen !== this.generation) return;
             }
-            ws.send(
-              code
-                ? this.crypto.pair(code)
-                : this.crypto.connect(JSON.stringify(entry.pin)),
-            );
+            if (code) {
+              pairFailure = "We couldn’t read this code.\nCheck every group of four characters or scan the QR code again.";
+              const request = this.crypto.pair(code);
+              pairFailure = undefined;
+              ws.send(request);
+              this.onState("connecting", "Waiting for your board…");
+            } else ws.send(this.crypto.connect(JSON.stringify(entry.pin)));
           } else if (wire.kind === "welcome") {
             const ready = JSON.parse(
               this.crypto.accept(
@@ -201,6 +209,8 @@ export class Connection {
             }
             // The relay deliberately cannot distinguish an offline host from a
             // removed grant. Only an authenticated Revoked clears protected data.
+            if (code && this.reached)
+              pairFailure = `This code may have expired or been used.\n${NEW_CODE}\n${CHECK_HOST}`;
             ws.close();
           }
         })
@@ -228,7 +238,7 @@ export class Connection {
       else
         this.onState(
           "unpaired",
-          "Pairing did not complete. Check Remote Control on your computer. If it says Waiting, let the linked computers finish syncing before pairing.",
+          pairFailure || `We couldn’t connect.\nCheck your internet connection and Remote Control on your computer, then try again. ${CHECK_HOST}`,
         );
     };
     // A dead link can take tens of seconds to acknowledge close().

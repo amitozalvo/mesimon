@@ -58,42 +58,104 @@ function Booting({ store, hidden }) {
     ${!hidden && html`<p id="connection" role="status" class="sr-only">${store.status}</p>`}</div>`;
 }
 
-function Pairing({ store, hidden }) {
-  return html`<section id="onboarding" hidden=${hidden} aria-labelledby="welcome-title">
+function PairProgress({ sent }) {
+  // Connect is available only once this page has loaded.
+  const step = sent ? 2 : 1;
+  return html`<ol class="pair-progress" id="connection" role="status">
+    ${["This page", "This phone's keys", "Your board"].map((label, i) => html`
+      <li aria-current=${i === step ? "step" : undefined}>
+        ${i < step ? html`<${Icon} name="check" />`
+          : i === step ? html`<${Icon} name="spinner" size=${14} cls="spin" />`
+          : html`<span class="hop-dot"></span>`}
+        ${label}${i === step && html`<span class="sr-only"> in progress</span>`}
+      </li>`)}
+  </ol>`;
+}
+
+function Pairing({ store, hidden, phone }) {
+  const busy = phone && !hidden && !store.pairReady && store.base && !store.active;
+  const back = html`<button id="cancel-pair" type="button" class="btn" hidden=${!store.canReturn}
+    onClick=${() => store.returnToBoard()}>Back to board</button>`;
+  const pane = useRef(null);
+  useLayoutEffect(() => {
+    if (hidden || !phone) return;
+    // The user may have scrolled down to the steps before tapping a field.
+    const el = pane.current;
+    el.scrollTop = 0;
+    const resize = new ResizeObserver(() => {
+      if (el.querySelector("#pair-form :focus")) el.scrollTop = 0;
+    });
+    resize.observe(el);
+    return () => resize.disconnect();
+  }, [hidden, phone, busy]);
+  return html`<section id="onboarding" ref=${pane} hidden=${hidden} aria-labelledby="welcome-title">
     <div class="onboarding-inner">
-      <${Shin} size="medium" scale=${5} light="calm" />
+      <${Shin} size="medium" scale=${phone ? 3 : 5} light="calm" />
       <h1 id="welcome-title">Remote Control</h1>
-      <p class="onboarding-hero">Your board,<br />in your pocket.</p>
-      <p class="onboarding-lede">Pair this browser with mesimon on your machine. What passes between them is sealed end to end.</p>
-      <ol class="steps">
-        <li><span class="step">1</span><span>In mesimon, press <kbd>Esc</kbd>, then <strong>Sharing › Remote Control</strong>.</span></li>
-        <li><span class="step">2</span><span>Choose <strong>Pair a browser</strong>.</span></li>
-        <li><span class="step">3</span><span>Scan its QR code with your camera, or type the code. It works once, for ten minutes.</span></li>
-      </ol>
-      ${store.install.apple && !store.install.standalone && html`<p class="onboarding-tip" id="install-tip"><${Icon} name="smartphone" size=${14} /><span>On iPhone or iPad, add this page to your Home Screen first (Share, then Add to Home Screen), then pair from there: the Home Screen app keeps its own pairing.</span></p>`}
-      <form id="pair-form" onSubmit=${(e) => { e.preventDefault(); store.pair(); }}>
-        <label class="field">Pairing code<textarea id="code" rows="2" maxlength="80" autocomplete="off"
-          autocapitalize="characters" spellcheck="false" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
-          value=${store.pairCode}
-          onInput=${(e) => { store.pairCode = e.currentTarget.value; store.emit(); }}
-          onKeyDown=${(e) => {
-            if (e.key === "Enter" && !e.isComposing) {
-              e.preventDefault();
-              e.currentTarget.form.requestSubmit();
-            }
-          }}></textarea></label>
-        <label class="field"><span>Device name <span class="muted">(optional)</span></span><input id="device-name" maxlength="64"
-          placeholder="My browser" autocomplete="off" value=${store.deviceName}
-          onInput=${(e) => { store.deviceName = e.currentTarget.value; }} /></label>
-        <div class="pair-actions">
-          <button id="cancel-pair" type="button" class="btn" hidden=${!store.canReturn} onClick=${() => store.returnToBoard()}>Back to board</button>
-          <button id="pair" class="btn btn-pri" type="submit" disabled=${!store.pairReady}>Connect</button>
-        </div>
-      </form>
-      ${!hidden && html`<p id="connection" role="status" class="onboarding-status">${store.status}</p>`}
-      <p class="onboarding-note"><${Icon} name="lock" size=${14} /><span>The relay only passes sealed envelopes. It cannot read your board or your prompts.</span></p>
+      ${busy ? html`
+        <p class="onboarding-hero">Pairing…</p>
+        <${PairProgress} sent=${store.base.reached} />
+        ${back}
+      ` : html`<${PairForm} store=${store} phone=${phone} hidden=${hidden} back=${back} />`}
     </div>
   </section>`;
+}
+
+function PairForm({ store, phone, hidden, back }) {
+  const steps = html`<ol class="steps">
+    <li><span class="step">1</span><span>In mesimon, press <kbd>Esc</kbd>, then <strong>Sharing › Remote Control</strong>.</span></li>
+    <li><span class="step">2</span><span>Choose <strong>Pair a browser</strong>.</span></li>
+    <li><span class="step">3</span><span>Scan its QR code with your camera, or type the code. It works once, for ten minutes.</span></li>
+  </ol>`;
+  const tip = store.install.apple && !store.install.standalone && html`<p class="onboarding-tip" id="install-tip"><${Icon} name="smartphone" size=${phone ? 16 : 14} /><span>On iPhone or iPad, add this page to your Home Screen first (Share, then Add to Home Screen), then pair from there: the Home Screen app keeps its own pairing.</span></p>`;
+  // A code failure gives the headline, next step and any extra help in order.
+  const [title, detail, help] = store.codeNotice && store.status === store.codeNotice ? store.status.split("\n") : [store.status];
+  const quiet = phone && (!title || store.status === store.linkStatus);
+  const status = !hidden && html`<p id="connection" role=${detail ? "alert" : "status"} dir="auto"
+    class=${quiet ? "sr-only" : "onboarding-status"}>
+    ${detail ? html`<strong>${title}</strong> ${detail}` : title || "Enable Remote Control on your computer, then pair with its code."}
+  </p>`;
+  return html`
+    <p class="onboarding-hero">Your board,<br />in your pocket.</p>
+    ${!phone && html`
+      <p class="onboarding-lede">Pair this browser with mesimon on your machine. What passes between them is sealed end to end.</p>
+      ${steps}
+      ${help && html`<p class="onboarding-note">${help}</p>`}
+      ${tip}
+    `}
+    <form id="pair-form" onSubmit=${(e) => { e.preventDefault(); store.pair(); }}>
+      <label class="field"><span class="pair-label">Pairing code</span><textarea id="code" rows="2" maxlength="80" autocomplete="off"
+        autocapitalize="characters" spellcheck="false" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+        value=${store.pairCode}
+        onInput=${(e) => { store.editPairCode(e.currentTarget.value); }}
+        onKeyDown=${(e) => {
+          if (e.key === "Enter" && !e.isComposing) {
+            e.preventDefault();
+            e.currentTarget.form.requestSubmit();
+          }
+        }}></textarea></label>
+      ${phone && status}
+      <label class="field"><span class=${phone ? "sr-only" : ""}>Device name <span class="muted">(optional)</span></span>
+        <input id="device-name" maxlength="64" dir="auto" placeholder=${phone ? "Device name (optional)" : "My browser"}
+          autocomplete="off" value=${store.deviceName} onInput=${(e) => { store.deviceName = e.currentTarget.value; }} /></label>
+      <div class="pair-actions">
+        ${back}
+        <button id="pair" class="btn btn-pri" type="submit" disabled=${!store.pairReady}>Connect</button>
+      </div>
+    </form>
+    ${phone ? html`
+      <details class="pair-help">
+        <summary><${Icon} name="chevronRight" width=${1.8} />Where do I get a code?</summary>
+        ${steps}
+        ${help && html`<p>${help}</p>`}
+      </details>
+      ${tip}
+      <p class="onboarding-note"><${Icon} name="lock" size=${16} /><span>What passes between this phone and your computer is sealed end to end.</span></p>
+    ` : html`
+      ${status}
+      <p class="onboarding-note"><${Icon} name="lock" size=${14} /><span>The relay only passes sealed envelopes. It cannot read your board or your prompts.</span></p>
+    `}
+  `;
 }
 
 const needsCount = (board) => (board ? board.tickets.filter(needsYou).length : 0);
@@ -562,7 +624,7 @@ export function App({ store }) {
   });
   return html`
     <${Booting} store=${store} hidden=${store.screen !== "boot"} />
-    <${Pairing} store=${store} hidden=${store.screen !== "pair"} />
+    <${Pairing} store=${store} phone=${bp === "phone"} hidden=${store.screen !== "pair"} />
     <${Shell} store=${store} bp=${bp} hidden=${store.screen !== "shell"} />
     <${NewTicket} store=${store} />
     <${StartSheet} store=${store} />

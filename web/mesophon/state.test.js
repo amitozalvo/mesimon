@@ -89,6 +89,54 @@ test("a failed pairing points to the host's waiting status", async (t) => {
   connection.socket.onclose();
   assert.equal(states.at(-1).state, "unpaired");
   assert.match(states.at(-1).message, /Waiting.*linked computers finish syncing/);
+  assert.match(states.at(-1).message, /internet connection/);
+  assert.doesNotMatch(states.at(-1).message, /expired/);
+});
+
+test("pairing distinguishes an unreadable code, a refused request, a lost reply and a welcome", async t => {
+  mockSockets(t);
+  class PairBrowser extends FrameBrowser {
+    pair(code) {
+      if (code === "short") throw new Error("invalid");
+      return "request";
+    }
+  }
+  const states = [], identity = { boards: [] };
+  const conn = new Connection({
+    Browser: PairBrowser, identity, onLost() {}, save() {}, onReady() {},
+    onState: (state, message) => states.push({ state, message }),
+  });
+  t.after(() => conn.stop());
+  for (const outcome of ["short", "unavailable", "lost", "welcome"]) {
+    await conn.connect(undefined, outcome === "short" ? "short" : "valid", 3);
+    const socket = conn.socket;
+    socket.message({ kind: "authenticated" });
+    await conn.processing;
+    if (outcome === "short") {
+      assert.deepEqual(socket.sent, []);
+      assert.match(states.at(-1).message, /read this code.*\n.*QR code/);
+    } else {
+      assert.deepEqual(socket.sent, ["request"]);
+      assert.match(states.at(-1).message, /Waiting for your board/);
+      if (outcome === "welcome") {
+        socket.message({ kind: "welcome", welcome: { board: "board-a" } });
+        await conn.processing;
+        assert.equal(states.at(-1).state, "loading");
+        assert.equal(identity.boards.length, 1);
+        continue;
+      }
+      if (outcome === "unavailable") {
+        socket.message({ kind: "error", code: "unavailable" });
+        await conn.processing;
+      }
+      socket.onclose();
+      if (outcome === "unavailable") {
+        assert.match(states.at(-1).message, /may have expired or been used.*\n.*Pair a browser.*\n.*Waiting/);
+      } else assert.doesNotMatch(states.at(-1).message, /expired/);
+    }
+    assert.equal(states.at(-1).state, "unpaired");
+    assert.deepEqual(identity.boards, []);
+  }
 });
 
 test("a throwing reply reconnects with the same pairing and retires the failed socket", async t => {

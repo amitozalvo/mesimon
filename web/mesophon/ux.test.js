@@ -6708,8 +6708,95 @@ async function terminalFlow(browser, engineName, size, viewport) {
   }
 }
 
-async function pairLinkFlow(browser, engineName) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark", serviceWorkers: "block" });
+async function pairFormFlow(browser, engineName) {
+  for (const [width, height, visible] of [[393, 851, 508], [320, 568, 240]]) {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: true, colorScheme: "dark",
+      userAgent: "iPhone", serviceWorkers: "block" });
+    try {
+      await context.addInitScript(fixture);
+      await context.addInitScript(() => {
+        const visual = new EventTarget();
+        Object.defineProperty(window, "visualViewport", { value: visual });
+        const send = WebSocket.prototype.send;
+        WebSocket.prototype.send = function (text) {
+          const kind = JSON.parse(text).kind;
+          if (fixture.hold === kind) fixture.release = () => this.send(text);
+          else if (fixture.expired && kind === "pair") this.message({ kind: "error", code: "unavailable" });
+          else send.call(this, text);
+        };
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(10000);
+      const shot = name => page.screenshot({ path: path.join(output, engineName + "-pair-" + name + "-" + width + ".png") });
+      const fit = async (keyboard = false) => {
+        assert(await page.locator("#onboarding").evaluate(el => el.scrollWidth <= el.clientWidth));
+        for (const selector of ["#code", "#device-name", "#pair", ".pair-help summary"]) {
+          const rect = await page.locator(selector).boundingBox();
+          assert(rect && rect.width >= 44 && rect.height >= 44, selector);
+          if (!keyboard || selector !== ".pair-help summary")
+            assert(rect.y >= (keyboard ? height - visible : 0) && rect.y + rect.height <= height,
+              selector + " in view at " + width + ": " + JSON.stringify(rect));
+        }
+      };
+      const keyboard = up => page.evaluate(({ up, visible }) => {
+        const v = window.visualViewport;
+        v.height = up ? visible : innerHeight;
+        v.pageTop = innerHeight - v.height;
+        v.dispatchEvent(new Event("resize"));
+        return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      }, { up, visible });
+      await page.goto(origin);
+      await page.locator("#pair:enabled").waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      await fit();
+      await shot("ready");
+      assert(await page.locator("#install-tip").isVisible());
+      assert(await page.locator(".steps").isHidden());
+      await page.locator(".pair-help summary").tap();
+      assert(await page.locator(".steps").isVisible());
+      await shot("steps");
+      await page.locator("#onboarding").evaluate(el => el.scrollTop = el.scrollHeight);
+      await page.locator("#code").fill("K7QM-2RTD-9XHB-4WCN-PL3V-8FJE-TZ6A-5YGU");
+      await keyboard(true);
+      await fit(true);
+      const name = page.getByLabel("Device name (optional)", { exact: true });
+      await name.fill("טלפון 2");
+      assert.equal(await name.evaluate(el => getComputedStyle(el).direction), "rtl");
+      assert.equal(await page.locator("#code").evaluate(el => getComputedStyle(el).direction), "ltr");
+      await fit(true);
+      await shot("keyboard");
+      await keyboard(false);
+      await page.evaluate(() => { fixture.hold = "auth"; });
+      await page.locator("#pair").tap();
+      const current = page.locator('.pair-progress [aria-current="step"]');
+      await current.waitFor();
+      assert.match(await current.textContent(), /keys/);
+      await shot("keys");
+      await page.evaluate(() => { fixture.hold = "pair"; fixture.release(); });
+      await until(page, () => document.querySelector(".pair-progress [aria-current]")?.textContent.includes("Your board"));
+      await shot("board");
+      await page.evaluate(() => { fixture.hold = ""; fixture.expired = true; fixture.release(); });
+      await page.locator("#connection[role=alert]").waitFor();
+      assert.match(await page.locator("#connection").textContent(), /expired.*Pair a browser/);
+      assert.equal(await name.inputValue(), "טלפון 2");
+      await fit();
+      await shot("expired");
+      await name.focus();
+      await keyboard(true);
+      await fit(true);
+      await page.locator("#code").fill("fixture-pair-code");
+      assert(await page.locator("#connection[role=alert]").count() === 0);
+      await keyboard(false);
+      await page.evaluate(() => { fixture.expired = false; });
+      await page.locator("#code").press("Enter");
+      await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    } finally { await context.close(); }
+  }
+  console.log(engineName + ": phone pairing, keyboard, progress and retry passed");
+}
+
+async function pairLinkFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   const page = await context.newPage();
   const errors = [];
@@ -6910,8 +6997,8 @@ async function bigBoardFlow(browser, engineName) {
 // the relay refuses the credential this browser kept. A pairing code then
 // registers again rather than hanging on "Pairing…", and a valid credential,
 // or one whose host is away, is kept.
-async function refusedFlow(browser, engineName) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark", serviceWorkers: "block" });
+async function refusedFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   const page = await context.newPage();
   const errors = [];
@@ -6981,8 +7068,8 @@ async function refusedFlow(browser, engineName) {
 // Forgetting one board (T-673): a board whose host is gone is forgotten from
 // the picker, after a second word, and the live one stays connected; the last
 // one forgotten leaves the pairing screen and nothing kept.
-async function forgetFlow(browser, engineName) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, colorScheme: "dark", serviceWorkers: "block" });
+async function forgetFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   const page = await context.newPage();
   const errors = [];
@@ -7000,7 +7087,7 @@ async function forgetFlow(browser, engineName) {
     );
   const picker = async () => {
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-    if (!(await page.locator("#board-list").isVisible())) await page.locator("#board-menu").click();
+    if (!(await page.locator("#board-list").isVisible())) await page.locator(size === "desktop" ? "#board-picker" : "#board-menu").click();
     await page.locator("#board-list").waitFor();
   };
   try {
@@ -7032,14 +7119,14 @@ async function forgetFlow(browser, engineName) {
     const rows = page.locator("#board-list .side-board-row");
     assert.equal(await rows.count(), 2);
     await page.screenshot({ path: path.join(output, `${engineName}-forget-list.png`) });
-    await page.getByRole("button", { name: "Forget Old test board on this browser" }).click();
+    await page.getByRole(size === "desktop" ? "menuitem" : "button", { name: "Forget Old test board on this browser" }).click();
     assert.match(await page.locator("#board-list .side-board-ask").textContent(), /Forget Old test board here\?/);
     await page.screenshot({ path: path.join(output, `${engineName}-forget-ask.png`) });
     await page.locator("#board-list .side-board-no").click();
     assert.equal(await rows.count(), 2, "Keep forgets nothing");
-    await page.getByRole("button", { name: "Forget Old test board on this browser" }).click();
+    await page.getByRole(size === "desktop" ? "menuitem" : "button", { name: "Forget Old test board on this browser" }).click();
     await page.locator("#board-list .side-board-yes").click();
-    await until(page, () => !document.querySelector("#board-list").textContent.includes("Old test board"));
+    await until(page, () => document.querySelector("#connection").textContent.includes("Forgot Old test board"));
     assert.match(await page.locator("#connection").textContent(), /Forgot Old test board/);
     assert.deepEqual((await identity()).boards.map((b) => b.pin.board), ["board-a"]);
     assert.equal(
@@ -7059,7 +7146,9 @@ async function forgetFlow(browser, engineName) {
 
     // The last board forgotten: the pairing screen, and nothing kept.
     await picker();
-    await page.getByRole("button", { name: /^Forget .* on this browser$/ }).click();
+    assert.equal(await rows.count(), 1);
+    assert(!(await page.locator("#board-list").textContent()).includes("Old test board"));
+    await page.getByRole(size === "desktop" ? "menuitem" : "button", { name: /^Forget .* on this browser$/ }).click();
     await page.locator("#board-list .side-board-yes").click();
     await until(page, () => !document.querySelector("#pair").disabled);
     assert.deepEqual((await identity()).boards, []);
@@ -7077,22 +7166,22 @@ async function forgetFlow(browser, engineName) {
 // it down the layout viewport to show the focused field, resizing nothing else.
 // The page follows it, height and offset both, so the board stays in view with
 // the keyboard up and comes back whole when it goes.
-async function keyboardFlow(browser, engineName) {
+async function keyboardFlow(browser, engineName, size, viewport) {
   // A touch screen: its primary pointer is coarse.
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  const context = await browser.newContext({ viewport, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
     class Visual extends EventTarget {
       constructor() {
         super();
-        this.width = 390;
-        this.height = 844;
+        this.width = innerWidth;
+        this.height = innerHeight;
         this.offsetTop = 0;
         this.pageTop = 0;
       }
       // What iOS does on focus: a shorter visual viewport, scrolled down.
       keyboard(up) {
-        this.height = up ? 508 : 844;
+        this.height = up ? innerHeight - 336 : innerHeight;
         this.offsetTop = this.pageTop = up ? 336 : 0;
         this.dispatchEvent(new Event("resize"));
         this.dispatchEvent(new Event("scroll"));
@@ -7114,19 +7203,19 @@ async function keyboardFlow(browser, engineName) {
     await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
-    assert.deepEqual(await body(), { top: 0, height: 844 });
+    assert.deepEqual(await body(), { top: 0, height: viewport.height });
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await page.locator("#prompt").waitFor();
     await page.locator("#prompt").focus();
     await page.evaluate(() => window.visualViewport.keyboard(true));
     // The page is exactly the visible area: as tall, and as far down.
-    assert.deepEqual(await body(), { top: 336, height: 508 });
+    assert.deepEqual(await body(), { top: 336, height: viewport.height - 336 });
     // The home indicator's inset is under the keyboard, so the composer has none below it.
     assert.equal(await page.evaluate(() => document.documentElement.dataset.keyboard), "up");
     assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--safe-bottom").trim()), "0px");
     const prompt = await page.locator("#prompt").boundingBox();
-    assert(prompt.y >= 336 && prompt.y + prompt.height <= 844, `the composer is in view: ${JSON.stringify(prompt)}`);
-    const back = await page.locator("#back").boundingBox();
+    assert(prompt.y >= 336 && prompt.y + prompt.height <= viewport.height, `the composer is in view: ${JSON.stringify(prompt)}`);
+    const back = await page.locator(size === "phone" ? "#back" : "#board-picker").boundingBox();
     assert(back && back.y >= 336, `the page's top is in view: ${JSON.stringify(back)}`);
     // A phone's Return is its only new line (T-1267): it never sends; Send does.
     const sent = await page.evaluate(() => fixture.prompts.length);
@@ -7136,7 +7225,7 @@ async function keyboardFlow(browser, engineName) {
     assert.equal(await page.locator("#prompt").inputValue(), "one\nt");
     assert.equal(await page.evaluate(() => fixture.prompts.length), sent, "Return sent nothing");
     await page.evaluate(() => window.visualViewport.keyboard(false));
-    assert.deepEqual(await body(), { top: 0, height: 844 });
+    assert.deepEqual(await body(), { top: 0, height: viewport.height });
     assert.equal(await page.evaluate(() => document.documentElement.dataset.keyboard), undefined);
     assert.deepEqual(errors, []);
     console.log(`${engineName}: the page follows the keyboard's viewport passed`);
@@ -14309,12 +14398,13 @@ const flows = {
   batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, "one-call": oneCallFlow,
 };
+const pairFlows = { "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
-  "pair-link": pairLinkFlow, back: backFlow, keyboard: keyboardFlow, kept: keptFlow, release: releaseFlow,
-  refused: refusedFlow, "big-board": bigBoardFlow, forget: forgetFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
+  ...pairFlows, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
+  "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
 };
 const bySize = {
-  desktop: flows,
+  desktop: { ...flows, ...pairFlows },
   tablet: { ...flows, tabs: tabsFlow },
   phone: { ...flows, tabs: tabsFlow, ...phoneFlows },
 };

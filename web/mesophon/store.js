@@ -3989,10 +3989,15 @@ export class Store {
     if (!code) return;
     this.pairCode = code;
     this.showPairing();
-    this.status = this.kept
+    this.status = this.codeNotice = this.kept
       ? "Code filled in. Pairing needs a connection: Connect when you’re back online."
       : "Code filled in from your terminal’s QR code. Connect to pair.";
     this.focus = "pair";
+    this.emit();
+  }
+  editPairCode(code) {
+    this.pairCode = code;
+    if (this.status === this.codeNotice) this.status = "";
     this.emit();
   }
   pair() {
@@ -4873,6 +4878,7 @@ export class Store {
       clearAlerts();
       this.showPairing();
     }
+    if (state === "unpaired") this.codeNotice = message;
     if (["unpaired", "revoked"].includes(state)) this.pairReady = true;
     this.sync();
     if (revocationSaved) {
@@ -5956,7 +5962,7 @@ export class Store {
       }
     } else {
       this.screen = "pair";
-      this.status = "Enable Remote Control on the host, then pair with its code.";
+      this.status = "";
       this.focus = "code";
       this.emit();
     }
