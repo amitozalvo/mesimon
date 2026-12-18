@@ -6208,6 +6208,16 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.locator("#prompt").fill("Words instead");
     assert(await page.locator("#stop").isHidden(), "words make it a send again");
     assert(await page.locator("#send").isVisible());
+    await page.locator("#prompt").fill("");
+    assert(await page.locator("#stop").isVisible());
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.state = "idle";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#stop").hidden);
+    assert(!(await page.locator("#chat").textContent()).includes("Stopping the turn…"),
+      "once the turn has stopped, no pending stop line remains");
+    assert((await page.locator("#chat").textContent()).includes("interrupted-canary"));
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the agent's terminal keys, Stop, a crashed agent resumed and the terminal's theme`);
   } catch (error) {

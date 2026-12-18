@@ -360,6 +360,7 @@ export class Store {
     for (const fn of this.listeners) fn();
   }
   sync() {
+    this.settleStops();
     this.entry =
       this.board && this.active
         ? this.sessions.get(this.active.pin.board, this.board.current)
@@ -441,6 +442,7 @@ export class Store {
       const board = held || new BoardState(chosen.selected);
       holders = board.update(saved.snapshot, { cached: true, at: saved.savedAt });
       this.boards.set(id, board);
+      this.settleStops(id, board);
       if (this.active === chosen) this.board = board;
     } else if (saved?.snapshot && held?.cached) {
       // An older saved board can still name a ticket's newer holder (T-1663).
@@ -1196,10 +1198,31 @@ export class Store {
   }
   // Stop the turn (T-1208): the desk's Escape in the agent's pane.
   stopTurn() {
-    if (this.sendKeys({ key: "escape" })) {
-      this.say("Stopping the turn…", undefined, undefined, { ticket: this.board.current.id });
-      this.emit();
+    const board = this.active?.pin.board;
+    const ticket = this.board?.current;
+    const agent = ticket?.agent;
+    if (!["starting", "working"].includes(agent?.state) || !this.keysReach(ticket)) return;
+    const host = this.cluster?.size > 1 ? this.keyOf(this.via(ticket.id)) : board;
+    let line = board && this.linesOf(ticket).find((l) => l.stop?.session === agent.session);
+    const stop = line ? line.stop : { session: agent.session, state: agent.state, since: agent.since, host, pending: 0, sent: false };
+    stop.pending++;
+    const sent = this.pressKeys(ticket, { key: "escape" }, (reply) => {
+      stop.pending = Math.max(0, stop.pending - 1);
+      if (reply.result === "edited") stop.sent = true;
+      const dead = !stop.sent && !stop.pending;
+      if (dead && line) this.dropLine(board, ticket.id, line);
+      this.onKeysReply(reply, ticket.id);
+      if (dead && line && reply.result !== "rejected") this.emit();
+    });
+    if (!sent) {
+      stop.pending = Math.max(0, stop.pending - 1);
+      return;
     }
+    // The screen shows what the keys did on its next read.
+    setTimeout(() => this.preview(), 250);
+    if (!line && (stop.sent || stop.pending > 0))
+      line = this.say("Stopping the turn…", undefined, undefined, { board, ticket: ticket.id, stop });
+    this.emit();
   }
   // An agent whose process ended (T-1208): its conversation is kept, and a
   // resume takes it up again, with words when there are any.
@@ -3101,7 +3124,10 @@ export class Store {
   say(text, tick, action, about) {
     // Two ticks is "it arrived": the one moment the phone taps.
     if (tick === "two" || tick === "picked") this.tap();
-    if (about && this.addLine(about, about.line ?? text, tick, action)) return;
+    if (about) {
+      const line = this.addLine(about, about.line ?? text, tick, action);
+      if (line) return line;
+    }
     clearTimeout(this.toastTimer);
     const toast = (this.toast = { id: (this.toast?.id || 0) + 1, text, tick, action });
     this.toastTimer = setTimeout(() => {
@@ -3149,6 +3175,7 @@ export class Store {
       tick,
       err: !!about.err,
       start: about.start,
+      stop: about.stop,
       action,
       until: action ? at + LINE_ACTION_MS : 0,
     };
@@ -3193,6 +3220,48 @@ export class Store {
   linesOf(ticket) {
     const board = this.active?.pin.board;
     return (ticket && this.lines.get(board)?.get(ticket.id)) || [];
+  }
+  dropLine(board, ticket, line) {
+    const list = this.lines.get(board)?.get(ticket);
+    const at = list ? list.indexOf(line) : -1;
+    if (at >= 0) list.splice(at, 1);
+  }
+  // An unconfirmed Stop on a lost socket may never have reached the pane;
+  // one the host answered stays until a board shows the turn over.
+  lostStops(host) {
+    for (const tickets of this.lines.values())
+      for (const list of tickets.values())
+        for (let i = list.length - 1; i >= 0; i--) {
+          const stop = list[i].stop;
+          if (!stop || (host && stop.host !== host)) continue;
+          stop.pending = 0;
+          if (!stop.sent) list.splice(i, 1);
+        }
+  }
+  // Once the turn a Stop asked to end is no longer running, its pending line
+  // goes: the conversation's own row says what happened.
+  settleStops(id = this.active?.pin.board, board = this.board) {
+    const tickets = id && board && this.lines.get(id);
+    if (!tickets) return;
+    for (const [ticketId, list] of tickets) {
+      if (!list.some((l) => l.stop)) continue;
+      const card = board.tickets.find((t) => t.id === ticketId);
+      const agent = card?.agent;
+      const memory = board.cached || (id === this.active?.pin.board && !!this.ownerAsleep(card));
+      for (let i = list.length - 1; i >= 0; i--) {
+        const line = list[i];
+        const stop = line.stop;
+        if (!stop) continue;
+        if (memory && !((board.receivedAt || 0) >= line.at)) continue;
+        const running = agent?.session === stop.session && ["starting", "working"].includes(agent.state) &&
+          !(stop.state === "working" && stop.since != null && agent.since != null && agent.since !== stop.since);
+        if (!running) list.splice(i, 1);
+        else if (!memory && stop.state === "starting" && agent.state === "working") {
+          stop.state = "working";
+          stop.since = agent.since;
+        }
+      }
+    }
   }
   // The first read of a conversation places the lines said before it.
   placeLines(entry) {
@@ -4524,6 +4593,7 @@ export class Store {
     for (const entry of this.sessions.entries.values()) this.tell(entry);
     // What was on its way to that computer, and only that one's.
     this.edits.lost(key);
+    this.lostStops(key);
     if (h && this.asking?.conn === h.conn) {
       this.asking.reject(new Error("the connection dropped"));
       this.asking = undefined;
@@ -4869,6 +4939,7 @@ export class Store {
     for (const entry of this.sessions.entries.values()) this.tell(entry);
     // Whatever took, the next board says; nothing is sent again.
     this.edits.lost();
+    this.lostStops();
     this.sync();
   }
   // `key` names the computer that answered (T-1618); absent, the paired one.

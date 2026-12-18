@@ -8650,3 +8650,77 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   });
   assert.equal(store.currentHands(ticket)[0].closed_by, "dismissed");
 });
+
+test("Stopping the turn… clears once the turn ends or the Escape never lands (T-1903)", () => {
+  const sent = [];
+  const conn = {
+    online: true,
+    incarnation: "inc-1",
+    features: ["keys", "transcript"],
+    has: () => false,
+    request(body, onReply) {
+      const id = sent.length + 1;
+      sent.push({ id, body, onReply });
+      return id;
+    },
+  };
+  const board = new BoardState("t1");
+  const sessions = new Sessions();
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true,
+    connection: conn,
+    active: { pin: { board: "b" } },
+    board,
+    boards: new Map([["b", board]]),
+    sessions,
+    lines: new Map(),
+    lineId: 0,
+    chatOnScreen: () => true,
+    visitHands() {},
+    preview() {},
+    emit() {},
+  });
+  const snap = (agent, opts) => {
+    board.update({ title: "B", columns: ["TODO"], tickets: [{ id: "t1", key: "T-1", title: "Stop", column: "TODO", agent }] }, opts);
+    store.sync();
+  };
+  const texts = () => store.linesOf(board.current).map((l) => l.text);
+
+  // Starting -> working keeps the pending line; leaving working removes it.
+  snap({ session: "s1", provider: "claude", state: "starting", since: 100, promptable: true });
+  store.stopTurn();
+  store.stopTurn();
+  assert.equal(sent.length, 2);
+  assert.deepEqual(texts(), ["Stopping the turn…"], "repeat taps do not stack a second line");
+  sent[0].onReply({ result: "edited", ticket: "t1" });
+  sent[1].onReply({ result: "rejected", message: "wait a moment after Escape" });
+  assert.deepEqual(texts(), ["Stopping the turn…", "Not sent: wait a moment after Escape"],
+    "a later rejected repeat keeps the accepted stop until the turn ends");
+  snap({ session: "s1", provider: "claude", state: "working", since: 150, promptable: true });
+  assert.equal(texts().includes("Stopping the turn…"), true, "starting entering working is the same turn");
+  snap({ session: "s1", provider: "claude", state: "idle", since: 200, promptable: true });
+  assert.deepEqual(texts(), ["Not sent: wait a moment after Escape"]);
+
+  // A rejected Stop with no accepted Escape clears the pending line while the turn keeps running.
+  store.lines.clear();
+  snap({ session: "s1", provider: "claude", state: "working", since: 300, promptable: true });
+  store.stopTurn();
+  assert.deepEqual(texts(), ["Stopping the turn…"]);
+  sent.at(-1).onReply({ result: "rejected", message: "pane is busy" });
+  assert.deepEqual(texts(), ["Not sent: pane is busy"]);
+
+  // An unconfirmed Stop on a dropped socket clears; an accepted one waits for the turn to change.
+  store.lines.clear();
+  store.stopTurn();
+  assert.deepEqual(texts(), ["Stopping the turn…"]);
+  store.lostStops();
+  assert.deepEqual(texts(), []);
+
+  store.stopTurn();
+  sent.at(-1).onReply({ result: "edited", ticket: "t1" });
+  store.lostStops();
+  assert.deepEqual(texts(), ["Stopping the turn…"], "an answered Escape stays until the board shows the turn over");
+  // Even if the next live board is already on a fresh working turn (`since` advanced), the old stop clears.
+  snap({ session: "s1", provider: "claude", state: "working", since: 500, promptable: true });
+  assert.deepEqual(texts(), []);
+});

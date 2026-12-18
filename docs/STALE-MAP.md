@@ -65325,3 +65325,37 @@ from the fix round's `?` and `c copy your answer` additions.
 - **The read path opens only a hand that is neither answerable nor in recovery** (`open_whole`).
   A plain hand still to answer, its row not yet drawn, goes to the reader as before. It never
   opens read-only.
+
+## Phone chat: "Stopping the turn…" clears when the turn stops (T-1903, 2026-12-18)
+
+Closes T-1890 finding B8. `Store.stopTurn()` (`web/mesophon/store.js`) said `"Stopping the turn…"`
+into `store.lines`, and nothing ever took the pending line back once the turn ended, leaving
+`"Stopping the turn…"` above `"interrupted"` in the tab that tapped Stop until a reload.
+
+- **Changed (`web/mesophon/store.js`, no wire or daemon change).** `stopTurn()` guards on
+  `["starting", "working"].includes(agent?.state)` (matching `#stop`), attaches a `stop` marker
+  (`{ session, state, since, host, pending, sent }`) to the conversation news line (`say` returns
+  the kept line from `addLine`), and reuses an open pending line for that session rather than
+  stacking duplicates on repeat taps. `settleStops()` (run on `sync()` and `restoreBoard()`)
+  removes the line once the agent leaves `starting`/`working`, changes session, or enters a fresh
+  `working` turn (`since` advanced), while ignoring cached or asleep-host snapshots older than the
+  line itself. If no Escape on the line was accepted and the host rejects `keys`, the pending line
+  drops alongside the refusal; `lostStops()` (`onLost` / `hostLost`) drops unconfirmed stops whose
+  socket closed before the host answered, while keeping an answered Escape until a board shows the
+  turn over.
+- **Refuted.** Rewording `"Stopping the turn…"` into a permanent `"Stopped the turn"` line when the
+  agent leaves `working`: an Escape tapped just as a turn finishes on its own (`EndTurn`) would
+  mislabel a completed turn as stopped, whereas when Escape interrupts the turn the transcript's
+  own `"interrupted"` notice row already says what happened, matching a fresh page. Also refuted
+  letting a 500 ms repeat-Escape rejection erase an earlier accepted Escape's pending line while
+  that first Escape is still stopping the turn.
+- **Verified.** `ux.test.js` `terminal` flow failed first on today's page (`once the turn has
+  stopped, no pending stop line remains`), then passed; `node --test state.test.js assets.test.js`
+  (355/355); targeted `terminal,chat,arrive,scroll,keyboard` across phone and desktop in Chromium
+  and WebKit (18/18); full `ux.test.js` matrix (167/168 green across all 6 cells; named reruns:
+  `webkit/phone` reran standalone once and failed again in `decision` `editorStillWalk` on a
+  pre-existing 1 px WebKit subpixel offset `281.5` vs `282.5` on `main` after T-1925, and the
+  remaining 34 `webkit/phone` flows passed 34/34); and a live phone walk through `ci/phone-walk/`
+  (`shaper.mjs` 4G `80 ms, 12/3 Mbit/s` + `live.py` + `drive.mjs tap #stop` on Android Chrome
+  `393×851` against a real Claude Haiku worker running `sleep 25`, where `"Stopping the turn…"`
+  appeared on tap and cleared at `2.57 s` as `#stop` hid and `"interrupted"` settled).
