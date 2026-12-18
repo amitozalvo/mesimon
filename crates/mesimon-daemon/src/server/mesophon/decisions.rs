@@ -1,8 +1,6 @@
 //! Readable hand state and the paired writer’s replies to the original local asker.
 use super::*;
-use mesimon_core::person_hand::{
-    is_change, AnswerInput, OpenHand, PairedHandOrigin, ANSWERED, DISMISSED,
-};
+use mesimon_core::person_hand::{is_change, AnswerInput, OpenHand, PairedHandOrigin};
 use mesimon_core::text::scrub_text;
 use ulid::Ulid;
 use uuid::Uuid;
@@ -150,6 +148,17 @@ impl Daemon {
         ticket: Ulid,
         origin: &PairedHandOrigin,
     ) -> HandAuthority {
+        self.paired_authority(ticket, origin, &Action::AnswerHand)
+    }
+
+    /// Whether the paired write `origin` made on `ticket` may go on here
+    /// under `action`: a hand's answer, or a setup proposal's decision.
+    pub(super) fn paired_authority(
+        &self,
+        ticket: Ulid,
+        origin: &PairedHandOrigin,
+        action: &Action,
+    ) -> HandAuthority {
         use HandAuthority::*;
         if self.control.stored.is_none()
             && DeviceId::parse(&origin.host).is_some_and(|host| {
@@ -179,7 +188,7 @@ impl Daemon {
             return Held;
         }
         if !self.control_delivery_grant(grant, device)
-            || self.control_gate(&by, &ticket.to_string(), &Action::AnswerHand).is_err()
+            || self.control_gate(&by, &ticket.to_string(), action).is_err()
             || !self.holds_hand_ticket(ticket)
         {
             return Revoked;
@@ -310,18 +319,7 @@ impl Daemon {
         } else {
             ""
         };
-        let closed_by = closed.map(|(by, _)| {
-            if by == ANSWERED {
-                "answered"
-            } else if by == DISMISSED {
-                "dismissed"
-            } else if by == h.by {
-                "agent"
-            } else {
-                "person"
-            }
-            .into()
-        });
+        let closed_by = closed.map(|(by, _)| closed_by_word(by, &h.by).into());
         let response = response.filter(|r| {
             if setup {
                 setup_decided
@@ -406,6 +404,18 @@ impl Daemon {
                 .cmp(&mesimon_core::person_hand::raise_order(b.row.ms, &b.row.id))
         });
         rows
+    }
+
+    /// `hand`'s summary on `ticket`, as `control_hand_summaries_with` lists it.
+    pub(super) fn control_hand_summary(
+        &self,
+        ticket: Ulid,
+        hand: &str,
+        v2: bool,
+        proposal_v1: bool,
+    ) -> Option<api::HandSummary> {
+        let t = self.board.ticket(ticket)?;
+        self.control_hand_summaries_with(t, v2, proposal_v1).into_iter().find(|s| s.row.id == hand)
     }
     /// `hand_text` (T-1884): a hand's words for the paired phone, read-only,
     /// under the same Ticket Read the hand's summary needs.
@@ -534,11 +544,7 @@ impl Daemon {
             .is_some_and(is_change);
         match self.queue_hand_answers(id, operation, vec![input], Some(origin), v2) {
             Response::HandReceipt { receipt } => {
-                let Some(summary) = self.board.ticket(id).and_then(|t| {
-                    self.control_hand_summaries_with(t, v2, is_setup)
-                        .into_iter()
-                        .find(|s| s.row.id == hand)
-                }) else {
+                let Some(summary) = self.control_hand_summary(id, &hand, v2, is_setup) else {
                     return refused("Hand unavailable");
                 };
                 Reply::HandDecision { hand, operation, receipt, summary: Box::new(summary) }

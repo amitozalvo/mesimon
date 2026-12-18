@@ -136,12 +136,7 @@ impl Daemon {
                             .find(|h| h.id == w.input.id)
                     })
                     .is_some_and(is_change);
-                let summary = self.board.ticket(w.ticket).and_then(|t| {
-                    self.control_hand_summaries_with(t, true, is_setup)
-                        .into_iter()
-                        .find(|h| h.row.id == w.input.id)
-                });
-                match summary {
+                match self.control_hand_summary(w.ticket, &w.input.id, true, is_setup) {
                     Some(summary) => Reply::HandDecision {
                         hand: w.input.id.clone(),
                         operation: w.operation,

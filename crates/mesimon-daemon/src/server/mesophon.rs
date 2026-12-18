@@ -10144,9 +10144,6 @@ fn agent_exit(s: &SessionRecord) -> Option<api::AgentExit> {
     Some(api::AgentExit { reason, at: s.state_changed_at })
 }
 
-/// The ticket's raised hand for a phone (T-1304), on the agent that raised
-/// it, as the ticket page reads it (`transcript::hand_of`): another agent's
-/// hand is not this conversation's.
 /// A TODO ticket with nothing on it but its key and title.
 #[cfg(test)]
 fn bare_ticket(id: ulid::Ulid, key: impl Into<String>, title: impl Into<String>) -> Ticket {
@@ -10185,6 +10182,9 @@ fn bare_ticket(id: ulid::Ulid, key: impl Into<String>, title: impl Into<String>)
     }
 }
 
+/// The ticket's raised hand for a phone (T-1304), on the agent that raised
+/// it, as the ticket page reads it (`transcript::hand_of`): another agent's
+/// hand is not this conversation's.
 #[cfg(test)]
 fn phone_hand(t: &Ticket, s: &SessionRecord) -> Option<api::Hand> {
     phone_hand_of(t, s, &phone_hands(t, s))
@@ -10241,18 +10241,7 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
                     || mesimon_core::person_hand::is_change(&c.hand))
         })
         .map(|c| api::HandRow {
-            closed_by: Some(
-                if c.closed_by == by {
-                    "agent"
-                } else if c.closed_by == mesimon_core::person_hand::ANSWERED {
-                    "answered"
-                } else if c.closed_by == mesimon_core::person_hand::DISMISSED {
-                    "dismissed"
-                } else {
-                    "person"
-                }
-                .into(),
-            ),
+            closed_by: Some(closed_by_word(&c.closed_by, &by).into()),
             closed_ms: Some(c.closed_ms),
             ..row(&c.hand)
         });
@@ -10264,6 +10253,21 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         order(a.ms, &a.id).cmp(&order(b.ms, &b.id))
     });
     rows
+}
+
+/// Who closed a hand raised by `asker`, as a phone reads it: the agent
+/// itself, its answer, its dismissal, or the person.
+fn closed_by_word(closed_by: &str, asker: &str) -> &'static str {
+    use mesimon_core::person_hand::{ANSWERED, DISMISSED};
+    if closed_by == ANSWERED {
+        "answered"
+    } else if closed_by == DISMISSED {
+        "dismissed"
+    } else if closed_by == asker {
+        "agent"
+    } else {
+        "person"
+    }
 }
 
 /// A permission as a phone draws it (T-1218): every string in the tool's
@@ -18763,7 +18767,8 @@ mod t1904_tests {
     fn board_agent(d: &mut Daemon, kind: SessionKind, path: &std::path::Path) -> api::Agent {
         let ticket = d.board.sessions[0].ticket;
         if d.board.tickets.iter().all(|t| t.id != ticket) {
-            let t = super::super::queued_person_push_tests::worker_ticket(ticket, "IN PROGRESS", "a0");
+            let t =
+                super::super::queued_person_push_tests::worker_ticket(ticket, "IN PROGRESS", "a0");
             d.board.tickets.push(t);
         }
         let rec = &mut d.board.sessions[0];
@@ -18785,12 +18790,16 @@ mod t1904_tests {
         let path = dir.path().join("claude.jsonl");
         let prompt = serde_json::json!({"type":"user","uuid":"u","timestamp":"2026-12-18T10:00:00Z",
             "message":{"role":"user","content":"Sleep, then read."}});
-        let call = |uuid: &str, blocks: serde_json::Value| serde_json::json!({"type":"assistant","uuid":uuid,
-            "timestamp":"2026-12-18T10:00:01Z","message":{"role":"assistant","content":blocks}});
+        let call = |uuid: &str, blocks: serde_json::Value| {
+            serde_json::json!({"type":"assistant","uuid":uuid,
+            "timestamp":"2026-12-18T10:00:01Z","message":{"role":"assistant","content":blocks}})
+        };
         let sleep = serde_json::json!({"type":"tool_use","id":"t1","name":"Bash",
             "input":{"command":"sleep 25","description":"Sleep for 25 seconds"}});
-        let read = |id: &str, file: &str| serde_json::json!({"type":"tool_use","id":id,"name":"Read",
-            "input":{"file_path":format!("/repo/{file}")}});
+        let read = |id: &str, file: &str| {
+            serde_json::json!({"type":"tool_use","id":id,"name":"Read",
+            "input":{"file_path":format!("/repo/{file}")}})
+        };
         // Words and the call in one record: the call is the record's second row.
         let one = call("a1", serde_json::json!([{"type":"text","text":"Waiting first."}, sleep]));
         std::fs::write(&path, format!("{prompt}\n{one}\n")).unwrap();
@@ -18801,12 +18810,24 @@ mod t1904_tests {
         assert_eq!((named.at, named.n), (at, 1));
         // The named parts are the row's own, as the page that draws it has them.
         let page = |path: &std::path::Path| {
-            let Some(api::Reply::Transcript { conversation, rows, .. }) = crate::agents::read_transcript_reply(
-                SessionKind::Claude, path, crate::agents::transcript::Ask::default(), None) else { panic!("page") };
+            let Some(api::Reply::Transcript { conversation, rows, .. }) =
+                crate::agents::read_transcript_reply(
+                    SessionKind::Claude,
+                    path,
+                    crate::agents::transcript::Ask::default(),
+                    None,
+                )
+            else {
+                panic!("page")
+            };
             (conversation, rows)
         };
         let row_of = |rows: &[api::TranscriptRow], named: &api::StepRow| {
-            rows.iter().filter(|r| r.at == named.at).nth(named.n as usize).cloned().expect("the named row")
+            rows.iter()
+                .filter(|r| r.at == named.at)
+                .nth(named.n as usize)
+                .cloned()
+                .expect("the named row")
         };
         let (conversation, rows) = page(&path);
         assert_eq!(named.conversation, conversation);
@@ -18828,15 +18849,25 @@ mod t1904_tests {
         // result in while A runs on and the turn goes on. The step still
         // reads B's words; B's row is not named, appended after the cached
         // read or read cold.
-        let a = call("a3", serde_json::json!([serde_json::json!({"type":"tool_use","id":"A","name":"Read",
-            "input":{"file_path":"/a/main.rs"}})]));
-        let b = call("a4", serde_json::json!([serde_json::json!({"type":"tool_use","id":"B","name":"Read",
-            "input":{"file_path":"/b/main.rs"}})]));
+        let a = call(
+            "a3",
+            serde_json::json!([serde_json::json!({"type":"tool_use","id":"A","name":"Read",
+            "input":{"file_path":"/a/main.rs"}})]),
+        );
+        let b = call(
+            "a4",
+            serde_json::json!([serde_json::json!({"type":"tool_use","id":"B","name":"Read",
+            "input":{"file_path":"/b/main.rs"}})]),
+        );
         let both = format!("{prompt}\n{one}\n{two}\n{a}\n{b}\n");
         std::fs::write(&path, &both).unwrap();
         let agent = board_agent(&mut d, SessionKind::Claude, &path);
         assert_eq!(agent.doing.as_deref(), Some("Read main.rs"));
-        assert_eq!(agent.doing_row.map(|r| r.at), Some((both.len() - b.to_string().len() - 1) as u64), "B, in flight");
+        assert_eq!(
+            agent.doing_row.map(|r| r.at),
+            Some((both.len() - b.to_string().len() - 1) as u64),
+            "B, in flight"
+        );
         let result = serde_json::json!({"type":"user","uuid":"r-b","timestamp":"2026-12-18T10:00:02Z",
             "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"B","content":"ok"}]}});
         std::fs::write(&path, format!("{both}{result}\n")).unwrap();
@@ -18866,8 +18897,13 @@ mod t1904_tests {
 
         // Codex: its normalized preview, even one carrying a row, is never named.
         let preview = dir.path().join("codex-preview.json");
-        std::fs::write(&preview, serde_json::json!({"text": null, "activity": {"Tool": "Run cargo test"},
-            "activity_row": {"at": 0, "n": 0}}).to_string()).unwrap();
+        std::fs::write(
+            &preview,
+            serde_json::json!({"text": null, "activity": {"Tool": "Run cargo test"},
+            "activity_row": {"at": 0, "n": 0}})
+            .to_string(),
+        )
+        .unwrap();
         d.board.sessions[0].agent_preview_path = Some(preview.display().to_string());
         let agent = board_agent(&mut d, SessionKind::Codex, &preview);
         assert_eq!(agent.doing.as_deref(), Some("Run cargo test"));

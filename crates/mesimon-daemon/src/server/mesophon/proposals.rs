@@ -8,51 +8,6 @@ use ulid::Ulid;
 use uuid::Uuid;
 
 impl Daemon {
-    pub(in crate::server) fn paired_proposal_authority(
-        &self,
-        ticket: Ulid,
-        origin: &PairedHandOrigin,
-    ) -> HandAuthority {
-        use HandAuthority::*;
-        if self.control.stored.is_none()
-            && DeviceId::parse(&origin.host).is_some_and(|host| {
-                self.control.retired.is_some_and(|r| r.host == host) || self.seat_me() == Some(host)
-            })
-        {
-            return Revoked;
-        }
-        if !self.control_is_this_host(&origin.host) {
-            return Elsewhere;
-        }
-        let (Some(grant), Some(device)) =
-            (BoardId::parse(&origin.grant), DeviceId::parse(&origin.device))
-        else {
-            return Revoked;
-        };
-        let by = Principal::Paired { device: origin.device.clone(), grant: origin.grant.clone() };
-        if self.control.identity.is_none()
-            && self
-                .control
-                .stored
-                .as_ref()
-                .is_some_and(|s| s.grants.iter().any(|g| g.id == grant && g.device == device))
-            && !self.control.withheld.contains(&device)
-        {
-            return Held;
-        }
-        if !self.control_delivery_grant(grant, device)
-            || self.control_gate(&by, &ticket.to_string(), &Action::ApplySetup).is_err()
-            || !self.holds_hand_ticket(ticket)
-        {
-            return Revoked;
-        }
-        if self.control_live() && self.control_admits(grant, device) {
-            Allowed
-        } else {
-            Held
-        }
-    }
-
     pub(super) fn paired_proposal_flags(&self, ticket: Ulid, h: &OpenHand) -> (bool, bool, bool) {
         if !is_change(h) || self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket)
         {
@@ -90,7 +45,7 @@ impl Daemon {
             return Err(Box::new(refused(elsewhere_msg)));
         }
         let origin = PairedHandOrigin { host, device: device.clone(), grant: grant.clone() };
-        if self.paired_proposal_authority(id, &origin) != HandAuthority::Allowed {
+        if self.paired_authority(id, &origin, &Action::ApplySetup) != HandAuthority::Allowed {
             return Err(Box::new(refused("Apply or reject it on the board")));
         }
         Ok((id, origin))
@@ -105,12 +60,7 @@ impl Daemon {
     ) -> Reply {
         match resp {
             Response::HandReceipt { receipt } => {
-                let summary = self.board.ticket(ticket).and_then(|t| {
-                    self.control_hand_summaries_with(t, true, true)
-                        .into_iter()
-                        .find(|s| s.row.id == hand)
-                });
-                match summary {
+                match self.control_hand_summary(ticket, hand, true, true) {
                     Some(summary) => Reply::HandDecision {
                         hand: hand.to_string(),
                         operation,
@@ -253,17 +203,10 @@ impl Daemon {
             Err(reply) => return *reply,
         };
         match self.dismiss_proposal_as(by, id, hand, revision) {
-            Response::Ok => {
-                let summary = self.board.ticket(id).and_then(|t| {
-                    self.control_hand_summaries_with(t, true, true)
-                        .into_iter()
-                        .find(|s| s.row.id == hand)
-                });
-                match summary {
-                    Some(summary) => Reply::HandState { summary: Box::new(summary) },
-                    None => refused("Hand unavailable"),
-                }
-            }
+            Response::Ok => match self.control_hand_summary(id, hand, true, true) {
+                Some(summary) => Reply::HandState { summary: Box::new(summary) },
+                None => refused("Hand unavailable"),
+            },
             Response::Err { message } => refused(message),
             _ => refused("Could not dismiss proposal"),
         }
