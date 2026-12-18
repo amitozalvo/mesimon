@@ -4009,6 +4009,14 @@ fn answered_hand<'a>(
         }
         None => None,
     };
+    let picked = latest_answer(h, revision);
+    (!picked.is_empty()).then_some((h, picked))
+}
+
+/// The answer a hand draws: what answered `revision`, or with none its
+/// latest one, and of that only the last operation's responses. Copying
+/// a hand opened to read takes the same (T-1931).
+pub(crate) fn latest_answer(h: &OpenHand, revision: Option<u64>) -> Vec<&HandResponse> {
     // The hand itself shows only what answered its latest revision: what
     // answered an earlier one is that occurrence's, drawn under it.
     let mut picked: Vec<_> = h
@@ -4019,9 +4027,10 @@ fn answered_hand<'a>(
             None => !h.history.iter().any(|o| o.revision == r.revision),
         })
         .collect();
-    let last = picked.last()?.operation;
-    picked.retain(|r| r.operation == last);
-    Some((h, picked))
+    if let Some(last) = picked.last().map(|r| r.operation) {
+        picked.retain(|r| r.operation == last);
+    }
+    picked
 }
 
 /// Join the ask's gutter to the response header. Body and note keep their

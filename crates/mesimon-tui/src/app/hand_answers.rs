@@ -628,11 +628,12 @@ impl App {
     /// A hand opened to read: the person's answer as its rows say it, each
     /// response's words and note (T-1931, Plan frame d).
     fn read_answer(s: &Sheet, h: &OpenHand) -> Option<String> {
+        if !s.read {
+            return None;
+        }
         let unpack = |t: &str| crate::image_paste::unpack(t).0.to_string();
-        let words: Vec<String> = h
-            .responses
-            .iter()
-            .filter(|_| s.read)
+        let words: Vec<String> = crate::ui::latest_answer(h, None)
+            .into_iter()
             .flat_map(|r| {
                 let note = r.note.as_deref().map(|n| format!("Note: {}", unpack(n)));
                 std::iter::once(unpack(&r.text)).chain(note)
@@ -694,6 +695,7 @@ impl App {
         c.answer_full = s.full.is_some();
         c.answer_reading = s.read;
         c.answer_said = Self::read_answer(s, h).is_some();
+        c.answer_links = !self.sheet_stops(h).is_empty();
         // A link picked in the open hand holds the pick's keys; a command
         // is the person's to run, so Enter is not offered (T-1884).
         if s.link.is_some() {
@@ -1246,6 +1248,12 @@ impl App {
     /// while it is open, and Enter, Shift+Enter and `X` on a NEEDS YOU row.
     /// `Ok(false)` lets the key through.
     pub(crate) fn answer_key(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<bool> {
+        // The keys card over an open hand: any key closes it and is spent
+        // there, so nothing reaches the hand, the page or Global (T-1931).
+        if self.help && matches!(self.mode, Mode::Normal) && self.sheet_hand().is_some() {
+            self.help = false;
+            return Ok(true);
+        }
         // A key that finds the open sheet undrawn is consumed here: the
         // sheet folds, its words kept, and the key reaches nothing else.
         if matches!(self.mode, Mode::Normal) && !self.help && self.fold_undrawn_sheet() {
@@ -1319,7 +1327,7 @@ impl App {
                 return Ok(true);
             }
             // `?` shows the keys, as the footer offers, but where it is typed.
-            let typing = self.answers.sheet.as_ref().is_some_and(Sheet::is_typing);
+            let typing = self.sheet_hand().is_some_and(|(s, h)| Self::sheet_typing_live(s, h));
             if code == KeyCode::Char('?') && mods.is_empty() && !typing {
                 self.help = true;
                 return Ok(true);
@@ -1409,7 +1417,9 @@ impl App {
         }
         // A hand no longer to answer here reads there: answered or lowered
         // and on its way to its agent, or closed by anyone, its record kept.
-        if let Some(h) = self.open_hand(id).cloned() {
+        if let Some(h) =
+            self.open_hand(id).filter(|h| !Self::answerable(h) && !Self::recovery(h)).cloned()
+        {
             self.open_to_read(ticket, &h);
             return true;
         }

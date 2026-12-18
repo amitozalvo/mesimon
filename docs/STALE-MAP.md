@@ -65304,3 +65304,24 @@ with a command and a paper choice that the person answers first.
 - **The person's note:** the blank row above the answer rows wears no bar, and the bar starts
   on the first answer row. The in-place sheet drew the same barred blank row and now drops it
   too, including through its fold. That changed one row in each of 40 goldens.
+
+**Second HOLD, narrow (2026-12-18), Carbon's B6 and B7 and its guard note.** Both blockers came
+from the fix round's `?` and `c copy your answer` additions.
+- **The keys card over an open hand spends the next key** (`answer_key`). Before, only `?`,
+  `Esc` and `q` were spent there. Any other key went on to `Scope::Answer`'s keymap: `j`/`PgDn`
+  scrolled the conversation and `leave_ask_for_reading` took the rail off the still-drawn hand,
+  so the next Enter went to the session row. `u`/`U` reached Global's undo and reload. `?` now
+  also opens on a hand reworded under an open field, because it uses the live typing test
+  (`sheet_typing_live`) and not `Sheet::is_typing`.
+- **`c` copies the answer the view draws.** `ui::latest_answer` is the one filter
+  `answered_hand` and `read_answer` share: the current revision's responses (or the asked
+  occurrence's), and of those only the last operation's. Before, `read_answer` joined every
+  response. It copied a first revision's clarify along with the answer, and it offered `c copy
+  your answer` on a renewed hand lowered with no answer drawn.
+- **`^n link` in `Scope::Answer`** (`Ctx::answer_links`, `sheet_stops` non-empty), at prio 31:
+  after the answer's own keys and before `c`, which is frame (d)'s order. At prio 12 it pushed
+  `jk scroll` and `ask agent` off the 80×24 open-hand footers, which was refuted. At 80×24 an
+  open hand has it in `? keys`. Five goldens at 120 and 150 columns gained it in the footer.
+- **The read path opens only a hand that is neither answerable nor in recovery** (`open_whole`).
+  A plain hand still to answer, its row not yet drawn, goes to the reader as before. It never
+  opens read-only.

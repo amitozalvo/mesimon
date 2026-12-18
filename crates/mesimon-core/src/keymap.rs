@@ -1806,6 +1806,9 @@ pub struct Ctx {
     /// The hand opened to read holds the person's answer: `c` copies it
     /// (T-1931).
     pub answer_said: bool,
+    /// The open hand has stops, its links or a step's command: `^n` walks
+    /// them (T-1931, Plan frame d).
+    pub answer_links: bool,
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
@@ -8644,6 +8647,20 @@ static ANSWER: &[Binding] = &[
         group: Group::Navigate,
         mutates: true,
         prio: 11,
+    },
+    Binding {
+        // The open hand's stops: its links, then a step's command (T-1884),
+        // `^n` forward and `^p` back; a picked one's `c` copies it. After
+        // the answer's own keys, before `c` (Plan frame d).
+        keys: &[Key::Ctrl('n'), Key::Ctrl('p')],
+        verb: Verb::LinkNext,
+        show: "^n",
+        hint: |_| "link",
+        avail: |c| c.answer_links,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 31,
     },
     Binding {
         keys: &[Key::Enter],

@@ -12388,6 +12388,7 @@ impl App {
             hand_detail: false,
             answer_reading: false,
             answer_said: false,
+            answer_links: false,
             hand_focused: false,
             change_enter: "",
             shift_enter_native: false,

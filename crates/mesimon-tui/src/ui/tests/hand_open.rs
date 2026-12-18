@@ -1797,3 +1797,232 @@ fn the_row_above_the_answers_wears_no_bar() {
         assert!(lines[row(&lines, "raised a hand")].contains('▎'), "{size:?} {full}: the head's bar");
     }
 }
+
+// ---- T-1931 second HOLD: Carbon's B6, B7 and guard note --------------------
+
+/// The decision hand with its detail on a conversation long enough to
+/// scroll, the cursor on the hand.
+fn scrolling_decision(name: &str, size: (u16, u16)) -> Page {
+    let mut b = long_board(name, 0);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands =
+        serde_json::from_value(json!([hand_of("decision")])).unwrap();
+    let daemon = Daemon::default();
+    daemon.texts.borrow_mut().push(("decision".into(), SHIP_DETAIL.into(), String::new(), true));
+    set_clock(0);
+    let mut p = Page::served(b, size, Profile::TrueColor, daemon);
+    p.app.now = now;
+    p.frame();
+    p
+}
+
+/// B6: with `?` up over an open hand, the next key shuts the keys and is
+/// spent there (T-1931): `j` and `PgDn` leave the rail on the hand, `u`
+/// and `U` send nothing, a digit sends nothing; the hand stays open on its
+/// choice and answers as before.
+#[test]
+fn a_key_after_question_mark_on_an_open_hand_only_shuts_the_keys() {
+    let keys = [KeyCode::Char('j'), KeyCode::PageDown, KeyCode::Char('u'), KeyCode::Char('U'), KeyCode::Char('1')];
+    for full in [false, true] {
+        for key in keys {
+            let what = format!("full {full} {key:?}");
+            let mut p = scrolling_decision(&format!("t1931-b6-{full}-{key:?}"), SMALL);
+            assert_eq!(p.app.rail_hand().map(|(r, _)| r.id).as_deref(), Some("decision"), "{what}");
+            p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+            settle(&p, now() - T0);
+            if !full {
+                assert!(p.app.ctx().answer_scrolls, "{what}: the detail scrolls in place");
+            }
+            p.app.seed_archive_undo(ulid_n(77));
+            p.app.force_update_ready();
+            p.press(KeyCode::Char('?'));
+            assert!(p.app.help, "{what}: the keys");
+            p.press(key);
+            settle(&p, now() - T0);
+            assert!(!p.app.help, "{what}: the keys shut");
+            p.untouched();
+            assert_eq!(p.app.rail_hand().map(|(r, _)| r.id).as_deref(), Some("decision"), "{what}: the rail");
+            assert_eq!(p.app.answers.sheet.as_ref().map(|s| s.id.as_str()), Some("decision"), "{what}: open");
+            assert_eq!(p.app.hand_full(), full, "{what}");
+            // Neighbour: the next key is the hand's again.
+            p.press(KeyCode::Char('1'));
+            let sent = p.writes().into_iter().find(|w| w["cmd"] == "send_hand_answers").expect("sent");
+            assert_eq!(sent["answers"][0]["id"], "decision", "{what}");
+        }
+    }
+}
+
+/// B6: `?` shows the keys on a hand reworded under an open field, the field
+/// closed (T-1931): the footer offers `? keys` there. Neighbour: on the
+/// live field `?` is still a character (`question_mark_shows_the_keys_…`).
+#[test]
+fn question_mark_shows_the_keys_on_a_hand_reworded_under_its_field() {
+    for full in [true, false] {
+        let mut p = page("step", BIG);
+        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        settle(&p, now() - T0);
+        p.press(KeyCode::Down);
+        p.press(KeyCode::Enter);
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.is_typing()), "full {full}: the field");
+        let mut h = hand_of("step");
+        h["revision"] = json!(2);
+        h["reason"] = json!("Try the new held build, then mark it done");
+        p.refresh(snapshot(vec![h]));
+        let lines = settle(&p, now() - T0);
+        assert!(lines.last().unwrap().contains("? keys"), "full {full}: offered\n{}", lines.join("\n"));
+        p.press(KeyCode::Char('?'));
+        assert!(p.app.help, "full {full}: the keys\n{}", p.lines().join("\n"));
+        p.press(KeyCode::Esc);
+        assert!(!p.app.help && p.app.answers.sheet.is_some(), "full {full}");
+    }
+}
+
+/// `hand_of(kind)` closed by `closed_by` at revision 2, its first revision
+/// on its history, with `responses`.
+fn renewed(mut p: Page, kind: &str, closed_by: &str, responses: Value) -> Page {
+    let mut old = hand_of(kind);
+    old.as_object_mut().unwrap().remove("status");
+    let mut closed = hand_of(kind);
+    closed["revision"] = json!(2);
+    closed["history"] = json!([old]);
+    closed["status"] = json!("delivered");
+    closed["closed_by"] = json!(closed_by);
+    closed["closed_ms"] = json!(1730973900000u64);
+    closed["responses"] = responses;
+    let mut b = snapshot(Vec::new());
+    b.ticket_mut(ulid_n(5)).unwrap().closed_hands = serde_json::from_value(json!([closed])).unwrap();
+    p.refresh(b);
+    p.app.poll_hand_texts();
+    p.frame();
+    p
+}
+
+fn response(kind: &str, text: &str, revision: u64, op: u128) -> Value {
+    json!({"kind":kind,"text":text,"revision":revision,"operation":uuid_n(op),"position":0,
+        "queued_ms":1730973800000u64,"sent_ms":1730973801000u64,
+        "recipient":{"session":uuid_n(51),"conversation":"cat-51"}})
+}
+
+fn copied_after(p: &mut Page, key: KeyCode) -> Option<String> {
+    let before = crate::clipboard::COPIED.with(|c| c.borrow().len());
+    p.press(key);
+    crate::clipboard::COPIED.with(|c| c.borrow().get(before).cloned())
+}
+
+/// B7: `c` copies the answer the view draws (T-1931): on a hand renewed
+/// and answered on its second revision, that answer alone, never the
+/// first revision's question; of two operations, the last one's.
+#[test]
+fn c_copies_only_the_answer_the_view_draws() {
+    let cases = [
+        json!([response("clarify", "Is the silk heavier?", 1, 9), response("answer", "Ship now, track the hint", 2, 10)]),
+        json!([response("answer", "Fix the hint, re-stamp first", 2, 9), response("answer", "Ship now, track the hint", 2, 10)]),
+    ];
+    for (i, responses) in cases.into_iter().enumerate() {
+        for size in [BIG, SMALL] {
+            let mut p = renewed(page("decision", size), "decision", mesimon_core::person_hand::ANSWERED, responses.clone());
+            p.press(KeyCode::Tab);
+            let lines = whole_screen(&p);
+            let shown = lines.join("\n");
+            assert!(holds(&lines, "Ship now, track the hint"), "{i} {size:?}\n{shown}");
+            assert!(!holds(&lines, "Is the silk heavier?") && !holds(&lines, "re-stamp first"), "{i} {size:?}\n{shown}");
+            assert!(lines.last().unwrap().contains("c copy your answer"), "{i} {size:?}\n{shown}");
+            assert_eq!(copied_after(&mut p, KeyCode::Char('c')).as_deref(), Some("Ship now, track the hint"), "{i} {size:?}");
+        }
+    }
+}
+
+/// B7: a renewed hand lowered on its second revision draws no answer, so
+/// it offers no `c copy your answer` and `c` copies nothing (T-1931).
+#[test]
+fn a_hand_lowered_after_its_renewal_offers_no_answer_to_copy() {
+    for size in [BIG, SMALL] {
+        let responses = json!([response("clarify", "Is the silk heavier?", 1, 9)]);
+        let mut p = renewed(page("decision", size), "decision", "local", responses);
+        p.press(KeyCode::Tab);
+        let lines = whole_screen(&p);
+        let shown = lines.join("\n");
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}\n{shown}");
+        assert!(!holds(&lines, "Your answer") && !holds(&lines, "Is the silk heavier?"), "{size:?}\n{shown}");
+        assert!(!lines.last().unwrap().contains("copy"), "{size:?}: {}", lines.last().unwrap());
+        assert_eq!(copied_after(&mut p, KeyCode::Char('c')), None, "{size:?}");
+    }
+}
+
+/// Neighbour of `c_copies_your_answer_on_a_hand_opened_to_read`: with a
+/// link picked, `c` copies the link, not the answer.
+#[test]
+fn c_on_a_hand_opened_to_read_copies_a_picked_link_first() {
+    let mut p = answered(page("link", BIG), "link");
+    p.press(KeyCode::Tab);
+    whole_screen(&p);
+    p.app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
+    assert_eq!(copied_after(&mut p, KeyCode::Char('c')).as_deref(), Some("https://claude.ai/artifact/Pq7sample"));
+    p.press(KeyCode::Esc);
+    assert_eq!(copied_after(&mut p, KeyCode::Char('c')).as_deref(), Some("Ship now, track the hint"));
+}
+
+/// Plan frame (d): `^n link` is in the keys of a hand with stops, open or
+/// opened to read, and in its footer where the room holds it after the
+/// answer's own keys: always on a hand opened to read (T-1931). Neighbour:
+/// a hand with none offers no `^n`.
+#[test]
+fn a_hand_with_stops_offers_ctrl_n_in_its_footer_and_keys() {
+    for size in [BIG, SMALL] {
+        for kind in ["link", "step"] {
+            for read in [true, false] {
+                let mut p = page(kind, size);
+                if read {
+                    p = answered(p, kind);
+                }
+                p.press(KeyCode::Tab);
+                let lines = whole_screen(&p);
+                let foot = lines.last().unwrap();
+                if read || size == BIG {
+                    assert!(foot.contains("^n link"), "{size:?} {kind} read {read}: {foot}");
+                }
+                p.press(KeyCode::Char('?'));
+                let keys = p.lines();
+                assert!(
+                    keys.iter().any(|l| l.contains("^n") && l.contains("link")),
+                    "{size:?} {kind} read {read}: the keys\n{}",
+                    keys.join("\n")
+                );
+            }
+        }
+        let h = hand("paper", "Which paper?", json!({"kind":"decision","why":"For the cover.","options":["Matte","Silk"]}), 1730973600000);
+        let mut p = page_of(vec![h], Vec::new(), size);
+        p.press(KeyCode::Tab);
+        let lines = whole_screen(&p);
+        assert!(!lines.last().unwrap().contains("^n"), "{size:?}: {}", lines.last().unwrap());
+    }
+}
+
+/// Carbon's guard note: a plain hand still to answer, its row undrawn,
+/// never opens to read on `tab` (T-1931): it goes to the reader, as a hand
+/// that cannot open here always has. Neighbour: drawn, it opens on the
+/// whole screen to answer.
+#[test]
+fn an_undrawn_plain_hand_to_answer_never_opens_to_read() {
+    for drawn in [false, true] {
+        let mut h = hand("plain", "The proofs are on your desk", json!(null), 1730973600000);
+        h.as_object_mut().unwrap().remove("ask");
+        let mut p = page_of(vec![h], Vec::new(), BIG);
+        assert_eq!(p.app.rail_hand().map(|(r, _)| r.id).as_deref(), Some("plain"));
+        if !drawn {
+            // A key with no frame drawn after it: the hand's row is not
+            // known to be on screen until one is.
+            p.app.handle_key(KeyCode::F(12), KeyModifiers::NONE).unwrap();
+            assert!(!p.app.hand_visible(ulid_n(5)), "undrawn");
+            p.app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        } else {
+            p.press(KeyCode::Tab);
+        }
+        let read = p.app.answers.sheet.as_ref().map(|s| s.read);
+        if drawn {
+            assert_eq!(read, Some(false), "drawn: open to answer");
+            assert!(p.app.hand_full());
+        } else {
+            assert_ne!(read, Some(true), "undrawn: never to read");
+        }
+    }
+}
