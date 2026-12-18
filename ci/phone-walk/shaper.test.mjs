@@ -114,6 +114,21 @@ test("a cut during a cut extends it and admits again once", async () => {
   done();
 });
 
+test("a shorter cut during a cut does not end it early", async () => {
+  const { shaper, done } = await rig("unshaped");
+  shaper.cut(0.6);
+  await new Promise((ok) => setTimeout(ok, 100));
+  shaper.cut(0.1);
+  await new Promise((ok) => setTimeout(ok, 250));
+  await assert.rejects(connect(shaper.port), "the first cut still has 250 ms to run");
+  await new Promise((ok) => setTimeout(ok, 400));
+  const again = await connect(shaper.port);
+  assert.equal(await timed(again, "ok", 2) < 100, true);
+  assert.equal(shaper.servers.length, 1);
+  again.destroy();
+  done();
+});
+
 test("a stall holds bytes until it ends", async () => {
   const { shaper, done } = await rig("unshaped");
   const s = await connect(shaper.port);

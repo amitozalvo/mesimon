@@ -183,13 +183,16 @@ export class Shaper {
     const servers = this.servers;
     this.servers = [];
     for (const s of servers) s.close();
-    // A cut during a cut extends it: one reopening, never a second listen.
+    // A cut during a cut never shortens it: the address opens at the later
+    // of the two ends, in one reopening and never a second listen.
+    this.reopenAt = Math.max(this.reopenAt ?? 0, Date.now() + secs * 1000);
     clearTimeout(this.reopen);
     this.reopen = setTimeout(async () => {
       this.refusing = false;
+      this.reopenAt = 0;
       await this.listen(this.port, this.hosts);
       this.event("cut-over");
-    }, secs * 1000);
+    }, this.reopenAt - Date.now());
   }
 
   stall(secs) {
