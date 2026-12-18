@@ -1572,8 +1572,9 @@ fn a_height_only_resize_reflows_a_short_hand_to_the_live_pane() {
 }
 
 /// The paper ask's agent with a conversation long enough to scroll, its
-/// raise early, `extra` more replies after it.
-fn long_board(extra: usize) -> Board {
+/// raise early, `extra` more replies after it. `name` is the caller's own:
+/// `write_transcript`'s directory is per process, and tests run in parallel.
+fn long_board(name: &str, extra: usize) -> Board {
     let mut lines = vec![agy_call(0, T1, PAPER)];
     for i in 0..30 + extra {
         lines.push(json!({"step_index":i + 1,"source":"MODEL","type":"PLANNER_RESPONSE",
@@ -1581,7 +1582,7 @@ fn long_board(extra: usize) -> Board {
             "content":format!("Working through proof page {i}.")}));
     }
     let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let path = write_transcript(&format!("long-{extra}"), &jsonl);
+    let path = write_transcript(&format!("long-{name}-{extra}"), &jsonl);
     let mut b = snapshot(vec![paper(), run()]);
     let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
     rec.transcript_path = Some(path.display().to_string());
@@ -1591,7 +1592,7 @@ fn long_board(extra: usize) -> Board {
 #[test]
 fn leaving_the_hands_returns_to_the_bottom_grown_or_to_where_the_reader_was() {
     // Opened on a hand, the page returns to the conversation's bottom.
-    let mut p = Page::new(long_board(0), (120, 30));
+    let mut p = Page::new(long_board("leaving", 0), (120, 30));
     p.frame();
     assert!(p.app.preview.view.get().offset < p.app.preview.view.get().max, "the hand is up");
     select_first_session(&mut p.app);
@@ -1601,7 +1602,7 @@ fn leaving_the_hands_returns_to_the_bottom_grown_or_to_where_the_reader_was() {
     // At the bottom, into a hand and back while the conversation grew.
     select_hand_from_top(&mut p.app, 0);
     p.frame();
-    p.refresh(long_board(12));
+    p.refresh(long_board("leaving", 12));
     p.frame();
     select_first_session(&mut p.app);
     p.frame();
@@ -1659,7 +1660,8 @@ fn closing_brace_leaves_a_focused_hand_at_the_bottom() {
 #[test]
 fn right_bracket_on_a_hand_reads_on_exactly_as_the_closing_brace() {
     let turn = |c: char| {
-        let mut p = Page::new(long_board(0), (120, 30));
+        let name = if c == '}' { "brace" } else { "bracket" };
+        let mut p = Page::new(long_board(name, 0), (120, 30));
         p.frame();
         let start = p.app.preview.view.get();
         assert!(start.max - start.offset > start.page / 4, "a quarter page below: {start:?}");
@@ -1681,7 +1683,7 @@ fn right_bracket_on_a_hand_reads_on_exactly_as_the_closing_brace() {
     assert_eq!(pressed, start + (page / 4).max(1), "a quarter page, not the foot");
     assert!(glides && on_asker);
 
-    let mut p = Page::new(long_board(0), (120, 30));
+    let mut p = Page::new(long_board("bracket-no-hand", 0), (120, 30));
     p.frame();
     select_first_session(&mut p.app);
     p.frame();
@@ -1714,7 +1716,7 @@ fn end_on_a_fitting_hand_keeps_it_in_view_as_replies_arrive() {
     assert!(p.text().contains("▎ ! agy raised a hand"), "the hand scrolled away:\n{}", p.text());
     p.untouched();
 
-    let mut p = Page::new(long_board(0), (120, 30));
+    let mut p = Page::new(long_board("end-long", 0), (120, 30));
     p.frame();
     assert!(p.app.preview.view.get().offset < p.app.preview.view.get().max, "the hand is up");
     p.press(KeyCode::End);
