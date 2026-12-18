@@ -513,6 +513,9 @@ function WorkList({ store, bp }) {
   // put back the reader's place whenever the list shows again. Sent reads
   // like a conversation: it opens at the newest, by the bar.
   useLayoutEffect(() => {
+    if (bp === "phone" && mode !== "find" && board?.search) store.setSearch("");
+  }, [store, board, mode, bp]);
+  useLayoutEffect(() => {
     const node = list.current;
     if (!node || !board || !node.getClientRects().length) return;
     node.scrollTop = mode === "sent" ? node.scrollHeight : board.scroll[mode];

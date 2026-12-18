@@ -66572,36 +66572,52 @@ a surface and its writer disagree today.
 
 Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the Inbox):
 
-- **Changed (`web/mesophon/lists.js`, `web/mesophon/style.css` inside slice 2's marked block; 175
-  net product lines, 193 insertions / 18 deletions).** Removed coloured `[data-tint]::after` edges
-  and `box-shadow` from `.need` across all breakpoints while keeping Board `.ticket.card` tag edges
+- **Changed (`web/mesophon/app.js`, `web/mesophon/lists.js`, `web/mesophon/shell.js`,
+  `web/mesophon/store.js`, and `web/mesophon/style.css` inside slice 2's marked block; 219 net
+  product lines, 245 insertions / 26 deletions).** Removed coloured `[data-tint]::after` edges and
+  `box-shadow` from `.need` across all breakpoints while keeping Board `.ticket.card` tag edges
   until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in `NowList`), Phone Inbox opens
   with a sentence heading (`needsSentence`: `"Nothing needs you"`, `"One thing needs you"`, `"Four
-  things need you"`, etc.), stacks needs-you cards inside a single raised `.inbox-brief` surface
+  things need you"`, etc.; omitted when `count === 0` on `cached`, `omitted > 0`, `search`, or
+  filtered boards so it never contradicts unstored local hands or omitted terminal tickets, with
+  `#omitted` rendered when `board.omitted > 0` and hidden `board.search` cleared when narrowing to
+  phone outside `find`), stacks needs-you cards inside a single raised `.inbox-brief` surface
   (`--s1`, `22px` radius, `1px` `--line` dividers), draws `28×28` `.inbox-mark` state circles
   (amber hand/shield/crown, calm spinner, stopped pause bars, file mark for agentless cards, moon,
   idle check), shows `"N hands"` or single-hand kind words (`"Step"`, `"Setup change"`,
   `"Decision"`, `"Question"`, `"Notice"`, `"Hand"`) via `inboxHandKind` on row 1 col 2 even at
-  `320px` (overriding `@container (max-width: 300px)`), places a unified uppercase mono
-  `KEY · COLUMN · TAG` line (`InboxMeta`) at the bottom of every card (below inline actions on
-  permission/dialog/trust `NeedCard`s and `StoppedCard`), keeps `Waiting` → `Working` → `Stopped`
-  (with label-sized `Resume`) → `Idle` → `Recently created`, and adds `dir="ltr"` to `.sr-only`
-  prefixes in `CrownMark` and `StateMark` so `dir="auto"` aligns Hebrew titles right-to-left.
-  Desktop and tablet take the surface `.need` look and keep their layout unchanged.
-- **Refuted.** Single-line `text-overflow: ellipsis` on `.ticket-meta`: in Blink LayoutNG,
-  ellipsizing an inline `.tag` mid-word splits its text node across two `DOMRect`s (failing the
-  `T-886` whole-word invariant) and clips tags (`FEAT…`) at `320px`; `display: flex; flex-wrap:
-  wrap` with `white-space: nowrap` children fits on one line at `393px` and wraps whole tokens at
-  `320px`. Also refuted `display: none` on `#list-title`, `#count`, and `.group-count` (kept as
-  `1×1` sr-only so screen readers and existing `#list-title` / `#count` queries work, while
-  preserving `.chip-quiet` `"As of …"` and `#host-chips` when present), and refuted showing a
-  duplicate `.card-age` corner badge on `StoppedCard` / rich `NeedCard`s where it squeezed Hebrew
-  titles off one line at `320×568`.
-- **Verified.** Unit test (`state.test.js` 356/356 + `assets.test.js`) and `ux.test.js` checks
-  failed first on `main`; `navigation`, `batch`, `hands`, `start`, and `crown` passed across
-  Chromium and WebKit on `phone`, `tablet`, and `desktop` (15-theme contrast sweep on every cell;
-  desktop and tablet unchanged = neighbour proof), plus `layout-batch1` and standalone `decision`
-  reruns on Chromium and WebKit phone (named reruns: an initial 6-cell `ux.test.js` run hit a
-  `tablet`/`desktop` phone-only contrast-probe guard bug that was fixed, and `phone` `decision`
-  `editorStillWalk` `281.5` vs `282.5`, which passed standalone on both engines); side-by-side Walk
-  frames posted against `redesign-v2b` at `393×851` and `320×568` (`review-artifacts/T-1939/`).
+  `320px`, lets `.need-line` wrap (`overflow-wrap: anywhere`) so long MCP tool names and
+  `logged_out` instructions read whole at `320` and `393`, places a unified uppercase mono
+  `KEY · COLUMN · TAG` line (`InboxMeta`) at the bottom of every card, stretches `.need-open::after`
+  over `.need.need-rich` bound to `data-acts-on=["ticket", ticket.id]` under `guardPresses` (with
+  `:active` scale on `.need.need-rich:has(> .need-open:active)` so `:active` never shrinks
+  `::after`'s containing block), binds `StoppedCard`'s `Resume` to `["resume", ticket.id, session]`
+  with session verification in `store.resumeAgent`, guards `#tickets` against repeat writes and
+  shifted-neighbour taps across a `500 ms` `store.cardGuard` window (plus locking an already-sent
+  `permission.request` id until replaced), and adds `dir="ltr"` to `.sr-only` prefixes in
+  `CrownMark` and `StateMark` so `dir="auto"` aligns Hebrew titles right-to-left. Desktop and tablet
+  take the surface `.need` look and keep their layout unchanged.
+- **Refuted.** Single-line `text-overflow: ellipsis` on `.ticket-meta` (splits inline `.tag` text
+  nodes across two `DOMRect`s in Blink LayoutNG, failing `T-886`, and clips tags at `320px`) and
+  `white-space: nowrap` on Phone Inbox `.need-line` (cut off the distinguishing suffix of
+  `mcp__remote__exec_staging` vs `mcp__remote__exec_production` above an enabled `Approve once` and
+  truncated `logged_out`'s `"log in at your terminal first, then Resume"`, Astra B3). Also refuted
+  unguarded `<article onClick>` on `.need.need-rich` (bypassed `controlOf` / `guardPresses`, opening
+  a shifted neighbour on release when the pressed card disappeared, Astra B2a), leaving
+  `transform: scale(0.985)` on `.need.need-rich > .need-open:active` (made `.need-open` the CSS
+  containing block for `::after` mid-tap, shrinking it off `.need-meta`), and blocking same-ticket
+  navigation in `cardGuard` (`terminalFlow` resumes `"crashed"` and immediately opens `"crashed"`'s
+  detail view, so `cardGuard` blocks all repeat writes plus any control on a *different* ticket
+  `cardTicket !== cardGuard.ticket`).
+- **Verified.** Base tests (`state.test.js`, `ux.test.js`) failed first on `main`, and all 11
+  real-touch + recorded-request Astra HOLD regressions (`B1a` 393/320, `B1b` dialog/perm 320, `B1c`
+  same-card receipt, `B2a` perm/stop metadata hold, `B2b` session swap, `B3` MCP tool & `logged_out`
+  wrap, `B4a` narrow hidden search, `B4b` omitted & cached boards) failed first on `6ebf497c`;
+  `node --test state.test.js assets.test.js` (`356/356`) and `ux.test.js` flows `navigation` (all 15
+  themes, exact `FILE_PATH`/`CHECK_PATH` marks and full phone/board/desktop class anatomies),
+  `batch`, `hands`, `start`, `crown`, and `terminal` passed across Chromium and WebKit on `phone`,
+  `tablet`, and `desktop` (plus `layout-batch1` on both phone engines; named reruns during review
+  fix development: phone `navigation` while fixing `.need-open:active` containment, shifted-neighbour
+  `cardGuard`, and the `520 ms` sub-test boundary before `B2a_perm`, and phone `terminal` before
+  scoping non-write `cardGuard` to `cardTicket !== cardGuard.ticket`; zero flake retries on the
+  final 6-cell pass). Side-by-side Walk frames updated in `review-artifacts/T-1939/`.

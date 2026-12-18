@@ -10673,14 +10673,45 @@ for (const kind of ["permission", "dialog"]) test("submission: only a matching t
   assert.equal(count(), 2);
 });
 
-test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several and >12 items (T-1939)", async () => {
+test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several, >12 and partial boards (T-1939)", async () => {
   const { inboxHandKind, needsSentence } = await import("./lists.js");
   assert.equal(needsSentence(0), "Nothing needs you");
+  assert.equal(needsSentence(0, { cached: false, omitted: 0, search: "", filter: "all" }), "Nothing needs you");
   assert.equal(needsSentence(1), "One thing needs you");
   assert.equal(needsSentence(2), "Two things need you");
   assert.equal(needsSentence(4), "Four things need you");
   assert.equal(needsSentence(12), "Twelve things need you");
   assert.equal(needsSentence(13), "13 things need you");
+
+  // B4: partial, omitted, filtered or cached boards never claim "Nothing needs you",
+  // while keeping BoardState.snapshot()'s local storage boundary intact.
+  const live = new BoardState();
+  live.update({
+    title: "B",
+    columns: ["TODO"],
+    omitted: 1,
+    tickets: [
+      {
+        id: "t1",
+        key: "T-1",
+        title: "Open hand",
+        column: "TODO",
+        agent: { session: "s1", provider: "claude", state: "idle", since: 100, promptable: true },
+        hand: { reason: "Pick one", more: 1 },
+        person_hands: [{ id: "h1", kind: "decision", waits: true }, { id: "h2", kind: "step", waits: true }],
+      },
+    ],
+  });
+  const snap = live.snapshot();
+  assert.equal(snap.tickets[0].hand, undefined, "storage boundary keeps hands out of local snapshot");
+  assert.equal(snap.tickets[0].person_hands, undefined, "storage boundary keeps person_hands out of local snapshot");
+  const cached = new BoardState();
+  cached.update({ ...snap, omitted: 0 }, { cached: true, receivedAt: 1000 });
+  assert.equal(cached.sections().needs.length, 0);
+  assert.equal(needsSentence(0, cached), "", "cached board does not claim Nothing needs you");
+  assert.equal(needsSentence(0, { cached: false, omitted: 1, search: "" }), "", "omitted board does not claim Nothing needs you");
+  assert.equal(needsSentence(0, { cached: false, omitted: 0, search: "T-2" }), "", "filtered board does not claim Nothing needs you");
+  assert.equal(needsSentence(1, cached), "One thing needs you");
 
   assert.equal(inboxHandKind({}), null);
   assert.deepEqual(inboxHandKind({ hand: { reason: "Plain", more: 0 } }), { text: "Hand", many: false });

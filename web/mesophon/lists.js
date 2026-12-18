@@ -26,8 +26,11 @@ function usePhone() {
   return phone;
 }
 const COUNT_WORDS = ["Nothing", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
-export function needsSentence(count) {
-  if (!count) return "Nothing needs you";
+export function needsSentence(count, board) {
+  if (!count) {
+    if (board?.cached || board?.omitted > 0 || board?.search?.trim() || (board?.filter && board.filter !== "all")) return "";
+    return "Nothing needs you";
+  }
   return count === 1 ? "One thing needs you" : `${COUNT_WORDS[count] || count} things need you`;
 }
 const HAND_WORDS = { decision: "Decision", question: "Question", step: "Step", notice: "Notice", proposal: "Setup change", plain: "Hand" };
@@ -431,7 +434,8 @@ function StoppedCard({ store, ticket, board, live, inbox = false }) {
   const waiting = startWaiting(store.startOf(ticket));
   const out = loggedOut(ticket.agent);
   const status = store.toast?.inline === ticket.id ? store.toast.text : "";
-  return html`<article class=${`need stopped${inbox ? " need-rich" : ""}`} data-acts-on=${JSON.stringify(["stopped", ticket.id, ticket.agent.session])} data-tint=${tintOf(ticket)}>
+  const session = ticket.agent?.session;
+  return html`<article class=${`need stopped${inbox ? " need-rich" : ""}`} data-acts-on=${JSON.stringify(["stopped", ticket.id, session])} data-tint=${tintOf(ticket)}>
     <button data-press="open" type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(ticket.id === board.selected)}
       onClick=${() => store.select(ticket.id)}>
       ${inbox && html`<${InboxMark} ticket=${ticket} board=${board} />`}
@@ -443,7 +447,7 @@ function StoppedCard({ store, ticket, board, live, inbox = false }) {
     </p></div>
     <div class="need-actions">
       <button data-press="resume" type="button" class=${`btn${inbox || out ? "" : " btn-pri"} resume-agent`} disabled=${!live || !store.canResume || waiting}
-        onClick=${() => store.resumeAgent(ticket.id)}><${Icon} name="play" size=${inbox ? 16 : 14} /><span>Resume</span></button>
+        onClick=${() => store.resumeAgent(ticket.id, "", "", [], undefined, session)}><${Icon} name="play" size=${inbox ? 16 : 14} /><span>Resume</span></button>
       ${!inbox && html`<button data-press="fresh" type="button" class="btn fresh-agent" disabled=${!live || !store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>`}
     </div>
@@ -504,8 +508,9 @@ export function NowList({ store, board, live }) {
   const { needs, stopped, working, idle, created } = board.sections();
   const empty = !needs.length && !stopped.length && !working.length && !idle.length && !created.length;
   if (phone) {
+    const sentence = needsSentence(needs.length, board);
     return html`
-      <h2 class="inbox-sentence">${needsSentence(needs.length)}</h2>
+      ${sentence && html`<h2 class="inbox-sentence">${sentence}</h2>`}
       ${needs.length > 0 && html`<div class="needs inbox-brief">${needs.map((t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${true} />`)}</div>`}
       <${Waiting} store=${store} />
       ${working.length > 0 && html`<${Group} label="Working" count=${working.length}>
@@ -520,9 +525,10 @@ export function NowList({ store, board, live }) {
       ${created.length > 0 && html`<${Group} label="Recently created" count=${created.length}>
         <div class="cards">${created.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
       </${Group}>`}
-      ${empty && (!board.search && !board.tickets.length
+      ${empty && !board.omitted && (!board.search && !board.tickets.length
         ? html`<${NoTickets} store=${store} />`
         : html`<p class="empty">${board.search ? "No tickets match your search." : "Nothing in the last hour. Open Board to see every ticket."}</p>`)}
+      ${board.omitted > 0 && html`<p class="empty" id="omitted">${omittedWords(board.omitted)}</p>`}
     `;
   }
   return html`

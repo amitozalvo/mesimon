@@ -676,6 +676,9 @@ export class Store {
     this.board.scroll[this.board.mode] = 0;
     this.sync();
   }
+  clearHiddenSearch() {
+    if (narrow() && this.board && this.board.mode !== "find" && this.board.search) this.setSearch("");
+  }
   setColumn(column) {
     if (!this.board) return;
     this.board.column = column;
@@ -1337,10 +1340,11 @@ export class Store {
   get canResume() {
     return this.live && !!this.connection?.features?.includes("resume") && this.boardAllows("resume");
   }
-  resumeAgent(id, text = "", tier = "", uploads = [], conn = undefined) {
+  resumeAgent(id, text = "", tier = "", uploads = [], conn = undefined, session = undefined) {
     const board = this.active?.pin.board;
     const ticket = this.board?.tickets.find((t) => t.id === id);
-    if (!board || !this.stopped(ticket) || !this.canResume || startWaiting(this.startOf(ticket))) return false;
+    if (!board || !this.stopped(ticket) || (session !== undefined && ticket.agent?.session !== session) ||
+        !this.canResume || startWaiting(this.startOf(ticket))) return false;
     return this.launch(board, ticket, text, tier, uploads, {
       conn,
       op: "resume",

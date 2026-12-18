@@ -9017,6 +9017,16 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       page.locator(`${card(id)} .title-glyph`).evaluateAll((ns) =>
         ns.map((n) => [n.parentElement.classList.contains("ticket-title"), n.querySelector(".spin") ? "spin" : n.firstElementChild.classList[1]]),
       );
+    const FILE_PATH = "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M16 13H8m8 4H8m2-8H8";
+    const CHECK_PATH = "M20 6 9 17l-5-5";
+    const inboxMarks = (id) =>
+      page.locator(`${card(id)} > .inbox-mark`).evaluateAll((ns) =>
+        ns.map((n) => [
+          n.parentElement.matches("button.ticket") && n.nextElementSibling?.classList.contains("face"),
+          n.getAttribute("class"),
+          n.querySelector("svg > path")?.getAttribute("d"),
+        ]),
+      );
     await page.evaluate(() => {
       fixture.tickets.at(-1).shell = { busy: true };
       fixture.tickets[4].shell = { busy: true };
@@ -9024,12 +9034,14 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     await page.locator(`${card("ticket-4")} .mark-idle`).waitFor();
     if (size === "phone") {
-      assert.equal(await page.locator(`${card("ticket-new")} .inbox-mark`).count(), 1, "agentless phone Inbox card wears the file mark");
-      assert.equal(await page.locator(`${card("ticket-4")} .inbox-mark.mark-idle`).count(), 1);
-      assert.equal(await page.locator("#tickets .title-glyph").count(), 0, "phone Inbox uses leading surface marks");
+      assert.deepEqual(await inboxMarks("ticket-new"), [[true, "inbox-mark", FILE_PATH]], "agentless phone Inbox card wears the real file glyph");
+      assert.deepEqual(await inboxMarks("ticket-4"), [[true, "inbox-mark mark-idle", CHECK_PATH]]);
+      assert.deepEqual(await glyphs("ticket-new"), []);
+      assert.deepEqual(await glyphs("ticket-4"), []);
     } else {
       assert.deepEqual(await glyphs("ticket-new"), [], "a busy shell is no work of the agent's");
       assert.deepEqual(await glyphs("ticket-4"), [[true, "mark-idle"]]);
+      assert.equal(await page.locator("#tickets .inbox-mark").count(), 0);
     }
     assert.equal(await page.locator(".shell-mark").count(), 0);
     await page.evaluate(() => {
@@ -9102,15 +9114,46 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       page.locator('#tickets .ticket[data-id="ticket-0"]').evaluate((n) =>
         [n, ...n.querySelectorAll("[class]")].map((c) => c.getAttribute("class")),
       );
+    const PHONE_INBOX_ANATOMY = [
+      "ticket card",
+      "inbox-mark mark-work",
+      "icon spin",
+      "face",
+      "ticket-title",
+      "card-corner",
+      "card-age",
+      "headline",
+      "headline headline-step",
+      "ticket-meta",
+      "ticket-key",
+      "tag",
+    ];
+    const BOARD_CARD_ANATOMY = [
+      "ticket card",
+      "face",
+      "ticket-title",
+      "title-glyph",
+      "icon spin mark-icon",
+      "card-corner",
+      "card-age",
+      "card-line",
+      "tags",
+      "tag tint-0",
+      "ticket-meta",
+      "ticket-key",
+      "headline",
+      "headline headline-step",
+    ];
     const inNow = await anatomy();
     await mode("board");
     if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
     const onBoard = await anatomy();
     if (size === "phone") {
-      assert(inNow.includes("inbox-mark mark-work") && !inNow.includes("card-line"), `phone Inbox anatomy: ${JSON.stringify(inNow)}`);
-      assert(!onBoard.includes("inbox-mark mark-work") && onBoard.includes("card-line"), `phone Board anatomy unchanged until slice 13: ${JSON.stringify(onBoard)}`);
+      assert.deepEqual(inNow, PHONE_INBOX_ANATOMY);
+      assert.deepEqual(onBoard, BOARD_CARD_ANATOMY);
     } else {
-      assert.deepEqual(onBoard, inNow);
+      assert.deepEqual(inNow, BOARD_CARD_ANATOMY);
+      assert.deepEqual(onBoard, BOARD_CARD_ANATOMY);
     }
     // The quiet statistic belongs only to the live Board card.
     const askLine = page.locator('#tickets .ticket[data-id="ticket-0"] .repeated-asks');
@@ -9227,7 +9270,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.equal(await pressed(), "TODO", "no column before the first");
       await swipe(-120);
       await until(page, () => document.querySelector('.column-tab[aria-pressed="true"]')?.dataset.column === "IN PROGRESS");
-      assert.deepEqual(await anatomy(), onBoard);
+      assert.deepEqual(await anatomy(), BOARD_CARD_ANATOMY);
     }
     assert.equal(await page.locator('.ticket[data-id="ticket-0"] .ticket-meta').textContent(), "T-0");
     assert.notEqual(
@@ -10049,6 +10092,600 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       await until(page, () => /Nothing in the last hour/.test(document.querySelector("#tickets")?.textContent || ""));
       assert.equal(await page.locator(".inbox-sentence").textContent(), "Nothing needs you");
       for (const [w, h] of [[393, 851], [320, 568]]) await auditPhone("Inbox slice 2 empty", w, h);
+
+      // Astra review regressions (B1 repeat taps across reflow/quick receipt,
+      // B2 held press on rich-card metadata and replaced stopped session,
+      // B3 full tool-name and logged_out wrapping, B4 hidden search / omitted /
+      // cached board all-clear) using real touch events and recorded requests.
+      const touchCtx = await browser.newContext({
+        viewport: { width: 393, height: 851 },
+        hasTouch: true,
+        colorScheme: "dark",
+        reducedMotion: "reduce",
+        serviceWorkers: "block",
+      });
+      const reviewFailures = [];
+      const sub = async (label, fn) => {
+        try {
+          if (tp && (await tp.locator("#back").isVisible())) {
+            await tp.locator("#back").click();
+            await tp.locator("#list-title").waitFor();
+          }
+          await fn();
+        } catch (err) {
+          reviewFailures.push(`${label}: ${err.message}`);
+        }
+      };
+      let tp;
+      try {
+        await touchCtx.addInitScript(fixture);
+        await touchCtx.addInitScript(() => {
+          fixture.features.push("resume", "ticket_detail");
+          const base = fixture.snapshot.bind(fixture);
+          fixture.snapshot = () => ({
+            ...base(),
+            omitted: fixture.omitted,
+            columns: ["TODO", "IN PROGRESS", "REVIEW", "DONE"],
+            allowed_tags: [
+              { group: 1, name: "IMPROVEMENT", tint: 0 },
+              { group: 3, name: "REMOTE CONTROL", tint: 2 },
+            ],
+          });
+        });
+        await touchCtx.route("**/pkg/mesimon_web.js", (route) =>
+          route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+        );
+        tp = await touchCtx.newPage();
+        tp.setDefaultTimeout(6000);
+        await tp.goto(origin);
+        await until(tp, () => !document.querySelector("#pair").disabled);
+        await tp.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+        await tp.getByRole("button", { name: "Connect", exact: true }).click();
+        await tp.locator('.ticket[data-id="ticket-0"]').waitFor();
+        const settleTouch = () =>
+          tp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 60)))));
+        const splitTouch = async (pt, detachedFallback = false) => {
+          const cdp = engineName === "chromium" ? await touchCtx.newCDPSession(tp) : null;
+          if (cdp) {
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: pt.x, y: pt.y }] });
+            return async () => {
+              await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+              await cdp.detach();
+              await settleTouch();
+            };
+          }
+          if (!detachedFallback) {
+            await tp.mouse.move(pt.x, pt.y);
+            await tp.mouse.down();
+            return async () => {
+              await tp.mouse.up();
+              await settleTouch();
+            };
+          }
+          await tp.evaluate(({ x, y }) => {
+            const el = document.elementFromPoint(x, y);
+            el?.dispatchEvent(new PointerEvent("pointerdown", {
+              bubbles: true, cancelable: true, composed: true, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: x, clientY: y,
+            }));
+          }, pt);
+          return async () => {
+            await tp.evaluate(({ x, y }) => {
+              const el = document.elementFromPoint(x, y);
+              el?.dispatchEvent(new PointerEvent("pointerup", {
+                bubbles: true, cancelable: true, composed: true, pointerId: 1, pointerType: "touch", isPrimary: true, clientX: x, clientY: y,
+              }));
+              el?.dispatchEvent(new MouseEvent("click", {
+                bubbles: true, cancelable: true, composed: true, detail: 1, clientX: x, clientY: y,
+              }));
+            }, pt);
+            await settleTouch();
+          };
+        };
+
+        // B1(a): six recent crashes B, A, C, D, E, F with no Working cards; A has a
+        // 3-line title and two long tags. Double-tap A's Resume across reflow at 393 and 320.
+        for (const [w, h, gapMs, useFixedPt] of [[393, 851, 150, true], [320, 568, 115, false]]) {
+          await sub(`B1a_${w}`, async () => {
+            await tp.waitForTimeout(520);
+            const idA = `A_${w}`, idB = `B_${w}`;
+            await tp.setViewportSize({ width: w, height: h });
+            await tp.evaluate(([idA, idB, w]) => {
+              const now = Date.now();
+              fixture.resumes.length = 0;
+              fixture.omitted = 0;
+              const crash = (id, key, title, tags = []) => ({
+                id,
+                key,
+                title,
+                column: "TODO",
+                tags,
+                agent: null,
+                stopped: {
+                  session: `s${id}`,
+                  provider: "claude",
+                  state: "exited",
+                  promptable: false,
+                  since: now - 300000,
+                  exit: { reason: "crashed", at: now - 300000 },
+                },
+              });
+              fixture.tickets = [
+                crash(idB, "T-B", "Short crash B"),
+                crash(
+                  idA,
+                  "T-A",
+                  "Restore crashed session layout stability when Working appears above Stopped on narrow phones",
+                  [{ group: 1, name: "IMPROVEMENT", tint: 0 }, { group: 3, name: "REMOTE CONTROL", tint: 2 }],
+                ),
+                crash(`C_${w}`, "T-C", "Crash C"),
+                crash(`D_${w}`, "T-D", "Crash D"),
+                crash(`E_${w}`, "T-E", "Crash E"),
+                crash(`F_${w}`, "T-F", "Crash F"),
+              ];
+              document.querySelector("#tickets").scrollTop = 0;
+              fixture.update();
+            }, [idA, idB, w]);
+            const resumeA = tp.locator(`.need.stopped:has(.ticket[data-id="${idA}"]) .resume-agent`);
+            await resumeA.waitFor();
+            if (w === 320) await tp.evaluate(() => { document.querySelector("#tickets").scrollTop = 80; });
+            await settleTouch();
+            const box = await resumeA.boundingBox();
+            const pt = useFixedPt && box.x <= 126 && 126 <= box.x + box.width && box.y <= 433 && 433 <= box.y + box.height
+              ? { x: 126, y: 433 }
+              : { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+            await tp.touchscreen.tap(pt.x, pt.y);
+            await tp.waitForTimeout(gapMs);
+            await tp.touchscreen.tap(pt.x, pt.y);
+            await settleTouch();
+            assert.equal(await tp.locator("#back").isVisible(), false, `${w}: repeat tap across reflow must not open shifted neighbour`);
+            assert.deepEqual(
+              await tp.evaluate(() => fixture.resumes),
+              [{ op: "resume", ticket: idA, session: `s${idA}` }],
+              `second tap at (${pt.x},${pt.y}) after ${gapMs}ms must not resume B`,
+            );
+            // Deliberate later tap neighbour: after the repeat window, tapping B's Resume works.
+            await tp.waitForTimeout(520);
+            const resumeB = tp.locator(`.need.stopped:has(.ticket[data-id="${idB}"]) .resume-agent`);
+            await resumeB.scrollIntoViewIfNeeded();
+            const boxB = await resumeB.boundingBox();
+            await tp.touchscreen.tap(boxB.x + boxB.width / 2, boxB.y + boxB.height / 2);
+            await until(tp, () => fixture.resumes.length === 2);
+            assert.deepEqual(
+              await tp.evaluate(() => fixture.resumes),
+              [
+                { op: "resume", ticket: idA, session: `s${idA}` },
+                { op: "resume", ticket: idB, session: `s${idB}` },
+              ],
+            );
+          });
+        }
+
+        // B1(b): at 320, two stacked single-choice cards and two stacked Bash permission cards.
+        await sub("B1b_dialog_320", async () => {
+          await tp.waitForTimeout(520);
+          await tp.setViewportSize({ width: 320, height: 568 });
+          await tp.evaluate(() => {
+            fixture.requests.length = 0;
+            const askCard = (id, key, req) => ({
+              id,
+              key,
+              title: `Choice ${id}`,
+              column: "IN PROGRESS",
+              agent: {
+                session: `s-${id}`,
+                provider: "claude",
+                state: "needs attention",
+                promptable: true,
+                dialog: {
+                  request: req,
+                  kind: "questions",
+                  questions: [{ question: "Pick?", header: "Pick", multiSelect: false, options: [{ label: "Yes" }, { label: "No" }] }],
+                },
+              },
+            });
+            fixture.tickets = [askCard("q1", "T-Q1", "req-q1"), askCard("q2", "T-Q2", "req-q2")];
+            document.querySelector("#tickets").scrollTop = 0;
+            fixture.update();
+          });
+          const yes1 = tp.locator('.need:has(.ticket[data-id="q1"]) .option', { hasText: "Yes" });
+          await yes1.waitFor();
+          await settleTouch();
+          const box = await yes1.boundingBox();
+          const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await tp.evaluate(() => {
+            fixture.tickets = fixture.tickets.filter((t) => t.id !== "q1");
+            fixture.update();
+          });
+          await tp.waitForTimeout(120);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await settleTouch();
+          assert.deepEqual(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "dialog")),
+            [{ op: "dialog", ticket: "q1", session: "s-q1", request: "req-q1", response: { answer: "choice", index: 0 } }],
+          );
+          // Valid neighbour: deliberate tap after repeat window answers q2.
+          await tp.waitForTimeout(520);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await until(tp, () => fixture.requests.filter((r) => r.op === "dialog").length === 2);
+          assert.equal(await tp.evaluate(() => fixture.requests.filter((r) => r.op === "dialog")[1].ticket), "q2");
+        });
+
+        await sub("B1b_perm_320", async () => {
+          await tp.waitForTimeout(520);
+          await tp.setViewportSize({ width: 320, height: 568 });
+          await tp.evaluate(() => {
+            fixture.requests.length = 0;
+            const permCard = (id, key, req) => ({
+              id,
+              key,
+              title: `Allow ${id}`,
+              column: "IN PROGRESS",
+              agent: {
+                session: `s-${id}`,
+                provider: "claude",
+                state: "needs attention",
+                promptable: true,
+                permission: { request: req, tool: "Bash", input: { command: "echo OK" }, expires_at: Date.now() + 600000 },
+              },
+            });
+            fixture.tickets = [permCard("p1", "T-P1", "req-p1"), permCard("p2", "T-P2", "req-p2")];
+            document.querySelector("#tickets").scrollTop = 0;
+            fixture.update();
+          });
+          const allow1 = tp.locator('.need:has(.ticket[data-id="p1"])').getByRole("button", { name: "Approve once", exact: true });
+          await allow1.waitFor();
+          await settleTouch();
+          const box = await allow1.boundingBox();
+          const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await tp.evaluate(() => {
+            fixture.tickets = fixture.tickets.filter((t) => t.id !== "p1");
+            fixture.update();
+          });
+          await tp.waitForTimeout(120);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await settleTouch();
+          assert.deepEqual(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "permission")),
+            [{ op: "permission", ticket: "p1", session: "s-p1", request: "req-p1", decision: "allow" }],
+          );
+          await tp.waitForTimeout(520);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await until(tp, () => fixture.requests.filter((r) => r.op === "permission").length === 2);
+          assert.equal(await tp.evaluate(() => fixture.requests.filter((r) => r.op === "permission")[1].ticket), "p2");
+        });
+
+        // B1(c): quick receipt with the same card still present sends no duplicate for that id.
+        await sub("B1c_same_card_receipt", async () => {
+          await tp.waitForTimeout(520);
+          await tp.setViewportSize({ width: 393, height: 851 });
+          await tp.evaluate(() => {
+            fixture.requests.length = 0;
+            fixture.tickets = [
+              {
+                id: "p-same",
+                key: "T-PS",
+                title: "Same permission card",
+                column: "IN PROGRESS",
+                agent: {
+                  session: "s-ps",
+                  provider: "claude",
+                  state: "needs attention",
+                  promptable: true,
+                  permission: { request: "req-same", tool: "Bash", input: { command: "echo OK" }, expires_at: Date.now() + 600000 },
+                },
+              },
+            ];
+            document.querySelector("#tickets").scrollTop = 0;
+            fixture.update();
+          });
+          const allow = tp.locator('.need:has(.ticket[data-id="p-same"])').getByRole("button", { name: "Approve once", exact: true });
+          await allow.waitFor();
+          await settleTouch();
+          const box = await allow.boundingBox();
+          const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await until(tp, () => !!document.querySelector(".need-delivery")?.textContent.trim());
+          await tp.waitForTimeout(120);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await settleTouch();
+          assert.equal(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "permission" && r.request === "req-same").length),
+            1,
+            "quick receipt on same permission card sends no duplicate",
+          );
+          // Even after the repeat window, an already-delivered permission request id stays answered until replaced.
+          await tp.waitForTimeout(520);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await settleTouch();
+          assert.equal(
+            await tp.evaluate(() => fixture.requests.filter((r) => r.op === "permission" && r.request === "req-same").length),
+            1,
+            "delivered permission request id does not send a second allow",
+          );
+          // Valid neighbour: when a new permission request id arrives on the card, tapping Approve once sends it.
+          await tp.evaluate(() => {
+            fixture.tickets[0].agent.permission = { request: "req-next", tool: "Bash", input: { command: "echo NEXT" }, expires_at: Date.now() + 600000 };
+            fixture.update();
+          });
+          await until(tp, () => document.querySelector(".need-code")?.textContent.includes("echo NEXT"));
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await until(tp, () => fixture.requests.some((r) => r.op === "permission" && r.request === "req-next"));
+        });
+
+        // B2(a): touch down at centre of alpha's bottom metadata, remove alpha, release without moving.
+        for (const kind of ["perm", "stop"]) {
+          await sub(`B2a_${kind}`, async () => {
+            await tp.waitForTimeout(520);
+            await tp.setViewportSize({ width: 393, height: 851 });
+            if (await tp.locator("#back").isVisible()) {
+              await tp.locator("#back").click();
+              await tp.locator("#list-title").waitFor();
+            }
+            await tp.evaluate((kind) => {
+              const now = Date.now();
+              const card = (id, key, title) =>
+                kind === "perm"
+                  ? {
+                      id,
+                      key,
+                      title,
+                      column: "IN PROGRESS",
+                      tags: [{ group: 1, name: "IMPROVEMENT", tint: 0 }],
+                      agent: {
+                        session: `s-${id}`,
+                        provider: "claude",
+                        state: "needs attention",
+                        promptable: true,
+                        permission: { request: `r-${id}`, tool: "Bash", input: { command: "echo OK" }, expires_at: now + 600000 },
+                      },
+                    }
+                  : {
+                      id,
+                      key,
+                      title,
+                      column: "IN PROGRESS",
+                      tags: [{ group: 1, name: "IMPROVEMENT", tint: 0 }],
+                      agent: null,
+                      stopped: {
+                        session: `s-${id}`,
+                        provider: "claude",
+                        state: "exited",
+                        promptable: false,
+                        since: now - 120000,
+                        exit: { reason: "crashed", at: now - 120000 },
+                      },
+                    };
+              fixture.tickets = [card("alpha", "T-10", "Ticket alpha"), card("beta", "T-11", "Ticket beta")];
+              document.querySelector("#tickets").scrollTop = 0;
+              fixture.update();
+            }, kind);
+            const metaAlpha = tp.locator('.need:has(.ticket[data-id="alpha"]) .need-meta');
+            await metaAlpha.waitFor();
+            await settleTouch();
+            const box = await metaAlpha.boundingBox();
+            const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+            const release = await splitTouch(pt, true);
+            await tp.evaluate(() => {
+              fixture.tickets = fixture.tickets.filter((t) => t.id !== "alpha");
+              fixture.update();
+            });
+            await until(tp, () => !document.querySelector('.ticket[data-id="alpha"]'));
+            await settleTouch();
+            await release();
+            assert.equal(await tp.locator("#back").isVisible(), false, `${kind}: releasing on shifted beta metadata must not open Ticket beta`);
+            // Valid neighbour: a normal touch tap on beta's bottom metadata opens Ticket beta.
+            const boxBeta = await tp.locator('.need:has(.ticket[data-id="beta"]) .need-meta').boundingBox();
+            await tp.touchscreen.tap(boxBeta.x + boxBeta.width / 2, boxBeta.y + boxBeta.height / 2);
+            await tp.locator("#back").waitFor({ state: "visible" });
+            assert.match(await tp.locator("#selection").textContent(), /Ticket beta/);
+            await tp.locator("#back").click();
+            await tp.locator("#list-title").waitFor();
+          });
+        }
+
+        // B2(b): press Resume for ticket 1 stopped on s1, replace stopped session with s2, release.
+        await sub("B2b_resume_session_swap", async () => {
+          await tp.setViewportSize({ width: 393, height: 851 });
+          await tp.evaluate(() => {
+            const now = Date.now();
+            fixture.resumes.length = 0;
+            fixture.tickets = [
+              {
+                id: "1",
+                key: "T-1",
+                title: "Stopped session swap",
+                column: "TODO",
+                agent: null,
+                stopped: { session: "s1", provider: "claude", state: "exited", promptable: false, since: now - 60000, exit: { reason: "crashed", at: now - 60000 } },
+              },
+            ];
+            document.querySelector("#tickets").scrollTop = 0;
+            fixture.update();
+          });
+          const btn = tp.locator('.need.stopped:has(.ticket[data-id="1"]) .resume-agent');
+          await btn.waitFor();
+          await settleTouch();
+          const box = await btn.boundingBox();
+          const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+          const release = await splitTouch(pt, false);
+          await tp.evaluate(() => {
+            fixture.tickets[0].stopped = { ...fixture.tickets[0].stopped, session: "s2" };
+            fixture.update();
+          });
+          await settleTouch();
+          await release();
+          assert.deepEqual(await tp.evaluate(() => fixture.resumes), [], "held press on s1 must not resume replacement session s2");
+          // Valid neighbour: fresh tap on s2's Resume sends resume(1, s2).
+          await tp.waitForTimeout(520);
+          await tp.touchscreen.tap(pt.x, pt.y);
+          await until(tp, () => fixture.resumes.length === 1);
+          assert.deepEqual(await tp.evaluate(() => fixture.resumes), [{ op: "resume", ticket: "1", session: "s2" }]);
+        });
+
+        // B3 + logged_out wrapping: long MCP tool names and fresh logged_out text stay whole at 320 and 393.
+        await sub("B3_tool_and_logout_wrap", async () => {
+          await tp.evaluate(() => {
+            const now = Date.now();
+            const perm = (id, key, tool) => ({
+              id,
+              key,
+              title: `Tool ${id}`,
+              column: "IN PROGRESS",
+              agent: {
+                session: `s-${id}`,
+                provider: "claude",
+                state: "needs attention",
+                promptable: true,
+                permission: { request: `r-${id}`, tool, input: { command: "echo OK" }, expires_at: now + 600000 },
+              },
+            });
+            fixture.tickets = [
+              perm("stg", "T-S", "mcp__remote__exec_staging"),
+              perm("prd", "T-P", "mcp__remote__exec_production"),
+              perm("bsh", "T-B", "Bash"),
+              {
+                id: "out",
+                key: "T-O",
+                title: "Logged out stop",
+                column: "TODO",
+                agent: null,
+                stopped: { session: "s-out", provider: "claude", state: "exited", promptable: false, since: now - 30000, exit: { reason: "logged_out", at: now - 30000 } },
+              },
+            ];
+            document.querySelector("#tickets").scrollTop = 0;
+            fixture.update();
+          });
+          await tp.locator('.need:has(.ticket[data-id="out"]) .need-line').waitFor();
+          for (const [w, h] of [[320, 568], [393, 851]]) {
+            await tp.setViewportSize({ width: w, height: h });
+            await settleTouch();
+            const lines = await tp.evaluate(() =>
+              ["stg", "prd", "bsh", "out"].map((id) => {
+                const card = document.querySelector(`.ticket[data-id="${id}"]`).closest(".need");
+                const line = card.querySelector(".need-line");
+                const style = getComputedStyle(line);
+                const approve = [...card.querySelectorAll(".need-actions button")].find((b) => b.textContent.trim() === "Approve once");
+                return {
+                  id,
+                  text: line.textContent,
+                  ws: style.whiteSpace,
+                  clipped: line.scrollWidth > line.clientWidth + 1,
+                  approveEnabled: approve ? !approve.disabled : null,
+                };
+              }),
+            );
+            for (const row of lines) {
+              assert.notEqual(row.ws, "nowrap", `${w}x${h} ${row.id}: .need-line wraps instead of nowrap truncation`);
+              assert.equal(row.clipped, false, `${w}x${h} ${row.id}: full line fits without horizontal clipping (${row.text})`);
+            }
+            assert.match(lines[0].text, /mcp__remote__exec_staging$/);
+            assert.match(lines[1].text, /mcp__remote__exec_production$/);
+            assert.equal(lines[2].text, "Permission · wants to use Bash");
+            assert.equal(lines[2].approveEnabled, true);
+            assert.match(lines[3].text, /log in at your terminal first, then Resume$/);
+          }
+        });
+
+        // B4(a): search at 900x900, then narrow to 393x851 clears hidden Inbox search instead of claiming Nothing needs you.
+        await sub("B4a_narrow_clears_hidden_search", async () => {
+          await tp.setViewportSize({ width: 900, height: 900 });
+          await tp.evaluate(() => {
+            const now = Date.now();
+            fixture.omitted = 0;
+            fixture.tickets = [
+              {
+                id: "t1",
+                key: "T-1",
+                title: "Two open hands",
+                column: "IN PROGRESS",
+                agent: { session: "s1", provider: "claude", state: "idle", since: now - 60000, promptable: true },
+                hand: { reason: "Pick option", more: 1 },
+                person_hands: [{ id: "h1", kind: "decision", waits: true }, { id: "h2", kind: "step", waits: true }],
+              },
+              {
+                id: "t2",
+                key: "T-2",
+                title: "Working worker",
+                column: "IN PROGRESS",
+                agent: { session: "s2", provider: "claude", state: "working", since: now - 60000, doing: "cargo test", promptable: true },
+              },
+            ];
+            fixture.update();
+          });
+          await tp.locator("#search").waitFor({ state: "visible" });
+          await tp.locator("#search").fill("T-2");
+          assert.equal(await tp.locator('#tickets .ticket[data-id="t1"]').count(), 0, "900x900 search filters Inbox while field is shown");
+          await tp.setViewportSize({ width: 393, height: 851 });
+          await settleTouch();
+          assert.equal(await tp.locator("#search").count(), 0);
+          assert.equal(await tp.locator(".inbox-sentence").textContent(), "One thing needs you");
+          assert.equal(await tp.locator('#tickets .ticket[data-id="t1"]').count(), 1);
+          // Valid neighbour: phone Find keeps its own search input and filters there.
+          await pressMode(tp, "find");
+          await tp.locator("#search").fill("T-2");
+          assert.equal(await tp.locator('#tickets .ticket[data-id="t1"]').count(), 0);
+          assert.equal(await tp.locator('#tickets .ticket[data-id="t2"]').count(), 1);
+          await pressMode(tp, "agents");
+          assert.equal(await tp.locator(".inbox-sentence").textContent(), "One thing needs you");
+        });
+
+        // B4(b): omitted:1 and cached boards never claim "Nothing needs you".
+        await sub("B4b_omitted_and_cached", async () => {
+          await tp.setViewportSize({ width: 393, height: 851 });
+          await tp.evaluate(() => {
+            const now = Date.now();
+            fixture.omitted = 1;
+            fixture.tickets = [
+              {
+                id: "t2",
+                key: "T-2",
+                title: "Working worker",
+                column: "IN PROGRESS",
+                agent: { session: "s2", provider: "claude", state: "working", since: now - 60000, doing: "cargo test", promptable: true },
+              },
+            ];
+            fixture.update();
+          });
+          await until(tp, () => document.querySelector("#tickets #omitted")?.textContent.includes("1 more ticket is on your terminal"));
+          assert.equal(await tp.locator(".inbox-sentence").count(), 0, "omitted:1 board does not claim Nothing needs you");
+          // Valid neighbour: once omitted clears to 0 with no needs, "Nothing needs you" returns.
+          await tp.evaluate(() => {
+            fixture.omitted = 0;
+            fixture.update();
+          });
+          await until(tp, () => document.querySelector(".inbox-sentence")?.textContent === "Nothing needs you");
+
+          // Cached board (BoardState.snapshot round trip across reload while host is away):
+          // T-1 has two open hands live, which are deliberately omitted from local storage.
+          await tp.evaluate(() => {
+            const now = Date.now();
+            fixture.tickets = [
+              {
+                id: "t1",
+                key: "T-1",
+                title: "Unstored open hands",
+                column: "IN PROGRESS",
+                agent: { session: "s1", provider: "claude", state: "idle", since: now - 60000, promptable: true },
+                hand: { reason: "Pick option", more: 1 },
+                person_hands: [{ id: "h1", kind: "decision", waits: true }, { id: "h2", kind: "step", waits: true }],
+              },
+            ];
+            fixture.update();
+          });
+          await until(tp, () => document.querySelector(".inbox-sentence")?.textContent === "One thing needs you");
+          await tp.evaluate(() => {
+            localStorage.setItem("fixture-refuse", "1");
+          });
+          await tp.reload();
+          await tp.locator(".chip-quiet").waitFor({ state: "visible" });
+          assert.equal(await tp.locator(".inbox-sentence").count(), 0, "cached board does not claim Nothing needs you");
+        });
+      } finally {
+        await touchCtx.close();
+      }
+      assert.deepEqual(reviewFailures, []);
 
       // Restore original navigation fixture before continuing.
       await page.evaluate((saved) => {
