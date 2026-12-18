@@ -566,15 +566,43 @@ enum ColumnsFault {
     Unreadable(toml::de::Error),
 }
 
+/// Whether git holds `path` unmerged in its index: a conflict it left in the
+/// file and nobody has resolved yet. A file in no repository, or one git
+/// cannot read, is not known to be.
+fn unmerged(path: &Path) -> bool {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    crate::git::git(dir)
+        .args(["ls-files", "--unmerged", "--"])
+        .arg(name)
+        .output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.is_empty())
+}
+
 /// `columns.toml`'s text as the file and the stamp it was written at, for
 /// every reader of it. Parsed before it is scanned, as a ticket is (T-1884):
 /// a prompt's words may quote a merge inside a multi-line string, and a
-/// conflict git left in the file never parses.
-fn parse_columns(text: &str) -> std::result::Result<(ColumnsFile, u32), ColumnsFault> {
-    let v = toml::from_str::<toml::Value>(text).map_err(|e| match conflict_marker_line(text) {
+/// conflict git left outside a string never parses.
+///
+/// One left inside a multi-line string does parse, and its bytes are a
+/// quoted merge's bytes: both sides of a template would go to an agent on
+/// the next merge (T-1877 review). `at` is the file a reader takes templates
+/// from; where its text holds markers, git's index says which it is, and a
+/// file still unmerged there is a conflict however well it parses. The fork
+/// is paid only by a file that holds markers.
+fn parse_columns(
+    text: &str,
+    at: Option<&Path>,
+) -> std::result::Result<(ColumnsFile, u32), ColumnsFault> {
+    let marked = conflict_marker_line(text);
+    let v = toml::from_str::<toml::Value>(text).map_err(|e| match marked {
         Some(line) => ColumnsFault::Conflict(line),
         None => ColumnsFault::Unreadable(e),
     })?;
+    if let Some(line) = marked.filter(|_| at.is_some_and(unmerged)) {
+        return Err(ColumnsFault::Conflict(line));
+    }
     let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
     if let Verdict::Newer(n) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
         return Err(ColumnsFault::Newer(n));
@@ -748,7 +776,7 @@ fn load_columns(
     // Pass 1 keeps the parser's span for the common case (a truncated
     // write, a hand-edit typo); pass 2 keeps the field path for a shape
     // error. One from_str into an untagged enum would erase both.
-    let detail = match parse_columns(&text) {
+    let detail = match parse_columns(&text, Some(cols_path)) {
         Ok((cf, found)) => {
             let legacy = cf.legacy_crown.as_deref().map(|value| {
                 ColumnsMigration::RetireCrownSetting { notify: value == "supervised" }
@@ -1156,7 +1184,8 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
         std::io::ErrorKind::NotFound => format!("{name} has no board yet"),
         _ => format!("{name}'s board could not be read: {e}"),
     })?;
-    let (cf, found) = parse_columns(&text).map_err(|fault| match fault {
+    let at = folder.join(".mesimon/board/columns.toml");
+    let (cf, found) = parse_columns(&text, Some(&at)).map_err(|fault| match fault {
         ColumnsFault::Conflict(line) => {
             format!("{name}'s board has an unresolved merge conflict at line {line}")
         }
@@ -1325,7 +1354,8 @@ pub(crate) fn check_columns_on_disk(
         "columns.toml could not be read and is being preserved — columns.toml is not valid UTF-8"
             .to_string()
     })?;
-    let (cf, found) = parse_columns(&disk_text).map_err(|fault| {
+    // Nothing is taken from this read: a file that drifted is refused below.
+    let (cf, found) = parse_columns(&disk_text, None).map_err(|fault| {
         let why = match fault {
             ColumnsFault::Conflict(line) => format!("unresolved merge conflict at line {line}"),
             ColumnsFault::Newer(_) => "columns.toml was written by a newer mesimon".into(),
@@ -3231,6 +3261,79 @@ order = "a0"
         let again = load(&paths).unwrap();
         let said = again.notices.iter().filter_map(|n| n.detail.clone()).collect::<String>();
         assert!(said.contains("unresolved merge conflict at line 1"), "{said}");
+        cleanup(&dir, &paths);
+    }
+
+    /// T-1877 review: a merge git left unresolved inside a multi-line
+    /// template parses, and byte for byte it is a prompt quoting a merge. The
+    /// index tells them apart: unmerged, the file is a conflict and neither
+    /// side is ever the words an agent gets after a merge; the same bytes
+    /// committed are the person's own words, sent whole.
+    #[test]
+    fn an_unresolved_merge_inside_a_template_is_never_the_words_an_agent_gets() {
+        use mesimon_core::prompts::AgentPrompt;
+        let (dir, paths) = scratch("conflict-template");
+        let git = |args: &[&str]| {
+            crate::git::git(&dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        let template = |line: &str| {
+            let mut b = Board::with_default_columns();
+            b.prompts.merged = Some(format!("After {{branch}} merges:\n{line}\nThen stop.\n"));
+            save_columns(&paths, &b).unwrap();
+        };
+        let emitted = |b: &Board| {
+            b.prompts.render(AgentPrompt::Merged, &[("branch", "msmn/t"), ("base", "main")])
+        };
+        assert!(git(&["init", "-q", "-b", "main"]));
+        template("Ask first.");
+        assert!(git(&["add", "-A"]) && git(&["commit", "-q", "-m", "base"]));
+        assert!(git(&["checkout", "-q", "-b", "topic"]));
+        template("Publish the release.");
+        assert!(git(&["commit", "-q", "-a", "-m", "theirs"]));
+        assert!(git(&["checkout", "-q", "main"]));
+        template("Wait for my approval.");
+        assert!(git(&["commit", "-q", "-a", "-m", "ours"]));
+        assert!(!git(&["merge", "-q", "topic"]), "the two edits conflict");
+
+        // The premise: the conflict sits inside the string, and the file parses.
+        let cols = columns_file(&paths);
+        let text = std::fs::read_to_string(&cols).unwrap();
+        assert!(text.contains("\n<<<<<<< HEAD\nWait for my approval.\n=======\n"), "{text}");
+        assert!(toml::from_str::<toml::Value>(&text).is_ok());
+
+        let said = read_structure(&dir).unwrap_err();
+        assert!(said.contains("has an unresolved merge conflict at line "), "{said}");
+        let loaded = load(&paths).unwrap();
+        let words = emitted(&loaded.board);
+        for never in
+            ["<<<<<<<", "=======", ">>>>>>>", "Publish the release.", "Wait for my approval."]
+        {
+            assert!(!words.contains(never), "{never:?} would be pasted: {words}");
+        }
+        assert_eq!(words, emitted(&Board::with_default_columns()), "mesimon's own words");
+        let noticed = loaded.notices.iter().filter_map(|n| n.detail.clone()).collect::<String>();
+        assert!(noticed.contains("unresolved merge conflict at line "), "{noticed}");
+        assert_eq!(quarantined(&dir.join(".mesimon/board"), "columns.toml").len(), 1);
+
+        // The same bytes once git holds them resolved: a prompt quoting a merge.
+        write(&cols, &text);
+        assert!(git(&["add", ".mesimon/board/columns.toml"]));
+        assert!(git(&["commit", "-q", "-m", "a prompt that quotes a merge"]));
+        let loaded = load(&paths).unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        let words = emitted(&loaded.board);
+        assert_eq!(
+            words,
+            "After msmn/t merges:\n<<<<<<< HEAD\nWait for my approval.\n=======\n\
+             Publish the release.\n>>>>>>> topic\nThen stop.\n"
+        );
+        assert_eq!(emitted(&read_structure(&dir).unwrap()), words);
         cleanup(&dir, &paths);
     }
 
