@@ -29,8 +29,9 @@ OUT=${PHONE_WALK_OUT:-$ROOT/target/phone-walk/$(date +%Y%m%d-%H%M%S)}
     { echo "phone-walk: run npm ci in web/mesophon first" >&2; exit 1; }
 
 shaper() {
-    if curl -sf "http://127.0.0.1:$CONTROL/state" >/dev/null; then return; fi
+    # The run's folder, even with a shaper already up: `live` tees into it.
     mkdir -p "$OUT"
+    if curl -sf "http://127.0.0.1:$CONTROL/state" >/dev/null; then return; fi
     SHAPER_QUIET=1 node "$HERE/shaper.mjs" --listen "$MESIMON_SANDBOX_PORT" \
         --upstream "127.0.0.1:$MESIMON_SANDBOX_PUBLISH" --control "$CONTROL" >"$OUT/shaper.log" 2>&1 &
     SHAPER=$!
