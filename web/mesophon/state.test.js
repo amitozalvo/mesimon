@@ -12181,7 +12181,9 @@ test("A restart press its terminal never answered says only that (T-1994 N6)", (
   assert.equal(said.length, 1);
 });
 
-test("handDraftContent and openDecision preserve note-only and same-kind revised drafts without implied Done or stale options", async () => {
+test("handDraftContent and openDecision preserve note-only and same-kind revised drafts without implied Done or stale options", async (t) => {
+  t.after(() => { delete globalThis.matchMedia; });
+  globalThis.matchMedia = () => ({ matches: true });
   const { handDraftContent } = await import("./transcript.js");
   // Note-only drafts on both step (report: false) and decision (choice: "") keep the note with no implied Done.
   assert.deepEqual(handDraftContent({ detail: { revision: 1 }, mode: "done", handKind: "step", report: false, note: "Do not restart until QA" }),
@@ -12276,11 +12278,25 @@ test("handDraftContent and openDecision preserve note-only and same-kind revised
   };
   conn.request = (body) => { editsSent.push(body); return ++cmdSeq; };
 
+  store.board.current = ticketObj;
+  store.detailOpen = true;
+  const entryObj = { key: "b1:t1", chat: { conversation: "c1" }, chatScroll: 5, handAt: "h-plain-a", handTarget: "h-plain-a", handPin: { id: "h-plain-b", top: 5 }, handVisit: [plainA, plainB] };
+  store.handRevealed(entryObj, { row: { focus() {} }, top: null }, { id: "h-plain-a", focus: false });
+  assert.deepEqual(entryObj.handPin, { id: "h-plain-a", top: 5 }, "stepping to an already-visible hand retargets an active handPin");
+  Object.defineProperty(store, "entry", { value: entryObj, configurable: true });
+  Object.defineProperty(store, "currentTicket", { value: ticketObj, configurable: true });
+  store.handVisitKey = "b1:t1|c1";
+  store.handVisitEntry = entryObj;
+  Object.assign(store.handDraft(ticketObj, plainA, true), { open: false, detail: { revision: 0 }, previousDraft: { text: "When can I go?" }, hidePreview: true });
   store.lowerHand(ticketObj, plainA);
   store.lowerHand(ticketObj, plainA);
   assert.equal(editsSent.length, 1, "in-flight double tap on Lower sends once");
   store.onEditReply("holder#1", { result: "edited", ticket: "t1" });
+  assert.equal(entryObj.handPin, undefined, "edited lower releases pinned hand before ResizeObserver can re-center it");
+  assert.deepEqual(store.handStops.map((h) => h.id), ["h-plain-b"], "edited lower immediately advances handStops");
   assert.equal(store.handDraft(ticketObj, plainA).lowering, false, "edited reply clears lowering flag and sets closed receipt");
+  assert.equal(store.handDraft(ticketObj, plainA).detail, undefined, "edited lower clears open draft detail");
+  assert.equal(store.handDraft(ticketObj, plainA).hidePreview, undefined, "edited lower clears hidePreview");
   // Even before the refreshed snapshot updates ticketObj.person_hands, another tap on plainA sends nothing.
   store.lowerHand(ticketObj, plainA);
   assert.equal(editsSent.length, 1, "post-reply tap before snapshot refresh sends no duplicate Lower");

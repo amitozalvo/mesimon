@@ -986,6 +986,16 @@ export function handDraftContent(draft) {
   }
 }
 
+let focusIntent = 0, focusTracked = false;
+function claimFocus(mode) {
+  if (!focusTracked && typeof window !== "undefined") {
+    focusTracked = true;
+    for (const ev of ["pointerdown", "mousedown", "click", "focusin", "keydown"])
+      window.addEventListener(ev, () => { focusIntent++; }, true);
+  }
+  return { mode, token: ++focusIntent };
+}
+
 function Decision({ store, ticket, hand, questionShown, phone = false, lowers = false }) {
   const draft = store.handDraft(ticket,hand);
   const actions = store.handActions(ticket, hand);
@@ -1033,7 +1043,10 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
       const now = store.liveHand?.(ticket, hand.id) || hand;
       const nowRev = now.revision ?? 0;
       if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === rev && nowRev === rev && !reply.review) {
-        if (d.detail && d.detail.revision !== rev) d.previousDraft = handDraftContent(d) || d.previousDraft;
+        if (d.detail && d.detail.revision !== rev) {
+          d.previousDraft = handDraftContent(d) || d.previousDraft;
+          delete d.hidePreview;
+        }
         const liveActions = store.handActions(ticket, now);
         const sameRev = d.open && d.detail?.revision === rev;
         const wanted = d.nextMode || (d.open && d.mode);
@@ -1080,10 +1093,12 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   const noteShown = phone && (!!draft?.noteOpen || !!draft?.note);
   useLayoutEffect(() => {
     if (!open || !current || !draft?.wantFocus) return;
-    const el = writing && draft.wantFocus === activeMode ? writeRef.current
-      : noteShown && draft.wantFocus === "note" ? noteWrapRef.current?.querySelector("textarea") : null;
-    if (!el) return;
+    const { mode: wantMode, token } = draft.wantFocus;
     delete draft.wantFocus;
+    if (token !== focusIntent) return;
+    const el = writing && wantMode === activeMode ? writeRef.current
+      : noteShown && wantMode === "note" ? noteWrapRef.current?.querySelector("textarea") : null;
+    if (!el) return;
     el.focus({ preventScroll: true });
   }, [open, current, writing, noteShown, activeMode, draft?.wantFocus]);
   const ensureDraft = () => {
@@ -1095,23 +1110,32 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     const d = ensureDraft();
     if (!d || d.choice === option) return;
     const hadChoice = !!d.choice;
+    delete d.wantFocus;
+    delete d.hidePreview;
     Object.assign(d, { open: true, choice: option, ...(hadChoice && { note: "" }), operation: undefined, error: "" });
     if (phone && store.entry) store.entry.handAt = store.entry.handTarget = hand.id;
     store.emit();
   };
   const fold = () => {
     if (!draft) return;
+    if (!open) draft.hidePreview = true;
+    delete draft.wantFocus;
     draft.open = false;
     draft.noteOpen = false;
     draft.error = "";
+    const at = focusIntent;
     store.emit();
-    requestAnimationFrame(() => answer.current?.focus({ preventScroll: true }));
+    requestAnimationFrame(() => { if (focusIntent === at) answer.current?.focus({ preventScroll: true }); });
   };
   const openMode = (nextMode) => {
     const d = ensureDraft();
     const target = nextMode || actions[0];
-    if (d && (target === "clarify" || target === "edit" || (target === "answer" && hand.kind !== "decision")))
-      d.wantFocus = target;
+    if (d) {
+      delete d.hidePreview;
+      if (target === "clarify" || target === "edit" || (target === "answer" && hand.kind !== "decision"))
+        d.wantFocus = claimFocus(target);
+      else delete d.wantFocus;
+    }
     if (phone && d && !review && (current || (d.loading && d.loadingStamp?.startsWith(`${rev}:::`)))) {
       if (d.mode !== target) d.error = "";
       if (!current && d.detail) d.nextMode = target;
@@ -1126,7 +1150,8 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   const openNote = () => {
     const d = ensureDraft();
     if (!d) return;
-    Object.assign(d, { open: true, noteOpen: true, wantFocus: "note" });
+    delete d.hidePreview;
+    Object.assign(d, { open: true, noteOpen: true, wantFocus: claimFocus("note") });
     if (store.entry) store.entry.handAt = store.entry.handTarget = hand.id;
     store.emit();
   };
@@ -1135,7 +1160,8 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     if (!review && actions[0] && actions[0] !== activeMode) {
       draft.mode = actions[0];
       draft.error = "";
-      if (hand.kind === "question") draft.wantFocus = "answer";
+      if (hand.kind === "question") draft.wantFocus = claimFocus("answer");
+      else delete draft.wantFocus;
       store.emit();
     } else fold();
   };
@@ -1185,7 +1211,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     <${LineField} aria-label="Optional note" placeholder="A note with your answer (optional)"
       aria-describedby=${"note-bytes-" + hand.id} value=${draft?.note || ""} disabled=${draft?.pending}
       invalid=${noteOver} room=${noteRoom}
-      onInput=${value => { const d = ensureDraft(); if (!d) return; d.open = true; d.note = value; d.operation = undefined; d.error = ""; store.emit(); }} />
+      onInput=${value => { const d = ensureDraft(); if (!d) return; delete d.hidePreview; d.open = true; d.note = value; d.operation = undefined; d.error = ""; store.emit(); }} />
     <${ByteCount} id=${"note-bytes-" + hand.id} text=${noteSent} max=${maxNote} /></div>`;
   const quietRow = (!noteShown || clarify || review) && html`<div class="hand-actions hand-actions-quiet">
     ${!noteShown && button("Add a note", openNote, "btn btn-quiet", draft?.pending, "note")}${clarify}${review && close}</div>`;
@@ -1199,7 +1225,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     ${!can && !hand.setup && hand.waits && !reviewStatus && hand.action !== "lower" && html`<p class="hand-status">
       ${noAsker ? handStatus.asker_unavailable : "Answer on the board"}</p>`}
     ${proposalControls && html`<${ProposalOutcomeActions} store=${store} ticket=${ticket} hand=${hand} />`}
-    ${(draft?.open || (phone && held)) && held && html`<div class="hand-receipt">
+    ${(open || (!draft?.hidePreview && (draft?.open || phone))) && held && html`<div class="hand-receipt">
       <span>Your draft</span>${held.text && html`<p class="hand-words" dir="auto">${held.text}</p>`}${held.note && html`<p dir="auto">${held.note}</p>`}${!open && close}</div>`}
     ${phone && !open && (lowers || can) && html`<${HandBody} why=${whyText} detail=${detailText} />`}
     ${phone && !open && (lowers || can) && html`<div class="hand-actions">
@@ -1246,7 +1272,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
             <textarea ref=${writeRef} rows="2" dir="auto" value=${field} disabled=${draft?.pending}
               aria-label=${label} placeholder=${mode === "clarify" ? `Ask ${hand.asker}…` : `Write ${hand.asker} an answer…`}
               aria-invalid=${String(wordsOver)} aria-describedby=${"hand-bytes-" + hand.id}
-              onInput=${e => { const d = ensureDraft(); if (!d) return; d.open = true; (d.words ||= {})[mode] = e.currentTarget.value; d.error = ""; store.emit(); }}></textarea>
+              onInput=${e => { const d = ensureDraft(); if (!d) return; delete d.hidePreview; d.open = true; (d.words ||= {})[mode] = e.currentTarget.value; d.error = ""; store.emit(); }}></textarea>
             <${ByteCount} id=${"hand-bytes-" + hand.id} text=${wordsSent} max=${ANSWER_MAX_BYTES} />
             ${mode === "clarify" && html`<p class="hand-status">${hand.asker} gets this with the ask quoted; the hand goes back to ${hand.asker}.</p>`}
             <div class="hand-actions">${button(mode === "clarify" ? "Send question" : hand.kind === "step" ? "Send reply" : "Send answer", send, canBack ? "btn btn-pri btn-wide" : "btn btn-attn btn-wide", writeDisabled, "send-words")}

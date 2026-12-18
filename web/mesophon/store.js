@@ -1569,6 +1569,7 @@ export class Store {
           const original = review?.action === "edit" && reply.original;
           if (draft.detail && draft.detail.revision !== revision) {
             draft.previousDraft = handDraftContent(draft) || draft.previousDraft;
+            delete draft.hidePreview;
           }
           const wanted = draft.nextMode || draft.mode;
           delete draft.nextMode;
@@ -1630,6 +1631,7 @@ export class Store {
         draft.open = false;
         draft.detail = undefined;
         draft.previousDraft = undefined;
+        delete draft.hidePreview;
         draft.receipt = reply.summary;
         draft.recovered = review?.previous;
         if (conn === this.decisionConnection(ticket) && this.currentTicket?.id === ticket.id && this.entry) {
@@ -2548,7 +2550,13 @@ export class Store {
       if (d) {
         d.lowering = false;
         if (reply.result === "edited" && h) {
+          Object.assign(d, { open: false, detail: undefined, previousDraft: undefined });
+          delete d.hidePreview;
           d.receipt = { ...h, status: "closed", waits: false, action: "", actions: [], closed_by: "person", closed_ms: Date.now() };
+          if (this.currentTicket?.id === item.ticket && this.entry) {
+            if (this.entry.handPin?.id === item.hand) this.entry.handPin = undefined;
+            this.visitHands();
+          }
         }
       }
     }
@@ -5587,7 +5595,11 @@ export class Store {
     entry.handReveal = undefined;
     if (!shown) return;
     if (ask.focus) shown.row.focus({ preventScroll: true });
-    if (shown.top == null) return;
+    if (shown.top == null) {
+      if (entry.handPin && entry.handPin.id !== ask.id)
+        entry.handPin = { id: ask.id, top: entry.chatScroll ?? entry.handPin.top };
+      return;
+    }
     entry.chatFollowing = false;
     entry.chatScroll = shown.top;
     entry.handPin = { id: ask.id, top: shown.top };
