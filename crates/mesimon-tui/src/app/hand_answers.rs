@@ -261,6 +261,10 @@ pub(crate) struct Answers {
     /// key (T-1884).
     pub framed: std::cell::RefCell<Option<(String, u64)>>,
     pub shown: std::cell::Cell<bool>,
+    /// The words of each document the open hand was spliced into, by its
+    /// key, for tests to read whole, past the window.
+    #[cfg(test)]
+    pub spliced_doc: std::cell::RefCell<std::collections::HashMap<u64, Vec<String>>>,
     /// The words of each row of the person's own answer under the lit
     /// hand's bar this frame (T-1660): the page's recede keeps the rows the
     /// page drew of them with the hand.
@@ -810,11 +814,16 @@ impl App {
     }
 
     /// The one road a sheet opens by (T-1884): its hand becomes the lit,
-    /// selected hand (the cursor on its row, not left), any other open sheet
-    /// folded first, its words kept.
+    /// selected hand (the cursor on its row, not left), brought into view,
+    /// any other open sheet folded first, its words kept.
     pub(super) fn install_sheet(&mut self, s: Sheet) {
         if !self.on_cursor(&s.id) {
             self.focus_answer(&s.id);
+        } else if !self.hand_pin.borrow().as_ref().is_some_and(|p| p.id == s.id) {
+            // The cursor on it, but the page let go of it (End, the
+            // reader's own paging): the person who opens a hand sees it.
+            self.hand_reveal.set(true);
+            self.hand_restore.set(None);
         }
         if self.hand_left.borrow().as_deref() == Some(s.id.as_str()) {
             self.hand_left.borrow_mut().take();

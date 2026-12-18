@@ -1189,7 +1189,26 @@ fn a_tall_answer_on_a_hand_opened_to_read_is_drawn_once() {
         p.press(KeyCode::Enter);
         assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}: open to read");
         for ms in [0, 60, 200, 600] {
+            p.app.answers.spliced_doc.borrow_mut().clear();
             let lines = settle(&p, ms);
+            if ms == 600 {
+                let docs = p.app.answers.spliced_doc.borrow();
+                assert!(docs.values().any(|d| holds(d, "Reply line 14")), "{size:?}: open, its words spliced");
+            }
+            // The document the open hand was spliced into, past what the
+            // window shows: its answer once at most, its label above its
+            // words, never the page's own copy of them under the hand.
+            for doc in p.app.answers.spliced_doc.borrow().values() {
+                let all = doc.join("\n");
+                let last = doc.iter().filter(|l| l.contains("Reply line 14")).count();
+                assert!(last <= 1, "{size:?} {ms}: its words twice\n{all}");
+                let labels: Vec<usize> =
+                    doc.iter().enumerate().filter(|(_, l)| l.contains("Your answer")).map(|(i, _)| i).collect();
+                assert!(labels.len() <= 1, "{size:?} {ms}: its label twice\n{all}");
+                if let (Some(&label), Some(words)) = (labels.first(), doc.iter().position(|l| l.contains("Reply line"))) {
+                    assert!(label < words, "{size:?} {ms}: its label under its words\n{all}");
+                }
+            }
             let n = lines.iter().filter(|l| l.contains("Your answer")).count();
             assert!(n <= 1, "{size:?} {ms}: drawn {n} times\n{}", lines.join("\n"));
             // A label scrolled out above is not drawn again under the words.
@@ -1197,6 +1216,75 @@ fn a_tall_answer_on_a_hand_opened_to_read_is_drawn_once() {
             let words = lines.iter().position(|l| l.contains("Reply line"));
             if let (Some(label), Some(words)) = (label, words) {
                 assert!(label < words, "{size:?} {ms}: drawn under its words\n{}", lines.join("\n"));
+            }
+        }
+    }
+}
+
+/// Astra's page: `kind`'s hand raised in its asker's conversation with
+/// forty ordinary rows after it, at 80×24.
+fn tail_page(kind: &str, file: &str) -> Page {
+    let (_, _, detail, command) = kinds().into_iter().find(|k| k.0 == kind).unwrap();
+    let raise = json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+        "created_at":"2024-11-07T10:00:00Z","tool_calls":[{"name":"call_mcp_tool","args":{
+        "ServerName":"mesimon","ToolName":"raise_hand","Arguments":{"reason":reason(kind)}}}]});
+    let rows: Vec<String> = (1..=40).map(|i| format!("- Ordinary row {i:02}")).collect();
+    let after = json!({"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+        "created_at":"2024-11-07T10:00:03Z","content":rows.join("\n")});
+    let user = json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",
+        "created_at":"2024-11-07T10:00:00Z","content":"<USER_REQUEST>\nGo.\n</USER_REQUEST>"});
+    let path = std::env::temp_dir().join(format!("mesimon-t1884-{file}-{}.jsonl", std::process::id()));
+    std::fs::write(&path, format!("{user}\n{raise}\n{after}\n")).unwrap();
+    let mut b = snapshot(vec![hand_of(kind)]);
+    let s = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    s.transcript_path = Some(path.to_string_lossy().into_owned());
+    let daemon = Daemon::default();
+    daemon.texts.borrow_mut().push((kind.into(), detail.into(), command.into(), true));
+    set_clock(0);
+    let mut p = Page::served(b, SMALL, Profile::TrueColor, daemon);
+    p.app.now = now;
+    p.app.poll_page_transcript();
+    p.frame();
+    p
+}
+
+/// The narrow page's PREVIEW rows alone, the rail's naming of the ask left
+/// out.
+fn preview_rows(lines: &[String]) -> Vec<String> {
+    let at = lines.iter().position(|l| l.trim() == "PREVIEW").expect("a PREVIEW pane");
+    lines[at + 1..].to_vec()
+}
+
+/// Astra B1: End takes the page to the conversation's tail, the cursor
+/// still on the ask; opening the hand then brings it into view, and an
+/// answer goes on the wire only from a frame that shows the hand.
+#[test]
+fn an_answer_is_sent_only_from_a_frame_that_shows_its_hand() {
+    for kind in ["decision", "question"] {
+        for opener in [KeyCode::Enter, KeyCode::Tab] {
+            for ms in [16, 200] {
+                let mut p = tail_page(kind, &format!("{kind}-{ms}"));
+                let what = format!("{kind} {opener:?} {ms} ms");
+                assert!(holds(&preview_rows(&settle(&p, 0)), "raised a hand"), "{what}: the ask on the page");
+                p.press(KeyCode::End);
+                let away = preview_rows(&settle(&p, 1000));
+                assert!(!holds(&away, "raised a hand"), "{what}: End left it\n{}", away.join("\n"));
+                assert!(holds(&away, "Ordinary row 40"), "{what}\n{}", away.join("\n"));
+                let t = now() - T0;
+                p.press(opener);
+                assert!(p.app.answers.sheet.is_some(), "{what}: open");
+                let seen = preview_rows(&at(&p, t + ms));
+                if kind == "question" {
+                    p.app.on_paste("Send it as written").unwrap();
+                    p.enter();
+                } else {
+                    p.press(KeyCode::Char('1'));
+                }
+                let sent = p.writes().iter().any(|w| w["cmd"] == "send_hand_answers");
+                let shown = holds(&seen, "raised a hand");
+                assert!(!sent || shown, "{what}: sent from a frame without its hand\n{}", seen.join("\n"));
+                // Opening a hand brings it into view: the answer went.
+                assert!(sent, "{what}: the answer\n{}", seen.join("\n"));
             }
         }
     }

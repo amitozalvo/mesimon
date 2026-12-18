@@ -64739,3 +64739,23 @@ answer, `1` cycled a tag, `n` wrote the description), and a paste was dropped.
   second time under its words: the rows it took into the open hand were not cut from the page.
 
 Left by decision: a folded hand does not show it holds a draft (main does the same).
+
+## A hand's detail on the board: opening a hand shows it (T-1884, 2026-12-18)
+
+Astra's review of the fail-safe (B1) found that the last round's "drawn while it moves" let an
+unseen hand take an answer. At 80×24, `End` takes the page to the conversation's tail with the
+cursor still on the ask. `Enter` then opened the hand off screen, and `1` within its 180 ms
+unfold went on the wire; a question's paste and `Enter` did the same.
+
+- **Opening a hand brings it into view.** `install_sheet` asks the next draw to reveal the hand
+  whenever the page no longer holds it: the cursor elsewhere (through `focus_answer`, as
+  before), or on it but its pin let go (`End`, the reader's own paging). A hand the page still
+  holds is not moved again.
+- **Moving is not enough.** The open hand counts as drawn only when rows of its own run overlap
+  the window the pager drew this frame, in motion as at rest. A document under no pager still
+  maps the run's rows on screen. Refutes the previous block's "always while it is moving".
+- The tall-reply test now also asserts on the document the hand was spliced into, past the
+  window: the answer's words and label once at most, the label above the words. On `2005ddf5`
+  this document holds the page's own copy of the words under the hand.
+
+Left by decision, filed separately: the rest of Astra's note.

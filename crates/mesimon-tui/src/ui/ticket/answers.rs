@@ -482,12 +482,16 @@ pub(super) fn overlay(
     surface: Option<&super::ScreenGround>,
 ) {
     let Some(preview) = preview else { return };
-    // The open sheet's hand while it moves is drawn, whatever reaches the
-    // screen of it this frame (T-1884).
+    // The open sheet's hand is drawn, and takes keys (T-1884), only where
+    // rows of its own run overlap the window this frame drew, in motion
+    // as at rest. Not drawn means none of it is.
     let sheet = app.answers.sheet.as_ref().map(|s| s.id.clone());
     let mine = sheet.is_some() && *app.answers.spliced_id.borrow() == sheet;
-    if mine && sheet.as_deref().is_some_and(|id| app.hand_open_fraction(id).is_some()) {
-        app.answers.shown.set(true);
+    if let Some(sp) = app.answers.spliced.get().filter(|_| mine) {
+        let run = sp.head..sp.head + sp.run;
+        if app.preview.drawn_rows(sp.key).is_some_and(|w| w.start < run.end && run.start < w.end) {
+            app.answers.shown.set(true);
+        }
     }
     // A muted conversation (T-1611) is a picture: none of its rows is the
     // pointer's.
@@ -517,8 +521,7 @@ pub(super) fn overlay(
         let y = rows.start as usize + doc.checked_sub(first)?;
         (y < rows.end as usize).then_some(y as u16)
     };
-    // Any row of the open hand's own run on screen this frame: it is drawn,
-    // and takes keys (T-1884). Not drawn means none of it is.
+    // A document drawn under no pager: the run's rows mapped on screen.
     if mine && (sp.head..sp.head + sp.run).any(|doc| y_of(doc).is_some()) {
         app.answers.shown.set(true);
     }
@@ -1106,6 +1109,11 @@ pub(super) fn splice(
     // Whatever `^n` picked in the open hand is drawn picked (T-1884).
     let run = sp.head.min(doc.len())..(sp.head + sp.run).min(doc.len());
     mark_pick(app, &mut doc[run]);
+    #[cfg(test)]
+    {
+        let words = |l: &Line<'static>| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>();
+        app.answers.spliced_doc.borrow_mut().insert(key, doc.iter().map(words).collect());
+    }
     Some((doc, sp))
 }
 
