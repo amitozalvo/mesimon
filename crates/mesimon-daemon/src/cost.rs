@@ -606,20 +606,14 @@ impl Ledger {
         ticket: ulid::Ulid,
         now_ms: u64,
     ) -> (Option<TicketCost>, Vec<mesimon_core::cost::CostHour>) {
-        use mesimon_core::cost::{price_at, rate_epoch, CostHour};
+        use mesimon_core::cost::CostHour;
         let Some(t) = self.tickets.get(&ticket) else { return (None, Vec::new()) };
         let mut prices = HashMap::new();
         let mut total = TicketCost { ticket, ..Default::default() };
         let mut hours = Vec::with_capacity(t.hours.len());
         for (&hour, models) in &t.hours {
-            let at = hour.saturating_mul(3_600_000);
-            for (model, tokens) in models {
-                let price = prices
-                    .entry((model.as_str(), rate_epoch(model, at)))
-                    .or_insert_with(|| price_at(model, at));
-                total.fold_at(price.as_ref(), tokens, hour, now_ms);
-            }
             let bucket = hour_subtotal(&mut prices, hour, models, now_ms);
+            add_hour(&mut total, &bucket);
             if bucket.tokens > 0 {
                 hours.push(CostHour {
                     hour,
@@ -685,11 +679,10 @@ impl Ledger {
         let t = self.tickets.get(&ticket)?;
         let mut c = TicketCost { ticket, ..TicketCost::default() };
         let mut kinds = Tokens::default();
-        for (hour, models) in &t.hours {
-            for (model, tokens) in models {
-                c.fold(model, tokens, *hour, now_ms);
-                kinds.add(tokens);
-            }
+        let mut prices = HashMap::new();
+        for (&hour, models) in &t.hours {
+            add_hour(&mut c, &hour_subtotal(&mut prices, hour, models, now_ms));
+            models.values().for_each(|tokens| kinds.add(tokens));
         }
         (c.tokens > 0).then_some((c, kinds))
     }
@@ -700,18 +693,11 @@ impl Ledger {
     /// model's rates moved on a date (T-1237), so the lookup is by the model
     /// and which side of that date the hour is.
     pub fn view(&self, now_ms: u64) -> impl Iterator<Item = TicketCost> + '_ {
-        let mut prices: HashMap<(&str, bool), Option<mesimon_core::cost::Price>> = HashMap::new();
+        let mut prices: Prices = HashMap::new();
         self.tickets.iter().filter_map(move |(ticket, t)| {
             let mut c = TicketCost { ticket: *ticket, ..TicketCost::default() };
-            for (hour, models) in &t.hours {
-                for (model, tokens) in models {
-                    let at_ms = hour.saturating_mul(3_600_000);
-                    let later = mesimon_core::cost::rate_epoch(model, at_ms);
-                    let price = prices
-                        .entry((model.as_str(), later))
-                        .or_insert_with(|| mesimon_core::cost::price_at(model, at_ms));
-                    c.fold_at(price.as_ref(), tokens, *hour, now_ms);
-                }
+            for (&hour, models) in &t.hours {
+                add_hour(&mut c, &hour_subtotal(&mut prices, hour, models, now_ms));
             }
             (c.tokens > 0).then_some(c)
         })
@@ -1471,6 +1457,19 @@ fn hour_subtotal<'a>(
     bucket
 }
 
+/// Add one hour's subtotal to an account (T-1894): the lifetime figure, the
+/// chart's bars and a period are all sums of the same hourly subtotals in
+/// hour order, so the page never sets a period above its all time by the
+/// order a float sum was taken in.
+fn add_hour(total: &mut TicketCost, hour: &TicketCost) {
+    total.usd += hour.usd;
+    total.tokens += hour.tokens;
+    total.unpriced += hour.unpriced;
+    total.day += hour.day;
+    total.week += hour.week;
+    total.month += hour.month;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1592,31 +1591,45 @@ mod tests {
     fn a_period_adds_the_charts_hourly_subtotals() {
         use mesimon_core::cost::{usd_word, HourSpan};
         let now_h = 500_000u64;
-        let mut row = TicketLedger::default();
-        let input = |n| Tokens { input: n, ..Default::default() };
-        row.hours.entry(now_h - 1).or_default().insert("claude-opus-5-5".into(), input(250));
-        let two = row.hours.entry(now_h).or_default();
-        two.insert("claude-opus-5-5".into(), input(2_500));
-        two.insert("gpt-6.3-astra".into(), input(5_500));
-        let t = ulid::Ulid(9);
-        let mut ledger = Ledger::default();
-        ledger.tickets.insert(t, Arc::new(row));
-        let now = now_h * 3_600_000 + 60_000;
-        let (_, hours) = ledger.history(t, now);
-        let bar = hours.iter().fold(0.0, |sum, h| sum + h.usd);
-        let span = HourSpan { from: now_h - 1, to: now_h + 1 };
-        let period = ledger.windows(&[t], &[span], now)[0].windows[0].usd;
-        assert_eq!(period.to_bits(), bar.to_bits(), "{period} vs {bar}");
-        assert_eq!(usd_word(period), usd_word(bar));
-        assert_eq!(usd_word(period), "$0.06");
-        // The fixture tells the two sums apart: one fold over every model,
-        // as the period was first added, falls a hair under and reads $0.05.
-        let mut folded = TicketCost::default();
-        for (&hour, models) in &ledger.tickets[&t].hours {
-            for (model, tokens) in models {
-                folded.fold(model, tokens, hour, now);
+        // Astra's input: the hourly sum reads $0.06 and one fold over
+        // every model $0.05; its twin (1,000 / 1,250 / 5,750) lands the
+        // other way round. Every figure the page sets side by side, the
+        // period, the chart's bars and the lifetime account in all three of
+        // its reads, is the same sum, bit for bit.
+        for (a, b, c, word) in [(250, 2_500, 5_500, "$0.06"), (1_000, 1_250, 5_750, "$0.05")] {
+            let mut row = TicketLedger::default();
+            let input = |n| Tokens { input: n, ..Default::default() };
+            row.hours.entry(now_h - 1).or_default().insert("claude-opus-5-5".into(), input(a));
+            let two = row.hours.entry(now_h).or_default();
+            two.insert("claude-opus-5-5".into(), input(b));
+            two.insert("gpt-6.3-astra".into(), input(c));
+            let t = ulid::Ulid(9);
+            let mut ledger = Ledger::default();
+            ledger.tickets.insert(t, Arc::new(row));
+            let now = now_h * 3_600_000 + 60_000;
+            let (total, hours) = ledger.history(t, now);
+            let bar = hours.iter().fold(0.0, |sum, h| sum + h.usd);
+            let span = HourSpan { from: now_h - 1, to: now_h + 1 };
+            let period = ledger.windows(&[t], &[span], now)[0].windows[0].usd;
+            let view = ledger.view(now).next().unwrap().usd;
+            let account = ledger.account(t, now).unwrap().0.usd;
+            for (name, x) in [("bar", bar), ("history", total.unwrap().usd), ("view", view)] {
+                assert_eq!(period.to_bits(), x.to_bits(), "{a}: period {period} vs {name} {x}");
             }
+            assert_eq!(period.to_bits(), account.to_bits(), "{a}: account {account}");
+            assert_eq!(usd_word(period), word, "{a}: {period}");
+            // Today, the second hour alone, never reads above all time.
+            let today = HourSpan { from: now_h, to: now_h + 1 };
+            let today = ledger.windows(&[t], &[today], now)[0].windows[0].usd;
+            assert!(today <= view, "{a}: {today} over {view}");
         }
+        // The fixture tells the sums apart: one fold over every model, as
+        // the account was first added, falls a hair under and reads $0.05.
+        let mut folded = TicketCost::default();
+        let input = |n| Tokens { input: n, ..Default::default() };
+        folded.fold("claude-opus-5-5", &input(250), now_h - 1, 0);
+        folded.fold("claude-opus-5-5", &input(2_500), now_h, 0);
+        folded.fold("gpt-6.3-astra", &input(5_500), now_h, 0);
         assert_eq!(usd_word(folded.usd), "$0.05", "{}", folded.usd);
     }
 

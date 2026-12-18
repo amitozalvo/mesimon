@@ -386,7 +386,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
     let lifetime =
         app.cost_of(ticket.id).filter(|_| app.prefs.card_corner == crate::prefs::CardCorner::Cost);
     if let Some(total) = lifetime {
-        use mesimon_core::cost::{page_words, total_word, WindowCost};
+        use mesimon_core::cost::{page_words, WindowCost};
         let counted = app.cost_counted();
         let all = counted == crate::prefs::CostPeriod::All;
         let shown = if all { WindowCost::of(total) } else { app.period_cost(ticket.id) };
@@ -405,8 +405,13 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         clauses.period = Some(start..ident_spans.len());
         if !all {
             let start = ident_spans.len();
+            // Worded as the period is, by the same function (T-1894).
+            let (amount, tail) = page_words(&WindowCost::of(total));
             ident_spans.push(Span::styled(" ∙ all time ".to_string(), app.theme.dim3()));
-            ident_spans.push(Span::styled(total_word(&WindowCost::of(total)), d2));
+            ident_spans.push(Span::styled(amount, d2));
+            if let Some(t) = tail {
+                ident_spans.push(Span::styled(t, app.theme.dim3()));
+            }
             clauses.total = Some(start..ident_spans.len());
         }
     }
@@ -1208,9 +1213,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
             // rises over SESSIONS' rows as it opens (below).
             match moving {
                 // Cached at another size, it is clamped as every reserve is.
-                Some(_) => {
-                    app.answers.open.closed_reserve.get().unwrap_or(step_aside).min(rail_h)
-                }
+                Some(_) => app.answers.open.closed_reserve.get().unwrap_or(step_aside).min(rail_h),
                 None => step_aside,
             }
         } else if asked.is_some() {

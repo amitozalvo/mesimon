@@ -625,15 +625,26 @@ fn whole_dollars(whole: u64) -> String {
     format!("${out}")
 }
 
+/// A dollar figure in whole nano-dollars (T-1894 review): the float sum's
+/// error, never more than half a nano-dollar below $9M, is corrected and
+/// nothing billable is added, since the cheapest token costs ten
+/// nano-dollars. Floors are taken on this, in integers.
+fn nanos(usd: f64) -> u64 {
+    (usd.max(0.0) * 1e9).round() as u64
+}
+
+const NANOS_PER_CENT: u64 = 10_000_000;
+const NANOS_PER_DOLLAR: u64 = 1_000_000_000;
+
 /// `usd_word` rounded down, never up, at the precision it shows: a lower
-/// bound (`$412.59+`, `$1,000+`) must not promise more than is known.
+/// bound (`$412.59`, `$1,000`) must not promise more than is known.
 pub fn usd_floor_word(usd: f64) -> String {
-    // A hair over the float error of a sum, so 0.29 reads 0.29, not 0.28.
-    if usd < 1000.0 {
-        let cents = (usd * 100.0 + 1e-6).floor() / 100.0;
-        return format!("${cents:.2}");
+    let n = nanos(usd);
+    if n < 1000 * NANOS_PER_DOLLAR {
+        let cents = n / NANOS_PER_CENT;
+        return format!("${}.{:02}", cents / 100, cents % 100);
     }
-    whole_dollars((usd + 1e-6).floor() as u64)
+    whole_dollars(n / NANOS_PER_DOLLAR)
 }
 
 /// A dollar figure as a card's corner says it, in a few cells: `<$1`, `$4`,
@@ -656,41 +667,39 @@ pub fn corner_word(c: &WindowCost) -> String {
         String::new()
     } else if c.unpriced == 0 {
         usd_corner(c.usd)
-    } else if c.usd < 1.0 {
-        "?".into()
-    } else if c.usd < 1000.0 {
-        format!("${}+", (c.usd + 1e-6).floor() as u64)
     } else {
-        format!("${:.1}k+", ((c.usd + 1e-6) / 100.0).floor() / 10.0)
+        let n = nanos(c.usd);
+        if n < NANOS_PER_DOLLAR {
+            "?".into()
+        } else if n < 1000 * NANOS_PER_DOLLAR {
+            format!("${}+", n / NANOS_PER_DOLLAR)
+        } else {
+            let tenths = n / (100 * NANOS_PER_DOLLAR);
+            format!("${}.{}k+", tenths / 10, tenths % 10)
+        }
     }
 }
 
-/// A period's cost as the ticket page says it (T-1894): the amount, and
-/// the unpriced part the page draws a step quieter. `nothing counted`;
-/// `$4.20`; `300k tokens unpriced`; `$11.80` + ` + 40k tokens unpriced`;
-/// `300k tokens unpriced + under 1¢` when the priced part is under a cent.
+/// A cost as the ticket page says it (T-1894), the period's and the
+/// lifetime's alike, so the two never disagree in how they are read: the
+/// amount, and the unpriced part the page draws a step quieter.
+/// `nothing counted`; `$4.20`; `300k tokens unpriced`; `$11.80` +
+/// ` + 40k tokens unpriced`; `300k tokens unpriced + under 1¢` when the
+/// priced part is under a cent. Every amount is rounded down at the cent
+/// (whole dollars from $1,000), so a figure no larger than another never
+/// reads larger.
 pub fn page_words(c: &WindowCost) -> (String, Option<String>) {
+    let under_a_cent = nanos(c.usd) < NANOS_PER_CENT;
     if c.tokens == 0 {
         ("nothing counted".into(), None)
-    } else if c.unpriced == 0 {
-        (usd_word(c.usd), None)
     } else if c.unpriced >= c.tokens {
         (format!("{} tokens unpriced", tokens_word(c.tokens)), None)
-    } else if c.usd < 0.005 {
+    } else if c.unpriced == 0 {
+        (if under_a_cent { "<$0.01".into() } else { usd_floor_word(c.usd) }, None)
+    } else if under_a_cent {
         (format!("{} tokens unpriced + under 1¢", tokens_word(c.unpriced)), None)
     } else {
-        (usd_word(c.usd), Some(format!(" + {} tokens unpriced", tokens_word(c.unpriced))))
-    }
-}
-
-/// The page's all-time clause beside a period (T-1894), in a few cells:
-/// `$412.60`, `$412.59+` (rounded down to the cent) where some usage has
-/// no price, or the page's words where no dollar figure stands.
-pub fn total_word(c: &WindowCost) -> String {
-    if c.unpriced == 0 || c.usd < 0.005 || c.unpriced >= c.tokens {
-        page_words(c).0
-    } else {
-        format!("{}+", usd_floor_word(c.usd))
+        (usd_floor_word(c.usd), Some(format!(" + {} tokens unpriced", tokens_word(c.unpriced))))
     }
 }
 
@@ -995,15 +1004,44 @@ mod tests {
             page_words(&w(11.8, 340_000, 40_000)),
             ("$11.80".into(), Some(" + 40k tokens unpriced".into()))
         );
-        assert_eq!(total_word(&w(412.6, 10, 0)), "$412.60");
-        assert_eq!(total_word(&w(412.598, 10, 4)), "$412.59+");
-        // A lower bound never rounds up (T-1894 review): $1,000.75 is
-        // $1,000+, and a float a hair under 0.29 still reads 0.29.
-        assert_eq!(total_word(&w(1000.75, 10, 1)), "$1,000+");
-        assert_eq!(total_word(&w(12345.99, 10, 1)), "$12,345+");
-        assert_eq!(total_word(&w(0.1 + 0.19, 10, 1)), "$0.29+");
+        assert_eq!(page_words(&w(0.001, 10, 0)).0, "<$0.01");
+        // A lower bound never rounds up (T-1894 review), and a float sum a
+        // hair under a cent still reads that cent: floors are taken in
+        // whole nano-dollars, under the ten a token costs at the least.
+        let words = |c: &WindowCost| {
+            let (amount, tail) = page_words(c);
+            (corner_word(c), amount + &tail.unwrap_or_default())
+        };
+        assert_eq!(
+            words(&w(1000.75, 10, 1)),
+            ("$1.0k+".into(), "$1,000 + 1 tokens unpriced".into())
+        );
+        assert_eq!(words(&w(12345.99, 10, 1)).1, "$12,345 + 1 tokens unpriced");
+        assert_eq!(words(&w(0.7 * 0.1, 10, 1)).1, "$0.07 + 1 tokens unpriced");
+        assert_eq!(page_words(&w(412.598, 10, 0)).0, "$412.59");
         assert_eq!(corner_word(&w(1099.99, 10, 1)), "$1.0k+");
-        assert_eq!(total_word(&w(0., 10, 10)), "10 tokens unpriced");
+        // Astra's priced inputs, one unpriced token beside each.
+        let priced = |model: &str, t: Tokens| {
+            let usd = usd_at(&price_at(model, 0).unwrap(), &t);
+            w(usd, t.total() + 1, 1)
+        };
+        let opus = priced(
+            "claude-opus-5-5",
+            Tokens { input: 100_000, output: 79_999, read: 99, ..Tokens::default() },
+        );
+        assert!(opus.usd < 2.0, "{}", opus.usd);
+        assert_eq!(words(&opus), ("$1+".into(), "$1.99 + 1 tokens unpriced".into()));
+        let lifetime =
+            priced("claude-opus-5-5", Tokens { output: 50_049_999, read: 99, ..Tokens::default() });
+        assert_eq!(words(&lifetime), ("$1.0k+".into(), "$1,000 + 1 tokens unpriced".into()));
+        let haiku =
+            priced("claude-haiku-5-5", Tokens { input: 299_999, read: 9, ..Tokens::default() });
+        assert_eq!(words(&haiku).1, "$0.02 + 1 tokens unpriced");
+        // The neighbours stay as they are: whole amounts read whole.
+        assert_eq!(words(&w(2.0, 10, 1)), ("$2+".into(), "$2.00 + 1 tokens unpriced".into()));
+        assert_eq!(words(&w(0.03, 10, 1)).1, "$0.03 + 1 tokens unpriced");
+        assert_eq!(words(&w(0.29, 10, 1)).1, "$0.29 + 1 tokens unpriced");
+        assert_eq!(page_words(&w(0., 10, 10)).0, "10 tokens unpriced");
         assert_eq!(tokens_word(48_500), "48k");
         assert_eq!(tokens_word(1_900_000), "1.9M");
     }

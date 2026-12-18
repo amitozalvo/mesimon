@@ -64812,8 +64812,11 @@ Astra's HOLD at 626ec767 named five wrong numbers or lost settings; each is fixe
 fails there.
 
 - **A period has two ends.** The read is now `TicketCostWindows { spans: [HourSpan { from, to }] }`
-  (exclusive end), answered as `CostWindows { spans, rows }`. With the clock set back, a later hour
-  in the ledger counted as today and this week; the scan is now `range(first..end)`. Refused
+  (exclusive end), answered as `CostWindows { spans, rows }`. A period ends at its calendar
+  boundary, the next local midnight or the next first day of the week, as the chart's day does,
+  never at now: a stamp later the same day counts in today even while it is ahead of the clock.
+  The scan used to be open-ended, so with the clock set back across a boundary an hour past it
+  (Monday's, read on Sunday) counted as today and this week; it is now `range(first..end)`. Refused
   besides: `to <= from` and a span wider than the reach. Test:
   `a_later_record_is_outside_the_period_after_the_clock_goes_back` (real transcript lines, Sunday
   23:55 after Monday's 00:05 record). In `mod_cost_e2e` turn one is stamped this hour, and the 2099
@@ -64855,3 +64858,45 @@ fails there.
 - **Walk:** `review-artifacts/T-1894/round2/` in the board's state folder, at 120×40, 80×24 and
   60×20. The 60 run crossed UTC midnight on its first try: the board rolled over on its own and the
   page read "today nothing counted".
+
+## T-1894 review round 3: one page, one wording, one sum (2026-12-18)
+
+Astra's delta HOLD at 5c4b3fa5 and the verifier's WALK FAIL. Each fix carries a test that fails at
+5c4b3fa5 (run there with the new tests spliced in), and a neighbouring valid input that must stay as
+it is.
+
+- **One page never contradicts itself.** Both page figures are worded by `page_words`, so they are
+  floored the same way and carry the same unpriced suffix at every width. The all-time clause now
+  reads `all time $12.10 + 40k tokens unpriced`; `total_word` (`$12.10+`) is gone. The lifetime
+  account (`view`, `account`, `history`'s total) now adds the same hourly subtotals as the chart and
+  the period, in hour order (`add_hour`). A period's dollars are clamped to the lifetime's on the
+  card and page, for a snapshot and an answer read a moment apart. Token counts are exact and not
+  clamped; clamping them turned a fixture's `$11+` into `$12`.
+  - At 5c4b3fa5 the T-8 page read `today $1,001 + 1k tokens unpriced ∙ all time $1,000+`.
+  - Astra's input read `today $0.06 ∙ all time $0.05`. Its twin (1,000 / 1,250 / 5,750) lands the
+    other way, and both now agree bit for bit across period, bars, `view`, `account` and `history`.
+  - Tests: daemon `a_period_adds_the_charts_hourly_subtotals`; TUI
+    `a_period_is_never_drawn_above_its_all_time`, whose neighbour is a smaller period drawn as
+    answered.
+- **A lower bound without a billable correction.** The floors now round to the nearest nano-dollar
+  and then floor in integers. The cheapest token is ten nano-dollars (Haiku 5.5 cache read, $0.01/M),
+  and the correction is at most half a nano-dollar, exact below $9M. Results: $1.9999998 reads `$1+`
+  and `$1.99`; $1,000.9999998 reads `$1,000`; $0.02999999 reads `$0.02`; `0.7 * 0.1` reads `$0.07`.
+  `+1e-6` was a hundred cheapest tokens. Every page amount is now floored, the priced-only ones too,
+  so a smaller figure can never read larger. Test: core `the_words`, with Astra's priced inputs and
+  the neighbours $2.00, $0.03 and $0.29.
+- **The raw word, reconciled.** A board that loaded `cost_period: "month"` kept it cached in its
+  document, and the writer keeps a word it does not know, so B's unrelated save put `month` back
+  over A's `today`. Reconciling now takes the disk's word itself into the document
+  (`take_cost_period_word`), and the board remembers the word it last saw or wrote.
+  - Test: `a_cached_foreign_cost_period_never_goes_back_over_a_pick`, once with a machine theme
+    and once with the crown starter's "never". Each pass fails alone at 5c4b3fa5. Its neighbour: with
+    no pick anywhere, B's save keeps `month`.
+- **Wording:** a period ends at its calendar boundary, as the chart's day does, not at now. A stamp
+  later today counts in today. The round-2 bullet is corrected in place.
+- **Rebase onto cd39a70d (T-1884):** T-1884 and this ticket both claimed background read slot 9.
+  The hand text keeps 9, the period read takes 10, and the slot array grows to 11.
+- **Goldens:** one, `cost_period/page_unpriced_120x40`. Its page line's all-time clause changed
+  from `$12.10+` to `$12.10 + 40k tokens unpriced`.
+- **Not here (T-1918):** more than 10,000 active tickets, the refusal after a reconnect, the `$`
+  status line's order, and the pump's cost.

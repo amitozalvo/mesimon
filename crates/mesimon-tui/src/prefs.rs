@@ -757,6 +757,37 @@ impl Prefs {
         self.doc.insert(COST_PERIOD_KEY.into(), Value::from(period.key()));
     }
 
+    /// The `cost_period` key as this document holds it (T-1894): as loaded,
+    /// until a pick or a reconcile changes it.
+    pub(crate) fn loaded_cost_period_word(&self) -> Option<Value> {
+        self.doc.get(COST_PERIOD_KEY).cloned()
+    }
+
+    /// The `cost_period` word this document's next save writes (T-1894):
+    /// a word this build does not know is kept, as the writer keeps it.
+    pub(crate) fn cost_period_word(&self) -> Value {
+        match self.doc.get(COST_PERIOD_KEY) {
+            Some(Value::String(w)) if CostPeriod::from_key(w).is_none() => Value::from(w.clone()),
+            _ => Value::from(self.cost_period.key()),
+        }
+    }
+
+    /// Take up the `cost_period` key exactly as another board left it on
+    /// disk (T-1894 review): the word itself, not only what this build reads
+    /// it as, so a foreign word cached here never goes back over a choice
+    /// made since, and one made elsewhere is kept as made.
+    pub(crate) fn take_cost_period_word(&mut self, word: Option<Value>) {
+        self.cost_period = word
+            .as_ref()
+            .and_then(Value::as_str)
+            .and_then(CostPeriod::from_key)
+            .unwrap_or_default();
+        match word {
+            Some(w) => self.doc.insert(COST_PERIOD_KEY.into(), w),
+            None => self.doc.remove(COST_PERIOD_KEY),
+        };
+    }
+
     pub(crate) fn set_week_start(&mut self, day: Weekday) {
         self.week_start = day;
         self.doc.insert(WEEK_START_KEY.into(), Value::from(day.key()));
@@ -1532,6 +1563,18 @@ pub(crate) fn saved_cost_period(path: &Path) -> Option<CostPeriod> {
     };
     let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else { return None };
     Some(cost_period_in(&doc))
+}
+
+/// The `cost_period` key on disk as written (T-1894 review): `Some(None)`
+/// when absent (or no file), `None` when unreadable.
+pub(crate) fn saved_cost_period_word(path: &Path) -> Option<Option<Value>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+    };
+    let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(&text) else { return None };
+    Some(doc.get(COST_PERIOD_KEY).cloned())
 }
 
 /// `mesimon channel <word>` (T-946): the choice saved through this file's

@@ -3527,7 +3527,9 @@ pub struct App {
     /// `cost_period` as `prefs.json` held it when this board last looked
     /// (T-1894), so another open board's choice is taken up, never
     /// overwritten by an unrelated save here.
-    cost_period_seen: Option<crate::prefs::CostPeriod>,
+    /// The `cost_period` word last seen on disk or written there (T-1894):
+    /// the word itself, so a foreign one is compared as written.
+    cost_period_seen: Option<Option<serde_json::Value>>,
     /// What the board knows of the chosen cost period (T-1894): the bound,
     /// the last answer, and whether this daemon can count one at all.
     pub(crate) periods: crate::cost::period::Periods,
@@ -9846,7 +9848,7 @@ impl App {
     /// Record the loaded `cost_period` as last seen on disk (T-1894).
     pub(crate) fn seed_cost_period_seen(&mut self) {
         if self.prefs_path.is_some() {
-            self.cost_period_seen = Some(self.machine_prefs.cost_period);
+            self.cost_period_seen = Some(self.machine_prefs.loaded_cost_period_word());
         }
     }
 
@@ -9855,15 +9857,18 @@ impl App {
     /// document, and on the tick, so both boards draw the same period.
     pub(crate) fn reconcile_cost_period(&mut self) -> bool {
         let Some(path) = self.prefs_path.as_ref() else { return false };
-        let Some(disk) = crate::prefs::saved_cost_period(path) else { return false };
-        if self.cost_period_seen == Some(disk) {
+        let Some(word) = crate::prefs::saved_cost_period_word(path) else { return false };
+        if self.cost_period_seen.as_ref() == Some(&word) {
             return false;
         }
-        self.cost_period_seen = Some(disk);
-        if self.machine_prefs.cost_period == disk {
+        self.cost_period_seen = Some(word.clone());
+        // The word itself, known or not, so this board's next save writes
+        // what is on disk now and never a word it had cached (T-1894).
+        let before = self.machine_prefs.cost_period;
+        self.machine_prefs.take_cost_period_word(word);
+        if self.machine_prefs.cost_period == before {
             return false;
         }
-        self.machine_prefs.cost_period = disk;
         self.resolve_prefs();
         self.ctx_dirty();
         true
@@ -9962,7 +9967,7 @@ impl App {
         }
         if saved.is_ok() && self.prefs_path.is_some() {
             self.keep_awake_remote_seen = Some(self.machine_prefs.keep_awake_remote);
-            self.cost_period_seen = Some(self.machine_prefs.cost_period);
+            self.cost_period_seen = Some(Some(self.machine_prefs.cost_period_word()));
         }
         saved
     }
@@ -10129,11 +10134,20 @@ impl App {
     /// One ticket's cost in the drawn period (T-1894); all time is the
     /// account the snapshot (or an archived page's read) carries.
     pub(crate) fn period_cost(&self, ticket: ulid::Ulid) -> mesimon_core::cost::WindowCost {
+        use mesimon_core::cost::WindowCost;
+        let all = self.cost_of(ticket).map(WindowCost::of);
         if self.cost_counted() == crate::prefs::CostPeriod::All {
-            self.cost_of(ticket).map(mesimon_core::cost::WindowCost::of).unwrap_or_default()
-        } else {
-            self.periods.cost(ticket)
+            return all.unwrap_or_default();
         }
+        // A period's dollars are never drawn above all time's (T-1894): the
+        // two are the same hourly sums, and where the snapshot and the
+        // answer were taken a moment apart the period is held to the
+        // lifetime. Token counts are exact and left as answered.
+        let mut p = self.periods.cost(ticket);
+        if let Some(all) = all {
+            p.usd = p.usd.min(all.usd);
+        }
+        p
     }
 
     pub(crate) fn cost_windows(&self) -> Option<mesimon_core::cost::BoardCost> {
@@ -39645,6 +39659,60 @@ mod tests {
         assert!(!crate::prefs::load(&path).prefs.crown_offer);
         assert!(!a.reconcile_cost_period(), "A's own choice is what is on disk");
         assert_eq!(a.prefs.cost_period, CostPeriod::Today);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A foreign `cost_period` word on disk with two boards open (T-1894
+    /// review): A picks today; B, which loaded the same foreign word, then
+    /// saves something unrelated, by a machine theme or by never offering
+    /// the crown starter. B takes up A's word and never writes its cached
+    /// one back. With no pick anywhere, the foreign word stays as written.
+    #[test]
+    fn a_cached_foreign_cost_period_never_goes_back_over_a_pick() {
+        use crate::prefs::CostPeriod;
+        let dir = std::env::temp_dir().join(format!("msmn-cost-word-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("prefs.json");
+        let foreign = r#"{"schema_version":1,"dark":"blue","light":"chalk","cost_period":"month"}"#;
+        let word = |p: &std::path::Path| {
+            let doc: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
+            doc["cost_period"].clone()
+        };
+        let board = |p: &std::path::Path| {
+            let mut app = app_three_columns();
+            app.machine_prefs = crate::prefs::load(p).prefs;
+            app.prefs_path = Some(p.to_path_buf());
+            app.seed_cost_period_seen();
+            app.resolve_prefs();
+            app
+        };
+        type Writer = fn(&mut App);
+        let theme: Writer = |b| {
+            b.theme_machine = true;
+            b.commit_theme(Slot::Both, Some(Flavor::Amber));
+        };
+        let crown: Writer = |b| b.never_crown_offer();
+        for (name, write) in [("theme", theme), ("crown starter", crown)] {
+            std::fs::write(&path, foreign).unwrap();
+            let mut a = board(&path);
+            let mut b = board(&path);
+            assert_eq!(b.prefs.cost_period, CostPeriod::All, "a word this build does not know");
+            // The neighbour: no pick anywhere, and B's save keeps the word.
+            write(&mut b);
+            assert_eq!(word(&path), "month", "{name}: the foreign word is kept unpicked");
+            let ctx = a.ctx();
+            a.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
+            assert_eq!(a.prefs.cost_period, CostPeriod::Today);
+            assert_eq!(word(&path), "today", "{name}: an explicit pick replaces it");
+            write(&mut b);
+            assert_eq!(word(&path), "today", "{name}: B never writes its cached word back");
+            assert_eq!(b.prefs.cost_period, CostPeriod::Today, "{name}: B takes up A's");
+            assert!(!a.reconcile_cost_period(), "{name}: A's own word is what is on disk");
+            assert_eq!(a.prefs.cost_period, CostPeriod::Today);
+            assert_eq!(crate::prefs::load(&path).prefs.cost_period, CostPeriod::Today);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

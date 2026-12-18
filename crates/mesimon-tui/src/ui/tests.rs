@@ -14450,8 +14450,8 @@ fn golden_cards_and_page_count_a_period() {
     answer_period(&mut app, &[(3, 9.4, 3_000_000, 0)], None);
     let rows = shot(&app, "page_week", 120, 40);
     assert!(rows[2].contains("∙ this week $9.40 ∙ all time $12.10"), "{}", rows[2]);
-    // Mixed: the lifetime account has unpriced usage too, so its total is
-    // a lower bound, rounded down.
+    // Mixed: the lifetime account has unpriced usage too, worded as the
+    // period is, by the same function.
     choose_period(&mut app, Today);
     let lifetime = app.costs.iter_mut().find(|c| c.ticket == ulid_n(3)).unwrap();
     lifetime.unpriced = 40_000;
@@ -14459,7 +14459,9 @@ fn golden_cards_and_page_count_a_period() {
     answer_period(&mut app, &[(3, 11.8, 340_000, 40_000)], None);
     let rows = shot(&app, "page_unpriced", 120, 40);
     assert!(
-        rows[2].contains("∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10+"),
+        rows[2].contains(
+            "∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10 + 40k tokens unpriced"
+        ),
         "{}",
         rows[2]
     );
@@ -14480,6 +14482,57 @@ fn golden_cards_and_page_count_a_period() {
         assert!(!facts.contains('~') || !facts.contains('$'), "{facts}");
         assert!(facts.contains("this week $9.40") || !facts.contains("all time"), "{facts}");
     }
+}
+
+/// One page never contradicts itself (T-1894 review): the period and all
+/// time are worded by one function at every width, and a period is never
+/// drawn above its all time, on the page or the card.
+#[test]
+fn a_period_is_never_drawn_above_its_all_time() {
+    use crate::prefs::CostPeriod::Today;
+    use mesimon_core::cost::TicketCost;
+    let mut app = app_graphite(fixture(false));
+    let lifetime = |usd, tokens, unpriced| TicketCost {
+        ticket: ulid_n(3),
+        usd,
+        tokens,
+        unpriced,
+        ..Default::default()
+    };
+    press(&mut app, '$');
+    choose_period(&mut app, Today);
+    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+    let facts = |app: &App, w, h| render(app, w, h)[2].clone();
+
+    // The verifier's T-8: $1,000.75 and a thousand unpriced tokens, all of
+    // it today. One figure, one wording, rounded down, at 120 and at 80.
+    app.costs = vec![lifetime(1000.75, 5_000, 1_000)];
+    answer_period(&mut app, &[(3, 1000.75, 5_000, 1_000)], None);
+    let wide = facts(&app, 120, 40);
+    assert!(
+        wide.contains("∙ today $1,000 + 1k tokens unpriced ∙ all time $1,000 + 1k tokens unpriced"),
+        "{wide}"
+    );
+    assert!(!wide.contains("1,001"), "{wide}");
+    let narrow = facts(&app, 80, 24);
+    assert!(narrow.contains("∙ today $1,000 + 1k tokens unpriced"), "{narrow}");
+    assert!(!narrow.contains("1,001"), "{narrow}");
+    assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$1.0k+"));
+
+    // Astra's pair: an answer a hair above the snapshot's lifetime (two
+    // reads a moment apart) is held to it.
+    app.costs = vec![lifetime(0.054_999_999_999_999_99, 8_250, 0)];
+    answer_period(&mut app, &[(3, 0.055, 8_250, 0)], None);
+    let wide = facts(&app, 120, 40);
+    assert!(wide.contains("∙ today $0.05 ∙ all time $0.05"), "{wide}");
+
+    // The neighbour stays as it is: a smaller period, drawn as answered.
+    app.costs = vec![lifetime(12.1, 900_000, 0)];
+    answer_period(&mut app, &[(3, 3.2, 300_000, 0)], None);
+    let wide = facts(&app, 120, 40);
+    assert!(wide.contains("∙ today $3.20 ∙ all time $12.10"), "{wide}");
+    app.screen = Screen::Board;
+    assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$3"));
 }
 
 /// The asks line beside a period's corner (T-1894): its lifetime price
