@@ -7066,7 +7066,9 @@ impl App {
     }
 
     fn on_mouse_event(&mut self, ev: MouseEvent) -> Result<bool> {
-        if !self.prefs.mouse || self.view_shifting() {
+        // Mid-rise the hand is drawn where its spots are not yet: the mouse
+        // waits out its 180 ms (T-1931).
+        if !self.prefs.mouse || self.view_shifting() || self.full_fraction().is_some() {
             return Ok(false);
         }
         if self.arcade.borrow().is_some()
@@ -12385,6 +12387,7 @@ impl App {
             answer_full: false,
             hand_detail: false,
             answer_reading: false,
+            answer_said: false,
             hand_focused: false,
             change_enter: "",
             shift_enter_native: false,

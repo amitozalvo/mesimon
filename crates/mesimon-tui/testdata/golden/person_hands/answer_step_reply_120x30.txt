@@ -8,7 +8,7 @@
  ▎ Approve the proof on the printer’s site
  ▎ They print once it is approved.                                                         SESSIONS                  1
  ▎ https://example.com/proofs/winter
- ▎                                                                                        ✓ ᐱ agy                  >1y
+                                                                                          ✓ ᐱ agy                  >1y
  ▎   Your answer ❯ Issuer 17
  ▎
  ▎   Clarify…  ask agy a question first

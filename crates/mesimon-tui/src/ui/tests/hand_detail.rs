@@ -266,9 +266,7 @@ fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
             }
             assert!(!p.app.hand_full(), "{what}: {back:?} goes back");
             assert_eq!(format!("{:?}", p.app.answers.sheet), sheet, "{what}: the sheet as it was");
-            if what != "page" {
-                assert_eq!(p.text(), before, "{what}: the page as it was");
-            }
+            assert_eq!(p.text(), before, "{what}: the page as it was");
             p.untouched();
         }
     }
@@ -757,4 +755,37 @@ pub(super) fn sheet_walk(p: &mut Page) -> Vec<String> {
     }
     p.untouched();
     seen
+}
+
+/// B5 (T-1931): `End` lets the page go of the cursor's hand on a long
+/// conversation; `tab` and back leave the page where `End` put it. Enter
+/// still brings the hand into view, as opening it in place always has
+/// (T-1884).
+#[test]
+fn tab_and_back_keep_a_page_end_let_go_of_the_hand() {
+    for size in [(80, 24), (120, 30)] {
+        for back in [KeyCode::Esc, KeyCode::Tab] {
+            let mut p = Page::new(long_board(&format!("t1931-end-{}-{back:?}", size.0), 0), size);
+            still(&p);
+            p.press(KeyCode::End);
+            still(&p);
+            let v = p.app.preview.view.get();
+            assert_eq!(v.offset, v.max, "{size:?}: End at the foot");
+            assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+            let before = p.text();
+            p.press(KeyCode::Tab);
+            full_text(&p);
+            p.press(back);
+            still(&p);
+            assert_eq!(p.text(), before, "{size:?} {back:?}: the page where End put it");
+        }
+        let mut p = Page::new(long_board(&format!("t1931-end-{}-enter", size.0), 0), size);
+        still(&p);
+        p.press(KeyCode::End);
+        still(&p);
+        assert!(!p.text().contains(PAPER_WHY), "{size:?}: End left the hand");
+        p.enter();
+        still(&p);
+        assert!(p.text().contains(PAPER_WHY), "{size:?}: Enter brings the hand into view");
+    }
 }

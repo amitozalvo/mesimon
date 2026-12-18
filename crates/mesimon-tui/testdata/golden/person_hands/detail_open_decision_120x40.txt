@@ -21,7 +21,7 @@
 
  Ship now: I cut the release from this stamp and file the hint.
  Fix first: I fix it and re-stamp both roads, about 20 minutes, then ship.
- ▎
+
  ▎ ❯ 1  Ship now, track the hint  recommended                                   n note
  ▎   2  Fix the hint, re-stamp first
  ▎

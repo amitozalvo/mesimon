@@ -284,6 +284,10 @@ fn another_computers_proposal_is_faded_and_opens_nothing() {
     p.enter();
     p.key(KeyCode::Enter, KeyModifiers::SHIFT);
     assert!(p.app.answers.sheet.is_none(), "it opens nothing");
+    // Nor does `tab`, on the whole screen or in the reader (T-1931).
+    p.press(KeyCode::Tab);
+    assert!(p.app.answers.sheet.is_none(), "tab opens nothing");
+    assert!(matches!(p.app.mode, crate::app::Mode::Normal), "and no reader");
     p.untouched();
 }
 

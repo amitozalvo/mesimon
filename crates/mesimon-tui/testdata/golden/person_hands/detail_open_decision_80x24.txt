@@ -16,7 +16,7 @@
  Gate at 5f92faf2, stamped in target/suite-passed.json:
  • hooks 5,385 of 5,385 ∙ mod 419 of 419 ∙ no reruns
  ↓ 9 more rows ∙ jk scroll
- ▎
+
  ▎ ❯ 1  Ship now, track the hint  recommended                           n note
  ▎   2  Fix the hint, re-stamp first
  ▎

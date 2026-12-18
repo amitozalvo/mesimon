@@ -16,7 +16,7 @@
  1. Space opens T-1.
  2. Look at the ticket header and the pane edges, at 80×24 and full screen.
  3. Esc twice quits. Nothing is saved.
- ▎
+
  ▎ ❯ I’ve done it                                                               n note
  ▎   Reply…  write agy an answer
  ▎

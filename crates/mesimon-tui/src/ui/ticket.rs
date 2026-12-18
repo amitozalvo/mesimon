@@ -273,23 +273,17 @@ fn merged_word(w: &mesimon_core::command::WorktreeItem) -> String {
 }
 
 /// The ticket page, or the open hand on the whole screen (T-1931), and the
-/// 180 ms between them: the page recedes, at half ink and then gone, as the
-/// hand rises from its row to the top, and the way back is the same played
-/// backwards. Whatever ends the whole screen (`tab`, Esc, an answer, the
-/// hand closing) plays it; with Card moves off or the terminal unfocused,
-/// one frame.
+/// 180 ms rise between them: the page recedes, at half ink and then gone,
+/// as the hand rises from its row to the top. With Card moves off or the
+/// terminal unfocused, one frame. The way back is the page as it now
+/// stands, the hand folding on it where it stood (Plan frame e).
 pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let open = &app.answers.open;
-    let full = app.hand_full();
     app.mark_full_motion();
-    let e = app.full_fraction();
-    if !full {
-        draw_page(f, app, ticket_id, rail_idx);
-        if let (Some(e), Some(shot)) = (e, open.full_shot.borrow().as_ref()) {
-            rise(f, app, shot, e, false);
-        }
-        return;
+    if !app.hand_full() {
+        return draw_page(f, app, ticket_id, rail_idx);
     }
+    let e = app.full_fraction();
     // The page as it stands, drawn under the motion in: nothing of it takes
     // the pointer, a drag or the tip.
     let under = e.map(|_| {
@@ -305,12 +299,10 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
         page
     });
     draw_page(f, app, ticket_id, rail_idx);
-    let shot = f.buffer_mut().clone();
     if let (Some(e), Some(page)) = (e, under) {
-        *f.buffer_mut() = page;
-        rise(f, app, &shot, e, true);
+        let shot = std::mem::replace(f.buffer_mut(), page);
+        rise(f, app, &shot, e);
     }
-    *open.full_shot.borrow_mut() = Some(shot);
 }
 
 /// One frame of the whole screen's motion (T-1931) over the page drawn in
@@ -319,7 +311,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: us
 /// lifted from the page's lit head, as the narrow page's open hand rises
 /// (T-1884). The header is the hand's from half way; the footer the keys
 /// of where it is going.
-fn rise(f: &mut Frame, app: &App, shot: &ratatui::buffer::Buffer, e: f32, opening: bool) {
+fn rise(f: &mut Frame, app: &App, shot: &ratatui::buffer::Buffer, e: f32) {
     let area = f.area();
     if shot.area != area || area.height < 4 {
         return;
@@ -357,9 +349,7 @@ fn rise(f: &mut Frame, app: &App, shot: &ratatui::buffer::Buffer, e: f32, openin
             copy_row(buf, y, y + dy);
         }
     }
-    if opening {
-        copy_row(buf, foot, foot);
-    }
+    copy_row(buf, foot, foot);
 }
 
 fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {

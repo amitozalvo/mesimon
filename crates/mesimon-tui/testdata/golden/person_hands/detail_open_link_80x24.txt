@@ -16,7 +16,7 @@
  ▎ ─ detail ──────────────────────────────────────────────────────────────────
  Frame 1 of 6, the sheet at 80×24 with three changes:
  ↓ 10 more rows ∙ jk scroll
- ▎
+
  ▎ ❯ 1  Build it  recommended                                           n note
  ▎   2  Keep today’s sheet
  ▎

@@ -16,7 +16,7 @@
  Run in any terminal:
    python3 -B ~/.local/state/mesimon/0f3c2a91d7e45b18/worktrees/T-1729-ticke~
  ↓ 4 more rows ∙ jk scroll
- ▎
+
  ▎ ❯ I’ve done it                                                       n note
  ▎   Reply…  write agy an answer
  ▎

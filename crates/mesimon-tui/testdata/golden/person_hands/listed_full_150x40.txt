@@ -13,7 +13,7 @@
  The portal: https://portal.example.com/vendors/forms
 
  Reply done once it is pending, or tell me what the portal said.
- ▎
+
  ▎ ❯ I’ve done it                                                                                                                             n note
  ▎   Reply…  write agy an answer
  ▎

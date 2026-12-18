@@ -16,7 +16,7 @@
     own review).
  4. On a test laptop: install over the old 2.3.0 app, single sign-on, webcam
  ↓ 4 more rows ∙ jk scroll
- ▎
+
  ▎ ❯ I’ve done it                                                       n note
  ▎   Reply…  write agy an answer
  ▎

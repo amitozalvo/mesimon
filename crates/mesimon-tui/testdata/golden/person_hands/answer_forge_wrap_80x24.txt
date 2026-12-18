@@ -12,7 +12,7 @@
  ▎ May I merge MR !42?
  ▎ CI passed. Staging is pending.
  ▎ https://git.example/shop/-/merge_requests/42
- ▎
+
  ▎ ❯ 1  Merge MR !42 at its current head once staging has finished      n note
  ▎      deploying
  ▎   2  Hold MR !42

@@ -7,7 +7,7 @@
  choose New submission; 2) pick Quarterly terms > Upload and attach the export, together with the note "Q4 terms" from the contracts ticket; 3)
  check that build 4471 appears under Submissions > Pending. The portal is at https://portal.example.com/vendors/forms and the file will be at
  ~/exports/vendor-q4.csv. Reply done once it shows as pending, or tell me what the portal said.
- ▎
+
  ▎ ❯ I’ve done it                                                                                                                             n note
  ▎   Reply…  write agy an answer
  ▎

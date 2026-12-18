@@ -65274,3 +65274,33 @@ during the walk: "Esc does not leave a plain hand's whole screen". The driver ha
 `Esc`, which types E, s, c (the `c` copied the ticket id). The key name is `Escape`.
 `ci/demo/scenarios/hands-full-screen.toml` lays a decision with a detail, a plain hand, a step
 with a command and a paper choice that the person answers first.
+
+**Fix round (2026-12-18), after Carbon's HOLD, the verifier's walk and the person's note.**
+- **The way back no longer moves.** The close used to play the last whole-screen frame
+  backwards. That frame could be stale: an answered hand still in the needs-you ink, or ticket
+  A's hand drawn over ticket B after `Esc Esc j Space`. Now only the rise moves, and
+  `FullMotion` names its ticket. Leaving draws the page as it stands, and the hand folds there
+  as T-1884's does, with SESSIONS stepping back at 80×24 (Plan frame e). The whole screen no
+  longer writes the fold's rows (`Folding`), so the fold folds what the page drew.
+- **No click during the rise.** A click while the hand rises would land where its spots are not
+  yet, so `on_mouse_event` drops the mouse until the 180 ms are over. A click at rest sends its
+  choice.
+- **Tab on a closed hand.** On a lowered hand, one withdrawn by its asker, or one with its lower
+  on the way, Tab reads it on the whole screen with its detail and command. It no longer opens
+  the reader. Its head says how it closed, as the page does ("lowered by you", "withdrawn by
+  …"); the walk found the clause missing. On another computer's proposal, Tab opens nothing, as
+  Enter does.
+- **The drag copy reads its joins from the hand's words** (`Joins`: reason, why and links, one
+  line each, in order), which refutes the width-judged join. A word the board broke rejoins
+  with nothing, so a URL comes back whole. A row the board wrapped joins with a space. A line
+  break of the agent's, including the one between the question and the why, is kept. An
+  indented list continuation copies from its words.
+- **Tab and back keep an `End`-unpinned page.** Opening from closed puts back the page's reveal
+  and restore that `install_sheet` set. `hand_detail.rs`'s "the page as it was" assertion is
+  unconditional again.
+- **An answered hand opened to read** offers and does `c copy your answer`: the answer's words
+  and note, as its rows show them (`Ctx::answer_said`). `?` shows the keys from an open hand,
+  in place or on the whole screen, except while a field is open, where it is a character.
+- **The person's note:** the blank row above the answer rows wears no bar, and the bar starts
+  on the first answer row. The in-place sheet drew the same barred blank row and now drops it
+  too, including through its fold. That changed one row in each of 40 goldens.

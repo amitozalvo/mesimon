@@ -230,8 +230,15 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     let open = app.sheet_hand().filter(|(s, _)| s.id == h.id);
     // An answered ask lit this visit keeps its closed head (T-1661), and
     // so does one opened to read (T-1884).
-    let read = open.is_some_and(|(s, _)| s.read);
-    let answered = app.lit_answered().filter(|c| (open.is_none() || read) && c.hand.id == h.id);
+    // A hand opened to read says how it closed, whoever closed it (T-1931).
+    let read = open.filter(|(s, _)| s.read).map(|(s, _)| s.ticket);
+    let record = read.and_then(|t| app.board.ticket(t)).and_then(|t| {
+        t.closed_hands.iter().rev().find(|c| c.hand.id == h.id)
+    });
+    let read = read.is_some();
+    let answered = record.or_else(|| {
+        app.lit_answered().filter(|c| (open.is_none() || read) && c.hand.id == h.id)
+    });
     // While it opens or folds (T-1884), the closed head's tail fades out
     // or back in with it, as the approved motion has it.
     let moving = app.hand_open_fraction(&h.id).filter(|f| *f < 1.0);
@@ -966,7 +973,9 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
     let who = app.asker_word(h);
     let rows = app.sheet_rows(s, h);
     let mut out: Vec<Built> = Vec::new();
-    out.push(blank(theme, lit));
+    // A gap with no bar between the hand's words and its answer rows, the
+    // bar starting on the first of them (the person's note, T-1931).
+    out.push(Built::bare(Line::default(), None));
     let mut caret = None;
     let notes = crate::app::App::sheet_notes(s, h);
     let push_rows = |out: &mut Vec<Built>, caret: &mut Option<(usize, u16)>| {
@@ -1279,7 +1288,11 @@ fn splice_rows(
         let dock = folding
             .dock
             .into_iter()
-            .map(|l| Built::of(if lit { l } else { unsaturated(theme, l) }))
+            .map(|l| match l.spans.is_empty() {
+                // The gap above the answer rows stays a gap as they fold.
+                true => Built::bare(l, None),
+                false => Built::of(if lit { l } else { unsaturated(theme, l) }),
+            })
             .collect();
         let rule = Built::of(super::detail_rows::rule(theme, lit, f, width));
         let (lines, _) = reveal(vec![rule], mid, dock, None, f, usize::MAX);
@@ -1331,7 +1344,9 @@ fn splice_rows(
             }
             Built::of(l)
         };
-        if detailed {
+        // The fold is the page's (T-1931): the whole screen's rows are laid
+        // for it, never for the page the hand folds back onto.
+        if detailed && !full {
             *app.answers.open.folding.borrow_mut() = Some(Folding {
                 id: h.id.clone(),
                 lit,
@@ -1349,11 +1364,11 @@ fn splice_rows(
             }
             mid.extend(detail);
             // Its fold folds the rows it drew, the blank under the rule too.
-            if let Some(k) = app.answers.open.folding.borrow_mut().as_mut().filter(|_| detailed) {
+            if let Some(k) = app.answers.open.folding.borrow_mut().as_mut().filter(|_| detailed && !full) {
                 k.detail = mid.iter().map(|b| b.line.clone()).collect();
             }
             // On the whole screen its words come with it, barless, to copy.
-            let mut pre = if full { full_words(theme, &rows[head + 1..end], width) } else { Vec::new() };
+            let mut pre = if full { full_words(theme, &rows[head + 1..end], h) } else { Vec::new() };
             if detailed {
                 pre.push(rule());
             }
@@ -1369,7 +1384,7 @@ fn splice_rows(
             // Longer than the room: the head stays, the why, rule and detail
             // scroll under it (`j`/`k`), the answer rows stay docked.
             let mut flow: Vec<Built> = if full {
-                full_words(theme, &rows[head + 1..end], width)
+                full_words(theme, &rows[head + 1..end], h)
             } else {
                 rows[head + 1..end].iter().cloned().map(Built::of).collect()
             };
@@ -1395,7 +1410,7 @@ fn splice_rows(
             let at = window.iter().position(|b| b.bare).unwrap_or(window.len());
             let mid = window.split_off(at);
             // Its fold folds what was on screen.
-            if let Some(k) = app.answers.open.folding.borrow_mut().as_mut() {
+            if let Some(k) = app.answers.open.folding.borrow_mut().as_mut().filter(|_| !full) {
                 k.detail = mid.iter().map(|b| b.line.clone()).collect();
             }
             let (lines, caret) = reveal(window, mid, lines, caret, f, room_now.saturating_sub(1));
@@ -1597,24 +1612,80 @@ fn unbar(l: &Line<'static>, glyph: &str) -> Line<'static> {
 
 /// The hand's word rows on the whole screen (T-1931): no bar beside them,
 /// so a drag copies only words, and each a row a drag that starts in it
-/// copies as the detail's are, a row the board wrapped joining the one
-/// above with a space.
-fn full_words(theme: &crate::theme::Theme, rows: &[Line<'static>], width: usize) -> Vec<Built> {
+/// copies as the detail's are. How a row meets the row above is read from
+/// the hand's own words (`Joins`): a row the board wrapped joins it with a
+/// space, a word it broke rejoins with nothing, a line of the agent's
+/// keeps its break.
+fn full_words(theme: &crate::theme::Theme, rows: &[Line<'static>], h: &OpenHand) -> Vec<Built> {
     let glyph = format!("{} ", bar_char(theme));
+    let mut joins = Joins::of(h);
     let mut prev = String::new();
     rows.iter()
         .map(|l| {
             let line = unbar(l, &glyph);
-            let drawn: String = line.spans.iter().map(|sp| sp.content.as_ref()).collect();
-            let drawn = drawn.trim_end().to_string();
-            // Wrapped where the next word would not have fit on the row above.
-            let first = drawn.split(' ').next().unwrap_or("").width();
-            let joins = !prev.is_empty() && !drawn.is_empty() && prev.width() + 1 + first > width;
+            let text: String = line.spans.iter().map(|sp| sp.content.as_ref()).collect();
+            let drawn = text.trim().to_string();
+            // An indented row (a list item's wrap) copies from its words.
+            let x = text[..text.len() - text.trim_start().len()].width() as u16;
+            let (join, in_word) = joins.between(&prev, &drawn);
             prev.clone_from(&drawn);
-            let copy = CopyRow { x: 0, drawn, whole: None, joins, in_word: false };
+            let copy = CopyRow { x, drawn, whole: None, joins: join, in_word };
             Built { line, row: None, clarify: None, bare: false, copy: Some(copy) }
         })
         .collect()
+}
+
+/// The hand's words as written (its reason, why and links, a line each),
+/// read in order to tell how two drawn rows met (T-1931). Emphasis marks
+/// the board draws as ink are not drawn, so neither side counts them.
+struct Joins {
+    src: Vec<char>,
+    at: usize,
+}
+
+impl Joins {
+    fn of(h: &OpenHand) -> Self {
+        let ask = h.ask.as_ref();
+        let parts = std::iter::once(h.reason.as_str())
+            .chain(ask.map(|a| a.why.as_str()))
+            .chain(ask.and_then(|a| a.url.as_deref()))
+            .chain(ask.and_then(|a| a.context_url.as_deref()));
+        let src = parts.map(crate::peek::sanitize).collect::<Vec<_>>().join("\n");
+        Self { src: Self::plain(&src), at: 0 }
+    }
+
+    fn plain(s: &str) -> Vec<char> {
+        s.chars().filter(|c| !matches!(c, '*' | '`')).collect()
+    }
+
+    /// Whether row `b` joins row `a` above it, and with nothing: the end
+    /// of `a` and the start of `b` found together in the words, with only
+    /// spaces between them (a wrap), none (a broken word), or a line
+    /// break. Not found (words the board drew otherwise, a bullet), the
+    /// break is kept.
+    fn between(&mut self, a: &str, b: &str) -> (bool, bool) {
+        let (a, b) = (Self::plain(a), Self::plain(b));
+        if a.is_empty() || b.is_empty() {
+            return (false, false);
+        }
+        let tail = &a[a.len().saturating_sub(16)..];
+        let head = &b[..b.len().min(16)];
+        let src = &self.src;
+        for i in self.at..src.len().saturating_sub(tail.len() - 1) {
+            if &src[i..i + tail.len()] != tail {
+                continue;
+            }
+            let gap_from = i + tail.len();
+            let gap = src[gap_from..].iter().take_while(|c| c.is_whitespace()).count();
+            let next = gap_from + gap;
+            if src.len() >= next + head.len() && &src[next..next + head.len()] == head {
+                self.at = next;
+                let broke = src[gap_from..next].contains(&'\n');
+                return (!broke, gap == 0);
+            }
+        }
+        (false, false)
+    }
 }
 
 /// Whether `dock` answer rows leave a `room` its head, three rows of words

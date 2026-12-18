@@ -625,6 +625,23 @@ impl App {
 
     /// The open hand's words outlived it: its revision changed, it closed,
     /// or it holds them unsent in a recovery state.
+    /// A hand opened to read: the person's answer as its rows say it, each
+    /// response's words and note (T-1931, Plan frame d).
+    fn read_answer(s: &Sheet, h: &OpenHand) -> Option<String> {
+        let unpack = |t: &str| crate::image_paste::unpack(t).0.to_string();
+        let words: Vec<String> = h
+            .responses
+            .iter()
+            .filter(|_| s.read)
+            .flat_map(|r| {
+                let note = r.note.as_deref().map(|n| format!("Note: {}", unpack(n)));
+                std::iter::once(unpack(&r.text)).chain(note)
+            })
+            .filter(|w| !w.trim().is_empty())
+            .collect();
+        (!words.is_empty()).then(|| words.join("\n"))
+    }
+
     pub(crate) fn sheet_stale(s: &Sheet, h: &OpenHand) -> bool {
         !s.read
             && (s.closed.is_some() || s.revision != h.revision || Self::recovery(h))
@@ -676,6 +693,7 @@ impl App {
         c.answer_pages = self.answers.open.windowed.get() && c.answer_typing;
         c.answer_full = s.full.is_some();
         c.answer_reading = s.read;
+        c.answer_said = Self::read_answer(s, h).is_some();
         // A link picked in the open hand holds the pick's keys; a command
         // is the person's to run, so Enter is not offered (T-1884).
         if s.link.is_some() {
@@ -1277,10 +1295,15 @@ impl App {
             }
             if let Some(id) = self.reading_hand(ticket) {
                 self.let_go_hand_picks();
+                // The page under it stays where it stood: the hand is
+                // brought into view only where it opens on the page.
+                let kept = (self.hand_reveal.get(), self.hand_restore.get());
                 if self.open_whole(ticket, &id) {
                     if let Some(s) = self.answers.sheet.as_mut() {
                         s.full = Some(false);
                     }
+                    self.hand_reveal.set(kept.0);
+                    self.hand_restore.set(kept.1);
                     self.ctx_dirty();
                     return Ok(true);
                 }
@@ -1293,6 +1316,12 @@ impl App {
             if self.sheet_hand().is_none() {
                 // The hand is gone, with nothing of the person's in it.
                 self.answers.sheet = None;
+                return Ok(true);
+            }
+            // `?` shows the keys, as the footer offers, but where it is typed.
+            let typing = self.answers.sheet.as_ref().is_some_and(Sheet::is_typing);
+            if code == KeyCode::Char('?') && mods.is_empty() && !typing {
+                self.help = true;
                 return Ok(true);
             }
             // Every key is the open hand's: nothing reaches the page.
@@ -1371,14 +1400,26 @@ impl App {
 
     /// Hand `id` opened, to go on the whole screen (T-1931): any hand that
     /// opens in place, an answered one to read with or without a detail.
+    /// True with nothing opened for another computer's proposal, as Enter
+    /// (T-1573 N9). False sends a hand whose record or detail is gone to
+    /// the reader.
     fn open_whole(&mut self, ticket: Ulid, id: &str) -> bool {
-        if self.open_hand_where(ticket, id, &|_| true) {
+        if self.proposal_elsewhere(id) || self.open_hand_where(ticket, id, &|_| true) {
             return true;
         }
-        // Answered and on its way to its agent: it reads there too.
-        let Some(h) = self.open_hand(id).filter(|h| !h.responses.is_empty()).cloned() else {
+        // A hand no longer to answer here reads there: answered or lowered
+        // and on its way to its agent, or closed by anyone, its record kept.
+        if let Some(h) = self.open_hand(id).cloned() {
+            self.open_to_read(ticket, &h);
+            return true;
+        }
+        let closed = self.board.ticket(ticket).and_then(|t| {
+            t.closed_hands.iter().rev().find(|c| c.hand.id == id).map(|c| c.hand.clone())
+        });
+        let Some(h) = closed else { return false };
+        if has_detail(&h) && self.detail_gone(ticket, id).is_some() {
             return false;
-        };
+        }
         self.open_to_read(ticket, &h);
         true
     }
@@ -1601,6 +1642,8 @@ impl App {
                     self.ctx_dirty();
                 } else if let Some(super::hand_open::Stop::Link(url)) = &picked {
                     self.status = self.copy("link", url);
+                } else if let Some(words) = Self::read_answer(&s, &h) {
+                    self.status = self.copy("your answer", &words);
                 } else if Self::sheet_stale(&s, &h) {
                     let mut words = s.words();
                     if words.is_empty() {

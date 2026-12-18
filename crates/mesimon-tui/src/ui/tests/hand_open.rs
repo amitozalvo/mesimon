@@ -1438,9 +1438,9 @@ fn a_drag_on_the_whole_screen_copies_the_hands_words_alone() {
     }
 }
 
-/// The hand goes onto the whole screen and off it in 180 ms (T-1931): its
-/// head rises from its row on the page to the top as the page recedes, the
-/// header the hand's from half way, and comes back down the same way.
+/// The hand goes onto the whole screen in 180 ms (T-1931): its head rises
+/// from its row on the page to the top as the page recedes, the header the
+/// hand's from half way. Leaving, the page is back at once.
 /// With Card moves off it is one frame; a key never waits for it.
 #[test]
 fn the_hand_rises_to_the_whole_screen_and_back() {
@@ -1460,11 +1460,18 @@ fn the_hand_rises_to_the_whole_screen_and_back() {
         assert!(head(&late) <= head(&early), "{size:?}");
         let up = settle(&p, t + 112);
         assert_eq!(head(&up), 2, "{size:?}: at the top");
+        // The way back is the page as it stands, the hand folding on it as
+        // T-1884's does, SESSIONS stepping back at 80x24 (Plan frame e): no
+        // screen of the hand's sinks.
         let t = now() - T0;
         p.press(KeyCode::Esc);
-        at(&p, t);
-        let down = at(&p, t + 48);
-        assert!((2..on_page + 1).contains(&head(&down)) && down[0].contains(" HAND "), "{size:?}");
+        let mut was = 0;
+        for ms in [0, 48, 112, 179] {
+            let down = at(&p, t + ms);
+            assert!(down[0].contains("TICKET"), "{size:?} {ms}: the page at once\n{}", down.join("\n"));
+            assert!((was..=on_page).contains(&head(&down)), "{size:?} {ms}: down to its row");
+            was = head(&down);
+        }
         assert_eq!(settle(&p, t + 1000), before, "{size:?}: the page as it was");
         // A key mid-rise answers at once.
         let t = now() - T0;
@@ -1537,5 +1544,256 @@ fn a_hand_answered_on_its_way_reads_on_the_whole_screen() {
         p.press(KeyCode::Esc);
         assert!(!p.app.hand_full() && p.app.answers.sheet.is_none(), "{size:?}");
         assert_eq!(settle(&p, now() - T0), before, "{size:?}: the page as it was");
+    }
+}
+
+// ---- T-1931 fix round: Carbon's HOLD, the verifier's walk, the person ------
+
+/// B1: a click mid-rise waits out the motion (T-1931): the hand's rows are
+/// drawn a row low while the choice under the pointer is where the hand
+/// will stand, so a click on the drawn `1` sends nothing. Once it stands,
+/// a click on `1` sends it.
+#[test]
+fn a_click_mid_rise_sends_nothing_and_one_at_rest_sends_its_choice() {
+    for size in [BIG, SMALL] {
+        let b = hand(
+            "b",
+            "Pick the paper",
+            json!({"kind":"decision","why":"For the cover.","options":["Matte","Silk"]}),
+            1730973540000,
+        );
+        let texts = vec![("decision", SHIP_DETAIL, "", true)];
+        let mut p = page_of(vec![b, hand_of("decision")], texts, size);
+        p.press(KeyCode::Char('j'));
+        assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("decision".to_string()), "{size:?}");
+        let t = now() - T0;
+        p.press(KeyCode::Tab);
+        // The first frame whose hand stands one row below its rest.
+        let low = (0..180).step_by(2).find_map(|ms| {
+            let lines = at(&p, t + ms);
+            (row(&lines, "raised a hand") == 3).then_some(lines)
+        });
+        let lines = low.unwrap_or_else(|| panic!("{size:?}: no frame a row low"));
+        let (a, _) = span(&lines, "Ship now, track", "Ship now, track");
+        mouse(&mut p, MouseEventKind::Down(MouseButton::Left), a);
+        mouse(&mut p, MouseEventKind::Up(MouseButton::Left), a);
+        assert!(
+            p.writes().iter().all(|w| w["cmd"] != "send_hand_answers"),
+            "{size:?}: sent mid-rise: {:?}\n{}",
+            p.writes(),
+            lines.join("\n")
+        );
+        assert!(p.app.hand_full(), "{size:?}: still open");
+        let rest = settle(&p, t + 180);
+        let (a, _) = span(&rest, "Ship now, track", "Ship now, track");
+        mouse(&mut p, MouseEventKind::Down(MouseButton::Left), a);
+        mouse(&mut p, MouseEventKind::Up(MouseButton::Left), a);
+        let sent = p.writes().into_iter().find(|w| w["cmd"] == "send_hand_answers").expect("sent");
+        assert_eq!(sent["answers"][0]["id"], "decision", "{size:?}");
+        assert_eq!(sent["answers"][0]["text"], "Ship now, track the hint", "{size:?}");
+    }
+}
+
+/// B2: leaving the whole screen draws the page as it now stands (T-1931,
+/// Plan frame e): answered there or left with Esc and answered elsewhere,
+/// no frame of the way back has the needs-you ink or the hand's old screen.
+#[test]
+fn leaving_the_whole_screen_has_nothing_saturated_and_no_old_screen() {
+    for (size, leave) in [BIG, SMALL].into_iter().flat_map(|s| [(s, KeyCode::Char('1')), (s, KeyCode::Esc)]) {
+        let mut p = page("decision", size);
+        p.press(KeyCode::Tab);
+        whole_screen(&p);
+        p.press(leave);
+        assert!(p.app.answers.sheet.is_none() && !p.app.hand_full(), "{size:?} {leave:?}");
+        let mut done = hand_of("decision");
+        done["status"] = json!("delivered");
+        done["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
+        done["closed_ms"] = json!(1730973900000u64);
+        let mut b = snapshot(Vec::new());
+        b.ticket_mut(ulid_n(5)).unwrap().closed_hands = serde_json::from_value(json!([done])).unwrap();
+        p.refresh(b);
+        let attn = p.app.theme.attn_text().fg.unwrap();
+        let t0 = now() - T0;
+        for ms in (0..=180).step_by(16) {
+            set_clock(t0 + ms);
+            let buf = p.frame();
+            let lines = p.lines();
+            assert!(!lines[0].contains(" HAND "), "{size:?} {leave:?} {ms} ms: the old screen\n{}", lines.join("\n"));
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
+                    let cell = &buf[(x, y)];
+                    assert!(
+                        cell.fg != attn || cell.symbol().trim().is_empty(),
+                        "{size:?} {leave:?} {ms} ms: ({x},{y}) '{}' in the needs-you ink\n{}",
+                        cell.symbol(),
+                        lines.join("\n")
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// B2: the hand's screen never follows the person to another page (T-1931):
+/// Esc, Esc, `j`, Space within the 180 ms, and the page opened is drawn as
+/// it is.
+#[test]
+fn another_page_opened_mid_motion_draws_none_of_the_hand() {
+    let mut p = page("decision", BIG);
+    p.press(KeyCode::Tab);
+    let t = now() - T0;
+    whole_screen(&p);
+    set_clock(t + 180);
+    p.press(KeyCode::Esc);
+    p.frame();
+    p.press(KeyCode::Esc);
+    p.press(KeyCode::Char('j'));
+    p.press(KeyCode::Char(' '));
+    for ms in [16, 48, 96, 160] {
+        let lines = at(&p, t + 180 + ms);
+        assert!(!lines[0].contains(" HAND ") && !holds(&lines, "Gate at"), "{ms} ms\n{}", lines.join("\n"));
+    }
+}
+
+/// A step's hand with its detail and command kept, closed by `closed_by`.
+fn closed_step(closed_by: &str) -> Page {
+    let mut p = page("step", BIG);
+    let mut closed = hand_of("step");
+    closed["status"] = json!("delivered");
+    closed["closed_by"] = json!(closed_by);
+    closed["closed_ms"] = json!(1730973900000u64);
+    let mut b = snapshot(Vec::new());
+    b.ticket_mut(ulid_n(5)).unwrap().closed_hands = serde_json::from_value(json!([closed])).unwrap();
+    p.refresh(b);
+    p.app.poll_hand_texts();
+    p.frame();
+    p
+}
+
+/// B3: a hand lowered by the person or withdrawn by its agent, its detail
+/// and command kept, opens on the whole screen on `tab` to read (T-1931),
+/// never the reader: its detail and its command, nothing to send. An
+/// answered one opens as before.
+#[test]
+fn tab_on_a_lowered_or_withdrawn_hand_reads_it_on_the_whole_screen() {
+    let agent = format!("agent:{}", uuid_n(51));
+    for by in ["local", agent.as_str(), mesimon_core::person_hand::ANSWERED] {
+        let mut p = closed_step(by);
+        p.press(KeyCode::Tab);
+        assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{by}: no reader");
+        let lines = whole_screen(&p);
+        let shown = lines.join("\n");
+        assert!(holds(&lines, "─ detail") && holds(&lines, "Run in any terminal:"), "{by}\n{shown}");
+        // Its head says how it closed, as on the page.
+        let said = if by == "local" { "lowered by you" } else if by == agent { "withdrawn by" } else { "answered" };
+        assert!(lines[row(&lines, "raised a hand")].contains(said), "{by}: {said}\n{shown}");
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{by}: to read");
+        assert_eq!(sheet_walk(&mut p).last().map(String::as_str), Some(TRIAL), "{by}: the command");
+        p.press(KeyCode::Esc);
+        assert!(p.app.answers.sheet.is_none() && !p.app.hand_full(), "{by}");
+    }
+}
+
+/// B3: a hand whose lower is still on its way opens on the whole screen to
+/// read on `tab` (T-1931), as an answer on its way does.
+#[test]
+fn tab_on_a_hand_whose_lower_is_on_its_way_reads_it() {
+    let mut h = hand_of("step");
+    h["status"] = json!("queued");
+    let mut p = page_of(vec![h], vec![("step", TRY_DETAIL, TRIAL, true)], BIG);
+    p.press(KeyCode::Tab);
+    assert!(matches!(p.app.mode, crate::app::Mode::Normal), "no reader");
+    let lines = whole_screen(&p);
+    assert!(holds(&lines, "Run in any terminal:"), "{}", lines.join("\n"));
+    assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read));
+}
+
+/// B4: a drag on the whole screen copies the hand's words as written
+/// (T-1931): a path the board broke rejoins with nothing, the question and
+/// the why keep their line break, and an indented list row rejoins its
+/// item with a space; two list items stay two lines.
+#[test]
+fn a_drag_on_the_whole_screen_copies_words_as_written() {
+    let url = "https://portal.example.com/vendors/forms/submissions/quarterly/2026/spring-portfolio";
+    let ask = |why: &str| json!({"kind":"decision","why":why,"options":["Yes","No"]});
+    // A path longer than the row, broken mid-word.
+    let mut p = page_of(vec![hand("h", "Open the portal?", ask(&format!("The form: {url}")), 1730973600000)], Vec::new(), SMALL);
+    p.press(KeyCode::Tab);
+    whole_screen(&p);
+    assert_eq!(dragged(&mut p, "The form:", "rtfolio"), format!("The form: {url}"));
+    // A question that fills its row, the why on the next.
+    let q = "Ship unstable from 5f92faf2 right now, or fix the remote-held footer first?";
+    let why = "The release gate is green and stamped.";
+    let mut p = page_of(vec![hand("h", q, ask(why), 1730973600000)], Vec::new(), SMALL);
+    p.press(KeyCode::Tab);
+    whole_screen(&p);
+    assert_eq!(dragged(&mut p, "Ship unstable", "and stamped."), format!("{q}\n{why}"));
+    // A list item wrapped under its number, and the item after it.
+    let mut p = page_of(vec![super::hand_detail::uploaded()], Vec::new(), SMALL);
+    p.press(KeyCode::Tab);
+    whole_screen(&p);
+    assert_eq!(
+        dragged(&mut p, "1. Release Desk", "2. If it shows"),
+        "1. Release Desk › Fernlight › Previews › Desktop: wait for build 5120 to finish processing. If the store e-mails a problem, tell me what it says.\n2. If it shows Missing Signature: Manage › no unsigned plugins at all ›"
+    );
+}
+
+/// The verifier's walk: an answered hand on the whole screen offers `c copy
+/// your answer` (Plan frame d), and `c` copies it.
+#[test]
+fn c_copies_your_answer_on_a_hand_opened_to_read() {
+    for size in [BIG, SMALL] {
+        let mut p = answered(page("decision", size), "decision");
+        p.press(KeyCode::Tab);
+        let lines = whole_screen(&p);
+        let foot = lines.last().unwrap();
+        assert!(foot.contains("c copy your answer") && foot.contains("esc close"), "{size:?}: {foot}");
+        let before = crate::clipboard::COPIED.with(|c| c.borrow().len());
+        p.press(KeyCode::Char('c'));
+        let copied = crate::clipboard::COPIED.with(|c| c.borrow().get(before).cloned());
+        assert_eq!(copied.as_deref(), Some("Ship now, track the hint"), "{size:?}");
+        assert!(p.app.answers.sheet.is_some() && p.app.hand_full(), "{size:?}: still open");
+    }
+}
+
+/// The verifier's walk: `?` on the whole screen shows the keys, as the
+/// footer offers, and in place too.
+#[test]
+fn question_mark_shows_the_keys_on_the_whole_screen_and_in_place() {
+    for full in [true, false] {
+        let mut p = page("decision", BIG);
+        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        settle(&p, now() - T0);
+        p.press(KeyCode::Char('?'));
+        assert!(p.app.help, "full {full}: the keys\n{}", p.lines().join("\n"));
+        p.press(KeyCode::Esc);
+        assert!(!p.app.help && p.app.answers.sheet.is_some(), "full {full}: Esc shuts the keys alone");
+        // Neighbour: in the answer field `?` is a character.
+        let mut p = page("step", BIG);
+        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        settle(&p, now() - T0);
+        p.press(KeyCode::Down);
+        p.press(KeyCode::Enter);
+        p.press(KeyCode::Char('?'));
+        let s = p.app.answers.sheet.as_ref().expect("open");
+        assert!(!p.app.help && s.field.as_str() == "?", "full {full}: typed\n{}", p.lines().join("\n"));
+    }
+}
+
+/// The person's note: the blank row above the answer rows wears no bar,
+/// on the whole screen and in place; the bar starts on the first answer
+/// row, and the head keeps its own.
+#[test]
+fn the_row_above_the_answers_wears_no_bar() {
+    for (size, full) in [(BIG, true), (SMALL, true), (BIG, false), (SMALL, false)] {
+        let mut p = page("decision", size);
+        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        let lines = settle(&p, now() - T0);
+        let first = row(&lines, "❯ 1  Ship now");
+        let shown = lines.join("\n");
+        assert!(lines[first].trim_start().starts_with('▎'), "{size:?} {full}\n{shown}");
+        assert!(!lines[first - 1].contains('▎'), "{size:?} {full}: a bar above the answers\n{shown}");
+        assert_eq!(lines[first - 1].trim(), "", "{size:?} {full}: a blank row\n{shown}");
+        assert!(lines[row(&lines, "raised a hand")].contains('▎'), "{size:?} {full}: the head's bar");
     }
 }

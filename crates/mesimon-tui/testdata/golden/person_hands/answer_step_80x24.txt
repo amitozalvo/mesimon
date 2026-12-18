@@ -12,7 +12,7 @@
  ▎ Approve the proof on the printer’s site
  ▎ They print once it is approved.
  ▎ https://example.com/proofs/winter
- ▎
+
  ▎ ❯ I’ve done it                                                       n note
  ▎   Reply…  write agy an answer
  ▎

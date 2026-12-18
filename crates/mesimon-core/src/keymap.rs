@@ -1803,6 +1803,9 @@ pub struct Ctx {
     /// The open hand is an answered one, opened to read (T-1884): it has no
     /// rows to choose or send.
     pub answer_reading: bool,
+    /// The hand opened to read holds the person's answer: `c` copies it
+    /// (T-1931).
+    pub answer_said: bool,
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
@@ -8694,8 +8697,8 @@ static ANSWER: &[Binding] = &[
         keys: &[Key::Char('c')],
         verb: Verb::AnswerCopy,
         show: "c",
-        hint: |_| "copy",
-        avail: |c| c.answer_stale,
+        hint: |c| if c.answer_said { "copy your answer" } else { "copy" },
+        avail: |c| c.answer_stale || c.answer_said,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,

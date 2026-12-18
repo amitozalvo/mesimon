@@ -1342,11 +1342,14 @@ fn the_open_hand_is_one_structure_under_its_head_and_the_rail_stays() {
     let (_, head) = spot_of(&lines, "▎ ! agy raised a hand");
     let (_, choice) = spot_of(&lines, &format!("1  {MATTE}"));
     let (_, foot) = spot_of(&lines, "Clarify…");
+    // Every row wears the bar but the gap above the answer rows, blank
+    // (the person's note, T-1931).
+    let preview = rail_heading_x(&lines).saturating_sub(1) as usize;
     for y in head..=foot {
-        assert!(
-            lines[y as usize].trim_start().starts_with('▎'),
-            "row {y} wears the bar: {lines:#?}"
-        );
+        let row: String = lines[y as usize].chars().take(preview).collect();
+        let row = row.trim();
+        let gap = y == choice - 1;
+        assert!(if gap { row.is_empty() } else { row.starts_with('▎') }, "row {y}: {lines:#?}");
     }
     assert!(choice > head && foot > choice);
     let (qx, qy) = spot_of(&lines, PAPER);
@@ -1625,7 +1628,7 @@ fn a_height_only_resize_reflows_a_short_hand_to_the_live_pane() {
 /// The paper ask's agent with a conversation long enough to scroll, its
 /// raise early, `extra` more replies after it. `name` is the caller's own:
 /// `write_transcript`'s directory is per process, and tests run in parallel.
-fn long_board(name: &str, extra: usize) -> Board {
+pub(super) fn long_board(name: &str, extra: usize) -> Board {
     let mut lines = vec![agy_call(0, T1, PAPER)];
     for i in 0..30 + extra {
         lines.push(json!({"step_index":i + 1,"source":"MODEL","type":"PLANNER_RESPONSE",
