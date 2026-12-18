@@ -609,7 +609,21 @@ export function revealHand(owner, id, pillShown) {
     target.questionTop = row.querySelector(".chat-hand-body").getBoundingClientRect().top - origin;
     target.answerBottom = answer.getBoundingClientRect().bottom - origin;
   }
-  const top = revealTop(target, usableHeight, offset, max, pillShown);
+  let top = revealTop(target, usableHeight, offset, max, pillShown);
+  if (phoneMedia()?.matches && row.querySelector) {
+    const q = row.querySelector(".chat-hand-body");
+    const first = row.querySelector('label.decision-radio:not(:has(:disabled)), textarea:not(:disabled), button:not(:disabled):not(.hand-more):not([data-press="copy-command"])');
+    if (q && first) {
+      const base = top ?? offset, delta = base - offset;
+      const qTop = q.getBoundingClientRect().top - origin - delta;
+      const fBot = first.getBoundingClientRect().bottom - origin - delta;
+      if (fBot > usableHeight || qTop < 0) {
+        const want = fBot - qTop + 4 <= usableHeight ? qTop - 2 : fBot - usableHeight + 2;
+        const next = Math.round(Math.max(0, Math.min(max, base + want)));
+        top = next === offset ? null : next;
+      }
+    }
+  }
   if (top == null) return { row, top: null };
   owner.move(top);
   return { row, top: node.scrollTop };
@@ -834,13 +848,14 @@ function useHandText(store, ticket, hand, want) {
   const key = ticket && hand?.id ? `${store.active?.pin?.board || ""}/${ticket.hand_board || ""}/${ticket.id}/${hand.id}@${rev}` : "";
   const [, bump] = useState(0);
   const conn = ticket && (store.decisionConnection(ticket) || store.via?.(ticket.id));
+  const gen = conn?.generation ?? 0;
   const ready = !!(want && key && hand?.has_detail && store.live && conn?.online && !conn.nowhere && conn.features?.includes("hand_text_v1"));
   useLayoutEffect(() => {
     if (!ready) return;
     const cached = HAND_TEXTS.get(key);
-    if (cached?.done || cached?.conn === conn) return;
+    if (cached?.done || (cached?.conn === conn && cached?.gen === gen)) return;
     if (HAND_TEXTS.size > 128) HAND_TEXTS.delete(HAND_TEXTS.keys().next().value);
-    HAND_TEXTS.set(key, { conn, done: false });
+    HAND_TEXTS.set(key, { conn, gen, done: false });
     const sent = conn.request({ op: "hand_text", ticket: ticket.id, hand: hand.id, revision: rev }, (reply) => {
       if (reply?.result === "hand_text" && reply.hand === hand.id && reply.revision === rev)
         HAND_TEXTS.set(key, { done: true, data: reply });
@@ -848,7 +863,7 @@ function useHandText(store, ticket, hand, want) {
       bump((n) => n + 1);
     });
     if (sent == null) HAND_TEXTS.delete(key);
-  }, [ready, key, conn]);
+  }, [ready, key, conn, gen]);
   return hand?.has_detail && key ? HAND_TEXTS.get(key)?.data : undefined;
 }
 
@@ -900,7 +915,7 @@ function Hand({ row, provider, store, ticket, target, rk }) {
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
     ${phone && closedText && html`<div class="hand-receipt"><span>Closed</span><p class="chat-hand-closed">${closedText}${row.closedMs != null &&
       html` · <${Stamp} ms=${row.closedMs} />`}</p></div>`}
-    ${!phone && lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button data-press="lower" type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
+    ${!phone && lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button data-press="lower" type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id") || !!store.handDraft(ticket, hand)?.lowering}
       onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
     ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} questionShown=${row.questionShown} phone=${phone} lowers=${lowers} />`}
     ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
@@ -961,10 +976,11 @@ export function TicketHands({ store, ticket }) {
 export function handDraftContent(draft) {
   if (!draft?.detail) return;
   const mode = draft.mode === "edit" ? draft.detail.original?.kind : draft.mode;
+  const note = draft.note?.trim() ? draft.note : undefined;
   if (mode === "answer" && draft.handKind === "decision") {
-    if (draft.choice) return { text: draft.choice, note: draft.note };
-  } else if (mode === "done" && draft.report) {
-    return { text: "I’ve done it", note: draft.note };
+    if (draft.choice || note) return { ...(draft.choice && { text: draft.choice }), ...(note && { note }) };
+  } else if (mode === "done") {
+    if (draft.report || note) return { ...(draft.report && { text: "I’ve done it" }), ...(note && { note }) };
   } else if (draft.words?.[mode]) {
     return { text: draft.words[mode] };
   }
@@ -1004,17 +1020,31 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     if (!phone || !connected || !can || review || current) return;
     const conn = store.decisionConnection(ticket);
     const d = conn && store.handDraft(ticket, hand, true);
-    const stamp = `${rev}:${conn?.generation ?? 0}`;
-    if (!d || d.loading || d.pending || d.error || d.autoRead === stamp || (d.open && d.detail)) return;
+    const stamp = `${rev}:::${conn?.generation ?? 0}`;
+    if (!d || (d.loading && d.loadingStamp === stamp) || d.pending || d.error || d.autoRead === stamp || (d.open && d.detail)) return;
     d.loading = true;
+    d.loadingStamp = stamp;
     d.autoRead = stamp;
+    const req = (d.readSeq = (d.readSeq || 0) + 1);
     const id = conn.request({ op: "hand_detail", ticket: ticket.id, hand: hand.id }, (reply) => {
+      if (d.readSeq !== req) return;
       d.loading = false;
       if (conn !== store.decisionConnection(ticket)) return;
-      if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === rev && !reply.review) {
-        Object.assign(d, { detail: reply, mode: d.open && d.mode && actions.includes(d.mode) ? d.mode : actions[0],
-          handKind: hand.kind, error: "", choice: d.open ? d.choice || "" : "", note: d.open ? d.note || "" : "",
-          words: d.open ? d.words || {} : {}, report: false, operation: undefined });
+      const now = store.liveHand?.(ticket, hand.id) || hand;
+      const nowRev = now.revision ?? 0;
+      if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === rev && nowRev === rev && !reply.review) {
+        if (d.detail && d.detail.revision !== rev) d.previousDraft = handDraftContent(d) || d.previousDraft;
+        const liveActions = store.handActions(ticket, now);
+        const sameRev = d.open && d.detail?.revision === rev;
+        const wanted = d.nextMode || (d.open && d.mode);
+        delete d.nextMode;
+        Object.assign(d, { detail: reply, mode: wanted && liveActions.includes(wanted) ? wanted : liveActions[0],
+          handKind: now.kind, error: "", choice: sameRev ? d.choice || "" : "", note: sameRev ? d.note || "" : "",
+          noteOpen: sameRev ? !!d.noteOpen : false, words: d.open && (!d.detail || sameRev) ? d.words || {} : {}, report: false, operation: undefined });
+      } else if (nowRev !== rev) {
+        delete d.autoRead;
+      } else {
+        d.error = reply.message || "Could not read the hand.";
       }
       store.emit();
     });
@@ -1064,7 +1094,8 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   const change = (option) => {
     const d = ensureDraft();
     if (!d || d.choice === option) return;
-    Object.assign(d, { open: true, choice: option, note: "", operation: undefined, error: "" });
+    const hadChoice = !!d.choice;
+    Object.assign(d, { open: true, choice: option, ...(hadChoice && { note: "" }), operation: undefined, error: "" });
     if (phone && store.entry) store.entry.handAt = store.entry.handTarget = hand.id;
     store.emit();
   };
@@ -1072,6 +1103,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     if (!draft) return;
     draft.open = false;
     draft.noteOpen = false;
+    draft.error = "";
     store.emit();
     requestAnimationFrame(() => answer.current?.focus({ preventScroll: true }));
   };
@@ -1080,15 +1112,16 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     const target = nextMode || actions[0];
     if (d && (target === "clarify" || target === "edit" || (target === "answer" && hand.kind !== "decision")))
       d.wantFocus = target;
-    if (phone && current && d && !review) {
+    if (phone && d && !review && (current || (d.loading && d.loadingStamp?.startsWith(`${rev}:::`)))) {
       if (d.mode !== target) d.error = "";
-      d.mode = target;
+      if (!current && d.detail) d.nextMode = target;
+      else d.mode = target;
       d.open = true;
       if (store.entry) store.entry.handAt = hand.id;
       store.emit();
       return;
     }
-    store.openDecision(ticket, hand, nextMode);
+    store.openDecision(ticket, hand, target);
   };
   const openNote = () => {
     const d = ensureDraft();
@@ -1166,11 +1199,11 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     ${!can && !hand.setup && hand.waits && !reviewStatus && hand.action !== "lower" && html`<p class="hand-status">
       ${noAsker ? handStatus.asker_unavailable : "Answer on the board"}</p>`}
     ${proposalControls && html`<${ProposalOutcomeActions} store=${store} ticket=${ticket} hand=${hand} />`}
-    ${draft?.open && held && html`<div class="hand-receipt">
-      <span>Your draft</span><p class="hand-words">${held.text}</p>${held.note && html`<p>${held.note}</p>`}${!open && close}</div>`}
+    ${(draft?.open || (phone && held)) && held && html`<div class="hand-receipt">
+      <span>Your draft</span>${held.text && html`<p class="hand-words" dir="auto">${held.text}</p>`}${held.note && html`<p dir="auto">${held.note}</p>`}${!open && close}</div>`}
     ${phone && !open && (lowers || can) && html`<${HandBody} why=${whyText} detail=${detailText} />`}
     ${phone && !open && (lowers || can) && html`<div class="hand-actions">
-      ${lowers && html`<button type="button" class="btn chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
+      ${lowers && html`<button type="button" class="btn chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id") || !!store.handDraft(ticket, hand)?.lowering}
         data-press="lower" onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
       ${can && html`<button type="button" class=${review ? "btn" : "btn btn-quiet"} ref=${answer} data-press=${actions[0] === "clarify" && !review ? "clarify" : "open"}
         onClick=${() => openMode()}>${openerLabel}</button>`}
@@ -1184,9 +1217,10 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
         if (e.target.closest("button, .decision-radio")) e.preventDefault();
       }} onFocusIn=${resumeAnswer} onInput=${resumeAnswer} onKeyDown=${e => {
         const t = e.target;
-        if (t?.tagName === "TEXTAREA" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Home" || e.key === "End")) {
+        if (phone && t?.tagName === "TEXTAREA" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Home" || e.key === "End")) {
           e.preventDefault();
-          const at = e.key === "End" ? t.value.length : 0;
+          const v = t.value, pos = t.selectionEnd ?? 0;
+          const at = e.key === "Home" ? v.lastIndexOf("\n", pos - 1) + 1 : (v.indexOf("\n", pos) + 1 || v.length + 1) - 1;
           t.setSelectionRange(at, at);
           return;
         }
@@ -1263,8 +1297,8 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
       ${current && draft?.pending && detail.target && mode !== "clarify" && html`<p class="hand-status" role="status">Checking the forge target…</p>`}
       ${(draft?.loading || draft?.error || (detail && !current)) && html`<p class="hand-status" role="status">${draft?.error || (draft?.loading ? "Reading the hand…" : "The hand changed. Open it again.")}</p>`}
       ${phone
-        ? !current && detail && html`<div class="hand-actions">${button("See the new ask", () => openMode(), "btn", false, "reopen")}${review && close}</div>`
-        : (!current || decision || report) && html`<div class="hand-actions">${current && clarify}${detail && !current && button("See the new ask", () => openMode(), "btn btn-quiet", false, "reopen")}${close}</div>`}
+        ? !current && !draft?.loading && (detail || draft?.error) && html`<div class="hand-actions">${button(detail ? "See the new ask" : "Try again", () => openMode(detail ? undefined : activeMode), "btn", false, detail ? "reopen" : "retry")}${(review || !autoOpen) && close}</div>`
+        : (!current || decision || report) && html`<div class="hand-actions">${current && clarify}${!current && !draft?.loading && (detail || draft?.error) && button(detail ? "See the new ask" : "Try again", () => openMode(detail ? undefined : activeMode), "btn btn-quiet", false, detail ? "reopen" : "retry")}${close}</div>`}
     </section>`}`;
 }
 
@@ -1367,9 +1401,12 @@ export function anchorsOf(node, pin) {
   const box = node.getBoundingClientRect();
   const out = [];
   const at = (el) => ({ key: el.dataset.rowKey, edge: el.getBoundingClientRect().top - box.bottom });
-  if (pin) {
-    const row = [...rowsOf(node)].find((el) => el.dataset.hand === pin && el.dataset.rowKey);
-    if (row) out.push({ ...at(row), pin: true });
+  const active = typeof document !== "undefined" && document.activeElement;
+  const focused = active && node.contains?.(active) ? active.closest?.(".decision-open")?.closest?.("[data-hand]")?.dataset.hand : undefined;
+  const pinId = focused || pin;
+  if (pinId) {
+    const row = [...rowsOf(node)].find((el) => el.dataset.hand === pinId && el.dataset.rowKey);
+    if (row) out.push({ ...at(row), pin: pinId === pin });
   }
   // The rows stand in order down the box: the first in view is found by
   // halves, so a long conversation reads a few rows per scroll. Only rows
@@ -1684,7 +1721,8 @@ export class ChatViewport {
   layout(sample, { reopen = false, includeStep = false, reveal } = {}) {
     const { node, entry, store } = this;
     if (!entry || entry !== store.entry || !node.getClientRects().length) return;
-    if (entry.editorOpened) {
+    const wasOpened = entry.editorOpened;
+    if (wasOpened) {
       entry.editorOpened = false;
       this.released = false;
     } else if (!reopen) this.reconcile(sample);
@@ -1695,6 +1733,13 @@ export class ChatViewport {
       this.protectCaret = false;
       this.gesture = false;
       this.readingStart = false;
+    }
+    if (!jumped && !reveal && !wasOpened && !reopen && !this.released) {
+      const active = node.ownerDocument?.activeElement?.closest(".decision-open");
+      const saved = active && node.contains(active) && entry.chatPlace?.key === this.key ? entry.chatPlace : null;
+      if (saved?.anchors && chatBox(node).screenHeight === saved.screenHeight) {
+        restoreAnchor(this, saved.anchors, saved.bottom + (globalThis.visualViewport?.offsetTop || 0) - saved.offset);
+      }
     }
     let save = true;
     if (jumped) {

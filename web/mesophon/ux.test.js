@@ -708,9 +708,16 @@ function fixture() {
           }
           // A crown's setup proposal (T-1573 S4): read, never applied.
           if (request.op === "review_hand") {
+            (state.reviewReads ||= []).push(request.hand);
+            if (state.refuseReview?.[request.hand]) {
+              answer({ result: "rejected", message: state.refuseReview[request.hand] });
+              return;
+            }
             const hand = state.tickets[0].person_hands.find(h => h.id === request.hand);
-            answer({ result: "hand_detail", hand: hand.id, revision: hand.revision, review: hand.review,
+            const reply = () => answer({ result: "hand_detail", hand: hand.id, revision: hand.revision, review: hand.review,
               options: [], ...state.reviewDetails });
+            if (state.holdReview?.[request.hand]) (state.heldReviews ||= {})[request.hand] = reply;
+            else reply();
           }
           if (request.op === "reply_hand") {
             (state.handWrites ||= []).push(request);
@@ -727,19 +734,45 @@ function fixture() {
           }
           if (request.op === "hand_detail") {
             (state.detailReads ||= []).push(request.hand);
-            const hand=state.tickets.find(t=>t.id===request.ticket)?.person_hands.find(h=>h.id===request.hand);
-            if (request.hand_answers_v2 && state.handDetails) {
-              const detail = state.handDetails[hand.id];
-              answer(hand.actions?.length && detail
-                ? {result:"hand_detail",hand:hand.id,revision:hand.revision ?? 0,options:[],...detail}
-                : {result:"hand_state",summary:hand});
+            if (state.refuseHandDetails?.[request.hand]) {
+              answer({ result: "rejected", message: state.refuseHandDetails[request.hand] });
               return;
             }
-            answer({result:"hand_detail",hand:hand.id,revision:hand.revision,options:state.decisionOptions,
-              recommend:state.decisionOptions[0],why:"QA adds a second reader."});
+            const hand=state.tickets.find(t=>t.id===request.ticket)?.person_hands.find(h=>h.id===request.hand);
+            const sendDetail = (revOverride) => {
+              const revAt = revOverride ?? (hand.revision ?? 0);
+              if (request.hand_answers_v2 && state.handDetails) {
+                const detail = state.handDetails[hand.id];
+                answer(hand.actions?.length && detail
+                  ? {result:"hand_detail",hand:hand.id,revision:revAt,options:[],...detail}
+                  : {result:"hand_state",summary:hand});
+                return;
+              }
+              answer({result:"hand_detail",hand:hand.id,revision:revOverride ?? hand.revision,options:state.decisionOptions,
+                recommend:state.decisionOptions[0],why:"QA adds a second reader."});
+            };
+            if (state.holdHandDetails?.[request.hand]) {
+              const capturedRev = hand?.revision ?? 0;
+              ((state.heldHandDetails ||= {})[request.hand] ||= []).push(( payload ) => {
+                if (payload) answer(payload);
+                else sendDetail(capturedRev);
+              });
+              return;
+            }
+            sendDetail();
           }
           if (request.op === "hand_text") {
             (state.textReads ||= []).push(request);
+            if (state.holdHandTexts?.[request.hand]) {
+              ((state.heldHandTexts ||= {})[request.hand] ||= []).push(() => {
+                const hand = state.tickets.find(t => t.id === request.ticket)?.person_hands?.find(h => h.id === request.hand);
+                const text = hand && state.handTexts?.[hand.id];
+                if (!hand || !text) answer({ result: "rejected", message: "Hand unavailable" });
+                else answer({ result: "hand_text", hand: hand.id, revision: hand.revision ?? 0, why: text.why || "",
+                  detail: text.detail || "", command: text.command || "", detail_bytes: text.detail_bytes || 0, kept: text.kept !== false });
+              });
+              return;
+            }
             const hand = state.tickets.find(t => t.id === request.ticket)?.person_hands?.find(h => h.id === request.hand);
             const text = hand && state.handTexts?.[hand.id];
             if (!hand || !text) answer({ result: "rejected", message: "Hand unavailable" });
@@ -15698,7 +15731,8 @@ async function handKeysFlow(browser, engineName, size, viewport) {
         tierWrapped: tierR.top >= modeR.bottom - 1,
       };
     });
-    // Keyboard up at 320x568 with visualViewport = 280 px: type "Hello", tap single #hand-chip -> Answer stays 100% exposed.
+    // Keyboard up at 320x568 with visualViewport = 280 px: type "Hello", tap single #hand-chip ->
+    // without scrolling, in one frame, question and usable first response target are visible and hit-owned, with Hello kept.
     await page.locator("#prompt").fill("Hello");
     await page.locator("#prompt").focus();
     await setVisual(320, 568, 280);
@@ -15719,27 +15753,23 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await chatFits();
     await chip.tap();
     await page.waitForTimeout(120);
-    const probeAnswer = () =>
+    const probeFirstTarget = () =>
       page.evaluate(() => {
         const chipEl = document.querySelector("#hand-chip");
-        const cr = chipEl.getBoundingClientRect();
-        const chipHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+        const cr = chipEl?.getBoundingClientRect();
+        const chipShown = !!cr && cr.width > 0 && cr.height > 0 && getComputedStyle(chipEl).visibility !== "hidden";
+        const chipHit = chipShown ? document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2) : null;
         const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
         const chatTop = Math.max(tabs.bottom, document.querySelector("#chat").getBoundingClientRect().top);
         const comp = document.querySelector(".composer-area").getBoundingClientRect();
-        const chat = document.querySelector("#chat");
-        const q = document.querySelector('#chat [data-hand="h-lane"] .chat-hand-body').getBoundingClientRect();
-        const questionVisible = q.bottom > chatTop + 4 && q.top < comp.top;
-        const ans = document.querySelector('#chat [data-hand="h-lane"] [data-press="send"]');
-        const wasTop = chat.scrollTop;
-        const ar0 = ans.getBoundingClientRect();
-        if (ar0.bottom > comp.top || ar0.top < chatTop)
-          chat.scrollTop += ar0.top - (chatTop + 6);
-        const ar = ans.getBoundingClientRect();
-        const hitMid = document.elementFromPoint(ar.left + ar.width / 2, ar.top + ar.height / 2);
-        const hitTop = document.elementFromPoint(ar.left + ar.width / 2, ar.top + 3);
-        const hitBot = document.elementFromPoint(ar.left + ar.width / 2, ar.bottom - 3);
-        chat.scrollTop = wasTop;
+        const row = document.querySelector('#chat [data-hand="h-lane"]');
+        const q = row.querySelector(".chat-hand-body").getBoundingClientRect();
+        const questionVisible = q.top >= chatTop - 1 && q.bottom <= comp.top + 1 && q.bottom - q.top >= 18;
+        const target = row.querySelector('label.decision-radio:not(:has(:disabled)), textarea:not(:disabled), button:not(:disabled):not(.hand-more):not([data-press="copy-command"])');
+        const tr = target.getBoundingClientRect();
+        const hitMid = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
+        const hitTop = document.elementFromPoint(tr.left + tr.width / 2, tr.top + 3);
+        const hitBot = document.elementFromPoint(tr.left + tr.width / 2, tr.bottom - 3);
         const barSmall = [...document.querySelectorAll(".composer-bar button, .composer-bar select")]
           .filter((n) => n.getClientRects().length)
           .filter((n) => {
@@ -15748,20 +15778,20 @@ async function handKeysFlow(browser, engineName, size, viewport) {
           })
           .map((n) => `${n.id || n.className}(${Math.round(n.getBoundingClientRect().width)}x${Math.round(n.getBoundingClientRect().height)})`);
         return {
-          chipW: Math.round(cr.width * 10) / 10,
-          chipH: Math.round(cr.height * 10) / 10,
-          chipOwned: chipEl.contains(chipHit),
+          chipW: cr ? Math.round(cr.width * 10) / 10 : 0,
+          chipH: cr ? Math.round(cr.height * 10) / 10 : 0,
+          chipOwned: chipShown ? chipEl.contains(chipHit) : false,
           barSmall,
-          exposedH: Math.round((Math.min(ar.bottom, comp.top) - Math.max(ar.top, chatTop)) * 10) / 10,
+          exposedH: Math.round((Math.min(tr.bottom, comp.top) - Math.max(tr.top, chatTop)) * 10) / 10,
           questionVisible,
-          ownsMid: ans.contains(hitMid),
-          ownsTop: ans.contains(hitTop),
-          ownsBot: ans.contains(hitBot),
+          ownsMid: target.contains(hitMid),
+          ownsTop: target.contains(hitTop),
+          ownsBot: target.contains(hitBot),
           midOwner: hitMid?.id || hitMid?.className || "none",
           draft: document.querySelector("#prompt").value,
         };
       });
-    const kb280 = await probeAnswer();
+    const kb280 = await probeFirstTarget();
     await page.screenshot({ path: path.join(output, `${engineName}-hand-keys-stop-320.png`), clip: { x: 0, y: 0, width: 320, height: 280 } });
     assert(kb280.chipW >= 44 && kb280.chipH >= 44 && kb280.chipOwned, `single #hand-chip >= 44x44 and hit-owned: ${JSON.stringify(kb280)}`);
     assert.deepEqual(kb280.barSmall, [], `320x280 keyboard-up composer-bar controls >= 44x44: ${JSON.stringify(kb280)}`);
@@ -15785,7 +15815,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await checkStop();
     await page.locator("#prompt").fill("Hello\nA second line\nA third line");
     await checkStop();
-    const multiline = await probeAnswer();
+    const multiline = await probeFirstTarget();
     assert(multiline.exposedH >= 44 && multiline.ownsMid && multiline.ownsTop && multiline.ownsBot && multiline.questionVisible,
       `a multiline draft leaves Answer exposed: ${JSON.stringify(multiline)}`);
     await page.locator("#prompt").fill("");
@@ -15796,31 +15826,57 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await page.locator("#prompt").fill("Hello");
     assert(
       kb280.exposedH >= 44 && kb280.ownsMid && kb280.ownsTop && kb280.ownsBot && kb280.questionVisible && kb280.draft === "Hello",
-      `320x280 keyboard-up Answer and question fully reachable: ${JSON.stringify(kb280)}`,
+      `320x280 keyboard-up question and first response target reachable without scrolling: ${JSON.stringify(kb280)}`,
     );
     assert.deepEqual(
       barDown,
       { mainSize: [true, true], promptSize: [true, true], barOwnsLast4: true, last4Owner: barDown.last4Owner, promptOwnsTop: true, tierWrapped: true },
       `320x568 keyboard-down hand-bar & prompt ownership: ${JSON.stringify(barDown)}`,
     );
-    // Wider keyboard-up neighbour: 393x851 with 440 px visible.
+    // Wider keyboard-up neighbour: 393x851 with 440 px visible, sampled after tapping #hand-chip without scrolling.
     await page.setViewportSize({ width: 393, height: 851 });
     await setVisual(393, 851, 440);
     await page.waitForTimeout(100);
-    const kb440 = await probeAnswer();
+    await chip.tap();
+    await page.waitForTimeout(100);
+    const kb440 = await probeFirstTarget();
     await chatFits();
     await checkStop();
-    assert(kb440.exposedH >= 44 && kb440.ownsMid && kb440.ownsTop && kb440.ownsBot, `393x440 neighbour Answer reachable: ${JSON.stringify(kb440)}`);
-    // Dismissed-keyboard neighbour at 320x568.
+    assert(
+      kb440.exposedH >= 44 && kb440.ownsMid && kb440.ownsTop && kb440.ownsBot && kb440.questionVisible && kb440.draft === "Hello",
+      `393x440 neighbour question and first response target reachable without scrolling: ${JSON.stringify(kb440)}`,
+    );
+    // Dismissed-keyboard neighbour at 320x568, sampled without scrolling, then manual scrolling tested separately.
     await page.setViewportSize({ width: 320, height: 568 });
     await page.evaluate(() => document.activeElement?.blur());
     await setVisual(320, 568, 568);
     await until(page, () => document.documentElement.dataset.keyboard !== "up");
+    await page.locator("#hand-bar-main").tap();
     await page.waitForTimeout(100);
     await chatFits();
-    const kbDown = await probeAnswer();
-    assert(kbDown.exposedH >= 44 && kbDown.ownsMid && kbDown.ownsTop && kbDown.ownsBot && kbDown.questionVisible && kbDown.draft === "Hello", `320x568 keyboard-dismissed Send answer reachable: ${JSON.stringify(kbDown)}`);
+    const kbDown = await probeFirstTarget();
+    assert(
+      kbDown.exposedH >= 44 && kbDown.ownsMid && kbDown.ownsTop && kbDown.ownsBot && kbDown.questionVisible && kbDown.draft === "Hello",
+      `320x568 keyboard-dismissed question and first response target reachable without scrolling: ${JSON.stringify(kbDown)}`,
+    );
     await checkStop();
+    // Separate manual scroll check: scrolling #chat reaches Send answer cleanly while keeping "Hello" in #prompt.
+    const manualSend = await page.evaluate(() => {
+      const chat = document.querySelector("#chat");
+      const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
+      const chatTop = Math.max(tabs.bottom, chat.getBoundingClientRect().top);
+      const comp = document.querySelector(".composer-area").getBoundingClientRect();
+      const send = document.querySelector('#chat [data-hand="h-lane"] [data-press="send"]');
+      chat.scrollTop = chat.scrollHeight;
+      const sr = send.getBoundingClientRect();
+      const hit = document.elementFromPoint(sr.left + sr.width / 2, sr.top + sr.height / 2);
+      return {
+        exposedH: Math.round((Math.min(sr.bottom, comp.top) - Math.max(sr.top, chatTop)) * 10) / 10,
+        owned: send.contains(hit),
+        draft: document.querySelector("#prompt").value,
+      };
+    });
+    assert(manualSend.exposedH >= 44 && manualSend.owned && manualSend.draft === "Hello", `manual scroll reaches Send answer with Hello kept: ${JSON.stringify(manualSend)}`);
     // Slice 5 & T-1905 on phone: open hand is a raised card without an Answer opener, and tapping Clarify… puts the cursor in the question field.
     await page.setViewportSize({ width: 393, height: 851 });
     await setVisual(393, 851, 851);
@@ -17574,7 +17630,7 @@ async function splitPressWalk(context, engine, size) {
       const send = lane.getByRole("button", { name: "Send answer", exact: true });
       if (how === "edge") {
         const b = await box(page, "Send answer");
-        const q = { x: b.x + b.width / 2, y: b.y + b.height + 2 };
+        const q = { x: b.x + b.width / 2, y: b.y + b.height + 4 };
         assert.notEqual(await at(page, q), "Send answer", `${where}: the contact's centre is off Send`);
         const cdp = await cdpOf(page);
         await page.waitForTimeout(510); // a deliberate press, on what has sat
@@ -18048,10 +18104,9 @@ async function handFadeWalk(context, engine, size) {
           const el = document.querySelector(selector), r = el.getBoundingClientRect();
           const pill = document.querySelector("#latest").getBoundingClientRect();
           const box = document.querySelector("#chat").getBoundingClientRect();
-          const padX = r.width >= 120 ? 22 : 4;
           return sliceOf === "above-pill"
-            ? { x: Math.ceil(r.left + padX), y: Math.ceil(Math.max(r.top + 2, box.bottom - 70)),
-                width: Math.floor(r.width - padX * 2), height: Math.floor(Math.min(r.bottom, pill.top - 3) - Math.ceil(Math.max(r.top + 2, box.bottom - 70))) }
+            ? { x: Math.ceil(r.left + 4), y: Math.ceil(Math.max(r.top + 2, box.bottom - 70)),
+                width: Math.floor(r.width - 8), height: Math.floor(Math.min(r.bottom, pill.top - 3) - Math.ceil(Math.max(r.top + 2, box.bottom - 70))) }
             : sliceOf === "left-of-pill"
               ? { x: Math.ceil(r.left + 3), y: Math.ceil(Math.max(r.top + 3, box.bottom - 46)),
                   width: Math.floor(Math.min(r.right - 3, pill.left - 50) - Math.ceil(r.left + 3)),
@@ -18075,7 +18130,7 @@ async function handFadeWalk(context, engine, size) {
         await settle();
         await settle();
         assert(inBand >= 4.5, `${where} (${what}): contrast ${inBand.toFixed(2)}:1 >= 4.5:1`);
-        const tol = sliceOf === "above-pill" ? Math.max(0.45, noMask * 0.06) : 0.25;
+        const tol = sliceOf === "above-pill" ? 0.45 : 0.25;
         assert(Math.abs(inBand - noMask) < tol, `${where} (${what}): contrast ${inBand.toFixed(2)}:1 matches no-mask ${noMask.toFixed(2)}:1`);
       };
 
@@ -18203,11 +18258,11 @@ async function handFadeWalk(context, engine, size) {
       await assertUnmaskedContrast("note field with page waiting", noteSel, "left-of-pill");
 
       // (c) Send in the band with a page waiting, its glyphs uncovered above `#latest`.
-      await chat.evaluate((n, [sel, phone]) => {
+      await chat.evaluate((n, sel) => {
         const s = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
-        n.scrollTop = Math.round(n.scrollTop + s.bottom - (box.bottom - (phone ? 39 : 44)));
+        n.scrollTop = Math.round(n.scrollTop + s.bottom - (box.bottom - 44));
         n.dispatchEvent(new WheelEvent("wheel"));
-      }, [sendSel, size === "phone"]);
+      }, sendSel);
       await settle();
       await settle();
       assert((await controlsInBand()).includes(sendName), `${where}: ${sendName} is in the band`);
@@ -18975,10 +19030,11 @@ async function revisedHandDraftWalk(context, size) {
     const question = "Check the green build first";
     const note = "Keep the release on hold";
     const missing = [];
-    async function revise(kind, words) {
+    async function revise(kind, words, { forbid = [] } = {}) {
       await page.evaluate(kind => {
         const hand = fixture.tickets[0].person_hands[1];
         hand.kind = kind;
+        hand.actions = kind === "step" ? ["done", "answer", "clarify"] : ["answer", "clarify"];
         hand.revision++;
         fixture.handDetails.reviewer.options = kind === "decision" ? ["Review", "Release"] : [];
         fixture.update();
@@ -18994,21 +19050,95 @@ async function revisedHandDraftWalk(context, size) {
         for (const text of words) {
           if (!await draft.getByText(text,{exact:true}).isVisible()) missing.push({kind,stage,text});
         }
+        for (const bad of forbid) {
+          if (await draft.getByText(bad, {exact:true}).count()) missing.push({kind,stage,forbid:bad});
+        }
       }
     }
-    if (!phone) await button("Answer").click();
+    if (!phone) {
+      await button("Answer").click();
+      await field.waitFor();
+      // Unmodified Home on line two of a multiline answer matches a plain textarea in #chat off the phone (never jumps to offset 0).
+      await page.evaluate(() => {
+        const chat = document.querySelector("#chat");
+        const ta = document.createElement("textarea");
+        ta.id = "__ref_home_ta";
+        ta.rows = 2;
+        ta.value = "first line\nsecond line";
+        chat.append(ta);
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      });
+      await page.keyboard.press("Home");
+      const expectedHome = await page.evaluate(() => {
+        const ta = document.getElementById("__ref_home_ta");
+        const pos = ta.selectionStart;
+        ta.remove();
+        return pos;
+      });
+      await field.fill("first line\nsecond line");
+      await field.focus();
+      await field.evaluate(el => el.setSelectionRange(el.value.length, el.value.length));
+      await page.keyboard.press("Home");
+      const actualHome = await field.evaluate(el => el.selectionStart);
+      assert.notEqual(actualHome, 0, `${size}: Home on line two never jumps to offset 0`);
+      assert.equal(actualHome, expectedHome, `${size}: Home on line two matches native textarea`);
+    }
     await field.waitFor();
     await field.fill(question);
+    // Same-kind question -> question revision retains words before and after reopening.
+    await revise("question", [question]);
+    assert.equal(await field.inputValue(), "");
+    await field.fill(question);
     await revise("decision", [question]);
+    assert.equal(await row.locator("input:checked").count(), 0);
+    if (phone) {
+      // B2: decision note typed BEFORE any option pick survives a same-kind decision revision with no empty note left open.
+      await button("Add a note").click();
+      await row.getByRole("textbox", {name:"Optional note"}).fill("Decision note before picking");
+      await revise("decision", ["Decision note before picking"]);
+      assert.equal(await row.getByRole("textbox", {name:"Optional note"}).count(), 0, "reopened decision folds empty note");
+      assert.equal(await row.locator("input:checked").count(), 0);
+    }
+    // Same-kind decision -> decision revision with choice + note, then cross-kind decision -> step -> step (note-only!).
+    await row.getByRole("radio", {name:"Review",exact:true}).check();
+    if (phone) await button("Add a note").click();
+    await row.getByRole("textbox", {name:"Optional note"}).fill(note);
+    await revise("decision", ["Review", note]);
     assert.equal(await row.locator("input:checked").count(), 0);
     await row.getByRole("radio", {name:"Review",exact:true}).check();
     if (phone) await button("Add a note").click();
     await row.getByRole("textbox", {name:"Optional note"}).fill(note);
-    await revise("question", ["Review", note]);
+    await revise("step", ["Review", note]);
+    if (phone) {
+      // B2: step note typed before Done survives a same-kind step revision with NO implied "I’ve done it", no carry-over, and no unfolded empty note.
+      await button("Add a note").click();
+      await row.getByRole("textbox", {name:"Optional note"}).fill("Do not restart until QA");
+      await revise("step", ["Do not restart until QA"], { forbid: ["I’ve done it"] });
+      assert.equal(await row.getByRole("textbox", {name:"Optional note"}).count(), 0, "reopened step folds empty note");
+      await button("Add a note").click();
+      assert.equal(await row.getByRole("textbox", {name:"Optional note"}).inputValue(), "", "old note never carries over into new step answer");
+      await row.getByRole("textbox", {name:"Optional note"}).press("Escape");
+      await revise("question", ["Do not restart until QA"], { forbid: ["I’ve done it"] });
+    } else {
+      await button("I’ve done it").click();
+      await row.getByRole("textbox", {name:"Optional note"}).fill("Desktop step report note");
+      await revise("step", ["I’ve done it", "Desktop step report note"]);
+      await button("Reply…").click();
+      await field.fill("Step reply before revision");
+      await revise("question", ["Step reply before revision"]);
+    }
     assert.equal(await field.inputValue(), "");
     assert(await button("Send answer").isDisabled());
     assert.equal(await page.evaluate(()=>fixture.handWrites?.length || 0), 0);
-    assert.deepEqual(missing, [], "each revised ask retains the words from the previous editor");
+    assert.deepEqual(missing, [], `each revised ask retains the words from the previous editor: ${JSON.stringify(missing)}`);
+    // Valid neighbour: answering the new ask sends cleanly once with no stale draft carried into the wire input.
+    await field.fill("Fresh final answer");
+    await button("Send answer").click();
+    await row.getByText("Queued", {exact:true}).waitFor();
+    assert.equal(await row.locator(".hand-receipt").filter({hasText:"Your draft"}).count(), 0, "sending clears Your draft");
+    const [sent] = await page.evaluate(() => fixture.handWrites);
+    assert.deepEqual([sent.input.kind, sent.input.text, sent.input.note], ["answer", "Fresh final answer", undefined]);
   } finally { await page.close(); }
 }
 
@@ -19108,8 +19238,168 @@ async function reviewedHandWalk(context, size) {
   }
 }
 
+async function slowAndFailedReadWalk(context, size) {
+  const phone = size === "phone";
+  // B3 (a), (b), stale revision, and B4 reconnect hand_text recovery.
+  {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      await page.addInitScript(() => {
+        const f = window.fixture, t = f.tickets[0], ms = Date.UTC(2026, 11, 18, 15, 0);
+        f.features.push("hand_answers_v2", "hand_text_v1");
+        window.__copied = [];
+        Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (s) => { window.__copied.push(s); } } });
+        t.person_hands = [
+          { id: "h-dec-fail", session: t.agent.session, asker: "codex", kind: "decision", ms, revision: 1,
+            status: "open", waits: true, action: "answer_decision", actions: ["answer", "clarify"], has_detail: false,
+            reason: "Which branch gets the patch?" },
+          { id: "h-plain-slow", session: t.agent.session, asker: "codex", kind: "plain", ms: ms + 10000,
+            status: "open", waits: true, action: "lower", actions: ["clarify"], has_detail: false,
+            reason: "Check the logs when ready" },
+          { id: "h-step-a", session: t.agent.session, asker: "codex", kind: "step", ms: ms + 20000, revision: 1,
+            status: "open", waits: true, action: "", actions: ["done", "answer", "clarify"], has_detail: true,
+            reason: "Restart A" },
+          { id: "h-step-b", session: t.agent.session, asker: "codex", kind: "step", ms: ms + 30000, revision: 1,
+            status: "open", waits: true, action: "", actions: ["done", "answer", "clarify"], has_detail: true,
+            reason: "Restart B" },
+        ];
+        t.hand = { reason: t.person_hands[0].reason, more: 3 };
+        f.handDetails = {
+          "h-dec-fail": { options: ["release/1.4", "main"], recommend: "release/1.4", why: "Patch branch" },
+          "h-plain-slow": { why: "" },
+          "h-step-a": { why: "A is ready" },
+          "h-step-b": { why: "B is ready" },
+        };
+        f.handTexts = {
+          "h-step-a": { why: "A is ready", command: "systemctl restart service-a" },
+          "h-step-b": { why: "B is ready", command: "systemctl restart service-b --now" },
+        };
+        f.refuseHandDetails = { "h-dec-fail": "Hand unavailable" };
+        f.holdHandDetails = { "h-plain-slow": true };
+        f.holdHandTexts = { "h-step-b": true };
+      });
+      await page.goto(origin + "/");
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const col = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await col.count()) await col.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+
+      const dec = page.locator('#chat [data-hand="h-dec-fail"]');
+      const plain = page.locator('#chat [data-hand="h-plain-slow"]');
+      const stepA = page.locator('#chat [data-hand="h-step-a"]');
+      const stepB = page.locator('#chat [data-hand="h-step-b"]');
+
+      // B3(a): Hold plain hand's hand_detail, tap Clarify… ONCE, then release a valid reply -> opens focused field!
+      await plain.getByRole("button", { name: "Clarify…", exact: true }).click();
+      await page.evaluate(() => {
+        delete fixture.holdHandDetails["h-plain-slow"];
+        for (const fn of fixture.heldHandDetails?.["h-plain-slow"]?.splice(0) || []) fn();
+      });
+      const plainAsk = plain.getByRole("textbox", { name: "Ask codex" });
+      await plainAsk.waitFor();
+      assert(await plainAsk.evaluate(el => document.activeElement === el), `${size}: single Clarify… tap during held read focuses Ask codex`);
+      await plainAsk.fill("Keep this draft across reconnect");
+
+      // B3(b): Refused first decision detail shows error + recovery ("Try again"); then when answerable, recovers cleanly.
+      if (!phone) await dec.getByRole("button", { name: "Answer", exact: true }).click();
+      await dec.getByText("Hand unavailable", { exact: true }).waitFor();
+      const retryDec = dec.getByRole("button", { name: "Try again", exact: true });
+      await retryDec.waitFor();
+      await page.evaluate(() => {
+        delete fixture.refuseHandDetails["h-dec-fail"];
+        fixture.holdHandDetails["h-dec-fail"] = true;
+      });
+      await retryDec.click();
+      // Stale revision check: bump live hand to revision 2 while revision 1's detail read is in flight, then release stale rev 1 reply!
+      await page.evaluate(() => {
+        const h = fixture.tickets[0].person_hands[0];
+        h.revision = 2;
+        fixture.handDetails["h-dec-fail"] = { options: ["v2-branch", "v2-hold"], recommend: "v2-branch", why: "Updated v2" };
+        delete fixture.holdHandDetails["h-dec-fail"];
+        fixture.update();
+        for (const fn of fixture.heldHandDetails?.["h-dec-fail"]?.splice(0) || [])
+          fn({ result: "hand_detail", hand: "h-dec-fail", revision: 1, options: ["stale-v1"], recommend: "stale-v1", why: "Stale" });
+      });
+      await until(page, () => {
+        const el = document.querySelector('#chat [data-hand="h-dec-fail"]');
+        return el?.querySelector('input[type="radio"]') ||
+          [...(el?.querySelectorAll("button") || [])].some(b => ["See the new ask", "Try again"].includes(b.textContent.trim()));
+      });
+      if (await dec.getByRole("button", { name: "See the new ask", exact: true }).count())
+        await dec.getByRole("button", { name: "See the new ask", exact: true }).click();
+      else if (await dec.getByRole("button", { name: "Try again", exact: true }).count())
+        await dec.getByRole("button", { name: "Try again", exact: true }).click();
+      await dec.getByRole("radio", { name: "v2-branch", exact: true }).waitFor();
+      assert.equal(await dec.getByRole("radio", { name: "stale-v1", exact: true }).count(), 0, `${size}: newer revision never takes stale options`);
+      assert.equal(await page.evaluate(() => (fixture.handWrites?.length || 0) + (fixture.decisionWrites?.length || 0)), 0, `${size}: no read writes anything`);
+
+      // B4: Step A's hand_text completed before drop; Step B's detail arrived ("I’ve done it" shown on phone, or after Answer on desktop)
+      // while Step B's hand_text was in-flight when the socket dropped!
+      if (!phone) {
+        await stepA.getByRole("button", { name: "Answer", exact: true }).click();
+        await stepB.getByRole("button", { name: "Answer", exact: true }).click();
+      }
+      await stepA.locator(".hand-code").waitFor();
+      await stepB.getByRole("button", { name: "I’ve done it", exact: true }).waitFor();
+      assert.equal(await stepB.locator(".hand-code").count(), 0, `${size}: step B command still held before drop`);
+      const readsABefore = await page.evaluate(() => fixture.textReads.filter(r => r.hand === "h-step-a").length);
+      const readsBBefore = await page.evaluate(() => fixture.textReads.filter(r => r.hand === "h-step-b").length);
+      assert.equal(readsABefore, 1);
+      assert.equal(readsBBefore, 1);
+
+      // Drop socket without answering Step B's hand_text, then allow hand_text on reconnect.
+      await page.evaluate(() => {
+        delete fixture.holdHandTexts["h-step-b"];
+        fixture.heldHandTexts = {};
+        fixture.channel().close();
+      });
+      await stepB.locator(".hand-code").waitFor();
+      const readsAAfter = await page.evaluate(() => fixture.textReads.filter(r => r.hand === "h-step-a").length);
+      const readsBAfter = await page.evaluate(() => fixture.textReads.filter(r => r.hand === "h-step-b").length);
+      assert.equal(readsAAfter, 1, `${size}: completed hand_text read stays cached across reconnect`);
+      assert.equal(readsBAfter, 2, `${size}: dropped in-flight hand_text issues exactly one fresh read on reconnect`);
+      await stepB.getByRole("button", { name: "Copy", exact: true }).click();
+      await stepB.getByRole("button", { name: "Copied", exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.__copied.at(-1)), "systemctl restart service-b --now", `${size}: exact Copy contents after reconnect`);
+      assert.equal(await plainAsk.inputValue(), "Keep this draft across reconnect", `${size}: sibling hand draft stays put across reconnect`);
+    } finally { await page.close(); }
+  }
+
+  // B3(c): First review_hand read fails with no detail -> offers Close AND Try again recovery, zero writes.
+  {
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      await page.addInitScript(() => {
+        window.fixture.refuseReview = { reviewer: "Forge target temporarily unreachable" };
+      });
+      await page.goto(origin + "/?review=forge");
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      const col = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+      if (await col.count()) await col.click();
+      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      const row = page.locator('[data-hand="reviewer"]:visible').first();
+      await row.getByRole("button", { name: "Answer", exact: true }).click();
+      await row.getByText("Forge target temporarily unreachable", { exact: true }).waitFor();
+      await row.getByRole("button", { name: "Try again", exact: true }).waitFor();
+      await row.getByRole("button", { name: "Close", exact: true }).waitFor();
+      await row.getByRole("button", { name: "Close", exact: true }).click();
+      await row.getByRole("button", { name: "Answer", exact: true }).waitFor();
+      await row.getByRole("button", { name: "Answer", exact: true }).click();
+      await row.getByText("Forge target temporarily unreachable", { exact: true }).waitFor();
+      await page.evaluate(() => { delete fixture.refuseReview.reviewer; });
+      await row.getByRole("button", { name: "Try again", exact: true }).click();
+      await row.getByRole("radio").first().waitFor();
+      assert.equal(await page.evaluate(() => fixture.handWrites?.length || 0), 0, `${size}: review recovery writes nothing`);
+    } finally { await page.close(); }
+  }
+}
+
 async function slice5CardWalk(context, engine, size) {
   if (size !== "phone") return;
+  const { THEMES } = await import("./themes.js");
+  const themeIds = THEMES.map(t => t.id);
   for (const vp of [{ width: 393, height: 851 }, { width: 320, height: 568 }]) {
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -19151,7 +19441,8 @@ async function slice5CardWalk(context, engine, size) {
           "h-plain": { why: "" },
         };
         f.handTexts = {
-          "h-dec": { why: "1.4 is live; main has three unreleased migrations.", detail: "Run `cargo ut` after cherry-picking.\n\n- Check the migration version.\n- Verify rollback." },
+          "h-dec": { why: "1.4 is live; main has three unreleased migrations.",
+            detail: "See [QA](https://example.org) and run `x` after cherry-picking.\n\n- Check the migration version.\n- Verify rollback." },
           "h-step": { why: "The new binary is in place; the old one holds the socket until restarted.",
             detail: "Drain active jobs with `systemctl status mesimon-worker` if requests are in flight.",
             command: "ssh prod-1 sudo systemctl restart mesimon-worker --no-block" },
@@ -19163,7 +19454,7 @@ async function slice5CardWalk(context, engine, size) {
           { at: 20, ms: ms - 180000, kind: "reply", text: "Need a look at the staging logs" },
           { at: 30, ms: ms - 120000, kind: "tool", text: "mcp__mesimon__raise_hand" },
           { at: 30, ms: ms - 120000, kind: "reply", text: "Drop the legacy webhook endpoint?" },
-          { at: 40, ms: ms - 60000, kind: "reply", text: "Ready for the release checks." },
+          { at: 40, ms: ms - 60000, kind: "reply", text: "Ready for the release checks. See [QA](https://example.org) and run `x` first." },
         ];
       }, vp);
       await page.goto(origin + "/");
@@ -19216,23 +19507,59 @@ async function slice5CardWalk(context, engine, size) {
       assert.equal(cardAudit.fullRows, true, `${tag}: options are full-width >=48px rows`);
       assert.equal(cardAudit.optBg, true, `${tag}: options sit on --bg inside --s2 card`);
       assert.deepEqual(cardAudit.lowerIds, ["h-plain"], `${tag}: Lower appears ONLY on plain hand`);
+      const recLabelH = await dec.locator(".decision-radio .option-label").first().evaluate(el => el.getBoundingClientRect().height);
+      assert(recLabelH <= 26, `${tag}: "release/1.4" stays on one line beside recommended (${recLabelH}px)`);
 
-      // More/Less detail unfolding + Copy command on step.
+      // More/Less detail unfolding, B7 Markdown link/code parity + tapCopy neighbour, and Copy command on step.
       await dec.getByRole("button", { name: "More" }).click();
       await dec.getByText("Verify rollback.").waitFor();
+      const mdParity = await page.evaluate((themes) => {
+        const parse = (s) => s.match(/[\d.]+/g)?.map(Number) || [0, 0, 0];
+        const lum = ([r, g, b]) => [r, g, b].map((c, i) => { const v = c / 255; return (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]; }).reduce((a, b) => a + b, 0);
+        const ratio = (a, b) => { const l1 = lum(parse(a)), l2 = lum(parse(b)); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+        const bgOf = (el) => { for (let n = el; n && n !== document; n = n.parentElement) { const bg = getComputedStyle(n).backgroundColor; if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg; } return "rgb(0,0,0)"; };
+        const box = (sel) => { const r = document.querySelector(sel).getBoundingClientRect(); return { w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 }; };
+        const replyLink = box(".chat-reply .markdown a"), cardLink = box('#chat [data-hand="h-dec"] .chat-hand-det .markdown a');
+        const replyCode = box(".chat-reply .markdown code"), cardCode = box('#chat [data-hand="h-dec"] .chat-hand-det .markdown code');
+        const prev = document.documentElement.dataset.theme;
+        const badContrast = [];
+        for (const th of themes) {
+          document.documentElement.dataset.theme = th;
+          for (const sel of [
+            '#chat [data-hand="h-dec"] .chat-hand-det .markdown .md-url',
+            '#chat [data-hand="h-dec"] .chat-hand-det .markdown .md-mark',
+            '#chat [data-hand="h-dec"] .chat-hand-det .markdown code',
+          ]) {
+            const el = document.querySelector(sel);
+            const c = ratio(getComputedStyle(el).color, bgOf(el));
+            if (c < 4.5) badContrast.push({ th, sel, c: Math.round(c * 100) / 100 });
+          }
+        }
+        if (prev) document.documentElement.dataset.theme = prev; else delete document.documentElement.dataset.theme;
+        return {
+          linkSmaller: cardLink.w < replyLink.w - 0.5 || cardLink.h < replyLink.h - 0.5,
+          codeSmaller: cardCode.w < replyCode.w - 0.5 || cardCode.h < replyCode.h - 0.5,
+          badContrast,
+        };
+      }, themeIds);
+      assert.equal(mdParity.linkSmaller, false, `${tag}: unfolded detail link matches reply markdown size`);
+      assert.equal(mdParity.codeSmaller, false, `${tag}: unfolded detail inline code matches reply markdown size`);
+      assert.deepEqual(mdParity.badContrast, [], `${tag}: unfolded detail URL, list marker, and code hold >=4.5:1 across all 15 themes`);
+      await dec.locator(".chat-hand-det .markdown code").first().click();
+      assert.equal(await page.evaluate(() => window.__copied.at(-1)), "x", `${tag}: tapping inline code in detail copies it`);
       await dec.getByRole("button", { name: "Less" }).click();
       assert.equal(await dec.getByText("Verify rollback.").count(), 0, `${tag}: Less folds Markdown detail`);
       await step.getByRole("button", { name: "Copy", exact: true }).click();
       await step.getByRole("button", { name: "Copied", exact: true }).waitFor();
       assert.equal(await page.evaluate(() => window.__copied.at(-1)), "ssh prod-1 sudo systemctl restart mesimon-worker --no-block", `${tag}: Copy copies step command`);
 
-      // Every visible control >= 44x44 px and no sideways scroll across open/unfolded states.
+      // Every visible hand control >= 44x44 px (excluding inline prose markdown links) and no sideways scroll across open/unfolded states.
       const checkGeometry = async (phase) => {
         const bad = await page.evaluate(() => {
           const docW = document.documentElement.scrollWidth, winW = innerWidth;
           const chat = document.querySelector("#chat");
           const small = [];
-          for (const el of document.querySelectorAll("#chat .chat-hand :is(button, label.decision-radio, textarea, a[href])")) {
+          for (const el of document.querySelectorAll("#chat .chat-hand :is(button, label.decision-radio, textarea, a[href]:not(.markdown a))")) {
             if (!el.getClientRects().length || getComputedStyle(el).visibility !== "visible") continue;
             el.scrollIntoView({ block: "center" });
             const r = el.getBoundingClientRect();
@@ -19248,7 +19575,7 @@ async function slice5CardWalk(context, engine, size) {
       };
       await checkGeometry("resting cards");
 
-      // 0 px card movement while typing in Add a note, Clarify…, and step Reply…, AND when a reply lands below!
+      // B1: Adding a note BEFORE picking the first option preserves the note; switching options clears it; first pick + Send answer carries it once.
       await dec.scrollIntoViewIfNeeded();
       await settle();
       await dec.getByRole("button", { name: "Add a note", exact: true }).click();
@@ -19256,9 +19583,15 @@ async function slice5CardWalk(context, engine, size) {
       assert(await decNote.evaluate(el => document.activeElement === el), `${tag}: Add a note focuses note`);
       await settle();
       const topBeforeNote = await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2);
-      await decNote.pressSequentially("Cherry-pick first");
+      await decNote.pressSequentially("Wait for QA");
       await settle();
       assert.equal(await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2), topBeforeNote, `${tag}: card moves 0 px while typing note`);
+      await dec.getByRole("radio", { name: "release/1.4", exact: true }).check();
+      assert.equal(await decNote.inputValue(), "Wait for QA", `${tag} (B1): picking the first option keeps an already-typed note`);
+      // Valid neighbour: switching from one picked option to another still clears the note.
+      await dec.getByRole("radio", { name: "main", exact: true }).check();
+      assert.equal(await decNote.inputValue(), "", `${tag} (B1 neighbour): switching options clears the note`);
+      await decNote.fill("Wait for QA");
 
       await dec.getByRole("button", { name: "Clarify…", exact: true }).click();
       const decClarify = dec.getByRole("textbox", { name: "Ask codex" });
@@ -19281,95 +19614,261 @@ async function slice5CardWalk(context, engine, size) {
       await dec.getByRole("button", { name: "Back", exact: true }).click();
       await dec.getByRole("radio", { name: "release/1.4", exact: true }).waitFor();
 
-      // Step Reply… cursor focus, 0 px movement while typing, and Back; then I’ve done it direct send.
+      // B5 (a) & (b): In the 3-hand stack (h-dec above h-step above h-plain), focus h-step's Reply…, type "Can I wait?",
+      // raise keyboard (440 at 393, 280 at 320), and prove 0 px drift on card, caret field, Send reply, and Back across:
+      // (1) sibling h-dec above settling, (2) a new hand arriving, (3) a live reply landing, and (4) Hebrew input wrapping 12x (including during a held press).
+      const kbH = vp.width === 393 ? 440 : 280;
       await step.scrollIntoViewIfNeeded();
       await settle();
       await step.getByRole("button", { name: "Reply…", exact: true }).click();
       const stepReply = step.getByRole("textbox", { name: "Your answer" });
       assert(await stepReply.evaluate(el => document.activeElement === el), `${tag}: step Reply… opens with cursor in it`);
+      await stepReply.fill("Can I wait?");
+      await page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, kbH);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
       await settle();
-      const topBeforeReply = await step.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2);
-      await stepReply.pressSequentially("Worker restarted cleanly");
       await settle();
-      assert.equal(await step.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2), topBeforeReply, `${tag}: step card moves 0 px while typing Reply…`);
+      const snapStep = () => page.evaluate(() => {
+        const card = document.querySelector('#chat [data-hand="h-step"]');
+        const field = card.querySelector("textarea");
+        const sendB = card.querySelector('[data-press="send-words"]');
+        const backB = card.querySelector('[data-press="back"]');
+        const box = (el) => { const r = el.getBoundingClientRect(); return [Math.round(r.top * 2) / 2, Math.round(r.bottom * 2) / 2]; };
+        return { card: box(card), field: box(field), send: box(sendB), back: box(backB) };
+      });
+      const baseStep = await snapStep();
+
+      // (1) Another client answers h-dec above h-step:
+      await page.evaluate(() => {
+        const h = fixture.tickets[0].person_hands.find(x => x.id === "h-dec");
+        Object.assign(h, { status: "delivered", closed_by: "answered", closed_ms: Date.now(), waits: false, action: "", actions: [], option: "main", revision: h.revision + 1 });
+        fixture.update();
+      });
+      await dec.getByText("Answered", { exact: true }).waitFor();
+      await settle();
+      assert.deepEqual(await snapStep(), baseStep, `${tag} (B5a): 0 px drift on card, field, and buttons when sibling above settles`);
+
+      // (2) A new hand arrives on the ticket:
+      await page.evaluate(() => {
+        const t = fixture.tickets[0];
+        t.person_hands.push({ id: "h-arrived", session: t.agent.session, asker: "codex", kind: "plain", ms: Date.now(),
+          revision: 1, status: "open", waits: true, action: "lower", actions: ["clarify"], reason: "Freshly raised sibling hand" });
+        fixture.update();
+      });
+      await page.locator('#chat [data-hand="h-arrived"]').waitFor();
+      await settle();
+      assert.deepEqual(await snapStep(), baseStep, `${tag} (B5): 0 px drift when a new hand arrives`);
+
+      // (3) A live reply lands:
+      await page.evaluate(() => {
+        fixture.transcript.push({ at: 120, ms: Date.now(), kind: "reply", text: "Another live reply lands while keyboard is up." });
+        fixture.update();
+      });
+      await until(page, () => document.querySelector("#chat")?.textContent.includes("Another live reply lands"));
+      await settle();
+      assert.deepEqual(await snapStep(), baseStep, `${tag} (B5): 0 px drift when a live reply lands`);
+
+      // (4) Grow Hebrew input "האם הכל מוכן? " to 12 repeats while a press is held on the card (clear of buttons):
+      const pressPt = await page.evaluate(() => {
+        const r = document.querySelector('#chat [data-hand="h-step"] textarea').getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + 8 };
+      });
+      const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
+      if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: pressPt.x, y: pressPt.y }] });
+      else { await page.mouse.move(pressPt.x, pressPt.y); await page.mouse.down(); }
+      await stepReply.fill("האם הכל מוכן? ".repeat(12));
+      await settle();
+      if (cdp) { await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] }); await cdp.detach(); }
+      else await page.mouse.up();
+      await settle();
+      assert.deepEqual(await snapStep(), baseStep, `${tag} (B5b): 0 px drift on card, field, and buttons when 12x Hebrew input wraps during held press`);
+      assert.equal(await page.evaluate(() => fixture.handWrites?.length || 0), 0, `${tag} (B5): zero accidental writes`);
+
+      await page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, vp.height);
+      await until(page, () => document.documentElement.dataset.keyboard !== "up");
+      await settle();
       await checkGeometry("step Reply unfolded");
       await step.getByRole("button", { name: "Back", exact: true }).click();
       await step.getByRole("button", { name: "I’ve done it", exact: true }).click();
       await step.getByText("Queued", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => fixture.handWrites.at(-1).input.kind), "done", `${tag}: I’ve done it sends directly`);
 
-      // Keyboard up at 320x568 (visualViewport 280 px): Clarify… field and Send question stay reachable above the keyboard.
-      if (vp.width === 320) {
-        await plain.scrollIntoViewIfNeeded();
-        await plain.getByRole("button", { name: "Clarify…", exact: true }).click();
-        const plainAsk = plain.getByRole("textbox", { name: "Ask codex" });
-        assert(await plainAsk.evaluate(el => document.activeElement === el), `${tag}: plain Clarify… opens with cursor in it`);
-        await page.evaluate(() => { visualViewport.height = 280; visualViewport.dispatchEvent(new Event("resize")); });
-        await until(page, () => document.documentElement.dataset.keyboard === "up");
-        await settle();
-        assert(await inView(plainAsk, "#chat"), `${tag}: plain Clarify… field in view at 320x280 keyboard up`);
-        assert(await inView(plain.getByRole("button", { name: "Send question", exact: true }), "#chat"), `${tag}: Send question in view at 320x280 keyboard up`);
-        await page.evaluate(() => { visualViewport.height = 568; visualViewport.dispatchEvent(new Event("resize")); });
-        await until(page, () => document.documentElement.dataset.keyboard !== "up");
-        await plain.getByRole("button", { name: "Back", exact: true }).click();
+      // Wait past cross-hand tap guard before testing B1, B8, and B9.
+      await page.waitForTimeout(420);
 
-        // Hebrew RTL + LTR code/command isolation at 320x568, plus 15-theme contrast >= 4.5:1 on open & closed cards.
-        await page.evaluate(() => {
-          const t = fixture.tickets[0];
-          Object.assign(t.person_hands[3], { reason: "לאיזה ענף למזג את התיקון הדחוף?", revision: 3 });
-          fixture.handDetails["h-dec"] = { options: ["למזג לענף release/1.4 עכשיו", "להמתין עד יום ראשון"], recommend: "למזג לענף release/1.4 עכשיו",
-            why: "הגרסה פעילה בייצור; הרץ `cargo ut` לפני המיזוג." };
-          fixture.handTexts["h-dec"] = { why: "הגרסה פעילה בייצור; הרץ `cargo ut` לפני המיזוג.", detail: "בדוק את `migrations/0042.sql` לפני ההרצה." };
-          fixture.update();
-        });
-        await dec.getByRole("button", { name: "See the new ask", exact: true }).click();
-        await dec.getByRole("radio", { name: "למזג לענף release/1.4 עכשיו", exact: true }).waitFor();
-        await settle();
-        const rtlCheck = await page.evaluate(() => {
-          const body = document.querySelector('#chat [data-hand="h-dec"] .chat-hand-body');
-          const code = document.querySelector('#chat [data-hand="h-dec"] .chat-hand-det code');
-          const opt = document.querySelector('#chat [data-hand="h-dec"] .option-label');
-          return {
-            spill: document.documentElement.scrollWidth > innerWidth,
-            bodyRtl: body.matches(":dir(rtl)"),
-            optRtl: opt.matches(":dir(rtl)"),
-            codeLtr: getComputedStyle(code).direction === "ltr",
-          };
-        });
-        assert.deepEqual(rtlCheck, { spill: false, bodyRtl: true, optRtl: true, codeLtr: true }, `${tag}: Hebrew reads RTL with LTR code and 0 spill`);
+      // B8: Double tap on Send answer (~120 ms apart) never answers the step card below when the decision card collapses;
+      // single tap on the step afterwards still works.
+      await page.evaluate(() => {
+        const t = fixture.tickets[0];
+        t.person_hands.push(
+          { id: "h-b8-dec", session: t.agent.session, asker: "codex", kind: "decision", ms: Date.now(),
+            revision: 1, status: "open", waits: true, action: "answer_decision", actions: ["answer", "clarify"],
+            reason: "Which branch gets the hotfix?" },
+          { id: "h-b8-step", session: t.agent.session, asker: "codex", kind: "step", ms: Date.now() + 500,
+            revision: 1, status: "open", waits: true, action: "", actions: ["done", "answer", "clarify"], has_detail: true,
+            reason: "Restart the worker once merged" },
+        );
+        fixture.handDetails["h-b8-dec"] = { options: ["release/1.4", "main"], recommend: "release/1.4", why: "1.4 is live." };
+        fixture.handDetails["h-b8-step"] = { why: "Socket waits for restart." };
+        fixture.handTexts["h-b8-step"] = { why: "Socket waits for restart.", command: "systemctl restart worker" };
+        fixture.update();
+      });
+      const b8Dec = page.locator('#chat [data-hand="h-b8-dec"]');
+      const b8Step = page.locator('#chat [data-hand="h-b8-step"]');
+      await b8Dec.getByRole("radio", { name: "main", exact: true }).waitFor();
+      await b8Step.getByRole("button", { name: "I’ve done it", exact: true }).waitFor();
+      await b8Dec.getByRole("radio", { name: "main", exact: true }).check();
+      // Scroll so h-b8-dec's Send answer stands where collapsing h-b8-dec puts h-b8-step's controls under the same point (matching 320x568 (160,337)).
+      await b8Dec.evaluate((el) => {
+        const chat = el.closest("#chat");
+        chat.scrollTop += el.getBoundingClientRect().top - chat.getBoundingClientRect().top - 12;
+      });
+      await settle();
+      const writesBeforeB8 = await page.evaluate(() => fixture.handWrites.length);
+      const sendBoxB8 = await b8Dec.getByRole("button", { name: "Send answer", exact: true }).boundingBox();
+      const tapX = sendBoxB8.x + sendBoxB8.width / 2, tapY = sendBoxB8.y + sendBoxB8.height / 2;
+      await page.touchscreen.tap(tapX, tapY);
+      await page.waitForTimeout(120);
+      await page.touchscreen.tap(tapX, tapY);
+      await settle();
+      const b8AfterDouble = await page.evaluate((n) => fixture.handWrites.slice(n).map(w => `${w.input.id}:${w.input.kind}:${w.input.text}`), writesBeforeB8);
+      assert.deepEqual(b8AfterDouble, ["h-b8-dec:answer:main"], `${tag} (B8): double tap 120 ms apart sends only the decision`);
+      assert(await b8Step.getByRole("button", { name: "I’ve done it", exact: true }).isVisible(), `${tag} (B8): step card below stays open`);
+      await page.waitForTimeout(350);
+      await b8Step.getByRole("button", { name: "I’ve done it", exact: true }).tap();
+      await b8Step.getByText("Queued", { exact: true }).waitFor();
+      const b8AfterStep = await page.evaluate((n) => fixture.handWrites.slice(n).map(w => `${w.input.id}:${w.input.kind}:${w.input.text}`), writesBeforeB8);
+      assert.deepEqual(b8AfterStep, ["h-b8-dec:answer:main", "h-b8-step:done:I’ve done it"], `${tag} (B8 neighbour): single tap on step afterwards works`);
+      await page.waitForTimeout(420);
 
-        const themeBad = await page.evaluate(() => {
-          const parse = (s) => { const m = s.match(/[\d.]+/g)?.map(Number) || [0, 0, 0]; return m; };
-          const lum = ([r, g, b]) => [r, g, b].map((c, i) => { const v = c / 255; return (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]; }).reduce((a, b) => a + b, 0);
-          const ratio = (a, b) => { const l1 = lum(parse(a)), l2 = lum(parse(b)); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
-          const bgOf = (el) => { for (let n = el; n && n !== document; n = n.parentElement) { const bg = getComputedStyle(n).backgroundColor; if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg; } return "rgb(0,0,0)"; };
-          const themes = ["dark", "amber", "blue", "mono", "solarized", "nord", "dracula", "mocha", "tokyo", "gruvbox", "light", "paper", "latte", "solarized-light", "gruvbox-light"];
-          const prev = document.documentElement.dataset.theme;
-          const fails = [];
-          for (const th of themes) {
-            document.documentElement.dataset.theme = th;
-            for (const sel of [
-              '#chat [data-hand="h-dec"] .chat-hand-head span',
-              '#chat [data-hand="h-dec"] .chat-hand-n',
-              '#chat [data-hand="h-dec"] .chat-hand-body',
-              '#chat [data-hand="h-dec"] .chat-hand-det p',
-              '#chat [data-hand="h-dec"] .option-label',
-              '#chat [data-hand="h-dec"] .decision-radio small',
-              '#chat [data-hand="h-dec"] .btn-quiet',
-              '#chat [data-hand="h-closed-1"] .chat-hand-head span',
-              '#chat [data-hand="h-closed-1"] .hand-receipt > span',
-              '#chat [data-hand="h-closed-1"] .hand-receipt strong',
-            ]) {
-              const el = document.querySelector(sel);
-              const c = ratio(getComputedStyle(el).color, bgOf(el));
-              if (c < 4.5) fails.push({ th, sel, c: Math.round(c * 100) / 100 });
-            }
+      // B1 end-to-end wire check on a fresh open decision: Add a note -> "Wait for QA" -> pick first option -> Send answer -> 1 write with note!
+      await page.evaluate(() => {
+        const t = fixture.tickets[0];
+        t.person_hands.push({ id: "h-b1", session: t.agent.session, asker: "codex", kind: "decision", ms: Date.now(),
+          revision: 1, status: "open", waits: true, action: "answer_decision", actions: ["answer", "clarify"],
+          reason: "Ship the hotfix now?" });
+        fixture.handDetails["h-b1"] = { options: ["Ship now", "Wait"], recommend: "Ship now", why: "Checks are green." };
+        fixture.update();
+      });
+      const b1 = page.locator('#chat [data-hand="h-b1"]');
+      await b1.getByRole("radio", { name: "Ship now", exact: true }).waitFor();
+      await b1.getByRole("button", { name: "Add a note", exact: true }).click();
+      await b1.getByRole("textbox", { name: "Optional note" }).fill("Wait for QA");
+      await b1.getByRole("radio", { name: "Ship now", exact: true }).check();
+      assert.equal(await b1.getByRole("textbox", { name: "Optional note" }).inputValue(), "Wait for QA", `${tag} (B1): first pick keeps note`);
+      const writesBeforeB1 = await page.evaluate(() => fixture.handWrites.length);
+      await b1.getByRole("button", { name: "Send answer", exact: true }).click();
+      await b1.getByText("Queued", { exact: true }).waitFor();
+      const b1Writes = await page.evaluate((n) => fixture.handWrites.slice(n), writesBeforeB1);
+      assert.equal(b1Writes.length, 1, `${tag} (B1): exactly one wire write`);
+      assert.deepEqual([b1Writes[0].input.kind, b1Writes[0].input.text, b1Writes[0].input.note], ["answer", "Ship now", "Wait for QA"], `${tag} (B1): wire input carries note`);
+      await page.waitForTimeout(420);
+
+      // B9: Real double tap on Lower (touchscreen.tap twice at the same point) sends lower_hand_by_id once;
+      // neighbour: another plain hand's Lower still works afterwards.
+      const arrived = page.locator('#chat [data-hand="h-arrived"]');
+      await arrived.scrollIntoViewIfNeeded();
+      await settle();
+      const editsBeforeB9 = await page.evaluate(() => fixture.edits.length);
+      const lowerBox = await arrived.getByRole("button", { name: "Lower", exact: true }).boundingBox();
+      await page.touchscreen.tap(lowerBox.x + lowerBox.width / 2, lowerBox.y + lowerBox.height / 2);
+      await page.touchscreen.tap(lowerBox.x + lowerBox.width / 2, lowerBox.y + lowerBox.height / 2);
+      await settle();
+      const b9Edits = await page.evaluate((n) => fixture.edits.slice(n).map(e => `${e.op}:${e.hand}`), editsBeforeB9);
+      assert.deepEqual(b9Edits, ["lower_hand_by_id:h-arrived"], `${tag} (B9): double tap on Lower sends once`);
+      await page.waitForTimeout(420);
+
+      // Keyboard up reachability on plain Clarify… at BOTH 393x440 and 320x280:
+      await plain.scrollIntoViewIfNeeded();
+      await plain.getByRole("button", { name: "Clarify…", exact: true }).click();
+      const plainAsk = plain.getByRole("textbox", { name: "Ask codex" });
+      assert(await plainAsk.evaluate(el => document.activeElement === el), `${tag}: plain Clarify… opens with cursor in it`);
+      await page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, kbH);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      await settle();
+      assert(await inView(plainAsk, "#chat"), `${tag}: plain Clarify… field in view at ${vp.width}x${kbH} keyboard up`);
+      assert(await inView(plain.getByRole("button", { name: "Send question", exact: true }), "#chat"), `${tag}: Send question in view at ${vp.width}x${kbH} keyboard up`);
+      await page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, vp.height);
+      await until(page, () => document.documentElement.dataset.keyboard !== "up");
+      await plain.getByRole("button", { name: "Back", exact: true }).click();
+
+      // Hebrew RTL + LTR code/command isolation at BOTH 393x851 and 320x568, with keyboard down AND keyboard up, plus 15-theme contrast >= 4.5:1.
+      await page.evaluate(() => {
+        const t = fixture.tickets[0];
+        t.person_hands.push({ id: "h-heb", session: t.agent.session, asker: "codex", kind: "decision", ms: Date.now() + 1000,
+          revision: 1, status: "open", waits: true, action: "answer_decision", actions: ["answer", "clarify"], has_detail: true,
+          reason: "לאיזה ענף למזג את התיקון הדחוף?" });
+        fixture.handDetails["h-heb"] = { options: ["למזג לענף release/1.4 עכשיו", "להמתין עד יום ראשון"], recommend: "למזג לענף release/1.4 עכשיו",
+          why: "הגרסה פעילה בייצור; הרץ `cargo ut` לפני המיזוג." };
+        fixture.handTexts["h-heb"] = { why: "הגרסה פעילה בייצור; הרץ `cargo ut` לפני המיזוג.", detail: "בדוק את `migrations/0042.sql` לפני ההרצה." };
+        fixture.update();
+      });
+      const heb = page.locator('#chat [data-hand="h-heb"]');
+      await heb.getByRole("radio", { name: "למזג לענף release/1.4 עכשיו", exact: true }).waitFor();
+      await settle();
+      const probeRtl = () => page.evaluate(() => {
+        const body = document.querySelector('#chat [data-hand="h-heb"] .chat-hand-body');
+        const code = document.querySelector('#chat [data-hand="h-heb"] .chat-hand-det code');
+        const opt = document.querySelector('#chat [data-hand="h-heb"] .option-label');
+        return {
+          spill: document.documentElement.scrollWidth > innerWidth,
+          bodyRtl: body.matches(":dir(rtl)"),
+          optRtl: opt ? opt.matches(":dir(rtl)") : null,
+          codeLtr: getComputedStyle(code).direction === "ltr",
+        };
+      });
+      assert.deepEqual(await probeRtl(), { spill: false, bodyRtl: true, optRtl: true, codeLtr: true }, `${tag}: Hebrew reads RTL with LTR code and 0 spill (keyboard down)`);
+      await heb.getByRole("button", { name: "Clarify…", exact: true }).click();
+      const hebAsk = heb.getByRole("textbox", { name: "Ask codex" });
+      await hebAsk.fill("האם להריץ `cargo ut` עכשיו?");
+      await page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, kbH);
+      await until(page, () => document.documentElement.dataset.keyboard === "up");
+      await settle();
+      assert.deepEqual(await probeRtl(), { spill: false, bodyRtl: true, optRtl: null, codeLtr: true }, `${tag}: Hebrew reads RTL with LTR code and 0 spill (keyboard up at ${kbH})`);
+      assert(await hebAsk.evaluate(el => el.matches(":dir(rtl)")), `${tag}: Hebrew Clarify… textarea resolves RTL with keyboard up`);
+      assert(await inView(hebAsk, "#chat") && await inView(heb.getByRole("button", { name: "Send question", exact: true }), "#chat"), `${tag}: Hebrew Clarify… reachable with keyboard up`);
+      await page.evaluate((h) => { visualViewport.height = h; visualViewport.dispatchEvent(new Event("resize")); }, vp.height);
+      await until(page, () => document.documentElement.dataset.keyboard !== "up");
+      await heb.getByRole("button", { name: "Back", exact: true }).click();
+      await heb.getByRole("radio", { name: "למזג לענף release/1.4 עכשיו", exact: true }).waitFor();
+
+      const themeBad = await page.evaluate((themes) => {
+        const parse = (s) => s.match(/[\d.]+/g)?.map(Number) || [0, 0, 0];
+        const lum = ([r, g, b]) => [r, g, b].map((c, i) => { const v = c / 255; return (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4) * [0.2126, 0.7152, 0.0722][i]; }).reduce((a, b) => a + b, 0);
+        const ratio = (a, b) => { const l1 = lum(parse(a)), l2 = lum(parse(b)); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+        const bgOf = (el) => { for (let n = el; n && n !== document; n = n.parentElement) { const bg = getComputedStyle(n).backgroundColor; if (bg && bg !== "rgba(0, 0, 0, 0)" && bg !== "transparent") return bg; } return "rgb(0,0,0)"; };
+        const prev = document.documentElement.dataset.theme;
+        const fails = [];
+        for (const th of themes) {
+          document.documentElement.dataset.theme = th;
+          for (const sel of [
+            '#chat [data-hand="h-heb"] .chat-hand-head span',
+            '#chat [data-hand="h-heb"] .chat-hand-n',
+            '#chat [data-hand="h-heb"] .chat-hand-body',
+            '#chat [data-hand="h-heb"] .chat-hand-det p',
+            '#chat [data-hand="h-heb"] .option-label',
+            '#chat [data-hand="h-heb"] .decision-radio small',
+            '#chat [data-hand="h-heb"] .btn-quiet',
+            '#chat [data-hand="h-closed-1"] .chat-hand-head span',
+            '#chat [data-hand="h-closed-1"] .hand-receipt > span',
+            '#chat [data-hand="h-closed-1"] .hand-receipt strong',
+          ]) {
+            const el = document.querySelector(sel);
+            const c = ratio(getComputedStyle(el).color, bgOf(el));
+            if (c < 4.5) fails.push({ th, sel, c: Math.round(c * 100) / 100 });
           }
-          if (prev) document.documentElement.dataset.theme = prev; else delete document.documentElement.dataset.theme;
-          return fails;
-        });
-        assert.deepEqual(themeBad, [], `${tag}: all 15 themes hold >=4.5:1 contrast on open and closed hand cards`);
-      }
+        }
+        if (prev) document.documentElement.dataset.theme = prev; else delete document.documentElement.dataset.theme;
+        return fails;
+      }, themeIds);
+      assert.deepEqual(themeBad, [], `${tag}: all 15 imported THEMES hold >=4.5:1 contrast on open and closed hand cards`);
+      // B9 neighbour: single tap on another plain hand's Lower afterwards works once.
+      await plain.scrollIntoViewIfNeeded();
+      await settle();
+      await plain.getByRole("button", { name: "Lower", exact: true }).tap();
+      await plain.getByText("Closed", { exact: true }).waitFor();
+      assert.deepEqual(await page.evaluate((n) => fixture.edits.slice(n).map(e => `${e.op}:${e.hand}`), editsBeforeB9),
+        ["lower_hand_by_id:h-arrived", "lower_hand_by_id:h-plain"], `${tag} (B9 neighbour): single tap on sibling plain hand lowers once`);
     } finally { await page.close(); }
   }
 }
@@ -19671,6 +20170,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await longOptionReceiptWalk(context, size);
     await revisedHandDraftWalk(context, size);
     await reviewedHandWalk(context, size);
+    await slowAndFailedReadWalk(context, size);
     await slice5CardWalk(context, engine, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
     const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');
@@ -19706,7 +20206,10 @@ async function decisionFlow(browser, engine, size, viewport) {
     await snapHand("2-options");
     await lane.getByRole("radio",{name:"QA",exact:true}).check();
     if (size!=="phone") assert.equal(await lane.locator(".decision-confirm strong").textContent(),"QA");
-    else await lane.getByRole("button",{name:"Add a note",exact:true}).click();
+    else {
+      assert.equal(await lane.locator('.decision-radio[aria-checked="true"] .option-label').textContent(),"QA");
+      await lane.getByRole("button",{name:"Add a note",exact:true}).click();
+    }
     await snapHand("selected-confirm-a");
     await note.fill("Only for QA");
     await lane.getByRole("radio",{name:"Review",exact:true}).check();
@@ -19731,6 +20234,10 @@ async function decisionFlow(browser, engine, size, viewport) {
     };
     await changeOptions(["QA","Review","Design","Docs","Web","Mobile","Release","Support","Core"]);
     if (size!=="phone") assert((await options.boundingBox()).height<=240);
+    else {
+      const optBox=await options.boundingBox();
+      assert(optBox.height>=9*48+8*6 && optBox.height<=540,`9-option phone stack height ${optBox.height}`);
+    }
     await snapHand("9-options");
     await lane.getByRole("radio",{name:"QA",exact:true}).check();
     await snapHand("9-selected-confirm");
@@ -19747,6 +20254,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await page.waitForTimeout(510); // The second long option covers Answer.
     await lane.getByRole("radio",{name:long[1],exact:true}).check();
     if (size!=="phone") assert.equal(await lane.locator(".decision-confirm strong").textContent(),long[1]);
+    else assert.equal(await lane.locator('.decision-radio[aria-checked="true"] .option-label').textContent(),long[1]);
     await snapHand("long-selected-confirm");
     if (size!=="phone") await close.click();
     await changeOptions(["QA","Review"]);

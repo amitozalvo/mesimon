@@ -7998,6 +7998,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .hand-wait { display: flex; gap: 10px; align-items: center; min-height: 44px; margin: 6px 0 0; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; }
 .hand-spin { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--calm); border-inline-end-color: transparent; animation: spin 1s linear infinite; flex: none; }
 @media (max-width: 700px) {
+  #latest { box-shadow: 0 8px 8px -2px rgba(0, 0, 0, 0.25); }
   .chat-hand { max-width: none; gap: 0; padding: 13px 14px 12px; border-inline-start: 0; border-radius: var(--r-group); background: var(--s1); scroll-margin: 12px; }
   .chat-hand-up { background: var(--s2); box-shadow: 0 0 0 1px var(--line2), 0 10px 26px rgba(0, 0, 0, 0.16); }
   .chat-hand::before { inset: 0; border-radius: inherit; }
@@ -8013,25 +8014,36 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .chat-hand-closed time { font-family: var(--mono); font-size: 0.75rem; color: var(--ink2); }
   .chat-hand-det { margin-top: 4px; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; }
   .chat-hand-det .markdown { color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; }
+  .chat-hand-det .markdown :is(.md-url, .md-mark, .md-task, del) { color: var(--ink2); }
+  .chat-hand-det .markdown a { font-size: 1.0625rem; }
+  .chat-hand-det .markdown code { font-size: 0.95625rem; }
   .chat-hand-det .markdown p { margin: 0 0 6px; }
   .chat-hand-det .markdown p:last-child { margin-bottom: 0; }
   .chat-hand-up .chat-hand-det code { background: var(--bg); color: var(--ink); }
   .chat-hand .hand-editor { gap: 0; }
   .chat-hand .decision-radios, .chat-hand .decision-radios.compact { grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 6px; }
-  .chat-hand .decision-radio { min-height: 48px; padding: 13px 14px; gap: 12px; border-radius: var(--r-ctrl); background: var(--s2); align-items: flex-start; font-size: 1.03125rem; line-height: 1.375rem; }
+  .chat-hand .decision-radio { min-height: 48px; padding: 13px 14px; gap: 2px 12px; flex-wrap: wrap; border-radius: var(--r-ctrl); background: var(--s2); align-items: flex-start; font-size: 1.03125rem; line-height: 1.375rem; }
   .chat-hand-up .decision-radio { background: var(--bg); }
   .chat-hand .decision-radio.option-pick[aria-checked="true"] { background: var(--s2); box-shadow: inset 0 0 0 2px var(--ink); }
   .chat-hand-up .decision-radio.option-pick[aria-checked="true"] { background: var(--bg); box-shadow: inset 0 0 0 2px var(--ink); }
   .chat-hand .decision-radio .option-mark { width: 20px; height: 20px; margin-top: 0.5px; border: 0; background: none; box-shadow: inset 0 0 0 2px var(--ink2); }
   .chat-hand .decision-radio[aria-checked="true"] .option-mark { border: 0; background: none; box-shadow: inset 0 0 0 6px var(--ink); }
-  .chat-hand .decision-radio .option-label { flex: 1 1 0; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-  .chat-hand .decision-radio small { font-size: 0.8125rem; line-height: 1.375rem; color: var(--ink2); }
+  .chat-hand .decision-radio .option-label { flex: 1 1 12ch; min-width: 0; white-space: normal; overflow-wrap: break-word; }
+  .chat-hand .decision-radio small { margin-inline-start: auto; font-size: 0.8125rem; line-height: 1.375rem; color: var(--ink2); }
   .chat-hand .decision-confirm { padding-block: 0; border-top: 0; }
   .chat-hand :is(.hand-step-box, .hand-choice-box).decision-confirm-controls { display: block; }
   .chat-hand .hand-note { margin-top: 15px; }
   .chat-hand .hand-note .line-field, .chat-hand .hand-write textarea { display: block; width: 100%; min-height: 44px; margin-top: 8px; padding: 10px 14px; border: 0; border-radius: var(--r-ctrl); background: var(--s2); color: var(--ink); font: 1.0625rem/1.5rem var(--sans); }
-  .chat-hand .hand-write textarea { min-height: 68px; field-sizing: content; max-height: 168px; }
-  :root[data-keyboard="up"] .chat-hand .hand-write textarea { min-height: 52px; max-height: min(168px, calc(var(--viewport-height, 100dvh) - 210px)); }
+  .chat-hand .hand-write textarea { height: 68px; }
+  :root[data-keyboard="up"] .output { min-height: 0; }
+  :root[data-keyboard="up"] .output-body { min-height: 60px; }
+  :root[data-keyboard="up"] .detail-head .ticket-line:not(:has(.chips-edit)) { display: none; }
+  :root[data-keyboard="up"] .ticket-tabs { padding-bottom: 0; }
+  :root[data-keyboard="up"] .chat-hand-body { line-height: 1.25rem; }
+  :root[data-keyboard="up"] .chat-hand-det:not(:has(+ .hand-more[aria-expanded="true"])) { margin-top: 1px; line-height: 1.1875rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+  :root[data-keyboard="up"] .chat-hand .decision-radios { margin-top: 2px; }
+  :root[data-keyboard="up"] .chat-hand .decision-radio { min-height: 44px; padding: 11px 14px; flex-wrap: nowrap; }
+  :root[data-keyboard="up"] .chat-hand .hand-write textarea { min-height: 52px; height: 52px; }
   :root[data-keyboard="up"] .chat-hand .hand-write .hand-status { display: none; }
   .chat-hand-up .hand-note .line-field, .chat-hand-up .hand-write textarea { background: var(--bg); }
   .chat-hand :is(.hand-note .line-field, .hand-write textarea)[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--err); }
@@ -8039,8 +8051,9 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .chat-hand .field-bytes[data-over="true"] { color: var(--err); }
   .chat-hand .hand-status { margin-top: 6px; color: var(--ink2); font-size: 0.9375rem; line-height: 1.3125rem; }
   .chat-hand .hand-actions { gap: 8px; margin-top: 14px; }
-  .chat-hand .hand-actions-quiet { gap: 0 2px; margin-top: 6px; }
+  .chat-hand .hand-actions-quiet { gap: 0 2px; margin-top: 6px; width: fit-content; }
   .chat-hand .btn { border-radius: var(--r-pill); }
+  .chat-hand :is(.btn-attn, .btn-pri):hover:not(:disabled) { filter: none; }
   .chat-hand-up .btn:not(.btn-attn):not(.btn-pri):not(.btn-quiet) { background: var(--s3); color: var(--ink); }
   .chat-hand .btn-quiet { color: var(--ink); padding: 0 10px; font-size: 0.9375rem; }
   .chat-hand .hand-receipt { margin-top: 9px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line2); font-size: 0.9375rem; line-height: 1.3125rem; }

@@ -1509,7 +1509,7 @@ export class Store {
       if (host && draft.host !== host) continue;
       delete draft.receiptRead;
       if (draft.pending) draft.error = "Connection dropped. Check the hand before sending again.";
-      draft.loading = draft.pending = false;
+      draft.loading = draft.pending = draft.lowering = false;
     }
     for (const st of this.proposalActions?.values() || []) {
       if (host && st.host !== host) continue;
@@ -1523,34 +1523,64 @@ export class Store {
       for (const page of open.diffPages?.values() || []) page.loading = false;
     }
   }
+  liveHand(ticket, id) {
+    const cur = this.currentTicket;
+    const live = (cur?.id === ticket?.id ? cur : this.board?.tickets?.find(t => t.id === ticket?.id)) || ticket;
+    return (this.currentHands(live) || []).find(h => h.id === id);
+  }
   openDecision(ticket, hand, mode) {
     const conn = this.decisionConnection(ticket);
     const actions = this.handActions(ticket, hand);
     if (!conn || !actions.length || (mode && !actions.includes(mode))) return;
     const draft = this.handDraft(ticket, hand, true);
-    if (draft.loading || draft.pending) return;
+    if (draft.pending) return;
     const revision = hand.revision ?? 0;
     const nextMode = mode || actions[0];
+    const review = hand.review && conn.features.includes("hand_recovery_v1") ? hand.review : undefined;
+    const stamp = `${revision}:${review?.action || ""}:${review?.previous || ""}:${conn.generation ?? 0}`;
     if (draft.mode !== nextMode) draft.error = "";
     draft.open = true;
     this.showHand(hand.id, "answer");
-    const review = hand.review && conn.features.includes("hand_recovery_v1") ? hand.review : undefined;
+    if (draft.loading && draft.loadingStamp === stamp) {
+      if (draft.detail && draft.detail.revision !== revision) draft.nextMode = nextMode;
+      else draft.mode = nextMode;
+      this.emit();
+      return;
+    }
     if (draft.detail?.revision !== revision || draft.detail?.review?.action !== review?.action ||
         draft.detail?.review?.previous !== review?.previous) {
       draft.loading = true;
+      draft.loadingStamp = stamp;
+      draft.error = "";
+      if (draft.detail && draft.detail.revision !== revision) draft.nextMode = nextMode;
+      else draft.mode = nextMode;
+      const req = (draft.readSeq = (draft.readSeq || 0) + 1);
       const body = { op: review ? "review_hand" : "hand_detail", ticket: ticket.id, hand: hand.id };
       const id = conn.request(body, reply => {
+        if (draft.readSeq !== req) return;
         draft.loading = false;
         if (conn !== this.decisionConnection(ticket)) return;
-        if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === revision &&
-            reply.review?.action === review?.action && reply.review?.previous === review?.previous) {
+        const now = this.liveHand(ticket, hand.id) || hand;
+        const nowRev = now.revision ?? 0;
+        const nowReview = now.review && conn.features.includes("hand_recovery_v1") ? now.review : undefined;
+        if (reply.result === "hand_detail" && reply.hand === hand.id && reply.revision === revision && nowRev === revision &&
+            reply.review?.action === review?.action && reply.review?.previous === review?.previous &&
+            nowReview?.action === review?.action && nowReview?.previous === review?.previous) {
           const original = review?.action === "edit" && reply.original;
-          if (draft.detail && draft.detail.revision !== revision && draft.handKind !== hand.kind) {
+          if (draft.detail && draft.detail.revision !== revision) {
             draft.previousDraft = handDraftContent(draft) || draft.previousDraft;
           }
-          Object.assign(draft, { detail: reply, mode: nextMode, handKind: hand.kind, error: "", choice: original?.text || "",
-            note: original?.note || "", words: original ? { [original.kind]: original.text } : {},
+          const wanted = draft.nextMode || draft.mode;
+          delete draft.nextMode;
+          const liveActions = this.handActions(ticket, now);
+          const useMode = wanted && liveActions.includes(wanted) ? wanted : nextMode;
+          Object.assign(draft, { detail: reply, mode: useMode, handKind: now.kind, error: "", choice: original?.text || "",
+            note: original?.note || "", noteOpen: false, words: original ? { [original.kind]: original.text } : {},
             report: original?.kind === "done", operation: undefined });
+        } else if (nowRev !== revision || nowReview?.action !== review?.action || nowReview?.previous !== review?.previous) {
+          delete draft.autoRead;
+          if (!draft.detail) draft.error = "The hand changed. Open it again.";
+          this.refresh();
         } else {
           draft.error = reply.message || "The hand changed. Open it again.";
           this.refresh();
@@ -1641,7 +1671,7 @@ export class Store {
     return hands?.map(hand => {
       const receipt = this.handDraft(ticket, hand)?.receipt;
       if (receipt && (receipt.revision > (hand.revision ?? 0) ||
-          (!hand.closed_by && receipt.closed_by && receipt.revision >= (hand.revision ?? 0)) ||
+          (!hand.closed_by && receipt.closed_by && (receipt.revision ?? 0) >= (hand.revision ?? 0)) ||
           hand.review?.previous && this.handDraft(ticket, hand)?.recovered === hand.review.previous &&
           receipt.revision === hand.revision)) return receipt;
       if (hand.receipt_omitted && receipt?.revision === hand.revision && receipt.status === hand.status) {
@@ -1660,8 +1690,13 @@ export class Store {
     const hand = seen.id;
     const current = this.currentHands(ticket)?.find(h => h.id === hand);
     if (!this.canLowerHand(ticket, current) || current.revision !== seen.revision) return;
+    const draft = this.handDraft(ticket, current, true);
+    if (!draft || draft.lowering) return;
     const body = seen.kind && seen.kind !== "plain" ? { hand, revision: seen.revision } : { hand };
-    return this.edit(ticket, "lower_hand_by_id", body, {}, { hand });
+    draft.lowering = true;
+    const ok = this.edit(ticket, "lower_hand_by_id", body, {}, { hand });
+    if (!ok) draft.lowering = false;
+    return ok;
   }
   // A crown's setup proposal (T-1573 S4, T-1755): read on the ticket's own
   // computer, and decided or undone there when `proposal_decisions_v1` is
@@ -2505,6 +2540,18 @@ export class Store {
   onEditReply(command, reply) {
     const item = this.edits.take(command);
     if (!item) return;
+    if (item.op === "lower_hand_by_id") {
+      const cur = this.currentTicket;
+      const t = cur?.id === item.ticket ? cur : this.board?.tickets?.find((x) => x.id === item.ticket);
+      const h = t?.person_hands?.find((x) => x.id === item.hand);
+      const d = t && this.handDraft(t, { id: item.hand }, reply.result === "edited" && !!h);
+      if (d) {
+        d.lowering = false;
+        if (reply.result === "edited" && h) {
+          d.receipt = { ...h, status: "closed", waits: false, action: "", actions: [], closed_by: "person", closed_ms: Date.now() };
+        }
+      }
+    }
     if (reply.result === "rejected") {
       // A refused lower leaves its hand up, and the bar's stop with it.
       if (item.op === "lower_hand_by_id")

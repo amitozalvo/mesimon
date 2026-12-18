@@ -9456,7 +9456,8 @@ test("a sheet of plain lines is decided whole: one note goes with either answer,
   board.update({ columns: ["TODO", "DONE"], tickets: [ticket] });
   Object.assign(store, {
     live: true, active: { pin: { board: "seat", grant: "g1" } }, board,
-    handDrafts: new Map(), proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
+    handDrafts: new Map(),
+    sessions: { entries: new Map() }, proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
     via: () => holder, keyOf: (c) => c.key, refresh() {}, loadNotes() {}, visitHands() {},
   });
   const sheet = (blocked) => ({
@@ -9530,7 +9531,8 @@ test("an older host's groups read as plain lines, decided whole, and Show pages 
   board.update({ columns: ["TODO", "DONE"], tickets: [ticket] });
   Object.assign(store, {
     live: true, active: { pin: { board: "seat", grant: "g1" } }, board,
-    handDrafts: new Map(), proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
+    handDrafts: new Map(),
+    sessions: { entries: new Map() }, proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
     via: () => holder, keyOf: (c) => c.key, refresh() {}, loadNotes() {}, visitHands() {},
   });
   // A sheet from before T-1836: groups, skips on the board, a question back, an armed Apply.
@@ -9606,7 +9608,8 @@ test("a diff of few long rows that the answer cut is paged whole, and Approve wa
   board.update({ columns: ["TODO", "DONE"], tickets: [ticket] });
   Object.assign(store, {
     live: true, active: { pin: { board: "seat", grant: "g1" } }, board,
-    handDrafts: new Map(), proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
+    handDrafts: new Map(),
+    sessions: { entries: new Map() }, proposals: new Map(), proposalLoading: new Map(), proposalActions: new Map(),
     via: () => holder, keyOf: (c) => c.key, refresh() {}, loadNotes() {}, visitHands() {},
   });
   // Four 4,094-character lines replaced: eight rows, cut by bytes to the four removals.
@@ -9707,6 +9710,7 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
     active: { pin: { board: "seat", grant: "g1" } },
     board,
     handDrafts: new Map(),
+    sessions: { entries: new Map() },
     proposals: new Map(),
     proposalLoading: new Map(),
     proposalActions: new Map(),
@@ -12175,4 +12179,116 @@ test("A restart press its terminal never answered says only that (T-1994 N6)", (
   answer({ result: "delivery", status: "restarting" });
   t.mock.timers.tick(30000);
   assert.equal(said.length, 1);
+});
+
+test("handDraftContent and openDecision preserve note-only and same-kind revised drafts without implied Done or stale options", async () => {
+  const { handDraftContent } = await import("./transcript.js");
+  // Note-only drafts on both step (report: false) and decision (choice: "") keep the note with no implied Done.
+  assert.deepEqual(handDraftContent({ detail: { revision: 1 }, mode: "done", handKind: "step", report: false, note: "Do not restart until QA" }),
+    { note: "Do not restart until QA" });
+  assert.deepEqual(handDraftContent({ detail: { revision: 1 }, mode: "answer", handKind: "decision", choice: "", note: "Wait for QA" }),
+    { note: "Wait for QA" });
+  // Neighbours: explicit desktop Done report and picked decision option still include their text.
+  assert.deepEqual(handDraftContent({ detail: { revision: 1 }, mode: "done", handKind: "step", report: true, note: "Done note" }),
+    { text: "I’ve done it", note: "Done note" });
+  assert.deepEqual(handDraftContent({ detail: { revision: 1 }, mode: "answer", handKind: "decision", choice: "QA", note: "Pick note" }),
+    { text: "QA", note: "Pick note" });
+  assert.equal(handDraftContent({ detail: { revision: 1 }, mode: "done", handKind: "step", report: false, note: "   " }), undefined);
+
+  const requests = [];
+  const conn = {
+    online: true,
+    nowhere: false,
+    generation: 1,
+    features: ["hand_decision_v1", "hand_answers_v2", "hand_recovery_v1"],
+    request(body, cb) { requests.push({ body, reply: cb }); return requests.length; },
+  };
+  const liveHand = { id: "h1", session: "s1", asker: "codex", kind: "step", revision: 1, status: "open", waits: true, actions: ["done", "answer", "clarify"] };
+  const ticketObj = { id: "t1", hand_board: "holder", agent: { session: "s1" }, person_hands: [liveHand] };
+  const store = Object.assign(Object.create(Store.prototype), {
+    live: true,
+    active: { pin: { board: "b1", grant: "g1" } },
+    board: { tickets: [ticketObj] },
+    handDrafts: new Map(),
+    sessions: { entries: new Map() },
+    boardAllows: () => true,
+    decisionConnection: () => conn,
+    showHand() {},
+    refresh() {},
+    emit() {},
+  });
+
+  // Tap Clarify while initial hand_detail is still loading: mode switches to clarify without sending a second read.
+  store.openDecision(ticketObj, liveHand, "done");
+  assert.equal(requests.length, 1);
+  store.openDecision(ticketObj, liveHand, "clarify");
+  assert.equal(requests.length, 1, "in-flight read is reused");
+  requests[0].reply({ result: "hand_detail", hand: "h1", revision: 1, options: [], why: "Ready" });
+  const draft = store.handDraft(ticketObj, liveHand);
+  assert.equal(draft.mode, "clarify", "mode requested during loading is honored when reply lands");
+
+  // Same-kind step -> step revision retains note-only draft in previousDraft and clears noteOpen.
+  Object.assign(draft, { mode: "done", report: false, note: "Do not restart until QA", noteOpen: true });
+  liveHand.revision = 2;
+  store.openDecision(ticketObj, liveHand, "done");
+  requests[1].reply({ result: "hand_detail", hand: "h1", revision: 2, options: [], why: "Revised step" });
+  assert.deepEqual(draft.previousDraft, { note: "Do not restart until QA" });
+  assert.equal(draft.note, "");
+  assert.equal(draft.noteOpen, false);
+
+  // Cross-kind decision (choice + note) -> step revision preserves BOTH choice and note in previousDraft when opening default "done" mode.
+  Object.assign(draft, { detail: { revision: 2, options: ["Review", "Release"] }, mode: "answer", handKind: "decision", choice: "Review", note: "Keep on hold" });
+  liveHand.kind = "step";
+  liveHand.actions = ["done", "answer", "clarify"];
+  liveHand.revision = 3;
+  store.openDecision(ticketObj, liveHand);
+  requests[2].reply({ result: "hand_detail", hand: "h1", revision: 3, options: [], why: "Step v3" });
+  assert.deepEqual(draft.previousDraft, { text: "Review", note: "Keep on hold" });
+  assert.equal(draft.mode, "done");
+
+  // Newer live revision rejects a delayed stale revision reply.
+  liveHand.kind = "decision";
+  liveHand.actions = ["answer", "clarify"];
+  liveHand.revision = 4;
+  store.openDecision(ticketObj, liveHand, "answer");
+  liveHand.revision = 5;
+  requests[3].reply({ result: "hand_detail", hand: "h1", revision: 4, options: ["stale"], recommend: "stale", why: "Old" });
+  assert.notEqual(draft.detail?.revision, 4, "stale revision 4 detail never overwrites when live hand is at revision 5");
+
+  // B9: double Lower on a plain hand (both in-flight and after edited reply before snapshot refresh) sends once;
+  // neighbour: a rejected lower allows retry, and a second plain hand still lowers once.
+  const editsSent = [];
+  const plainA = { id: "h-plain-a", session: "s1", asker: "codex", kind: "plain", status: "open", waits: true, action: "lower" };
+  const plainB = { id: "h-plain-b", session: "s1", asker: "codex", kind: "plain", status: "open", waits: true, action: "lower" };
+  ticketObj.person_hands = [plainA, plainB];
+  store.canEdit = (op) => op === "lower_hand_by_id";
+  store.ownerAsleep = () => "";
+  store.via = () => conn;
+  store.keyOf = () => "holder";
+  store.sync = () => {};
+  let cmdSeq = 0;
+  const pendingEdits = new Map();
+  store.edits = {
+    waiting: () => false,
+    sent: (cmd, item) => { pendingEdits.set(cmd, item); return item; },
+    wear: (_b, tickets) => tickets,
+    take: (cmd) => { const it = pendingEdits.get(cmd); pendingEdits.delete(cmd); return it; },
+  };
+  conn.request = (body) => { editsSent.push(body); return ++cmdSeq; };
+
+  store.lowerHand(ticketObj, plainA);
+  store.lowerHand(ticketObj, plainA);
+  assert.equal(editsSent.length, 1, "in-flight double tap on Lower sends once");
+  store.onEditReply("holder#1", { result: "edited", ticket: "t1" });
+  assert.equal(store.handDraft(ticketObj, plainA).lowering, false, "edited reply clears lowering flag and sets closed receipt");
+  // Even before the refreshed snapshot updates ticketObj.person_hands, another tap on plainA sends nothing.
+  store.lowerHand(ticketObj, plainA);
+  assert.equal(editsSent.length, 1, "post-reply tap before snapshot refresh sends no duplicate Lower");
+  // Neighbour: plainB still lowers cleanly, and a rejected lower re-enables retry.
+  store.say = () => {};
+  store.lowerHand(ticketObj, plainB);
+  assert.equal(editsSent.length, 2, "neighbouring plain hand lowers once");
+  store.onEditReply("holder#2", { result: "rejected", message: "try again" });
+  store.lowerHand(ticketObj, plainB);
+  assert.equal(editsSent.length, 3, "rejected Lower allows retry");
 });
