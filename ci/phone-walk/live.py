@@ -8,7 +8,7 @@ in to the sandbox relay, reached by the phone through the shaper.
     live.py restart --dir D  its daemon again, from the run's pinned binary
     live.py pair --dir D     a fresh pairing link
     live.py tokens --dir D   each turn's tokens, read from the agents' transcripts
-    live.py down --dir D     daemon, tmux, runtime dir, transcripts, relay, folder
+    live.py down --dir D     daemon, tmux, runtime dir, its transcripts, relay, folder
 
 What is whose:
   * The daemon runs with HOME=<dir>/home, so its state, its relay identity
@@ -21,7 +21,10 @@ What is whose:
     daemon at the real ~/.claude to read their transcripts. No credential is
     read, copied or written by this script. Claude Code itself records the
     throwaway folder in its own project list and writes its transcripts
-    under ~/.claude/projects/; `down` removes that transcript folder.
+    under ~/.claude/projects/, in a folder named from the repository's path
+    with `/`, `.` and `_` all turned to `-`, so two paths can share one.
+    `up` refuses a run whose folder something already has; `down` removes
+    the run's own transcripts and their session folders, and nothing else.
   * Tiers: Haiku at low effort for workers, Sonnet at medium for the crown.
 
 Everything is stopped by its own pid or socket, never by a process name.
@@ -188,6 +191,7 @@ def up(args):
     d = args.dir or tempfile.mkdtemp(prefix="mesimon-phone-live-")
     os.makedirs(d, exist_ok=True)
     run = Run(d)
+    claimed = claim_project(run)
     say(f"live: run folder {run.dir}")
     say("live: the sandbox relay (its own compose project)")
     compose("up", "-d", "relay")
@@ -197,7 +201,7 @@ def up(args):
     say(f"live: daemon pid {pid}")
     data = {"dir": run.dir, "repo": run.repo, "home": run.home, "daemon_pid": pid,
             "project": PROJECT, "rt_dir": run.paths.rt_dir, "state_dir": run.paths.state_dir,
-            "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+            "claude_project": claimed, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
     run.save(data)
     # Setup answered as for one person on one repository; every ticket in
     # the checkout itself, so no worktree path waits on Claude Code's trust.
@@ -262,13 +266,73 @@ def pair(args):
 
 
 def project_folder(run):
-    """Claude Code's folder for the run's repository under ~/.claude/projects."""
+    """Claude Code's folder for the run's repository under ~/.claude/projects.
+    The name is not the run's alone: `/`, `.` and `_` all become `-`, so
+    `/x/walk_a/repo` and `/x/walk-a/repo` are one folder."""
     mangled = run.repo.replace("/", "-").replace(".", "-").replace("_", "-")
     return os.path.join(REAL_HOME, ".claude/projects", mangled)
 
 
+def claim_project(run):
+    """`up`, before anything starts: the run's Claude Code folder must not
+    exist yet. One that does is another path's history under the same name
+    (or a run never taken down), and `down` could not tell it from its own."""
+    folder = project_folder(run)
+    if os.path.lexists(folder):
+        sys.exit(f"live: {folder} already exists: Claude Code keeps another folder's history "
+                 f"under the name {run.repo} maps to. Pass another --dir.")
+    return folder
+
+
+def ours(path, run):
+    """Whether a transcript is this run's: Claude Code writes the folder it
+    ran in on its records (`cwd`), and every one that names a folder names
+    the run's repository. A file that names none is not known to be ours."""
+    folders = set()
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict) and isinstance(r.get("cwd"), str):
+                    folders.add(r["cwd"])
+    except OSError:
+        return False
+    return bool(folders) and all(
+        c == run.repo or c.startswith(run.repo + os.sep) for c in folders)
+
+
 def transcripts(run):
-    return sorted(glob.glob(os.path.join(glob.escape(project_folder(run)), "*.jsonl")))
+    """The run's own transcripts in its Claude Code folder."""
+    found = glob.glob(os.path.join(glob.escape(project_folder(run)), "*.jsonl"))
+    return sorted(p for p in found if not os.path.islink(p) and ours(p, run))
+
+
+def clean_project(run, data):
+    """`down`: the run's transcripts and each one's session folder (its
+    subagents and tool results), then the folder itself if that left it
+    empty. Only for a run whose `up` claimed the folder; what cannot be
+    shown to be the run's (another path's sessions, `memory/`) stays."""
+    folder = project_folder(run)
+    if not os.path.lexists(folder):
+        return
+    if data.get("claude_project") != folder or os.path.islink(folder):
+        say(f"live: left {folder}: this run has no record of claiming it")
+        return
+    for path in transcripts(run):
+        session = path[: -len(".jsonl")]
+        if os.path.isdir(session) and not os.path.islink(session):
+            shutil.rmtree(session, ignore_errors=True)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    try:
+        os.rmdir(folder)
+    except OSError:
+        say(f"live: left {folder}: what remains there is not known to be this run's")
 
 
 def tokens(args):
@@ -337,8 +401,7 @@ def down(args):
     if os.path.exists(run.paths.tmux_sock):
         subprocess.run(["tmux", "-S", run.paths.tmux_sock, "kill-server"], capture_output=True)
     shutil.rmtree(run.paths.rt_dir, ignore_errors=True)
-    # The transcripts and whatever Claude Code keeps beside them.
-    shutil.rmtree(project_folder(run), ignore_errors=True)
+    clean_project(run, data)
     if not args.keep_relay:
         compose("down", "-v")
     shutil.rmtree(run.dir, ignore_errors=True)
