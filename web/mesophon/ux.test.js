@@ -7117,7 +7117,7 @@ async function refusedFlow(browser, engineName, size, viewport) {
 // the picker, after a second word, and the live one stays connected; the last
 // one forgotten leaves the pairing screen and nothing kept.
 async function forgetFlow(browser, engineName, size, viewport) {
-  const context = await browser.newContext({ viewport, colorScheme: "dark", serviceWorkers: "block" });
+  const context = await browser.newContext({ viewport, hasTouch: size === "phone", colorScheme: "dark", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   const page = await context.newPage();
   const errors = [];
@@ -7136,8 +7136,10 @@ async function forgetFlow(browser, engineName, size, viewport) {
   const role = size === "desktop" ? "menuitem" : "button";
   const picker = async () => {
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-    if (!(await page.locator("#board-list").isVisible()))
-      await page.locator(size === "desktop" ? "#board-picker" : "#board-title").click();
+    if (!(await page.locator("#board-list").isVisible())) {
+      if (size === "phone") await page.locator("#board-title").tap();
+      else await page.locator("#board-picker").click();
+    }
     await page.locator("#board-list").waitFor();
   };
   try {
@@ -7165,7 +7167,16 @@ async function forgetFlow(browser, engineName, size, viewport) {
     );
     await page.reload();
     await until(page, () => document.querySelector("#shell")?.dataset.link === "live");
+    if (size === "phone") {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.evaluate(() => fixture.reply({ ...fixture.snapshot(), title: "mesimon" }));
+      await until(page, () => document.querySelector("#board-title").textContent === "mesimon");
+      // A tap aimed at the wider outage chip must not open boards once Live returns.
+      await page.touchscreen.tap(235, 34);
+      assert.equal(await page.locator("#board-list").isVisible(), false, "the gap does not open boards");
+    }
     await picker();
+    if (size === "phone") await page.setViewportSize(viewport);
     const rows = page.locator("#board-list .side-board-row");
     assert.equal(await rows.count(), 2);
     await page.screenshot({ path: path.join(output, `${engineName}-forget-list.png`) });
@@ -7902,6 +7913,20 @@ async function homeHeader(page, viewport) {
     assert.deepEqual(sprite, ["0 0 20 16", 40, 32, true, true], "medium shin on whole pixels");
     assert.equal(await title.evaluate(el => getComputedStyle(el).direction), dir);
     assert.equal(await title.evaluate(el => el.scrollWidth > el.clientWidth), clipped);
+    if (clipped) {
+      assert.deepEqual(await title.evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.direction, style.overflowX, style.textOverflow];
+      }), ["rtl", "hidden", "ellipsis"], "long Hebrew truncates on the left");
+    } else {
+      // The title box spans the subtitle. Measure the text inside it.
+      const offset = await title.evaluate(el => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getBoundingClientRect().left - el.parentElement.querySelector(".label").getBoundingClientRect().left;
+      });
+      assert(Math.abs(offset) < 1, `${name} starts at the label's left edge (offset ${offset}px)`);
+    }
     assert.equal(await page.locator("#board-menu .label").textContent(), "Remote Control");
     assert.equal(await chip.getAttribute("aria-label"), "Live. Settings");
     assert.equal(await chip.count(), 1);

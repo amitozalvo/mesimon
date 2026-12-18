@@ -65788,3 +65788,12 @@ and name visible. Breaking anywhere at minimum content width instead stacked the
 letters at 195 px. The kept-page test covers 195, 280, 281, 320 and 393 px. Navigation
 checks integer sprite placement, Hebrew truncation and both buttons. Forget and kept
 now also exercise the desktop picker and New ticket button.
+
+## Phone board title after Carbon review (T-1946, 2026-12-19)
+
+Aligning to the text start put a short Hebrew title 83 px to the right of its
+subtitle. Left alignment keeps their edges together, while automatic direction
+keeps the ellipsis on the left for long Hebrew names. Letting the board button
+grow also made it catch taps at x=235 after the outage chip shrank to Live at
+393 px. The button now shrinks as needed and stops at its chevron. Navigation
+measures the text itself. Forget taps the gap, then the title.

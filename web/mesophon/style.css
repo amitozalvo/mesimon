@@ -7701,7 +7701,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     gap: 10px;
   }
   #board-menu {
-    flex: 1;
     min-width: 44px;
     padding: 0;
     text-align: start;
@@ -7719,10 +7718,12 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .board-heading #board-title,
   .board-heading .label {
     display: block;
-    text-align: start;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .board-heading #board-title {
+    text-align: left;
   }
   .board-heading .label {
     font-size: 0.71875rem;
