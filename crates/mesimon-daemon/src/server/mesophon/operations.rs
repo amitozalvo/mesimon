@@ -61,15 +61,14 @@ impl Write {
 pub(super) struct Entry {
     write: Write,
     pub command: u64,
-    pub first: Reply,
     pub saving: bool,
     pending: bool,
     aliases: VecDeque<u64>,
 }
 
 impl Entry {
-    pub fn new(write: Write, command: u64, first: Reply, saving: bool) -> Self {
-        Self { write, command, first, saving, pending: saving, aliases: VecDeque::new() }
+    pub fn new(write: Write, command: u64, saving: bool) -> Self {
+        Self { write, command, saving, pending: saving, aliases: VecDeque::new() }
     }
 
     pub fn matches(&self, write: &Write) -> bool {
@@ -87,11 +86,22 @@ impl Entry {
         self.aliases.push_back(alias);
     }
 
-    pub fn mailed(&self, write: &Write) -> Reply {
-        if self.write.letter == write.letter {
-            self.first.clone()
-        } else {
-            conflict()
+    /// A letter has no status poll. Acknowledge accepted words in the
+    /// mailbox vocabulary, and let the page restore refused words.
+    pub fn mailed(&self, write: &Write, control: &Control, grant: &Grant) -> Reply {
+        if self.write.letter != write.letter {
+            return conflict();
+        }
+        match control.receipt(grant.id, grant.device, self.command) {
+            Reply::Delivery { status, replaced, .. }
+                if matches!(status.as_str(), "queued" | "awaiting_delivery" | "submitted") =>
+            {
+                Reply::Delivery { status: "queued".into(), reason: None, replaced }
+            }
+            Reply::Delivery { status, reason, .. } if status == "rejected" => Reply::Rejected {
+                message: reason.unwrap_or_else(|| "prompt was not delivered".into()),
+            },
+            other => other,
         }
     }
 }
@@ -99,8 +109,7 @@ impl Entry {
 pub(super) type Ledger = IndexMap<Uuid, Entry>;
 
 impl Control {
-    /// Aliases share the original mutable status slot. The operation's
-    /// first reply stays fixed even when the status has since moved on.
+    /// Replays and status polls share the original command's current receipt.
     pub(super) fn receipt(&self, grant: BoardId, device: DeviceId, command: u64) -> Reply {
         let original = self
             .operations

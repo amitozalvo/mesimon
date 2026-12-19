@@ -65888,10 +65888,10 @@ stay in place and must agree with an envelope ID. The relay sees no change.
 A retry after reconnect has another number, and a mailed retry has none. The
 writer checks admission and transport bounds first, then compares the typed
 request digest in the device and grant's ledger. A matching UUID returns the
-first reply. A changed request is refused. Live and mailed prompts compare
+current receipt. A changed request is refused. Live and mailed prompts compare
 their common ticket, session and words. A new ID reaches the handler.
 
-**Why a copy of the last reply was insufficient.** A queue, start or dialog
+**Why a copy of the first reply was insufficient.** A queue, start or dialog
 can settle later. Even a submitted prompt can be reported dropped. The last
 128 retry numbers per write point at the original status slot, including
 cancellation rollback, replacement attribution and save failure. Keep 128
@@ -65899,3 +65899,17 @@ settled writes per pair plus outstanding deliveries, bridge takes and session
 saves. Reads do not displace them. Revocation, Disable and restart end this
 in-memory guarantee. Existing durable hand and letter records keep their own
 lifetimes. The page's ID selection and confirmation rules follow separately.
+
+### T-1950 slice 1 review 1 · Replay follows settlement
+
+A worktree cut can fail after a Start reports provisioning. A dialog can
+settle to unknown with a reason. Replaying a frozen first reply hid both
+outcomes and could clear a draft before the next status poll. The operation
+now points only to the original command. Replays and alias polls read the
+same receipt, including a failed session save.
+
+A prompt letter has no status poll. Once its destination and words match,
+queued, awaiting delivery and submitted all acknowledge the letter as queued
+with the replacement attribution. A rejected delivery becomes a refusal so
+the page can return the words. Unknown stays unknown. The envelope's own
+record still answers repeat collection of that same letter.

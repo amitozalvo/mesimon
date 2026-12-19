@@ -41,6 +41,10 @@ fn receive(b: &mut Bed, phone: &mut Channel, id: u64) -> Value {
     while let Ok(wire) = b.wires.try_recv() {
         if let Wire::Packet { record, .. } = wire {
             let answer = phone.open(&record).unwrap();
+            // Draining an idle queue can broadcast before the command reply.
+            if answer["id"] == 0 && answer["reply"]["result"] == "awareness" {
+                continue;
+            }
             assert_eq!(answer["id"], id);
             return answer["reply"].clone();
         }
@@ -186,7 +190,9 @@ fn live_and_mailed_prompts_share_one_delivery_and_status_follows_the_original() 
     assert_eq!(serde_json::to_value(b.d.control.receipt(b.grant, b.phone.id(), 1)).unwrap(), first);
     b.d.control_submitted(session);
     send(&mut b, &mut phone, 2, Some(op), body);
-    assert_eq!(receive(&mut b, &mut phone, 2), first);
+    let replay = receive(&mut b, &mut phone, 2);
+    assert_eq!(replay["status"], "submitted");
+    assert_eq!(replay["replaced"], first["replaced"]);
     for id in [1, 2] {
         send(&mut b, &mut phone, id + 2, None, json!({"op":"status","command":id}));
         let current = receive(&mut b, &mut phone, id + 2);
@@ -202,16 +208,20 @@ fn live_and_mailed_prompts_share_one_delivery_and_status_follows_the_original() 
 }
 
 fn slot(b: &mut Bed, command: u64, status: &str) -> Uuid {
+    live_slot(b, command, status, create())
+}
+
+fn live_slot(b: &mut Bed, command: u64, status: &str, body: Value) -> Uuid {
     let op = Uuid::new_v4();
     let cmd = api::Command {
         id: command,
         incarnation: b.d.control.incarnation.to_hex(),
         operation: Some(op),
-        request: serde_json::from_value(create()).unwrap(),
+        request: serde_json::from_value(body).unwrap(),
     };
     let write = operations::Write::live(&cmd).unwrap().unwrap();
     let reply = Reply::delivery(status);
-    let mut entry = operations::Entry::new(write, command, reply.clone(), false);
+    let mut entry = operations::Entry::new(write, command, false);
     entry.alias(command + 10000);
     b.d.control.operations.entry((b.phone.id(), b.grant)).or_default().insert(op, entry);
     b.d.control.remember(b.grant, command, reply);
@@ -359,4 +369,166 @@ fn another_pair_can_use_the_same_operation_and_disable_clears_both() {
     assert_eq!(receive(&mut b, &mut phone, 2), second);
     assert!(matches!(b.d.control_local(LocalAction::Disable), Response::Mesophon { .. }));
     assert!(b.d.control.operations.is_empty());
+}
+
+#[test]
+fn start_replay_reports_the_failed_worktree_cut() {
+    let mut b = bed(&[]);
+    // Start has returned Provisioning. No child process is needed to fail the cut.
+    let ticket = ulid::Ulid::new();
+    let body = json!({"op":"start","ticket":ticket,"prompt":"Fix login"});
+    b.d.control.starts.insert(
+        ticket,
+        StartWait { device: b.phone.id(), grant: b.grant, command: 1, session: None },
+    );
+    let op = live_slot(&mut b, 1, "provisioning", body.clone());
+    let mut phone = connect(&mut b);
+    send(&mut b, &mut phone, 2, Some(op), body.clone());
+    assert_eq!(receive(&mut b, &mut phone, 2)["status"], "provisioning");
+    b.d.worktrees.insert(
+        ticket,
+        crate::worktree::Binding::new(
+            Default::default(),
+            "branch".into(),
+            String::new(),
+            String::new(),
+            BindingStatus::Error { stage: "checkout".into(), message: "disk full".into() },
+        ),
+    );
+    b.d.control_follow_starts();
+    let mut phone = connect(&mut b);
+    send(&mut b, &mut phone, 3, Some(op), body);
+    let replay = receive(&mut b, &mut phone, 3);
+    assert_eq!(replay["result"], "rejected");
+    assert_eq!(replay["message"], "the worktree could not be made: disk full");
+    assert_eq!(status(&b, 2), replay);
+    assert_eq!(status(&b, 3), replay);
+}
+
+#[test]
+fn a_dialog_retry_reports_unknown_with_the_settlement_reason() {
+    let mut b = bed(&[]);
+    let (session, ticket) = mailed_words(&mut b);
+    b.d.control_cancel(session);
+    b.d.control.dialogs.insert(
+        session,
+        serde_json::from_value(json!({
+            "request":"question","kind":"questions","questions":[{
+                "question":"Choose","header":"Color","options":[
+                    {"label":"Blue","description":"Ocean"},{"label":"Red","description":"Fire"}]}]
+        }))
+        .unwrap(),
+    );
+    let body = json!({"op":"dialog","session":session,"ticket":ticket,"request":"question","response":{"answer":"choice","index":0}});
+    let mut phone = connect(&mut b);
+    let op = Uuid::new_v4();
+    send(&mut b, &mut phone, 1, Some(op), body.clone());
+    let pending = receive(&mut b, &mut phone, 1);
+    assert_eq!(pending["status"], "awaiting_delivery", "{pending}");
+    let delivery = b.d.control.dialog_deliveries.remove(&session).unwrap();
+    b.d.control_settle_dialog(session, delivery, "unknown", Some("label_wrapped".into()), "");
+    let mut phone = connect(&mut b);
+    send(&mut b, &mut phone, 2, Some(op), body.clone());
+    let replay = receive(&mut b, &mut phone, 2);
+    assert_eq!(replay["status"], "unknown");
+    assert_eq!(replay["reason"], "label_wrapped");
+    assert_eq!(status(&b, 2), replay);
+    send(&mut b, &mut phone, 3, Some(Uuid::new_v4()), body);
+    assert_eq!(receive(&mut b, &mut phone, 3), pending);
+}
+
+fn prompt_retry(b: &mut Bed, idle: bool) -> (api::MailPrompt, Value) {
+    let (session, ticket) = mailed_words(b);
+    if idle {
+        let agent = &mut b.d.board.sessions[0];
+        agent.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        agent.kind = SessionKind::Claude;
+        agent.road = mesimon_core::road::Road::Mod;
+        agent.pending_submit = false;
+        b.d.modroad.seat_bridge(session, &["submit", "fill"]);
+    }
+    let mut phone = connect(b);
+    let op = Uuid::new_v4();
+    send(
+        b,
+        &mut phone,
+        1,
+        Some(op),
+        json!({"op":"prompt","ticket":ticket,"session":session,"text":"continue"}),
+    );
+    let first = receive(b, &mut phone, 1);
+    let prompt = api::MailPrompt {
+        operation: Some(op),
+        ticket: ticket.to_string(),
+        session: Some(session.to_string()),
+        text: "continue".into(),
+        written_at: 0,
+    };
+    (prompt, first)
+}
+
+fn retry_by_mail(b: &mut Bed, prompt: &api::MailPrompt) -> Value {
+    let grant = b.d.control.stored.as_ref().unwrap().grants[0].clone();
+    let envelope = ObjectId::random();
+    let (reply, applied) = b.d.control_filed_prompt(&grant, envelope, prompt.clone());
+    assert!(!applied);
+    let answer = serde_json::to_value(reply).unwrap();
+    assert_eq!(serde_json::to_value(b.d.control_answered(envelope).unwrap()).unwrap(), answer);
+    answer
+}
+
+#[test]
+fn an_idle_prompt_is_acknowledged_as_queued_by_mail_before_and_after_submission() {
+    let mut b = bed(&[]);
+    let (prompt, first) = prompt_retry(&mut b, true);
+    assert_eq!(first["status"], "awaiting_delivery", "{first}");
+    let session = b.d.board.sessions[0].id;
+    let waiting = retry_by_mail(&mut b, &prompt);
+    b.d.control_submitted(session);
+    let submitted = retry_by_mail(&mut b, &prompt);
+    assert_eq!(submitted["status"], "queued");
+    assert_eq!(submitted["replaced"], first["replaced"]);
+    assert_eq!(waiting, submitted);
+    assert_eq!(status(&b, 1)["status"], "submitted");
+    assert!(b.d.queued.is_empty());
+}
+
+#[test]
+fn a_cancelled_prompt_is_refused_by_mail_instead_of_losing_the_words() {
+    let mut b = bed(&[]);
+    let (prompt, first) = prompt_retry(&mut b, false);
+    assert_eq!(first["status"], "queued");
+    let session = b.d.board.sessions[0].id;
+    b.d.control_cancel(session);
+    assert_eq!(status(&b, 1)["status"], "rejected");
+    let refused = retry_by_mail(&mut b, &prompt);
+    assert_eq!(refused["result"], "rejected");
+    assert_eq!(refused["message"], "prompt was not delivered");
+    assert!(b.d.queued.is_empty());
+    let grant = b.d.control.stored.as_ref().unwrap().grants[0].clone();
+    let fresh = api::MailPrompt { operation: Some(Uuid::new_v4()), ..prompt };
+    assert!(b.d.control_filed_prompt(&grant, ObjectId::random(), fresh).1);
+}
+
+#[test]
+fn mail_preserves_uncertainty_and_refusals_without_claiming_a_queue() {
+    let mut b = bed(&[]);
+    let (prompt, _) = prompt_retry(&mut b, false);
+    let session = b.d.board.sessions[0].id;
+    b.d.control_unconfirmed(session);
+    assert_eq!(retry_by_mail(&mut b, &prompt), status(&b, 1));
+    for reply in [Reply::Rejected { message: "disk full".into() }, Reply::Revoked] {
+        b.d.control.remember(b.grant, 1, reply);
+        assert_eq!(retry_by_mail(&mut b, &prompt), status(&b, 1));
+    }
+    b.d.control.remember(
+        b.grant,
+        1,
+        Reply::Delivery {
+            status: "rejected".into(),
+            reason: Some("not pasted".into()),
+            replaced: None,
+        },
+    );
+    assert_eq!(retry_by_mail(&mut b, &prompt), json!({"result":"rejected","message":"not pasted"}));
 }

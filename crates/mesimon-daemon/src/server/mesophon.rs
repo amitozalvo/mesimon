@@ -2182,7 +2182,7 @@ impl Daemon {
                                 .operations
                                 .get(&(device, grant))
                                 .and_then(|l| l.get(&operation))
-                                .map(|e| e.first.clone())
+                                .map(|e| control.receipt(grant, device, e.command))
                                 .unwrap_or_else(|| Reply::delivery("unknown"));
                             control.answer(&peer, command.id, reply);
                         }
@@ -2517,14 +2517,17 @@ impl Daemon {
         let saving = self.session_saves.revision() != before;
         if let Some(write) = write {
             let operation = write.id;
-            self.control.operations.entry((device, grant)).or_default().insert(
-                operation,
-                operations::Entry::new(write, command.id, reply.clone(), saving),
-            );
+            self.control
+                .operations
+                .entry((device, grant))
+                .or_default()
+                .insert(operation, operations::Entry::new(write, command.id, saving));
             if saving {
                 // Pin through the exact revision the original command waits
                 // for, even if its connection disappears before completion.
-                self.after_session_save(true, move |daemon, result| {
+                // control_session_reply records any save failure in the
+                // same receipt slot before a waiting retry reads it.
+                self.after_session_save(true, move |daemon, _| {
                     if let Some(entry) = daemon
                         .control
                         .operations
@@ -2533,9 +2536,6 @@ impl Daemon {
                         .filter(|e| e.command == command.id)
                     {
                         entry.saving = false;
-                        if let Err(message) = result {
-                            entry.first = Reply::Rejected { message };
-                        }
                     }
                 });
             }
@@ -6576,7 +6576,7 @@ impl Daemon {
         let write = operations::Write::mail(&prompt);
         if let Some(w) = &write {
             if let Some(entry) = self.control.operations.get(&pair).and_then(|l| l.get(&w.id)) {
-                let reply = entry.mailed(w);
+                let reply = entry.mailed(w, &self.control, grant);
                 self.control_keep_answer(id, &reply);
                 return (reply, false);
             }
@@ -6596,7 +6596,7 @@ impl Daemon {
                 .operations
                 .entry(pair)
                 .or_default()
-                .insert(write.id, operations::Entry::new(write, command, answer.clone(), false));
+                .insert(write.id, operations::Entry::new(write, command, false));
             self.control.remember(grant.id, command, answer.clone());
         }
         self.control_keep_answer(id, &answer);
