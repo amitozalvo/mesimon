@@ -9,12 +9,13 @@
 //! a test walks the whole cell space against it: a set that grew fails as
 //! widened, one that shrank fails too.
 //!
-//! A crown's proposed setup change is not here yet: [`Kind::of`] is `None`
-//! for one, and its callers keep their own reading. Neither is what the board
-//! itself offers.
+//! A crown's proposed setup change has its own facts and table
+//! ([`Proposal`]): [`Kind::of`] is `None` for one, and [`Hand`] is either.
+//! What the board itself offers is not here yet.
 
 use super::{HandStatus, OpenHand};
 
+#[cfg(any(test, feature = "test-support"))]
 pub mod table;
 
 macro_rules! words {
@@ -45,8 +46,18 @@ words! {
         Edit = "edit",
         /// A read: the phone opens a hand whose target changed. No writer takes it.
         Inspect = "inspect",
+        /// A proposed setup change, written whole.
+        Approve = "approve",
+        Reject = "reject",
+        /// An approved one, put back.
+        Undo = "undo",
+        /// A completed one's receipt, retired.
+        Dismiss = "dismiss",
     }
 }
+
+mod proposal;
+pub use proposal::{dismissible, Body, Proposal, Said};
 
 impl Act {
     /// The act a reply's `kind` word names.
@@ -124,7 +135,7 @@ words! {
 }
 
 impl Kind {
-    /// `None` for a proposed setup change, which this rule does not read yet.
+    /// `None` for a proposed setup change, which [`Proposal`] reads.
     pub fn of(h: &OpenHand) -> Option<Kind> {
         let Some(ask) = &h.ask else { return Some(Kind::Plain) };
         Some(match ask.kind.as_str() {
@@ -248,6 +259,63 @@ pub enum Why {
     /// An ask is lowered only when stranded, with its revision.
     NeedsTyped,
     OnTheWay,
+    /// The ticket, and a proposal's body, are on another of the person's computers.
+    Elsewhere,
+    /// This computer only views the shared board.
+    Viewer,
+    /// The proposal's body is not one to act on; the body's check has the words.
+    Body,
+    /// Part of the proposal is written: it is approved or rejected, not asked about.
+    Partial,
+    /// The person's question gave the proposal back to the crown.
+    WithCrown,
+    /// The ticket no longer wears the crown, and nothing was written.
+    Uncrowned,
+}
+
+/// What the rule reads of any open hand: an ask's facts, or a proposal's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hand {
+    Ask(Facts),
+    Change(Proposal),
+}
+
+impl Hand {
+    pub fn phone_replies(&self) -> Acts {
+        match self {
+            Hand::Ask(f) => f.phone_replies(),
+            Hand::Change(p) => p.phone_replies(),
+        }
+    }
+    pub fn phone_decision(&self) -> bool {
+        matches!(self, Hand::Ask(f) if f.phone_decision())
+    }
+    pub fn recovery(&self) -> Option<Act> {
+        match self {
+            Hand::Ask(f) => f.recovery(),
+            Hand::Change(p) => p.recovery(),
+        }
+    }
+    pub fn reply_refusal(&self, road: Road, act: Option<Act>) -> Option<Why> {
+        match self {
+            Hand::Ask(f) => f.reply_refusal(road, act),
+            Hand::Change(p) => p.reply_refusal(road, act),
+        }
+    }
+    pub fn lower_refusal(&self) -> Option<Why> {
+        match self {
+            Hand::Ask(f) => f.lower_refusal(),
+            Hand::Change(p) => p.lower_refusal(),
+        }
+    }
+    /// `typed` is the typed-answer page, `decides` the one that also
+    /// decides proposals.
+    pub fn phone_lower(&self, typed: bool, decides: bool) -> bool {
+        match self {
+            Hand::Ask(f) => f.phone_lower(typed),
+            Hand::Change(p) => p.phone_lower(typed, decides),
+        }
+    }
 }
 
 /// Everything the rule reads. The daemon gathers it; nothing here does I/O.
@@ -488,39 +556,39 @@ pub fn shown_on_phone(f: &Facts, typed: bool) -> Acts {
 
 #[cfg(test)]
 mod tests {
-    use super::table::{self, Outcome};
-
-    const ASKS: &str = include_str!("../../testdata/hand_rule_asks.tsv");
+    use super::table::{self, Space};
 
     /// Every cell of the fact space has exactly one row, and the rule says
     /// of it what the entry points did before they read the rule. This is
     /// the phone's allowlist and the writers' admission: a set that grew is
     /// a widening, and no cell changes without the person's decision.
-    #[test]
-    fn the_rule_allows_and_shows_exactly_what_the_table_pins_in_every_cell() {
-        let rows = table::expand(&table::parse(ASKS));
-        let cells = table::cells();
+    fn walk(space: &Space, file: &str) {
+        let rows = space.expand(&space.parse(file));
+        let cells = space.cells();
         assert_eq!(rows.len(), cells.len(), "rows cover cells the fact space lacks");
         let mut wrong = Vec::new();
         for c in &cells {
-            let f = table::facts(c);
             let Some(row) = rows.get(c) else {
-                wrong.push(format!("{f:?}: no row"));
+                wrong.push(format!("no row: {}", space.words(c)));
                 continue;
             };
-            let rule = table::ruled(&f);
-            for ((name, pinned), says) in Outcome::NAMES.iter().zip(row.sets()).zip(rule.sets()) {
-                if !says.beyond(pinned).is_empty() {
-                    wrong.push(format!("{name} WIDENED by {:?}: {f:?}", says.beyond(pinned)));
-                }
-                if !pinned.beyond(says).is_empty() {
-                    wrong.push(format!("{name} narrowed by {:?}: {f:?}", pinned.beyond(says)));
-                }
+            for line in space.differences(row, &(space.ruled)(c)) {
+                wrong.push(format!("{line}: {}", space.words(c)));
             }
         }
         wrong.sort();
         let total = wrong.len();
         wrong.dedup_by_key(|w| w.split(": ").next().map(str::to_owned));
         assert!(wrong.is_empty(), "{total} cells differ, one of each kind:\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn the_rule_allows_and_shows_exactly_what_the_table_pins_in_every_cell() {
+        walk(&table::asks(), include_str!("../../testdata/hand_rule_asks.tsv"));
+    }
+
+    #[test]
+    fn the_proposal_rule_allows_and_shows_exactly_what_its_table_pins_in_every_cell() {
+        walk(&table::proposals(), include_str!("../../testdata/hand_rule_proposals.tsv"));
     }
 }

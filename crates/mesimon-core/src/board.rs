@@ -68,7 +68,7 @@ impl SessionKind {
         match self {
             Self::Claude => Some(record.claude_session_id.unwrap_or(record.id).to_string()),
             Self::Codex => record.codex_thread_id.clone().filter(|id| !id.is_empty()),
-            Self::Agy => record.agy_conversation_id.clone(),
+            Self::Agy => record.agy_conversation_id.clone().filter(|id| !id.is_empty()),
             Self::Bash => None,
         }
     }
@@ -5317,6 +5317,28 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
+
+    /// T-1952: a record holding an empty id names no conversation, on
+    /// either provider that learns its id after launch. An empty key would
+    /// be an address a hand's answer could be sent to.
+    #[test]
+    fn an_empty_provider_id_is_no_conversation_key() {
+        let mut rec = SessionRecord::new(
+            uuid::Uuid::from_u128(1),
+            SessionKind::Agy,
+            ulid::Ulid::from_parts(1, 1),
+            Vec::new(),
+            String::new(),
+            SessionState::Running,
+        );
+        assert_eq!(SessionKind::Agy.conversation_key(&rec), None);
+        rec.agy_conversation_id = Some(String::new());
+        rec.codex_thread_id = Some(String::new());
+        assert_eq!(SessionKind::Agy.conversation_key(&rec), None);
+        assert_eq!(SessionKind::Codex.conversation_key(&rec), None);
+        rec.agy_conversation_id = Some("c1".into());
+        assert_eq!(SessionKind::Agy.conversation_key(&rec).as_deref(), Some("c1"));
+    }
 
     #[test]
     fn legacy_unsent_words_keep_personal_ownership() {

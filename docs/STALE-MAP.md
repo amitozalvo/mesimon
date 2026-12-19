@@ -66180,6 +66180,8 @@ board's own offer are S4's. The table's board column is its replies and Lower.
   writers make. Inspect on a stale hand is a read with no writer, by design.
 - Admitted, not offered: Lower. The writer lowers a hand of words alone at any status but
   queued or sending, held here or not; the page offers it only held here at open (not
-  declined) or waiting, or stranded with no recovery offered. A stranded ask's Lower is
-  admitted while the page shows Cancel, Edit or Resend instead, and never offered on the
-  older page.
+  declined) or waiting, or stranded with no recovery offered, so only a hand of words alone
+  has Lower admitted beside Cancel, Edit, Resend or Inspect. A typed ask's Lower is admitted
+  and not offered only where the page shows Cancel (asker unavailable, the answer covering
+  this hand alone), never beside Edit or Resend. The older page never offers Lower on an ask.
+  (Wording corrected in slice 3, on S2's review.)

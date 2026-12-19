@@ -17,6 +17,11 @@ thiserror.workspace = true
 ulid.workspace = true
 uuid.workspace = true
 
+[features]
+# The hand rule's cell space and table harness (T-1952), for the daemon's and
+# the board's probes: test builds only, never a release.
+test-support = []
+
 [dev-dependencies]
 # T-1421: the hand explorer reloads each state through the ticket file's own format.
 toml.workspace = true

@@ -13,6 +13,7 @@ use super::person_hands::answers::{error, note_line, revise};
 use super::*;
 use crate::store::proposals::{self as files, Outcome, PreImage, ProposalFile};
 use mesimon_core::command::{AgentCrownDocView, CrownScope};
+use mesimon_core::person_hand::rule;
 use mesimon_core::person_hand::{
     self as person_hand, is_change, AskSpec, AskState, HandOperation, HandReceipt, HandResponse,
     HandStatus, OpenHand, PairedHandOrigin, PersonHands,
@@ -156,6 +157,75 @@ fn shared_vocabulary(op: &Op) -> Option<&'static str> {
         | Op::Target { .. }
         | Op::RemoveColumn { .. } => Some("columns"),
         _ => None,
+    }
+}
+
+impl Daemon {
+    /// What this computer holds of `h`'s body, read against the hand as the
+    /// hand rule names it (T-1952), and the body itself where it reads.
+    pub(in crate::server) fn proposal_body(
+        &self,
+        ticket: Ulid,
+        h: &OpenHand,
+    ) -> (rule::Body, std::io::Result<ProposalFile>) {
+        use rule::Body;
+        let file = match files::read(&self.paths, &h.id) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Body::Missing, Err(e)),
+            Err(e) => return (Body::Unreadable, Err(e)),
+        };
+        // What an Approve wrote matters while the proposal is still open.
+        let partial = live(h) && !file.proposal.landed.is_empty();
+        let body = if file.ticket.is_some_and(|t| t != ticket) {
+            if partial {
+                Body::ForeignPartial
+            } else {
+                Body::Foreign
+            }
+        } else if live(h) {
+            // The person's question back moves the hand's revision and not
+            // the body's: one per question asked since the body was written,
+            // plus one for any revoked paired question (`not_sent`) since
+            // then. A resent question (`ResendHandAnswers`) is a second
+            // response at the same revision, so questions are counted by
+            // revision.
+            let clarifies = h
+                .responses
+                .iter()
+                .filter(|r| r.kind == "clarify" && r.revision >= file.revision)
+                .map(|r| r.revision)
+                .collect::<std::collections::HashSet<_>>()
+                .len() as u64;
+            let reopened = h
+                .operations
+                .iter()
+                .filter(|o| {
+                    matches!(o.receipt.status.as_str(), "not_sent" | "cancelled")
+                        && o.receipt.revision >= file.revision
+                })
+                .count() as u64;
+            let fresh = file.revision.checked_add(clarifies).and_then(|r| r.checked_add(reopened))
+                == Some(h.revision);
+            match (fresh, partial) {
+                (true, false) => Body::Clean,
+                (true, true) => Body::Partial,
+                (false, false) => Body::Stale,
+                (false, true) => Body::StalePartial,
+            }
+        } else {
+            let end = file.undone.as_ref().or(file.outcome.as_ref());
+            let said = h.responses.last();
+            let applied =
+                file.undone.is_none() && file.outcome.as_ref().is_some_and(|o| o.kind == "applied");
+            if end.zip(said).is_some_and(|(o, r)| o.kind == r.kind && o.revision == r.revision) {
+                Body::Decided
+            } else if applied {
+                Body::Applied
+            } else {
+                Body::Stale
+            }
+        };
+        (body, Ok(file))
     }
 }
 

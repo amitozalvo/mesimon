@@ -44,6 +44,10 @@ sha2 = "0.10"
 # encoder, MIT, no dependencies of its own.
 qrcodegen = "1.8"
 
+[dev-dependencies]
+# The hand rule's table harness (T-1952), for the probe: tests only.
+mesimon-core = { workspace = true, features = ["test-support"] }
+
 [lints]
 workspace = true
 

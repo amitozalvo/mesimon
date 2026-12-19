@@ -1,24 +1,32 @@
-//! T-1952: the hand rule's table, read off the real entry points. Each cell
-//! of the rule's fact space is built as a board state; the writers say what
-//! they admit and the phone's reads say what its page is offered. The table
-//! in core was written by this probe before anything read the rule, and it
-//! must keep saying what the entry points do.
+//! T-1952: the hand rule's tables, read off the real entry points. Each cell
+//! of a fact space is built as a board state; the writers say what they
+//! admit and the phone's reads say what its page is offered. Each table in
+//! core was written by this probe before anything read the rule for that
+//! kind of hand, and it must keep saying what the entry points do.
 //!
 //! By default one cell of every row is probed, and one cell in `STRIDE`
 //! besides. `MESIMON_HAND_RULE=full` probes every cell;
 //! `MESIMON_HAND_RULE=write` probes every cell and writes the table.
+//! `MESIMON_HAND_RULE_TABLE=asks` or `proposals` runs one of the two, and
+//! `MESIMON_HAND_RULE_THREADS` sets how many beds share the cells (eight at
+//! most by default), which also changes the order each bed meets them in.
 use super::*;
-use mesimon_core::person_hand::rule::table::{self, Cell, Outcome};
-use mesimon_core::person_hand::rule::{Act, Acts, Facts, Kind, Last, Seat, Sent};
+use crate::store::proposals::{Outcome as Ended, ProposalFile};
+use mesimon_core::person_hand::rule::table::{self, ask, change, Cell, Outcome, Space};
+use mesimon_core::person_hand::rule::{
+    Act, Acts, Body, Facts, Hand, Kind, Last, Proposal, Said, Seat, Sent,
+};
 use mesimon_core::person_hand::{AnswerInput, OpenHand};
 use std::collections::HashMap;
 use uuid::Uuid;
 
 const STRIDE: usize = 61;
-const TABLE: &str =
-    concat!(env!("CARGO_MANIFEST_DIR"), "/../mesimon-core/testdata/hand_rule_asks.tsv");
 const HAND: &str = "h";
 const REVISION: u64 = 5;
+
+fn table_path(name: &str) -> String {
+    format!("{}/../mesimon-core/testdata/hand_rule_{name}.tsv", env!("CARGO_MANIFEST_DIR"))
+}
 
 struct Probe {
     b: Bed,
@@ -32,6 +40,17 @@ struct Probe {
     operation: Uuid,
     paired: Principal,
     stream: Arc<Mutex<UnixStream>>,
+    /// A crown's real proposal, as proposed and as approved (`setup`).
+    setup: Option<Setup>,
+}
+
+/// One real proposal to rewrite the board's `CROWN.md`: its hand, its body
+/// before and after the person's Approve, and the document either way.
+struct Setup {
+    hand: OpenHand,
+    clean: ProposalFile,
+    applied: ProposalFile,
+    doc: [&'static str; 2],
 }
 
 fn reply_text(f: &Facts, kind: &str) -> String {
@@ -59,6 +78,7 @@ impl Probe {
             stream: Arc::new(Mutex::new(UnixStream::pair().unwrap().0)),
             operation: Uuid::new_v4(),
             stranger: Uuid::new_v4(),
+            setup: None,
             b,
             ticket,
             asker,
@@ -66,31 +86,31 @@ impl Probe {
         }
     }
 
-    /// The board in the state `f` names, and the hand on it.
-    fn lay(&mut self, f: &Facts) -> OpenHand {
+    /// The seat, the crown and this computer's part in the shared board.
+    /// `keyless` is the ticket's agent with no conversation known here.
+    fn lay_board(&mut self, seat: Seat, keyless: bool, crowned: bool, viewer: bool, held: bool) {
         let d = &mut self.b.d;
-        let known = !matches!(f.seat, Seat::Away | Seat::Sibling);
-        let author = if known { self.asker } else { self.stranger };
-        let mut seat = self.seat.clone();
-        match f.seat {
-            Seat::Parked => seat.state = SessionState::Sleeping,
+        let mut record = self.seat.clone();
+        match seat {
+            Seat::Parked => record.state = SessionState::Sleeping,
             Seat::Idle => {
-                seat.provenance = mesimon_core::board::Provenance::Adopted;
-                seat.argv.clear();
+                record.provenance = mesimon_core::board::Provenance::Adopted;
+                record.argv.clear();
             }
+            Seat::Away if keyless => record.kind = mesimon_core::board::SessionKind::Codex,
             Seat::Pane | Seat::Away | Seat::Sibling => {}
         }
-        d.board.sessions[0] = seat;
-        d.board.crown = f.crown.then_some(self.ticket);
+        d.board.sessions[0] = record;
+        d.board.crown = crowned.then_some(self.ticket);
         // A save on a shared seat asks the relay again who may connect; the
         // bed's answer stands for every cell.
         d.control.effective = Some([self.b.phone.id()].into());
         let state = d.team_state_for_test().as_mut().unwrap();
-        state.role = if f.viewer { "viewer" } else { "owner" }.into();
+        state.role = if viewer { "viewer" } else { "owner" }.into();
         state.seat_presence.clear();
         let desk = self.desk.id().to_hex();
         state.verified_owners.remove(&desk);
-        if !f.held {
+        if !held {
             state.verified_owners.insert(desk.clone(), self.desk.public());
             // A sibling that runs the ticket, or one that may run any.
             let run = mesimon_core::team::SharedSeatRun {
@@ -103,11 +123,43 @@ impl Probe {
                 host: desk.clone(),
                 display_name: "Desk".into(),
                 at_ms: crate::team::seat_plane::now_ms(),
-                tickets: if f.seat == Seat::Sibling { vec![run] } else { Vec::new() },
-                overflow: f.seat != Seat::Sibling,
+                tickets: if seat == Seat::Sibling { vec![run] } else { Vec::new() },
+                overflow: seat != Seat::Sibling,
             };
             state.seat_presence.insert(desk, presence);
         }
+    }
+
+    /// Where a reply laid on the hand was addressed.
+    fn address(&self, sent: Sent, author: Uuid) -> serde_json::Value {
+        match sent {
+            Sent::Nowhere => serde_json::Value::Null,
+            Sent::Current => serde_json::json!({"session": author, "conversation": self.now}),
+            Sent::Moved => serde_json::json!({"session": author, "conversation": "left"}),
+            Sent::Other => {
+                serde_json::json!({"session": Uuid::from_u128(7), "conversation": "theirs"})
+            }
+        }
+    }
+
+    /// The paired phone is one the writers take words from exactly where
+    /// this computer holds the ticket and may edit the board: a refusal in
+    /// a cell is the cell's, never a bed that drifted.
+    fn check_bed(&self, held: bool, viewer: bool) {
+        let Principal::Paired { device, grant } = self.paired.clone() else { unreachable!() };
+        let host = self.b.d.control.stored.as_ref().unwrap().host.to_hex();
+        let origin = mesimon_core::person_hand::PairedHandOrigin { host, device, grant };
+        for action in [Action::AnswerHand, Action::ApplySetup] {
+            let authority = self.b.d.paired_authority(self.ticket, &origin, &action);
+            assert_eq!(authority == decisions::HandAuthority::Allowed, held && !viewer);
+        }
+    }
+
+    /// The board in the state `f` names, and the hand on it.
+    fn lay(&mut self, f: &Facts) -> OpenHand {
+        self.lay_board(f.seat, false, f.crown, f.viewer, f.held);
+        let known = !matches!(f.seat, Seat::Away | Seat::Sibling);
+        let author = if known { self.asker } else { self.stranger };
         let conversation = match (f.conversation, f.same) {
             (false, _) => "",
             (true, true) => self.now.as_str(),
@@ -123,10 +175,7 @@ impl Probe {
             Kind::Step => serde_json::json!({"kind": "step"}),
             Kind::Unknown => serde_json::json!({"kind": "riddle"}),
         };
-        let status = match table::columns()[1].1[table::cell(f)[1] as usize] {
-            "unset" => "",
-            word => word,
-        };
+        let status = f.status.as_str();
         let mut hand = serde_json::json!({
             "id": HAND, "by": format!("agent:{author}"), "at_ms": 1, "reason": "Which lane?",
             "revision": REVISION, "status": status, "conversation": conversation,
@@ -142,14 +191,7 @@ impl Probe {
         };
         let mut others = Vec::new();
         if let Some(kind) = kind {
-            let recipient = match f.sent {
-                Sent::Nowhere => serde_json::Value::Null,
-                Sent::Current => serde_json::json!({"session": author, "conversation": self.now}),
-                Sent::Moved => serde_json::json!({"session": author, "conversation": "left"}),
-                Sent::Other => {
-                    serde_json::json!({"session": Uuid::from_u128(7), "conversation": "theirs"})
-                }
-            };
+            let recipient = self.address(f.sent, author);
             let response = serde_json::json!({
                 "kind": kind, "text": reply_text(f, kind), "operation": self.operation,
                 "revision": REVISION - if f.declined { 2 } else { 1 },
@@ -172,7 +214,7 @@ impl Probe {
             }
         }
         let hand: OpenHand = serde_json::from_value(hand).unwrap();
-        let t = d.board.ticket_mut(self.ticket).unwrap();
+        let t = self.b.d.board.ticket_mut(self.ticket).unwrap();
         t.open_hands = vec![hand.clone()];
         t.open_hands.extend(others.into_iter().map(|o| serde_json::from_value(o).unwrap()));
         t.closed_hands.clear();
@@ -185,6 +227,9 @@ impl Probe {
         let t = self.b.d.board.ticket(self.ticket).unwrap();
         let (open, closed) = (t.open_hands.clone(), t.closed_hands.clone());
         let admitted = write(self);
+        // An admitted save on a shared seat asks the relay again who may
+        // connect: the bed's answer stands for the next attempt too.
+        self.b.d.control.effective = Some([self.b.phone.id()].into());
         let t = self.b.d.board.ticket_mut(self.ticket).unwrap();
         (t.open_hands, t.closed_hands) = (open, closed);
         admitted
@@ -241,22 +286,14 @@ impl Probe {
 
     fn probe(&mut self, f: &Facts) -> Outcome {
         let hand = self.lay(f);
-        let gathered = self.b.d.hand_facts(self.ticket, &hand).expect("an ask");
-        assert_eq!(&gathered, f, "the board as laid reads as other facts");
-        // The bed still is a paired phone the writer takes words from: a
-        // refusal below is the cell's, never a bed that drifted.
-        let Principal::Paired { device, grant } = self.paired.clone() else { unreachable!() };
-        let host = self.b.d.control.stored.as_ref().unwrap().host.to_hex();
-        let origin = mesimon_core::person_hand::PairedHandOrigin { host, device, grant };
-        let authority = self.b.d.paired_hand_authority(self.ticket, &origin);
-        assert_eq!(authority == decisions::HandAuthority::Allowed, f.held && !f.viewer, "{f:?}");
+        let gathered = self.b.d.hand_rule(self.ticket, &hand);
+        assert_eq!(gathered, Hand::Ask(f.clone()), "the board as laid reads as other facts");
+        self.check_bed(f.held, f.viewer);
         let tk = self.ticket.to_string();
         let (ticket, paired) = (self.ticket, self.paired.clone());
-        let mut out = Outcome {
-            v1_offer: self.offer(false),
-            phone_offer: self.offer(true),
-            ..Default::default()
-        };
+        let mut out = Outcome::default();
+        out[ask::V1_OFFER] = self.offer(false);
+        out[ask::PHONE_OFFER] = self.offer(true);
         let previous = hand.responses.last().map(|r| r.operation);
         let last = hand.responses.last().map(|r| r.kind.clone());
         for act in [Act::Answer, Act::Clarify, Act::Acknowledge, Act::Done] {
@@ -271,14 +308,14 @@ impl Probe {
                 };
                 matches!(p.local(command), Response::HandReceipt { .. })
             }) {
-                out.board_admit = out.board_admit.with(act);
+                out[ask::BOARD] = out[ask::BOARD].with(act);
             }
             let (a, by) = (reply.clone(), paired.clone());
             if self.tries(|p| {
                 let r = p.b.d.control_answer_hand(&by, &tk2, Uuid::new_v4(), a, true);
                 matches!(r, Reply::HandDecision { .. })
             }) {
-                out.phone_admit = out.phone_admit.with(act);
+                out[ask::PHONE] = out[ask::PHONE].with(act);
             }
             let (a, by, tk2) = (reply, paired.clone(), tk.clone());
             if act == Act::Answer
@@ -287,7 +324,7 @@ impl Probe {
                     matches!(r, Reply::HandDecision { .. })
                 })
             {
-                out.v1_admit = out.v1_admit.with(act);
+                out[ask::V1] = out[ask::V1].with(act);
             }
         }
         // Lower in both of its forms: by id alone, and with the revision.
@@ -296,15 +333,15 @@ impl Probe {
                 let command = Command::LowerHandById { ticket, hand: HAND.into(), revision };
                 matches!(p.local(command), Response::Ok)
             }) {
-                out.board_admit = out.board_admit.with(Act::Lower);
+                out[ask::BOARD] = out[ask::BOARD].with(Act::Lower);
             }
             let (by, tk2) = (paired.clone(), tk.clone());
             if self.tries(|p| {
                 let r = p.b.d.control_browser_lower_hand(&by, &tk2, HAND, revision, None);
                 matches!(r, Reply::Edited { .. })
             }) {
-                out.phone_admit = out.phone_admit.with(Act::Lower);
-                out.v1_admit = out.v1_admit.with(Act::Lower);
+                out[ask::PHONE] = out[ask::PHONE].with(Act::Lower);
+                out[ask::V1] = out[ask::V1].with(Act::Lower);
             }
         }
         let recoveries = [
@@ -319,77 +356,510 @@ impl Probe {
                 let r = p.b.d.start_hand_reply(&by, &tk2, Uuid::new_v4(), previous, input);
                 matches!(r, Reply::HandDecision { .. })
             }) {
-                out.phone_admit = out.phone_admit.with(act);
+                out[ask::PHONE] = out[ask::PHONE].with(act);
             }
         }
         out
     }
 }
 
-fn differences(cell: &Cell, table: &Outcome, real: &Outcome) -> Option<String> {
-    let mut lines = Vec::new();
-    for ((name, was), is) in Outcome::NAMES.iter().zip(table.sets()).zip(real.sets()) {
-        if !is.beyond(was).is_empty() {
-            lines.push(format!("{name} WIDENED by {:?}", is.beyond(was)));
+const BEFORE: &str = "# Board rules\n";
+const AFTER: &str = "# Board rules\n- verify first\n";
+
+impl Probe {
+    /// A crown really proposes one change and the person really approves
+    /// it: the hand and both bodies every proposal cell is laid from.
+    fn setup(&mut self) -> &Setup {
+        if self.setup.is_none() {
+            let (ticket, asker) = (self.ticket, self.asker);
+            let d = &mut self.b.d;
+            let tiers = d.paths.board_dir.join("probe-tiers.toml");
+            d.machine_tiers = crate::server::tiers::MachineTierCache::new(Some(tiers));
+            d.board.crown = Some(ticket);
+            store::save_columns(&d.paths, &d.board).unwrap();
+            std::fs::write(d.paths.board_crown_file(), BEFORE).unwrap();
+            d.crown_docs.refresh_all(&d.paths);
+            let base = crate::server::proposals::stamp_for_test(BEFORE.as_bytes());
+            let proposed = d.handle_agent(
+                asker,
+                Command::AgentProposeChange {
+                    reason: "Verify before DONE".into(),
+                    why: "Finished work reaches DONE unverified.".into(),
+                    changes: vec![
+                        serde_json::json!({ "crown_doc": "board", "text": AFTER, "base": base }),
+                    ],
+                    seen: Some(d.setup_stamp()),
+                    id: None,
+                },
+            );
+            let Response::AgentProposed { id, revision, .. } = proposed else {
+                panic!("{proposed:?}")
+            };
+            let hand = d.board.ticket(ticket).unwrap().open_hands[0].clone();
+            let clean = crate::store::proposals::read(&d.paths, &id).unwrap();
+            let (_, sheet) = d.proposal_sheet_for(&Principal::Local, ticket, &id).unwrap();
+            let apply = Command::ApplyProposal {
+                ticket,
+                hand: id.clone(),
+                revision,
+                digest: clean.proposal.digest(),
+                review_stamp: Some(sheet.review_stamp),
+                keep: clean.proposal.keys(),
+                note: None,
+                operation: Uuid::new_v4(),
+            };
+            let applied = self.local(apply);
+            assert!(matches!(applied, Response::HandReceipt { .. }), "{applied:?}");
+            let d = &mut self.b.d;
+            let applied = crate::store::proposals::read(&d.paths, &id).unwrap();
+            assert_eq!(std::fs::read_to_string(d.paths.board_crown_file()).unwrap(), AFTER);
+            self.setup = Some(Setup { hand, clean, applied, doc: [BEFORE, AFTER] });
         }
-        if !was.beyond(is).is_empty() {
-            lines.push(format!("{name} narrowed by {:?}", was.beyond(is)));
-        }
+        self.setup.as_ref().unwrap()
     }
-    (!lines.is_empty()).then(|| format!("{:?}: {}", table::facts(cell), lines.join("; ")))
+
+    fn body_path(&self) -> std::path::PathBuf {
+        let hand = &self.setup.as_ref().unwrap().hand.id;
+        self.b.d.paths.board_dir.join(format!("board/proposals/{hand}.json"))
+    }
+
+    /// The board in the state `p` names, with the proposal's hand and body.
+    fn lay_proposal(&mut self, p: &Proposal) -> OpenHand {
+        self.setup();
+        self.lay_board(p.seat, p.agent, p.crowned, p.viewer, p.held);
+        let setup = self.setup.as_ref().unwrap();
+        let author = if p.seat == Seat::Away && !p.agent { self.stranger } else { self.asker };
+        let conversation = match (p.conversation, p.same) {
+            (false, _) => "",
+            (true, true) => self.now.as_str(),
+            (true, false) => "an-earlier-conversation",
+        };
+        let mut hand = serde_json::to_value(&setup.hand).unwrap();
+        hand["by"] = format!("agent:{author}").into();
+        hand["revision"] = REVISION.into();
+        hand["status"] = p.status.as_str().into();
+        hand["conversation"] = conversation.into();
+        let kind = match p.said {
+            Said::None => None,
+            Said::Other => Some("nudge"),
+            said => Some(said.word()),
+        };
+        let mut others = Vec::new();
+        if let Some(kind) = kind {
+            let response = serde_json::json!({
+                "kind": kind, "text": "Why this?", "operation": self.operation,
+                "revision": REVISION - 1, "recipient": self.address(p.sent, author),
+                "queued_ms": 1, "sent_ms": 1,
+            });
+            hand["responses"] = serde_json::json!([response]);
+            hand["operations"] = serde_json::json!([{
+                "operation": self.operation,
+                "request": serde_json::json!(["send", [{"id": setup.hand.id}]]).to_string(),
+                "receipt": {"status": "queued"},
+            }]);
+            if !p.alone {
+                others.push(serde_json::json!({
+                    "id": "other", "by": format!("agent:{author}"), "at_ms": 2, "reason": "And?",
+                    "revision": REVISION, "status": p.status.as_str(),
+                    "conversation": conversation,
+                    "ask": {"kind": "question", "why": "Also waiting."},
+                    "responses": [response],
+                }));
+            }
+        }
+        let hand: OpenHand = serde_json::from_value(hand).unwrap();
+
+        // The body, and the document as the body says it stands.
+        let asked = u64::from(p.said == Said::Clarify);
+        let wrote = |mut file: ProposalFile| {
+            file.proposal.landed = vec![0];
+            file.pre = setup.applied.pre.clone();
+            file
+        };
+        let ended = |kind: &str, revision: u64| {
+            Some(Ended { kind: kind.into(), revision, ..setup.applied.outcome.clone().unwrap() })
+        };
+        let mut clean = setup.clean.clone();
+        clean.revision = REVISION - asked;
+        let mut stale = clean.clone();
+        stale.revision = REVISION + 7;
+        let mut applied = setup.applied.clone();
+        let file = match p.body {
+            Body::Missing | Body::Unreadable => None,
+            Body::Foreign => {
+                Some(ProposalFile { ticket: Some(ulid::Ulid::from_parts(9, 9)), ..clean })
+            }
+            Body::ForeignPartial => {
+                Some(wrote(ProposalFile { ticket: Some(ulid::Ulid::from_parts(9, 9)), ..clean }))
+            }
+            Body::Stale => Some(stale),
+            Body::StalePartial => Some(wrote(stale)),
+            Body::Clean => Some(clean),
+            Body::Partial => Some(wrote(clean)),
+            Body::Decided => {
+                match p.said {
+                    Said::Rejected => {
+                        applied.outcome = ended("rejected", REVISION - 1);
+                        applied.pre.clear();
+                    }
+                    Said::Undone => applied.undone = ended("undone", REVISION - 1),
+                    _ => applied.outcome = ended("applied", REVISION - 1),
+                }
+                Some(applied)
+            }
+            Body::Applied => {
+                applied.outcome = ended("applied", REVISION - 3);
+                Some(applied)
+            }
+        };
+        let written = match p.body {
+            Body::ForeignPartial | Body::StalePartial | Body::Partial | Body::Applied => true,
+            Body::Decided => p.said == Said::Applied,
+            _ => false,
+        };
+        let doc = setup.doc[usize::from(written)];
+        let path = self.body_path();
+        match (&file, p.body) {
+            (Some(file), _) => std::fs::write(&path, serde_json::to_vec(file).unwrap()).unwrap(),
+            (None, Body::Unreadable) => std::fs::write(&path, "{").unwrap(),
+            (None, _) => drop(std::fs::remove_file(&path)),
+        }
+        let d = &mut self.b.d;
+        std::fs::write(d.paths.board_crown_file(), doc).unwrap();
+        let t = d.board.ticket_mut(self.ticket).unwrap();
+        t.open_hands = vec![hand.clone()];
+        t.open_hands.extend(others.into_iter().map(|o| serde_json::from_value(o).unwrap()));
+        t.closed_hands.clear();
+        hand
+    }
+
+    /// One attempt on a proposal: the hands, the body and the document are
+    /// put back after it, admitted or not.
+    fn tries_proposal(
+        &mut self,
+        laid: &(Option<Vec<u8>>, Vec<u8>),
+        write: impl FnOnce(&mut Probe) -> bool,
+    ) -> bool {
+        let admitted = self.tries(write);
+        let (path, doc) = (self.body_path(), self.b.d.paths.board_crown_file());
+        if std::fs::read(&path).ok() != laid.0 {
+            match &laid.0 {
+                Some(bytes) => std::fs::write(&path, bytes).unwrap(),
+                None => drop(std::fs::remove_file(&path)),
+            }
+        }
+        if std::fs::read(&doc).unwrap() != laid.1 {
+            std::fs::write(&doc, &laid.1).unwrap();
+        }
+        admitted
+    }
+
+    fn offered_proposal(summary: &api::HandSummary) -> Acts {
+        let mut acts = Self::offered(summary);
+        if summary.can_undo_proposal {
+            acts = acts.with(Act::Undo);
+        }
+        if summary.can_dismiss_proposal {
+            acts = acts.with(Act::Dismiss);
+        }
+        acts
+    }
+
+    /// What one of the phone's pages is offered of the proposal: the card's
+    /// summary, the hand's page, and for the page that decides, the sheet.
+    fn offer_proposal(&mut self, hand: &str, typed: bool, decides: bool) -> Acts {
+        let tk = self.ticket.to_string();
+        let d = &mut self.b.d;
+        let summary = d.control_hand_summary(self.ticket, hand, typed, decides).unwrap();
+        let mut acts = Self::offered_proposal(&summary);
+        for extended in [false, decides] {
+            match d.read_hand_detail(&self.paired, &tk, hand, typed, decides, extended) {
+                Reply::HandState { summary } => acts = acts.and(Self::offered_proposal(&summary)),
+                Reply::HandDetail { actions, review, .. } => {
+                    let words = actions.iter().map(String::as_str);
+                    let review = review.as_ref().map(|r| r.action.as_str());
+                    for w in words.chain(review) {
+                        acts = acts.with(*Act::ALL.iter().find(|a| a.word() == w).unwrap());
+                    }
+                }
+                Reply::Revoked | Reply::Rejected { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        if decides {
+            if let (Reply::Proposal { sheet, .. }, _) = d.control_proposal(&self.paired, &tk, hand)
+            {
+                if sheet.can_clarify {
+                    acts = acts.with(Act::Clarify);
+                }
+                if sheet.can_decide {
+                    acts = acts.with(Act::Reject);
+                    if sheet.blocked.is_none() {
+                        acts = acts.with(Act::Approve);
+                    }
+                }
+            }
+        }
+        acts
+    }
+
+    fn probe_proposal(&mut self, p: &Proposal) -> Outcome {
+        let hand = self.lay_proposal(p);
+        let gathered = self.b.d.hand_rule(self.ticket, &hand);
+        assert_eq!(gathered, Hand::Change(p.clone()), "the board as laid reads as other facts");
+        self.check_bed(p.held, p.viewer);
+        let (ticket, paired, tk) = (self.ticket, self.paired.clone(), self.ticket.to_string());
+        let id = hand.id.clone();
+        let mut out = Outcome::default();
+        out[change::V1_OFFER] = self.offer_proposal(&id, false, false);
+        out[change::TYPED_OFFER] = self.offer_proposal(&id, true, false);
+        out[change::PHONE_OFFER] = self.offer_proposal(&id, true, true);
+
+        // What an Approve names: the body as this computer reads it, and
+        // the screen's stamp where there is a screen.
+        let body = crate::store::proposals::read(&self.b.d.paths, &id).ok();
+        let digest = body.as_ref().map(|f| f.proposal.digest()).unwrap_or_default();
+        let keep = body.as_ref().map(|f| f.proposal.keys()).unwrap_or_default();
+        let sheet = self.b.d.proposal_sheet_for(&Principal::Local, ticket, &id);
+        let stamp = sheet.map(|(_, s)| s.review_stamp).unwrap_or_else(|_| "none".into());
+        let fresh = Uuid::new_v4;
+        let laid = (
+            std::fs::read(self.body_path()).ok(),
+            std::fs::read(self.b.d.paths.board_crown_file()).unwrap(),
+        );
+        let mut admit =
+            |p: &mut Probe, slots: &[usize], act: Act, write: &dyn Fn(&mut Probe) -> bool| {
+                if p.tries_proposal(&laid, |p| write(p)) {
+                    for &slot in slots {
+                        out[slot] = out[slot].with(act);
+                    }
+                }
+            };
+        let (board, phone) = ([change::BOARD], [change::PHONE]);
+        let receipt = |r: Response| matches!(r, Response::HandReceipt { .. });
+        let decided = |r: Reply| matches!(r, Reply::HandDecision { .. });
+
+        admit(self, &board, Act::Approve, &|p| {
+            receipt(p.local(Command::ApplyProposal {
+                ticket,
+                hand: id.clone(),
+                revision: REVISION,
+                digest: digest.clone(),
+                review_stamp: Some(stamp.clone()),
+                keep: keep.clone(),
+                note: None,
+                operation: fresh(),
+            }))
+        });
+        admit(self, &phone, Act::Approve, &|p| {
+            decided(p.b.d.control_apply_proposal(
+                &paired,
+                &tk,
+                &id,
+                REVISION,
+                &digest,
+                &stamp,
+                keep.clone(),
+                None,
+                fresh(),
+            ))
+        });
+        admit(self, &board, Act::Reject, &|p| {
+            receipt(p.local(Command::RejectProposal {
+                ticket,
+                hand: id.clone(),
+                revision: REVISION,
+                note: None,
+                operation: fresh(),
+            }))
+        });
+        admit(self, &phone, Act::Reject, &|p| {
+            decided(p.b.d.control_reject_proposal(
+                &paired,
+                &tk,
+                &id,
+                REVISION,
+                &digest,
+                None,
+                fresh(),
+            ))
+        });
+        admit(self, &board, Act::Undo, &|p| {
+            receipt(p.local(Command::UndoProposal { ticket, hand: id.clone(), operation: fresh() }))
+        });
+        admit(self, &phone, Act::Undo, &|p| {
+            decided(p.b.d.control_undo_proposal(&paired, &tk, &id, fresh()))
+        });
+        admit(self, &board, Act::Dismiss, &|p| {
+            let dismiss = Command::DismissProposal { ticket, hand: id.clone(), revision: REVISION };
+            matches!(p.local(dismiss), Response::Ok)
+        });
+        admit(self, &phone, Act::Dismiss, &|p| {
+            let r = p.b.d.control_dismiss_proposal(&paired, &tk, &id, REVISION);
+            matches!(r, Reply::HandState { .. })
+        });
+
+        // The person's question back, by each road that carries one.
+        let ask = |kind: &str, text: &str| AnswerInput {
+            id: id.clone(),
+            revision: REVISION,
+            kind: kind.into(),
+            text: text.into(),
+            note: None,
+        };
+        admit(self, &board, Act::Clarify, &|p| {
+            receipt(p.local(Command::SendHandAnswers {
+                ticket,
+                operation: fresh(),
+                answers: vec![ask("clarify", "Which rule?")],
+                uploads: Vec::new(),
+            }))
+        });
+        admit(self, &phone, Act::Clarify, &|p| {
+            decided(p.b.d.control_answer_hand(
+                &paired,
+                &tk,
+                fresh(),
+                ask("clarify", "Which rule?"),
+                true,
+            ))
+        });
+        admit(self, &[change::V1], Act::Clarify, &|p| {
+            decided(p.b.d.control_answer_hand(
+                &paired,
+                &tk,
+                fresh(),
+                ask("clarify", "Which rule?"),
+                false,
+            ))
+        });
+        for revision in [None, Some(REVISION)] {
+            admit(self, &board, Act::Lower, &|p| {
+                let lower = Command::LowerHandById { ticket, hand: id.clone(), revision };
+                matches!(p.local(lower), Response::Ok)
+            });
+            admit(self, &[change::PHONE, change::V1], Act::Lower, &|p| {
+                let r = p.b.d.control_browser_lower_hand(&paired, &tk, &id, revision, None);
+                matches!(r, Reply::Edited { .. })
+            });
+        }
+        let previous = hand.responses.last().map(|r| r.operation);
+        let last = hand.responses.last().map(|r| r.kind.clone()).unwrap_or_default();
+        let recoveries = [
+            (Act::Cancel, "cancel", "Cancel"),
+            (Act::Resend, "resend", "Send again"),
+            (Act::Edit, last.as_str(), "Which rule, then?"),
+        ];
+        for (act, kind, text) in recoveries {
+            admit(self, &phone, act, &|p| {
+                decided(p.b.d.start_hand_reply(&paired, &tk, fresh(), previous, ask(kind, text)))
+            });
+        }
+        out
+    }
 }
 
-#[test]
-fn the_entry_points_do_what_the_hand_rule_table_says() {
+/// Probe `space` with `probe`, then write its table or hold the entry points
+/// to it. `somewhere` is the acts each outcome column must admit or offer in
+/// some cell: the bed really is a desk and a paired phone.
+fn run(
+    space: &Space,
+    name: &str,
+    somewhere: &[(usize, &[Act])],
+    probe: impl Fn(&mut Probe, &Cell) -> Outcome + Sync,
+) {
     let mode = std::env::var("MESIMON_HAND_RULE").unwrap_or_default();
-    let stride = if mode.is_empty() { STRIDE } else { 1 };
-    let mut p = Probe::new();
-    let mut cells: Vec<Cell> = table::cells().into_iter().step_by(stride).collect();
-    if mode.is_empty() {
-        let rows = table::parse(&std::fs::read_to_string(TABLE).unwrap());
-        cells.extend(rows.iter().map(|(row, _)| table::first(row).expect("a row with no cell")));
+    let only = std::env::var("MESIMON_HAND_RULE_TABLE").unwrap_or_default();
+    if !only.is_empty() && only != name {
+        return;
     }
-    let probed: HashMap<Cell, Outcome> =
-        cells.iter().map(|c| (*c, p.probe(&table::facts(c)))).collect();
-    // The bed really is a paired phone and a desk: every act is admitted
-    // and offered somewhere, so a refusal in a cell is that cell's.
-    let all = probed.values().fold(Outcome::default(), |all, o| Outcome {
-        board_admit: all.board_admit.and(o.board_admit),
-        v1_admit: all.v1_admit.and(o.v1_admit),
-        v1_offer: all.v1_offer.and(o.v1_offer),
-        phone_admit: all.phone_admit.and(o.phone_admit),
-        phone_offer: all.phone_offer.and(o.phone_offer),
+    let path = table_path(name);
+    let stride = if mode.is_empty() { STRIDE } else { 1 };
+    let mut cells: Vec<Cell> = space.cells().into_iter().step_by(stride).collect();
+    if mode.is_empty() {
+        let rows = space.parse(&std::fs::read_to_string(&path).unwrap());
+        cells.extend(rows.iter().map(|(row, _)| space.first(row).expect("a row with no cell")));
+    }
+    // Each thread lays its share of the cells on a bed of its own.
+    let threads = std::env::var("MESIMON_HAND_RULE_THREADS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(2, |n| n.get().min(8)));
+    let started = std::time::Instant::now();
+    let probed: HashMap<Cell, Outcome> = std::thread::scope(|scope| {
+        let shares: Vec<_> = (0..threads)
+            .map(|share| {
+                let (cells, probe) = (&cells, &probe);
+                scope.spawn(move || {
+                    let mut p = Probe::new();
+                    let mine = cells.iter().skip(share).step_by(threads);
+                    mine.map(|c| (*c, probe(&mut p, c))).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        shares.into_iter().flat_map(|share| share.join().unwrap()).collect()
     });
-    let replies = [Act::Answer, Act::Clarify, Act::Acknowledge, Act::Done, Act::Lower];
-    let recovery = [Act::Resend, Act::Cancel, Act::Edit];
-    let decision = Acts::of(&[Act::Answer, Act::Lower]);
-    assert_eq!(all.board_admit, Acts::of(&replies));
-    assert_eq!((all.v1_admit, all.v1_offer), (decision, decision));
-    assert_eq!(all.phone_admit, Acts::of(&replies).and(Acts::of(&recovery)));
-    assert_eq!(all.phone_offer, all.phone_admit.with(Act::Inspect));
+    eprintln!("{name}: {} cells probed in {:.1?}", probed.len(), started.elapsed());
+    for (slot, acts) in somewhere {
+        let all = probed.values().fold(Acts::NONE, |all, o| all.and(o[*slot]));
+        assert_eq!(all, Acts::of(acts), "{}", space.outcomes[*slot]);
+    }
     if mode == "write" {
-        let rows = table::compress(&probed);
+        let rows = space.compress(&probed);
         let head = "# What the person may do with an open hand, by cell (T-1952). Written by\n\
                     # the daemon's probe of the real entry points (`MESIMON_HAND_RULE=write`);\n\
                     # never by hand. `*` is any value, `a|b` either. A change here is a change\n\
                     # to what the writers admit or the phone is offered: the person's\n\
                     # decision.\n";
-        std::fs::write(TABLE, format!("{head}{}", table::render(&rows))).unwrap();
-        eprintln!("{} cells in {} rows", probed.len(), rows.len());
+        std::fs::write(&path, format!("{head}{}", space.render(&rows))).unwrap();
+        eprintln!("{name}: {} cells in {} rows", probed.len(), rows.len());
         return;
     }
-    let rows = table::expand(&table::parse(&std::fs::read_to_string(TABLE).unwrap()));
-    let wrong: Vec<String> = probed
+    let rows = space.expand(&space.parse(&std::fs::read_to_string(&path).unwrap()));
+    let mut wrong: Vec<String> = probed
         .iter()
         .filter_map(|(c, real)| match rows.get(c) {
-            Some(row) => differences(c, row, real),
-            None => Some(format!("{:?}: no row", table::facts(c))),
+            Some(row) => {
+                let lines = space.differences(row, real);
+                (!lines.is_empty()).then(|| format!("{}: {}", space.words(c), lines.join("; ")))
+            }
+            None => Some(format!("{}: no row", space.words(c))),
         })
         .collect();
-    assert!(wrong.is_empty(), "{} of {} cells:\n{}", wrong.len(), probed.len(), {
-        let mut some = wrong.clone();
-        some.sort();
-        some.truncate(40);
-        some.join("\n")
-    });
+    wrong.sort();
+    let total = wrong.len();
+    wrong.truncate(40);
+    assert!(wrong.is_empty(), "{total} of {} cells:\n{}", probed.len(), wrong.join("\n"));
+}
+
+const REPLIES: [Act; 5] = [Act::Answer, Act::Clarify, Act::Acknowledge, Act::Done, Act::Lower];
+
+#[test]
+fn the_entry_points_do_what_the_hand_rule_table_says() {
+    let typed = [REPLIES.as_slice(), &[Act::Resend, Act::Cancel, Act::Edit]].concat();
+    let shown = [typed.as_slice(), &[Act::Inspect]].concat();
+    let somewhere: [(usize, &[Act]); 5] = [
+        (ask::BOARD, &REPLIES),
+        (ask::V1, &[Act::Answer, Act::Lower]),
+        (ask::V1_OFFER, &[Act::Answer, Act::Lower]),
+        (ask::PHONE, &typed),
+        (ask::PHONE_OFFER, &shown),
+    ];
+    run(&table::asks(), "asks", &somewhere, |p, c| p.probe(&table::facts(c)));
+}
+
+#[test]
+fn the_entry_points_do_what_the_proposal_rule_table_says() {
+    let decides = [Act::Clarify, Act::Lower, Act::Approve, Act::Reject, Act::Undo, Act::Dismiss];
+    let phone = [decides.as_slice(), &[Act::Resend, Act::Cancel, Act::Edit]].concat();
+    let shown = [phone.as_slice(), &[Act::Inspect]].concat();
+    let somewhere: [(usize, &[Act]); 6] = [
+        (change::BOARD, &decides),
+        (change::V1, &[Act::Lower]),
+        (change::PHONE, &phone),
+        (change::V1_OFFER, &[]),
+        (change::TYPED_OFFER, &[Act::Clarify, Act::Lower]),
+        (change::PHONE_OFFER, &shown),
+    ];
+    run(&table::proposals(), "proposals", &somewhere, |p, c| p.probe_proposal(&table::proposal(c)));
 }
