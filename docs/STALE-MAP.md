@@ -66252,9 +66252,6 @@ board's Cancel and Resend and the board's own offer are slice 4.
   that holds the ticket, the board's writers do not ask.
 - Checked and not a difference: an uncrowned partial offers Reject and never Approve on
   the phone. Undo is admitted at `queued`; only `sending` holds it.
-  declined) or waiting, or stranded with no recovery offered. A stranded ask's Lower is
-  admitted while the page shows Cancel, Edit or Resend instead, and never offered on the
-  older page.
 
 ## `]` on a focused hand leaves it at the latest (T-1963, 2026-12-19, "it acts like a } moving a few lines down, i wanted it to act like ], go to the bottom")
 
