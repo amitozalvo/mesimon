@@ -5407,19 +5407,19 @@ export class Store {
       if (!entry.handPin) entry.chatScroll = top;
       return;
     }
-    entry.handPin = undefined;
-    const was = [entry.chatFollowing, entry.chatUnread];
+    const was = [entry.chatFollowing, entry.chatUnread, entry.handTarget];
+    // The bar keeps its selection, but the reader has left the shown stop.
+    entry.handPin = entry.handTarget = undefined;
     entry.chatScroll = top;
     entry.chatFollowing = following;
     if (entry.chatFollowing) {
-      entry.handTarget = undefined;
       entry.chatUnread = false;
       this.promoteTail(entry);
     }
     // Near the top asks for the page before; at the end it does not (a short
     // held part, its tail just swapped in, is both).
     if (!following && top < 240) this.older();
-    if (was[0] !== entry.chatFollowing || was[1] !== entry.chatUnread) this.emit();
+    if (was[0] !== entry.chatFollowing || was[1] !== entry.chatUnread || was[2] !== entry.handTarget) this.emit();
   }
   // The tail held beside a reader scrolled up (T-1599) becomes the
   // conversation once they go to its end; the pages above wait for the

@@ -3238,16 +3238,41 @@ function testViewport(store = placeStore().store) {
 
 test("a native caret move keeps reader intent until a deliberate scroll past the editor", () => {
   const { owner, node, entry } = testViewport();
-  const field = { closest: () => field };
+  const field = { closest: () => field, querySelector: () => null };
   node.ownerDocument = { activeElement: field };
   node.contains = el => el === field;
+  owner.focus({ target: field });
   node.scrollTop = 600;
   owner.reconcile(owner.sample());
   assert.equal(entry.chatFollowing, false);
-  owner.released = true;
+  owner.release({ touches: [{}] });
   node.scrollTop = 590;
   owner.reconcile(owner.sample());
   assert.equal(entry.chatFollowing, true);
+});
+
+test("attention protects caret moves after Jump or a scroll without reclaiming an editor", () => {
+  const { owner, node, entry, resize } = testViewport();
+  const field = { closest: selector => selector.includes("#attention") ? field : null };
+  node.ownerDocument = { activeElement: field };
+  node.contains = el => el === field;
+  owner.store.latest();
+  resize();
+  for (const top of [520, 400]) {
+    owner.focus({ target: field });
+    assert.equal(owner.released, true);
+    node.scrollTop = top;
+    owner.reconcile(owner.sample());
+    assert.equal(entry.chatFollowing, true, "caret keeps following");
+    owner.release({ touches: [{}] });
+    node.scrollTop -= 40;
+    owner.reconcile(owner.sample());
+    assert.equal(entry.chatFollowing, false, "the reader can still leave");
+    owner.release({ touches: [{}] });
+    node.scrollTop = 600;
+    owner.reconcile(owner.sample());
+    assert.equal(entry.chatFollowing, true);
+  }
 });
 
 test("a released editor retains focus but preserves the row through a prepend", () => {
@@ -3305,6 +3330,63 @@ test("following drops the editor target but keeps the hand bar selection", () =>
   store.chatScrolled({ top: 600, following: true });
   assert.equal(entry.handTarget, undefined);
   assert.equal(entry.handAt, "h1", "the bar still knows the selection");
+});
+
+test("scrolling up drops the open hand target even when following and unread stay unchanged", () => {
+  const { store, emits } = handStore();
+  Object.defineProperty(store, "chatShown", { value: true });
+  store.showHand("h2", "answer");
+  const { owner, node, entry, resize } = testViewport(store);
+  resize();
+  const before = emits.length;
+  node.scrollTop = 250;
+  owner.reconcile(owner.sample());
+  owner.layout(undefined, { reopen: true });
+  assert.equal(entry.handTarget, undefined);
+  assert.equal(entry.handAt, "h2");
+  assert.equal(entry.chatFollowing, false);
+  assert.equal(emits.length, before + 1);
+  store.chatScrolled({ top: 245, following: false });
+  assert.equal(emits.length, before + 1, "no repeated emit");
+});
+
+test("the chip returns to the stop scrolled away from before walking to its neighbour", () => {
+  const { store } = handStore();
+  store.showHand("h2", "chip");
+  store.handRevealed(store.entry, { top: 500 }, store.entry.handReveal);
+  store.chatScrolled({ top: 300, following: false });
+  store.walkHand();
+  assert.equal(store.entry.handReveal.id, "h2");
+  store.walkHand();
+  assert.equal(store.entry.handReveal.id, "h1");
+});
+
+test("input without a second focus event takes an answer back from Jump only once", async () => {
+  const { store, emits } = handStore();
+  Object.defineProperty(store, "chatShown", { value: true });
+  const hand = store.handStops[1];
+  const draft = { open: true, mode: "answer", detail: { revision: 0 } };
+  Object.assign(store, { handDraft: () => draft, handActions: () => ["answer"], decisionConnection: () => null });
+  // Get the section's real handlers without mounting the DOM or running layout effects.
+  const source = readFileSync(new URL("./transcript.js", import.meta.url), "utf8");
+  const Decision = runInNewContext(source.slice(source.indexOf("function Decision("),
+    source.indexOf("function ProposalOutcomeActions(")) + "\nDecision", {
+    ...await import("./fields.js"), html: (await import("./html.js")).html,
+    useRef: () => ({}), useLayoutEffect() {}, handStatus: {},
+  });
+  const section = Decision({ store, hand, ticket: {} }).find(v => v?.type === "section");
+  section.props.onFocusIn();
+  assert.equal(store.entry.handTarget, hand.id);
+  store.latest();
+  const { resize } = testViewport(store);
+  resize();
+  const before = emits.length;
+  section.props.onInput?.();
+  assert.equal(store.entry.handTarget, hand.id);
+  assert.equal(store.entry.chatFollowing, false);
+  resize();
+  section.props.onInput?.();
+  assert.equal(emits.length, before + 1, "another character leaves the same target alone");
 });
 
 test("boundary gestures expire on commit, release or a frame without a touch", t => {

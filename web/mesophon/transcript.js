@@ -903,6 +903,10 @@ function Decision({ store, ticket, hand, questionShown }) {
   const clarify = actions.includes("clarify") && mode !== "clarify" &&
     button("Clarify…", () => store.openDecision(ticket,hand,"clarify"), "btn btn-quiet", draft?.pending, "clarify");
   const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending, "close");
+  // Jump and reader scrolls can leave the field focused while releasing the hand.
+  const resumeAnswer = () => {
+    if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
+  };
   const send = () => store.sendDecision(ticket,hand);
   const urls = current ? [...new Set([detail.context_url, detail.resource_url])].filter(
     u => /^https?:\/\//i.test(u) && URL.canParse(u)).map(u => new URL(u)) : [];
@@ -929,9 +933,7 @@ function Decision({ store, ticket, hand, questionShown }) {
         // held the editor in view (`holdEditor`) and scrolled the button
         // from under the press, so the click missed it (T-1888).
         if (e.target.closest("button")) e.preventDefault();
-      }} onFocusIn=${() => {
-        if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
-      }} onKeyDown=${e => {
+      }} onFocusIn=${resumeAnswer} onInput=${resumeAnswer} onKeyDown=${e => {
         if (e.key === "Escape" && !draft.pending) { e.preventDefault(); e.stopPropagation(); fold(); }
       }}>
       ${current && mode !== "clarify" && detail.why && html`<p class="hand-status">${report ? `The optional note will go to ${hand.asker} with your report.` : detail.why}</p>`}
@@ -1313,7 +1315,7 @@ export class ChatViewport {
     const { node, entry, position } = this;
     if (!position || !entry || !node.getClientRects().length) return;
     const active = node.ownerDocument?.activeElement;
-    const caret = !this.released && active && node.contains(active) &&
+    const caret = this.protectCaret && active && node.contains(active) &&
       active.closest("input, textarea, select, [contenteditable], .decision-open, #attention, pre, .md-table");
     const metrics = chatBox(node);
     // WebKit can scroll to an intermediate limit as the keyboard closes
@@ -1334,6 +1336,7 @@ export class ChatViewport {
     // A scroll can reach us without a preceding input event. Once the
     // reader has moved, an unfocused hand must not pull them back.
     this.released = true;
+    this.protectCaret = false;
     this.readingStart = sample.step.top <= 1;
     entry.chatPlace = sample.place;
     store.chatScrolled(sample.step);
@@ -1344,6 +1347,7 @@ export class ChatViewport {
   release(event) {
     if (!this.released) this.entry.chatPlace = this.place(this.entry.handPin);
     this.released = true;
+    this.protectCaret = false;
     this.gesture = event.touches?.length ? "touch" : "frame";
     if (this.gesture === "frame") requestAnimationFrame(() => {
       if (this.gesture === "frame") this.endGesture();
@@ -1374,6 +1378,8 @@ export class ChatViewport {
 
   focus(event) {
     if (!this.entry || !event.target.closest(".decision-open, #attention, input, textarea, select, [contenteditable]")) return;
+    // A dialog's caret can scroll the chat without reclaiming a released hand.
+    this.protectCaret = true;
     if (event.target.closest(".decision-open")) {
       this.released = false;
       this.holdEditor(false);
@@ -1395,6 +1401,7 @@ export class ChatViewport {
     const pin = entry.handPin;
     if (jumped || reveal) {
       this.released = true;
+      this.protectCaret = false;
       this.gesture = false;
       this.readingStart = false;
     }
@@ -1493,7 +1500,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     }
     const owner = viewport.current ??= new ChatViewport(node);
     const reopen = last.key !== key || !last.visible;
-    if (reopen) owner.released = owner.gesture = owner.readingStart = false;
+    if (reopen) owner.released = owner.protectCaret = owner.gesture = owner.readingStart = false;
     Object.assign(owner, { store, entry, key });
     const from = node.scrollTop;
     const ask = entry.handReveal;

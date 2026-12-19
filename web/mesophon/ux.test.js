@@ -4833,6 +4833,41 @@ async function scrollFlow(browser, engineName, size, viewport) {
       await frames();
       near(await offEnd(), 0, "a boundary swipe ends before the dismissal clamp");
       assert(await page.locator("#latest").isHidden());
+
+      // A question at latest has no hand editor. After a scroll back to
+      // latest or Jump, the browser can still scroll to its caret.
+      await page.evaluate(() => {
+        Object.assign(fixture.tickets[0].agent, { state: "needs attention",
+          dialog: { request: "colour", kind: "questions", questions: [{ question: "Which colour?",
+            options: [{ label: "Green" }, { label: "Blue" }] }] } });
+        fixture.update();
+      });
+      const input = chat.locator("#attention input");
+      await input.fill("Purple");
+      await frames();
+      near(await offEnd(), 0, "typing at latest without a hand");
+      const move = (reader, delta) => chat.evaluate((n, { reader, delta }) => {
+        if (reader) n.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: delta }));
+        n.scrollTop += delta;
+        n.dispatchEvent(new Event("scroll"));
+      }, { reader, delta });
+      for (const via of ["Jump", "scroll"]) {
+        await move(true, -80);
+        await page.locator("#latest").waitFor();
+        if (via === "Jump") await page.locator("#latest").click();
+        else await move(true, 80);
+        await frames();
+        near(await offEnd(), 0, via);
+        await input.focus();
+        await page.keyboard.insertText("!");
+        await frames();
+        await move(false, -40);
+        await frames();
+        assert(await page.locator("#latest").evaluate(el => el.hidden), `caret after ${via} keeps following`);
+        await page.evaluate(() => fixture.update());
+        await frames();
+        near(await offEnd(), 0, "the next render follows the tail");
+      }
     }
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the reader's place through a check, folds, a burst, the keyboard${tabbed ? " and a tab" : ""} passed`);
@@ -11439,6 +11474,21 @@ async function editorScrollWalk(page) {
   await settle();
   const shift = await y() - before;
   const pages = await page.evaluate(() => fixture.transcriptAsks.filter(a => a.before != null).length);
+  const returns = {};
+  for (const tab of ["details", "notes"]) {
+    await field.focus();
+    await settle();
+    await scroll(300);
+    const top = await chat.evaluate(n => n.scrollTop);
+    assert.equal(top, 300);
+    assert(!await inView(send, "#chat"));
+    await page.locator("#tab-" + tab).click();
+    await chat.waitFor({ state: "hidden" });
+    await page.locator("#tab-chat").click();
+    await chat.waitFor();
+    await settle();
+    returns[tab] = await chat.evaluate(n => n.scrollTop) - top;
+  }
   await page.evaluate(() => {
     fixture.holdOlder = false;
     fixture.releaseTranscript();
@@ -11457,6 +11507,33 @@ async function editorScrollWalk(page) {
   assert(Math.abs(shift) <= 0.5, `the focused prepend moved the row by ${shift}px`);
   assert.equal(pages, 1, "one scroll to zero requests one page");
   assert(await gap() < 2, "the open hand stays behind when returning to Chat at latest");
+
+  // Keep DOM focus through Jump, as on WebKit. Typing must reclaim
+  // the hand without a second focusin, even after the keyboard closes.
+  const keyboard = height => page.evaluate(height => {
+    visualViewport.height = innerHeight - height;
+    visualViewport.dispatchEvent(new Event("resize"));
+  }, height);
+  await field.focus();
+  await keyboard(page.viewportSize().height > 600 ? 300 : 180);
+  await settle();
+  assert(await gap() > 100, "the question is above newer words");
+  await page.locator("#latest").evaluate(button => button.click());
+  await settle();
+  assert(await gap() < 2 && await field.evaluate(el => el === document.activeElement));
+  await page.keyboard.insertText("Check this");
+  await settle();
+  assert.equal(await field.inputValue(), "Check this");
+  const targeted = await hand.evaluate(row => row.classList.contains("chat-hand-target"));
+  const following = await page.locator("#latest").evaluate(el => el.hidden);
+  await field.blur();
+  await keyboard(0);
+  await settle();
+  const sendVisible = await inView(send, "#chat");
+  await page.evaluate(() => fixture.update());
+  await settle();
+  assert.deepEqual({ ...returns, targeted, following, sendVisible, stillVisible: await inView(send, "#chat") },
+    { details: 0, notes: 0, targeted: true, following: false, sendVisible: true, stillVisible: true });
 }
 
 async function handsFlow(browser, engineName, size, viewport) {
@@ -11466,7 +11543,12 @@ async function handsFlow(browser, engineName, size, viewport) {
   await context.addInitScript(() => {
     fixture.features.push("hand_decision_v1");
     if (location.search === "?editor-scroll") {
-      fixture.features.push("hand_answers_v2");
+      const visual = Object.assign(new EventTarget(), { width: innerWidth, height: innerHeight, offsetTop: 0, pageTop: 0 });
+      Object.defineProperty(window, "visualViewport", { value: visual, configurable: true });
+      fixture.features.push("hand_answers_v2", "notes");
+      fixture.notes = { "ticket-0": ["Description", "Plan"].map(name =>
+        ({ id: name, name, text: name, by: "you", at: Date.now(), rev: 1 })) };
+      fixture.stampNotes();
       const t = fixture.tickets[0], now = Date.now();
       t.agent.state = "idle";
       t.hand_board = "board-a";
@@ -11727,7 +11809,7 @@ async function handsFlow(browser, engineName, size, viewport) {
 
 // The hand bar with the keyboard up (T-1598, a phone): folded into a chip
 // beside Send that walks the hands and wraps, the field keeping its focus.
-async function handKeysFlow(browser, engineName) {
+async function handKeysFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport: { width: 375, height: 667 }, hasTouch: true, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(handsFixture);
@@ -11797,6 +11879,38 @@ async function handKeysFlow(browser, engineName) {
     }
     assert.deepEqual(walked, ["h3", "h2", "h1", "h3"]);
     await page.screenshot({ path: path.join(output, `${engineName}-hand-keys-up.png`) });
+    const setVisual = (w, h, viewH) =>
+      page.evaluate(
+        ([vw, vh]) => {
+          Object.assign(window.visualViewport, { width: vw, height: vh, offsetTop: 0, pageTop: 0 });
+          window.visualViewport.dispatchEvent(new Event("resize"));
+          window.visualViewport.dispatchEvent(new Event("scroll"));
+        },
+        [w, viewH ?? h],
+      );
+    // Reading above the selected hand makes it the next stop again.
+    await page.setViewportSize(viewport);
+    await setVisual(viewport.width, viewport.height, viewport.width <= 320 ? 280 : 440);
+    const selected = page.locator('#chat [data-hand="h3"]');
+    const below = () => selected.evaluate(async row => {
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      return row.getBoundingClientRect().top > row.closest("#chat").getBoundingClientRect().bottom;
+    });
+    assert(!await below());
+    await page.locator("#chat").evaluate(n => {
+      n.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: -600 }));
+      n.scrollTop -= 600;
+    });
+    assert(await below());
+    await chip.tap();
+    const stillBelow = await below();
+    assert.equal(await target(), "h3", "return to the scrolled-away selection before walking older");
+    assert(!stillBelow);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.evaluate(() => {
+      visualViewport.width = 375;
+      visualViewport.keyboard(true);
+    });
     // The chip shows the oldest; then the keyboard closes and the hand stays shown.
     await chip.tap();
     await chip.tap();
@@ -11850,15 +11964,6 @@ async function handKeysFlow(browser, engineName) {
       fixture.channel().close();
     });
     await until(page, () => !!document.querySelector('#chat [data-hand="h-lane"] [data-press="open"]') && !!document.querySelector("#prompt-tier"));
-    const setVisual = (w, h, viewH) =>
-      page.evaluate(
-        ([vw, vh]) => {
-          Object.assign(window.visualViewport, { width: vw, height: vh, offsetTop: 0, pageTop: 0 });
-          window.visualViewport.dispatchEvent(new Event("resize"));
-          window.visualViewport.dispatchEvent(new Event("scroll"));
-        },
-        [w, viewH ?? h],
-      );
     await page.setViewportSize({ width: 320, height: 568 });
     await setVisual(320, 568, 568);
     await page.waitForTimeout(100);

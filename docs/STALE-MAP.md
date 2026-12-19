@@ -66085,3 +66085,20 @@ anchor restore on every prepend. At 231a1fd6 the first page moved the row
   phone a reader scroll without a preceding wheel event must also release
   the unfocused editor. Otherwise its next placement moves Send away from
   the point the tap guard measured. The guard still reads native offsets.
+
+### Returning to Chat with an open answer (T-1951, cold review round 2)
+
+The bar remembers the selected stop in `handAt`. A reader scroll clears
+`handTarget` along with the pin and emits even if following and unread stay
+unchanged. Clearing only at latest left the old target alive when Chat
+reopened. On 968feb09 both engines moved 2,401 px on return from either
+Details or Notes (`run-FIzP60`). The chip skipped the selected hand for
+the older one (`run-GQbWY2`).
+
+Jump can leave the answer focused. The first input then reselects it and
+stops following, using the same guard as focus-in. Both engines lost the
+target in `run-FIzP60`. WebKit also followed the tail on keyboard dismissal
+and hid Send. Chromium kept Send visible, so the walk checks the target as
+well as the button. A dialog in `#attention` needs caret protection without
+reclaiming the hand. Tying both to the editor release made a 40 px caret
+move after Jump look like a reader scroll on both engines (`run-0YLLUa`).
