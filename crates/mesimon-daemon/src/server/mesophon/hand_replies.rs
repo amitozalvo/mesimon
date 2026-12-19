@@ -87,67 +87,12 @@ impl Daemon {
         ticket: Ulid,
         h: &OpenHand,
     ) -> Option<api::HandReview> {
-        if let Some(f) = self.hand_facts(ticket, h) {
-            let action = f.recovery()?;
-            let answered = h.responses.last().filter(|_| action != rule::Act::Inspect);
-            return Some(api::HandReview {
-                action: action.word().into(),
-                previous: answered.map(|r| r.operation),
-            });
-        }
-        // A proposed setup change, which the rule does not read yet.
-        if self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
-            return None;
-        }
-        if is_change(h) {
-            // Only an open proposal's prior Clarify uses ReplyHand recovery;
-            // committed Apply/Reject/Undo outcomes are never cancelled or edited here.
-            let clarify_live = crate::server::proposals::live(h)
-                && h.responses.last().is_some_and(|r| r.kind == "clarify")
-                && crate::store::proposals::read(&self.paths, &h.id).is_ok();
-            if !clarify_live {
-                return None;
-            }
-        }
-        let original = self.paired_hand_asker(ticket, h);
-        let (action, previous) = match h.status {
-            HandStatus::Stale => ("inspect", None),
-            HandStatus::UnsafeInput
-            | HandStatus::DeliveryUnknown
-            | HandStatus::AskerUnavailable => {
-                let r = h.responses.last()?;
-                let t = self.board.ticket(ticket)?;
-                if !sole_open_answer(t, h, r.operation) {
-                    return None;
-                }
-                let eligible = original.filter(|s| {
-                    self.hand_recipient(s.id) == r.recipient
-                        || mesimon_core::person_hand::crown_recipient(&self.board, ticket, h)
-                            .is_some()
-                });
-                let action = match h.status {
-                    HandStatus::AskerUnavailable => "cancel",
-                    HandStatus::DeliveryUnknown if eligible.is_some_and(|s| s.state.has_pane()) => {
-                        "resend"
-                    }
-                    HandStatus::UnsafeInput if eligible.is_some() => "edit",
-                    _ => return None,
-                };
-                (action, Some(r.operation))
-            }
-            HandStatus::Unset
-            | HandStatus::Open
-            | HandStatus::Queued
-            | HandStatus::Sending
-            | HandStatus::Waiting
-            | HandStatus::Delivered
-            | HandStatus::NotSent
-            | HandStatus::Withdrawn
-            | HandStatus::Cancelled
-            | HandStatus::Acknowledged
-            | HandStatus::Other(_) => return None,
-        };
-        Some(api::HandReview { action: action.into(), previous })
+        let action = self.hand_rule(ticket, h).recovery()?;
+        let answered = h.responses.last().filter(|_| action != rule::Act::Inspect);
+        Some(api::HandReview {
+            action: action.word().into(),
+            previous: answered.map(|r| r.operation),
+        })
     }
 
     fn hand_write_result(&self, w: &Write, response: Response) -> Reply {

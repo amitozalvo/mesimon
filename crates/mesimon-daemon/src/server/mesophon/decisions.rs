@@ -298,29 +298,8 @@ impl Daemon {
         })
     }
 
-    /// An ask's facts; `None` for a proposed setup change.
-    pub(in crate::server) fn hand_facts(&self, ticket: Ulid, h: &OpenHand) -> Option<rule::Facts> {
-        match self.hand_rule(ticket, h) {
-            rule::Hand::Ask(f) => Some(f),
-            rule::Hand::Change(_) => None,
-        }
-    }
-
     pub(in crate::server) fn paired_decision_eligible(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        self.hand_facts(ticket, h).is_some_and(|f| f.phone_decision())
-    }
-
-    pub(in crate::server) fn paired_hand_asker(
-        &self,
-        ticket: Ulid,
-        h: &OpenHand,
-    ) -> Option<&SessionRecord> {
-        self.board.live_agent(ticket).filter(|s| {
-            s.state.is_live()
-                && !s.observe_only()
-                && h.by == mesimon_core::person_hand::author(s.id)
-                && self.answer_recipient(ticket, h, false).is_some()
-        })
+        self.hand_rule(ticket, h).phone_decision()
     }
 
     // This is also the write allowlist, and the hand rule's to say
@@ -332,13 +311,7 @@ impl Daemon {
         ticket: Ulid,
         h: &OpenHand,
     ) -> Vec<&'static str> {
-        let Some(f) = self.hand_facts(ticket, h) else {
-            // A proposed setup change, which the rule does not read yet.
-            let asks = h.status != HandStatus::UnsafeInput
-                && self.check_proposal_question(ticket, h).is_ok();
-            return if asks { vec!["clarify"] } else { Vec::new() };
-        };
-        f.phone_replies().reply_words()
+        self.hand_rule(ticket, h).phone_replies().reply_words()
     }
 
     fn hand_summary(
@@ -395,22 +368,12 @@ impl Daemon {
         };
         // Keep a single answer's recovery action. Where Cancel would
         // affect a whole batch, Lower can retire just this hand.
+        let rule = self.hand_rule(ticket, h);
         let action = if closed.is_some() || self.team_viewer_refusal().is_some() {
             ""
-        } else if let Some(f) = self.hand_facts(ticket, h) {
-            if f.phone_decision() {
-                "answer_decision"
-            } else if f.phone_lower(v2) {
-                "lower"
-            } else {
-                ""
-            }
-        } else if self.holds_hand_ticket(ticket)
-            && v2
-            && review.is_none()
-            && h.lower_without_asker(&self.board, ticket)
-        {
-            // A proposed setup change, which the rule does not read yet.
+        } else if rule.phone_decision() {
+            "answer_decision"
+        } else if rule.phone_lower(v2, proposal_v1) {
             "lower"
         } else {
             ""

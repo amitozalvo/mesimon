@@ -13,7 +13,7 @@ use super::person_hands::answers::{error, note_line, revise};
 use super::*;
 use crate::store::proposals::{self as files, Outcome, PreImage, ProposalFile};
 use mesimon_core::command::{AgentCrownDocView, CrownScope};
-use mesimon_core::person_hand::rule;
+use mesimon_core::person_hand::rule::{self, Why};
 use mesimon_core::person_hand::{
     self as person_hand, is_change, AskSpec, AskState, HandOperation, HandReceipt, HandResponse,
     HandStatus, OpenHand, PairedHandOrigin, PersonHands,
@@ -231,8 +231,8 @@ impl Daemon {
 
 /// The proposal's body, or `elsewhere` where this computer holds none: the
 /// hand came from another of the person's computers.
-fn read_body(paths: &Paths, hand: &str, elsewhere: &str) -> Result<ProposalFile, String> {
-    files::read(paths, hand).map_err(|e| match e.kind() {
+fn read_body(file: std::io::Result<ProposalFile>, elsewhere: &str) -> Result<ProposalFile, String> {
+    file.map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => elsewhere.to_string(),
         _ => format!("the proposal could not be read: {e}"),
     })
@@ -258,18 +258,13 @@ pub(in crate::server) fn cancel_question(h: &mut OpenHand) {
         if h.dispatched_question().is_some() { HandStatus::Waiting } else { HandStatus::Open };
 }
 
-/// A question gives the proposal back to the crown until renewal or withdrawal.
+/// A question gives the proposal back to the crown until renewal or
+/// withdrawal: the hand rule says when, these are the words.
 fn decision_blocked(h: &OpenHand) -> Result<(), &'static str> {
-    match h.status {
-        HandStatus::Queued | HandStatus::Sending => {
-            Err("a question about this proposal is on its way to the crown")
-        }
-        _ if h.status != HandStatus::Open
-            && h.responses.last().is_some_and(|r| r.kind == "clarify") =>
-        {
-            Err("Still waiting for the crown to renew or withdraw the proposal.")
-        }
-        _ => Ok(()),
+    match rule::held_back(&h.status, rule::Said::of(h)) {
+        Some(Why::OnTheWay) => Err("a question about this proposal is on its way to the crown"),
+        Some(_) => Err("Still waiting for the crown to renew or withdraw the proposal."),
+        None => Ok(()),
     }
 }
 
@@ -452,7 +447,7 @@ impl Daemon {
             ) {
                 return error("this revision already has a response");
             }
-            let old = match read_body(&self.paths, &id, ELSEWHERE) {
+            let old = match read_body(files::read(&self.paths, &id), ELSEWHERE) {
                 Ok(f) => f,
                 Err(message) => return error(message),
             };
@@ -658,24 +653,23 @@ impl Daemon {
         ticket: Ulid,
         h: &OpenHand,
     ) -> Result<(), String> {
-        if !self.holds_hand_ticket(ticket) {
-            return Err(ELSEWHERE.into());
-        }
-        if let Some(reason) = self.team_viewer_refusal() {
-            return Err(reason);
-        }
-        if !self.board.is_crowned(ticket) || self.paired_hand_asker(ticket, h).is_none() {
-            return Err("asker unavailable".into());
-        }
-        if !matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput)
-            && !h.can_ask_again(&self.board, ticket)
-        {
-            return Err(CHANGED.into());
-        }
-        if !self.question_body(ticket, h)?.landed.is_empty() {
-            return Err("Part of this proposal already applied. Reject puts it back or Approve finishes what is left.".into());
-        }
-        Ok(())
+        let rule::Hand::Change(p) = self.hand_rule(ticket, h) else {
+            return Err("no open proposal has that id".into());
+        };
+        // The hand rule's first reason, in the words each always had.
+        Err(match p.question_refusal() {
+            None => return Ok(()),
+            Some(Why::Elsewhere) => ELSEWHERE.into(),
+            Some(Why::Viewer) => self.team_viewer_refusal().unwrap_or_default(),
+            Some(Why::NoAsker) => "asker unavailable".into(),
+            Some(Why::Partial) => "Part of this proposal already applied. Reject puts it back or Approve finishes what is left.".into(),
+            // The body is not one to ask about: its own check has the words.
+            Some(Why::Body) => match self.question_body(ticket, h) {
+                Err(words) => words,
+                Ok(_) => CHANGED.into(),
+            },
+            Some(_) => CHANGED.into(),
+        })
     }
 
     /// One open proposal at `revision`, with its hands and its body: the
@@ -707,42 +701,16 @@ impl Daemon {
         if revision.is_some_and(|r| r != h.revision) {
             return Err(CHANGED.into());
         }
-        let file = read_body(&self.paths, hand, ELSEWHERE)?;
-        if completed {
-            let outcome = file.undone.as_ref().or(file.outcome.as_ref());
-            let response = h.responses.last().expect("completed proposal has a response");
-            if file.ticket.is_some_and(|t| t != ticket)
-                || !outcome
-                    .is_some_and(|o| o.kind == response.kind && o.revision == response.revision)
-            {
-                return Err(CHANGED.into());
-            }
-            return Ok((hands, idx, file));
-        }
-        // The person's question back moves the hand's revision and not the
-        // body's: one per question asked since the body was written, plus one
-        // for any revoked paired question (`not_sent`) since then. A resent
-        // question (`ResendHandAnswers`) is a second response at the same
-        // revision, so questions are counted by revision.
-        let clarifies = h
-            .responses
-            .iter()
-            .filter(|r| r.kind == "clarify" && r.revision >= file.revision)
-            .map(|r| r.revision)
-            .collect::<std::collections::HashSet<_>>()
-            .len() as u64;
-        let reopened = h
-            .operations
-            .iter()
-            .filter(|o| {
-                matches!(o.receipt.status.as_str(), "not_sent" | "cancelled")
-                    && o.receipt.revision >= file.revision
-            })
-            .count() as u64;
-        if file.revision.checked_add(clarifies).and_then(|r| r.checked_add(reopened))
-            != Some(h.revision)
-            || file.ticket.is_some_and(|t| t != ticket)
-        {
+        // The body as the hand rule names it: the one this hand awaits an
+        // answer on, or for a completed proposal, ended as the hand says.
+        let (body, file) = self.proposal_body(ticket, h);
+        let file = read_body(file, ELSEWHERE)?;
+        let stands = if completed {
+            body == rule::Body::Decided
+        } else {
+            matches!(body, rule::Body::Clean | rule::Body::Partial)
+        };
+        if !stands {
             return Err(CHANGED.into());
         }
         Ok((hands, idx, file))
@@ -1247,11 +1215,12 @@ impl Daemon {
             .then(|| h.responses.last().cloned())
             .flatten()
             .filter(|r| r.kind == "applied");
-        let mut file = match read_body(&self.paths, hand, UNDO_ELSEWHERE) {
+        let (body, file) = self.proposal_body(ticket, h);
+        let mut file = match read_body(file, UNDO_ELSEWHERE) {
             Ok(f) => f,
             Err(message) => return error(message),
         };
-        if file.ticket.is_some_and(|t| t != ticket) {
+        if body == rule::Body::Foreign {
             return error("the proposal names another ticket");
         }
         if file.undone.is_some() {
@@ -1826,23 +1795,27 @@ impl Daemon {
             lines.push(line);
         }
 
-        let mut read_only_reason: Option<String> = None;
-        if let Some(reason) = self.team_viewer_refusal() {
-            read_only_reason = Some(reason);
-        } else if matches!(by, Principal::Paired { .. }) && !self.holds_hand_ticket(ticket) {
-            read_only_reason = Some(ELSEWHERE.into());
-        } else if let Err(message) = decision_blocked(h) {
-            read_only_reason = Some(message.into());
-        } else if !self.board.is_crowned(ticket) {
-            if p.landed.is_empty() {
-                read_only_reason =
-                    Some("this ticket no longer wears the crown: nothing applied".into());
-            } else {
-                blocked = Some(UNCROWNED_PARTIAL.into());
+        // Why the sheet cannot decide is the hand rule's first reason, in
+        // the words each always had; what the proposal's own changes need
+        // of a shared board comes after it.
+        let rule::Hand::Change(facts) = self.hand_rule(ticket, h) else {
+            return Err("no open proposal has that id".into());
+        };
+        let phone = matches!(by, Principal::Paired { .. });
+        let mut read_only_reason: Option<String> = match facts.sheet_refusal(phone) {
+            None => None,
+            Some(Why::Viewer) => self.team_viewer_refusal(),
+            Some(Why::Elsewhere) => Some(ELSEWHERE.into()),
+            Some(Why::Uncrowned) => {
+                Some("this ticket no longer wears the crown: nothing applied".into())
             }
-        } else if let Some(noun) = p.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
-            if let Err(reason) = self.team_setup_proposal(noun) {
-                read_only_reason = Some(reason);
+            Some(_) => decision_blocked(h).err().map(Into::into),
+        };
+        if read_only_reason.is_none() {
+            if facts.reject_only() {
+                blocked = Some(UNCROWNED_PARTIAL.into());
+            } else if let Some(noun) = p.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
+                read_only_reason = self.team_setup_proposal(noun).err();
             }
         }
         let can_decide = read_only_reason.is_none();
@@ -1860,7 +1833,7 @@ impl Daemon {
                 keep: p.keys(),
                 review_stamp,
                 can_decide,
-                can_clarify: self.paired_hand_actions(ticket, h).contains(&"clarify"),
+                can_clarify: facts.phone_replies().has(rule::Act::Clarify),
                 read_only_reason: read_only_reason.map(|r| scrub_text(&r)),
                 counts: Some(counts),
                 arms: false,

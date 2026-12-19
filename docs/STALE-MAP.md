@@ -66130,8 +66130,8 @@ refuses all four. Both halves are tests now (core `a_queue_command_on_its_ticket
 daemon `queue_commands_authorize_their_ticket_…`). A new road that brings an agent or a
 teammate to the local chokepoint has to revisit this arm.
 
-**Still to come:** S3 proposals, S4 the board and the decision hand for the cells where a
-surface and its writer disagree today.
+**Still to come:** S4, the board and the decision hand for the cells where a surface and
+its writer disagree today (slices 2 and 3 list them below).
 
 ### Slice 2 · the rule, its table, the phone allowlist and the writers
 
@@ -66185,3 +66185,70 @@ board's own offer are S4's. The table's board column is its replies and Lower.
   and not offered only where the page shows Cancel (asker unavailable, the answer covering
   this hand alone), never beside Edit or Resend. The older page never offers Lower on an ask.
   (Wording corrected in slice 3, on S2's review.)
+
+### Slice 3 · a proposed setup change: its rule, its table, the proposal writers
+
+`rule::Proposal` (core, `rule/proposal.rs`) is the same rule for a crown's proposed setup
+change: Approve, Reject, Undo, Dismiss, the person's question back with its Cancel, Resend
+and Edit, and Lower. `rule::Hand` is either kind, so `Daemon::hand_rule` is the one gatherer
+and no reader branches on the kind (`hand_facts` is gone). Read from it now:
+`paired_proposal_flags`, `proposal_sheet_for` (why it cannot decide, Reject-only, and
+`can_clarify`), `check_proposal_question`, `decision_blocked`, `open_proposal` and the Undo
+writer's body reading (through `Daemon::proposal_body`), and the proposal branches slice 2
+left in `paired_hand_actions`, `hand_summary`, `hand_review`, the Lower writer and
+`accept_hand_answers`. `OpenHand::dismissible_proposal` is `rule::dismissible`. Every refusal
+keeps its words. No cell changed: `testdata/hand_rule_proposals.tsv` (77,796 cells, 273
+rows) was written by the probe before any wiring, and the full probe of both tables
+(`MESIMON_HAND_RULE=full`) passes against the same bytes after it.
+
+Stays outside the rule: the agent's own Withdraw and Renew, `check_proposal_release` (run
+first by every release), and what a plan needs of the board (a change no longer standing,
+the digest, the review stamp, a shared board's vocabulary). The batch writers behind the
+board's Cancel and Resend and the board's own offer are slice 4.
+
+**Refuted while building**
+
+- *The plan's six body states.* Ten are needed: `check_proposal_release` tells a missing
+  file from an unreadable one and reads what already landed whatever the revision or the
+  ticket, so foreign and stale each split on partial, and an ended proposal is `decided`
+  (its record matches the hand's last answer) or `applied` (applied and not undone, the
+  record not matching), which is where Undo is admitted and Dismiss is not.
+- *`undo_blocked` as a stored fact.* Nothing by that name existed. It is a reading: the
+  last answer applied, the body applied and not undone, the status `sending`
+  (`Proposal::undo_blocked`, the phone's `undo_busy`).
+- *An ask's `lower_without_asker` fits a proposal.* A proposal reads "the ticket's live
+  agent proposed it" with no conversation key, so `Proposal` carries `agent` beside `seat`.
+- *The probe's cell order does not matter.* It did: an admitted save on a shared seat asks
+  the relay again who may connect, which left the next phone attempt on that bed refused.
+  Slice 2's order never met it; eight beds did, in two ask cells. The probe now restores
+  the answer after every attempt, and both tables pass in two different orders (8 and 5
+  beds). `MESIMON_HAND_RULE_THREADS` sets the count.
+- *My first reading of Resend.* 28 cells: the batch writer quotes the body and finds the
+  question by the session it went to, so a phone Resend needs a body this hand awaits and
+  a question sent to the current seat. The rule was fixed to the table, never the table.
+
+**Where the phone's deciding page and the writers disagree today (the person's, unchanged)**
+
+- Offered, refused:
+  - Lower on a stranded question whose body cannot be read or has partly applied (the
+    release check refuses it); the answers-only page offers it in three more rows, where
+    the deciding page shows Resend or Edit.
+  - Dismiss on a completed proposal whose body's record does not match the hand's last
+    answer (the flag reads the hand alone, the writer the body).
+  - Resend at `delivery_unknown` when the body is foreign or stale, or the question went
+    to no session or another one.
+  - Edit at `unsafe_input` when the body is foreign, stale or partly applied, and on an
+    uncrowned ticket (the review needs the question to have reached this seat, the writer
+    needs the crown).
+  - Inspect on a stale question is a read with no writer, by design.
+- Admitted, not offered:
+  - Reject on an uncrowned ticket with nothing applied: the sheet reads "no longer wears
+    the crown: nothing applied" and offers neither button, the Reject writer takes it,
+    board and phone.
+  - Lower where the page shows Resend or Edit instead.
+  - Lower from the older page: the writer is not gated on the answers capability.
+- Board and phone differ: a question back at `unsafe_input` is the board's alone (the
+  phone offers Edit of the held one, or nothing); the phone decides only on the computer
+  that holds the ticket, the board's writers do not ask.
+- Checked and not a difference: an uncrowned partial offers Reject and never Approve on
+  the phone. Undo is admitted at `queued`; only `sending` holds it.

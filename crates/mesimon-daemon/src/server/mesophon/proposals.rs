@@ -3,29 +3,18 @@
 use super::decisions::{refused, HandAuthority};
 use super::*;
 use crate::server::proposals::{ELSEWHERE, UNDO_ELSEWHERE, WHOLE};
-use mesimon_core::person_hand::{is_change, HandStatus, OpenHand, PairedHandOrigin};
+use mesimon_core::person_hand::{rule, OpenHand, PairedHandOrigin};
 use ulid::Ulid;
 use uuid::Uuid;
 
 impl Daemon {
     pub(super) fn paired_proposal_flags(&self, ticket: Ulid, h: &OpenHand) -> (bool, bool, bool) {
-        if !is_change(h) || self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket)
-        {
-            return (false, false, false);
+        // Undo, Undo shown and off while the Apply's answer is on its way,
+        // and Dismiss: the hand rule's to say.
+        match self.hand_rule(ticket, h) {
+            rule::Hand::Change(p) => (p.phone_undo(), p.undo_blocked(), p.phone_dismiss()),
+            rule::Hand::Ask(_) => (false, false, false),
         }
-        let Ok(file) = crate::store::proposals::read(&self.paths, &h.id) else {
-            return (false, false, false);
-        };
-        if file.ticket.is_some_and(|t| t != ticket) {
-            return (false, false, false);
-        }
-        let applied_last = h.responses.last().is_some_and(|r| r.kind == "applied");
-        let file_applied =
-            file.outcome.as_ref().is_some_and(|o| o.kind == "applied") && file.undone.is_none();
-        let undo_busy = applied_last && file_applied && h.status == HandStatus::Sending;
-        let can_undo = applied_last && file_applied && h.status != HandStatus::Sending;
-        let can_dismiss = h.dismissible_proposal();
-        (can_undo, undo_busy, can_dismiss)
     }
 
     fn check_paired_proposal_gate(

@@ -57,7 +57,7 @@ words! {
 }
 
 mod proposal;
-pub use proposal::{dismissible, Body, Proposal, Said};
+pub use proposal::{dismissible, held_back, Body, Proposal, Said};
 
 impl Act {
     /// The act a reply's `kind` word names.

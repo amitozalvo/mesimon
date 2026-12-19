@@ -614,12 +614,9 @@ impl Daemon {
             // A hand of words alone takes the person's question back alone
             // (T-1633), to the conversation that raised it, or Lower.
             // The hand rule's first reason to refuse this reply, each read
-            // below where the writer always said its words. `None` for a
-            // proposed setup change, which keeps its own reading until the
-            // rule has it.
-            let why =
-                self.hand_facts(ticket, h).map(|f| f.reply_refusal(road, Act::reply(&a.kind)));
-            let refused = |reason: Why| why == Some(Some(reason));
+            // below where the writer always said its words.
+            let why = self.hand_rule(ticket, h).reply_refusal(road, Act::reply(&a.kind));
+            let refused = |reason: Why| why == Some(reason);
             let ordinary = h.ask.is_none();
             if ordinary {
                 if refused(Why::TakesLower) || answers.len() != 1 {
@@ -641,14 +638,7 @@ impl Daemon {
                 recommend: None,
                 forge_target: None,
             });
-            let changed = match why {
-                Some(_) => refused(Why::Changed),
-                None => {
-                    !(matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput)
-                        || a.kind == "clarify" && h.can_ask_again(&self.board, ticket))
-                }
-            };
-            if h.revision != a.revision || changed {
+            if h.revision != a.revision || refused(Why::Changed) {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
             // An asker on another of the person's computers (T-1612 D2): the
@@ -667,11 +657,10 @@ impl Daemon {
             {
                 return error("answer needs readable words");
             }
-            // Which reply an ask takes is the rule's; a proposal takes a
+            // Which reply a hand takes is the rule's: a proposal takes a
             // question back alone. What is left here is the reply's words.
-            let fits = why.map_or(a.kind == "clarify", |why| why.is_none());
             match a.kind.as_str() {
-                _ if !fits => return error("response does not match the ask"),
+                _ if why.is_some() => return error("response does not match the ask"),
                 "acknowledge" if a.text == "Acknowledge" && answers.len() == 1 => ack = Some(index),
                 "clarify" if answers.len() == 1 => {
                     if is_change(h) {

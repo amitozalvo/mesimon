@@ -87,6 +87,17 @@ pub fn dismissible(status: &HandStatus, said: Said) -> bool {
     }
 }
 
+/// Why Approve and Reject wait: the person's question gave the proposal back
+/// to the crown until it renews or withdraws.
+pub fn held_back(status: &HandStatus, said: Said) -> Option<Why> {
+    match status {
+        HandStatus::Queued | HandStatus::Sending => Some(Why::OnTheWay),
+        HandStatus::Open => None,
+        _ if said == Said::Clarify => Some(Why::WithCrown),
+        _ => None,
+    }
+}
+
 /// Everything the rule reads of a proposal's hand. The daemon gathers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proposal {
@@ -166,15 +177,8 @@ impl Proposal {
         dismissible(&self.status, self.said)
     }
 
-    /// Why Approve and Reject wait: a question gave the proposal back to the
-    /// crown until it renews or withdraws.
-    pub fn held_back(&self) -> Option<Why> {
-        match self.status {
-            HandStatus::Queued | HandStatus::Sending => Some(Why::OnTheWay),
-            HandStatus::Open => None,
-            _ if self.said == Said::Clarify => Some(Why::WithCrown),
-            _ => None,
-        }
+    fn held_back(&self) -> Option<Why> {
+        held_back(&self.status, self.said)
     }
 
     /// Why a question back is refused, whoever asks; `None` admits it.

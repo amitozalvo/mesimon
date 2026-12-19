@@ -99,27 +99,7 @@ impl OpenHand {
 
     /// A completed setup receipt the person can retire without interrupting delivery.
     pub fn dismissible_proposal(&self) -> bool {
-        if !is_change(self) {
-            return false;
-        }
-        let outcome = self.responses.last().map(|r| r.kind.as_str());
-        match self.status {
-            HandStatus::Delivered => outcome == Some("applied"),
-            HandStatus::AskerUnavailable | HandStatus::Stale | HandStatus::NotSent => {
-                matches!(outcome, Some("applied" | "undone" | "rejected"))
-            }
-            HandStatus::Unset
-            | HandStatus::Open
-            | HandStatus::Queued
-            | HandStatus::Sending
-            | HandStatus::Waiting
-            | HandStatus::DeliveryUnknown
-            | HandStatus::UnsafeInput
-            | HandStatus::Withdrawn
-            | HandStatus::Cancelled
-            | HandStatus::Acknowledged
-            | HandStatus::Other(_) => false,
-        }
+        is_change(self) && rule::dismissible(&self.status, rule::Said::of(self))
     }
 
     /// The saved destination pins the quote across restarts and further clears.

@@ -95,15 +95,8 @@ impl Daemon {
                 if h.ask.is_none() || seen != h.revision {
                     return answers::error(format!("ask changed; current revision {}", h.revision));
                 }
-                // The hand rule says when an ask is stranded; a proposed
-                // setup change keeps its own reading until the rule has it.
-                let stranded = match self.hand_facts(ticket, h) {
-                    Some(f) => f.lower_refusal() != Some(Why::NeedsTyped),
-                    None => {
-                        self.holds_hand_ticket(ticket) && h.lower_without_asker(&self.board, ticket)
-                    }
-                };
-                if !stranded {
+                // The hand rule says when an ask is stranded.
+                if self.hand_rule(ticket, h).lower_refusal() == Some(Why::NeedsTyped) {
                     return answers::error("this ask needs its typed action and revision");
                 }
             } else if h.ask.is_some() {
@@ -202,9 +195,8 @@ impl Daemon {
             (Edit::Lower { id, .. }, None) => {
                 // The person's question back is on its way to the asker
                 // (T-1633): the hand is lowered once it has arrived.
-                let on_the_way = |h: &person_hand::OpenHand| match self.hand_facts(ticket, h) {
-                    Some(f) => f.lower_refusal() == Some(Why::OnTheWay),
-                    None => matches!(h.status, HandStatus::Queued | HandStatus::Sending),
+                let on_the_way = |h: &person_hand::OpenHand| {
+                    self.hand_rule(ticket, h).lower_refusal() == Some(Why::OnTheWay)
                 };
                 if t.open_hands.iter().any(|h| h.id == id && on_the_way(h)) {
                     return answers::error("its words are on the way");
