@@ -2340,10 +2340,6 @@ impl Binding {
     fn verb_for(&self, ctx: &Ctx) -> Verb {
         if self.verb == Verb::CopyTicket && lowercase_collect(ctx) {
             Verb::CollectTicket
-        } else if self.verb == Verb::Foot && ctx.hand_focused && self.keys.contains(&Key::Char(']'))
-        {
-            // `]` on a focused hand is `}` (T-1919); End keeps the foot.
-            Verb::HalfPageDown
         } else {
             self.verb
         }
@@ -3797,10 +3793,10 @@ static TICKET: &[Binding] = &[
     },
     Binding {
         // The zone to its foot. The conversation's pill shows the primary
-        // key (T-1174). On a focused hand `]` is `}` instead (T-1919): the
-        // same quarter page and glide, leaving the hand for its asker's
-        // conversation, so it is live there even where the reply fits, and
-        // unhinted there, `}` names it (`verb_for`).
+        // key (T-1174). On a focused hand `]` also leaves it for its asker's
+        // conversation, at the latest, as `]` there would land (T-1963), so
+        // it is live there even where the reply fits; unhinted there, as the
+        // pill is not drawn over a hand.
         keys: &[Key::Char(']')],
         verb: Verb::Foot,
         show: "]",
@@ -12308,12 +12304,12 @@ mod tests {
         assert_eq!(resolve(Scope::Ticket, bracket, &scrollable), Some(Verb::Foot));
         assert_eq!(resolve(Scope::Ticket, Key::End, &scrollable), Some(Verb::Foot));
         assert_eq!(resolve(Scope::Ticket, bracket, &Ctx::default()), None);
-        // On a focused hand `]` is `}`, scrolling or not (T-1919), and End
-        // stays the foot's, unbound where the reply fits.
+        // On a focused hand `]` is the foot, scrolling or not (T-1963; T-1919
+        // made it `}`), and End stays the foot's, unbound where the reply fits.
         let hand = Ctx { hand_focused: true, ..Default::default() };
         let both = Ctx { hand_focused: true, ..scrollable.clone() };
         for ctx in [&hand, &both] {
-            assert_eq!(resolve(Scope::Ticket, bracket, ctx), Some(Verb::HalfPageDown));
+            assert_eq!(resolve(Scope::Ticket, bracket, ctx), Some(Verb::Foot));
             assert_eq!(resolve(Scope::Ticket, Key::Char('}'), ctx), Some(Verb::HalfPageDown));
             assert_ne!(hint_for(Scope::Ticket, Verb::HalfPageDown, ctx).map(|h| h.0), Some("]"));
         }

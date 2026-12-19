@@ -14764,10 +14764,15 @@ impl App {
                 }
             }
             // The zone to its foot (T-1174): no motion, as Claude Code's
-            // jump; a conversation's tail is released there to follow.
+            // jump; a conversation's tail is released there to follow. `]`
+            // also leaves a focused hand for its asker, landing as `]` there
+            // would (T-1963); End keeps the hand (T-1919).
             Verb::Foot => {
                 if let Some(p) = self.pager() {
                     p.jump(usize::MAX);
+                }
+                if key == Key::Char(']') {
+                    self.leave_ask_for_reading();
                 }
             }
             Verb::OpenCommit => self.open_commit(),

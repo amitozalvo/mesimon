@@ -66252,3 +66252,29 @@ board's Cancel and Resend and the board's own offer are slice 4.
   that holds the ticket, the board's writers do not ask.
 - Checked and not a difference: an uncrowned partial offers Reject and never Approve on
   the phone. Undo is admitted at `queued`; only `sending` holds it.
+  declined) or waiting, or stranded with no recovery offered. A stranded ask's Lower is
+  admitted while the page shows Cancel, Edit or Resend instead, and never offered on the
+  older page.
+
+## `]` on a focused hand leaves it at the latest (T-1963, 2026-12-19, "it acts like a } moving a few lines down, i wanted it to act like ], go to the bottom")
+
+- **What T-1919 got wrong.** It read "just like { } on it" as "the same move as `}`". The person
+  meant the same *leaving* as `{ }`, while keeping what `]` already does: go to the bottom.
+  Review round 1 of T-1919 refuted "`]` as a jump to the foot that also leaves the hand" because
+  it skips the replies between the hand and the tail and resumes following. Those effects are
+  what the person wants: they are what `]` does on the transcript.
+- **What changed.** `Binding::verb_for` no longer remaps `]` to `HalfPageDown` on a focused hand.
+  `]` stays `Verb::Foot` there, live even where the reply fits and still unhinted. In
+  `App::dispatch`, `Verb::Foot` jumps to the foot, and only when the key is `]` it then runs
+  `leave_ask_for_reading`. The result is the same as `]` on the asker's transcript with no hand:
+  the offset at the foot, no glide, the cursor on the asker's session row, following new replies.
+- **Unchanged.** End keeps the foot and keeps the hand (T-1919, confirmed by the person). `{` and
+  `}` move as before. On an opened hand, a typed `]` is text. `[` is still unbound on the page.
+- **Tests.** TUI test `right_bracket_on_a_hand_jumps_to_the_bottom_as_on_the_transcript` replaces
+  `right_bracket_on_a_hand_reads_on_exactly_as_the_closing_brace`. It compares `]` on a hand with
+  `]` on the scrolled-up transcript: at the foot, no glide, on the asker, follows a reply. It
+  failed on main with `(false, true, true, false)`. Its neighbour, `}` on a hand, still moves a
+  quarter page with the glide. The core keymap test now expects `Foot` for `]` on a hand. No
+  golden changed. Walk at 120×40 and 80×24 on a scratch board, with 30 lines, a hand, 30 lines
+  and a tail: the hand is focused mid-transcript, `]` shows the tail, and the cursor is on the
+  session.

@@ -1685,7 +1685,7 @@ fn closing_brace_leaves_a_focused_hand_at_the_bottom() {
         }
         jsonl.push_str(&format!("{}\n", agy_call(earlier, T1, PAPER)));
         let path = write_transcript(&format!("hand-at-bottom-{earlier}"), &jsonl);
-        // `]` leaves it as `}` does (T-1919), the short reply's too.
+        // `]` leaves it too (T-1919, T-1963), the short reply's too.
         for leave in ['}', ']'] {
             let mut p = Page::new(follow_board(vec![paper()], &path), (120, 30));
             let v = p.app.preview.view.get();
@@ -1708,46 +1708,66 @@ fn closing_brace_leaves_a_focused_hand_at_the_bottom() {
     }
 }
 
-/// `]` on a hand is `}` (T-1919): from the same start on a long
-/// conversation, the same quarter page with the same glide, onto the
-/// asker. Neighbour: with no hand focused `]` still jumps to the latest.
+/// `]` on a hand leaves it and does what `]` does on the transcript with no
+/// hand (T-1963; T-1919 made it `}`): the latest, with no glide, focus on
+/// the asker, following the next reply. Neighbour: `}` on a hand keeps its
+/// quarter page with the glide, onto the asker.
 #[test]
-fn right_bracket_on_a_hand_reads_on_exactly_as_the_closing_brace() {
-    let turn = |c: char| {
-        let name = if c == '}' { "brace" } else { "bracket" };
-        let mut p = Page::new(long_board(name, 0), (120, 30));
+fn right_bracket_on_a_hand_jumps_to_the_bottom_as_on_the_transcript() {
+    // (at the foot, glides, on the asker, follows the next reply)
+    let land = |hand: bool| {
+        let board = long_board(if hand { "bracket-hand" } else { "bracket-no-hand" }, 0);
+        let rec = board.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();
+        let path = std::path::PathBuf::from(rec.transcript_path.clone().unwrap());
+        let mut p = Page::new(board, (120, 30));
         p.frame();
+        if hand {
+            assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+        } else {
+            select_first_session(&mut p.app);
+            p.frame();
+            for _ in 0..4 {
+                p.press(KeyCode::Char('{'));
+                p.frame();
+            }
+        }
         let start = p.app.preview.view.get();
-        assert!(start.max - start.offset > start.page / 4, "a quarter page below: {start:?}");
-        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
-        p.press(KeyCode::Char(c));
+        assert!(start.max - start.offset > start.page / 4, "scrolled up: {start:?}");
+        p.press(KeyCode::Char(']'));
         let glides = p.app.preview.glide.get().is_some();
-        let pressed = p.app.preview.view.get().offset;
         let on_asker = matches!(
             p.app.rail_row(),
             Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(51)
         );
         p.frame();
+        let v = p.app.preview.view.get();
+        let foot = v.offset == v.max;
+        let rows: Vec<_> = (1..=12).map(|i| format!("- Checked proof page {i}.")).collect();
+        append_reply(&mut p, &path, 31, &rows.join("\n"));
+        p.frame();
+        p.app.land_arrivals();
+        p.frame();
+        let grown = p.app.preview.view.get();
+        assert!(grown.max > v.max, "the reply grew the conversation: {v:?} {grown:?}");
         p.untouched();
-        (start.offset, start.page, pressed, p.app.preview.view.get().offset, glides, on_asker)
+        (foot, glides, on_asker, grown.offset == grown.max)
     };
-    let brace = turn('}');
-    assert_eq!(turn(']'), brace, "(start, page, pressed, drawn, glides, on the asker)");
-    let (start, page, pressed, _, glides, on_asker) = brace;
-    assert_eq!(pressed, start + (page / 4).max(1), "a quarter page, not the foot");
-    assert!(glides && on_asker);
+    let transcript = land(false);
+    assert_eq!(transcript, (true, false, true, true), "(foot, glides, on the asker, follows)");
+    assert_eq!(land(true), transcript, "(foot, glides, on the asker, follows)");
 
-    let mut p = Page::new(long_board("bracket-no-hand", 0), (120, 30));
+    let mut p = Page::new(long_board("brace-hand", 0), (120, 30));
     p.frame();
-    select_first_session(&mut p.app);
-    p.frame();
-    p.press(KeyCode::Char('{'));
-    p.frame();
-    assert!(p.app.preview.view.get().offset < p.app.preview.view.get().max);
-    p.press(KeyCode::Char(']'));
-    p.frame();
-    let v = p.app.preview.view.get();
-    assert_eq!(v.offset, v.max, "no hand: `]` jumps to the latest: {v:?}");
+    let start = p.app.preview.view.get();
+    assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+    p.press(KeyCode::Char('}'));
+    assert!(p.app.preview.glide.get().is_some(), "`}}` glides");
+    assert_eq!(p.app.preview.view.get().offset, start.offset + (start.page / 4).max(1));
+    assert!(matches!(
+        p.app.rail_row(),
+        Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(51)
+    ));
+    p.untouched();
 }
 
 /// End stays the foot's alone (T-1919): on a hand whose conversation fits
