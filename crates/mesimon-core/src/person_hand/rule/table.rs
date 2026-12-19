@@ -501,6 +501,27 @@ mod tests {
 
     /// For a change to a file's format alone: fold it again, the same cells
     /// and outcomes, with no probe run.
+    /// Names an intended change to a table, cell by cell: `HAND_RULE_WAS` and
+    /// `HAND_RULE_IS` are two files of the space `HAND_RULE_SPACE` (`asks` or
+    /// `proposals`). Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn name_the_cells_that_differ() {
+        let read = |name: &str| std::fs::read_to_string(std::env::var(name).unwrap()).unwrap();
+        let space = match std::env::var("HAND_RULE_SPACE").unwrap().as_str() {
+            "asks" => asks(),
+            _ => proposals(),
+        };
+        let was = space.expand(&space.parse(&read("HAND_RULE_WAS")));
+        let is = space.expand(&space.parse(&read("HAND_RULE_IS")));
+        assert_eq!(was.len(), is.len(), "the two files cover different cells");
+        for (cell, before) in &was {
+            for line in space.differences(before, &is[cell]) {
+                println!("{line}\t{}", space.words(cell));
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn refold_the_files() {

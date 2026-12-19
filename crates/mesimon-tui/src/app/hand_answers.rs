@@ -418,7 +418,7 @@ impl App {
     /// and an ask or a proposal's question only where no asker here can
     /// take an answer: the hand rule's to say.
     pub(super) fn can_lower_hand(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        self.hand_rule(ticket, h).lower_refusal().is_none()
+        self.hand_rule(ticket, h).lower_refusal(rule::Caller::Board).is_none()
     }
 
     /// The person's question back went to a conversation the crown has

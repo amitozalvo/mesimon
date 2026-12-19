@@ -66130,8 +66130,9 @@ refuses all four. Both halves are tests now (core `a_queue_command_on_its_ticket
 daemon `queue_commands_authorize_their_ticket_…`). A new road that brings an agent or a
 teammate to the local chokepoint has to revisit this arm.
 
-**Still to come:** the second part of S4 (below), then the decision hand for the cells
-where a surface and its writer disagree today (slices 2 and 3 list them below).
+**Still to come:** the board's part of S4 (its own offer as a probed column, the Cancel and
+Resend writers, the client's remaining surfaces), and the board rows that come back to the
+person.
 
 ### Slice 2 · the rule, its table, the phone allowlist and the writers
 
@@ -66289,6 +66290,52 @@ reading.
 runs this ticket", the writer admits it by `holds_hand_ticket` (which also reads the seat's
 holder and an overflowing sibling). Each keeps its own reading; the second part's column
 will show whether any cell differs.
+
+
+### Slice 4, second part · the person's decisions on the phone's rows (2026-12-20)
+
+The person decided every phone row the tables showed ("Apply every recommendation", note
+"Offer and admit: the person's decision"). These are the first cells this ticket changes;
+each is the rule's, so the page and the writer cannot part again.
+
+- **Stop offering what the writers refuse.** `Facts::recovery` and `Proposal::recovery` are
+  now what the page offers and, but for Inspect (a read), what the writers take: Resend only
+  of words that went to the asker's session (and of a question only on a body this computer
+  can quote), Edit only of a reply the ask still takes (of a question only where it may be
+  asked). `phone_replies` offers a typed ask its replies at `open` alone; `unset` is a hand
+  of words' status. `Proposal::phone_lower` asks the release check first; `phone_dismiss`
+  wants the body's record to be the hand's last answer.
+- **Offer Reject on an uncrowned proposal with nothing written.** `reject_only` is "the
+  crown is gone", partly written or not: the sheet decides, Approve is off under the words
+  it always gave ("this ticket no longer wears the crown: nothing applied"), Reject clears
+  the hand. `Why::Uncrowned` is gone. The board's own change sheet builds its own `blocked`
+  and is not touched here.
+- **A phone lowers a hand of words only through the computer that holds the ticket.**
+  `lower_refusal` takes the caller; a phone's Lower of a hand of words on a ticket held
+  elsewhere is refused with "this ticket is on another computer: lower the hand there"
+  (`person_hands::LOWER_ELSEWHERE`), on the typed-answer page and the older one alike. The
+  person at the computer lowers it as before.
+
+**The tables, cell by cell** (`name_the_cells_that_differ`, an ignored test in the table
+harness, prints them from two files). Asks, of 134,720 cells: `phone.admit` and
+`phone-v1.admit` lose Lower in 5,138 each, all a hand of words not held here; `phone.offer`
+loses the replies in 504, all a typed ask at `unset`, Edit in 468, all `unsafe_input`, and
+Resend in 165, all `delivery_unknown`. Proposals, of 77,796: `phone.offer` loses Lower in
+1,191 and `phone-answers.offer` in 1,200 (a question whose body is unreadable or partly
+written), Dismiss in 520, Edit in 60 and Resend in 28; it gains Reject in 382, all uncrowned
+with a clean body, and Lower in 8, where a refused Resend or Edit was shown on an uncrowned
+ticket and the writer always took Lower. No other column moved: `board.admit` is untouched
+in both. What still differs afterwards is what the person left: Inspect (a read), and Lower
+admitted and not offered on a held hand of words, beside Cancel, Resend or Edit, and from
+the older page.
+
+**Tests discriminate** (Astra's note on part 1): nine tests in the probe file, one per
+decision, ask the real entry points about the decided cell and one neighbour. They were
+written first and run against the unchanged code: all nine failed, each on its decided
+cell's assertion with its neighbour's already passed, and all nine pass after.
+
+**Refuted:** *`Acts::and` is an intersection.* It is a union; two of the tests compared
+with it at first and could not have passed either way. They use `among` now.
 
 ## `]` on a focused hand leaves it at the latest (T-1963, 2026-12-19, "it acts like a } moving a few lines down, i wanted it to act like ], go to the bottom")
 

@@ -2,7 +2,7 @@
 //! The session's UUID comes from its authenticated envelope. Crown-directed
 //! raises continue through the existing wake and told-hand acknowledgement.
 use super::{authorize, now_ms, store, Action, Daemon, Decision, Principal, Resource, Response};
-use mesimon_core::person_hand::rule::Why;
+use mesimon_core::person_hand::rule::{self, Why};
 use mesimon_core::person_hand::{self, change, Change, HandStatus, Outcome, PersonHands, Refusal};
 
 pub(super) enum Edit<'a> {
@@ -21,6 +21,8 @@ pub(super) fn fresh_id() -> String {
 }
 
 /// What every receipt says a hand for the person does.
+/// A phone's Lower of a hand of words on a ticket another computer holds.
+const LOWER_ELSEWHERE: &str = "this ticket is on another computer: lower the hand there";
 pub(super) const STAYS: &str = "This hand stays until the person lowers it or you withdraw it.";
 
 fn refused(r: Refusal, hands: &PersonHands) -> Response {
@@ -89,6 +91,11 @@ impl Daemon {
                     return answers::error(reason);
                 }
             }
+            let caller = match by {
+                Principal::Paired { .. } => rule::Caller::Phone,
+                _ => rule::Caller::Board,
+            };
+            let refusal = self.hand_rule(ticket, h).lower_refusal(caller);
             // Only the person can lower a stranded ask. Recheck both the
             // revision and the seat here, even if the page offered Lower.
             if let Edit::Lower { revision: Some(seen), .. } = edit {
@@ -96,11 +103,15 @@ impl Daemon {
                     return answers::error(format!("ask changed; current revision {}", h.revision));
                 }
                 // The hand rule says when an ask is stranded.
-                if self.hand_rule(ticket, h).lower_refusal() == Some(Why::NeedsTyped) {
+                if refusal == Some(Why::NeedsTyped) {
                     return answers::error("this ask needs its typed action and revision");
                 }
             } else if h.ask.is_some() {
                 return answers::error("this ask needs its typed action and revision");
+            } else if refusal == Some(Why::Elsewhere) {
+                // A phone lowers a hand of words through the computer that
+                // holds its ticket (the person's decision, T-1952).
+                return answers::error(LOWER_ELSEWHERE);
             }
         }
         let now = now_ms();
@@ -196,7 +207,8 @@ impl Daemon {
                 // The person's question back is on its way to the asker
                 // (T-1633): the hand is lowered once it has arrived.
                 let on_the_way = |h: &person_hand::OpenHand| {
-                    self.hand_rule(ticket, h).lower_refusal() == Some(Why::OnTheWay)
+                    self.hand_rule(ticket, h).lower_refusal(rule::Caller::Board)
+                        == Some(Why::OnTheWay)
                 };
                 if t.open_hands.iter().any(|h| h.id == id && on_the_way(h)) {
                     return answers::error("its words are on the way");

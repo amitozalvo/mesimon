@@ -863,3 +863,154 @@ fn the_entry_points_do_what_the_proposal_rule_table_says() {
     ];
     run(&table::proposals(), "proposals", &somewhere, |p, c| p.probe_proposal(&table::proposal(c)));
 }
+
+// ---- The person's decisions on the phone's rows (T-1952, 2026-12-20) ------
+//
+// Each is asked of the real entry points on the decided cell and on one
+// neighbour that keeps what it had. The neighbour is asserted first, so a
+// failure on the second line is the decision undone.
+
+fn an_ask(kind: Kind, status: &str) -> Facts {
+    Facts {
+        kind,
+        status: status.into(),
+        last: Last::None,
+        sent: Sent::Nowhere,
+        conversation: true,
+        declined: false,
+        alone: true,
+        viewer: false,
+        held: true,
+        seat: Seat::Pane,
+        same: true,
+        crown: false,
+    }
+}
+
+/// Those of `acts` that are among `of`.
+fn among(acts: Acts, of: &[Act]) -> Acts {
+    of.iter().filter(|a| acts.has(**a)).fold(Acts::NONE, |all, a| all.with(*a))
+}
+
+fn a_proposal(status: &str, said: Said, body: Body) -> Proposal {
+    Proposal {
+        status: status.into(),
+        said,
+        sent: if said == Said::Clarify { Sent::Current } else { Sent::Nowhere },
+        body,
+        conversation: true,
+        alone: true,
+        viewer: false,
+        held: true,
+        crowned: true,
+        seat: Seat::Pane,
+        agent: true,
+        same: true,
+    }
+}
+
+#[test]
+fn the_phone_offers_no_reply_on_a_typed_ask_with_no_status() {
+    let mut p = Probe::new();
+    let open = p.probe(&an_ask(Kind::Question, "open"));
+    assert!(open[ask::PHONE_OFFER].has(Act::Answer) && open[ask::PHONE].has(Act::Answer));
+    let unset = p.probe(&an_ask(Kind::Question, ""));
+    assert_eq!(among(unset[ask::PHONE], &REPLIES[..4]), Acts::NONE, "the writers' own");
+    assert_eq!(among(unset[ask::PHONE_OFFER], &REPLIES[..4]), Acts::NONE);
+}
+
+#[test]
+fn the_phone_offers_resend_only_of_words_that_reached_the_asker() {
+    let mut p = Probe::new();
+    let unknown = |sent| Facts {
+        last: Last::Answer,
+        sent,
+        crown: true,
+        ..an_ask(Kind::Question, "delivery_unknown")
+    };
+    let sent = p.probe(&unknown(Sent::Current));
+    assert!(sent[ask::PHONE_OFFER].has(Act::Resend) && sent[ask::PHONE].has(Act::Resend));
+    let astray = p.probe(&unknown(Sent::Other));
+    assert!(!astray[ask::PHONE_OFFER].has(Act::Resend), "{:?}", astray[ask::PHONE_OFFER]);
+    assert!(!astray[ask::PHONE].has(Act::Resend));
+}
+
+#[test]
+fn the_phone_offers_edit_only_of_a_reply_the_ask_takes() {
+    let mut p = Probe::new();
+    let held = |last| Facts { last, sent: Sent::Current, ..an_ask(Kind::Question, "unsafe_input") };
+    let fits = p.probe(&held(Last::Answer));
+    assert!(fits[ask::PHONE_OFFER].has(Act::Edit) && fits[ask::PHONE].has(Act::Edit));
+    let odd = p.probe(&held(Last::Done));
+    assert!(!odd[ask::PHONE_OFFER].has(Act::Edit), "{:?}", odd[ask::PHONE_OFFER]);
+    assert!(!odd[ask::PHONE].has(Act::Edit));
+}
+
+#[test]
+fn a_phone_lowers_a_hand_of_words_only_through_the_computer_that_holds_the_ticket() {
+    let mut p = Probe::new();
+    let here = p.probe(&an_ask(Kind::Plain, "open"));
+    assert!(here[ask::PHONE].has(Act::Lower) && here[ask::V1].has(Act::Lower));
+    let away = p.probe(&Facts { held: false, ..an_ask(Kind::Plain, "open") });
+    assert!(away[ask::BOARD].has(Act::Lower), "the person at this computer still lowers it");
+    assert!(!away[ask::PHONE].has(Act::Lower), "{:?}", away[ask::PHONE]);
+    assert!(!away[ask::V1].has(Act::Lower), "{:?}", away[ask::V1]);
+}
+
+#[test]
+fn the_phone_offers_no_lower_of_a_question_whose_proposal_is_partly_written() {
+    let mut p = Probe::new();
+    let stranded = |body| Proposal { crowned: false, ..a_proposal("waiting", Said::Clarify, body) };
+    let clean = p.probe_proposal(&stranded(Body::Clean));
+    assert!(clean[change::PHONE_OFFER].has(Act::Lower) && clean[change::PHONE].has(Act::Lower));
+    let partial = p.probe_proposal(&stranded(Body::Partial));
+    assert!(!partial[change::PHONE].has(Act::Lower), "the release check holds it");
+    assert!(!partial[change::PHONE_OFFER].has(Act::Lower), "{:?}", partial[change::PHONE_OFFER]);
+    assert!(!partial[change::TYPED_OFFER].has(Act::Lower), "{:?}", partial[change::TYPED_OFFER]);
+}
+
+#[test]
+fn the_phone_offers_dismiss_only_where_the_body_says_what_the_hand_says() {
+    let mut p = Probe::new();
+    let done = |body| a_proposal("delivered", Said::Applied, body);
+    let matching = p.probe_proposal(&done(Body::Decided));
+    assert!(matching[change::PHONE_OFFER].has(Act::Dismiss));
+    assert!(matching[change::PHONE].has(Act::Dismiss));
+    let other = p.probe_proposal(&done(Body::Stale));
+    assert!(!other[change::PHONE].has(Act::Dismiss));
+    assert!(!other[change::PHONE_OFFER].has(Act::Dismiss), "{:?}", other[change::PHONE_OFFER]);
+}
+
+#[test]
+fn the_phone_offers_resend_of_a_question_only_on_a_body_it_can_quote() {
+    let mut p = Probe::new();
+    let unknown = |body| a_proposal("delivery_unknown", Said::Clarify, body);
+    let quoted = p.probe_proposal(&unknown(Body::Clean));
+    assert!(quoted[change::PHONE_OFFER].has(Act::Resend) && quoted[change::PHONE].has(Act::Resend));
+    let stale = p.probe_proposal(&unknown(Body::Stale));
+    assert!(!stale[change::PHONE].has(Act::Resend));
+    assert!(!stale[change::PHONE_OFFER].has(Act::Resend), "{:?}", stale[change::PHONE_OFFER]);
+}
+
+#[test]
+fn the_phone_offers_edit_of_a_question_only_where_it_may_be_asked() {
+    let mut p = Probe::new();
+    let held = |body| a_proposal("unsafe_input", Said::Clarify, body);
+    let asked = p.probe_proposal(&held(Body::Clean));
+    assert!(asked[change::PHONE_OFFER].has(Act::Edit) && asked[change::PHONE].has(Act::Edit));
+    let stale = p.probe_proposal(&held(Body::Stale));
+    assert!(!stale[change::PHONE].has(Act::Edit));
+    assert!(!stale[change::PHONE_OFFER].has(Act::Edit), "{:?}", stale[change::PHONE_OFFER]);
+}
+
+#[test]
+fn an_uncrowned_proposal_with_nothing_written_offers_reject_alone() {
+    let mut p = Probe::new();
+    let open = |crowned| Proposal { crowned, ..a_proposal("open", Said::None, Body::Clean) };
+    let decide = [Act::Approve, Act::Reject];
+    let crowned = p.probe_proposal(&open(true));
+    assert_eq!(among(crowned[change::PHONE_OFFER], &decide), Acts::of(&decide));
+    let bare = p.probe_proposal(&open(false));
+    assert_eq!(among(bare[change::PHONE], &decide), Acts::of(&[Act::Reject]), "the writers' own");
+    assert_eq!(among(bare[change::PHONE_OFFER], &decide), Acts::of(&[Act::Reject]));
+}

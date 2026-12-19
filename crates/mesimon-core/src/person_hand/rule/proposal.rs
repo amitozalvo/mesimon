@@ -211,7 +211,8 @@ impl Proposal {
         }
     }
 
-    /// What the phone may do about a question that did not arrive.
+    /// What the phone may do about a question that did not arrive: what its
+    /// page offers, and all of it the writers take but Inspect, a read.
     pub fn recovery(&self) -> Option<Act> {
         let readable = !matches!(self.body, Body::Missing | Body::Unreadable);
         if self.viewer || !self.held || self.said != Said::Clarify || !readable {
@@ -219,6 +220,9 @@ impl Proposal {
         }
         let eligible =
             self.seated() && self.routed() && (self.sent == Sent::Current || self.crown());
+        // The batch writer quotes the body, and finds the question by the
+        // session it went to.
+        let resends = self.awaited() && matches!(self.sent, Sent::Current | Sent::Moved);
         match self.status {
             HandStatus::Stale => Some(Act::Inspect),
             HandStatus::UnsafeInput
@@ -229,10 +233,17 @@ impl Proposal {
                 None
             }
             HandStatus::AskerUnavailable => Some(Act::Cancel),
-            HandStatus::DeliveryUnknown if eligible && self.seat == Seat::Pane => Some(Act::Resend),
-            HandStatus::UnsafeInput if eligible => Some(Act::Edit),
+            HandStatus::DeliveryUnknown if eligible && self.seat == Seat::Pane && resends => {
+                Some(Act::Resend)
+            }
+            HandStatus::UnsafeInput if eligible && self.asks(Road::PhoneReply) => Some(Act::Edit),
             _ => None,
         }
+    }
+
+    /// A question back by `road` is one the writers take.
+    fn asks(&self, road: Road) -> bool {
+        self.reply_refusal(road, Some(Act::Clarify)).is_none() && self.question_refusal().is_none()
     }
 
     /// Why the writer refuses reply `act` by `road`, before it asks
@@ -270,6 +281,7 @@ impl Proposal {
             && !self.viewer
             && self.held
             && self.stranded()
+            && self.released()
             && !(decides && self.recovery().is_some())
     }
 
@@ -290,16 +302,13 @@ impl Proposal {
         self.undoable() && self.status != HandStatus::Sending
     }
 
+    /// The body's record is the hand's last answer, as the writer asks.
     pub fn phone_dismiss(&self) -> bool {
-        let read = !matches!(
-            self.body,
-            Body::Missing | Body::Unreadable | Body::Foreign | Body::ForeignPartial
-        );
-        !self.viewer && self.held && read && self.dismissible()
+        !self.viewer && self.held && self.body == Body::Decided && self.dismissible()
     }
 
-    /// Why the phone's sheet cannot decide, in the sheet's order; `None`
-    /// shows Reject, and Approve unless only Reject is left ([`Self::reject_only`]).
+    /// Why the sheet cannot decide, in the sheet's order; `None` shows
+    /// Reject, and Approve unless only Reject is left ([`Self::reject_only`]).
     pub fn sheet_refusal(&self, phone: bool) -> Option<Why> {
         if self.viewer {
             return Some(Why::Viewer);
@@ -307,12 +316,17 @@ impl Proposal {
         if phone && !self.held {
             return Some(Why::Elsewhere);
         }
-        self.held_back().or((!self.crowned && self.body != Body::Partial).then_some(Why::Uncrowned))
+        self.held_back()
     }
 
-    /// The crown is gone and part of the proposal is written: Reject puts it back.
+    /// The crown is gone: Reject clears the proposal, and puts back what
+    /// part of it was written ([`Self::partly_written`]).
     pub fn reject_only(&self) -> bool {
-        !self.crowned && self.body == Body::Partial
+        !self.crowned
+    }
+
+    pub fn partly_written(&self) -> bool {
+        self.body == Body::Partial
     }
 
     /// What the writers admit from `caller`.
@@ -329,11 +343,7 @@ impl Proposal {
         if caller == Caller::PhoneV1 || phone && !self.held {
             return acts;
         }
-        let asks = |road| {
-            self.reply_refusal(road, Some(Act::Clarify)).is_none()
-                && self.question_refusal().is_none()
-        };
-        if asks(if phone { Road::PhoneAnswer } else { Road::Board }) {
+        if self.asks(if phone { Road::PhoneAnswer } else { Road::Board }) {
             acts = acts.with(Act::Clarify);
         }
         if self.awaited() && self.held_back().is_none() {
@@ -352,18 +362,8 @@ impl Proposal {
             acts = acts.with(Act::Dismiss);
         }
         if phone {
-            match self.recovery() {
-                Some(Act::Cancel) => acts = acts.with(Act::Cancel),
-                // The batch writer quotes the body, and finds the question by
-                // the session it went to.
-                Some(Act::Resend)
-                    if self.awaited() && matches!(self.sent, Sent::Current | Sent::Moved) =>
-                {
-                    acts = acts.with(Act::Resend)
-                }
-                Some(Act::Edit) if asks(Road::PhoneReply) => acts = acts.with(Act::Edit),
-                _ => {}
-            }
+            acts =
+                self.recovery().filter(|a| *a != Act::Inspect).into_iter().fold(acts, Acts::with);
         }
         acts
     }

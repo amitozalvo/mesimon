@@ -1806,14 +1806,16 @@ impl Daemon {
             None => None,
             Some(Why::Viewer) => self.team_viewer_refusal(),
             Some(Why::Elsewhere) => Some(ELSEWHERE.into()),
-            Some(Why::Uncrowned) => {
-                Some("this ticket no longer wears the crown: nothing applied".into())
-            }
             Some(_) => decision_blocked(h).err().map(Into::into),
         };
         if read_only_reason.is_none() {
             if facts.reject_only() {
-                blocked = Some(UNCROWNED_PARTIAL.into());
+                // Approve is off and says why; Reject clears the proposal.
+                blocked = Some(if facts.partly_written() {
+                    UNCROWNED_PARTIAL.into()
+                } else {
+                    "this ticket no longer wears the crown: nothing applied".into()
+                });
             } else if let Some(noun) = p.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
                 read_only_reason = self.team_setup_proposal(noun).err();
             }

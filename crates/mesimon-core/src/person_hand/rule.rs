@@ -261,7 +261,8 @@ pub enum Why {
     /// An ask is lowered only when stranded, with its revision.
     NeedsTyped,
     OnTheWay,
-    /// The ticket, and a proposal's body, are on another of the person's computers.
+    /// The ticket, and a proposal's body, are on another of the person's
+    /// computers: a phone acts through the one that holds them.
     Elsewhere,
     /// This computer only views the shared board.
     Viewer,
@@ -271,8 +272,6 @@ pub enum Why {
     Partial,
     /// The person's question gave the proposal back to the crown.
     WithCrown,
-    /// The ticket no longer wears the crown, and nothing was written.
-    Uncrowned,
 }
 
 /// What the rule reads of any open hand: an ask's facts, or a proposal's.
@@ -304,9 +303,9 @@ impl Hand {
             Hand::Change(p) => p.reply_refusal(road, act),
         }
     }
-    pub fn lower_refusal(&self) -> Option<Why> {
+    pub fn lower_refusal(&self, caller: Caller) -> Option<Why> {
         match self {
-            Hand::Ask(f) => f.lower_refusal(),
+            Hand::Ask(f) => f.lower_refusal(caller),
             Hand::Change(p) => p.lower_refusal(),
         }
     }
@@ -394,7 +393,14 @@ impl Facts {
         if self.asks_again() {
             return Acts::of(&[Act::Clarify]);
         }
-        if !matches!(self.status, HandStatus::Unset | HandStatus::Open) {
+        // A hand of words alone carries no status until it is asked about;
+        // an ask is open.
+        let open = match self.status {
+            HandStatus::Open => true,
+            HandStatus::Unset => self.kind == Kind::Plain,
+            _ => false,
+        };
+        if !open {
             return Acts::NONE;
         }
         match self.kind {
@@ -416,12 +422,21 @@ impl Facts {
             && self.phone_replies().has(Act::Answer)
     }
 
-    /// What the phone may do about an answer that did not arrive.
+    /// What the phone may do about an answer that did not arrive: what its
+    /// page offers, and all of it the writers take but Inspect, a read.
     pub fn recovery(&self) -> Option<Act> {
         if self.viewer || !self.held {
             return None;
         }
         let eligible = self.phone_asker() && (self.sent == Sent::Current || self.crown);
+        // The batch writer finds the words by the session they went to, and
+        // a decision with no choices has no answer to resend.
+        let resends = matches!(self.sent, Sent::Current | Sent::Moved)
+            && !(self.kind == Kind::DecisionEmpty && self.last == Last::Answer);
+        // The held reply reworded is still one this ask takes.
+        let edits = || {
+            self.last.act().is_some_and(|a| self.reply_refusal(Road::PhoneReply, Some(a)).is_none())
+        };
         match self.status {
             HandStatus::Stale => Some(Act::Inspect),
             HandStatus::UnsafeInput
@@ -432,8 +447,10 @@ impl Facts {
                 None
             }
             HandStatus::AskerUnavailable => Some(Act::Cancel),
-            HandStatus::DeliveryUnknown if eligible && self.seat == Seat::Pane => Some(Act::Resend),
-            HandStatus::UnsafeInput if eligible => Some(Act::Edit),
+            HandStatus::DeliveryUnknown if eligible && self.seat == Seat::Pane && resends => {
+                Some(Act::Resend)
+            }
+            HandStatus::UnsafeInput if eligible && edits() => Some(Act::Edit),
             _ => None,
         }
     }
@@ -487,10 +504,14 @@ impl Facts {
         (!fits).then_some(Why::Mismatch)
     }
 
-    /// Why the writer refuses Lower; `None` admits it.
-    pub fn lower_refusal(&self) -> Option<Why> {
+    /// Why the writer refuses Lower from `caller`; `None` admits it. A
+    /// phone lowers only through the computer that holds the ticket.
+    pub fn lower_refusal(&self, caller: Caller) -> Option<Why> {
         if self.kind != Kind::Plain && !(self.held && self.stranded()) {
             return Some(Why::NeedsTyped);
+        }
+        if caller != Caller::Board && !self.held {
+            return Some(Why::Elsewhere);
         }
         matches!(self.status, HandStatus::Queued | HandStatus::Sending).then_some(Why::OnTheWay)
     }
@@ -526,25 +547,11 @@ pub fn allowed(f: &Facts, caller: Caller) -> Acts {
         Caller::Board => replies(Road::Board),
         Caller::PhoneV1 => replies(Road::PhoneDecision),
         Caller::Phone => {
-            let recovered = match f.recovery() {
-                Some(Act::Cancel) => true,
-                // The batch writer finds the words by the session they went
-                // to, and a decision with no choices has no answer to resend.
-                Some(Act::Resend) => {
-                    matches!(f.sent, Sent::Current | Sent::Moved)
-                        && !(f.kind == Kind::DecisionEmpty && f.last == Last::Answer)
-                }
-                Some(Act::Edit) => f
-                    .last
-                    .act()
-                    .is_some_and(|a| f.reply_refusal(Road::PhoneReply, Some(a)).is_none()),
-                _ => false,
-            };
-            let recovery = f.recovery().filter(|_| recovered);
+            let recovery = f.recovery().filter(|a| *a != Act::Inspect);
             recovery.into_iter().fold(replies(Road::PhoneAnswer), Acts::with)
         }
     };
-    if f.lower_refusal().is_none() {
+    if f.lower_refusal(caller).is_none() {
         acts = acts.with(Act::Lower);
     }
     acts
