@@ -335,6 +335,7 @@ export function CodeBox({ text, cls, what = "text", children, measureKey, forceW
     const node = box.current;
     if (!node) return;
     const measure = () => {
+      if (node.getClientRects && !node.getClientRects().length) return;
       const nextCut = !whole && node.scrollHeight > node.clientHeight + 1;
       setCut(nextCut);
       onCutChange?.(nextCut);

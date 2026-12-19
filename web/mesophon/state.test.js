@@ -9769,6 +9769,10 @@ function fakeEl({ id = "", cls = "", tag = "BUTTON", press = "", ticketId, actsO
   const classes = new Set(cls.split(/\s+/).filter(Boolean));
   const attrs = new Map();
   let box = rect;
+  const hasAncestor = (pred) => {
+    for (let cur = el; cur; cur = cur.parentElement) if (pred(cur)) return true;
+    return false;
+  };
   const el = {
     id,
     tagName: tag,
@@ -9780,15 +9784,34 @@ function fakeEl({ id = "", cls = "", tag = "BUTTON", press = "", ticketId, actsO
     removeAttribute: (k) => attrs.delete(k),
     get offsetWidth() { return box.right - box.left; },
     get offsetHeight() { return box.bottom - box.top; },
-    getBoundingClientRect: () => box,
+    getBoundingClientRect: () => ({ width: box.right - box.left, height: box.bottom - box.top, ...box }),
     setRect: (next) => { box = next; },
     contains: (other) => other === el || (other?.parentElement ? el.contains(other.parentElement) : false),
     querySelectorAll: () => [],
     _matches(sel) {
-      if (sel.includes(".btn") && classes.has("btn")) return true;
-      if (sel.includes(".chat-hand-lower") && classes.has("chat-hand-lower")) return true;
-      if (sel.includes("#deny-why") && id === "deny-why") return true;
-      if (sel.includes(".option:not(.option-pick)") && classes.has("option") && !classes.has("option-pick")) return true;
+      const inNot = (token) => sel.includes(":not(") && sel.slice(sel.indexOf(":not(")).includes(token);
+      const inPropSheet = hasAncestor((c) => c.id === "proposal-sheet");
+      const inSentItem = hasAncestor((c) => c.classList?.contains("sent-item"));
+      const localExempt =
+        (classes.has("option-pick") && inNot(".option-pick")) ||
+        (classes.has("stuck-dismiss") && inNot(".stuck-dismiss")) ||
+        (classes.has("stuck-copy") && inNot(".stuck-copy")) ||
+        (press === "edit" && inSentItem && inNot('.sent-item [data-press="edit"]')) ||
+        (id === "edit-note" && !inPropSheet && inNot("#edit-note")) ||
+        ((id === "add-note" || classes.has("notes-add")) && (inNot("#add-note") || inNot(".notes-add"))) ||
+        (id === "pair" && inNot("#pair")) ||
+        (id === "new-ticket" && inNot("#new-ticket")) ||
+        (classes.has("start-agent") && inNot(".start-agent")) ||
+        (classes.has("proposal-toggle") && inPropSheet && inNot(".proposal-toggle")) ||
+        (classes.has("proposal-line-show") && inPropSheet && inNot(".proposal-line-show")) ||
+        (press === "apply-arm" && inPropSheet && sel.includes("#proposal-sheet") &&
+          sel.slice(sel.indexOf("#proposal-sheet")).includes('[data-press="apply-arm"]'));
+      const isActionBase =
+        (sel.includes(".btn") && classes.has("btn")) ||
+        (sel.includes(".chat-hand-lower") && classes.has("chat-hand-lower")) ||
+        (sel.includes("#deny-why") && id === "deny-why") ||
+        (sel.includes(".option") && classes.has("option"));
+      if (isActionBase && !localExempt) return true;
       if (sel.includes(".ticket") && classes.has("ticket")) return true;
       if (sel.includes(".need-open") && classes.has("need-open")) return true;
       if (sel.includes(".need-more") && classes.has("need-more")) return true;
@@ -9796,6 +9819,7 @@ function fakeEl({ id = "", cls = "", tag = "BUTTON", press = "", ticketId, actsO
       if (sel === ".need-rich > .need-open") return classes.has("need-open") && parent?.classList?.contains("need-rich");
       if (sel.includes("dialog[open]") && tag === "DIALOG" && el.open) return true;
       if (sel.includes('button[type="submit"]') && tags.includes("submit")) return true;
+      if (sel.includes('[data-press="apply-arm"]') && !sel.includes(":not(") && press === "apply-arm") return true;
       if (sel.startsWith("button,") && tag === "BUTTON") return true;
       return tags.some((t) => sel.includes(t));
     },
@@ -9804,8 +9828,11 @@ function fakeEl({ id = "", cls = "", tag = "BUTTON", press = "", ticketId, actsO
       for (let cur = el; cur; cur = cur.parentElement) {
         if (sel === "[data-acts-on]" && cur.dataset?.actsOn) return cur;
         if (sel === "#tickets" && cur.id === "tickets") return cur;
-        if (sel === "dialog[open]" && cur.tagName === "DIALOG" && cur.open) return cur;
+        if (sel === "#proposal-sheet" && cur.id === "proposal-sheet") return cur;
+        if (sel === ".sent-item" && cur.classList?.contains("sent-item")) return cur;
+        if (sel === "dialog[open]" && cur.tagName === "DIALOG" && cur.open) return true && cur;
         if (sel === ".need-rich" && cur.classList?.contains("need-rich")) return cur;
+        if (sel === ".ticket.card, .need-rich" && ((cur.classList?.contains("ticket") && cur.classList?.contains("card")) || cur.classList?.contains("need-rich"))) return cur;
         if (sel.includes("form") && cur.tagName === "FORM") return cur;
         if (cur._matches?.(sel)) return cur;
       }
@@ -9822,20 +9849,22 @@ test("fake-clock guard pins 499 ms refused / 500 ms accepted, data-wait fade, ke
   h.nodes.push(tab);
   h.bootGuard();
 
-  // First list mount in #tickets is immediate (no fade, tappable at 0 ms).
+  // First list mount in #tickets is immediate (no fade, tappable at 0 ms), including .need-more.
   h.advance(100);
   const firstCard = fakeEl({ cls: "ticket card", press: "open", ticketId: "A", actsOn: '["ticket","A"]', rect: { left: 16, top: 80, right: 377, bottom: 160 }, parent: tickets });
   const firstAllow = fakeEl({ cls: "btn btn-attn", press: "allow", actsOn: '["permission","A","p1"]', rect: { left: 200, top: 170, right: 340, bottom: 214 }, parent: tickets });
-  h.nodes.push(firstCard, firstAllow);
+  const firstMore = fakeEl({ cls: "need-more", press: "more", actsOn: '["permission","A","p1"]', rect: { left: 74, top: 220, right: 320, bottom: 264 }, parent: tickets });
+  h.nodes.push(firstCard, firstAllow, firstMore);
   h.mutate();
   h.advance(116);
   assert.equal(firstAllow.hasAttribute("data-wait"), false, "first list mount does not dim");
   assert.equal(h.tapAt(firstCard), true, "first list mount card opens immediately");
   assert.equal(h.tapAt(firstAllow), true, "first list mount action button works immediately");
+  assert.equal(h.tapAt(firstMore), true, "first list mount .need-more opens immediately");
 
   // An empty-Inbox frame ("Nothing needs you" for 90 ms) keeps first-mount history so Z gets the 500 ms wait and fade.
   h.setNow(200);
-  h.nodes.splice(h.nodes.indexOf(firstCard), 2);
+  h.nodes.splice(h.nodes.indexOf(firstCard), 3);
   h.mutate();
   h.advance(216);
   h.setNow(290);
@@ -9889,6 +9918,66 @@ test("fake-clock guard pins 499 ms refused / 500 ms accepted, data-wait fade, ke
   assert.equal(h.tapAt(back), false, "uncovered Back refused at 499 ms");
   h.setNow(2500);
   assert.equal(h.tapAt(back), true, "uncovered Back accepted at 500 ms");
+
+  // Round-4 audit: the six mutating/network controls wait 500 ms with data-wait, while local sheet openers / copy stay immediate.
+  const sentWrap = fakeEl({ cls: "sent-item", tag: "ARTICLE", actsOn: '["sent","s2"]', rect: { left: 16, top: 300, right: 377, bottom: 420 }, parent: h.body });
+  const propSheet = fakeEl({ id: "proposal-sheet", tag: "DIALOG", actsOn: '["proposal","A","hp1",1]', rect: { left: 0, top: 0, right: 393, bottom: 851 }, parent: h.body });
+  propSheet.open = true;
+  const guardedSix = [
+    ["stuck-dismiss", fakeEl({ cls: "btn btn-quiet stuck-dismiss", press: "dismiss", actsOn: '["sent","s1"]', rect: { left: 280, top: 230, right: 360, bottom: 274 }, parent: tickets })],
+    ["sent-edit", fakeEl({ cls: "btn btn-quiet", press: "edit", rect: { left: 280, top: 360, right: 360, bottom: 404 }, parent: sentWrap })],
+    ["edit-note", fakeEl({ id: "edit-note", cls: "btn", rect: { left: 20, top: 740, right: 100, bottom: 784 }, parent: h.body })],
+    ["pair", fakeEl({ id: "pair", cls: "btn btn-pri", tags: ["submit"], rect: { left: 20, top: 500, right: 373, bottom: 544 }, parent: h.body })],
+    ["proposal-toggle", fakeEl({ cls: "btn btn-quiet proposal-toggle", press: "skip", rect: { left: 300, top: 180, right: 365, bottom: 224 }, parent: propSheet })],
+    ["apply-arm", fakeEl({ cls: "btn btn-pri", press: "apply-arm", rect: { left: 20, top: 760, right: 220, bottom: 804 }, parent: propSheet })],
+  ];
+  const exemptLocal = [
+    ["stuck-copy", fakeEl({ cls: "btn btn-quiet stuck-copy", press: "copy", actsOn: '["sent","s1"]', rect: { left: 180, top: 230, right: 272, bottom: 274 }, parent: tickets })],
+    ["start-agent", fakeEl({ cls: "btn start-agent", rect: { left: 20, top: 620, right: 160, bottom: 664 }, parent: h.body })],
+    ["new-ticket", fakeEl({ id: "new-ticket", cls: "btn btn-pri new-ticket", rect: { left: 250, top: 16, right: 373, bottom: 60 }, parent: h.body })],
+    ["add-note", fakeEl({ id: "add-note", cls: "btn btn-quiet notes-add", rect: { left: 110, top: 740, right: 190, bottom: 784 }, parent: h.body })],
+    ["proposal-line-show", fakeEl({ cls: "btn btn-quiet proposal-line-show", press: "line:0", rect: { left: 300, top: 240, right: 365, bottom: 284 }, parent: propSheet })],
+  ];
+  h.setNow(3000);
+  h.nodes.push(propSheet, ...guardedSix.map(([, n]) => n), ...exemptLocal.map(([, n]) => n));
+  h.mutate();
+  h.advance(3016);
+  for (const [label, node] of exemptLocal) {
+    assert.equal(node.hasAttribute("data-wait"), false, `${label} stays exempt from data-wait`);
+    assert.equal(h.tapAt(node), true, `${label} acts immediately as a local switch`);
+  }
+  for (const [label, node] of guardedSix) {
+    assert.equal(node.hasAttribute("data-wait"), true, `${label} wears data-wait on appear`);
+    assert.equal(h.tapAt(node), false, `${label} refuses tap at 16 ms`);
+  }
+  h.advance(3499);
+  for (const [label, node] of guardedSix) {
+    assert.equal(h.tapAt(node), false, `${label} refuses tap at 499 ms`);
+  }
+  h.advance(3500);
+  for (const [label, node] of guardedSix) {
+    assert.equal(node.hasAttribute("data-wait"), false, `${label} clears data-wait at 500 ms`);
+    assert.equal(h.tapAt(node), true, `${label} acts normally at 500 ms`);
+  }
+
+  // WebKit :active scale(0.985) on an ancestor .ticket.card shifts an edge button's raw rect by ~1.95 px
+  // without moving it in unscaled layout: tapping .stuck-dismiss inside .ticket.card.stuck stays immediate.
+  const stuckCard = fakeEl({ cls: "ticket card stuck", tag: "ARTICLE", actsOn: '["sent","s9"]', rect: { left: 16, top: 200, right: 377, bottom: 380 }, parent: tickets });
+  const edgeDismiss = fakeEl({ cls: "btn btn-quiet stuck-dismiss", press: "dismiss", rect: { left: 289.42, top: 330.9, right: 363, bottom: 374.9 }, parent: stuckCard });
+  h.setNow(4000);
+  h.nodes.push(stuckCard, edgeDismiss);
+  h.mutate();
+  h.advance(4500);
+  // Simulate WebKit :active scale(0.985) around stuckCard centre (196.5, 290) while offsetWidth/offsetHeight stay 361x180 and 74x44.
+  Object.defineProperty(stuckCard, "offsetWidth", { value: 361 });
+  Object.defineProperty(stuckCard, "offsetHeight", { value: 180 });
+  Object.defineProperty(edgeDismiss, "offsetWidth", { value: 74 });
+  Object.defineProperty(edgeDismiss, "offsetHeight", { value: 44 });
+  stuckCard.setRect({ left: 196.5 - 180.5 * 0.985, top: 290 - 90 * 0.985, right: 196.5 + 180.5 * 0.985, bottom: 290 + 90 * 0.985 });
+  edgeDismiss.setRect({ left: 324.26435 - 37 * 0.985, top: 351.9565 - 22 * 0.985, right: 324.26435 + 37 * 0.985, bottom: 351.9565 + 22 * 0.985 });
+  h.setNow(4600);
+  assert.equal(h.tapAt(edgeDismiss), true, "ancestor :active scale(0.985) does not falsely trigger move wait");
+  assert.equal(edgeDismiss.hasAttribute("data-wait"), false);
 });
 
 // Phone write identity (T-1950). Exercise the real store entry points and
@@ -10937,7 +11026,8 @@ test("Phone Inbox rich cards measure .need-rich and guard Open and Deny for 500 
   h.setNow(3100);
   assert.equal(h.tapAt(belowPlain), true, "shifted plain card accepted at 500 ms");
 
-  // .need-more ("N more fields") opens at once when unmoved, and waits 500 ms after moving under Show less.
+  // .need-more ("N more fields") newly mounted into a live list counts as appeared and waits 500 ms,
+  // stays immediate thereafter when unmoved, and waits 500 ms again after moving under Show less.
   const moreCard = fakeEl({ cls: "need need-rich", tag: "ARTICLE", actsOn: '["ticket","t8"]', rect: { left: 22, top: 108, right: 371, bottom: 454 }, parent: tickets });
   const moreBtn = fakeEl({ cls: "need-more", press: "more", actsOn: '["permission","t8","r8"]', rect: { left: 74, top: 353.34, right: 349, bottom: 397.34 }, parent: moreCard });
   h.nodes.push(moreBtn);
@@ -10945,7 +11035,11 @@ test("Phone Inbox rich cards measure .need-rich and guard Open and Deny for 500 
   h.mutate();
   h.advance(3216);
   assert.equal(moreBtn.hasAttribute("data-wait"), false, ".need-more does not dim on mount");
-  assert.equal(h.tapAt(moreBtn), true, "neighbour: unmoved .need-more opens at once");
+  assert.equal(h.tapAt(moreBtn), false, "live-mounted .need-more refused at 16 ms");
+  h.setNow(3699);
+  assert.equal(h.tapAt(moreBtn), false, "live-mounted .need-more refused at 499 ms");
+  h.setNow(3700);
+  assert.equal(h.tapAt(moreBtn), true, "neighbour: live-mounted .need-more opens at 500 ms and stays immediate while unmoved");
   h.setNow(3800);
   moreCard.setRect({ left: 22, top: 108, right: 371, bottom: 376.5 });
   moreBtn.setRect({ left: 74, top: 275.8, right: 349, bottom: 319.8 });

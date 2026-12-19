@@ -1126,6 +1126,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     await status("relay").filter({ hasText: "Take this back" }).getByRole("button", { name: "Unsend" }).click();
     await page.locator(".sent-gone").filter({ hasText: "Take this back" }).waitFor();
     assert.equal(await page.evaluate(() => Object.values(fixture.mail).some((m) => m.envelope.body.title === "Take this back")), false);
+    await page.waitForTimeout(510);
     await status("relay").filter({ hasText: "Edit this one" }).getByRole("button", { name: "Edit" }).click();
     await sheet.waitFor({ state: "visible" });
     assert.equal(await sheet.locator("#new-ticket-heading").textContent(), "Edit ticket");
@@ -1563,6 +1564,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     await goTo("Plan: retry the train");
     await at(2);
     await shot("notes-reader");
+    await page.waitForTimeout(510);
 
     // Edited and saved through the mailbox, with the revision it opened;
     // the agent awake on the ticket can be told.
@@ -1583,6 +1585,7 @@ async function notesFlow(browser, engineName, size, viewport) {
 
     // Changed at the terminal while the sheet was open: refused as stale,
     // the words kept, and Save mine writes them over.
+    await page.waitForTimeout(510);
     await page.locator("#edit-note").click();
     await sheet.waitFor({ state: "visible" });
     await page.evaluate(() => {
@@ -1609,6 +1612,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     await until(page, () => /Second thoughts/.test(document.querySelector("#pane-name").textContent));
     await at(3);
     assert.match(await page.locator("#pane-next").textContent(), /3\/3/);
+    await page.waitForTimeout(510);
     await page.locator("#edit-note").click();
     await sheet.waitFor({ state: "visible" });
     const del = page.locator("#delete-note");
@@ -1639,6 +1643,7 @@ async function notesFlow(browser, engineName, size, viewport) {
 
     // The description's own sheet has no delete.
     await goTo("Description");
+    await page.waitForTimeout(510);
     await page.locator("#edit-note").click();
     await sheet.waitFor({ state: "visible" });
     assert.equal(await page.locator("#note-heading").textContent(), "Description · T-0");
@@ -1699,6 +1704,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     await until(page, () => /Image #1 · open it at your desk/.test(document.querySelector('.pane-note[aria-hidden="false"]').textContent));
     // Picked before the cursor was ever placed, a picture goes at the end;
     // Cancel sends nothing.
+    await page.waitForTimeout(510);
     await page.locator("#edit-note").click();
     await sheet.waitFor({ state: "visible" });
     await page.locator("#note-picture").setInputFiles({ name: "three.png", mimeType: "image/png", buffer: png });
@@ -1830,6 +1836,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
     await goTo("Plan: retry the train");
     await until(page, () => /as of/.test(document.querySelector('.pane-note[aria-hidden="false"] .note-pane-meta').textContent));
+    await page.waitForTimeout(510);
     await page.locator("#edit-note").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /Saves when your terminal is back/);
@@ -1862,6 +1869,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#connection").textContent !== "Connected");
     await until(page, () => document.querySelector("#connection").textContent === "Connected");
     await goTo("Plan: retry the train");
+    await page.waitForTimeout(510);
     await page.locator("#edit-note").click();
     await save("# Plan: retry the train\n\nLive op.");
     await toast("Saved");
@@ -2849,8 +2857,9 @@ async function detailsFlow(browser, engineName, size, viewport) {
     await page.locator(confirm + ":enabled").waitFor();
     await hold(confirm, "agy");
     assert.equal(await page.locator(confirm).count(), 0, "a changed session disarms the confirmation");
-    await page.locator("#details-archive").click();
     if (await page.locator(".toast-body").count()) await until(page, () => !document.querySelector(".toast-body"));
+    await page.waitForTimeout(510);
+    await page.locator("#details-archive").click();
     await page.waitForTimeout(510);
     await once(confirm, { op: "archive" });
     assert.deepEqual(errors, []);
@@ -7237,6 +7246,7 @@ async function pendingPairFlow(browser, engineName, size, viewport) {
       assert.deepEqual(await page.evaluate(() => fixture.pairs.map(s => s.readyState)), [3]);
       assert.equal(await field.inputValue(), next);
       assert(await page.locator("#pair").isEnabled());
+      await page.waitForTimeout(510);
       await page.locator("#pair").click();
     }
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
@@ -7264,6 +7274,7 @@ async function pairLinkFlow(browser, engineName, size, viewport) {
     assert.match(await page.locator("#connection").textContent(), /filled in from your terminal’s QR code/);
     assert.equal(await page.evaluate(() => fixture.sockets.some((s) => s.channel)), false, "nothing pairs by itself");
     assert.equal(await page.evaluate(() => document.activeElement.id), "pair", "Connect is one tap away");
+    await page.waitForTimeout(510);
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     // Scanned again with a board open: back to pairing, the board one tap away.
@@ -7482,6 +7493,7 @@ async function refusedFlow(browser, engineName, size, viewport) {
       location.hash = "pair=fixture-pair-code-2";
     });
     await until(page, () => !document.querySelector("#onboarding").hidden);
+    await page.waitForTimeout(510);
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await until(page, () => !document.querySelector("#shell").hidden && document.querySelector("#onboarding").hidden);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
@@ -7899,6 +7911,7 @@ async function keptFlow(browser, engineName, size, viewport) {
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0, "the kept page opens no socket");
     // The kept page can show a scanned code, but needs the network to pair.
     await page.evaluate(() => { location.hash = "pair=fixture-pair-code"; });
+    await page.waitForTimeout(510);
     await page.locator("#pair").click();
     const status = page.locator("#connection");
     assert.equal(await status.getAttribute("role"), "alert");
@@ -8391,7 +8404,7 @@ async function tapWalk(browser, engine, size, viewport) {
   const context = await browser.newContext({ viewport, hasTouch: phone, serviceWorkers: "block", reducedMotion: "reduce" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
-    fixture.features.push("archive", "resume", "start", "transcript", "keys", "hand_decision_v1", "hand_answers_v2", "lower_hand_by_id");
+    fixture.features.push("archive", "resume", "start", "transcript", "keys", "notes", "proposal", "proposal_decisions_v1", "hand_decision_v1", "hand_answers_v2", "lower_hand_by_id");
     // The desktop delayed-receipt walk uses the original answer_decision road.
     if (innerWidth >= 1200) {
       fixture.features.splice(fixture.features.indexOf("hand_answers_v2"), 1);
@@ -9141,43 +9154,406 @@ async function tapWalk(browser, engine, size, viewport) {
         await page.locator("#back").press("Enter");
       });
     }
-    await check("unmoved .need-more opens at once", async () => {
+    await check("first-draw and unmoved .need-more open at once; live-mounted .need-more waits 500 ms", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      // Page's first draw: open a fresh page whose initial snapshot already holds a multi-field permission.
+      const fp = await context.newPage();
+      fp.setDefaultTimeout(4000);
+      try {
+        await fp.setViewportSize({ width: 393, height: 851 });
+        await fp.addInitScript(() => {
+          const orig = fixture.snapshot.bind(fixture);
+          fixture.snapshot = () => {
+            const s = orig();
+            if (!fixture.firstMoreSeeded) {
+              fixture.firstMoreSeeded = true;
+              const a = fixture.permission("more-first", true);
+              a.agent.permission.input.command = "echo 0\necho 1\necho 2\necho 3\necho 4";
+              fixture.tickets = [a, fixture.permission("below-still")];
+              s.tickets = fixture.tickets;
+            }
+            return s;
+          };
+        });
+        await fp.goto(origin);
+        const firstMore = fp.locator('#tickets .need:has(.ticket[data-id="more-first"]) .need-more');
+        await firstMore.waitFor();
+        await fp.evaluate(() => document.fonts.ready);
+        await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.equal(await firstMore.evaluate((el) => el.hasAttribute("data-wait")), false);
+        const b0 = await firstMore.boundingBox();
+        const firstPt = { x: Math.round(b0.x + b0.width / 2), y: Math.round(b0.y + b0.height / 2) };
+        assert(await firstMore.evaluate((n, p) => n.contains(document.elementFromPoint(p.x, p.y)), firstPt));
+        await fp.touchscreen.tap(firstPt.x, firstPt.y);
+        await fp.locator("#back").waitFor();
+        await fp.locator("#back").press("Enter");
+        await firstMore.waitFor();
+        await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const beforeBox = await firstMore.boundingBox();
+        // Unmoved .need-more stays immediately tappable when a card below it is replaced.
+        await fp.evaluate(() => {
+          fixture.tickets[1] = fixture.permission("below-replaced");
+          fixture.update();
+        });
+        await fp.locator('#tickets .need:has(.ticket[data-id="below-replaced"])').waitFor();
+        await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.deepEqual(await firstMore.boundingBox(), beforeBox);
+        await fp.touchscreen.tap(firstPt.x, firstPt.y);
+        await fp.locator("#back").waitFor();
+      } finally {
+        await fp.close();
+      }
+
+      // Round-4 HOLD item 3: a .need-more on a card newly mounted into a live list counts as appeared.
+      await show("A");
+      await page.waitForTimeout(550);
+      const p = { x: 256, y: 260 };
+      await tap(allow("A"), p);
+      await page.waitForTimeout(45);
+      await show("Z", true);
+      const liveMore = row("Z").locator(".need-more");
+      await page.waitForTimeout(100);
+      await tap(liveMore, p);
+      await frame();
+      assert.equal(await page.locator("#back").isVisible(), false, "repeat tap onto newly mounted .need-more must keep Inbox open");
+      assert.deepEqual(await writes(), [["A", "allow"]]);
+      // Works after the wait: past 500 ms, tapping Z's .need-more opens Chat.
+      await page.waitForTimeout(430);
+      await tap(liveMore, p);
+      await page.locator("#back").waitFor();
+      await page.locator("#back").press("Enter");
+    });
+    await check("stuck Dismiss repeat preserves Second and works after 500 ms", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.evaluate(() => { fixture.mailRefusal = "capacity"; });
+      try {
+        await pressMode(page, "sent");
+        for (const title of ["First", "Second"]) {
+          await page.locator("#quick-title").fill(title);
+          await page.locator("#quick-send").click();
+          await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+        }
+        await pressMode(page, "agents");
+        const first = page.locator(".stuck").filter({ hasText: "First" }).locator(".stuck-dismiss");
+        const second = page.locator(".stuck").filter({ hasText: "Second" }).locator(".stuck-dismiss");
+        await first.waitFor();
+        await page.waitForTimeout(620);
+        const p = await centre(first);
+        await tap(first, p);
+        await page.waitForTimeout(130);
+        await tap(second, p);
+        await frame();
+        assert.equal(await second.count(), 1, "Second survives 130 ms repeat tap on Dismiss");
+        assert.equal(await second.evaluate((el) => el.hasAttribute("data-wait")), true);
+        assert.deepEqual(await page.evaluate(() => fixture.store.sent.stored("board-a").map((i) => i.title)), ["Second"]);
+        // Works after the wait: past 500 ms since Second moved up, Second can be dismissed.
+        await page.waitForTimeout(400);
+        assert.equal(await second.evaluate((el) => el.hasAttribute("data-wait")), false);
+        await tap(second, p);
+        await until(page, () => document.querySelectorAll(".stuck").length === 0);
+        assert.deepEqual(await page.evaluate(() => fixture.store.sent.stored("board-a").map((i) => i.title)), []);
+
+        // Also verify Second survives across a page reload after the 130 ms repeat.
+        await pressMode(page, "sent");
+        for (const title of ["KeepA", "KeepB"]) {
+          await page.locator("#quick-title").fill(title);
+          await page.locator("#quick-send").click();
+          await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+        }
+        await pressMode(page, "agents");
+        const keepA = page.locator(".stuck").filter({ hasText: "KeepA" }).locator(".stuck-dismiss");
+        const keepB = page.locator(".stuck").filter({ hasText: "KeepB" }).locator(".stuck-dismiss");
+        await keepA.waitFor();
+        await page.waitForTimeout(620);
+        const pk = await centre(keepA);
+        await tap(keepA, pk);
+        await page.waitForTimeout(130);
+        await tap(keepB, pk);
+        await frame();
+        assert.equal(await keepB.count(), 1);
+        await until(page, () => new Promise((resolve) => {
+          const open = indexedDB.open("mesophon", 1);
+          open.onsuccess = () => {
+            const get = open.result.transaction("device").objectStore("device").get("sent:board-a");
+            get.onsuccess = () => resolve(JSON.stringify((get.result?.items || []).map((i) => i.title)) === '["KeepB"]');
+          };
+        }));
+        const rp = await context.newPage();
+        rp.setDefaultTimeout(4000);
+        try {
+          await rp.setViewportSize({ width: 393, height: 851 });
+          await rp.goto(origin);
+          const reloadedB = rp.locator(".stuck").filter({ hasText: "KeepB" }).locator(".stuck-dismiss");
+          await reloadedB.waitFor();
+          assert.deepEqual(await rp.evaluate(() => fixture.store.sent.stored("board-a").map((i) => i.title)), ["KeepB"]);
+          await rp.waitForTimeout(520);
+          const rb = await reloadedB.boundingBox();
+          const rpt = { x: Math.round(rb.x + rb.width / 2), y: Math.round(rb.y + rb.height / 2) };
+          assert(await reloadedB.evaluate((n, p) => n.contains(document.elementFromPoint(p.x, p.y)), rpt));
+          await rp.touchscreen.tap(rpt.x, rpt.y);
+          await until(rp, () => document.querySelectorAll(".stuck").length === 0);
+        } finally {
+          await rp.close();
+        }
+      } finally {
+        await page.evaluate(() => {
+          fixture.mailRefusal = "";
+          fixture.store.sent.purge("board-a");
+          fixture.store.persistSent("board-a");
+          fixture.store.emit();
+        });
+      }
+    });
+    await check("Sent edit repeat refuses withdrawal and works after 500 ms", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await pressMode(page, "sent");
+      await page.evaluate(() => {
+        const s = fixture.store;
+        for (const title of ["Unsend top", "Edit shifted"]) {
+          s.sent.add("board-a", { title, description: "Body " + title, column: "TODO", tags: [] }, Date.now(), { id: "env-" + title });
+        }
+        s.persistSent("board-a");
+        s.emit();
+      });
+      const topUnsend = page.locator('.sent-item[data-status="local"]').filter({ hasText: "Unsend top" }).locator('[data-press="unsend"]');
+      const shiftedEdit = page.locator('.sent-item[data-status="local"]').filter({ hasText: "Edit shifted" }).locator('[data-press="edit"]');
+      await topUnsend.waitFor();
+      await page.waitForTimeout(540);
+      await tap(topUnsend, await centre(topUnsend));
+      await page.locator(".sent-gone").filter({ hasText: "Unsend top" }).waitFor();
+      await frame();
+      assert.equal(await shiftedEdit.evaluate((el) => el.hasAttribute("data-wait")), true);
+      await page.waitForTimeout(120);
+      await tap(shiftedEdit, await centre(shiftedEdit));
+      await frame();
+      assert.equal(await page.evaluate(() => document.querySelector("#new-ticket-sheet")?.open), false,
+        "120 ms tap on shifted Sent Edit must not open composer");
+      assert.equal(await shiftedEdit.count(), 1, "Edit shifted stays local and unwithdrawn");
+      // Works after the wait.
+      await page.waitForTimeout(420);
+      assert.equal(await shiftedEdit.evaluate((el) => el.hasAttribute("data-wait")), false);
+      await tap(shiftedEdit, await centre(shiftedEdit));
+      await page.locator("#new-ticket-sheet[open]").waitFor();
+      assert.equal(await page.locator("#new-title").inputValue(), "Edit shifted");
+      await page.evaluate(() => {
+        fixture.store.closeComposer();
+        fixture.store.sent.purge("board-a");
+        fixture.store.persistSent("board-a");
+        fixture.store.emit();
+      });
+    });
+    await check("#edit-note repeat preserves pending note edit and works after 500 ms", async () => {
       await page.setViewportSize({ width: 393, height: 851 });
       await page.evaluate(() => {
-        const a = fixture.permission("more-still", true);
-        a.agent.permission.input.command = "echo 0\necho 1\necho 2\necho 3\necho 4";
-        fixture.tickets = [a, fixture.permission("below-still")];
-        document.querySelector("#tickets").scrollTop = 0;
+        const now = Date.now();
+        fixture.notes["N1"] = [
+          { id: "desc-n1", name: "Description", by: "you", at: now - 120000, rev: 1, text: "# Description\nBody" },
+          { id: "plan-n1", name: "Plan", by: "agent", at: now - 60000, rev: 2, text: "# Plan\nOriginal" },
+        ];
+        fixture.tickets = [{
+          id: "N1", key: "T-N1", title: "Note guard ticket", column: "IN PROGRESS", notes: 2, noted: "n1-v1",
+          agent: { session: "s-n1", provider: "claude", state: "idle", since: now - 60000, promptable: true },
+        }];
+        const s = fixture.store;
+        s.noteMail.add("board-a", {
+          ticket: "N1", key: "T-N1", note: "plan-n1", name: "Plan", rev: 2, text: "# Plan\nPending away edit",
+        }, now, { id: "env-note-n1" });
         fixture.update();
       });
-      const stillMore = row("more-still").locator(".need-more");
-      await stillMore.waitFor();
-      const beforeBox = await stillMore.boundingBox();
-      const stillPt = await centre(stillMore);
-      await hit(stillMore, stillPt);
-      await page.touchscreen.tap(stillPt.x, stillPt.y);
-      await page.locator("#back").waitFor();
-      await page.locator("#back").press("Enter");
-      await page.evaluate(() => {
-        const a2 = fixture.permission("more-still-2", true);
-        a2.agent.permission.input.command = "echo 0\necho 1\necho 2\necho 3\necho 4";
-        fixture.tickets = [a2, fixture.permission("below-still")];
-        document.querySelector("#tickets").scrollTop = 0;
-        fixture.update();
-      });
-      const stillMore2 = row("more-still-2").locator(".need-more");
-      await stillMore2.waitFor();
-      await page.evaluate(() => {
-        fixture.tickets[1] = fixture.permission("below-replaced");
-        fixture.update();
-      });
-      await row("below-replaced").waitFor();
+      const card = page.locator('#tickets .ticket[data-id="N1"]');
+      await card.waitFor();
+      await page.waitForTimeout(540);
+      await tap(card, await centre(card));
+      await page.locator("#tab-notes").waitFor();
+      await tap(page.locator("#tab-notes"), await centre(page.locator("#tab-notes")));
+      const planRow = page.locator('.note-row[data-note="plan-n1"]');
+      await planRow.waitFor();
+      await tap(planRow, await centre(planRow));
+      const editBtn = page.locator("#edit-note");
+      await editBtn.waitFor();
       await frame();
-      assert.deepEqual(await stillMore2.boundingBox(), beforeBox);
-      await hit(stillMore2, stillPt);
-      await page.touchscreen.tap(stillPt.x, stillPt.y);
-      await page.locator("#back").waitFor();
+      assert.equal(await editBtn.evaluate((el) => el.hasAttribute("data-wait")), true);
+      await page.waitForTimeout(120);
+      await tap(editBtn, await centre(editBtn));
+      await frame();
+      assert.equal(await page.evaluate(() => document.querySelector("#note-sheet")?.open), false,
+        "120 ms tap on newly appeared #edit-note must not open #note-sheet");
+      assert.equal(await page.evaluate(() => fixture.store.noteMail.pending("board-a", "N1", "plan-n1")?.status), "local",
+        "pending local note edit must not be retracted during wait");
+      // Works after the wait.
+      await page.waitForTimeout(420);
+      assert.equal(await editBtn.evaluate((el) => el.hasAttribute("data-wait")), false);
+      await tap(editBtn, await centre(editBtn));
+      await page.locator("#note-sheet[open]").waitFor();
+      assert.equal(await page.locator("#note-text").inputValue(), "# Plan\nPending away edit");
+      await page.evaluate(() => {
+        fixture.store.closeNoteSheet();
+        fixture.store.noteMail.purge("board-a");
+        delete fixture.notes["N1"];
+      });
       await page.locator("#back").press("Enter");
+    });
+    await check("#pair Connect repeat refuses premature socket and works after 500 ms", async () => {
+      const pp = await context.newPage();
+      pp.setDefaultTimeout(4000);
+      try {
+        await pp.setViewportSize({ width: 393, height: 851 });
+        await pp.goto(origin);
+        await pp.locator('#tickets .ticket[data-id="ticket-0"]').first().waitFor();
+        const socketsBefore = await pp.evaluate(() => {
+          const n = fixture.sockets.length;
+          location.hash = "pair=fixture-pair-code";
+          return n;
+        });
+        const pairBtn = pp.locator("#pair");
+        await pairBtn.waitFor();
+        await pp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.equal(await pairBtn.evaluate((el) => el.hasAttribute("data-wait")), true);
+        await pp.waitForTimeout(120);
+        const pb = await pairBtn.boundingBox();
+        const pt = { x: Math.round(pb.x + pb.width / 2), y: Math.round(pb.y + pb.height / 2) };
+        assert(await pairBtn.evaluate((n, p) => n.contains(document.elementFromPoint(p.x, p.y)), pt));
+        await pp.touchscreen.tap(pt.x, pt.y);
+        await pp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.equal(await pp.evaluate(() => fixture.store.pairReady), true, "120 ms tap on #pair must not start pairing");
+        assert.equal(await pp.evaluate(() => fixture.sockets.length), socketsBefore);
+        // Works after the wait.
+        await pp.waitForTimeout(420);
+        assert.equal(await pairBtn.evaluate((el) => el.hasAttribute("data-wait")), false);
+        await pp.touchscreen.tap(pt.x, pt.y);
+        await until(pp, () => !document.querySelector("#shell")?.hidden && fixture.store.live);
+      } finally {
+        await pp.close();
+      }
+    });
+    await check("Proposal .proposal-toggle and apply-arm refuse repeats and work after 500 ms", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.evaluate(() => {
+        const now = Date.now();
+        fixture.proposalSkips = [];
+        fixture.proposalApplies = [];
+        let skipped = false;
+        const buildGrouped = () => ({
+          reason: "Add QA tag and lane",
+          why: "Verify merged work.",
+          count: 2,
+          digest: "dig-g1",
+          review_stamp: skipped ? "stamp-g1-skip" : "stamp-g1-all",
+          can_decide: true,
+          can_clarify: false,
+          arms: false,
+          skipped: skipped ? ["tag:2:QA"] : [],
+          keep: skipped ? ["col:QA"] : ["tag:2:QA", "col:QA"],
+          counts: { applied: skipped ? 1 : 2, skipped: skipped ? 1 : 0, held: 0, refused: 0 },
+          impacts: [],
+          groups: [
+            {
+              index: 0,
+              head: "New tag QA",
+              tick: skipped ? "skipped" : "kept",
+              toggle: skipped ? "keep" : "skip",
+              rows: [{ key: "tag:2:QA", label: "Group 2", before: "absent", after: "QA", skipped, tick: skipped ? "skipped" : "kept" }],
+            },
+            {
+              index: 1,
+              head: "Board CROWN.md ∙ +1",
+              doc: "crown:board",
+              doc_rev: "rev-g1",
+              unread_diff: true,
+              tick: "kept",
+              rows: [{ key: "col:QA", label: "Board CROWN.md", before: "10 B", after: "24 B", tick: "kept" }],
+              diff: [{ mark: "+", line: 1, text: "- verify in QA" }],
+              diff_total: 1,
+            },
+          ],
+        });
+        fixture.tickets = [{
+          id: "P1",
+          key: "T-P1",
+          title: "Crown proposal ticket",
+          column: "CROWN WORK",
+          crown: true,
+          hand_board: "board-a",
+          hand: { reason: "Add QA tag and lane", more: 0 },
+          person_hands: [{
+            id: "hp1", ms: now - 30000, reason: "Add QA tag and lane", session: "s-p1",
+            asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true, actions: [],
+          }],
+          agent: { session: "s-p1", provider: "claude", state: "idle", since: now - 60000, promptable: true },
+        }];
+        fixture.handleProposalOp = (req, answer) => {
+          if (req.op === "proposal") {
+            answer({ result: "proposal", ticket: req.ticket, hand: req.hand, revision: 1, sheet: buildGrouped() });
+            return true;
+          }
+          if (req.op === "proposal_skips") {
+            fixture.proposalSkips.push(req);
+            skipped = !!req.skip;
+            answer({ result: "proposal", ticket: req.ticket, hand: req.hand, revision: 1, sheet: buildGrouped() });
+            return true;
+          }
+          if (req.op === "apply_proposal") {
+            fixture.proposalApplies.push(req);
+            const h = fixture.tickets[0].person_hands[0];
+            Object.assign(h, { revision: 2, status: "delivered", waits: false });
+            answer({ result: "hand_decision", hand: h.id, operation: req.operation, summary: { ...h } });
+            fixture.update();
+            return true;
+          }
+          return false;
+        };
+        fixture.store.proposalPlain = () => false;
+        fixture.update();
+        fixture.store.openProposal(fixture.tickets[0], "hp1");
+      });
+      try {
+        const sheet = page.locator("#proposal-sheet[open]");
+        const toggle0 = sheet.locator(".proposal-toggle").first();
+        await toggle0.waitFor();
+        await page.waitForTimeout(540);
+        const ptToggle = await centre(toggle0);
+        await tap(toggle0, ptToggle);
+        await until(page, () => document.querySelector("#proposal-sheet .proposal-toggle")?.textContent.trim() === "Keep");
+        await frame();
+        assert.equal(await toggle0.evaluate((el) => el.hasAttribute("data-wait")), true);
+        // Repeat tap 120 ms after Skip -> Keep swap must be refused.
+        await page.waitForTimeout(120);
+        await tap(toggle0, ptToggle);
+        await frame();
+        assert.equal(await page.evaluate(() => fixture.proposalSkips.length), 1, "120 ms repeat tap on Keep must not send proposal_skips");
+        assert.equal((await toggle0.textContent()).trim(), "Keep");
+        // Works after the wait: past 500 ms, Keep flips back to Skip.
+        await page.waitForTimeout(420);
+        assert.equal(await toggle0.evaluate((el) => el.hasAttribute("data-wait")), false);
+        await tap(toggle0, ptToggle);
+        await until(page, () => document.querySelector("#proposal-sheet .proposal-toggle")?.textContent.trim() === "Skip");
+        assert.equal(await page.evaluate(() => fixture.proposalSkips.length), 2);
+
+        // Now press Read diff so [data-press="diff"] swaps to [data-press="apply-arm"] ("Apply 2 changes").
+        const readDiff = sheet.locator('[data-press="diff"]');
+        await tap(readDiff, await centre(readDiff));
+        const applyArm = sheet.locator('[data-press="apply-arm"]');
+        await applyArm.waitFor();
+        await frame();
+        assert.equal(await applyArm.evaluate((el) => el.hasAttribute("data-wait")), true);
+        await page.waitForTimeout(120);
+        await tap(applyArm, await centre(applyArm));
+        await frame();
+        assert.equal(await page.evaluate(() => fixture.proposalApplies.length), 0,
+          "120 ms repeat tap on newly appeared apply-arm must not send apply_proposal");
+        assert.equal(await page.evaluate(() => document.querySelector("#proposal-sheet")?.open), true);
+        // Works after the wait: past 500 ms, apply-arm applies the proposal and closes #proposal-sheet.
+        await page.waitForTimeout(420);
+        assert.equal(await applyArm.evaluate((el) => el.hasAttribute("data-wait")), false);
+        await tap(applyArm, await centre(applyArm));
+        await until(page, () => fixture.proposalApplies.length === 1 && !document.querySelector("#proposal-sheet")?.open);
+      } finally {
+        await page.evaluate(() => {
+          delete fixture.store.proposalPlain;
+          delete fixture.handleProposalOp;
+          fixture.store.closeProposal();
+        });
+      }
     });
     await check("adjacent choices", async () => {
       await page.evaluate(() => {

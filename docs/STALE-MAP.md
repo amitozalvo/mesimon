@@ -66571,9 +66571,10 @@ The walker still meets and scores the login screen, then runs `ci/newuser/rig si
 Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the Inbox) plus the
 0.5 s appear/move time rule and button fade-in replacing position-based repeat-tap guards:
 
-- **Changed (`web/mesophon/app.js`, `web/mesophon/lists.js`, `web/mesophon/shell.js`,
-  `web/mesophon/store.js`, `web/mesophon/viewport.js`, and `web/mesophon/style.css` inside slice
-  2's marked block; 274 net product lines, 486 insertions / 212 deletions).** Removed coloured
+- **Changed (`web/mesophon/app.js`, `web/mesophon/dialogs.js`, `web/mesophon/lists.js`,
+  `web/mesophon/shell.js`, `web/mesophon/store.js`, `web/mesophon/viewport.js`, and
+  `web/mesophon/style.css` inside slice 2's marked block; 283 net product lines, 495 insertions /
+  212 deletions).** Removed coloured
   `[data-tint]::after` edges and `box-shadow` from `.need` across all breakpoints while keeping
   Board `.ticket.card` tag edges until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in
   `NowList`), Phone Inbox opens with a sentence heading (`needsSentence`, omitted when `count === 0`
@@ -66593,20 +66594,66 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
   (`:is(.btn, .option, #deny-why, #keys-send, .chat-hand-lower):not(LOCAL_SWITCH)`) ignore pointer
   taps for `500 ms` after appearing, changing action key, moving, or being uncovered and wear
   `[data-wait]:not(:disabled)` (`tap-ready 0.5s linear both` from `opacity: 0.35` to `1`, or static
-  `opacity: 0.35` with `animation: none; transition: none` under `prefers-reduced-motion: reduce`);
-  cards, `.need-more`, `#back`, `.hand-editor [data-press="reply"]`, and `[data-press="archive-ask"]`
-  ignore pointer taps for `500 ms` when moved or uncovered (with plain `.ticket.card` measured by
-  top-left plus shrink so downward subtitle growth in place stays immediate while
-  `.need-rich > .need-open` alone measures full `.need-rich` bounds + foreground control area);
-  `prevListKey` persists across empty `#tickets` updates while `#tickets` stays mounted on the same
-  `board:mode:column` (resetting only when `#tickets` hides or `modeKey` changes) so requests
-  arriving after `"Nothing needs you"` count as appeared and get the wait and fade; tabs, radios,
-  checkboxes, local form disclosures (`LOCAL_SWITCH`), pure container scrolling
-  (`overflow`/`overflowX`/`overflowY`, distinguishing clamped scroll bounds), keyboard `Space`/`Enter`
-  (`detail === 0`), editor-scoped submits after typing/picking (`editedScopes`), and the first list
-  mount remain immediate; running `ENTRANCE_ANIMS` (`sheet`, `rise`, `drop`, `swap-in`) settle
-  resting coordinates on `animationend`, and `prevByKey` preserves `readyFrom` across same-frame
-  Preact `key=${paused}` remounts.
+  `opacity: 0.35` with `animation: none; transition: none` under `prefers-reduced-motion: reduce`),
+  including `.stuck-dismiss` (`discardSent`), `.sent-item [data-press="edit"]` (`editSent`
+  withdrawal + persistence), `#edit-note` (`editNote` pending-edit retraction), `#pair` (`pair`
+  socket connect), `#proposal-sheet .proposal-toggle` (`toggleProposalSkip` `proposal_skips` write),
+  and `#proposal-sheet [data-press="apply-arm"]` (`pressProposalApply` direct `apply_proposal` write
+  when `!sheet.arms`, also included in `SUBMIT_CONTROLS`); cards, `.need-more`, `#back`,
+  `.hand-editor [data-press="reply"]`, and `[data-press="archive-ask"]` ignore pointer taps for
+  `500 ms` when moved or uncovered — and `.need-more` also counts as appeared when newly mounted
+  into a live list (`!(firstList && node.closest("#tickets"))`) while staying immediate on the
+  page's first draw (with plain `.ticket.card` measured by top-left plus shrink so downward subtitle
+  growth in place stays immediate while `.need-rich > .need-open` alone measures full `.need-rich`
+  bounds + foreground control area); `prevListKey` persists across empty `#tickets` updates while
+  `#tickets` stays mounted on the same `board:mode:column:cached|live` (distinguishing remembered
+  `cached` frames from the page's first `live` draw while resetting only when `#tickets` hides or
+  `modeKey` changes) so requests arriving after `"Nothing needs you"` count as appeared and get the
+  wait and fade while the first live draw after a cached boot/reload stays immediate; child
+  controls inside `.ticket.card` or `.need-rich` unscale ancestor `:active` `transform: scale(...)`
+  against `offsetWidth`/`offsetHeight` so WebKit `:active` card scaling on `pointerdown` never
+  falsely shifts edge buttons (`> 1.5 px`), and `CodeBox` skips `ResizeObserver` remeasurement while
+  hidden (`!node.getClientRects().length`) so returning via Back on WebKit does not remount
+  `.code-more` a frame after `firstList`; tabs, radios, checkboxes, pure local switches (`LOCAL_SWITCH`), pure container
+  scrolling (`overflow`/`overflowX`/`overflowY`, distinguishing clamped scroll bounds), keyboard
+  `Space`/`Enter` (`detail === 0`), editor-scoped submits after typing/picking (`editedScopes`), and
+  the first list mount remain immediate; running `ENTRANCE_ANIMS` (`sheet`, `rise`, `drop`,
+  `swap-in`) settle resting coordinates on `animationend`, and `prevByKey` preserves `readyFrom`
+  across same-frame Preact `key=${paused}` remounts.
+- **Kept `LOCAL_SWITCH` exemptions (each verified against `store.js` to perform no write, send,
+  start, withdrawal, or deletion).**
+  - `.option-pick`: toggles local radio/checkbox selection in `QuestionsForm` / `Decision` before
+    `Submit` / `Send`.
+  - `.chat-hand-lower:is(.chat-hand-see, [data-press="open"], [data-press="report"])`: opens
+    `#proposal-sheet` (`openProposal`, read-only load), opens the inline `.hand-editor`
+    (`openDecision`, read-only detail load), or discloses the local `"I’ve done it"` confirmation
+    before `Send`.
+  - `.hand-editor :is([data-press="clarify"], [data-press="reply"], [data-press="close"], [data-press="back"], [data-press="reopen"]), .decision-close`:
+    switches local `.hand-editor` modes (`"clarify"` / `"answer"`), refreshes read-only
+    `hand_detail`, or folds the inline editor closed (`[data-press="reply"]` stays in
+    `MOVE_CONTROLS` for move/uncover).
+  - `.hand-link .btn`, `.stuck-copy`: copy a link or unsent draft text to the clipboard (`copyText`)
+    without mutating board, relay, or storage state.
+  - `.attach-item`: toggles the `"A note on this ticket"` / `"Another ticket"` sublists inside
+    `#attach-menu`.
+  - `#rename-cancel`: closes the inline title rename form (`cancelRename`) without saving.
+  - `#find-sent`: switches the active view tab to Sent (`setMode("sent")`).
+  - `#new-ticket`, `.start-agent`, `#add-note`, `.notes-add`: open local modal sheets
+    (`openComposer`, `openStart`, and `editNote(ticket.id)` with no note id, which never retracts a
+    pending note edit) whose internal submit buttons (`#send-ticket` / `[data-press="send-top"]`,
+    `#start-send`, `#save-note`) are guarded (confirmed by crown decision on the exemption audit).
+  - `.note-pic-add`: opens the local file picker to stage bytes in an unsent draft.
+  - `.side-board-no`: cancels the sidebar board-forget prompt (`askForget(undefined)`).
+  - `:is([data-press="archive-ask"], [data-press="archive-cancel"], [data-press="delete-ask"], [data-press="undo-ask"], [data-press="undo-cancel"])`:
+    arm or cancel local two-step confirmations whose destructive confirm buttons
+    (`archive-confirm`, `delete-confirm`, `undo-confirm`) are guarded (`archive-ask` also stays in
+    `MOVE_CONTROLS`).
+  - `#proposal-sheet :is(.proposal-line-show, [data-press="clarify"], [data-press="clarify-back"], [data-press="edit-note"], [data-press="disarm"], [data-press="diff"], [data-press="apply-note"], [data-press="reject-note"])`:
+    expand/collapse or paginate read-only diff lines, switch local `#proposal-sheet` footer modes,
+    or disclose optional local note fields.
+  - `#settings-back, #card-done, #needs-close, #cancel-pair, dialog.compose .compose-head .btn-quiet:not([type="submit"]):not(#settings-done)`:
+    step back inside Settings, return from `#onboarding` to the paired board (`returnToBoard`), or
+    close/cancel open sheets without submitting.
 - **Refuted.** Five iterations of position/geometry repeat-tap guards (`tapPoint` / `movedPoint` /
   `adjustedBox` failed on 1-px finger drift between taps at `(197, 443) → (197, 442)` in Astra
   Round 2 HOLD B1, and midpoint `old.covers` missed partly clipped `Show less` at `#tickets.scrollTop
@@ -66615,8 +66662,16 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
   a first mount and skipped the wait/fade, allowing `110 ms` repeat tap to approve both `AZ` and
   `Z` in Astra Round 3 HOLD #1); omitting `.need-more` (`"N more fields"`) from `MOVE_CONTROLS`
   (`Show less` collapse on a 5–6 line Bash permission with an extra field at `(117, 305)` /
-  `(117, 314)` shifted `.need-more` under the second tap and opened Chat in Astra Round 3 HOLD #2);
-  putting `opacity: 0.35` outside `@media (prefers-reduced-motion: reduce)` on
+  `(117, 314)` shifted `.need-more` under the second tap and opened Chat in Astra Round 3 HOLD #2)
+  or treating a `.need-more` newly mounted into a live list as move-only (allowing a repeat tap
+  `100 ms` after `A` → multi-field `Z` at `(256, 260)` to open Chat in Astra Round 4 HOLD #3);
+  exempting `.stuck-dismiss`, `.sent-item [data-press="edit"]`, `#edit-note`, `#pair`,
+  `#proposal-sheet .proposal-toggle`, and `#proposal-sheet [data-press="apply-arm"]` in
+  `LOCAL_SWITCH` (allowing a `130 ms` repeat tap at `(326, 253)` to discard and persist removal of a
+  second rejected ticket in Astra Round 4 HOLD #1, and leaving `editSent` mail withdrawal,
+  `editNote` pending-edit retraction, `pair` socket connect, `proposal_skips`, and un-armed
+  `apply_proposal` unguarded); putting `opacity: 0.35` outside
+  `@media (prefers-reduced-motion: reduce)` on
   `[data-wait]:not(:disabled)` (triggered WebKit's `.btn` `transition: opacity 0.15s` when
   `data-wait` cleared at `500 ms`, leaving `opacity` at `0.895`); overriding `<dialog>` bounding
   rects to fullscreen `(0, 0, innerWidth, innerHeight)` (falsely marked `#back` uncovered whenever a
@@ -66625,10 +66680,12 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
   on `.details-scroll`); and guarding tabs or local form disclosures that send nothing.
 - **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`481/481`,
   including fake-clock `499 ms` refused / `500 ms` accepted boundaries, `data-wait` lifecycle,
-  empty-Inbox history preservation + neighbour, `.need-more` unmoved neighbour + `Show less` shift,
-  clipped `Show less` at `scrollTop = 270`, and downward plain-card growth vs shifted neighbour)
-  and `python3 -B ci/test-run.py -- node web/mesophon/ux.test.js` (`190/190` passed across Chromium
-  and WebKit on `phone`, `tablet`, and `desktop`, including all Astra Round 1, Round 2, and Round 3
-  HOLD inputs + valid neighbours, deliberate `500 ms` taps, reduced-motion + normal-motion fade
-  checks, and 15-theme contrast sweeps), plus `phone-inbox-393x851-mid-fade.png` and
-  `phone-inbox-393x851-full.png`.
+  all six newly guarded controls vs kept `LOCAL_SWITCH` exemptions, empty-Inbox history preservation
+  + neighbour, `.need-more` first-draw immediate + live-mount `500 ms` wait + unmoved neighbour +
+  `Show less` shift, clipped `Show less` at `scrollTop = 270`, and downward plain-card growth vs
+  shifted neighbour) and `python3 -B ci/test-run.py -- node web/mesophon/ux.test.js` (`190/190`
+  passed across Chromium and WebKit on `phone`, `tablet`, and `desktop`, including all Astra
+  Round 1–4 HOLD inputs + repeat and works-after-the-wait tests for all six newly guarded controls
+  and live-mounted `.need-more`, reduced-motion + normal-motion fade checks, and 15-theme contrast
+  sweeps, with `webkit phone terminal` passing on solo rerun after 6-cell resize contention), plus
+  `phone-inbox-393x851-mid-fade.png` and `phone-inbox-393x851-full.png`.

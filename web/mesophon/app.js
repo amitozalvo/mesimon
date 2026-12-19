@@ -120,7 +120,8 @@ navigator.serviceWorker?.register("./sw.js").catch(() => {});
 // at the control itself; anything that acts on other events than click;
 // tabs, local form toggles and the first list mount. Action buttons
 // ignore pointer taps and fade in for 500 ms after appearing or moving;
-// cards and Back ignore pointer taps for 500 ms after moving or uncovering.
+// cards, .need-more and Back ignore pointer taps for 500 ms after moving or
+// uncovering (and .need-more when newly mounted into a live list).
 const CONTROLS = [
   "button", "a[href]", "summary", "select",
   "input:is([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=image])",
@@ -131,15 +132,15 @@ const LOCAL_SWITCH = [
   ".option-pick",
   '.chat-hand-lower:is(.chat-hand-see, [data-press="open"], [data-press="report"])',
   '.hand-editor :is([data-press="clarify"], [data-press="reply"], [data-press="close"], [data-press="back"], [data-press="reopen"]), .decision-close',
-  ".hand-link .btn, .attach-item, #pair, #rename-cancel, .stuck-copy, .stuck-dismiss, .sent-item [data-press=\"edit\"], #find-sent, #new-ticket, .start-agent, #edit-note, #add-note, .notes-add, .note-pic-add, .side-board-no",
+  ".hand-link .btn, .attach-item, #rename-cancel, .stuck-copy, #find-sent, #new-ticket, .start-agent, #add-note, .notes-add, .note-pic-add, .side-board-no",
   ':is([data-press="archive-ask"], [data-press="archive-cancel"], [data-press="delete-ask"], [data-press="undo-ask"], [data-press="undo-cancel"])',
-  '#proposal-sheet :is(.proposal-line-show, .proposal-toggle, [data-press="clarify"], [data-press="clarify-back"], [data-press="edit-note"], [data-press="apply-arm"], [data-press="disarm"], [data-press="diff"], [data-press="apply-note"], [data-press="reject-note"])',
+  '#proposal-sheet :is(.proposal-line-show, [data-press="clarify"], [data-press="clarify-back"], [data-press="edit-note"], [data-press="disarm"], [data-press="diff"], [data-press="apply-note"], [data-press="reject-note"])',
   '#settings-back, #card-done, #needs-close, #cancel-pair, dialog.compose .compose-head .btn-quiet:not([type="submit"]):not(#settings-done)',
 ].join(", ");
 const ACTION_CONTROLS = `:is(.btn, .option, #deny-why, #keys-send, .chat-hand-lower):not(${LOCAL_SWITCH})`;
 const MOVE_CONTROLS = '.ticket, .need-open, .need-more, #back, .hand-editor [data-press="reply"], [data-press="archive-ask"]';
 const GUARDED_CONTROLS = `${ACTION_CONTROLS}, ${MOVE_CONTROLS}`;
-const SUBMIT_CONTROLS = 'button[type="submit"],[data-press="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"],[data-press="approve"],[data-press="apply"],[data-press="apply-confirm"],[data-press="reject"],[data-press="reject-proposal"]';
+const SUBMIT_CONTROLS = 'button[type="submit"],[data-press="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"],[data-press="approve"],[data-press="apply"],[data-press="apply-arm"],[data-press="apply-confirm"],[data-press="reject"],[data-press="reject-proposal"]';
 const OVERLAYS = "dialog[open], .toast-body, #sidebar.open, .scrim, #needs-sheet, #latest, #attach-menu, " +
   '#board-list, .detail-scrim, #shell[data-mode="board"][data-detail="true"] #detail';
 const NEED_FG = ":is(.need-body, .need-actions) :is(button, a, input, textarea, select, pre, code, .need-code)";
@@ -253,7 +254,7 @@ function guardPresses(win) {
     }
     const ticketsBox = doc.getElementById?.("tickets")?.getBoundingClientRect();
     const ticketsHidden = !!ticketsBox && (ticketsBox.width <= 0 || ticketsBox.height <= 0);
-    const modeKey = ticketsHidden ? "" : `${store.active?.pin.board || ""}:${doc.getElementById?.("shell")?.dataset?.mode || ""}:${store.board?.column || ""}`;
+    const modeKey = ticketsHidden ? "" : `${store.active?.pin.board || ""}:${doc.getElementById?.("shell")?.dataset?.mode || ""}:${store.board?.column || ""}:${store.board?.cached ? "cached" : "live"}`;
     const listMounted = !ticketsHidden && (hasList || !!store.board);
     const firstList = listMounted && modeKey !== prevListKey;
     if (firstList) prevByKey.clear();
@@ -272,7 +273,13 @@ function guardPresses(win) {
         if (old && !seen.has(old[0])) prev = old[1];
       }
       const w = box.offsetWidth || r.width, h = box.offsetHeight || r.height;
-      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      let cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      const anc = !isPlainCard && !isRichOpen ? box.parentElement?.closest?.(".ticket.card, .need-rich") : null;
+      if (anc && anc.offsetWidth > 0 && anc.offsetHeight > 0) {
+        const ar = anc.getBoundingClientRect();
+        if (ar.width > 0 && Math.abs(ar.width - anc.offsetWidth) > 1) cx = (ar.left + ar.right) / 2 + (cx - (ar.left + ar.right) / 2) * (anc.offsetWidth / ar.width);
+        if (ar.height > 0 && Math.abs(ar.height - anc.offsetHeight) > 1) cy = (ar.top + ar.bottom) / 2 + (cy - (ar.top + ar.bottom) / 2) * (anc.offsetHeight / ar.height);
+      }
       const ox = isPlainCard ? cx - w / 2 : cx, oy = isPlainCard ? cy - h / 2 : cy;
       const ow = isPlainCard ? 0 : w, oh = isPlainCard ? 0 : h;
       const { sx, sy, clamped } = scrollerInfo(box.parentElement);
@@ -300,7 +307,8 @@ function guardPresses(win) {
       const inEntering = entering.some((root) => root.contains?.(node));
       const settling = !!prev && prev.key === key && !uncovered &&
         (inEntering || !!settledRoot?.contains?.(node) || (prev.entering && !inEntering && !mutated));
-      const moved = !settling && (isAction ? controlMoved(prev, curr) : (!!prev && controlMoved(prev, curr)));
+      const appears = isAction || !!node.classList?.contains("need-more");
+      const moved = !settling && (appears ? controlMoved(prev, curr) : (!!prev && controlMoved(prev, curr)));
       const shouldWait = booted && !(firstList && node.closest("#tickets")) && moved;
       const readyFrom = shouldWait ? stamp : prev ? prev.at : -TAP_WAIT_MS;
       const ed = isAction && node.matches?.(SUBMIT_CONTROLS) ? editorNodeOf(node) : null;
