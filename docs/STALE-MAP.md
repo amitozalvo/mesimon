@@ -65871,3 +65871,7 @@ only for a stopped card let the receipt cover the next Resume. Keep rejection an
 unknown status visible. The walk drives the receipt poll explicitly, checks Restore
 over Approve on phone and desktop and sidebar close on phone, and counts writes
 before and after deliberate confirmation in notes and forget.
+
+Review of 476381a7 refuted the zero origin above. Dialog taps follow the body's
+keyboard shift too. Update Terminal Send when the field switches between empty
+and nonempty so a live frame cannot change the action mid-press.

@@ -128,7 +128,10 @@ function KeyBar({ store, ticket }) {
       <input id="keys-text" key=${entry?.key} value=${entry?.keysLine || ""} type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
         enterkeyhint="send" disabled=${!live} aria-label="Type into the agent's terminal" maxlength=${KEYS_TEXT_MAX_BYTES}
         onInput=${(e) => {
-          if (entry) entry.keysLine = e.currentTarget.value;
+          if (!entry) return;
+          const hadText = !!entry.keysLine;
+          entry.keysLine = e.currentTarget.value;
+          if (!!entry.keysLine !== hadText) store.emit();
         }}
         placeholder=${live ? "Type a line, then ⏎" : card ? "The agent waits on you: answer it above" : "The agent's terminal is out of reach"} />
       <button id="keys-send" data-press=${entry?.keysLine ? "line" : "enter"} type="submit" class="send" disabled=${!live || typing} aria-label="Send the line and Enter, or Enter alone"><${Icon} name="enter" size=${18} width=${2.2} /></button>

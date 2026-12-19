@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { Sessions, answerBusy, answerWords, ghostOf, ghostsOf, receiptTick, reasonText } from "./sessions.js";
 import { afterWords, harnessName, modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
 import { BoardState, RECENT_MS, omittedWords, refusedBoardWords, stoppedUnasked, withTicketDetail } from "./board.js";
@@ -9253,6 +9255,38 @@ for (const [name, from, to, scale] of [
     { x: 120, y: y + 20 + to }, guard, view, 1120);
   assert(tap(start("reply", 600), "back", 20), "Reply must not block Back");
   assert(!tap(start("send", 200), "done", 200), "Done moved under Send");
+});
+
+// Exercise the page's own dialog snapshot and root measurement without booting
+// the app. On iOS both clientY and the body's top include the keyboard offset.
+function dialogTap(from, to, buttons, next) {
+  const visualViewport = { scale: 1, offsetTop: from };
+  const body = { getBoundingClientRect: () => ({ left: 0, top: visualViewport.offsetTop }) };
+  const controls = buttons.map(({ id, top }) => ({
+    id, dataset: {}, parentElement: body,
+    closest: selector => selector === "dialog[open]" ? dialog : null,
+    getBoundingClientRect: () => buttonAt(id, 100, top + visualViewport.offsetTop),
+  }));
+  const dialog = { querySelectorAll: selector => selector.includes("button") ? controls : [] };
+  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const { snapshot, readView } = runInNewContext(
+    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ snapshot, readView })",
+    { window: { visualViewport }, document: { body }, store: {}, tapPoint,
+      innerWidth: 390, innerHeight: 844, getComputedStyle: () => ({ visibility: "visible" }) },
+  );
+  const point = top => ({ x: 120, y: top + 20 + visualViewport.offsetTop });
+  const { nodes, guard } = snapshot(controls[0], point(buttons[0].top), 1000);
+  visualViewport.offsetTop = to;
+  return pressAllowed(buttonAt(next.id, 100, next.top + to), point(next.top), guard, readView(nodes, guard.view), 1100);
+}
+
+test("lowering the keyboard on dialog close protects Back at the same glass spot", () => {
+  assert.equal(dialogTap(340, 0, [{ id: "close", top: 16 }], { id: "back", top: 16 }), false);
+});
+
+test("focusing the proposal's Clarify field leaves a deliberate Close available", () => {
+  const close = { id: "close", top: 16 };
+  assert.equal(dialogTap(0, 340, [{ id: "clarify", top: 355 }, close], close), true);
 });
 
 test("a covered part of an old button owns no hit, its exposed edge still does", () => {

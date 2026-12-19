@@ -6544,6 +6544,25 @@ async function terminalFlow(browser, engineName, size, viewport) {
       { ...pane, text: "yes, go on" },
       { ...pane, key: "enter" },
     ]);
+    // A live preview between down and up must not change what Send means.
+    const sendLine = page.locator("#keys-send");
+    await until(page, () => !document.querySelector("#keys-send").disabled);
+    await sendLine.hover();
+    await page.locator("#keys-text").fill("yes");
+    await page.mouse.down();
+    await page.evaluate(() => { fixture.lines[49] = "live frame during Send"; });
+    await until(page, () => document.querySelector("#preview").textContent.includes("live frame during Send"));
+    await page.mouse.up();
+    await until(page, () => fixture.keys.length >= 7 && !document.querySelector("#keys-send").disabled, undefined, 3000);
+    assert.equal(await page.locator("#keys-text").inputValue(), "");
+    await sendLine.click();
+    await page.waitForTimeout(510);
+    const line = [{ ...pane, text: "yes" }, { ...pane, key: "enter" }];
+    assert.deepEqual((await keys()).slice(5), line, "a quick repeat must not add Enter");
+    await sendLine.click();
+    await until(page, () => fixture.keys.length >= 8);
+    assert.deepEqual((await keys()).slice(5), [...line, { ...pane, key: "enter" }]);
+    await page.evaluate(() => fixture.keys.splice(5));
     // T-1219: a typed line belongs to its conversation. Another ticket's
     // Terminal tab never shows it, so it never goes to that agent, and it
     // is there again on coming back.

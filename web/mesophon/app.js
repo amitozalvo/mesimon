@@ -157,15 +157,15 @@ function rect(node) {
   return { key: pressKey(node), left, top, right, bottom };
 }
 
-function readView(nodes, before, modal = before?.modal) {
+function readView(nodes, before) {
   const scale = window.visualViewport?.scale ?? 1;
-  // The keyboard translates body. A top-layer dialog stays viewport-relative.
-  const { left: rootLeft, top: rootTop } = modal ? { left: 0, top: 0 } : document.body.getBoundingClientRect();
+  // The keyboard shifts client coordinates even for taps inside a dialog.
+  const { left: rootLeft, top: rootTop } = document.body.getBoundingClientRect();
   // Hiding a scroller during navigation can make its reported offset
   // zero. The person didn't scroll the old page back to the top.
   const offsets = nodes.map((n, i) => before && !n.getClientRects().length
     ? before.offsets[i] : { x: n.scrollLeft, y: n.scrollTop });
-  return { scale, rootLeft, rootTop, modal, offsets };
+  return { scale, rootLeft, rootTop, offsets };
 }
 
 // A mounted control can be covered at just part of its rectangle. Capture
@@ -215,7 +215,7 @@ function snapshot(control, point, at) {
     if (n === control) first = r;
   }
   if (!first) return;
-  const view = readView(nodes, undefined, root !== document);
+  const view = readView(nodes);
   return { nodes, guard: { first, point: tapPoint(point, first), at, before, view } };
 }
 
