@@ -337,7 +337,8 @@ mod tests {
         assert_eq!(expand(&parse(&render(&rows))), all);
     }
 
-    /// Scratch for a format change: fold the file again, same cells.
+    /// For a change to the file's format alone: fold it again, the same cells
+    /// and outcomes, with no probe run.
     #[test]
     #[ignore]
     fn refold_the_file() {

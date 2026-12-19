@@ -274,13 +274,7 @@ impl Daemon {
     }
 
     pub(in crate::server) fn paired_decision_eligible(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        h.ask.as_ref().is_some_and(|ask| ask.kind == "decision")
-            && h.status == HandStatus::Open
-            && self.board.live_agent(ticket).is_some_and(|s| {
-                s.state.has_pane()
-                    && self.hand_recipient(s.id).is_some_and(|r| r.conversation == h.conversation)
-            })
-            && self.paired_hand_actions(ticket, h).contains(&"answer")
+        self.hand_facts(ticket, h).is_some_and(|f| f.phone_decision())
     }
 
     pub(in crate::server) fn paired_hand_asker(
@@ -296,43 +290,22 @@ impl Daemon {
         })
     }
 
-    // This is also the write allowlist. A displayable receipt or link confers
-    // no right to type in a different seat; a link is never a permission
+    // This is also the write allowlist, and the hand rule's to say
+    // (`Facts::phone_replies`). A displayable receipt or link confers no
+    // right to type in a different seat; a link is never a permission
     // (T-1780), so an ask with one is answered as any other.
     pub(in crate::server) fn paired_hand_actions(
         &self,
         ticket: Ulid,
         h: &OpenHand,
-    ) -> &'static [&'static str] {
-        if is_change(h) {
-            return if h.status != HandStatus::UnsafeInput
-                && self.check_proposal_question(ticket, h).is_ok()
-            {
-                &["clarify"]
-            } else {
-                &[]
-            };
-        }
-        if self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
-            return &[];
-        }
-        if self.paired_hand_asker(ticket, h).is_none() {
-            return &[];
-        }
-        if h.can_ask_again(&self.board, ticket) {
-            return &["clarify"];
-        }
-        if !matches!(h.status, HandStatus::Unset | HandStatus::Open) {
-            return &[];
-        }
-        let Some(a) = &h.ask else { return &["clarify"] };
-        match a.kind.as_str() {
-            "decision" if (2..=9).contains(&a.options.len()) => &["answer", "clarify"],
-            "question" => &["answer", "clarify"],
-            "notice" => &["acknowledge", "clarify"],
-            "step" => &["done", "answer", "clarify"],
-            _ => &[],
-        }
+    ) -> Vec<&'static str> {
+        let Some(f) = self.hand_facts(ticket, h) else {
+            // A proposed setup change, which the rule does not read yet.
+            let asks = h.status != HandStatus::UnsafeInput
+                && self.check_proposal_question(ticket, h).is_ok();
+            return if asks { vec!["clarify"] } else { Vec::new() };
+        };
+        f.phone_replies().reply_words()
     }
 
     fn hand_summary(
@@ -391,12 +364,20 @@ impl Daemon {
         // affect a whole batch, Lower can retire just this hand.
         let action = if closed.is_some() || self.team_viewer_refusal().is_some() {
             ""
-        } else if self.paired_decision_eligible(ticket, h) {
-            "answer_decision"
+        } else if let Some(f) = self.hand_facts(ticket, h) {
+            if f.phone_decision() {
+                "answer_decision"
+            } else if f.phone_lower(v2) {
+                "lower"
+            } else {
+                ""
+            }
         } else if self.holds_hand_ticket(ticket)
-            && (!setup && h.ask.is_none() && matches!(status, "open" | "waiting")
-                || v2 && review.is_none() && h.lower_without_asker(&self.board, ticket))
+            && v2
+            && review.is_none()
+            && h.lower_without_asker(&self.board, ticket)
         {
+            // A proposed setup change, which the rule does not read yet.
             "lower"
         } else {
             ""
@@ -426,7 +407,7 @@ impl Daemon {
             review,
             receipt_omitted: false,
             actions: if closed.is_none() && v2 {
-                self.paired_hand_actions(ticket, h).iter().map(|&a| a.to_owned()).collect()
+                self.paired_hand_actions(ticket, h).into_iter().map(str::to_owned).collect()
             } else {
                 Vec::new()
             },

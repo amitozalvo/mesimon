@@ -2,6 +2,7 @@
 //! The session's UUID comes from its authenticated envelope. Crown-directed
 //! raises continue through the existing wake and told-hand acknowledgement.
 use super::{authorize, now_ms, store, Action, Daemon, Decision, Principal, Resource, Response};
+use mesimon_core::person_hand::rule::Why;
 use mesimon_core::person_hand::{self, change, Change, HandStatus, Outcome, PersonHands, Refusal};
 
 pub(super) enum Edit<'a> {
@@ -94,7 +95,15 @@ impl Daemon {
                 if h.ask.is_none() || seen != h.revision {
                     return answers::error(format!("ask changed; current revision {}", h.revision));
                 }
-                if !self.holds_hand_ticket(ticket) || !h.lower_without_asker(&self.board, ticket) {
+                // The hand rule says when an ask is stranded; a proposed
+                // setup change keeps its own reading until the rule has it.
+                let stranded = match self.hand_facts(ticket, h) {
+                    Some(f) => f.lower_refusal() != Some(Why::NeedsTyped),
+                    None => {
+                        self.holds_hand_ticket(ticket) && h.lower_without_asker(&self.board, ticket)
+                    }
+                };
+                if !stranded {
                     return answers::error("this ask needs its typed action and revision");
                 }
             } else if h.ask.is_some() {
@@ -193,9 +202,11 @@ impl Daemon {
             (Edit::Lower { id, .. }, None) => {
                 // The person's question back is on its way to the asker
                 // (T-1633): the hand is lowered once it has arrived.
-                if t.open_hands.iter().any(|h| {
-                    h.id == id && matches!(h.status, HandStatus::Queued | HandStatus::Sending)
-                }) {
+                let on_the_way = |h: &person_hand::OpenHand| match self.hand_facts(ticket, h) {
+                    Some(f) => f.lower_refusal() == Some(Why::OnTheWay),
+                    None => matches!(h.status, HandStatus::Queued | HandStatus::Sending),
+                };
+                if t.open_hands.iter().any(|h| h.id == id && on_the_way(h)) {
                     return answers::error("its words are on the way");
                 }
                 let mut hands = t.person_hands();

@@ -5,7 +5,8 @@ use super::decisions::refused;
 use super::*;
 use crate::server::person_hands::answers;
 use mesimon_core::person_hand::{
-    is_change, AnswerInput, HandOperation, HandReceipt, HandStatus, OpenHand, PairedHandOrigin,
+    is_change, rule, AnswerInput, HandOperation, HandReceipt, HandStatus, OpenHand,
+    PairedHandOrigin,
 };
 use ulid::Ulid;
 use uuid::Uuid;
@@ -86,6 +87,15 @@ impl Daemon {
         ticket: Ulid,
         h: &OpenHand,
     ) -> Option<api::HandReview> {
+        if let Some(f) = self.hand_facts(ticket, h) {
+            let action = f.recovery()?;
+            let answered = h.responses.last().filter(|_| action != rule::Act::Inspect);
+            return Some(api::HandReview {
+                action: action.word().into(),
+                previous: answered.map(|r| r.operation),
+            });
+        }
+        // A proposed setup change, which the rule does not read yet.
         if self.team_viewer_refusal().is_some() || !self.holds_hand_ticket(ticket) {
             return None;
         }

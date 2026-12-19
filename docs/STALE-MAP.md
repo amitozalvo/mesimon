@@ -66130,6 +66130,56 @@ refuses all four. Both halves are tests now (core `a_queue_command_on_its_ticket
 daemon `queue_commands_authorize_their_ticket_…`). A new road that brings an agent or a
 teammate to the local chokepoint has to revisit this arm.
 
-**Still to come:** S2 the rule and the asks table on the phone allowlist and the
-`person_hands` writers, S3 proposals, S4 the board and the decision hand for the cells where
-a surface and its writer disagree today.
+**Still to come:** S3 proposals, S4 the board and the decision hand for the cells where a
+surface and its writer disagree today.
+
+### Slice 2 · the rule, its table, the phone allowlist and the writers
+
+`person_hand::rule` (core, pure) turns `Facts` into what the writers admit (`allowed`) and
+what a phone page is offered (`shown_on_phone`). `Daemon::hand_facts` is the one place board
+state becomes facts. Reading it now: `paired_hand_actions`, `paired_decision_eligible`,
+`hand_summary`'s Lower, `hand_review` (so `read_hand_detail` and `check_hand_write`),
+`edit_person_hand`'s Lower (so `control_browser_lower_hand`) and `accept_hand_answers`.
+**No cell changed.** A proposed setup change is not in the rule (`Kind::of` is `None`): each
+of those keeps its old reading on that branch until S3.
+
+`core/testdata/hand_rule_asks.tsv` is the proof: 134,720 cells in 309 rows, each column a
+value, `a|b` or `*`. The daemon's probe (`mesophon/seat_control_tests/hand_rule_probe.rs`)
+lays every cell as a real board with a paired phone, asserts `hand_facts` reads it back as
+that cell, and asks the entry points themselves: `handle` as the person, `control_answer_hand`,
+`start_hand_reply`, `control_browser_lower_hand`, `control_hand_summary`, `read_hand_detail`.
+The file was written at S1's tip (commit "Pin what may be done…") and is byte-identical
+after the wiring. Core walks all 134,720 cells of the rule against it on every `cargo ut`
+(under a second); a grown set reads WIDENED. The probe runs one cell per row plus one in 61
+by default (2 s); **run `MESIMON_HAND_RULE=full` (80 s) after touching the rule, the facts
+or a hand writer**, `=write` only for a decided change.
+
+**Refuted or measured on the way:**
+- The first table was wrong and looked fine: a save on a shared seat cleared
+  `control.effective`, so from cell 342 on the bed's phone was refused everything but Lower.
+  The probe now asserts per cell that the phone's authority is what the cell says, and that
+  every act is admitted and offered somewhere.
+- The rule as first written from reading differed from the entry points in two places: a
+  viewer is refused at the desk too (`handle`, before any writer), and Resend of an answer on
+  a decision with no choices is refused (the stored words are not an offered reply).
+- Single-value-or-`*` folding gave 9,449 rows; value sets per column give 309.
+- Nine minutes of the first full probe were `F_FULLFSYNC`: `store::UNSYNCED` (test builds,
+  the probe's thread only) skips the barrier.
+- The writer keeps `answer_recipient` for the address itself and refuses when either it or
+  the rule finds no asker; refusal words and their order are unchanged (the reply's own words,
+  notes and the revision stay the writer's).
+
+**Not routed through the rule yet:** the board's Cancel and Resend (`delivery.rs`'s batch
+writers), which the phone reaches only behind `hand_review`; their board rows and the
+board's own offer are S4's. The table's board column is its replies and Lower.
+
+**Where a phone page and its writer differ today (unchanged, the person's to decide):**
+- Offered, not admitted: replies on a typed ask with no status word ("ask changed"); Edit of a
+  held reply its ask does not take; Resend of words addressed to no one or to another
+  session, or of an answer on a decision with no choices. None is a state this build's
+  writers make. Inspect on a stale hand is a read with no writer, by design.
+- Admitted, not offered: Lower. The writer lowers a hand of words alone at any status but
+  queued or sending, held here or not; the page offers it only held here at open (not
+  declined) or waiting, or stranded with no recovery offered. A stranded ask's Lower is
+  admitted while the page shows Cancel, Edit or Resend instead, and never offered on the
+  older page.

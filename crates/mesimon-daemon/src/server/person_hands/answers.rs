@@ -2,6 +2,7 @@
 use super::*;
 use crate::server::Msg;
 use mesimon_core::board::SessionKind;
+use mesimon_core::person_hand::rule::{self, Act, Why};
 use mesimon_core::person_hand::*;
 use serde_json::json;
 use std::time::Duration;
@@ -577,6 +578,12 @@ impl Daemon {
         if let Some(r) = replay(&hands, operation, &request) {
             return r;
         }
+        let road = match &source {
+            AnswerSource::Local => rule::Road::Board,
+            AnswerSource::Decision(_) => rule::Road::PhoneDecision,
+            AnswerSource::Ordinary(_) => rule::Road::PhoneAnswer,
+            AnswerSource::Reviewed(..) => rule::Road::PhoneReply,
+        };
         if paired.is_some()
             && (answers.len() != 1
                 || !hands.open(&answers[0].id).is_some_and(|h| {
@@ -606,15 +613,22 @@ impl Daemon {
             let h = &mut hands.open_hands[index];
             // A hand of words alone takes the person's question back alone
             // (T-1633), to the conversation that raised it, or Lower.
+            // The hand rule's first reason to refuse this reply, each read
+            // below where the writer always said its words. `None` for a
+            // proposed setup change, which keeps its own reading until the
+            // rule has it.
+            let why =
+                self.hand_facts(ticket, h).map(|f| f.reply_refusal(road, Act::reply(&a.kind)));
+            let refused = |reason: Why| why == Some(Some(reason));
             let ordinary = h.ask.is_none();
             if ordinary {
-                if a.kind != "clarify" || answers.len() != 1 {
+                if refused(Why::TakesLower) || answers.len() != 1 {
                     return error("ordinary hand takes Lower");
                 }
                 if a.note.is_some() {
                     return error("a note goes only with a chosen option or a step report");
                 }
-                if h.conversation.is_empty() {
+                if refused(Why::NoConversation) {
                     return error("conversation unknown");
                 }
             }
@@ -627,20 +641,20 @@ impl Daemon {
                 recommend: None,
                 forge_target: None,
             });
-            let open = if ordinary {
-                matches!(h.status, HandStatus::Unset | HandStatus::Open)
-                    || (matches!(source, AnswerSource::Reviewed(..))
-                        && h.status == HandStatus::UnsafeInput)
-            } else {
-                matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput)
+            let changed = match why {
+                Some(_) => refused(Why::Changed),
+                None => {
+                    !(matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput)
+                        || a.kind == "clarify" && h.can_ask_again(&self.board, ticket))
+                }
             };
-            let repeat = a.kind == "clarify" && h.can_ask_again(&self.board, ticket);
-            if h.revision != a.revision || !(open || repeat) {
+            if h.revision != a.revision || changed {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
             // An asker on another of the person's computers (T-1612 D2): the
             // answer waits in the hands, and that computer delivers it.
-            let Some(dest) = self.answer_recipient(ticket, h, paired.is_none()) else {
+            let dest = self.answer_recipient(ticket, h, paired.is_none());
+            let Some(dest) = dest.filter(|_| !refused(Why::NoAsker)) else {
                 return error("asker unavailable");
             };
             if recipient.as_ref().is_some_and(|r| r != &dest) {
@@ -653,19 +667,21 @@ impl Daemon {
             {
                 return error("answer needs readable words");
             }
-            match (a.kind.as_str(), spec.kind.as_str()) {
-                ("acknowledge", "notice") if a.text == "Acknowledge" && answers.len() == 1 => {
-                    ack = Some(index)
-                }
-                ("clarify", mesimon_core::proposal::KIND) if answers.len() == 1 => {
-                    if let Err(reason) = self.check_proposal_question(ticket, h) {
-                        return error(reason);
+            // Which reply an ask takes is the rule's; a proposal takes a
+            // question back alone. What is left here is the reply's words.
+            let fits = why.map_or(a.kind == "clarify", |why| why.is_none());
+            match a.kind.as_str() {
+                _ if !fits => return error("response does not match the ask"),
+                "acknowledge" if a.text == "Acknowledge" && answers.len() == 1 => ack = Some(index),
+                "clarify" if answers.len() == 1 => {
+                    if is_change(h) {
+                        if let Err(reason) = self.check_proposal_question(ticket, h) {
+                            return error(reason);
+                        }
                     }
                 }
-                ("clarify", _) if answers.len() == 1 => {}
-                ("answer", "question" | "step") => {}
-                ("answer", "decision") if spec.options.contains(&a.text) => {}
-                ("done", "step") if a.text == "I’ve done it" => {}
+                "answer" if spec.kind != "decision" || spec.options.contains(&a.text) => {}
+                "done" if a.text == "I’ve done it" => {}
                 _ => return error("response does not match the ask"),
             }
             match (&a.note, a.kind.as_str(), spec.kind.as_str()) {
