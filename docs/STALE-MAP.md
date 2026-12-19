@@ -65913,3 +65913,22 @@ queued, awaiting delivery and submitted all acknowledge the letter as queued
 with the replacement attribution. A rejected delivery becomes a refusal so
 the page can return the words. Unknown stays unknown. The envelope's own
 record still answers repeat collection of that same letter.
+
+## Phone writes keep their ID through uncertain delivery (T-1950, slice 2, 2026-12-19)
+
+The page compares the destination and normalized request before reusing a
+UUID. Each connection checks its own `write_operations_v1` feature before
+putting it on the command. Six hand and proposal requests also keep the
+same ID inside. An untouched live prompt restored on loss can take its ID
+into a sealed letter for the same session and grant.
+
+**Why identical words alone failed.** A definitive reply, including a
+refusal or an unconfirmed answer, ends the operation. Keeping it swallowed
+a deliberate repeat. A command or its status can settle it, and a late
+reply cannot retire a newer ID. Separate letters withdrawn together can
+carry identical tickets or notes. A state test caught those sharing a UUID
+before either reply arrived. Reroutes now distinguish the original letters.
+Each picture attempt stages its chunks afresh because a refused parent can
+discard the upload. Each deliberate key press gets its own ID, including
+the line and its later Enter. A replayed note receipt leaves newer revisions
+alone. Send and Stop timing and confirmed-answer tracking remain separate.

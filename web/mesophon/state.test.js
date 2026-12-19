@@ -1695,6 +1695,8 @@ test("a ticket's notes keep the bodies read at their revision, and only those", 
   assert.equal(book.body("t", "n"), undefined, "a rewritten one goes");
   // This browser's own write landed, then a delete.
   book.written("t", "n", { result: "note_written", note: "n", rev: 4 }, "mine", "mine");
+  book.written("t", "n", { result: "note_written", note: "n", rev: 3 }, "old", "old");
+  assert.equal(book.entry("t").rows[1].rev, 4);
   assert.equal(book.body("t", "n"), "mine");
   book.written("t", "n", { result: "note_written", rev: 0 }, "", "");
   assert.deepEqual(book.entry("t").rows.map((r) => r.id), ["d"]);
@@ -2924,7 +2926,7 @@ test("decision reads, drafts, receipts and sends stay with the projecting comput
   const requests = [];
   const host = {
     key: "holder", online: true, features: ["hand_decision_v1"],
-    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+    request(body, reply, operation) { requests.push({ body, reply, operation }); return requests.length; },
   };
   let route = host;
   Object.assign(store, {
@@ -2955,19 +2957,22 @@ test("decision reads, drafts, receipts and sends stay with the projecting comput
   store.sendDecision(ticket, hand);
   assert.equal(requests.length, 2);
   const write = requests[1].body;
+  assert.equal(requests[1].operation, write.operation);
   assert.deepEqual(write, { op: "answer_decision", ticket: "ticket", hand: "first", revision: 1,
     operation: draft.operation, option: "QA", note: "Run it twice." });
   requests[1].reply({ result: "rejected", message: "Try again" });
   assert.equal(draft.note, write.note);
   store.sendDecision(ticket, hand);
-  assert.deepEqual(requests[2].body, write);
+  const retry = requests[2].body;
+  assert.notEqual(retry.operation, write.operation, "refusal retires the operation");
+  assert.deepEqual(retry, { ...write, operation: retry.operation });
   store.lostHandDrafts("other");
   assert.equal(draft.pending, true);
   store.lostHandDrafts("holder");
   assert.equal(draft.pending, false);
   assert.equal(draft.note, write.note);
   const receipt = { ...hand, revision: 2, status: "queued", waits: false, action: "", option: "QA", note: write.note };
-  requests[2].reply({ result: "hand_decision", hand: hand.id, operation: write.operation, summary: receipt });
+  requests[2].reply({ result: "hand_decision", hand: hand.id, operation: retry.operation, summary: receipt });
   assert.deepEqual(store.currentHands(ticket), [receipt]);
   store.handDrafts.clear();
   const short = { ...receipt, receipt_omitted: true, option: undefined, note: undefined };
@@ -3688,10 +3693,10 @@ function fakeConnection(name, online = false) {
     stop() { this.online = false; this.stops++; this.onLost?.(); },
     tick() {},
     has(op) { return [...this.pending.values()].some((p) => p.body.op === op); },
-    request(body, context) {
+    request(body, context, operation) {
       if (!this.online) return undefined;
       const id = this.next++;
-      this.pending.set(id, { body, context });
+      this.pending.set(id, { body, context, operation });
       this.sent.push(body);
       if (body.op === "upload" && this.answersUploads)
         queueMicrotask(() => {
@@ -8697,7 +8702,7 @@ test("a sheet of plain lines is decided whole: one note goes with either answer,
     key: "holder",
     online: true,
     features: ["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"],
-    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+    request(body, reply, operation) { requests.push({ body, reply, operation }); return requests.length; },
   };
   const hand = { id: "p1", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
   const ticket = { id: "t-crown", key: "T-1", crown: true, agent: { session: "crown-s", provider: "claude", state: "idle" }, hand_board: "holder", person_hands: [hand] };
@@ -8725,7 +8730,13 @@ test("a sheet of plain lines is decided whole: one note goes with either answer,
   store.submitProposalReject();
   assert.equal(requests[1].body.op, "reject_proposal");
   assert.equal(requests[1].body.note, "Not this week", "the one note goes with Reject");
-  requests[1].reply({ result: "rejected", message: "offline" });
+  const rejected = requests[1];
+  assert.ok(rejected.operation);
+  assert.equal(rejected.operation, rejected.body.operation);
+  rejected.reply({ result: "rejected", message: "offline" });
+  store.submitProposalReject();
+  assert.notEqual(requests.at(-1).operation, rejected.operation);
+  requests.at(-1).reply({ result: "rejected", message: "offline" });
 
   assert.equal(store.isProposalLineShown(store.proposalShown, 1), false);
   store.toggleProposalLine(1);
@@ -8739,6 +8750,23 @@ test("a sheet of plain lines is decided whole: one note goes with either answer,
   assert.equal(apply.op, "apply_proposal", "one press approves");
   assert.deepEqual(apply.keep, ["col:QA", "doc:board"]);
   assert.equal(apply.note, "Not this week");
+  store.lostHandDrafts();
+  store.proposalShown.read.sheet.can_clarify = true;
+  store.setProposalClarify("Why?\r\nNow?");
+  store.sendProposalClarify();
+  const clarify = requests.at(-1);
+  assert.equal(clarify.body.op, "answer_hand");
+  assert.ok(clarify.operation);
+  assert.equal(clarify.operation, clarify.body.operation);
+  assert.notEqual(clarify.operation, apply.operation);
+  store.lostHandDrafts();
+  store.setProposalClarify("Why?\nNow?");
+  store.sendProposalClarify();
+  assert.equal(requests.at(-1).operation, clarify.operation);
+  store.lostHandDrafts();
+  store.setProposalClarify("Why now?");
+  store.sendProposalClarify();
+  assert.notEqual(requests.at(-1).operation, clarify.operation);
 });
 
 test("an older host's groups read as plain lines, decided whole, and Show pages a diff the answer cut (T-1836 review)", () => {
@@ -8913,7 +8941,7 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
     key: "holder",
     online: true,
     features: ["proposal", "hand_decision_v1", "hand_answers_v2", "proposal_decisions_v1"],
-    request(body, reply) { requests.push({ body, reply }); return requests.length; },
+    request(body, reply, operation) { requests.push({ body, reply, operation }); return requests.length; },
   };
   let route = holder;
   const p1Hand = { id: "p1", session: "crown-s", asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true };
@@ -9104,16 +9132,29 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
     ...appliedSummary, revision: 4, status: "asker_unavailable",
     option: "Undone 2 of 2.", can_undo_proposal: false, can_dismiss_proposal: true,
   };
-  requests[8].reply({ result: "hand_decision", hand: "p1", operation: requests[8].body.operation, summary: undoneSummary });
+  requests[8].reply({ result: "rejected", message: "try again" });
+  store.undoProposal(ticket, appliedSummary);
+  assert.notEqual(requests[8].operation, requests[9].operation);
+  requests[9].reply({ result: "hand_decision", hand: "p1", operation: requests[9].body.operation, summary: undoneSummary });
   assert.equal(store.currentHands(ticket)[0].option, "Undone 2 of 2.");
 
   store.dismissProposal(ticket, undoneSummary);
-  assert.equal(requests[9].body.op, "dismiss_proposal");
-  requests[9].reply({
+  assert.equal(requests[10].body.op, "dismiss_proposal");
+  requests[10].reply({ result: "rejected", message: "try again" });
+  store.dismissProposal(ticket, undoneSummary);
+  assert.notEqual(requests[10].operation, requests[11].operation);
+  requests[11].reply({
     result: "hand_state",
     summary: { ...undoneSummary, status: "asker_unavailable", closed_by: "dismissed", closed_ms: 9999, can_dismiss_proposal: false },
   });
   assert.equal(store.currentHands(ticket)[0].closed_by, "dismissed");
+  assert.notEqual(requests[4].operation, requests[5].operation, "different skip selections");
+  for (const i of [4, 5, 6, 7, 8, 9, 10, 11]) {
+    const { operation, body } = requests[i];
+    assert.ok(operation, body.op);
+    if (i >= 6 && i <= 9) assert.equal(operation, body.operation);
+    else assert.ok(!("operation" in body));
+  }
 });
 
 test("Stopping the turn… clears once the turn ends or the Escape never lands (T-1903)", () => {
@@ -9303,4 +9344,378 @@ test("typing releases only the submission for the edited field", () => {
   assert(pressAllowed(send, guard.point, guard, tapView, 1050));
   assert(!pressAllowed({ ...send, submitFor: 8 }, guard.point, guard, tapView, 1050));
   assert(!pressAllowed(buttonAt("allow"), guard.point, guard, tapView, 1050));
+});
+
+// Phone write identity (T-1950). Exercise the real store entry points and
+// answer their transport command, including status polls after a loss.
+function phoneWrites(t, agent = working("s")) {
+  const made = clusterStore(t, { mailPrompts: true });
+  const { store, entry, base } = made;
+  Object.assign(entry, { notes: true, starts: true, resumes: true, collects: false });
+  entry.pin.grant = "g";
+  base.entry = entry;
+  base.features.push("write_operations_v1", "dialog", "resume", "archive", "crown", "tag", "workspace", "rename");
+  store.onReply(boardOf([card("x", agent, { queue: { entry: "q1" }, queued: "later" })]));
+  store.board.selected = "x";
+  store.sync();
+  const last = (op, command) => {
+    const pair = [...base.pending].reverse().find(([, p]) =>
+      p.body.op === op && (command === undefined || p.body.command === command));
+    assert.ok(pair, op);
+    const [id, request] = pair;
+    return { id, ...request, reply(result) {
+      base.pending.delete(id);
+      store.onReply(result, request, id);
+    } };
+  };
+  const lost = () => { base.pending.clear(); store.sessions.lost(); };
+  return { ...made, last, lost, target: store.entry, ticket: store.board.current };
+}
+
+test("write operation travels only on a supporting destination's envelope", () => {
+  const operation = crypto.randomUUID();
+  for (const supported of [true, false]) {
+    const packets = [];
+    const c = Object.assign(new Connection({}), { online: true, next: 1, incarnation: "now",
+      features: ["hand_decision_v1", ...(supported ? ["write_operations_v1"] : [])],
+      socket: { readyState: WebSocket.OPEN, send: s => packets.push(JSON.parse(s)) }, crypto: { packet: s => s } });
+    c.request({ op: "prompt" }, "draft", operation);
+    c.request({ op: "answer_decision", operation }, () => {}, operation);
+    c.request({ op: "status", command: 1 });
+    assert.deepEqual(packets.map(p => p.operation), [supported ? operation : undefined, supported ? operation : undefined, undefined]);
+    assert.deepEqual(packets.map(p => p.request.operation), [undefined, operation, undefined]);
+  }
+});
+
+for (const [op, first, change] of [
+  ["rename", { title: "A" }, { title: "B" }],
+  ["move", { column: "TODO" }, { column: "TODO", before: "b" }],
+  ["tag", { group: 1, name: "bug" }, { group: 1 }],
+  ["workspace", { worktree: true }, { worktree: false }],
+  ["archive", {}, { restore: true }],
+  ["crown", { on: true }, { on: false }],
+  ["park", { session: "s" }, { session: "t" }],
+  ["lower_hand_by_id", { hand: "h", revision: 3 }, { hand: "h", revision: 4 }],
+]) test(`write operation for ${op} follows input, then retires`, t => {
+  const { store, last, ticket } = phoneWrites(t);
+  const write = body => {
+    store.edit(ticket, op, body, {});
+    const request = last(op);
+    assert.ok(request.operation);
+    assert.ok(!("operation" in request.body));
+    return request;
+  };
+  const a = write(first);
+  assert.equal(write(first).operation, a.operation);
+  const b = write(change);
+  assert.notEqual(b.operation, a.operation);
+  a.reply({ result: "edited" });
+  assert.equal(write(change).operation, b.operation, "older reply cannot retire newer input");
+  b.reply({ result: "rejected" });
+  assert.notEqual(write(change).operation, b.operation);
+});
+
+for (const op of ["prompt", "take_back", "send_now", "permission", "dialog"]) {
+  test(`write operation for ${op} survives loss, changes with input and retires via status`, t => {
+    const { store, last, lost, target, ticket } = phoneWrites(t);
+    const write = (changed = false) => {
+      if (op === "prompt") {
+        target.draft = changed ? "continue!" : "continue";
+        store.submitPrompt();
+      } else if (op === "permission" || op === "dialog") {
+        store.sendInteraction({ op, ticket: "x", session: "s", request: "req", ...(op === "permission"
+          ? { decision: changed ? "deny" : "allow" }
+          : { response: { answer: "text", text: changed ? "  b\r\nc " : " a " } }) }, target);
+      } else {
+        ticket.queue.entry = changed ? "q2" : "q1";
+        store.queueAction(op);
+      }
+      const req = last(op);
+      assert.ok(req.operation);
+      if (op === "dialog") assert.equal(req.body.response.text, changed ? "b\nc" : "a");
+      return req;
+    };
+    const first = write();
+    lost();
+    assert.equal(write().operation, first.operation);
+    lost();
+    const next = write(true);
+    assert.notEqual(next.operation, first.operation);
+    lost();
+    store.receipts();
+    last("status", next.id).reply({ result: "delivery", status: "unknown" });
+    const again = write(true);
+    assert.notEqual(again.operation, next.operation);
+    again.reply({ result: "delivery", status: op === "prompt" ? "submitted" : "input_sent" });
+    assert.notEqual(write(true).operation, again.operation);
+  });
+}
+
+for (const edit of [false, true]) test(`write operation crosses to mail only on restored words (edit=${edit})`, t => {
+  const { store, base, entry, last, mail, lost, target } = phoneWrites(t);
+  target.draft = "continue";
+  store.submitPrompt();
+  const live = last("prompt");
+  lost();
+  base.online = store.live = false;
+  entry.collects = true;
+  if (edit) store.setDraft("different");
+  store.submitPrompt();
+  const letter = mail.at(-1).envelope;
+  assert.ok(letter.body.operation);
+  assert.equal(letter.body.operation === live.operation, !edit);
+  store.clearMailRequests();
+  assert.ok(store.deposit(store.letterOf(store.board.current)), "the new socket deposits again");
+  assert.deepEqual(mail.at(-1).envelope, letter);
+});
+
+test("write operations retire on creation, note write and Tell, even for identical words", t => {
+  const { store, last } = phoneWrites(t);
+  const file = () => {
+    store.fileTicket("ctl-a", { pictures: [] }, { title: "again", description: "", column: "TODO", tags: [] });
+    return last("create");
+  };
+  const create = file();
+  assert.ok(create.operation);
+  assert.equal(file().operation, create.operation);
+  create.reply({ result: "created", ticket: "new", key: "T-new" });
+  assert.notEqual(file().operation, create.operation);
+  const save = () => {
+    store.sendNote("ctl-a", { ticket: "x", text: "again" });
+    return last("write_note");
+  };
+  const note = save();
+  assert.ok(note.operation);
+  assert.equal(save().operation, note.operation);
+  note.reply({ result: "note_written", note: "n", rev: 1 });
+  assert.notEqual(save().operation, note.operation);
+  const tell = () => { store.tellAgent("x", "n"); return last("tell_agent"); };
+  const told = tell();
+  assert.ok(told.operation);
+  assert.equal(tell().operation, told.operation);
+  told.reply({ result: "delivery", status: "submitted" });
+  assert.notEqual(tell().operation, told.operation);
+});
+
+for (const op of ["start", "resume"]) test(`sheetless ${op} carries a write operation, even on a deliberate repeat`, t => {
+  const { store, last } = phoneWrites(t, op === "resume" ? working("s", "exited") : null);
+  store.submitPrompt();
+  const launch = last(op);
+  assert.ok(launch.operation);
+  launch.reply({ result: "delivery", status: "provisioning" });
+  store.receipts();
+  last("status").reply({ result: "rejected" });
+  store[op + "Agent"]("x");
+  assert.notEqual(last(op).operation, launch.operation);
+});
+
+test("write operations for keys, typed lines and delayed Enter are independent", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { store, last } = phoneWrites(t);
+  const ids = [];
+  for (let i = 0; i < 2; i++) {
+    store.sendKeys({ key: "enter" });
+    ids.push(last("keys").operation);
+    store.typeLine("same");
+    const line = last("keys");
+    ids.push(line.operation);
+    line.reply({ result: "edited" });
+    t.mock.timers.tick(150);
+    assert.equal(last("keys").body.key, "enter");
+    ids.push(last("keys").operation);
+  }
+  assert.equal(new Set(ids).size, 6);
+});
+
+test("write operations re-stage a PNG after refusal, including the last chunk", async t => {
+  const { store, target, last } = phoneWrites(t);
+  target.draft = "Look [Image #1]";
+  target.pictures = [{ n: 1, bytes: new Uint8Array(82_000) }];
+  const ids = new Set();
+  for (const upload of ["up1", "up2"]) {
+    const sent = store.sendPicturedPrompt(target, target.pictures, false);
+    for (const complete of [false, true]) {
+      const piece = last("upload");
+      assert.ok(piece.operation);
+      ids.add(piece.operation);
+      assert.equal(piece.body.complete, complete);
+      assert.equal(piece.body.upload, complete ? upload : undefined);
+      piece.reply({ result: "uploaded", upload });
+      await Promise.resolve();
+    }
+    await sent;
+    const prompt = last("prompt");
+    assert.deepEqual(prompt.body.uploads, [upload]);
+    ids.add(prompt.operation);
+    prompt.reply({ result: "rejected" });
+  }
+  assert.equal(ids.size, 6);
+});
+
+test("write operations on a summary, Save mine and the saved note's Tell toast", t => {
+  const { store, last } = phoneWrites(t);
+  const actions = [];
+  store.say = (_, __, action) => { if (action) actions.push(action); };
+  const row = { id: "n", name: "summary", rev: 1 };
+  store.noteBook().listed("x", { notes: [row], description: "- [ ] ship" }, "one");
+  store.tickSummary("x", "n", 0);
+  const tick = last("write_note");
+  assert.ok(tick.operation);
+  tick.reply({ result: "note_stale", note: { ...row, rev: 2 } });
+  const stale = store.noteMail.pending("ctl-a", "x", "n");
+  store.saveMine(stale.id);
+  const mine = last("write_note");
+  assert.equal(mine.body.rev, 2);
+  assert.notEqual(mine.operation, tick.operation);
+  mine.reply({ result: "note_written", note: "n", rev: 3 });
+  actions.at(-1).run();
+  assert.ok(last("tell_agent").operation);
+});
+
+test("write operations for Archive, Restore and crown Undo belong to their actions", t => {
+  const { store, last, ticket } = phoneWrites(t, null);
+  const actions = [];
+  store.say = (_, __, action) => { if (action) actions.push(action); };
+  store.archiveTicket("x");
+  const archive = last("archive");
+  archive.reply({ result: "edited" });
+  actions.pop().run();
+  const restore = last("archive");
+  assert.ok(restore.body.restore);
+  restore.reply({ result: "edited" });
+  store.onReply(boardOf([ticket]));
+  store.archiveTicket("x");
+  const again = last("archive");
+  again.reply({ result: "edited" });
+  store.onReply(boardOf([ticket]));
+  store.crownTicket("x", true);
+  const crown = last("crown");
+  crown.reply({ result: "edited" });
+  actions.pop().run();
+  const undo = last("crown");
+  assert.equal(undo.body.on, false);
+  assert.equal(new Set([archive, restore, again, crown, undo].map(r => r.operation)).size, 5);
+});
+
+test("write operations cover all three reroutes and the automatic start after filing", t => {
+  const { store, b } = seat(t, { mailPrompts: true });
+  const board = store.active.pin.board;
+  const item = store.sent.add(board, { title: "file", column: "TODO" }, 1, { id: "c" });
+  store.startWhenLanded({ start: true }, item);
+  const note = store.noteMail.add(board, { ticket: "u2", text: "note" }, 2, { id: "n" });
+  const prompt = store.promptMail.add(board, { ticket: "u2", session: "s2", text: "go" }, { id: "p" });
+  const ids = new Set();
+  store.rerouting = new Map();
+  for (const [kind, row, op] of [["sent", item, "create"], ["note", note, "write_note"], ["prompt", prompt, "prompt"]]) {
+    store.rerouting.set(row.id, { kind, item: row, to: HEX("c") });
+    store.onRerouted({ id: row.id, removed: true });
+    const request = b.pending.get(b.next - 1);
+    assert.equal(request.body.op, op);
+    assert.ok(request.operation);
+    ids.add(request.operation);
+  }
+  store.onSentReply(item.id, { result: "created", ticket: "new", key: "T-new" });
+  store.board.tickets.push(card("new", null));
+  store.startLanded(store.board.tickets);
+  const launch = [...store.connection.pending.values()].find(p => p.body.op === "start");
+  assert.ok(launch.operation);
+  ids.add(launch.operation);
+  assert.equal(ids.size, 4);
+});
+
+for (const op of ["answer_hand", "reply_hand"]) test(`write operation on ${op} matches the normalized hand and ignores late replies`, t => {
+  const { store, ticket, base, last } = phoneWrites(t);
+  base.features.push("hand_decision_v1", "hand_answers_v2", "hand_recovery_v1");
+  ticket.hand_board = "ctl-a";
+  const hand = { id: "h", session: "s", kind: "question", actions: ["answer"], revision: 1 };
+  if (op === "reply_hand") hand.review = { action: "answer", previous: crypto.randomUUID() };
+  const draft = store.handDraft(ticket, hand, true);
+  draft.detail = { revision: 1, review: hand.review };
+  const answer = words => {
+    draft.words = { answer: words };
+    store.sendDecision(ticket, hand);
+    const req = last(op);
+    assert.ok(req.operation);
+    assert.equal(req.operation, req.body.operation);
+    return req;
+  };
+  const first = answer("A\r\nB");
+  store.lostHandDrafts();
+  assert.equal(answer("A\nB").operation, first.operation);
+  store.lostHandDrafts();
+  const newer = answer("C");
+  assert.notEqual(newer.operation, first.operation);
+  first.reply({ result: "hand_decision", hand: "h", operation: first.operation });
+  assert.ok(draft.pending);
+  newer.reply({ result: "hand_decision", hand: "other", operation: newer.operation });
+  assert.ok(draft.error);
+  const retry = answer("C");
+  assert.notEqual(retry.operation, newer.operation);
+  retry.reply({ result: "hand_decision", hand: "h", operation: first.operation });
+  assert.ok(draft.detail);
+  const final = answer("C");
+  final.reply({ result: "hand_decision", hand: "h", operation: final.operation });
+  assert.equal(draft.detail, undefined);
+});
+
+test("write operations normalize batches and isolate a new request, grant or session", t => {
+  const { store, target, last, lost, entry } = phoneWrites(t);
+  const send = (request, response, session = "s") => {
+    store.sendInteraction({ op: "dialog", ticket: "x", request, session, response }, target);
+    const req = last("dialog");
+    lost();
+    assert.ok(req.operation);
+    return req;
+  };
+  const batch = (indices, text) => ({ answer: "answers", answers: [{ answer: "choices", indices }, { answer: "text", text }] });
+  const first = send("request", batch([3, 1], "  hi\r\n "));
+  assert.deepEqual(first.body.response, batch([1, 3], "hi"));
+  assert.equal(send("request", batch([1, 3], "hi")).operation, first.operation);
+  const accept = { answer: "accept" };
+  const plan = send("plan", accept);
+  const trust = send("trust", accept);
+  entry.pin.grant = "new";
+  const other = send("trust", accept);
+  const session = send("trust", accept, "another");
+  assert.equal(new Set([first, plan, trust, other, session].map(r => r.operation)).size, 5);
+});
+
+test("write operations keep two separately sealed, identical reroutes distinct", t => {
+  const { store, b } = seat(t);
+  store.rerouting = new Map();
+  for (const kind of ["sent", "note"]) {
+    const ids = [];
+    for (const n of [1, 2]) {
+      const id = kind + n;
+      const item = kind === "sent" ? store.sent.add("ctl-a", { title: "again", column: "TODO" }, n, { id })
+        : store.noteMail.add("ctl-a", { ticket: "u2", text: "again" }, n, { id });
+      store.rerouting.set(id, { kind, item, to: HEX("c") });
+      store.onRerouted({ id, removed: true });
+      ids.push(b.pending.get(item.command).operation);
+    }
+    assert.notEqual(ids[0], ids[1], kind);
+  }
+});
+
+test("a pending write operation survives awaiting_delivery but ends at queued or a new incarnation", t => {
+  const { store, last, target, lost, base } = phoneWrites(t);
+  const send = () => {
+    target.draft = "continue";
+    store.submitPrompt();
+    return last("prompt");
+  };
+  const first = send();
+  first.reply({ result: "delivery", status: "awaiting_delivery" });
+  lost();
+  const retry = send();
+  assert.ok(retry.operation);
+  assert.equal(retry.operation, first.operation);
+  retry.reply({ result: "delivery", status: "queued" });
+  lost();
+  const next = send();
+  assert.notEqual(next.operation, retry.operation);
+  lost();
+  base.incarnation = "restarted";
+  store.receipts();
+  assert.notEqual(send().operation, next.operation);
 });

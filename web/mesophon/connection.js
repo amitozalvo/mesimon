@@ -60,7 +60,7 @@ export class Connection {
     this.crypto = undefined;
     this.onLost();
   }
-  request(body, context) {
+  request(body, context, operation) {
     if (!this.online || this.socket?.readyState !== WebSocket.OPEN) return;
     if (body.op === "snapshot" && this.features?.includes("hand_decision_v1"))
       body = { ...body, hand_decision_v1: true };
@@ -80,10 +80,11 @@ export class Connection {
     try {
       this.socket.send(
         this.crypto.packet(
-          JSON.stringify({ incarnation: this.incarnation, id, request: body }),
+          JSON.stringify({ incarnation: this.incarnation, id, request: body,
+            ...(operation && this.features?.includes("write_operations_v1") && { operation }) }),
         ),
       );
-      this.pending.set(id, { body, context, at: Date.now() });
+      this.pending.set(id, { body, context, operation, at: Date.now() });
       return id;
     } catch {
       this.socket.close();

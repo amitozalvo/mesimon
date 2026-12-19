@@ -127,7 +127,7 @@ export class Browser {
 function fixture() {
   const state = (window.fixture = {
     next: 1,
-    features: ["permission", "dialog", "awareness", "create", "mailbox"],
+    features: ["permission", "dialog", "awareness", "create", "mailbox", "write_operations_v1"],
     incarnation: "incarnation-a",
     prompts: [],
     requests: [],

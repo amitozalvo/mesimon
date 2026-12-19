@@ -41,6 +41,28 @@ function needWhy(t) {
   return t.crown_wake_notice;
 }
 const receiptOps = ["prompt", "send_now", "take_back", "permission", "dialog", "status"];
+// A retry is the same write only while its outcome is uncertain. Compare
+// the body we actually send, before adding any legacy inner operation.
+function operationFor(holder, signature) {
+  if (!holder.operation || holder.signature !== signature) {
+    holder.signature = signature;
+    holder.operation = crypto.randomUUID();
+  }
+  return holder.operation;
+}
+const innerOperation = ["answer_decision", "answer_hand", "reply_hand", "apply_proposal", "reject_proposal", "undo_proposal"];
+const decided = (reply, body) => reply.result === "hand_decision" &&
+  reply.hand === (body.hand ?? body.input?.id) && reply.operation === body.operation;
+const definitive = reply => reply.result !== "delivery" ||
+  !["awaiting_delivery", "provisioning", "starting"].includes(reply.status);
+
+function dialogResponse(response) {
+  if (response.answer === "text") return { ...response, text: response.text.replace(/\r\n?/g, "\n").trim() };
+  if (response.answer === "answers") return { ...response, answers: response.answers.map(dialogResponse) };
+  if (response.answer === "choices") return { ...response, indices: [...response.indices].sort((a, b) => a - b) };
+  return response;
+}
+
 // The edits that act on a ticket's session, sent to its computer (T-1618).
 const SESSION_EDITS = ["park", "lower_hand_by_id", "answer_hand"];
 // A filed ticket's description is its first note: the host's note limit.
@@ -488,6 +510,8 @@ export class Store {
     this.owedHolders?.delete(board);
     this.remembered.delete(board);
     this.peeks.again(board);
+    for (const [slot, write] of this.operations || [])
+      if (write.board === board || write.host === board) this.operations.delete(slot);
     this.sent.purge(board);
     this.sentLoaded.delete(board);
     this.noteBooks.delete(board);
@@ -911,6 +935,53 @@ export class Store {
       receipt.nextCheck = now + LATE_STATUS_MS;
     }
   }
+  // Callback writes have their own draft or attempt. The others outlive a
+  // sheet or toast, so keep their slots until the command or its status
+  // answers. No write is sent automatically on reconnect.
+  write(conn, body, context, holder, detail) {
+    if (!conn) return;
+    const board = this.active?.pin.board;
+    const host = conn.entry?.pin?.board ?? this.keyOf(conn);
+    const grant = conn.entry?.pin?.grant ?? this.cluster?.host(host)?.pin?.grant ?? this.active?.pin.grant;
+    const signature = JSON.stringify([board, host, grant, body, detail]);
+    if (typeof context === "function") {
+      const operation = operationFor(holder, signature);
+      if (innerOperation.includes(body.op)) body.operation = operation;
+      return conn.request(body, reply => {
+        if (holder.operation !== operation) return;
+        if (definitive(reply)) holder.signature = holder.operation = undefined;
+        context(reply);
+      }, operation);
+    }
+
+    const { op, ticket, session, note, hand, group } = body;
+    const slot = JSON.stringify([board, host, grant, op, ticket, session, note, hand, group, detail]);
+    this.operations ||= new Map();
+    // Only replace the previous write if this one actually left.
+    const previous = this.operations.get(slot);
+    const write = { board, host, grant, ...previous };
+    const operation = operationFor(write, signature);
+    const command = conn.request(body, context, operation);
+    if (command !== undefined) {
+      // A status poll for any alias may be the first to settle the write.
+      write.commands = previous?.operation === operation ? previous.commands : new Set();
+      write.commands.add(JSON.stringify([conn.incarnation, command, context]));
+      this.operations.set(slot, write);
+    }
+    return command;
+  }
+  pendingWrite(host, incarnation, command, context) {
+    const key = JSON.stringify([incarnation, command, context]);
+    const grant = this.cluster?.host(host)?.pin?.grant ?? this.active?.pin.grant;
+    for (const write of this.operations?.values() || [])
+      if (write.board === this.active?.pin.board && write.host === host && write.grant === grant &&
+          write.commands.has(key)) return write;
+  }
+  retire(operation) {
+    if (!operation) return;
+    for (const [slot, write] of this.operations || [])
+      if (write.operation === operation) this.operations.delete(slot);
+  }
   receipts(now = Date.now()) {
     const c = this.connection;
     if (!c) return;
@@ -924,6 +995,7 @@ export class Store {
         if (receipt?.status === "submitted") this.pollSubmitted(session, receipt, now);
         if (!receipt?.unresolved || ((c.nowhere || this.cluster.size > 1) && !c.online)) continue;
         if (receipt.incarnation !== c.incarnation) {
+          this.retire(this.pendingWrite(receipt.host || this.keyOf(c), receipt.incarnation, receipt.id, session.key)?.operation);
           this.sessions.reply(session, { result: "delivery", status: "unknown" }, receipt.id, receipt.incarnation);
           this.tell(session);
         } else if (
@@ -946,8 +1018,10 @@ export class Store {
       for (const item of items) {
         const at = (item.host && this.cluster.host(item.host)?.conn) || c;
         if (!at.online) continue;
-        if (item.incarnation !== at.incarnation) settle(item, { result: "delivery", status: "unknown" });
-        else if (![...at.pending.values()].some((p) => p.context === context(item)))
+        if (item.incarnation !== at.incarnation) {
+          this.retire(this.pendingWrite(item.host || this.keyOf(at), item.incarnation, item.command, context(item))?.operation);
+          settle(item, { result: "delivery", status: "unknown" });
+        } else if (![...at.pending.values()].some((p) => p.context === context(item)))
           at.request({ op: "status", command: item.command }, context(item));
       }
     };
@@ -964,9 +1038,10 @@ export class Store {
     const c = this.via(body.ticket);
     if (!this.live || !c.online || !c.features?.includes(body.op) || !target || answerBusy(target))
       return;
-    const id = c.request(body, target.key);
+    if (body.op === "dialog") body = { ...body, response: dialogResponse(body.response) };
+    const id = this.write(c, body, target.key);
     if (id === undefined) return;
-    this.sessions.sent(target, id, c.incarnation, body.op, "");
+    this.sessions.sent(target, id, c.incarnation, body.op, "", "", c.entry?.pin);
     // What was answered (T-1219): the line says it, and the card marks the
     // option picked.
     const current = this.currentTicket;
@@ -1073,10 +1148,10 @@ export class Store {
     const c = conn || this.targetOf(ticket, op === "start");
     const prompt = text.trim();
     const pick = tierPick(this, ticket, tier);
-    const command = c.request(
+    const command = this.write(c,
       { op, ticket: id, ...extra, ...(prompt ? { prompt } : {}), ...(pick ? { tier: pick } : {}),
         ...(uploads.length ? { uploads } : {}) },
-      startContext(id),
+      startContext(id), undefined, ticket.agent?.session,
     );
     if (command === undefined) {
       this.say(dropped, undefined, undefined, { ticket: id, err: true });
@@ -1134,9 +1209,9 @@ export class Store {
   // The request both key roads make, and the words for a connection that
   // dropped under it.
   pressKeys(ticket, press, onReply) {
-    const id = this.via(ticket.id).request(
+    const id = this.write(this.via(ticket.id),
       { op: "keys", ticket: ticket.id, session: ticket.agent.session, ...press },
-      onReply,
+      onReply, {},
     );
     if (id !== undefined) return true;
     this.say("Not sent: the connection dropped.", undefined, undefined, { ticket: ticket.id, err: true });
@@ -1417,20 +1492,16 @@ export class Store {
       return;
     }
     const input = { id: hand.id, revision, kind, text, ...(note && {note}) };
-    const signature = JSON.stringify([input, review?.previous]);
-    if (draft.signature !== signature) draft.operation = undefined;
-    draft.signature = signature;
-    draft.operation ||= crypto.randomUUID();
-    const body = review ? { op: "reply_hand", ticket: ticket.id, operation: draft.operation,
+    const body = review ? { op: "reply_hand", ticket: ticket.id,
       previous: review.previous, input } : conn.features.includes("hand_answers_v2") ?
-      { op: "answer_hand", ticket: ticket.id, operation: draft.operation, input } :
+      { op: "answer_hand", ticket: ticket.id, input } :
       { op: "answer_decision", ticket: ticket.id, hand: hand.id, revision: hand.revision,
-        operation: draft.operation, option: text, ...(note && {note}) };
+        option: text, ...(note && {note}) };
     const settling = this.handSettlement?.();
     draft.pending = true;
-    const id = conn.request(body, reply => {
+    const id = this.write(conn, body, reply => {
       draft.pending = false;
-      if (reply.result === "hand_decision" && reply.hand === hand.id && reply.operation === body.operation) {
+      if (decided(reply, body)) {
         settling?.();
         draft.open = false;
         draft.detail = undefined;
@@ -1446,7 +1517,7 @@ export class Store {
         draft.error = reply.message || "Check the hand on the board.";
       }
       this.emit();
-    });
+    }, draft, [hand.session, mode]);
     if (id == null) {
       draft.pending = false;
       draft.error = "Not connected.";
@@ -1594,8 +1665,6 @@ export class Store {
       notes: { apply: "", reject: "" },
       pending: null,
       error: "",
-      operation: undefined,
-      signature: undefined,
     };
     this.loadProposal(ticket, hand, { force: true });
     this.emit();
@@ -1944,7 +2013,7 @@ export class Store {
     const digest = sheet.digest;
     open.pending = "skip";
     open.error = "";
-    const sent = conn.request({
+    const sent = this.write(conn, {
       op: "proposal_skips",
       ticket: ticket.id,
       hand,
@@ -1961,7 +2030,6 @@ export class Store {
         if (this.proposalOpen === open) {
           open.armed = false;
           open.armedStamp = undefined;
-          open.operation = undefined;
           open.error = "";
         }
       } else {
@@ -1969,7 +2037,7 @@ export class Store {
         this.loadProposal(ticket, hand, { force: true });
       }
       this.emit();
-    });
+    }, open, sheet.review_stamp);
     if (sent === undefined) {
       open.pending = null;
       open.error = "Not connected.";
@@ -1993,7 +2061,6 @@ export class Store {
     open.notes[which] = value;
     // The note being written stays open while it shrinks back (T-1887 review).
     if (open.noteOpen) open.noteOpen = which;
-    open.operation = undefined;
     open.error = "";
     this.emit();
   }
@@ -2009,7 +2076,6 @@ export class Store {
     const open = this.proposalOpen;
     if (!open) return;
     open.clarifyText = value;
-    open.operation = undefined;
     open.error = "";
     this.emit();
   }
@@ -2068,10 +2134,6 @@ export class Store {
           .map((r) => r.key)
           .filter(Boolean);
     const revision = shown.read.revision || 0;
-    const sig = JSON.stringify(["apply", revision, sheet.digest, sheet.review_stamp, keep, note || ""]);
-    if (open.signature !== sig) open.operation = undefined;
-    open.signature = sig;
-    open.operation ||= crypto.randomUUID();
     const body = {
       op: "apply_proposal",
       ticket: shown.ticket.id,
@@ -2081,14 +2143,13 @@ export class Store {
       review_stamp: sheet.review_stamp,
       keep,
       ...(note && { note }),
-      operation: open.operation,
     };
     open.pending = "apply";
     open.error = "";
-    const sent = conn.request(body, (reply) => {
+    const sent = this.write(conn, body, (reply) => {
       if (this.proposalOpen === open) open.pending = null;
       if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
-      if (reply.result === "hand_decision" && reply.hand === shown.row.id && reply.operation === body.operation) {
+      if (decided(reply, body)) {
         const draft = this.handDraft(shown.ticket, shown.row, true);
         if (draft) draft.receipt = reply.summary;
         this.proposals.delete(`${board}:${shown.row.id}`);
@@ -2108,7 +2169,7 @@ export class Store {
         this.loadProposal(shown.ticket, shown.row.id, { force: true });
       }
       this.emit();
-    });
+    }, open);
     if (sent === undefined) {
       open.pending = null;
       open.error = "Not connected.";
@@ -2131,10 +2192,6 @@ export class Store {
       return;
     }
     const revision = shown.read.revision || 0;
-    const sig = JSON.stringify(["reject", revision, sheet.digest, note || ""]);
-    if (open.signature !== sig) open.operation = undefined;
-    open.signature = sig;
-    open.operation ||= crypto.randomUUID();
     const body = {
       op: "reject_proposal",
       ticket: shown.ticket.id,
@@ -2142,14 +2199,13 @@ export class Store {
       revision,
       digest: sheet.digest,
       ...(note && { note }),
-      operation: open.operation,
     };
     open.pending = "reject";
     open.error = "";
-    const sent = conn.request(body, (reply) => {
+    const sent = this.write(conn, body, (reply) => {
       if (this.proposalOpen === open) open.pending = null;
       if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
-      if (reply.result === "hand_decision" && reply.hand === shown.row.id && reply.operation === body.operation) {
+      if (decided(reply, body)) {
         const draft = this.handDraft(shown.ticket, shown.row, true);
         if (draft) draft.receipt = reply.summary;
         this.proposals.delete(`${board}:${shown.row.id}`);
@@ -2165,7 +2221,7 @@ export class Store {
         this.loadProposal(shown.ticket, shown.row.id, { force: true });
       }
       this.emit();
-    });
+    }, open, sheet.review_stamp);
     if (sent === undefined) {
       open.pending = null;
       open.error = "Not connected.";
@@ -2195,17 +2251,13 @@ export class Store {
       return;
     }
     const input = { id: shown.row.id, revision, kind: "clarify", text };
-    const sig = JSON.stringify(["clarify", input]);
-    if (open.signature !== sig) open.operation = undefined;
-    open.signature = sig;
-    open.operation ||= crypto.randomUUID();
-    const body = { op: "answer_hand", ticket: shown.ticket.id, operation: open.operation, input };
+    const body = { op: "answer_hand", ticket: shown.ticket.id, input };
     open.pending = "clarify";
     open.error = "";
-    const sent = conn.request(body, (reply) => {
+    const sent = this.write(conn, body, (reply) => {
       if (this.proposalOpen === open) open.pending = null;
       if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
-      if (reply.result === "hand_decision" && reply.hand === shown.row.id && reply.operation === body.operation) {
+      if (decided(reply, body)) {
         const draft = this.handDraft(shown.ticket, shown.row, true);
         if (draft) draft.receipt = reply.summary;
         if (this.proposalOpen === open) this.proposalOpen = undefined;
@@ -2219,7 +2271,7 @@ export class Store {
         this.loadProposal(shown.ticket, shown.row.id, { force: true });
       }
       this.emit();
-    });
+    }, open, [sheet.digest, sheet.review_stamp]);
     if (sent === undefined) {
       open.pending = null;
       open.error = "Not connected.";
@@ -2233,7 +2285,7 @@ export class Store {
     const grant = this.cluster?.host(host)?.pin?.grant ?? this.active.pin.grant;
     const key = [board, host, grant, ticket.id, hand.id].join("/");
     if (create && !this.proposalActions.has(key)) {
-      this.proposalActions.set(key, { board, host, confirmingUndo: false, pending: false, error: "", undoOp: undefined });
+      this.proposalActions.set(key, { board, host, confirmingUndo: false, pending: false, error: "" });
     }
     return this.proposalActions.get(key);
   }
@@ -2268,16 +2320,14 @@ export class Store {
     if (!conn || !board || !this.boardAllows("proposal_decisions_v1") || !hand?.can_undo_proposal || hand.undo_busy) return;
     const st = this.proposalActionState(ticket, hand, true);
     if (!st || st.pending) return;
-    st.undoOp ||= crypto.randomUUID();
-    const body = { op: "undo_proposal", ticket: ticket.id, hand: hand.id, operation: st.undoOp };
+    const body = { op: "undo_proposal", ticket: ticket.id, hand: hand.id };
     st.pending = true;
     st.error = "";
-    const sent = conn.request(body, (reply) => {
+    const sent = this.write(conn, body, (reply) => {
       st.pending = false;
       if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
-      if (reply.result === "hand_decision" && reply.hand === hand.id && reply.operation === body.operation) {
+      if (decided(reply, body)) {
         st.confirmingUndo = false;
-        st.undoOp = undefined;
         st.error = "";
         const draft = this.handDraft(ticket, hand, true);
         if (draft) draft.receipt = reply.summary;
@@ -2288,7 +2338,7 @@ export class Store {
         this.refresh();
       }
       this.emit();
-    });
+    }, st, hand.revision);
     if (sent === undefined) {
       st.pending = false;
       st.error = "Not connected.";
@@ -2304,7 +2354,7 @@ export class Store {
     const body = { op: "dismiss_proposal", ticket: ticket.id, hand: hand.id, revision: hand.revision ?? 0 };
     st.pending = true;
     st.error = "";
-    const sent = conn.request(body, (reply) => {
+    const sent = this.write(conn, body, (reply) => {
       st.pending = false;
       if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
       if (reply.result === "hand_state" && reply.summary?.id === hand.id) {
@@ -2318,7 +2368,7 @@ export class Store {
         this.refresh();
       }
       this.emit();
-    });
+    }, st);
     if (sent === undefined) {
       st.pending = false;
       st.error = "Not connected.";
@@ -2339,7 +2389,7 @@ export class Store {
       return false;
     }
     const c = SESSION_EDITS.includes(op) ? this.via(ticket.id) : this.connection;
-    const sent = c.request({ op, ticket: ticket.id, ...body }, "edit");
+    const sent = this.write(c, { op, ticket: ticket.id, ...body }, "edit");
     const command = sent === undefined ? undefined : this.editTag(this.keyOf(c), sent);
     if (command === undefined) {
       this.editError = "Not sent: the connection dropped. Try again when your terminal is back.";
@@ -2662,7 +2712,7 @@ export class Store {
     const item = this.sent.add(board, ticket);
     this.startWhenLanded(draft, item);
     const c = conn;
-    const id = c.request(
+    const id = this.write(c,
       { op: "create", ...ticket, description, tags: ticket.tags.map(({ group, name }) => ({ group, name })),
         ...(uploads.length ? { uploads } : {}) },
       sentContext(item),
@@ -3677,12 +3727,12 @@ export class Store {
   // dropped connection answers nothing, so it rejects the one waiting.
   // `asking` is bound to the connection the ask went over (T-1618): only
   // that computer's loss ends it.
-  ask(body, conn = this.connection) {
+  ask(body, conn = this.connection, attempt = {}) {
     return new Promise((resolve, reject) => {
-      const id = conn?.request(body, (reply) => {
+      const id = this.write(conn, body, (reply) => {
         this.asking = undefined;
         resolve(reply);
-      });
+      }, attempt);
       if (id === undefined) reject(new Error("the connection dropped"));
       else this.asking = { conn, reject };
     });
@@ -3690,13 +3740,14 @@ export class Store {
   // One picture's pieces in order, for a note on `ticket`, or with none
   // for a ticket not filed yet (T-670). `went` hears each piece taken.
   async uploadPicture(bytes, ticket, current, went = () => {}, attachment, conn = this.connection) {
+    const attempt = {};
     let upload;
     let offset = 0;
     do {
       if (!current()) throw new Error("cancelled");
       const { data, end } = pieceOf(bytes, offset);
       const reply = await this.ask({ op: "upload", ...(attachment?.name ? { file: attachment.name, ...(!upload && attachment.staged ? { restart: attachment.staged } : {}) } : {}), ...(ticket ? { ticket } : {}), ...(upload ? { upload } : {}),
-        offset, data, complete: end >= bytes.length }, conn);
+        offset, data, complete: end >= bytes.length }, conn, attempt);
       if (reply.result !== "uploaded") throw new Error(reply.message || "the terminal refused it");
       upload = reply.upload;
       if (attachment?.name) attachment.staged = upload;
@@ -3829,7 +3880,7 @@ export class Store {
     }
     const c = words.conn || this.connection;
     const item = this.noteMail.add(board, words);
-    const id = c.request(
+    const id = this.write(c,
       { op: "write_note", ticket: words.ticket, note: words.note, text: words.text, rev: words.rev,
         ...(uploads.length ? { uploads } : {}) },
       noteContext(item),
@@ -3961,7 +4012,8 @@ export class Store {
   }
   tellAgent(ticket, note) {
     const c = this.via(ticket);
-    if (!this.live || !c.online || c?.request({ op: "tell_agent", ticket, note }, `tell:${ticket}`) === undefined)
+    const session = this.board?.tickets.find(t => t.id === ticket)?.agent?.session;
+    if (!this.live || !c.online || this.write(c, { op: "tell_agent", ticket, note }, `tell:${ticket}`, undefined, session) === undefined)
       this.say("Not sent: your terminal is out of reach.");
     this.emit();
   }
@@ -4102,6 +4154,7 @@ export class Store {
     this.revokedPeers.clear();
     this.peerSigs?.clear();
     this.handDrafts?.clear();
+    this.operations?.clear();
     this.sessions.entries.clear();
     this.sessions.targets.clear();
     this.boards.clear();
@@ -4165,7 +4218,7 @@ export class Store {
   }
   // The cluster key of a connection: the computer's control board.
   keyOf(conn) {
-    for (const h of this.cluster.hosts.values()) if (h.conn === conn) return h.key;
+    for (const h of this.cluster?.hosts.values() || []) if (h.conn === conn) return h.key;
     return this.active?.pin.board;
   }
   // The pin a computer is reached and sealed to.
@@ -4804,9 +4857,10 @@ export class Store {
     const { kind, item, to } = reroute;
     const c = this.cluster.host(to)?.conn;
     const name = this.cluster.host(to)?.name || "your other computer";
+    // Two separate letters may arrive together with identical words.
     if (kind === "sent") {
-      const id = c?.request({ op: "create", title: item.title, description: item.description, column: item.column,
-        tags: (item.tags || []).map(({ group, name }) => ({ group, name })) }, sentContext(item));
+      const id = this.write(c, { op: "create", title: item.title, description: item.description, column: item.column,
+        tags: (item.tags || []).map(({ group, name }) => ({ group, name })) }, sentContext(item), undefined, item.id);
       if (id === undefined) this.sent.reply(item, { result: "rejected", message: to
         ? "the connection dropped while it moved to another computer. Send it again."
         : "the computer it was for was removed from your seat. Send it again." });
@@ -4817,7 +4871,8 @@ export class Store {
       }
       this.persistSent(item.board);
     } else if (kind === "note") {
-      const id = c?.request({ op: "write_note", ticket: item.ticket, note: item.note, text: item.text, rev: item.rev }, noteContext(item));
+      const id = this.write(c, { op: "write_note", ticket: item.ticket, note: item.note, text: item.text, rev: item.rev },
+        noteContext(item), undefined, item.id);
       if (id === undefined) this.noteMail.reply(item, { result: "rejected", message: to
         ? "the connection dropped while it moved to another computer"
         : "the computer it was for was removed from your seat" });
@@ -4832,7 +4887,7 @@ export class Store {
       const entry = ticket && this.sessions.get(item.board, ticket);
       // Only to the computer this page saw the session on (T-1670).
       const id = entry && ticket.agent?.session === item.session && this.cluster.sessionOn(item.ticket, to, item.session)
-        ? c?.request({ op: "prompt", ticket: item.ticket, session: item.session, text: item.text, queued: true }, entry.key)
+        ? this.write(c, { op: "prompt", ticket: item.ticket, session: item.session, text: item.text, queued: true }, entry.key)
         : undefined;
       if (id === undefined) {
         this.giveBack(item);
@@ -4950,6 +5005,12 @@ export class Store {
   // `key` names the computer that answered (T-1618); absent, the paired one.
   onReply(reply, original, id, key = this.active?.pin.board) {
     if (original?.body.op === "foreground") return;
+    if ((original?.operation || original?.body.op === "status") && typeof original.context === "string" && definitive(reply)) {
+      const source = this.cluster?.host(key)?.conn || this.base;
+      const operation = original.operation ?? this.pendingWrite(key, source?.incarnation,
+        original.body.command, original.context)?.operation;
+      this.retire(operation);
+    }
     if (original?.body.op === "ticket_detail") {
       const board = this.active?.pin.board;
       const card = this.board?.current;
@@ -5420,7 +5481,7 @@ export class Store {
     // pressed on words since gone acts on nothing, never the next words.
     // An older host names none and is asked as before.
     const at = current.queue?.entry != null ? { entry: current.queue.entry } : {};
-    const id = c.request({ op, ticket: entry.ticket, session: entry.session, ...at }, entry.key);
+    const id = this.write(c, { op, ticket: entry.ticket, session: entry.session, ...at }, entry.key);
     // Someone else's held words are not the person's: nothing of them is
     // kept to come back to the composer.
     const words = current.queued ?? "";
@@ -5531,7 +5592,7 @@ export class Store {
     const ticket = this.board.current;
     const pick = tierPick(this, ticket, entry.tier);
     const c = conn || this.via(entry.ticket);
-    const id = c.request(
+    const id = this.write(c,
       // Steer is off while the agent waits on you (T-568), and while a tier
       // switch waits for the turn's end (T-643): the words queue.
       { op: "prompt", ticket: entry.ticket, session: entry.session, text,
@@ -5639,10 +5700,18 @@ export class Store {
       this.refuse(entry, `Not sent: this page has not seen this ticket's agent on ${name} yet. Send it again once ${name} answers.`);
       return;
     }
-    let envelope;
+    let envelope, operation;
     try {
-      const body = { kind: "prompt", ticket: ticket.id, session, text, written_at: Date.now() };
-      envelope = JSON.parse(this.crypto.mail(JSON.stringify(this.sealPin(owner)), JSON.stringify(body)));
+      const pin = this.sealPin(owner);
+      const r = entry.receipt;
+      // Mail shares only the destination and words with a live prompt.
+      // Keep the live UUID only for its untouched, restored draft.
+      const live = r?.composer && r.restored && !r.edited && this.pendingWrite(to, r.incarnation, r.id, entry.key);
+      const letter = live ? { operation: live.operation,
+        signature: JSON.stringify([entry.board, live.host, live.grant, entry.ticket, entry.session, r.text]) } : {};
+      operation = operationFor(letter, JSON.stringify([board, to, pin.grant, ticket.id, session, text]));
+      const body = { kind: "prompt", ticket: ticket.id, session, text, operation, written_at: Date.now() };
+      envelope = JSON.parse(this.crypto.mail(JSON.stringify(pin), JSON.stringify(body)));
     } catch {
       this.refuse(entry, "Could not seal the message in this browser.");
       return;
@@ -5656,6 +5725,7 @@ export class Store {
       return;
     }
     const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text }, envelope);
+    item.operation = operation;
     if (owner && owner !== board) item.host = owner;
     entry.draft = "";
     entry.delivery = "";
@@ -5713,6 +5783,7 @@ export class Store {
   // The terminal's sealed answer: queued, and the ticket's queued row holds
   // the words from here; or refused, and the box holds them again.
   onPromptReply(item, body) {
+    this.retire(item.operation);
     const queued = body?.result === "delivery" && body.status === "queued";
     const refused = body?.result === "rejected" || body?.result === "revoked";
     if (queued || refused) this.promptMail.remove(item.id);

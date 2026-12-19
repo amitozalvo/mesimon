@@ -84,6 +84,8 @@ export class NoteBook {
       return;
     }
     const row = entry.rows.find((r) => r.id === reply.note);
+    // An old command can be replayed after a newer list or body arrived.
+    if (row?.rev > reply.rev || entry.bodies[reply.note]?.rev > reply.rev) return;
     if (row) Object.assign(row, { rev: reply.rev, at: Date.now(), name: name || row.name });
     entry.bodies[reply.note] = { rev: reply.rev, text };
   }
