@@ -190,6 +190,16 @@ export function movedPoint(point, control, before, view) {
   return { x, y };
 }
 
+export function adjustedBox(rect, point) {
+  const clamped = tapPoint(point, rect);
+  return {
+    left: rect.left + Math.min(0, point.x - clamped.x),
+    right: rect.right + Math.max(0, point.x - clamped.x),
+    top: rect.top + Math.min(0, point.y - clamped.y),
+    bottom: rect.bottom + Math.max(0, point.y - clamped.y),
+  };
+}
+
 const contains = ({ left, right, top, bottom }, { x, y }) => left <= x && x < right && top <= y && y < bottom;
 
 // Decide once per candidate at pointer down. In particular the next
@@ -200,7 +210,7 @@ export function pressAllowed(candidate, point, guard, view, at) {
   if (guard.edited && guard.edited === candidate.submitFor) return true;
   const { first, before } = guard;
   if (candidate.key === first.key ||
-      !contains(candidate, movedPoint(guard.point, first, guard.view, view))) return true;
+      !contains(adjustedBox(candidate, point), movedPoint(guard.point, first, guard.view, view))) return true;
   const second = tapPoint(point, candidate);
   // Move the probe back to the old rectangle's coordinate system.
   return before.some(old => {

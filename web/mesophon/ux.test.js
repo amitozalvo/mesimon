@@ -8669,6 +8669,200 @@ async function tapWalk(browser, engine, size, viewport) {
       await page.locator("#tab-chat").press("Enter");
       assert.equal(await page.locator("#tab-chat").getAttribute("aria-selected"),"true");
     });
+    await check("touch-adjusted double tap before review", async () => {
+      const freshCtx = await browser.newContext({
+        viewport: { width: 393, height: 851 }, hasTouch: true, serviceWorkers: "block", reducedMotion: "reduce",
+      });
+      await freshCtx.addInitScript(fixture);
+      await freshCtx.addInitScript(() => {
+        fixture.features.push("transcript");
+        fixture.permission = (id, review) => ({
+          id, key: "T-" + id, title: "Ticket " + id, column: "IN PROGRESS",
+          agent: {
+            session: "s-" + id, provider: "claude", state: "needs attention", promptable: true,
+            permission: {
+              request: fixture.walk + "-" + id, tool: "Bash", input: { command: "echo OK", ...(review && { foo: "bar" }) },
+              expires_at: Date.now() + 600000,
+            },
+          },
+        });
+      });
+      await freshCtx.route("**/pkg/mesimon_web.js", (r) => r.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+      const fresh = await freshCtx.newPage();
+      fresh.setDefaultTimeout(4000);
+      fresh.on("pageerror", (e) => failures.push(e));
+      try {
+        await fresh.goto(origin);
+        await fresh.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+        await fresh.getByRole("button", { name: "Connect", exact: true }).click();
+        await fresh.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+        const freshFrame = () => fresh.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        const freshRow = (id) => fresh.locator(`#tickets .need:has(.ticket[data-id="${id}"])`);
+        const freshHit = async (el, p) => assert(
+          await el.evaluate((n, p) => n.contains(document.elementFromPoint(p.x, p.y)), p),
+          `${el} owns ${JSON.stringify(p)}`,
+        );
+        const freshWrites = () => fresh.evaluate(() =>
+          fixture.requests.filter((r) => ["permission", "dialog"].includes(r.op)).map((r) => [r.ticket, r.decision ?? r.response.index]),
+        );
+        for (const scrollTop of [152, 124]) {
+          if (await fresh.locator("#back").isVisible()) await fresh.locator("#back").click();
+          await fresh.waitForTimeout(520);
+          await fresh.evaluate((y) => {
+            fixture.walk = "fresh-b1-" + y;
+            fixture.requests.length = 0;
+            fixture.transcript = [];
+            fixture.tickets = [..."ABCDEF"].map((id) => fixture.permission(id, true));
+            fixture.update();
+          }, scrollTop);
+          await freshRow("A").waitFor();
+          await freshFrame();
+          await fresh.evaluate((y) => { document.querySelector("#tickets").scrollTop = y; }, scrollTop);
+          await freshFrame();
+          const firstTarget = scrollTop === 152
+            ? freshRow("B").locator(".need-open")
+            : freshRow("B").getByRole("button", { name: "Review to approve" });
+          await freshHit(firstTarget, { x: 197, y: 443 });
+          await fresh.touchscreen.tap(197, 443);
+          const chatApprove = fresh.locator("#attention").getByRole("button", { name: "Approve once" });
+          await chatApprove.waitFor();
+          await fresh.waitForTimeout(120);
+          await fresh.touchscreen.tap(197, 443);
+          await freshFrame();
+          assert.deepEqual(await freshWrites(), [], `scrollTop ${scrollTop}: double tap at (197,443) must not approve before review`);
+          if (scrollTop === 152) {
+            // Valid neighbour: deliberate second tap after 500 ms approves (at (197,443) in Chromium where touch adjustment reaches Approve, or on Approve's centre).
+            await fresh.waitForTimeout(520);
+            if (engine === "chromium") await fresh.touchscreen.tap(197, 443);
+            else {
+              const b = await chatApprove.boundingBox();
+              await fresh.touchscreen.tap(Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2));
+            }
+            await until(fresh, () => fixture.requests.some((r) => r.op === "permission" && r.ticket === "B"));
+            assert.deepEqual(await freshWrites(), [["B", "allow"]]);
+          } else {
+            // Valid neighbour: keyboard activation immediately after the refused repeat still approves.
+            await chatApprove.press("Space");
+            assert.deepEqual(await freshWrites(), [["B", "allow"]]);
+          }
+        }
+      } finally {
+        await freshCtx.close();
+      }
+    });
+    await check("newly exposed Open after Show less or replaced question", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      const showBuild = async (title = "Build") => {
+        if (await page.locator("#back").isVisible()) await page.locator("#back").click();
+        await page.waitForTimeout(540);
+        await page.evaluate((title) => {
+          fixture.requests.length = 0;
+          fixture.store.toast = null;
+          fixture.tickets = [{
+            id: "build", key: "T-1", title, column: "TODO",
+            agent: {
+              session: "s-build", provider: "claude", state: "needs attention", promptable: true,
+              permission: {
+                request: "req-build", tool: "Bash",
+                input: { command: "echo one\necho two\necho three\necho four\necho five\necho six" },
+                expires_at: Date.now() + 600000,
+              },
+            },
+          }];
+          document.querySelector("#tickets").scrollTop = 0;
+          fixture.update();
+        }, title);
+        const more = row("build").locator(".code-more");
+        await more.waitFor();
+        await more.click();
+        await row("build").getByRole("button", { name: "Show less" }).waitFor();
+        await page.waitForTimeout(540);
+      };
+
+      // Input 2a: Show less at (117, 331) twice, ~130 ms apart -> Inbox stays open, zero writes.
+      await showBuild();
+      const showLess = row("build").getByRole("button", { name: "Show less" });
+      await hit(showLess, { x: 117, y: 331 });
+      await page.touchscreen.tap(117, 331);
+      await row("build").locator('.code-more[aria-expanded="false"]').waitFor();
+      await hit(row("build").locator(".need-open"), { x: 117, y: 331 });
+      await page.waitForTimeout(130);
+      await page.touchscreen.tap(117, 331);
+      await frame();
+      assert.equal(await page.locator("#back").isVisible(), false, "Show less repeat at (117,331) must keep Inbox open");
+      assert.deepEqual(await writes(), []);
+      // Valid neighbours: deliberate tap after 500 ms at (117,331) opens Chat, and keyboard Enter opens Chat.
+      await page.waitForTimeout(520);
+      await page.touchscreen.tap(117, 331);
+      await page.locator("#back").waitFor();
+      await page.locator("#back").press("Enter");
+      await row("build").locator(".need-open").press("Enter");
+      await page.locator("#back").waitFor();
+
+      // Input 2c: Show less repeat 4.2 px below collapsed Deny: both at this branch's (75, 326) and main's +28 px (75, 354) on 393x851.
+      for (const [padTop, pt] of [["", { x: 75, y: 326 }], ["28px", { x: 75, y: 354 }]]) {
+        await showBuild();
+        await page.evaluate((pad) => { document.querySelector("#tickets").style.paddingTop = pad; }, padTop);
+        await frame();
+        await hit(row("build").getByRole("button", { name: "Show less" }), pt);
+        await page.touchscreen.tap(pt.x, pt.y);
+        await page.waitForTimeout(130);
+        await page.touchscreen.tap(pt.x, pt.y);
+        await frame();
+        assert.deepEqual(await writes(), [], `393x851 (${pt.x},${pt.y}): Show less repeat must not send Deny`);
+        assert.equal(await page.locator("#back").isVisible(), false, `393x851 (${pt.x},${pt.y}): Inbox stays open`);
+        await page.evaluate(() => { document.querySelector("#tickets").style.paddingTop = ""; });
+      }
+
+      // Input 2b: Yes at (100, 219) on "Pick?" (Yes/No), confirm q1, replace with long q2, tap (100, 219) 120 ms later -> Inbox stays open.
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.waitForTimeout(540);
+      await page.evaluate(() => {
+        fixture.requests.length = 0;
+        fixture.dialogReply = { result: "delivery", status: "answered" };
+        fixture.tickets = [{
+          id: "pick", key: "T-1", title: "Pick card", column: "TODO",
+          agent: {
+            session: "s-pick", provider: "claude", state: "needs attention", promptable: true,
+            dialog: {
+              request: "q1", kind: "questions",
+              questions: [{ question: "Pick?", options: [{ label: "Yes" }, { label: "No" }] }],
+            },
+          },
+        }];
+        document.querySelector("#tickets").scrollTop = 0;
+        fixture.update();
+      });
+      const yes = row("pick").getByRole("button", { name: "Yes" });
+      await yes.waitFor();
+      await frame();
+      await hit(yes, { x: 100, y: 219 });
+      await page.touchscreen.tap(100, 219);
+      await until(page, () => fixture.requests.some((r) => r.op === "dialog" && r.request === "q1"));
+      await page.evaluate(() => {
+        fixture.tickets[0].agent.dialog = {
+          request: "q2", kind: "questions",
+          questions: [{
+            question: "Which deployment target and rollback window should this build use before opening traffic to users?",
+            options: [{ label: "Yes" }, { label: "No" }],
+          }],
+        };
+        fixture.update();
+      });
+      await frame();
+      await hit(row("pick").locator(".need-open"), { x: 100, y: 219 });
+      await page.waitForTimeout(120);
+      await page.touchscreen.tap(100, 219);
+      await frame();
+      assert.equal(await page.locator("#back").isVisible(), false, "replaced question repeat at (100,219) must keep Inbox open");
+      assert.deepEqual(await writes(), [["pick", 0]]);
+      // Valid neighbour: deliberate tap after 500 ms at (100, 219) opens Chat.
+      await page.waitForTimeout(520);
+      await page.touchscreen.tap(100, 219);
+      await page.locator("#back").waitFor();
+      await page.locator("#back").click();
+      await page.evaluate(() => { fixture.dialogReply = undefined; });
+    });
     await check("adjacent choices", async () => {
       await page.evaluate(() => {
         const t = fixture.permission("Q");
@@ -8683,10 +8877,11 @@ async function tapWalk(browser, engine, size, viewport) {
       p.x = Math.ceil((await no.boundingBox()).x) + 2;
       const q = { ...p, x: p.x - 18 };
       await hit(yes, q);
-      await tap(no, p, false);
+      await tap(no, p);
       await page.waitForTimeout(180);
-      await tap(yes, q, false);
+      await tap(yes, q);
       assert.deepEqual(await writes(), [["Q",1],["Q",0]]);
+      await page.evaluate(() => { fixture.dialogReply = undefined; });
     });
     await check("scroll to another card", async () => {
       await show("ABCDEFG");

@@ -9665,11 +9665,18 @@ test("a stable neighbour keeps its hit even if it grows over the first point", (
   assert(!pressAllowed(expanded, guard.point, guard, tapView, 1180));
 });
 
-test("touch adjustment clamps the edge and filters each candidate independently", () => {
+test("touch adjustment clamps the edge, refuses an unmounted neighbour, and keeps a mounted one", () => {
   const guard = firstTap(buttonAt("A"));
   guard.point = tapPoint({ x: 144, y: 220 }, guard.first);
   assert(!pressAllowed(buttonAt("B"), guard.point, guard, tapView, 1120));
-  assert(pressAllowed(buttonAt("C", 144), guard.point, guard, tapView, 1120));
+  assert(!pressAllowed(buttonAt("C", 144), guard.point, guard, tapView, 1120), "adjusted second tap onto a new control is refused");
+  assert(pressAllowed(buttonAt("C", 144), { x: 148, y: 220 }, guard, tapView, 1120), "deliberate tap inside the new control still works");
+  assert(pressAllowed(buttonAt("C", 144), guard.point, guard, tapView, 1500), "deliberate second tap after 500 ms works");
+
+  const withMounted = firstTap(buttonAt("A"), buttonAt("C", 144));
+  withMounted.point = tapPoint({ x: 144, y: 220 }, withMounted.first);
+  assert(!pressAllowed(buttonAt("B"), withMounted.point, withMounted, tapView, 1120));
+  assert(pressAllowed(buttonAt("C", 144), withMounted.point, withMounted, tapView, 1120), "mounted neighbour still filters independently");
 });
 
 test("scroll moves only the content of its own containers, zoom releases the guard", () => {
@@ -10744,27 +10751,83 @@ test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several, >12
 
 test("Phone Inbox rich cards measure the full .need-rich hit surface for .need-open::after while plain cards measure .need-open itself (T-1939)", () => {
   const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  const { rect } = runInNewContext(
-    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ rect })",
+  const { rect, snapshot, readView } = runInNewContext(
+    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ rect, snapshot, readView })",
     { window: {}, document: {}, store: {}, tapPoint, innerWidth: 393, innerHeight: 851, getComputedStyle: () => ({ visibility: "visible" }) },
   );
-  const richCard = { getBoundingClientRect: () => buttonAt("card", 22, 100, 349) };
-  richCard.getBoundingClientRect = () => ({ left: 22, top: 100, right: 371, bottom: 260 });
+  const richCard = { getBoundingClientRect: () => ({ left: 22, top: 124, right: 371, bottom: 434.34 }) };
   const richOpen = {
     id: "",
     dataset: { press: "open" },
     parentElement: richCard,
+    contains: (n) => n === richOpen,
     closest: (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["ticket","t5"]' }, parentElement: null } : null),
     matches: (s) => s === ".need-rich > .need-open",
-    getBoundingClientRect: () => ({ left: 22, top: 100, right: 371, bottom: 145 }),
+    getBoundingClientRect: () => ({ left: 22, top: 124, right: 371, bottom: 168 }),
   };
   const plainOpen = { ...richOpen, matches: () => false };
   assert.deepEqual(
     (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(rect(richOpen)),
-    { left: 22, top: 100, right: 371, bottom: 260 },
+    { left: 22, top: 124, right: 371, bottom: 434.34 },
   );
   assert.deepEqual(
     (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(rect(plainOpen)),
-    { left: 22, top: 100, right: 371, bottom: 145 },
+    { left: 22, top: 124, right: 371, bottom: 168 },
   );
+
+  // Child foreground controls inside .need-rich cover .need-open::after in before,
+  // including when the first tap was touch-adjusted onto Show less from 0.66 px below it.
+  const body = { getBoundingClientRect: () => ({ left: 0, top: 0 }) };
+  richCard.parentElement = body;
+  const showLessBox = { left: 74, top: 309.34, right: 160.47, bottom: 353.34, width: 86.47, height: 44 };
+  const denyBox = { left: 74, top: 355.34, right: 144.84, bottom: 399.34, width: 70.84, height: 44 };
+  const showLess = {
+    id: "",
+    dataset: {},
+    parentElement: richCard,
+    contains: (n) => n === showLess,
+    closest: (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["permission","t5","r1"]' }, parentElement: null } : s === "button" || s.includes("button") ? showLess : null),
+    matches: () => false,
+    getBoundingClientRect: () => showLessBox,
+  };
+  const deny = {
+    ...showLess,
+    dataset: { press: "deny" },
+    contains: (n) => n === deny,
+    closest: (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["permission","t5","r1"]' }, parentElement: null } : s.includes("button") ? deny : null),
+    getBoundingClientRect: () => denyBox,
+  };
+  richOpen.closest = (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["ticket","t5"]' }, parentElement: null } : s.includes("button") ? richOpen : null);
+  const doc = {
+    body,
+    querySelectorAll: (sel) => (sel.includes(".need-rich") ? [showLess, deny] : [richOpen, showLess, deny]),
+    elementsFromPoint: (x, y) => {
+      const hits = [];
+      if (x >= 74 && x < 160.47 && y >= 309.34 && y < 353.34) hits.push(showLess);
+      if (x >= 74 && x < 144.84 && y >= 355.34 && y < 399.34) hits.push(deny);
+      if (x >= 22 && x < 371 && y >= 124 && y < 434.34) hits.push(richOpen);
+      return hits;
+    },
+  };
+  const vm = runInNewContext(
+    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ rect, snapshot, readView })",
+    { window: {}, document: doc, store: {}, tapPoint, innerWidth: 393, innerHeight: 851, getComputedStyle: () => ({ visibility: "visible", overflow: "visible" }) },
+  );
+  const shot1 = vm.snapshot(showLess, { x: 117, y: 331 }, 1000);
+  richCard.getBoundingClientRect = () => ({ left: 22, top: 124, right: 371, bottom: 356.8 });
+  const collapsedOpen = vm.rect(richOpen);
+  const collapsedDeny = { ...vm.rect(deny), top: 277.8, bottom: 321.8 };
+  const view1 = vm.readView(shot1.nodes, shot1.guard.view);
+  assert.equal(pressAllowed(collapsedOpen, { x: 117, y: 331 }, shot1.guard, view1, 1130), false, "newly exposed Open under Show less is refused");
+  assert.equal(pressAllowed(collapsedOpen, { x: 117, y: 146 }, shot1.guard, view1, 1130), true, "already-exposed title header stays openable");
+  assert.equal(pressAllowed(collapsedOpen, { x: 117, y: 331 }, shot1.guard, view1, 1500), true, "deliberate tap after 500 ms opens");
+
+  // Touch-adjusted Show less tap at (75, 354) (0.66 px below Show less) refuses both Open and shifted Deny.
+  richCard.getBoundingClientRect = () => ({ left: 22, top: 124, right: 371, bottom: 434.34 });
+  const shot2 = vm.snapshot(showLess, { x: 75, y: 354 }, 1000);
+  richCard.getBoundingClientRect = () => ({ left: 22, top: 124, right: 371, bottom: 356.8 });
+  const shiftedDenyMain = { ...collapsedDeny, top: 305.8, bottom: 349.8 };
+  const view2 = vm.readView(shot2.nodes, shot2.guard.view);
+  assert.equal(pressAllowed(vm.rect(richOpen), { x: 75, y: 354 }, shot2.guard, view2, 1130), false);
+  assert.equal(pressAllowed(shiftedDenyMain, { x: 75, y: 354 }, shot2.guard, view2, 1130), false);
 });

@@ -174,7 +174,8 @@ function readView(nodes, before) {
 // the overlap before the first click dismisses the layer. Ask the browser
 // for paint order so the scrim never obscures controls in its own sheet.
 const LAYERS = ".toast-body, #sidebar.open, .scrim, #needs-sheet, #latest, #attach-menu, " +
-  '#board-list, .detail-scrim, #shell[data-mode="board"][data-detail="true"] #detail';
+  '#board-list, .detail-scrim, #shell[data-mode="board"][data-detail="true"] #detail, ' +
+  ".need-rich :is(.need-body, .need-actions) :is(button, a, input, textarea, select, pre, code, .need-code)";
 function coveredParts(node, r, layers) {
   const covers = [];
   for (const [layer, box] of layers) {
@@ -182,7 +183,10 @@ function coveredParts(node, r, layers) {
     const left = Math.max(r.left, box.left), right = Math.min(r.right, box.right);
     const top = Math.max(r.top, box.top), bottom = Math.min(r.bottom, box.bottom);
     if (right <= left || bottom <= top) continue;
-    const stack = document.elementsFromPoint((left + right) / 2, (top + bottom) / 2);
+    const stack = document.elementsFromPoint(
+      (Math.max(0, left) + Math.min(innerWidth, right)) / 2,
+      (Math.max(0, top) + Math.min(innerHeight, bottom)) / 2,
+    );
     if (stack.find(el => el === layer || controlOf(el) === node) === layer)
       covers.push({ left, right, top, bottom });
   }
@@ -217,8 +221,20 @@ function snapshot(control, point, at) {
     if (n === control) first = r;
   }
   if (!first) return;
+  const clamped = tapPoint(point, first);
+  if (clamped.x !== point.x || clamped.y !== point.y) {
+    const pad = {
+      left: first.left + Math.min(0, point.x - clamped.x),
+      right: first.right + Math.max(0, point.x - clamped.x),
+      top: first.top + Math.min(0, point.y - clamped.y),
+      bottom: first.bottom + Math.max(0, point.y - clamped.y),
+    };
+    for (const r of before)
+      if (r !== first && r.left <= point.x && point.x < r.right && r.top <= point.y && point.y < r.bottom)
+        (r.covers ??= []).push(pad);
+  }
   const view = readView(nodes);
-  return { nodes, guard: { first, point: tapPoint(point, first), at, before, view } };
+  return { nodes, guard: { first, point: clamped, at, before, view } };
 }
 
 // What a press covers: the point, and for a touch its contact's corners and
@@ -231,20 +247,19 @@ function pressedAt(doc, event, guards) {
   if (rx || ry) for (const dx of [-rx, 0, rx]) for (const dy of [-ry, 0, ry]) if (dx || dy) points.push([dx, dy]);
   const views = guards.map(g => readView(g.nodes, g.guard.view));
   const sampled = new Set();
-  function probe(control, x, y) {
+  const point = { x: event.clientX, y: event.clientY };
+  function probe(control) {
     if (!control || sampled.has(control)) return;
     sampled.add(control);
     const candidate = rect(control);
     if (control.matches('button[type="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"]'))
       candidate.submitFor = editorOf(control);
-    if (guards.every(({ guard }, i) => pressAllowed(candidate, { x, y }, guard, views[i], event.timeStamp)))
+    if (guards.every(({ guard }, i) => pressAllowed(candidate, point, guard, views[i], event.timeStamp)))
       found.add(candidate.key);
   }
-  probe(controlOf(event.target), event.clientX, event.clientY);
-  for (const [dx, dy] of points) {
-    const x = event.clientX + dx, y = event.clientY + dy;
-    probe(controlOf(doc.elementFromPoint(x, y)), x, y);
-  }
+  probe(controlOf(event.target));
+  for (const [dx, dy] of points)
+    probe(controlOf(doc.elementFromPoint(point.x + dx, point.y + dy)));
   return found;
 }
 
@@ -288,7 +303,7 @@ function guardPresses(win) {
   win.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary) return;
     const guards = last ? [last, ...settlements] : [...settlements];
-    press = { controls: pressedAt(doc, event, guards), began: event.timeStamp };
+    press = { controls: pressedAt(doc, event, guards), began: event.timeStamp, point: { x: event.clientX, y: event.clientY } };
   }, true);
   // Typing starts a new submission. It does not release other controls
   // under the finger, and neither wheel nor keydown cancels protection.
@@ -304,6 +319,7 @@ function guardPresses(win) {
   // the page, a gesture the engine kept) is forgotten soon after.
   win.addEventListener("pointerup", (event) => {
     if (!event.isPrimary) return;
+    if (press) press.point = { x: event.clientX, y: event.clientY };
     const was = press;
     win.setTimeout(() => { if (press === was) press = null; }, 1000);
   }, true);
@@ -328,7 +344,7 @@ function guardPresses(win) {
         (control.id === "send" || control.id === "stop") &&
         control.closest(SCOPE)?.dataset.actsOn === JSON.stringify(["composer", guard.ticket])) return cancel();
     if (down && !down.controls.has(pressKey(control))) return cancel();
-    const shot = snapshot(control, { x: event.clientX, y: event.clientY }, event.timeStamp);
+    const shot = snapshot(control, down?.point ?? { x: event.clientX, y: event.clientY }, event.timeStamp);
     last = shot;
     activation = shot && { event, shot };
     win.setTimeout(() => { if (activation?.event === event) activation = undefined; }, 0);

@@ -66565,9 +66565,6 @@ The walker still meets and scores the login screen, then runs `ci/newuser/rig si
   declined) or waiting, or stranded with no recovery offered. A stranded ask's Lower is
   admitted while the page shows Cancel, Edit or Resend instead, and never offered on the
   older page.
-**Still to come:** S2 the rule and the asks table on the phone allowlist and the
-`person_hands` writers, S3 proposals, S4 the board and the decision hand for the cells where
-a surface and its writer disagree today.
 
 ## Phone Inbox: a sentence and surface cards (T-1939, 2026-12-19)
 
@@ -66576,24 +66573,29 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
 `permissionClosed`):
 
 - **Changed (`web/mesophon/app.js`, `web/mesophon/lists.js`, `web/mesophon/shell.js`,
-  `web/mesophon/store.js`, and `web/mesophon/style.css` inside slice 2's marked block; 197 net
-  product lines, 218 insertions / 21 deletions).** Removed coloured `[data-tint]::after` edges and
-  `box-shadow` from `.need` across all breakpoints while keeping Board `.ticket.card` tag edges
-  until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in `NowList`), Phone Inbox opens
-  with a sentence heading (`needsSentence`, omitted when `count === 0` on `cached`, `omitted > 0`,
-  `search`, or filtered boards, with `#omitted` rendered when `board.omitted > 0` and hidden
-  `board.search` cleared when narrowing to phone outside `find`), stacks needs-you cards inside
-  `.inbox-brief` (`--s1`, `22px` radius, `1px` `--line` dividers) with
+  `web/mesophon/store.js`, `web/mesophon/viewport.js`, and `web/mesophon/style.css` inside slice
+  2's marked block; 223 net product lines, 257 insertions / 34 deletions).** Removed coloured
+  `[data-tint]::after` edges and `box-shadow` from `.need` across all breakpoints while keeping
+  Board `.ticket.card` tag edges until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in
+  `NowList`), Phone Inbox opens with a sentence heading (`needsSentence`, omitted when `count === 0`
+  on `cached`, `omitted > 0`, `search`, or filtered boards, with `#omitted` rendered when
+  `board.omitted > 0` and hidden `board.search` cleared when narrowing to phone outside `find`),
+  stacks needs-you cards inside `.inbox-brief` (`--s1`, `22px` radius, `1px` `--line` dividers) with
   `#tickets > :is(.inbox-sentence + .group, .group:first-child) { margin-top: 4px; }`, draws `28×28`
   `.inbox-mark` state circles, shows `"N hands"` or single-hand kind words via `inboxHandKind`, lets
   `.need-line` wrap (`overflow-wrap: anywhere`), places uppercase mono `KEY · COLUMN · TAG`
   (`InboxMeta`) at the bottom of every card, keeps `Waiting` → `Working` → `Stopped` (with
   label-sized `Resume`, inline `.stopped-message` from `T-1944`, and optional `session` check in
-  `store.resumeAgent`) → `Idle` → `Recently created`, stretches `.need-open::after` over
-  `.need.need-rich` (with `:active` scale on `.need.need-rich:has(> .need-open:active)`), and
-  measures `node.parentElement` (`.need-rich`) in `app.js`'s `rect(node)` for
-  `.need-rich > .need-open` so `T-1944`'s tap guard tracks the full card hit surface rather than
-  only the header row. Uses `main`'s `T-1944` tap guard and `T-1950` confirmed-answer / 500 ms
+  `store.resumeAgent`) → `Idle` → `Recently created`, and stretches `.need-open::after` over
+  `.need.need-rich` (with `:active` scale on `.need.need-rich:has(> .need-open:active)`). In the
+  shared tap guard (`app.js`, `viewport.js`), `rect(node)` measures `node.parentElement`
+  (`.need-rich`) for `.need-rich > .need-open`, `LAYERS` (and `snapshot`'s touch-adjusted first-tap
+  pad from `down.point`) records `.need-rich :is(.need-body, .need-actions)` foreground controls and
+  code boxes in `old.covers` so a control like `Show less` or `Yes` owns its hit instead of the
+  article's Open rectangle behind it (B2), and `pressAllowed` / `pressedAt` check
+  `adjustedBox(candidate, point)` against the translated first point from the raw press point before
+  allowing a browser-adjusted second tap onto a different control (B1, including `scrollTop` 124 and
+  152 and `Show less` → shifted `Deny`). Uses `main`'s `T-1950` confirmed-answer / 500 ms
   recent-answer tracking and `permissionClosed` chat lock directly, with the branch's earlier
   per-feature tap guard and choice lock deleted.
 - **Refuted.** Single-line `text-overflow: ellipsis` on `.ticket-meta` (`T-886`) and
@@ -66602,17 +66604,22 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
   Phone Inbox `.toast-body:not(:has(.toast-action))` (let taps on an offscreen Resume status toast
   pass through onto a covered `Approve once` button behind it; `T-1944` instead renders onscreen
   Resume status inline in `.stopped-message` and tracks floating `.toast-body` in `LAYERS`);
-  measuring only `node.getBoundingClientRect()` on `.need-rich > .need-open` (missed hits landing on
-  the lower `.need-open::after` half of a shifted `.need-rich` card at `320×568`, `B1a_320`); and
-  per-feature `24 px` spot guards / single-last-choice locks (replaced by `T-1944` and `T-1950`).
+  measuring only `node.getBoundingClientRect()` on `.need-rich > .need-open` (`B1a_320`); saving the
+  whole `.need-rich` Open rectangle in `before` without covering child `.need-body`/`.need-actions`
+  controls (Astra HOLD B2: let `Show less` at `(117, 331)` and `Yes` at `(100, 219)` open Chat when
+  the second tap landed on newly exposed `.need-open::after`); checking `contains(candidate, ...)`
+  before accounting for the second tap's browser touch adjustment (Astra HOLD B1: let Chromium nudge
+  a `120 ms` double tap at `(197, 443)` onto Chat's `Approve once` ending at `y = 438.95`, and on
+  `main` onto shifted `Deny` at `(75, 354)`); and per-feature `24 px` spot guards / single-last-choice
+  locks (replaced by `T-1944` and `T-1950`).
 - **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`487/487`) and
-  the Chromium + WebKit UX matrix (`navigation` with `tapWalk`, all six round-3 inputs + valid
-  neighbours, and 15-theme contrast sweep; `batch`, `hands`, `decision`, `proposal`, `start`,
-  `crown`, `terminal`, `chat`, `send-once`) across `phone`, `tablet`, and `desktop` passed (with
-  `chromium desktop start` reproduced identically on `main` `99e686fc` at `ux.test.js:1928`, where
-  `startFlow`'s `closeOverlay` lacks `476381a7`'s `dismissBoardBackdrop` wait). Named reruns:
-  `chromium phone navigation` reran twice during rebase adaptation (first after teaching `rect()`
-  `.need-rich > .need-open` for `B1a_320` and dropping redundant pre-`T-1944` `R2_hold_*`/`R2_hand_*`
-  duplicates, second after adding a `520 ms` pause before `R3_same_spot_repeat_trust`'s replacement
-  `req-tr-3` tap); `chromium desktop start` reran once alone and once on `main` (`99e686fc`) to
-  confirm the pre-existing `closeOverlay` failure.
+  the Chromium + WebKit UX matrix (`navigation` with `tapWalk` covering B1 at `scrollTop` 152 & 124,
+  B2 `Show less` at `(117, 331)` / `(75, 326)` / `(75, 354)` and `Pick?` `Yes` at `(100, 219)` →
+  long `q2`, real-touch `18 px` adjacent choices, scroll, keyboard, `500 ms` deliberate second taps,
+  all six round-3 inputs, and 15-theme contrast sweep; plus `hands`, `decision`, `send-once`, `chat`
+  on `phone` and `desktop`, `20/20` passed). Named reruns in the B1/B2 pass: `chromium phone
+  navigation` and `webkit phone navigation` reran twice while fixing test-harness setup in the new
+  `tapWalk` checks (first isolating B1 onto a fresh `393×851` touch context free of prior `A`/`B`
+  `.need-delivery` lines and matching collapsed `.code-more[aria-expanded="false"]`; second testing
+  `main`'s `(75, 354)` `Show less` coordinate via `+28 px` `#tickets` top padding at `393×851`
+  instead of `768×851` where the left sidebar covers `x = 75`), followed by a clean `20/20` pass.
