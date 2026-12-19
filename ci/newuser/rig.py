@@ -1,0 +1,803 @@
+#!/usr/bin/env python3
+"""The fresh-user rig: a stranger's terminal for new-user walks (T-1968).
+
+A walker drives mesimon through this as a brand-new user would: an empty
+HOME, the public install line, a small project repo, and one terminal of a
+fixed size. Every step lands in the run directory's run.jsonl with the screen
+as text and as a PNG, so a judge can replay the walk. ci/newuser/WALKER.md is
+the walker's brief; this file is the machinery and the walker never reads it.
+
+    rig start --variant mac|mac-nocommit|mac-codex-only|linux
+    rig keys <key or text>...      tmux key names (Enter, Escape, C-c, Up) or literal text
+    rig screen [--until RE]        wait for a stable screen; print it; save .txt/.ansi/.png
+    rig shell <cmd>                a second terminal tab: run, record the output
+    rig note|score|fail ...        the walker's own words, into run.jsonl
+    rig status                     the run's variant, paths and what is still alive
+    rig stop                       kill only this run's processes; keep its files
+
+The run is --run DIR, else $NEWUSER_RUN, else the newest run (runs/current).
+Runs live in $NEWUSER_RUNS (default ~/.local/state/mesimon-newuser/runs). The
+stranger's HOME is short, under /private/tmp/nu-<id>, because mesimon puts
+Unix sockets under it (a socket path has 104 bytes on macOS); the run
+directory links to it as `home`.
+
+What the Mac stranger has: launchd's PATH, Apple's /etc/zprofile, a ~/.zshrc
+holding only the line Claude Code's installer asks for (`export
+PATH="$HOME/.local/bin:$PATH"`), the variant's agent CLIs linked into
+~/.local/bin where their installers put them, and a git identity. mesimon
+reads the login shell's environment for agents (daemon/src/shellenv.rs), so
+a PATH given any other way never reaches them. No login and no agent config:
+Claude Code and Codex each ask to sign in.
+
+Not isolated: mesimon's runtime folder is /tmp/mesimon-<uid>, per user, not
+per HOME, so the stranger's board can see this user's own open boards
+(Setup's "Like another board" lists them). The rig never touches them; stop
+finds the run's processes by HOME=<its home> in their environment, and
+their descendants, and kills nothing else. linux runs in a container of
+the sandbox's host image (ci/sandbox.sh builds it) as a user `stranger`.
+"""
+import argparse
+import datetime as dt
+import html
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+VARIANTS = ("mac", "mac-nocommit", "mac-codex-only", "linux")
+DEFAULT_TOOLS = {"mac": ("claude",), "mac-nocommit": ("claude",),
+                 "mac-codex-only": ("codex",), "linux": ()}
+INSTALL_LINE = "curl -fsSL https://mesimon.dev/install.sh | sh"
+SITE_URL = "https://mesimon.dev/"
+README_URL = "https://raw.githubusercontent.com/amitozalvo/mesimon/main/README.md"
+LINUX_IMAGE = "mesimon-sandbox-host"
+PROJECT = "pantry"
+SHELLS = {"zsh", "-zsh", "bash", "-bash", "sh"}
+# Spinners animate for as long as an agent works; a screen whose only motion
+# is one is stable. Braille is mesimon's spinner (and Claude Code's).
+SPINNER = re.compile("[\u2800-\u28ff\u00b7\u2722\u2733\u2736\u273b\u273d\u2217]")
+TMUX_KEY = re.compile(
+    r"^(?:[CMS]-)*(?:Enter|Escape|Esc|Tab|BTab|Space|BSpace|Up|Down|Left|Right|Home|End|"
+    r"PageUp|PageDown|PgUp|PgDn|PPage|NPage|DC|IC|F(?:[1-9]|1[0-2]))$|^(?:[CM]-)+.$")
+ESC_GAP = 0.3
+ESC = re.compile(r"\x1b(?:\[([0-9;:?]*)([A-Za-z])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-B]|.)")
+
+
+def now_iso():
+    return dt.datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+# --- the stable-screen wait ---------------------------------------------------
+
+def normalize(text):
+    """The screen as stability judges it: spinners masked, trailing blanks dropped."""
+    return "\n".join(SPINNER.sub("~", line).rstrip() for line in text.split("\n")).rstrip("\n")
+
+
+def wait_stable(read, *, quiet=1.0, timeout=30.0, interval=0.1, until=None,
+                clock=time.monotonic, sleep=time.sleep):
+    """Poll read() until the screen settles; return (last read, how it settled).
+
+    "stable": the normalized screen held for `quiet` seconds. "cycling": it
+    still moves, but for 2 x `quiet` seconds only through shapes this wait
+    already saw (a lesson that alternates two lines). "timeout": neither by
+    `timeout`, and the last read still comes back, never an exception, so a
+    screen that never settles is still a step. With `until` (a compiled
+    regex) the screen must also match it to settle.
+    """
+    start = clock()
+    last, seen, since_change, since_new = None, set(), start, start
+    while True:
+        value = read()
+        shape = normalize(value)
+        t = clock()
+        if shape != last:
+            last, since_change = shape, t
+        if shape not in seen:
+            seen.add(shape)
+            since_new = t
+        if until is None or until.search(value):
+            if t - since_change >= quiet:
+                return value, "stable"
+            if len(seen) > 1 and t - since_new >= 2 * quiet:
+                return value, "cycling"
+        if t - start >= timeout:
+            return value, "timeout"
+        sleep(interval)
+
+
+# --- processes this run started -------------------------------------------------
+
+def ps_table():
+    """(pid, ppid, command, environment) of every process this user may read.
+
+    `ps -E` appends the environment to the command; the environment is what
+    it adds to plain `ps`'s command, so a HOME=... in a command's arguments
+    is never taken for one. macOS hides the environment of Apple's own
+    binaries (/bin/zsh, /bin/sleep): those are found as descendants.
+    """
+    def read(*flags):
+        out = subprocess.run(["ps", *flags, "-ww", "-axo", "pid=,ppid=,command="], capture_output=True,
+                             text=True, check=False).stdout
+        rows = {}
+        for line in out.splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                rows[int(parts[0])] = (int(parts[1]), parts[2] if len(parts) == 3 else "")
+        return rows
+    plain, full = read(), read("-E")
+    rows = []
+    for pid, (ppid, command) in plain.items():
+        with_env = full.get(pid, (ppid, command))[1]
+        env = with_env[len(command):] if with_env.startswith(command) else ""
+        rows.append((pid, ppid, command, env))
+    return rows
+
+
+def ancestors(rows, pid):
+    parent = {p: pp for p, pp, _, _ in rows}
+    seen = set()
+    while pid in parent and pid not in seen and pid > 1:
+        seen.add(pid)
+        pid = parent[pid]
+    return seen
+
+
+def pids_with_home(rows, home, me=None):
+    """Processes whose environment holds HOME=<home>, and all their descendants.
+
+    Only this run starts a process with that HOME, and what such a process
+    starts is the run's too. This process and its ancestors are never taken.
+    """
+    token = "HOME=" + str(home)
+    me = os.getpid() if me is None else me
+    spared = ancestors(rows, me) | {me}
+    found = {pid for pid, _, _, env in rows if token in env.split()}
+    children = {}
+    for pid, ppid, _, _ in rows:
+        children.setdefault(ppid, []).append(pid)
+    todo = list(found)
+    while todo:
+        for child in children.get(todo.pop(), []):
+            if child not in found:
+                found.add(child)
+                todo.append(child)
+    return sorted(found - spared)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # A zombie answers kill(0); it is gone for our purposes.
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                          text=True, check=False).stdout.strip()
+    return bool(stat) and not stat.startswith("Z")
+
+
+def terminate(pids, grace, clock=time.monotonic):
+    """SIGTERM, wait up to `grace`, SIGKILL what is left. Returns the killed ones."""
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    end = clock() + grace
+    while clock() < end and any(alive(p) for p in pids):
+        time.sleep(0.1)
+    killed = [p for p in pids if alive(p)]
+    for pid in killed:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    return killed
+
+
+def stop_home(home, table=ps_table, grace=5.0, rounds=4):
+    """Stop every process carrying this HOME: mesimon daemons first, then the rest.
+
+    Repeated, because a board client that outlives its daemon starts a new one:
+    the caller kills the run's own terminal (and the client in it) first.
+    """
+    report = {"daemons": [], "terminated": [], "sigkilled": []}
+    for _ in range(rounds):
+        rows = table()
+        found = [p for p in pids_with_home(rows, home) if alive(p)]
+        if not found:
+            break
+        commands = {pid: command for pid, _, command, _ in rows}
+        daemons = [p for p in found if re.search(r"mesimon\S*\s+daemon", commands[p])]
+        report["daemons"] += daemons
+        report["sigkilled"] += terminate(daemons, grace)
+        rest = [p for p in pids_with_home(table(), home) if alive(p)]
+        report["terminated"] += rest
+        report["sigkilled"] += terminate(rest, grace)
+    report["left"] = [p for p in pids_with_home(table(), home) if alive(p)]
+    return report
+
+
+# --- the PNG ------------------------------------------------------------------
+
+def xterm256(n):
+    base = ["#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
+            "#666666", "#d54e53", "#b9ca4a", "#e7c547", "#7aa6da", "#c397d8", "#70c0b1", "#eaeaea"]
+    if n < 16:
+        return base[n]
+    if n < 232:
+        n -= 16
+        steps = [0, 95, 135, 175, 215, 255]
+        return "#%02x%02x%02x" % (steps[n // 36], steps[n // 6 % 6], steps[n % 6])
+    g = 8 + (n - 232) * 10
+    return "#%02x%02x%02x" % (g, g, g)
+
+
+FG, BG = "#d4d4d4", "#1b1d21"
+
+
+def sgr(state, params):
+    codes = [p for p in re.split("[;:]", params)] if params else ["0"]
+    i = 0
+    while i < len(codes):
+        c = int(codes[i] or 0)
+        if c == 0:
+            state.clear()
+        elif c in (1, 2, 3, 4, 7, 8, 9):
+            state[{1: "b", 2: "dim", 3: "i", 4: "u", 7: "rev", 8: "hide", 9: "s"}[c]] = True
+        elif c in (21, 22, 23, 24, 27, 28, 29):
+            for k in {21: ("u",), 22: ("b", "dim"), 23: ("i",), 24: ("u",), 27: ("rev",),
+                      28: ("hide",), 29: ("s",)}[c]:
+                state.pop(k, None)
+        elif 30 <= c <= 37 or 90 <= c <= 97:
+            state["fg"] = xterm256(c - 30 if c < 90 else c - 82)
+        elif 40 <= c <= 47 or 100 <= c <= 107:
+            state["bg"] = xterm256(c - 40 if c < 100 else c - 92)
+        elif c in (39, 49):
+            state.pop("fg" if c == 39 else "bg", None)
+        elif c in (38, 48, 58):
+            key = {38: "fg", 48: "bg", 58: None}[c]
+            mode = codes[i + 1] if i + 1 < len(codes) else ""
+            if mode == "5" and i + 2 < len(codes):
+                if key:
+                    state[key] = xterm256(int(codes[i + 2] or 0))
+                i += 2
+            elif mode == "2" and i + 4 < len(codes):
+                rgb = [int(x or 0) for x in codes[i + 2:i + 5]]
+                if key:
+                    state[key] = "#%02x%02x%02x" % tuple(rgb)
+                i += 4
+        i += 1
+
+
+def ansi_to_html(lines, cursor=None):
+    """Rows of tmux capture-pane -e output as HTML spans, one div a row."""
+    rows = []
+    state = {}
+    for y, line in enumerate(lines):
+        out, col, pos = [], 0, 0
+        def emit(text):
+            nonlocal col
+            for ch in text:
+                fg, bg = state.get("fg", FG), state.get("bg", BG)
+                if state.get("rev"):
+                    fg, bg = bg, fg
+                css = [f"color:{fg}"]
+                if bg != BG:
+                    css.append(f"background:{bg}")
+                if state.get("b"):
+                    css.append("font-weight:bold")
+                if state.get("dim"):
+                    css.append("opacity:.6")
+                if state.get("i"):
+                    css.append("font-style:italic")
+                deco = [d for d, k in (("underline", "u"), ("line-through", "s")) if state.get(k)]
+                if deco:
+                    css.append("text-decoration:" + " ".join(deco))
+                if cursor == (col, y):
+                    css.append("outline:1px solid #e0e0e0;outline-offset:-1px")
+                glyph = " " if state.get("hide") else ch
+                out.append(f'<span style="{";".join(css)}">{html.escape(glyph)}</span>')
+                col += 1
+        for m in ESC.finditer(line):
+            emit(line[pos:m.start()])
+            if m.group(2) == "m":
+                sgr(state, m.group(1))
+            pos = m.end()
+        emit(line[pos:])
+        if cursor and cursor[1] == y and cursor[0] >= col:
+            out.append(" " * (cursor[0] - col))
+            out.append('<span style="outline:1px solid #e0e0e0;outline-offset:-1px"> </span>')
+        rows.append("<div>" + "".join(out) + "</div>")
+    return rows
+
+
+def chrome_binary():
+    if os.environ.get("NEWUSER_CHROME"):
+        return os.environ["NEWUSER_CHROME"]
+    cache = Path.home() / "Library/Caches/ms-playwright"
+    shells = sorted(cache.glob("chromium_headless_shell-*/chrome-headless-shell-*/chrome-headless-shell"),
+                    key=lambda p: int(re.sub(r"\D", "", p.parts[-3]) or 0))
+    if shells:
+        return str(shells[-1])
+    for app in ("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium"):
+        if os.path.exists(app):
+            return app
+    return shutil.which("chromium") or shutil.which("google-chrome")
+
+
+def render_png(lines, cols, rows, png, cursor=None, scratch=None):
+    """Draw the screen with headless Chromium. Returns the PNG path or None (and why)."""
+    chrome = chrome_binary()
+    if not chrome:
+        return None, "no headless Chromium (set NEWUSER_CHROME or install Playwright's)"
+    cell_w, cell_h, pad = 8.43, 16, 10
+    width, height = int(cols * cell_w + 2 * pad) + 4, rows * cell_h + 2 * pad
+    body = "".join(ansi_to_html(lines, cursor))
+    page = f"""<!doctype html><meta charset="utf-8"><style>
+html,body{{margin:0;background:{BG};}}
+#s{{padding:{pad}px;font:14px/{cell_h}px Menlo,"SF Mono",monospace;color:{FG};white-space:pre;}}
+#s div{{height:{cell_h}px;overflow:hidden;}}
+</style><div id="s">{body}</div>"""
+    scratch = Path(scratch or tempfile.mkdtemp())
+    scratch.mkdir(parents=True, exist_ok=True)
+    page_file = scratch / "screen.html"
+    page_file.write_text(page, encoding="utf-8")
+    cmd = [chrome, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+           "--force-device-scale-factor=1", f"--user-data-dir={scratch / 'profile'}",
+           f"--window-size={width},{height}", f"--screenshot={png}", page_file.as_uri()]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired:
+        return None, "headless Chromium timed out"
+    return (str(png), None) if Path(png).exists() else (None, "headless Chromium wrote no PNG")
+
+
+# --- the run ------------------------------------------------------------------
+
+def runs_root():
+    return Path(os.environ.get("NEWUSER_RUNS") or Path.home() / ".local/state/mesimon-newuser/runs")
+
+
+class Run:
+    def __init__(self, path):
+        self.dir = Path(path).resolve()
+        self.state_file = self.dir / "rig.json"
+        self.state = json.loads(self.state_file.read_text()) if self.state_file.exists() else {}
+
+    @classmethod
+    def find(cls, arg):
+        path = arg or os.environ.get("NEWUSER_RUN") or runs_root() / "current"
+        run = cls(path)
+        if not run.state:
+            sys.exit(f"rig: no run at {path} (rig start makes one; --run or NEWUSER_RUN names one)")
+        return run
+
+    def save(self):
+        self.state_file.write_text(json.dumps(self.state, indent=2) + "\n")
+
+    @property
+    def home(self):
+        return self.state["home"]
+
+    @property
+    def linux(self):
+        return self.state["variant"] == "linux"
+
+    def next_step(self):
+        self.state["step"] = self.state.get("step", 0) + 1
+        self.save()
+        return self.state["step"]
+
+    def log(self, record):
+        record = {"step": self.next_step(), "time": now_iso(), **record}
+        with open(self.dir / "run.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return record
+
+    def tmux(self, *args, check=True):
+        cmd = [self.state["tmux"], "-L", self.state["socket"], *args]
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        if check and r.returncode:
+            sys.exit(f"rig: tmux {' '.join(args)} failed: {r.stderr.strip()}")
+        return r.stdout
+
+    def env(self):
+        return dict(self.state["env"])
+
+    # --- the screen -----------------------------------------------------------
+
+    def capture(self, colour=False):
+        args = ["capture-pane", "-p", "-t", "walk"] + (["-e"] if colour else [])
+        return self.tmux(*args)
+
+    def pane(self, fmt):
+        return self.tmux("display-message", "-p", "-t", "walk", fmt).strip()
+
+    def shot(self, step, label, text_lines, ansi_lines, cursor=None):
+        """Save text, colour text and PNG for a step; return their paths."""
+        screens = self.dir / "screens"
+        screens.mkdir(exist_ok=True)
+        stem = f"{step:03d}-{label}"
+        txt, ansi = screens / f"{stem}.txt", screens / f"{stem}.ansi"
+        txt.write_text("\n".join(text_lines) + "\n", encoding="utf-8")
+        ansi.write_text("\n".join(ansi_lines) + "\n", encoding="utf-8")
+        cols, rows = self.state["size"]
+        png, why = render_png(ansi_lines, cols, max(rows, len(ansi_lines)), screens / f"{stem}.png",
+                              cursor, self.dir / ".chrome")
+        return {"screen_text": str(txt.relative_to(self.dir)), "screen_ansi": str(ansi.relative_to(self.dir)),
+                "png": str(Path(png).relative_to(self.dir)) if png else None,
+                **({"png_error": why} if why else {})}
+
+    def screen(self, quiet=1.0, timeout=30.0, until=None, label="screen"):
+        cols, rows = self.state["size"]
+        text, settled = wait_stable(self.capture, quiet=quiet, timeout=timeout,
+                                   until=re.compile(until) if until else None)
+        ansi = self.capture(colour=True)
+        cur = self.pane("#{cursor_x} #{cursor_y} #{cursor_flag}").split()
+        cursor = (int(cur[0]), int(cur[1])) if len(cur) == 3 and cur[2] == "1" else None
+        text_lines = (text.split("\n") + [""] * rows)[:rows]
+        ansi_lines = (ansi.split("\n") + [""] * rows)[:rows]
+        step = self.state.get("step", 0) + 1
+        files = self.shot(step, label, text_lines, ansi_lines, cursor)
+        rec = self.log({"cmd": "screen", "settled": settled, "until": until, **files})
+        return "\n".join(l.rstrip() for l in text_lines).rstrip("\n"), rec
+
+    def send_keys(self, keys, literal=False):
+        """Send each key; a lone Escape is given ESC_GAP before the next key.
+
+        A terminal app reads ESC and a byte close behind it as one Alt chord;
+        two rig calls 50 ms apart did exactly that. A person's fingers never do.
+        """
+        for key in keys:
+            wait = self.state.get("esc_at", 0) + ESC_GAP - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            if literal or not TMUX_KEY.match(key):
+                self.tmux("send-keys", "-t", "walk", "-l", key)
+            else:
+                self.tmux("send-keys", "-t", "walk", key)
+            self.state["esc_at"] = time.time() if not literal and key in ("Escape", "Esc") else 0
+        self.save()
+
+    def wait_prompt(self, timeout):
+        """Until the pane's shell is back at its prompt (no foreground child)."""
+        def read():
+            if self.linux:
+                lines = [l for l in self.capture().split("\n") if l.strip()]
+                return "prompt" if lines and lines[-1].rstrip().endswith("$") else self.capture()
+            return "prompt" if self.pane("#{pane_current_command}") in SHELLS else self.capture()
+        _, settled = wait_stable(read, quiet=1.0, timeout=timeout, until=re.compile("^prompt$"))
+        return settled == "stable"
+
+    # --- the second tab -------------------------------------------------------
+
+    def shell(self, command, timeout):
+        cwd = self.state.get("cwd") or self.home
+        if self.linux:
+            script = f"cd {shlex.quote(cwd)} 2>/dev/null; {command}\n__rc=$?; echo \"__RIG_CWD=$PWD\"; exit $__rc"
+            cmd = ["docker", "exec", "-u", "stranger", "-e", "LANG=C.UTF-8", "-e", "TERM=xterm-256color", self.state["container"],
+                   "bash", "-lc", script]
+            env = None
+        else:
+            script = f"cd {shlex.quote(cwd)} 2>/dev/null; {command}\n__rc=$?; echo \"__RIG_CWD=$PWD\"; exit $__rc"
+            cmd = ["/bin/zsh", "-l", "-i", "-c", script]  # what a terminal tab runs
+            env = self.env()
+        try:
+            r = subprocess.run(cmd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                               timeout=timeout)
+            out, code = r.stdout + r.stderr, r.returncode
+        except subprocess.TimeoutExpired as e:
+            out = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            out += f"\n[rig: no exit after {timeout}s; stopped]"
+            code = None
+        m = re.search(r"^__RIG_CWD=(.*)$", out, re.M)
+        if m:
+            self.state["cwd"] = m.group(1)
+            self.save()
+        out = re.sub(r"^__RIG_CWD=.*\n?", "", out, flags=re.M)
+        prompt = "stranger$ " if self.linux else "% "
+        lines = [prompt + command] + out.rstrip("\n").split("\n")
+        step = self.state.get("step", 0) + 1
+        # Shell output may carry its own SGR; the PNG reads it and drops other escapes.
+        files = self.shot(step, "shell", [ESC.sub("", l) for l in lines], lines)
+        self.log({"cmd": "shell", "command": command, "exit": code, "cwd": self.state.get("cwd"), **files})
+        return out, code
+
+
+# --- start ----------------------------------------------------------------------
+
+PANTRY = {
+    "README.md": "# pantry\n\nA tiny command-line list of what is in the kitchen.\n\n"
+                 "```sh\npython3 -m pantry add rice 2\npython3 -m pantry list\n```\n",
+    ".gitignore": "__pycache__/\n*.pyc\n.venv/\npantry.json\n",
+    "pyproject.toml": "[project]\nname = \"pantry\"\nversion = \"0.1.0\"\nrequires-python = \">=3.9\"\n",
+    "pantry/__init__.py": "\"\"\"What is in the kitchen.\"\"\"\n",
+    "pantry/__main__.py": (
+        "import json\nimport sys\nfrom pathlib import Path\n\nSTORE = Path(\"pantry.json\")\n\n\n"
+        "def load():\n    return json.loads(STORE.read_text()) if STORE.exists() else {}\n\n\n"
+        "def main(argv):\n    items = load()\n    if argv[:1] == [\"add\"] and len(argv) == 3:\n"
+        "        items[argv[1]] = items.get(argv[1], 0) + int(argv[2])\n"
+        "        STORE.write_text(json.dumps(items, indent=2))\n"
+        "    elif argv[:1] == [\"list\"]:\n        for name, count in sorted(items.items()):\n"
+        "            print(f\"{name}: {count}\")\n    else:\n"
+        "        print(\"usage: pantry add <item> <count> | pantry list\")\n        return 2\n    return 0\n\n\n"
+        "if __name__ == \"__main__\":\n    sys.exit(main(sys.argv[1:]))\n"),
+    "tests/test_pantry.py": (
+        "from pantry.__main__ import main\n\n\n"
+        "def test_usage(capsys):\n    assert main([]) == 2\n    assert \"usage\" in capsys.readouterr().out\n"),
+}
+IDENTITY = ("Sam Stranger", "sam@stranger.invalid")
+
+
+def write_project(where):
+    for rel, text in PANTRY.items():
+        f = where / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+
+
+def fetch_text(url):
+    r = subprocess.run(["curl", "-fsSL", "--max-time", "20", url], capture_output=True, check=False)
+    return r.stdout.decode(errors="replace") if r.returncode == 0 else None
+
+
+def html_to_text(page):
+    page = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", page)
+    page = re.sub(r"(?i)<br\s*/?>|</(p|div|h[1-6]|li|pre|section|tr)>", "\n", page)
+    page = re.sub(r"(?i)<a [^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", r"\2 [\1]", page)
+    text = html.unescape(re.sub(r"<[^>]+>", "", page))
+    return re.sub(r"\n\s*\n+", "\n\n", "\n".join(l.strip() for l in text.splitlines())).strip() + "\n"
+
+
+def stranger_env(home, tmp):
+    user = os.environ.get("USER") or os.getlogin()
+    return {
+        "HOME": str(home), "USER": user, "LOGNAME": user, "SHELL": "/bin/zsh",
+        "TERM": "xterm-256color", "COLORTERM": "truecolor", "LANG": "en_US.UTF-8",
+        "TMPDIR": str(tmp) + "/",
+        # What launchd hands a terminal; /etc/zprofile and ~/.zshrc build the rest.
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    }
+
+
+def cmd_start(args):
+    variant = args.variant
+    rid = f"{variant}-{dt.datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}"
+    run_dir = runs_root() / rid
+    run_dir.mkdir(parents=True)
+    short = Path(f"/private/tmp/nu-{secrets.token_hex(3)}")
+    # The agent CLIs sit where their own installers put them (Claude Code's
+    # native installer and Codex's standalone one both use ~/.local/bin), and
+    # ~/.zshrc holds the one line Claude Code's installer asks for. Nothing of
+    # mesimon's, no login, no agent config.
+    home, tmp = short / "home", short / "tmp"
+    tools = home / ".local" / "bin"
+    for d in (home, tmp) + ((tools,) if variant != "linux" else ()):
+        d.mkdir(parents=True)
+    (run_dir / "home").symlink_to(home)
+    cols, rows = (int(x) for x in args.size.split("x"))
+    tools_wanted = tuple(t for t in (args.tools.split(",") if args.tools is not None else DEFAULT_TOOLS[variant]) if t)
+    for tool in tools_wanted:
+        real = shutil.which(tool)
+        if not real:
+            sys.exit(f"rig: {tool} is not on this machine's PATH, so the stranger cannot have it")
+        (tools / tool).symlink_to(os.path.realpath(real))
+    tmux = shutil.which("tmux")
+    if not tmux:
+        sys.exit("rig: tmux is not on PATH (the stranger's terminal is a private tmux server)")
+    if variant != "linux":
+        (home / ".zshrc").write_text('export PATH="$HOME/.local/bin:$PATH"\n')
+    env = stranger_env(home, tmp)
+    state = {"variant": variant, "id": rid, "home": str(home), "short": str(short), "tmp": str(tmp),
+             "tools": list(tools_wanted), "size": [cols, rows], "socket": f"mesimon-newuser-{rid}",
+             "tmux": tmux, "env": env, "step": 0, "cwd": str(home), "started": now_iso()}
+    run = Run(run_dir)
+    run.state = state
+
+    # What a stranger has besides the terminal: the site and the README.
+    (run_dir / "stranger").mkdir()
+    site = fetch_text(SITE_URL)
+    (run_dir / "stranger" / "mesimon.dev.txt").write_text(html_to_text(site) if site else "(mesimon.dev did not load)\n")
+    readme = fetch_text(README_URL)
+    (run_dir / "stranger" / "README.md").write_text(readme or "(the public README did not load)\n")
+
+    if variant == "linux":
+        if subprocess.run(["docker", "info"], capture_output=True).returncode:
+            sys.exit("rig: Docker is not running. The linux variant needs Docker Desktop up; "
+                     "the rig never opens it.")
+        if subprocess.run(["docker", "image", "inspect", LINUX_IMAGE], capture_output=True).returncode:
+            sys.exit(f"rig: no {LINUX_IMAGE} image; build it with "
+                     f"docker build -t {LINUX_IMAGE} -f ci/sandbox/host.Dockerfile ci/sandbox")
+        name = f"mesimon-newuser-{rid}"
+        subprocess.run(["docker", "run", "-d", "--init", "--name", name, "--label", f"mesimon-newuser={rid}",
+                        "--entrypoint", "sleep", LINUX_IMAGE, "infinity"], check=True, capture_output=True)
+        state["container"] = name
+        # A person, not root: the image's root carries the sandbox's git identity.
+        subprocess.run(["docker", "exec", name, "useradd", "-m", "-s", "/bin/bash", "stranger"],
+                       check=True, capture_output=True)
+        state["cwd"] = "/home/stranger"
+        pane = [shutil.which("docker"), "exec", "-it", "-u", "stranger", "-w", "/home/stranger", "-e", "TERM=xterm-256color",
+                "-e", "COLORTERM=truecolor", "-e", "LANG=C.UTF-8", "-e", "SHELL=/bin/bash", name, "bash", "-l"]
+    else:
+        pane = ["env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "TERM_PROGRAM", "-u", "TERM_PROGRAM_VERSION",
+                "TERM=xterm-256color", "/bin/zsh", "-l"]
+    run.save()
+    conf = run_dir / "tmux.conf"
+    conf.write_text("set -g status off\nset -g escape-time 10\nset -g window-size manual\n"
+                    "set -g history-limit 10000\nset -g default-terminal xterm-256color\n")
+    # The terminal's own environment: the stranger's on a Mac. On linux the
+    # stranger is inside the container and the terminal is this machine's
+    # docker client, which needs this user's HOME (~/.docker) and PATH.
+    outer = env if variant != "linux" else {
+        k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG") if k in os.environ}
+    outer = {**outer, "TERM": "xterm-256color"}
+    subprocess.run(["env", "-i", *(f"{k}={v}" for k, v in outer.items()), tmux, "-L", state["socket"], "-f", str(conf),
+                    "new-session", "-d", "-s", "walk", "-c", str(home), "-x", str(cols), "-y", str(rows), shlex.join(pane)],
+                   check=True)
+    run.log({"cmd": "start", "variant": variant, "tools": list(tools_wanted), "home": str(home),
+             "size": [cols, rows], "socket": state["socket"], "container": state.get("container")})
+    if not run.wait_prompt(30):
+        print("rig: the stranger's shell did not reach a prompt in 30 s", file=sys.stderr)
+    run.screen(label="terminal")
+
+    # Agents commit; a developer with a repo has a git identity and nothing else of ours.
+    git_id = f"git config --global user.name {shlex.quote(IDENTITY[0])} && " \
+             f"git config --global user.email {IDENTITY[1]}"
+    if variant == "linux":
+        subprocess.run(["docker", "exec", "-u", "stranger", state["container"], "bash", "-c", git_id], check=True)
+    else:
+        subprocess.run(["/bin/sh", "-c", git_id], env=env, check=True)
+
+    if not args.no_install:
+        run.send_keys([INSTALL_LINE, "Enter"])
+        run.log({"cmd": "keys", "keys": [INSTALL_LINE, "Enter"], "by": "rig"})
+        if not run.wait_prompt(300):
+            print("rig: install.sh did not return to the prompt in 5 min", file=sys.stderr)
+        run.screen(label="install")
+
+    make_repo(run, variant)
+    runs_root().joinpath("current").unlink(missing_ok=True)
+    runs_root().joinpath("current").symlink_to(run_dir)
+    print(f"run  {run_dir}")
+    print(f"home {home}")
+    print(f"repo {state['repo']}{'' if variant != 'mac-nocommit' else '  (no commits)'}")
+    print(f"next rig keys 'cd {state['repo_shown']}' Enter ; rig screen")
+
+
+def make_repo(run, variant):
+    commit = variant != "mac-nocommit"
+    steps = "git init -q && git add -A" + (" && git commit -qm 'Start pantry'" if commit else "")
+    if variant == "linux":
+        with tempfile.TemporaryDirectory() as t:
+            write_project(Path(t) / PROJECT)
+            ctr = run.state["container"]
+            subprocess.run(["docker", "exec", "-u", "stranger", ctr, "mkdir", "-p", "/home/stranger/code"], check=True)
+            subprocess.run(["docker", "cp", f"{t}/{PROJECT}", f"{ctr}:/home/stranger/code/{PROJECT}"], check=True,
+                           capture_output=True)
+            subprocess.run(["docker", "exec", ctr, "chown", "-R", "stranger:stranger", "/home/stranger/code"], check=True)
+            subprocess.run(["docker", "exec", "-u", "stranger", "-w", f"/home/stranger/code/{PROJECT}", ctr,
+                            "bash", "-c", steps], check=True)
+        repo = f"/home/stranger/code/{PROJECT}"
+    else:
+        where = Path(run.home) / "code" / PROJECT
+        write_project(where)
+        subprocess.run(["/bin/sh", "-c", steps], cwd=where, env=run.env(), check=True)
+        repo = str(where)
+    run.state["repo"] = repo
+    run.state["repo_shown"] = f"~/code/{PROJECT}"
+    run.save()
+    run.log({"cmd": "repo", "path": repo, "commits": 1 if commit else 0, "by": "rig"})
+
+
+# --- stop -----------------------------------------------------------------------
+
+def cmd_stop(args):
+    run = Run.find(args.run)
+    report = {"tmux": False, "container": None}
+    if run.linux and run.state.get("container"):
+        name = run.state["container"]
+        label = subprocess.run(["docker", "inspect", "-f", "{{index .Config.Labels \"mesimon-newuser\"}}", name],
+                               capture_output=True, text=True).stdout.strip()
+        if label == run.state["id"]:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            report["container"] = name
+    # The terminal first: the board client in it would start a new daemon.
+    report["tmux"] = subprocess.run([run.state["tmux"], "-L", run.state["socket"], "kill-server"],
+                                    capture_output=True).returncode == 0
+    report.update(stop_home(run.home))
+    # tmux leaves its socket file behind a killed server.
+    sock = Path(f"/private/tmp/tmux-{os.getuid()}") / run.state["socket"]
+    if sock.exists() and subprocess.run([run.state["tmux"], "-S", str(sock), "ls"],
+                                        capture_output=True).returncode:
+        sock.unlink()
+    run.state["stopped"] = now_iso()
+    run.save()
+    run.log({"cmd": "stop", **report})
+    print(json.dumps(report))
+    print(f"kept {run.dir}")
+
+
+def cmd_status(args):
+    run = Run.find(args.run)
+    alive_pids = [p for p in pids_with_home(ps_table(), run.home) if alive(p)]
+    print(json.dumps({"run": str(run.dir), "variant": run.state["variant"], "home": run.home,
+                      "repo": run.state.get("repo"), "step": run.state.get("step"),
+                      "stopped": run.state.get("stopped"), "processes": alive_pids,
+                      "container": run.state.get("container")}, indent=2))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="rig", description=__doc__.split("\n\n")[0])
+    p.add_argument("--run", help="the run directory (default $NEWUSER_RUN, else the newest)")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("start")
+    s.add_argument("--variant", choices=VARIANTS, required=True)
+    s.add_argument("--size", default="160x48")
+    s.add_argument("--tools", help="comma list of agent CLIs on the stranger's PATH (default per variant)")
+    s.add_argument("--no-install", action="store_true", help="skip the install line (the walker types it)")
+    k = sub.add_parser("keys")
+    k.add_argument("--literal", action="store_true", help="send every argument as text")
+    k.add_argument("keys", nargs="+")
+    sc = sub.add_parser("screen")
+    sc.add_argument("--quiet", type=float, default=1.0, help="seconds the screen must hold still")
+    sc.add_argument("--timeout", type=float, default=30.0)
+    sc.add_argument("--until", help="also wait for this regex on the screen")
+    sh = sub.add_parser("shell")
+    sh.add_argument("--timeout", type=float, default=120.0)
+    sh.add_argument("command", nargs="+")
+    n = sub.add_parser("note")
+    n.add_argument("text", nargs="+")
+    sco = sub.add_parser("score")
+    sco.add_argument("confusion", type=int, choices=range(1, 6))
+    sco.add_argument("reason", nargs="+")
+    f = sub.add_parser("fail")
+    f.add_argument("--kind", choices=("stuck", "guessed", "read"), default="stuck")
+    f.add_argument("reason", nargs="+")
+    sub.add_parser("status")
+    sub.add_parser("stop")
+    a = p.parse_args(argv)
+
+    if a.cmd == "start":
+        return cmd_start(a)
+    if a.cmd == "stop":
+        return cmd_stop(a)
+    if a.cmd == "status":
+        return cmd_status(a)
+    run = Run.find(a.run)
+    if run.state.get("stopped") and a.cmd in ("keys", "screen", "shell"):
+        sys.exit(f"rig: this run was stopped at {run.state['stopped']}")
+    if a.cmd == "keys":
+        run.send_keys(a.keys, a.literal)
+        run.log({"cmd": "keys", "keys": a.keys, "literal": a.literal})
+    elif a.cmd == "screen":
+        text, rec = run.screen(a.quiet, a.timeout, a.until)
+        print(text)
+        print(f"\n[step {rec['step']} · {rec['settled']} · "
+              f"{rec['png'] or rec.get('png_error')}]")
+    elif a.cmd == "shell":
+        command = " ".join(a.command)
+        out, code = run.shell(command, a.timeout)
+        print(out.rstrip("\n"))
+        print(f"\n[exit {code}]")
+    elif a.cmd == "note":
+        run.log({"cmd": "note", "text": " ".join(a.text)})
+    elif a.cmd == "score":
+        run.log({"cmd": "score", "confusion": a.confusion, "reason": " ".join(a.reason)})
+    elif a.cmd == "fail":
+        run.log({"cmd": "fail", "kind": a.kind, "reason": " ".join(a.reason)})
+
+
+if __name__ == "__main__":
+    main()

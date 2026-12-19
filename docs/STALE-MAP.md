@@ -66303,3 +66303,37 @@ paste for display and recovery. Folding whitespace would still leave a space
 where the tab disappeared. Ignoring all whitespace would also match different
 words or line breaks. Internal spaces and LF stay exact. T-1703’s byte boundary
 and one row per send still apply, including to repeated identical pastes.
+
+## A fresh-user rig for new-user walks (T-1968, 2026-12-19, story T-1085 item A1)
+
+`ci/newuser/rig` (`rig.py`, tests in `rig_test.py`, the walker's brief in `WALKER.md`) gives a
+walker agent a stranger's terminal: an empty HOME under `/private/tmp/nu-<id>` (short, because
+mesimon puts sockets under it), the public `curl … mesimon.dev/install.sh | sh` typed into a
+private tmux server (`-L mesimon-newuser-<run>`, 160×48), and a `pantry` repo. `screen` saves
+text, colour text and a PNG for each step; `run.jsonl` records every step and the walker's
+`note`/`score`/`fail`. Variants `mac`, `mac-nocommit`, `mac-codex-only` and `linux` (the sandbox
+host image, as a user `stranger`). No product change.
+
+- **PNG**: no TUI frame renderer existed (the walk PNGs in `ci/demo/captures` are browser
+  shots), so the rig turns `capture-pane -e` into HTML and screenshots it with Playwright's
+  `chrome-headless-shell` from `~/Library/Caches/ms-playwright` (`NEWUSER_CHROME` overrides).
+- **PATH reaches agents only through the shell's startup files.** The first walk gave the
+  stranger PATH in the environment, and the agent died in 35 ms ("FAILED · it left no
+  transcript"): the daemon runs `zsh -l -i` from a clean base (`daemon/src/shellenv.rs`) and
+  hands that PATH to its tmux. The stranger now has launchd's PATH, a `~/.zshrc` with only the
+  line Claude Code's installer asks for, and the agent CLIs linked into `~/.local/bin`.
+- **Finding the run's processes**: by `HOME=<its home>` in the environment plus descendants,
+  never the rig or its ancestors. `ps -E` appends the environment to the command, so the
+  environment is what it adds to plain `ps` (a `HOME=` in a command's arguments killed my own
+  shell in a first cut). macOS hides the environment of Apple's binaries (`/bin/zsh`,
+  `/bin/sleep`), which are found as descendants.
+- **Stop order**: the rig's own terminal first, then daemons, then the rest, in rounds: a
+  board client that outlived its daemon started a new one.
+- **The stable wait** masks braille and Claude's star spinners and calls a screen that only
+  repeats shapes it already showed `cycling` (the first-session lesson alternates two lines).
+- **Escape needs a gap**: two rig calls 50 ms apart reached the board as an Alt chord and
+  opened Settings and the tour. `send_keys` waits 300 ms after an Escape.
+- **Not isolated**: `/tmp/mesimon-<uid>` is per user, so a Mac stranger's Setup offers "Like
+  another board" with the person's own boards. WALKER.md forbids choosing it.
+- Walks on beta.29: Claude Code and Codex both ask to sign in from the empty HOME (no keychain
+  sign-in was picked up), so the `mac` smoke walk stopped at Claude's login screen.

@@ -1,0 +1,3 @@
+#!/bin/sh
+# The fresh-user rig (see rig.py's docstring; walkers read WALKER.md, not this).
+exec python3 -B "$(dirname "$0")/rig.py" "$@"
