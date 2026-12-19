@@ -50,18 +50,23 @@ those four lines to 1280 and 640 in the commit that replaces the file, and rewri
 
 The launch copy was written against the pictures the repository has today, and every current
 picture path still works. These are the pictures to record. Until each exists, the copy uses the
-one named in the last column.
+one named in the last column. No picture has a caption: each has to read on its own, and its alt
+text says only what is on screen.
+
+The hero clip, `assets/demo.gif`, was recorded again on 2026-12-20 on a board with no REVIEW
+column: an agent is started from a card, its card lights with a question that is answered on
+the card, and the finished card is moved to DONE by hand. It shows no diff and no merge, and
+both agents on it are the same kind.
 
 | # | Picture | Used in | What it must show | In its place today |
 |---|---|---|---|---|
-| 1 | Hero clip, about 30 s | README first screen, site hero | A board with five or six tickets. `o`, a title typed, `shift+enter`. The card spins. A second card lights. `enter` opens its ticket page and the waiting request is answered there. Back on the board, the first card moves to REVIEW. `v` shows its diff, then `m` and `m` merge it and the card moves to DONE. Cards on at least two different agents. | `assets/demo.gif`, which stops before the merge. Its caption says what it shows. |
-| 2 | Preview picture, still, 1280×640 | GitHub social preview, `site/og.png` | See Social preview above. | `site/og.png` at 1132×590 on the site; nothing on GitHub. |
-| 3 | Crown clip, about 15 s | README tour, site crown section, `docs/USING.md` | `ctrl-o` on a ticket. Its agent files two tickets, tags one and starts an agent on another, with the lightning from the crowned card to each card it touches. | `assets/demo/crown.gif`. |
-| 4 | Ticket page clip, about 12 s, new file `assets/demo/agent-page.gif` | README tour | `enter` on a card opens the page with the agent's live screen and conversation. `shift+enter`, a line typed and sent. `enter` on the agent steps into its terminal, `ctrl-]` steps out. A real agent. | `assets/demo/agent.gif`, recorded with **Enter on a card** set to **agent**. Its caption says so. When this clip exists, change the README's picture and drop that caption. |
-| 5 | Merging still, new file `assets/demo/merge.png` | README tour, under **Merging** | A board in pull request mode: the top row reading `∙ pull requests`, and cards with one open pull request and its running pipeline, one green, one merged. | No picture. The paragraph stands alone. |
-| 6 | Cost still, optional | Site, What it does | Cards showing cost in their corners after `$`. | No picture. |
-| 7 | Phone, Inbox: re-shoot `assets/demo/remote.png` | README tour, site, Remote Control page | The Inbox with a permission on a card, Deny and Approve once under it, and two working agents below, one of them Codex or agy. | The current `remote.png`, which shows this with Claude Code tickets only. |
-| 8 | Phone, conversation: re-shoot `assets/demo/remote-conversation.png` | Remote Control page | A ticket's chat with a raised hand above the composer. | The current `remote-conversation.png`, which predates hands on the phone. |
+| 1 | Preview picture, still, 1280×640 | GitHub social preview, `site/og.png` | See Social preview above. | `site/og.png` at 1132×590 on the site; nothing on GitHub. |
+| 2 | Crown clip, about 15 s | README tour, site crown section, `docs/USING.md` | `ctrl-o` on a ticket. Its agent files two tickets, tags one and starts an agent on another, with the lightning from the crowned card to each card it touches. | `assets/demo/crown.gif`. |
+| 3 | Ticket page clip, about 12 s, new file `assets/demo/agent-page.gif` | README tour | `enter` on a card opens the page with the agent's live screen and conversation. `shift+enter`, a line typed and sent. `enter` on the agent steps into its terminal, `ctrl-]` steps out. A real agent. | `assets/demo/agent.gif`, recorded with **Enter on a card** set to **agent**. The paragraph above it names that setting. When this clip exists, change the README's picture and drop that sentence. |
+| 4 | Merging still, new file `assets/demo/merge.png` | README tour, under **Merging** | A board in pull request mode: the top row reading `∙ pull requests`, and cards with one open pull request and its running pipeline, one green, one merged. | No picture. The paragraph stands alone. |
+| 5 | Cost still, optional | Site, What it does | Cards showing cost in their corners after `$`. | No picture. |
+| 6 | Phone, Inbox: re-shoot `assets/demo/remote.png` | README tour, site, Remote Control page | The Inbox with a permission on a card, Deny and Approve once under it, and two working agents below, one of them Codex or agy. | The current `remote.png`, which shows this with Claude Code tickets only. |
+| 7 | Phone, conversation: re-shoot `assets/demo/remote-conversation.png` | Remote Control page | A ticket's chat with a raised hand above the composer. | The current `remote-conversation.png`, which predates hands on the phone. |
 
 A new site picture also needs a line in `ci/site.sh`, which copies each picture into the build
 and fails on a page that names a file the build does not have.

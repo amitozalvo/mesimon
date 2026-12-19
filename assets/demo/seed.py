@@ -42,6 +42,14 @@ TICKETS = [
     ("DONE", "Set up CI", None, "Run the tests on every push."),
 ]
 
+# demo.tape: a board with no REVIEW column (`three_columns`), so the card
+# the take works stays in IN PROGRESS from its agent's first step to its
+# last, and the person moves it to DONE by hand. The bug that waited in
+# REVIEW on the other boards is done here.
+DEMO_BOARD = [
+    (c if c != "REVIEW" else "DONE", t, g, d) for c, t, g, d in TICKETS
+]
+
 # search.tape: a TODO column longer than the screen, so the ticket the tape
 # looks for, the last one, starts below the fold. `csv` narrows the picker
 # 15, 9, 4, 1 as it is typed; a new title must keep that true.
@@ -174,7 +182,7 @@ PRS = {
 PR_URL = "https://github.com/demo/shortlink/pull/{}"
 
 # agent.tape steps into BUSY's agent, so it needs no board of its own.
-BOARDS = {"demo": TICKETS, "agent": TICKETS, "search": SEARCH,
+BOARDS = {"demo": DEMO_BOARD, "agent": TICKETS, "search": SEARCH,
           "crown": CROWN_BOARD, "ticket-page": PAGE_BOARD, "reddit": REDDIT_BOARD,
           "prs": PRS_BOARD}
 # The ticket whose agent is already at work, where it is not BUSY.
@@ -242,6 +250,8 @@ def board(repo, tape="demo", start=True):
            "workspace": "worktree", "agent_tools": "full"})
     if prs:
         columns(w)
+    if tape == "demo":
+        three_columns(w)
     if tape == "reddit":
         # DONE reclaims nothing: a person's worker stays in its worktree
         # after the merge, and the card would say the worktree is kept.
@@ -259,7 +269,7 @@ def board(repo, tape="demo", start=True):
         # (daemon/src/movegate.rs): an IN PROGRESS card comes by way of
         # REVIEW, so no crown's move of it reverses the seed's. No take's
         # crown moves one since T-1134; the detour stays harmless.
-        if column == "IN PROGRESS":
+        if column == "IN PROGRESS" and tape != "demo":
             w.ask({"cmd": "move_ticket", "id": made["id"], "column": "REVIEW"})
         if column != "TODO":
             w.ask({"cmd": "move_ticket", "id": made["id"], "column": column})
@@ -323,6 +333,24 @@ def columns(w):
         s = {**settings[name], **change}
         s = {k: v for k, v in s.items() if v is not None}
         w.ask({"cmd": "set_column_settings", "name": name, "settings": s})
+
+
+def three_columns(w):
+    """The demo's board: TODO, IN PROGRESS and DONE. A turn's end moves
+    nothing out of IN PROGRESS, so a card stays put while its agent asks and
+    carries on. DONE takes a card a person moves there before its branch is
+    merged, and reclaims nothing, so the card keeps its agent's last words
+    and not an eviction line. Each is a setting of the column, as Settings
+    offers it."""
+    settings = column_settings(w)
+    for name, change in [
+        ("IN PROGRESS", {"on_done": None}),
+        ("DONE", {"requires_merge": False, "reclaim": False, "free_worktree": False}),
+    ]:
+        s = {**settings[name], **change}
+        s = {k: v for k, v in s.items() if v is not None}
+        w.ask({"cmd": "set_column_settings", "name": name, "settings": s})
+    w.ask({"cmd": "delete_column", "name": "REVIEW"})
 
 
 def column_settings(w):

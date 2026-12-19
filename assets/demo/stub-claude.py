@@ -317,8 +317,20 @@ class Board:
 
 
 def raise_hand(reason):
+    """Raise this session's hand, and return the hand's id."""
     board = Board()
-    board.call("raise_hand", reason=reason)
+    receipt = board.call("raise_hand", reason=reason)
+    board.close()
+    if isinstance(receipt, dict):
+        return receipt["id"]
+    return re.search(r"[0-9A-HJKMNP-TV-Z]{26}", receipt).group(0)
+
+
+def lower_hand(hand):
+    """Withdraw a hand the person answered with a plain prompt: a hand stays
+    across turns until the person lowers it or its session withdraws it."""
+    board = Board()
+    board.call("lower_hand", id=hand)
     board.close()
 
 
@@ -355,10 +367,13 @@ def demo(first):
     paced(SLUGS, "IN PROGRESS", [("Edit", "Cover --json in the tests"),
                                  ("Bash", "Run the stats tests")])
     text(f"--json works. {QUESTION} They are hidden from the table today.", last=True)
-    raise_hand(QUESTION)
+    hand = raise_hand(QUESTION)
     hook("Stop", stop_hook_active=False)
 
+    # The person answers with a prompt from the card (Shift+Enter), which
+    # picks no hand: the question is settled, so this session withdraws it.
     submitted(PANE.wait())
+    lower_hand(hand)
     tool("Edit", "Add an expired field", file_path=os.path.join(CWD, "stats.py"))
     write_json_flag(expired=True)
     tool("Bash", "Run the stats tests", command="python3 -m pytest -q")

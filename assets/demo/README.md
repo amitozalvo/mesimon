@@ -5,7 +5,7 @@ after a change it shows:
 
 ```sh
 cargo build --release -p mesimon
-assets/demo/record.sh              # ../demo.gif, about 40 seconds
+assets/demo/record.sh              # ../demo.gif, about 27 seconds
 MESIMON_DEMO_KEY_FILE=~/.config/mesimon-demo.key \
   assets/demo/record.sh agent      # agent.gif, the real claude, about 12 seconds
 assets/demo/record.sh search       # search.gif, about 8 seconds
@@ -17,7 +17,9 @@ assets/demo/record.sh prs          # prs.mp4 and prs.gif, about 60 seconds, not 
 
 `MESIMON=target/debug/mesimon` in front of a line records with the debug build instead.
 
-This needs [VHS](https://github.com/charmbracelet/vhs) (`brew install vhs`), python3 and tmux.
+This needs [VHS](https://github.com/charmbracelet/vhs) (`brew install vhs`), python3 and tmux,
+and the JetBrains Mono font the tapes name (`brew install --cask font-jetbrains-mono`): without
+it VHS draws the board in Menlo, with cells of another size.
 The argument names a tape in this directory; the tape's `Output` line says where its GIF goes.
 
 The two Remote Control pictures, `remote.png` (the Inbox with a permission on its card)
@@ -63,7 +65,9 @@ What each file does:
 - **`seed.py`** creates the tickets over the daemon's socket, using the same wire protocol as
   the TUI. It answers Setup first, as one person on one repository would, and files each
   ticket in TODO, then moves it where the tape wants it. `BOARDS` holds one ticket list per
-  tape. It also starts the agent that is already at
+  tape. The demo's board has no REVIEW column (`three_columns`): a turn's end moves nothing
+  out of IN PROGRESS, and DONE takes a card moved there by hand before its branch is merged
+  and reclaims nothing. Each is a column setting. It also starts the agent that is already at
   work when the recording opens, on the ticket `AT_WORK` names for the tape, and marks the
   first step into an agent as practised, so the practice screen does not open in a take. For
   `ticket-page` it then runs a second agent that writes a note on its ticket and stops, and puts
@@ -79,7 +83,8 @@ What each file does:
 - **`stub-claude.py`** stands in for `claude` through `MESIMON_CLAUDE_BIN`. The daemon launches
   it with claude's own argv and pastes the prompt into its pane. It reports back the way claude
   does: through the hook commands in its settings file, and through the `mesimon mcp` shim for
-  the board tools (`raise_hand` in the demo; `create_ticket`, `tag_ticket` and
+  the board tools (`raise_hand` in the demo, and `lower_hand` once the person has answered with
+  a prompt from the card, which picks no hand; `create_ticket`, `tag_ticket` and
   `start_agent` once crowned in the crown clip; `write_note` in the ticket-page clip;
   `ask_agent` and `sleep_agent` when a crown answers a wake in the Reddit clips). It writes
   a transcript, and the ticket page's preview reads it. Its pane has a prompt line that takes
@@ -104,10 +109,11 @@ What each file does:
   off. The shim answers the query and delivers the tape's `Alt+Enter` as the kitty report for
   Shift+Enter. Every other byte passes through unchanged. It also makes the `DEMO_GO` file as
   the take opens, which the `prs` take's workers and forge clocks wait for.
-- **`demo.tape`** is the README's main take, all of it on the board: start an agent, answer it
-  with Shift+Enter on its lit card, and its card ticks in REVIEW when its turn ends. It merges
-  nothing (the merge train gets a clip of its own), so for this tape the worktree flags wait out
-  the take and the header's auto-merge offer never shows.
+- **`demo.tape`** is the README's main take, all of it on the board, and the board has no
+  REVIEW column: start an agent, answer it with Shift+Enter on its lit card, its card ticks
+  where it is when its turn ends, and `L` moves it to DONE. The card changes column twice, once
+  when its agent starts and once under `L`. It merges nothing, so for this tape the worktree
+  flags wait out the take and the header's auto-merge offer never shows.
   Wherever the agent's timing matters, the tape waits for the screen to change instead of
   sleeping for a fixed time.
 - **`agent.tape`** is the tour's first clip: `enter` on a working agent's card steps into the

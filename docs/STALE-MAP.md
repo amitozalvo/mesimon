@@ -67751,7 +67751,35 @@ Refuted, and why:
   does: on in Unstable, off in Stable (`core/src/team.rs`). No price is promised for it.
 - **"Used every day"** and anything about who maintains mesimon: out. The copyright line stays.
 - **New pictures.** `assets/demo/agent-page.gif` and `merge.png` do not exist, so the README
-  keeps `agent.gif` with a caption saying how it was recorded and Merging has no picture. Both
-  pages keep `og.png` at 1132×590.
+  keeps `agent.gif` and Merging has no picture. Both pages keep `og.png` at 1132×590.
 - **Not changed**: `AGENTS.md`'s "Paid relay internals and weaknesses" (a contract line, left
   for its own decision) and `docs/REMOTE-CONTROL.md` (compiled into help; its own pass).
+
+## No captions under the pictures, and a hero clip with no REVIEW column (T-1969, 2026-12-20)
+
+The person, on the preview: "the text explaining the video leaks how it was recorded and in
+general I believe it's noise. video must be self explanatory. Id re-record the video without
+"REVIEW" column to prevent movement and move the ticket (State as JSON) to done manually when
+it's done."
+
+- **Captions**: the three `<sub>` lines under the README's clips and the two `<figcaption>`s on
+  the home page are gone, with `.demo figcaption` in `site/style.css`. Alt text says what is on
+  screen and nothing of how a clip was made. One caption carried a fact the reader needs (the
+  agent clip runs with **Enter on a card** set to **agent**): it is a sentence of the ticket
+  page paragraph now.
+- **`assets/demo.gif`**, recorded again (1132×590, 27 s, 242 KB; it was 626 KB). The demo's board
+  is TODO, IN PROGRESS, DONE (`seed.py`, `three_columns`): IN PROGRESS has no `on_done`, and
+  DONE takes a hand move before a merge (`requires_merge` off) and reclaims nothing. The card
+  changes column twice: when its agent starts, and under the person's `L`. No product change.
+- **The hand no longer comes down on a prompt.** The first take timed out waiting for the tick:
+  a hand for the person "stays across turns until the person lowers it or this session
+  withdraws it" (the `raise_hand` tool text), and Shift+Enter on a card picks no hand. So the
+  stand-in withdraws its hand with `lower_hand` once the answer arrives, as the tool text says
+  a session does. `lower_hand` with a `reason` is the typed-ask withdrawal and wants a
+  revision; a plain hand takes the id alone.
+- **Recording on this Mac** needed `brew install vhs` (2.0.1) and the JetBrains Mono font; the
+  first take fell back to Menlo. VHS 2 pads the frame more than the November takes did, so the
+  board sits 26 px in, not 12. `MESIMON=target/debug/mesimon` recorded it.
+- Left as they are: the lowered hand's dimmed line stays on the board's hint row to the end of
+  the clip (the product's), the working card under the lit one moves a row as the peek grows,
+  and `site/og.png` still shows a board with REVIEW.

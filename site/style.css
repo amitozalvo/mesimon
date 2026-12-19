@@ -193,11 +193,6 @@ kbd {
   border-radius: 8px;
   background: var(--screen);
 }
-.demo figcaption {
-  margin-top: 0.6rem;
-  color: var(--ink3);
-  font-size: 0.9rem;
-}
 
 .links {
   display: flex;

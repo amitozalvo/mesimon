@@ -14,11 +14,7 @@ Write a ticket and press one key. An agent starts on it and, by default, gets it
 worktree and branch. The board stays quiet while agents work. A card lights when its agent needs
 you, and moves to REVIEW when the agent is done.
 
-![Starting an agent from the board, replying to it on its lit card, and the card ticked in REVIEW when the agent is done](assets/demo.gif)
-
-<sub>Shift+Enter on a card starts an agent on it. Here the agent stops to ask something, and
-Shift+Enter on its lit card sends it a reply. Its card is ticked in REVIEW when it is done.
-Recorded with a scripted stand-in agent so the take is reproducible; [`assets/demo/`](assets/demo) re-records it.</sub>
+![The mesimon board: an agent is started on a ticket from its card and the card moves to IN PROGRESS, the card lights with the agent's question and the answer is typed on the card, the agent finishes, and the card is moved to DONE](assets/demo.gif)
 
 ```sh
 curl -fsSL https://mesimon.dev/install.sh | sh
@@ -124,17 +120,13 @@ touched. You keep the crown: `ctrl-o` on its card takes it back.
 
 ![Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another](assets/demo/crown.gif)
 
-<sub>A ticket filed with its brief is crowned with `ctrl-o` and started. Its agent files two
-tickets, tags one and starts an agent on another.</sub>
-
 **The ticket page.** `enter` on a card opens its page: the agent's live screen, the conversation
 above it, and its notes. `shift+enter` writes to the agent from there. `enter` on the agent
-steps into its own terminal, and `ctrl-]` steps back out while it keeps working.
+steps into its own terminal, and `ctrl-]` steps back out while it keeps working. With
+**Settings › Behaviour › Enter on a card** set to **agent**, `enter` on a card goes directly
+into the agent's terminal.
 
 ![From the board into the agent's own terminal, a message typed to it, and back to the board](assets/demo/agent.gif)
-
-<sub>In this clip **Settings › Behaviour › Enter on a card** is set to **agent**, so `enter`
-goes from the card directly into the agent's terminal.</sub>
 
 **Merging.** `m` merges a finished branch by fast-forward. With auto merge on, the board's top
 row reads `∙ merge train` and finished branches are merged for you. In pull request mode it

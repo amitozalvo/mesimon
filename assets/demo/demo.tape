@@ -1,6 +1,8 @@
 # The README demo: start an agent from the board, watch it work, answer it
-# on its card when the card lights, and watch it finish its turn, all on
-# the board. Merging is the merge train's own clip, not this one. Run through record.sh, never
+# on its card when the card lights, and move the card to DONE by hand when
+# its turn is over, all on the board. The board has no REVIEW column
+# (seed.py, `three_columns`): the card moves twice, once when its agent
+# starts and once under the person's `L`. Run through record.sh, never
 # alone: it builds the sandbox this tape expects in DEMO_* and MESIMON_*.
 #
 # Alt+Enter below is Shift+Enter: kitty-term.py delivers it as the kitty
@@ -37,9 +39,9 @@ Sleep 1.5s
 Enter
 
 # It works: the card moves to IN PROGRESS and spins, until the agent
-# raises its hand. The card lights with the question and waits in REVIEW.
-Wait+Screen@30s /REVIEW +2/
-Sleep 2.5s
+# raises its hand. The card lights with the question and stays where it is.
+Wait+Screen@30s /Include expired links/
+Sleep 3s
 
 # The cursor came with the card. The peek under its title shows the
 # agent's question; Shift+Enter answers it there, without leaving the board.
@@ -49,6 +51,11 @@ Type "Yes, include them"
 Sleep 0.6s
 Enter
 
-# Done: the card ticks in REVIEW, beside the agent still at work.
+# Done: the card ticks, still in IN PROGRESS.
 Wait+Screen@30s /✓ Stats as JSON/
+Sleep 3s
+
+# The person moves it to DONE: `L` carries the card one column right.
+Type "L"
+Wait+Screen@10s /DONE +3/
 Sleep 4s
