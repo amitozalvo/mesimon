@@ -10,13 +10,63 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
-### Next version
+## v0.1.0-beta.29 — 2026-12-19
 
-- The Crown settings no longer offer a mode choice. If you reserved crown actions
-  for yourself, your crown stays on and may already be acting when you see the
-  upgrade notice. It can send words, receive linked boards’ words, answer its
-  workers’ questions, accept plans and merge eligible branches. Press Ctrl+O on
-  its ticket to take the crown off.
+### Added
+
+- **Press `$` on a ticket page to see its cost over time.** The chart opens
+  on today’s hours. Use `Tab` to cycle through hours, days, weeks and months,
+  the arrow keys to move and `Enter` to look inside a period.
+- **Choose the cost period shown on cards and ticket pages.** Open
+  **Settings › Appearance › Cost covers** and choose today, this week,
+  this month or all time. This month is the default unless you’ve already
+  saved a choice.
+- **You can ask the crown about a setup proposal before deciding.** Press
+  `Shift+Enter` on the open proposal or tap **Clarify…** on your phone.
+  You can still read it while you wait for the crown to respond.
+- **Mesophon shows the version you’re using** in **Settings › About**.
+  When an update is available, tap **Load the new version** when you’re
+  ready to reload.
+
+### Changed
+
+- **Settings › Crown › Mode is gone.** If you reserved crown actions for
+  yourself, your crown stays on and may already be acting when you see the
+  upgrade notice. It can send messages, receive messages from linked boards,
+  answer its workers’ questions, accept plans and merge eligible branches.
+  Press `Ctrl+O` on its ticket to take the crown off.
+- **On a raised hand, `Enter` opens it in place and `Tab` fills the screen.**
+  You can read the details and copy a command without the rest of the page.
+  Press `Tab` again to return with your draft intact.
+- **Notes on answers now fit 2,048 bytes.** Press `n` on a choice to add a
+  note. Your phone shows a count as you approach the limit.
+- **The ticket page’s ask field stays yours.** Messages waiting to go from
+  the crown or a linked board appear as a count in the corner.
+- **The crown’s card and ticket page no longer list merge requests.**
+  Press `Ctrl+H` to see them.
+- **On your phone, raised hands scroll with the conversation.** Tap
+  **Jump to latest** to return to the newest message. **Stop** sits beside
+  the current step and elapsed time, even when you have a draft.
+- **Tap the board name on your phone to switch boards** or the connection
+  status to open Settings. Tap a ticket’s title to reach **Details**.
+
+### Fixed
+
+- `]` on a raised hand, open or not, jumps to the bottom of the transcript.
+- **You can answer an earlier hand after the crown clears its conversation.**
+  If the agent is gone, press `X` on the folded hand or tap **Lower** on
+  your phone to close it.
+- **A note on Approve stays with Approve** if you switch to Reject, and
+  vice versa. A partially applied proposal stays available for review
+  even if you take the crown off.
+- **Phone Chat keeps your place while you read.** New messages leave an
+  open answer where it is. When you type, the answer stays above the keyboard.
+- **A phone tap no longer triggers a different button that moves under
+  your finger.** Chat also guards against double taps on **Send** and **Stop**.
+- **Send clears the phone’s message field immediately.** You can start
+  typing the next message while a picture uploads.
+- **Pairing on a phone keeps Connect above the keyboard** and shows
+  connection progress.
 
 ## v0.1.0-beta.28 — 2026-12-12
 

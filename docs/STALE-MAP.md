@@ -66285,3 +66285,9 @@ board's Cancel and Resend and the board's own offer are slice 4.
   After the glide lands it checks the drawn place. Off the hand, the page grows by one row and
   keeps its bottom edge, so the drawn top offset is the pressed offset minus one; the test
   compares the bottom edge.
+
+## Prepare v0.1.0-beta.29 (T-1964, 2026-12-19)
+
+The release waited for T-1963 through `3b794c8d`. The first draft said
+`]` worked on an open hand. The same jump works on a folded hand too.
+T-1952’s first three slices changed no behaviour and have no release note.
