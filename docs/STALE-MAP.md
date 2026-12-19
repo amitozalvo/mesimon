@@ -65932,3 +65932,18 @@ Each picture attempt stages its chunks afresh because a refused parent can
 discard the upload. Each deliberate key press gets its own ID, including
 the line and its later Enter. A replayed note receipt leaves newer revisions
 alone. Send and Stop timing and confirmed-answer tracking remain separate.
+
+### T-1950 slice 2 review 1 · Lost edits and prompts handed to mail
+
+After a disconnect, the board snapshot replaces optimistic edits and Tell
+has no receipt row. Checking only the visible receipts left both IDs live.
+A later identical move or Tell could get the old success without acting.
+The page now checks outstanding writes on their original computer, skips
+requests already in flight and drops IDs from a removed host, replaced
+grant or restarted daemon. A missing status releases the ID silently.
+
+Mail can collect a dropped steer as a queued prompt before the page hears
+the result. Reusing its ID for a fresh steer then conflicts with the queued
+body. Deposit, dismissal of an unknown letter or typing into the cleared
+composer releases the live ID. An untouched local take-back still retries
+the uncertain live send under its original ID.

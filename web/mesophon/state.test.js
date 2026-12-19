@@ -9719,3 +9719,138 @@ test("a pending write operation survives awaiting_delivery but ends at queued or
   store.receipts();
   assert.notEqual(send().operation, next.operation);
 });
+
+// Slice 2 review. Edits lose their optimistic patch on disconnect and Tell
+// has no visible receipt. Both still have an operation to settle.
+for (const op of ["move", "tell_agent"]) test(`lost write: ${op} settles quietly before another identical tap`, t => {
+  const { store, base, last, said, ticket } = phoneWrites(t);
+  const tap = () => {
+    if (op === "move") store.moveTicket("x", "DONE");
+    else store.tellAgent("x", "n");
+    return last(op);
+  };
+  const first = tap();
+  store.receipts();
+  assert.ok(!base.sent.some(b => b.op === "status"), "the original request is still in flight");
+  base.pending.clear();
+  base.online = false;
+  store.onLost();
+  base.online = store.live = true;
+  store.receipts();
+  store.receipts();
+  const poll = last("status", first.id);
+  assert.equal(base.sent.filter(b => b.op === "status").length, 1);
+  assert.equal(poll.operation, undefined);
+  poll.reply(op === "move" ? { result: "edited" } : { result: "delivery", status: "submitted" });
+  assert.deepEqual(said, []);
+  store.onReply(boardOf([ticket]));
+  assert.notEqual(tap().operation, first.operation);
+});
+
+test("lost write: a status miss never announces Told and an uncertain retry keeps its ID", t => {
+  const { store, base, last, said } = phoneWrites(t);
+  store.tellAgent("x", "n");
+  const first = last("tell_agent");
+  base.pending.clear();
+  store.receipts();
+  last("status", first.id).reply({ result: "delivery", status: "awaiting_delivery" });
+  store.tellAgent("x", "n");
+  const retry = last("tell_agent");
+  assert.equal(retry.operation, first.operation);
+  base.pending.clear();
+  store.receipts();
+  last("status", retry.id).reply({ result: "delivery", status: "unknown" });
+  assert.deepEqual(said, []);
+  store.tellAgent("x", "n");
+  assert.notEqual(last("tell_agent").operation, first.operation);
+});
+
+test("lost write: a restart retires Move and Tell without polling the new daemon", t => {
+  const { store, base, last } = phoneWrites(t);
+  store.moveTicket("x", "DONE");
+  store.tellAgent("x", "n");
+  const told = last("tell_agent");
+  base.pending.clear();
+  store.onLost();
+  base.incarnation = "restarted";
+  store.live = true;
+  store.receipts();
+  assert.equal(store.operations.size, 0);
+  assert.ok(!base.sent.some(b => b.op === "status"));
+  store.tellAgent("x", "n");
+  assert.notEqual(last("tell_agent").operation, told.operation);
+});
+
+test("lost write: an asleep peer keeps its Tell until it reconnects or is removed", t => {
+  const { store, b, base } = seat(t);
+  store.tellAgent("u2", "n");
+  const id = b.next - 1;
+  assert.equal(b.pending.get(id).body.op, "tell_agent");
+  b.pending.clear();
+  b.online = false;
+  store.receipts();
+  assert.equal(store.operations.size, 1);
+  assert.ok(!base.sent.some(r => r.op === "status"));
+  b.online = true;
+  store.onPeerReady(HEX("c"));
+  assert.ok(b.sent.some(r => r.op === "status" && r.command === id));
+  store.forgetPeer(HEX("c"));
+  store.receipts();
+  assert.equal(store.operations.size, 0);
+});
+
+for (const event of ["deposited", "dismissed", "edited", "local take-back"]) {
+  test(`lost write: steer to mail, ${event}, then continue live`, t => {
+    const { store, base, last, entry, lost, target } = phoneWrites(t);
+    store.setDraft("continue");
+    store.submitPrompt();
+    const live = last("prompt");
+    assert.equal(live.body.queued, false);
+    lost();
+    base.online = store.live = false;
+    entry.collects = true;
+    store.submitPrompt();
+    const item = store.letterOf(store.board.current);
+    assert.equal(item.envelope.body.operation, live.operation);
+    assert.equal(target.draft, "");
+    if (event === "deposited") {
+      // The host can collect the letter before the phone hears its receipt.
+      store.onMail({ kind: "deposited", id: item.id });
+      assert.equal(item.status, "relay");
+      assert.equal(store.operations.size, 0);
+    } else if (event === "dismissed") {
+      item.status = "unknown";
+      store.retractPrompt(item.id);
+      assert.equal(store.operations.size, 0);
+    } else if (event === "local take-back") {
+      store.retractPrompt(item.id);
+      assert.equal(target.draft, "continue");
+    }
+    base.online = store.live = true;
+    store.receipts();
+    if (event !== "local take-back") store.setDraft("continue");
+    store.submitPrompt();
+    const next = last("prompt");
+    assert.deepEqual(next.body, live.body);
+    assert.equal(next.operation === live.operation, event === "local take-back");
+  });
+}
+
+test("lost write: a pending status covers a retry and cannot retire a newer edit", t => {
+  const { store, ticket, base, last } = phoneWrites(t);
+  const rename = title => {
+    store.edit(ticket, "rename", { title }, {});
+    return last("rename");
+  };
+  const first = rename("one");
+  base.pending.clear();
+  store.receipts();
+  const poll = last("status", first.id);
+  const retry = rename("one");
+  assert.equal(retry.operation, first.operation);
+  store.receipts();
+  assert.equal(base.sent.filter(b => b.op === "status").length, 1);
+  const changed = rename("two");
+  poll.reply({ result: "edited" });
+  assert.equal(rename("two").operation, changed.operation);
+});

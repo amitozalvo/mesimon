@@ -963,6 +963,8 @@ export class Store {
     const operation = operationFor(write, signature);
     const command = conn.request(body, context, operation);
     if (command !== undefined) {
+      write.incarnation = conn.incarnation;
+      write.command = command;
       // A status poll for any alias may be the first to settle the write.
       write.commands = previous?.operation === operation ? previous.commands : new Set();
       write.commands.add(JSON.stringify([conn.incarnation, command, context]));
@@ -1032,6 +1034,25 @@ export class Store {
     // A start is followed until its session runs: the host's receipt moves
     // on its own, so it is asked after on every tick until it settles.
     follow(this.starts.unresolved(board), (item) => startContext(item.ticket), (item, reply) => this.onStartReply(item.ticket, reply));
+
+    // Edits lose their optimistic patch on disconnect and Tell has no
+    // receipt row. Check anything the visible receipts didn't cover, only
+    // on the original computer. A status miss must never announce "Told".
+    for (const [slot, write] of this.operations || []) {
+      if (write.board !== board) continue;
+      const { host, operation, command } = write;
+      const at = this.cluster.host(host)?.conn || (host === board ? this.base : undefined);
+      if (this.goneHost(host) || (at?.online && (at.incarnation !== write.incarnation ||
+          (at.entry?.pin ?? this.pinOf(host))?.grant !== write.grant))) {
+        this.operations.delete(slot);
+        continue;
+      }
+      if (!at?.online || [...at.pending.values()].some(p =>
+        p.operation === operation || (p.body.op === "status" && p.body.command === command))) continue;
+      at.request({ op: "status", command }, reply => {
+        if (definitive(reply)) this.retire(operation);
+      });
+    }
   }
   // Permission and dialog answers, bound to the exact ticket, session and request.
   sendInteraction(body, target) {
@@ -5417,7 +5438,9 @@ export class Store {
   // ---- composer ------------------------------------------------------------
   editDraft(entry) {
     if (this.sendGuard?.board === entry.board && this.sendGuard.ticket === entry.ticket) this.sendGuard = undefined;
-    return editPrompt(entry);
+    const masked = editPrompt(entry);
+    if (entry.receipt?.edited) this.retire(entry.receipt.mailed);
+    return masked;
   }
   setDraft(text) {
     if (!this.entry || this.entry.sending) return;
@@ -5700,13 +5723,13 @@ export class Store {
       this.refuse(entry, `Not sent: this page has not seen this ticket's agent on ${name} yet. Send it again once ${name} answers.`);
       return;
     }
+    const r = entry.receipt;
+    const live = r?.composer && r.restored && !r.edited && this.pendingWrite(to, r.incarnation, r.id, entry.key);
     let envelope, operation;
     try {
       const pin = this.sealPin(owner);
-      const r = entry.receipt;
       // Mail shares only the destination and words with a live prompt.
       // Keep the live UUID only for its untouched, restored draft.
-      const live = r?.composer && r.restored && !r.edited && this.pendingWrite(to, r.incarnation, r.id, entry.key);
       const letter = live ? { operation: live.operation,
         signature: JSON.stringify([entry.board, live.host, live.grant, entry.ticket, entry.session, r.text]) } : {};
       operation = operationFor(letter, JSON.stringify([board, to, pin.grant, ticket.id, session, text]));
@@ -5726,6 +5749,9 @@ export class Store {
     }
     const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text }, envelope);
     item.operation = operation;
+    // Until deposit, an untouched local take-back can still retry the
+    // live request. Typing into the cleared composer starts a new one.
+    if (live?.operation === operation) r.mailed = operation;
     if (owner && owner !== board) item.host = owner;
     entry.draft = "";
     entry.delivery = "";
@@ -5753,6 +5779,7 @@ export class Store {
   }
   onPromptMail(wire, item) {
     if (wire.kind === "deposited") {
+      this.retire(item.operation);
       this.depositing.delete(item.id);
       const before = item.status;
       this.promptMail.deposited(item);
@@ -5816,7 +5843,7 @@ export class Store {
     if (item.status === "local") {
       this.giveBack(item);
       this.say("Taken back. It never left this browser.", undefined, undefined, this.aboutMail(item));
-    }
+    } else this.retire(item.operation);
     this.persistPrompts(item.board);
     this.sync();
   }
