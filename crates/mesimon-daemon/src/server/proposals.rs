@@ -386,13 +386,32 @@ impl Daemon {
         let built = proposal::build(Input { reason, why, changes }, &world, &mut || {
             Ulid::new().to_string()
         });
-        // An earlier write can invalidate its own base or disappear from
-        // the built changes as already so. Only a matching body is safe.
-        if let Some((_, old)) = &target {
-            if !old.proposal.landed.is_empty()
-                && !built.as_ref().is_ok_and(|b| same_proposal(&old.proposal, &b.proposal))
-            {
+        // An id-less repeat can also return a waiting proposal to the person.
+        // Only a matching body reuses its existing bases and pre-images.
+        let existing = target.or_else(|| {
+            let body = &built.as_ref().ok()?.proposal;
+            hands.open_hands.iter().enumerate().filter(|(_, h)| mine(h)).find_map(|(i, h)| {
+                files::read(&self.paths, &h.id)
+                    .ok()
+                    .filter(|f| same_proposal(&f.proposal, body))
+                    .map(|f| (i, f))
+            })
+        });
+        let same = existing.as_ref().is_some_and(|(_, old)| {
+            built.as_ref().is_ok_and(|b| same_proposal(&old.proposal, &b.proposal))
+        });
+        if !same {
+            // A partial write can invalidate its own base. Check it first,
+            // then any sibling or former crown, before reporting build errors.
+            if existing.as_ref().is_some_and(|(_, old)| !old.proposal.landed.is_empty()) {
                 return error(PARTIAL);
+            }
+            for ticket in self.board.tickets.iter().filter(|t| !t.is_archived()) {
+                for hand in &ticket.open_hands {
+                    if let Err(reason) = self.check_proposal_release(hand) {
+                        return error(reason);
+                    }
+                }
             }
         }
         let built = match built {
@@ -412,21 +431,10 @@ impl Daemon {
                 return error(message);
             }
         }
-        // An id-less repeat can also return a waiting proposal to the
-        // person. Both routes keep the minted ids and the same pre-images.
-        let existing = target.or_else(|| {
-            hands.open_hands.iter().enumerate().filter(|(_, h)| mine(h)).find_map(|(i, h)| {
-                files::read(&self.paths, &h.id)
-                    .ok()
-                    .filter(|f| same_proposal(&f.proposal, &body))
-                    .map(|f| (i, f))
-            })
-        });
         let mut previous = None;
         let mut pre = Vec::new();
         let (idx, status, new) = if let Some((idx, old)) = existing {
             let waiting = hands.open_hands[idx].waiting();
-            let same = same_proposal(&old.proposal, &body);
             if same && !waiting {
                 body = old.proposal;
                 (idx, "already_open", Vec::new())
@@ -446,14 +454,6 @@ impl Daemon {
                 (idx, "renewed", new)
             }
         } else {
-            // The previous crown can still own a partial write.
-            for ticket in self.board.tickets.iter().filter(|t| !t.is_archived()) {
-                for hand in &ticket.open_hands {
-                    if let Err(reason) = self.check_proposal_release(hand) {
-                        return error(reason);
-                    }
-                }
-            }
             if hands.open_hands.iter().filter(|h| mine(h)).count() >= MAX_OPEN_PROPOSALS {
                 return error(format!(
                     "{MAX_OPEN_PROPOSALS} proposals are open: renew one by its id, or \

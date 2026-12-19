@@ -2597,6 +2597,52 @@ fn a_partial_approve_refuses_replacement_and_still_owns_the_write() {
 }
 
 #[test]
+fn a_partial_write_cannot_become_a_sibling_renewals_base() {
+    let mut b = bed();
+    let verify = json!([{ "column": "VERIFY", "add": { "after": "REVIEW" } }]);
+    let other = b.propose(verify.clone())["id"].as_str().unwrap().to_owned();
+    let id = b.partial();
+    let before = b.proposal_state(&id);
+    let sibling = b.proposal_state(&other);
+    let seen = b.d.setup_stamp();
+    let changed = json!([{
+        "crown_doc": "board", "text": "Second rule.", "base": stamp_for_test(b"Merge after QA.\n")
+    }]);
+    err(&b.propose_seen(changed, Some(seen.clone()), Some(other.clone())), PARTIAL);
+    assert_eq!(b.proposal_state(&other), sibling);
+    assert_eq!(b.proposal_state(&id), before);
+
+    // A matching body takes no new base, with or without the sibling's id.
+    for target in [Some(other.clone()), None] {
+        let r = b.propose_seen(verify.clone(), Some(seen.clone()), target);
+        assert_eq!(r["status"], "already_open", "{r}");
+        assert_eq!(r["id"], other);
+    }
+    b.clarify(&other);
+    b.delivered(&other);
+    let r = b.propose_seen(verify, Some(seen), Some(other.clone()));
+    assert_eq!(r["status"], "renewed", "{r}");
+    assert_eq!(r["id"], other);
+    assert_eq!(b.reject(&id, 1, None)["resp"], "hand_receipt");
+    assert_eq!(board_doc(&b), None);
+}
+
+#[test]
+fn a_partial_write_takes_precedence_over_a_stale_base_even_without_an_id() {
+    let mut b = bed();
+    let other = b.propose(qa())["id"].as_str().unwrap().to_owned();
+    let id = b.partial();
+    let before = b.proposal_state(&id);
+    let sibling = b.proposal_state(&other);
+    let seen = b.d.setup_stamp();
+    for target in [None, Some(other.clone())] {
+        err(&b.propose_seen(doc_and_qa(), Some(seen.clone()), target), PARTIAL);
+        assert_eq!(b.proposal_state(&other), sibling);
+        assert_eq!(b.proposal_state(&id), before);
+    }
+}
+
+#[test]
 fn partial_refusal_is_board_text() {
     mesimon_core::mcp::lint_tool_text(PARTIAL).unwrap();
     assert_eq!(mesimon_core::text::scrub_text(PARTIAL), PARTIAL);
@@ -2682,9 +2728,13 @@ fn uncrowning_keeps_a_partial_write_for_phone_reject_even_with_a_new_crown() {
 fn an_unreadable_proposal_is_not_assumed_safe_to_withdraw_or_replace() {
     let mut b = bed();
     let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+    let other = b.propose(doc_and_qa())["id"].as_str().unwrap().to_owned();
     let hand = b.hand(&id);
     std::fs::write(files::path(&b.d.paths, &id).unwrap(), "{").unwrap();
-    err(&b.propose(doc_and_qa()), "could not be read");
+    let changed = json!([{ "column": "VERIFY", "add": {} }]);
+    err(&b.propose(changed.clone()), "could not be read");
+    let seen = b.d.setup_stamp();
+    err(&b.propose_seen(changed, Some(seen), Some(other)), "could not be read");
     assert_eq!(b.local(Command::Uncrown)["resp"], "ok");
     assert_eq!(b.hand(&id), hand);
 }

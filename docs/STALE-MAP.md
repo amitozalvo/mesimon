@@ -65982,6 +65982,9 @@ open and withdraws the others. Reject remains available on the former crown's
 ticket, including on the phone. Approve still requires the crown. Omitting the
 ID or transferring the crown cannot open a fresh proposal against a partial
 write anywhere on the active board. Archive and delete await a separate decision.
+The first review caught a changed renewal of a sibling taking that partial write
+as its new base, so only an exact repeat bypasses the board-wide check, which
+also precedes stale-base errors.
 
 A question would lock both decisions while withdrawal and a changed renewal
 are refused. The writer refuses new questions on a partial write. At startup it
