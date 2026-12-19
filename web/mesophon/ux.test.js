@@ -4728,7 +4728,7 @@ async function arriveFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "no-preference", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
-    window.fixture.features.push("transcript");
+    window.fixture.features.push("transcript", "hand_decision_v1");
     localStorage.setItem("mesophon-view", "chat");
     window.violations = [];
     document.addEventListener("securitypolicyviolation", (e) => window.violations.push(e.violatedDirective));
@@ -4780,6 +4780,27 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Row 7."));
     await frames();
+
+    if (size === "phone") {
+      // No thought to hold the step open. Read from the top so the shorter
+      // idle composer can give Chat more room without moving the reader.
+      await agent({ doing: "Run the whole suite" });
+      await waitForStep(page, "Run the whole suite");
+      await chat.evaluate(n => { n.scrollTop = 0; });
+      await page.locator("#latest").waitFor();
+      const layout = () => chat.evaluate(n => ({
+        height: n.scrollHeight,
+        tops: [...n.querySelectorAll("[data-row-key]")].map(row => row.getBoundingClientRect().top),
+      }));
+      const working = await layout();
+      await agent({ state: "idle", doing: undefined });
+      await waitForStep(page, "Idle");
+      await frames();
+      assert.deepEqual(await layout(), working, "ending a turn without a thought keeps the transcript height and row tops");
+      await page.locator("#latest").click();
+      await agent({ state: "working", doing: "Read live.rs", since: Date.now() });
+      await waitForStep(page, "Read live.rs");
+    }
 
     // The thinking block: the newest thought alone, never a row, two lines'
     // room whatever its length, its colour the resting ink.
@@ -4955,6 +4976,43 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(300);
     const still = await recorded();
     assert(still.frames.every((f) => f.running === 0), "no rows travel with motion reduced");
+    if (size === "phone") {
+      // A running turn can have an open hand. Typing its note hides the
+      // whole composer, so the transcript must carry the step until it returns.
+      await page.evaluate(() => {
+        const t = fixture.tickets[0];
+        fixture.conversation = "working-hand";
+        fixture.transcript = [];
+        fixture.decisionOptions = ["QA", "Review"];
+        t.hand_board = "board-a";
+        t.person_hands = [{ id: "lane", session: t.agent.session, asker: t.agent.provider, kind: "decision",
+          reason: "Which lane?", revision: 1, ms: Date.now(), status: "open", waits: true, action: "answer_decision" }];
+        fixture.update();
+      });
+      const lane = chat.locator('[data-hand="lane"]');
+      await lane.getByRole("button", { name: "Answer", exact: true }).click();
+      await lane.getByRole("radio", { name: "QA", exact: true }).check();
+      const note = lane.getByRole("textbox", { name: "Optional note" });
+      const keyboard = height => page.evaluate(height => {
+        Object.defineProperty(visualViewport, "height", { configurable: true, value: height });
+        visualViewport.dispatchEvent(new Event("resize"));
+      }, height);
+      const checkStep = async hidden => {
+        await frames();
+        assert.equal(await page.locator(".agent-row").isHidden(), hidden);
+        assert.deepEqual(await chat.locator(".chat-doing").allTextContents(), hidden ? ["Read live.rs"] : []);
+        assert(await inView(page.locator(hidden ? "#chat .chat-doing" : ".agent-activity"), hidden ? "#chat" : "#detail"));
+      };
+      await note.focus();
+      await keyboard(Math.min(500, viewport.height - 120));
+      await checkStep(true);
+      await note.blur();
+      await checkStep(false);
+      await note.focus();
+      await checkStep(true);
+      await keyboard(viewport.height);
+      await checkStep(false);
+    }
     assert.equal(await page.evaluate(() => window.violations.length), 0, "no CSP report");
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the thinking block, words crossing over, rows line by line under a follower and reduced motion passed`);

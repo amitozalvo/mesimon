@@ -65801,10 +65801,20 @@ measures the text itself. Forget taps the gap, then the title.
 ## Phone chat shows the turn once (T-1947, 2026-12-19)
 
 T-1941 hid the transcript's step only with a short keyboard viewport. At full height the
-phone drew it again above the shin. Chat now omits `Doing` whenever the composer has the
+phone drew it again above the shin. Chat now omits `Doing` whenever the composer shows the
 agent row. Desktop and tablet keep the line. The running tool's dot, the held thought and
 the crown's notice are separate transcript content and stay in place.
 
 WebKit stayed 34 px above the end after two copy taps on both the old and new pages.
 The duplicate step used to leave the fold's centre inside Chat there. The press test
 now brings the fold into view before pressing and still checks the same node on release.
+
+Round 1 found that a mounted row can be hidden. With a hand field focused and the
+keyboard up, CSS hides the composer. Chat observes its display and shows the step
+until blur or keyboard dismissal. On `bd912f48` the focused note left neither line.
+At 320 × 568 with 448 px visible the keyboard clipped the restored step. As the
+composer hides, the editor includes the step in view if the whole hand still fits.
+Later arrivals keep the original editor placement rule.
+The held thought masked another gap in the test. Ending an ordinary turn on
+`5f5ead16` shrank Chat by 32 px. The phone check now compares its scroll height and
+every row's top across that turn end as well.

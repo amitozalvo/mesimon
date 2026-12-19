@@ -1286,7 +1286,7 @@ function usableBottom(chat) {
 // While choosing or writing, keep the question through Send in the chat.
 // Include the heading and Close if there is room. In a smaller box the
 // confirmation controls take priority, including when the keyboard rises.
-function holdDecision(chat) {
+function holdDecision(chat, includeStep = false) {
   if (!chat) return;
   const editor = document.activeElement?.closest(".decision-open");
   const controls = editor?.querySelector(".decision-confirm-controls");
@@ -1302,6 +1302,12 @@ function holdDecision(chat) {
     const question = row.querySelector(".chat-hand-body").getBoundingClientRect();
     const fields = controls.getBoundingClientRect();
     let top = hand.top, bottom = hand.bottom;
+    // When the keyboard hides the agent row, show the step with the hand
+    // if both fit. Later arrivals must never move the editor under a finger.
+    if (includeStep) {
+      const step = chat.querySelector(".chat-doing:not(.chat-doing-given)")?.getBoundingClientRect();
+      if (step && step.bottom - top <= box.height) bottom = step.bottom;
+    }
     if (hand.height > box.height) {
       // The editor's foot (Close, T-1888) where the box holds it with the
       // fields, else the fields' own.
@@ -1498,14 +1504,25 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   const mark = useRef();
   mark.current = () => markMore(ref.current, entry, store.live);
   useLayoutEffect(() => mark.current());
+  const [composerHidden, setComposerHidden] = useState(false);
+  useLayoutEffect(() => {
+    if (agentRow && composerHidden) holdDecision(ref.current, true)?.();
+  }, [agentRow, composerHidden]);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node || typeof ResizeObserver !== "function") return undefined;
-    const watch = new ResizeObserver(() => mark.current());
+    // A focused hand field with the keyboard up hides the whole composer.
+    // Follow its CSS display so either blur or keyboard dismissal restores the row.
+    const composer = agentRow && node.closest("#detail")?.querySelector(".composer-area");
+    const watch = new ResizeObserver(() => {
+      mark.current();
+      if (composer) setComposerHidden(getComputedStyle(composer).display === "none");
+    });
+    if (composer) watch.observe(composer);
     watch.observe(node);
     if (node.firstElementChild) watch.observe(node.firstElementChild);
     return () => watch.disconnect();
-  }, [ref.current]);
+  }, [ref.current, agentRow]);
   const split = splitThoughts(chat?.rows || []);
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
@@ -1609,7 +1626,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
       <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
-    ${!agentRow && !away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} given=${runningKey != null} />`}
+    ${(!agentRow || composerHidden) && !away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} given=${runningKey != null} />`}
     ${thinking != null && html`<${Thinking} text=${thinking} held=${!thought} scope=${key} />`}
     ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
   </div></div>`;
