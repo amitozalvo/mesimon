@@ -66130,9 +66130,8 @@ refuses all four. Both halves are tests now (core `a_queue_command_on_its_ticket
 daemon `queue_commands_authorize_their_ticket_…`). A new road that brings an agent or a
 teammate to the local chokepoint has to revisit this arm.
 
-**Still to come:** the board's part of S4 (its own offer as a probed column, the Cancel and
-Resend writers, the client's remaining surfaces), and the board rows that come back to the
-person.
+**Still to come:** the board's own offer as a probed column and the client's remaining
+surfaces, and the board rows that come back to the person.
 
 ### Slice 2 · the rule, its table, the phone allowlist and the writers
 
@@ -66336,6 +66335,40 @@ cell's assertion with its neighbour's already passed, and all nine pass after.
 
 **Refuted:** *`Acts::and` is an intersection.* It is a union; two of the tests compared
 with it at first and could not have passed either way. They use `among` now.
+
+
+### Slice 4, third part · the desk's Cancel and Resend read the rule (2026-12-20)
+
+`board.admit` now holds what the two batch writers in `person_hands/delivery.rs` take from
+the person at the computer, probed through `CancelUndeliveredHandAnswers` and
+`ResendHandAnswers` as `Principal::Local`, and `Facts::desk_refusal` /
+`Proposal::desk_refusal` say the same of every cell. Then the writers read it: Cancel's two
+member checks are the rule's, and the desk's Resend asks the rule first and gives its
+refusal in the words of the check it stands for (`Why::Unsent`, `Moved`, `NoAsker`,
+`Changed`; `Decided` for a completed proposal's Cancel). The checks under the Resend gate
+stay: they find the batch and its asker, and a phone's resend runs through them too.
+
+- **A new fact, `phoned`:** the undelivered words came from a paired phone
+  (`HandResponse.paired`). It decides one thing, as the plan review asked: the desk sends an
+  answer again for an asker on another of the person's computers, but not a phone's. A
+  proposal's rule does not read it; its column is `*` in every row, which is the proof.
+- **The tables, cell by cell:** against the second part's files, `board.admit` gains Cancel
+  in 18,240 ask cells (every undelivered reply at `asker_unavailable`) and 6,048 proposal
+  cells (a question or an unknown word there; a completed proposal is dismissed), and Resend
+  in 2,000 ask cells and 280 proposal cells (`delivery_unknown`, the asker in a pane, the
+  words gone to its conversation or across a crown's; one sibling class). No other column
+  moved in any cell, the phone-origin cells included. The files grew a column, so the table
+  parser reads a file by its head line and takes a column an older file lacks as any value.
+- **Held word for word:** `MESIMON_HAND_RULE_WORDS=<file>` makes the probe keep every
+  refusal those two commands give, by cell. 319,759 ask refusals and 155,887 proposal
+  refusals read the same before and after the wiring (`cmp`).
+- **A pure move, so no test can tell the two sides apart by behaviour.** That the writers
+  read the rule was checked by swapping in a rule that refuses every desk Cancel and Resend:
+  the probe fails with the wiring and passes on the commit before it.
+- **The gate can only refuse more than the checks under it.** In every state the probe lays
+  it refuses exactly the same. A state it does not lay, where the rule is the stricter: a
+  proposal's question whose crown another computer runs (the old Resend left it in the hand
+  for that computer; the rule knows no sibling seat for a proposal).
 
 ## `]` on a focused hand leaves it at the latest (T-1963, 2026-12-19, "it acts like a } moving a few lines down, i wanted it to act like ], go to the bottom")
 

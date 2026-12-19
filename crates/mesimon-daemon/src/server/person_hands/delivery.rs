@@ -3,6 +3,7 @@
 //! is never read (T-1780).
 use crate::server::mesophon::decisions::HandAuthority;
 use crate::server::*;
+use mesimon_core::person_hand::rule::{Act, Why};
 use mesimon_core::person_hand::{HandOperation, HandReceipt, HandStatus, Recipient};
 use ulid::Ulid;
 use uuid::Uuid;
@@ -914,10 +915,15 @@ impl Daemon {
                 }
             }
         }
-        if members.iter().any(|&i| hands.open_hands[i].status != HandStatus::AskerUnavailable) {
+        // The hand rule says which undelivered words the desk cancels.
+        let refused: Vec<Why> = members
+            .iter()
+            .filter_map(|&i| self.hand_rule(ticket, &hands.open_hands[i]).desk_refusal(Act::Cancel))
+            .collect();
+        if refused.iter().any(|why| *why != Why::Decided) {
             return super::answers::error("only undelivered answers can be cancelled");
         }
-        if members.iter().any(|&i| hands.open_hands[i].dismissible_proposal()) {
+        if !refused.is_empty() {
             return super::answers::error(
                 "dismiss the completed proposal on its originating computer",
             );
@@ -962,6 +968,31 @@ impl Daemon {
         let mut hands = ticket.person_hands();
         if let Some(r) = super::answers::replay(&hands, op, &request) {
             return r;
+        }
+        // The desk's own resend is the hand rule's to admit, in the words
+        // of the checks below: those find the batch and its asker, for the
+        // desk and a phone alike.
+        if accept && origin.is_none() {
+            let order = |why: &Why| match why {
+                Why::Unsent => 0,
+                Why::Moved => 1,
+                Why::NoAsker => 2,
+                _ => 3,
+            };
+            let refusal = hands
+                .open_hands
+                .iter()
+                .filter(|h| h.responses.last().is_some_and(|r| r.operation == old))
+                .filter_map(|h| self.hand_rule(t, h).desk_refusal(Act::Resend))
+                .min_by_key(order);
+            if let Some(why) = refusal {
+                return super::answers::error(match why {
+                    Why::Unsent => "previous operation unavailable",
+                    Why::Moved => "resend requires the original asker or the same crown session",
+                    Why::NoAsker => "resend requires duplicate confirmation and the original asker",
+                    _ => "only an unknown delivery may be resent",
+                });
+            }
         }
         let Some(b) = self.batch(t, old) else {
             return super::answers::error("previous operation unavailable");
