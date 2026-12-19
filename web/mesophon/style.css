@@ -2910,7 +2910,9 @@ select {
 .output-body:has(> .chat[data-covers="true"]) > #latest {
   visibility: hidden;
 }
-.output-body:has(> #latest:not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]) {
+/* The editor already fits its caret to the usable edge. A waiting Jump
+   must not ask the browser to scroll the field another 56 px on input. */
+.output-body:has(> #latest:not([hidden])) > .chat[data-more="true"]:not([data-covers="true"]):not(:has(.decision-open :is(input, textarea):focus)) {
   scroll-padding-bottom: 56px;
 }
 /* Never fade over a hand's controls (T-1911, the person's choice): neither

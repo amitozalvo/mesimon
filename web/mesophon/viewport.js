@@ -76,6 +76,10 @@ export function chatGeometry({
     let { top: start, bottom: end } = hand;
     // Only on the transition that hides the composer (T-1947).
     if (editor.stepBottom > end && editor.stepBottom - start <= usableHeight) end = editor.stepBottom;
+    // When bringing the first hand down into view, include the space above
+    // it if it fits. A later hand can then close under a press without a
+    // clamp to zero moving this hand's Send (T-1944).
+    if (editor.first && start < box.top && end + top <= usableBottom) start = box.top - top;
     if (end - start > usableHeight) {
       end = editorFoot - controls.top <= usableHeight ? editorFoot : controls.bottom;
       start = end - question.top <= usableHeight ? question.top : controls.top;

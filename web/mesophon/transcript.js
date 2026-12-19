@@ -930,7 +930,7 @@ function Decision({ store, ticket, hand, questionShown }) {
         // from under the press, so the click missed it (T-1888).
         if (e.target.closest("button")) e.preventDefault();
       }} onFocusIn=${() => {
-        if (store.entry?.handAt !== hand.id) store.showHand(hand.id, "answer");
+        if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
       }} onKeyDown=${e => {
         if (e.key === "Escape" && !draft.pending) { e.preventDefault(); e.stopPropagation(); fold(); }
       }}>
@@ -953,7 +953,8 @@ function Decision({ store, ticket, hand, questionShown }) {
           ${clarify}${close}</div></div>`}
       ${current && mode === "acknowledge" && html`<div class="hand-actions">${button("Got it",send,"btn btn-pri",draft.pending,"acknowledge")}${clarify}${close}</div>`}
       ${current && mode === "done" && !report && html`<div class="hand-actions">${button("I’ve done it", () => {
-          draft.report = true; store.emit();
+          draft.report = true;
+          store.showHand(hand.id, "answer");
         }, "chat-hand-lower", false, "report")}${actions.includes("answer") && button("Reply…", () => store.openDecision(ticket,hand,"answer"), "btn btn-quiet", false, "reply")}${clarify}${close}</div>`}
       ${current && decision && html`<div ref=${group} class="decision-radios" role="radiogroup" aria-label=${hand.reason}>
         ${detail.options.map(option=>html`<label class="decision-radio option-pick" key=${option} aria-checked=${String(draft.choice===option)}>
@@ -1112,7 +1113,9 @@ export function restoreAnchor(owner, anchors, edge) {
     const off = () => el.getBoundingClientRect().top - edge - anchor.edge;
     const moved = off();
     if (Math.abs(moved) < 0.5) return { anchor, short: false };
-    owner.move(node.scrollTop + moved);
+    // WebKit truncates a fractional target. Round once so a 575.75 px
+    // prepend settles within half a pixel on both engines.
+    owner.move(Math.round(node.scrollTop + moved));
     return { anchor, short: Math.abs(off()) >= 1 };
   }
   return null;
@@ -1218,7 +1221,7 @@ function Thinking({ text, held, scope }) {
 function editorGeometry(chat, controls, note, stepBottom) {
   const row = controls.closest(".chat-hand");
   return chatGeometry({ ...chatBox(chat), editor: {
-    hand: row.getBoundingClientRect(), stepBottom,
+    hand: row.getBoundingClientRect(), first: row === chat.querySelector("[data-row-key]"), stepBottom,
     question: row.querySelector(".chat-hand-body").getBoundingClientRect(),
     controls: controls.getBoundingClientRect(),
     editorFoot: controls.closest(".decision-open").getBoundingClientRect().bottom,
@@ -1290,6 +1293,7 @@ export class ChatViewport {
   }
 
   commit(source = "placement") {
+    this.endGesture();
     const metrics = chatBox(this.node);
     this.screenHeight = metrics.screenHeight;
     const frame = chatGeometry(metrics);
@@ -1327,20 +1331,38 @@ export class ChatViewport {
     this.position = sample.step;
     if (!sample.step.reader) return;
     this.gesture = false;
+    // A scroll can reach us without a preceding input event. Once the
+    // reader has moved, an unfocused hand must not pull them back.
+    this.released = true;
     this.readingStart = sample.step.top <= 1;
     entry.chatPlace = sample.place;
     store.chatScrolled(sample.step);
   }
 
+  // Reader intent lasts until an editor opens or regains focus. Evidence
+  // of a gesture concurrent with a resize lasts only for that gesture.
+  release(event) {
+    if (!this.released) this.entry.chatPlace = this.place(this.entry.handPin);
+    this.released = true;
+    this.gesture = event.touches?.length ? "touch" : "frame";
+    if (this.gesture === "frame") requestAnimationFrame(() => {
+      if (this.gesture === "frame") this.endGesture();
+    });
+  }
+
+  endGesture() {
+    this.gesture = false;
+  }
+
   holdEditor(includeStep) {
+    if (this.released) return false;
     const { node, entry } = this;
     const active = node.ownerDocument?.activeElement?.closest(".decision-open");
-    // While reading past the focused editor leave the scroll alone, even
-    // when scrolling up brought an earlier page. Jump resumes following.
-    if (this.released) return active && node.contains(active) && !entry.chatFollowing &&
-      !entry.handPin && entry.chatPlace?.screenHeight === globalThis.visualViewport?.height;
-    const editor = active && node.contains(active) ? active :
-      entry.handTarget && [...node.querySelectorAll("[data-hand]")].find(r => r.dataset.hand === entry.handTarget)?.querySelector(".decision-open");
+    let editor = active && node.contains(active) ? active : null;
+    if (!editor && entry.chatFollowing === false && entry.handTarget) {
+      const hand = [...node.querySelectorAll("[data-hand]")].find(r => r.dataset.hand === entry.handTarget);
+      editor = hand?.querySelector(".decision-open");
+    }
     const controls = editor?.querySelector(".decision-confirm-controls") ||
       editor?.querySelector(".decision-radios") || editor?.querySelector(".hand-actions");
     if (!controls) return false;
@@ -1352,8 +1374,11 @@ export class ChatViewport {
 
   focus(event) {
     if (!this.entry || !event.target.closest(".decision-open, #attention, input, textarea, select, [contenteditable]")) return;
-    this.released = false;
-    if (event.target.closest(".decision-open")) this.holdEditor(false);
+    if (event.target.closest(".decision-open")) {
+      this.released = false;
+      this.holdEditor(false);
+      this.entry.chatPlace = this.place(this.entry.handPin);
+    }
     this.commit("caret");
   }
 
@@ -1362,7 +1387,10 @@ export class ChatViewport {
   layout(sample, { reopen = false, includeStep = false, reveal } = {}) {
     const { node, entry, store } = this;
     if (!entry || entry !== store.entry || !node.getClientRects().length) return;
-    if (!reopen) this.reconcile(sample);
+    if (entry.editorOpened) {
+      entry.editorOpened = false;
+      this.released = false;
+    } else if (!reopen) this.reconcile(sample);
     const jumped = entry.chatJumped;
     const pin = entry.handPin;
     if (jumped || reveal) {
@@ -1502,10 +1530,8 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     if (fresh.length) arrive(node, box, fresh, node.scrollTop - from);
   });
   useLayoutEffect(() => () => viewport.current?.watch?.disconnect(), []);
-  const release = () => {
-    const owner = viewport.current;
-    if (owner) owner.gesture = owner.released = true;
-  };
+  const release = e => viewport.current?.release(e);
+  const end = () => viewport.current?.endGesture();
   const land = e => landArrivals(e.currentTarget);
   const focus = e => viewport.current?.focus(e);
   const split = splitThoughts(chat?.rows || []);
@@ -1564,16 +1590,17 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     });
   };
   return html`<div id="chat" ref=${ref} class="chat" aria-label="Conversation" tabindex="0"
-      onWheel=${e => { land(e); release(); }} onTouchStart=${land} onTouchMove=${release}
+      onWheel=${e => { land(e); release(e); }} onTouchStart=${land} onTouchMove=${release}
+      onTouchEnd=${end} onTouchCancel=${end} onPointerUp=${end} onPointerCancel=${end}
       onPointerDown=${e => {
         land(e);
         const n = e.currentTarget;
-        if (e.target === n && e.offsetX >= n.clientWidth) release();
+        if (e.target === n && e.offsetX >= n.clientWidth) release(e);
       }}
       onKeyDown=${e => {
         land(e);
         if (!e.target.closest("input, textarea, select, [contenteditable]") &&
-            ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) release();
+            ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) release(e);
       }}
       onFocusIn=${focus} onInput=${focus}
       onScroll=${() => {

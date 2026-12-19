@@ -66056,3 +66056,32 @@ and the decision to follow. The terminal preview still uses `keepAtEnd`.
   `one-call` in `run-h2nnSf` exposed the stale reader state on Send. Reset
   it in the store when the conversation changes. A burst or a reply in
   the same conversation leaves the reader alone.
+
+### Reading past a focused hand (T-1951, cold review round 1)
+
+An answer can keep DOM focus while the person reads elsewhere. Refresh the
+row anchors after the editor is placed and when the reader leaves it. A
+released editor has no placement to make. The reader still needs the usual
+anchor restore on every prepend. At 231a1fd6 the first page moved the row
+1,495 px and requested another page at zero on both engines (`run-KFKBOS`).
+
+- The snapshot walk's old raw offset check also saw an earlier page land.
+  In `run-qwJN85` the phone moved from 12 to 588 to keep the same line
+  within 0.25 px. Hold the page for the unchanged snapshot check, then
+  deliver it and check the line itself. WebKit truncated a 575.75 px
+  prepend to 575 (`run-0QPoJ8`). Round the target once before placement.
+- Answer, Clarify and the report step explicitly open an editor. A question
+  need never focus a radio. Focus outside the editor leaves it released.
+  Reaching latest clears the hand target while keeping the bar selection.
+  An input in the open editor also drops Jump's 56 px scroll padding.
+- A swipe against the end can move zero pixels. Waiting for a reader offset
+  change to forget it classified WebKit's later keyboard clamp as a reader
+  scroll (`run-3XvYNQ`, 42 px left). Placement, touch or pointer completion
+  and cancellation clear the gesture. Without a finger down it expires on
+  the next frame. Releasing the editor lasts independently.
+- T-1944's tap walk caught a 31 px shift under a held desktop Send when
+  the other hand closed and the scroll range vanished. When bringing the
+  first hand down into view, include the space above it if both fit. On
+  phone a reader scroll without a preceding wheel event must also release
+  the unfocused editor. Otherwise its next placement moves Send away from
+  the point the tap guard measured. The guard still reads native offsets.

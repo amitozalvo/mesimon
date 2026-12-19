@@ -2893,6 +2893,16 @@ test("the same visible edge bounds the hand, note, pill and fade", () => {
   assert.equal(short.editorDelta, 44, "Send wins when neither the controls nor Close fit");
 });
 
+test("a later hand closing cannot clamp Send beneath a press on the first hand", () => {
+  const delta = (first, bottom) => chatFrame({ scrollTop: 36, editor: {
+    first, hand: { top: 40, bottom }, question: { top: 70 },
+    controls: { top: 180, bottom: 310 }, editorFoot: 350,
+  } }).editorDelta;
+  assert.equal(delta(true, 408), -36);
+  assert.equal(delta(true, 409), -4, "keep the whole editor when the space above does not fit");
+  assert.equal(delta(false, 408), -4, "later hands keep their own edge");
+});
+
 test("hiding the composer includes its step only when it fits with the open hand", () => {
   const delta = stepBottom => chatFrame({ editor: {
     hand: { top: 72, bottom: 436 }, question: { top: 80 },
@@ -3240,6 +3250,84 @@ test("a native caret move keeps reader intent until a deliberate scroll past the
   assert.equal(entry.chatFollowing, true);
 });
 
+test("a released editor retains focus but preserves the row through a prepend", () => {
+  const { owner, node, row, entry, resize } = testViewport();
+  const editor = { querySelector: () => null };
+  const field = { closest: () => editor };
+  node.ownerDocument = { activeElement: field };
+  node.contains = () => true;
+  node.scrollTop = 12.5;
+  owner.focus({ target: field });
+  assert.equal(entry.chatPlace.anchors[0].edge, -412.5, "focus refreshes the caret placement");
+  node.scrollTop = 10.5;
+  owner.release({ touches: [{}] });
+  assert.equal(entry.chatPlace.anchors[0].edge, -410.5, "the release samples the latest caret position");
+  node.scrollTop = 10;
+  resize();
+  assert(Math.abs(node.scrollTop - 10) <= 1);
+  node.scrollTop = 0;
+  owner.reconcile(owner.sample());
+  node.scrollHeight += 800;
+  row.getBoundingClientRect = () => ({ top: 800 - node.scrollTop, bottom: 1800 - node.scrollTop });
+  resize();
+  assert.equal(node.scrollTop, 800);
+  assert.equal(entry.chatFollowing, false);
+});
+
+test("only opening or focusing the editor takes it back from the reader", () => {
+  const { store } = handStore();
+  Object.defineProperty(store, "chatShown", { value: true });
+  const { owner, entry, resize } = testViewport(store);
+  store.latest();
+  resize();
+  assert.equal(owner.released, true);
+  store.showHand("h1", "answer");
+  resize();
+  assert.equal(owner.released, false, "Answer works without a radio focus event");
+  assert.equal(entry.chatFollowing, false);
+  owner.release({ touches: [{}] });
+  resize();
+  assert.equal(owner.released, true, "the open signal is consumed only once");
+  owner.focus({ target: { closest: selector => selector.includes("#attention") } });
+  assert.equal(owner.released, true, "attention is outside the editor");
+  store.showHand("h1", "answer");
+  resize();
+  owner.node.scrollTop = 300;
+  resize();
+  assert.equal(owner.released, true, "a reader move without a preceding wheel releases the unfocused hand");
+});
+
+test("following drops the editor target but keeps the hand bar selection", () => {
+  const { store } = handStore();
+  const entry = store.entry;
+  entry.handAt = entry.handTarget = "h1";
+  entry.chatFollowing = false;
+  store.chatScrolled({ top: 600, following: true });
+  assert.equal(entry.handTarget, undefined);
+  assert.equal(entry.handAt, "h1", "the bar still knows the selection");
+});
+
+test("boundary gestures expire on commit, release or a frame without a touch", t => {
+  const frames = [];
+  globalThis.requestAnimationFrame = fn => frames.push(fn);
+  t.after(() => delete globalThis.requestAnimationFrame);
+  const { owner } = testViewport();
+  owner.gesture = true;
+  owner.commit();
+  assert(!owner.gesture, "a placement consumes even a gesture that moved no pixels");
+  owner.release({ type: "wheel" });
+  assert(owner.gesture);
+  frames.shift()();
+  assert(!owner.gesture);
+  owner.release({ type: "keydown" });
+  owner.release({ touches: [{}] });
+  frames.shift()();
+  assert(owner.gesture, "a finger is still down");
+  owner.endGesture();
+  assert(!owner.gesture);
+  assert(owner.released, "ending a swipe does not reattach the editor");
+});
+
 test("a pinned hand resizes into view, then a Jump from the same offset follows again", () => {
   const { node, row, entry, resize, owner } = testViewport();
   row.dataset.hand = "h";
@@ -3508,6 +3596,9 @@ test("a render keeps the first row in view still drawn where it stood, the pinne
   el.shift = 120;
   assert.deepEqual(restoreAnchor(owner, anchors, 400), { anchor: anchors[0], short: false });
   assert.equal(node.scrollTop, 620);
+  el.shift = 120.75;
+  restoreAnchor(owner, anchors, 400);
+  assert.equal(node.scrollTop, 621, "round fractional prepends before WebKit can truncate them");
   // The pinned row gone, the next one stands in.
   node.children = node.children.filter((c) => c.dataset.rowKey !== "c");
   el.shift = 200;

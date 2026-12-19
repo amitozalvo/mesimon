@@ -5223,6 +5223,7 @@ export class Store {
       for (const was of [this.handVisitEntry, entry]) {
         if (!was) continue;
         was.handVisit = was.handAt = was.handTarget = was.handReveal = was.handPin = undefined;
+        was.editorOpened = false;
       }
       this.handVisitKey = key;
       this.handVisitEntry = key ? entry : undefined;
@@ -5289,12 +5290,22 @@ export class Store {
     const entry = this.entry;
     const stops = this.handStops;
     const at = stops.findIndex((s) => s.id === id);
-    if (!entry || at < 0) return;
+    // A question or a mode change can open fields without moving focus.
+    // Recovery controls can belong to a hand no longer on the bar.
+    if (entry && how === "answer" && this.chatShown) {
+      entry.editorOpened = true;
+      entry.handTarget = id;
+      entry.handPin = entry.handReveal = undefined;
+      entry.chatFollowing = false;
+    }
+    if (!entry || at < 0) {
+      if (how === "answer") this.emit();
+      return;
+    }
     entry.handAt = entry.handTarget = id;
-    entry.handReveal = how === "answer" ? undefined : { id, focus: how === "main" };
-    if (how === "answer") {
-      entry.handPin = undefined;
-      if (this.chatShown) entry.chatFollowing = false;
+    if (how !== "answer") {
+      entry.editorOpened = false;
+      entry.handReveal = { id, focus: how === "main" };
     }
     const stop = stops[at];
     const state = !stop.closed_by ? "waiting on you" : stop.closed_by === "person" ? "lowered by you" : stop.closed_by === "agent" ? "withdrawn" : "closed";
@@ -5401,6 +5412,7 @@ export class Store {
     entry.chatScroll = top;
     entry.chatFollowing = following;
     if (entry.chatFollowing) {
+      entry.handTarget = undefined;
       entry.chatUnread = false;
       this.promoteTail(entry);
     }
@@ -5424,6 +5436,7 @@ export class Store {
     if (this.chatShown) {
       entry.chatFollowing = true;
       entry.chatJumped = true;
+      entry.editorOpened = false;
       entry.handReveal = undefined;
       entry.chatUnread = false;
       entry.handPin = entry.handTarget = undefined;

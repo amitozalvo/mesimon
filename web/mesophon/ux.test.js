@@ -4550,7 +4550,7 @@ async function chatFlow(browser, engineName, size, viewport) {
 // check, rows folded or placed above them, a burst past one page, the
 // keyboard and a tab away; a reader at the end stays at the end.
 async function scrollFlow(browser, engineName, size, viewport) {
-  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  const context = await browser.newContext({ viewport, hasTouch: size === "phone", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
     window.fixture.features.push("transcript");
@@ -4816,6 +4816,23 @@ async function scrollFlow(browser, engineName, size, viewport) {
       await page.locator("#queued-row").waitFor();
       await frames();
       assert.equal(await where(), beforeSend, "Send clears the prompt and queues without moving a row");
+
+      // The final swipe at the end does not move the scroller. Deliver
+      // WebKit's intermediate clamp before the dismissal resize callback.
+      await page.locator("#latest").click();
+      await page.evaluate(() => visualViewport.keyboard(220));
+      await frames();
+      near(await offEnd(), 0, "following with the keyboard up");
+      await chat.evaluate(n => {
+        for (const type of ["touchstart", "touchmove", "touchend"])
+          n.dispatchEvent(new Event(type, { bubbles: true }));
+        visualViewport.keyboard(0);
+        n.scrollTop = n.scrollHeight - n.clientHeight - 42;
+        n.dispatchEvent(new Event("scroll"));
+      });
+      await frames();
+      near(await offEnd(), 0, "a boundary swipe ends before the dismissal clamp");
+      assert(await page.locator("#latest").isHidden());
     }
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the reader's place through a check, folds, a burst, the keyboard${tabbed ? " and a tab" : ""} passed`);
@@ -5152,6 +5169,11 @@ async function arriveFlow(browser, engineName, size, viewport) {
       await until(page, () => document.querySelector("#latest span").textContent.startsWith("New words"));
       await frames();
       assert.equal((await radio.boundingBox()).y, radioTop, "words wait while the radio stays focused");
+      const padding = () => chat.evaluate(n => getComputedStyle(n).scrollPaddingBottom);
+      assert.notEqual(await padding(), "56px", "the waiting pill takes no caret room");
+      await radio.blur();
+      assert.equal(await padding(), "56px", "outside the editor leave room for Jump");
+      await radio.focus();
       await page.locator("#latest").click();
       await until(page, () => document.querySelector("#chat").textContent.includes("Waiting reply 11"));
       await frames();
@@ -11372,12 +11394,90 @@ async function proposalFlow(browser, engineName, size, viewport) {
 
 
 
+// A question has no radio to autofocus. Opening it and leaving it to read
+// are distinct even if the field keeps DOM focus through the whole swipe.
+async function editorScrollWalk(page) {
+  const chat = page.locator("#chat");
+  const hand = chat.locator('[data-hand="ask"]');
+  const settle = () => page.evaluate(() => new Promise(done =>
+    requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  const scroll = async top => {
+    await chat.evaluate((n, top) => {
+      n.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: top - n.scrollTop }));
+      n.scrollTop = top;
+    }, top);
+    await settle();
+  };
+  const gap = () => chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop);
+  await page.goto(origin + "/?editor-scroll");
+  await page.locator('.ticket[data-id="ticket-0"]').first().click();
+  const answer = hand.getByRole("button", { name: "Answer", exact: true });
+  await answer.waitFor();
+  await scroll(300);
+  await page.locator("#latest").click();
+  await settle();
+  assert(await gap() < 2 && await inView(answer, "#chat"), "Jump shows the collapsed question");
+  await answer.click();
+  const field = hand.locator("textarea");
+  await field.waitFor();
+  await settle();
+  const send = hand.getByRole("button", { name: "Send answer" });
+  const opened = await inView(send, "#chat");
+  await field.focus();
+  await settle();
+  assert(await inView(send, "#chat"), "the focused answer fits");
+
+  await page.evaluate(() => { fixture.holdOlder = true; });
+  await scroll(0);
+  await until(page, () => fixture.heldTranscript.length > 0);
+  assert(await field.evaluate(el => el === document.activeElement));
+  const watched = chat.getByText("Pass 24.", { exact: false });
+  const y = async () => (await watched.boundingBox()).y;
+  const before = await y();
+  await page.evaluate(() => fixture.releaseTranscript());
+  await chat.getByText("Pass 16.", { exact: false }).waitFor({ state: "attached" });
+  await settle();
+  const shift = await y() - before;
+  const pages = await page.evaluate(() => fixture.transcriptAsks.filter(a => a.before != null).length);
+  await page.evaluate(() => {
+    fixture.holdOlder = false;
+    fixture.releaseTranscript();
+    fixture.transcript.push({ kind: "reply", text: "Below the editor. " + "More words. ".repeat(200), at: 320, ms: Date.now() });
+    fixture.update();
+  });
+  await chat.getByText("Below the editor.", { exact: false }).waitFor({ state: "attached" });
+  await scroll(await chat.evaluate(n => n.scrollHeight));
+  assert(await gap() < 2, "a deliberate scroll reaches latest");
+  await page.locator("#tab-details").click();
+  await page.locator("#details").waitFor();
+  await page.locator("#tab-chat").click();
+  await chat.waitFor();
+  await settle();
+  assert(opened, "Answer after Jump shows Send without waiting for field focus");
+  assert(Math.abs(shift) <= 0.5, `the focused prepend moved the row by ${shift}px`);
+  assert.equal(pages, 1, "one scroll to zero requests one page");
+  assert(await gap() < 2, "the open hand stays behind when returning to Chat at latest");
+}
+
 async function handsFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(handsFixture);
   await context.addInitScript(() => {
     fixture.features.push("hand_decision_v1");
+    if (location.search === "?editor-scroll") {
+      fixture.features.push("hand_answers_v2");
+      const t = fixture.tickets[0], now = Date.now();
+      t.agent.state = "idle";
+      t.hand_board = "board-a";
+      t.person_hands = [{ id: "ask", session: t.agent.session, asker: t.agent.provider,
+        kind: "question", actions: ["answer"], reason: "What should I check?", revision: 1,
+        ms: now, status: "open", waits: true }];
+      fixture.handDetails = { ask: { why: "I can check that next." } };
+      fixture.transcript = Array.from({ length: 32 }, (_, i) => ({ kind: "reply", at: i * 10,
+        ms: now - (32 - i) * 1000, text: "Pass " + i + ". " + "Several lines of the transcript. ".repeat(9) }));
+      return;
+    }
     const snapshot=fixture.snapshot.bind(fixture);
     fixture.snapshot=()=>{
       const board=snapshot();
@@ -11614,6 +11714,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.locator("#needs-sheet button.needs-row", { hasText: "Keep the Hebrew screenshot?" }).click();
     await until(page, (i) => document.querySelector("#selection")?.textContent.includes(fixture.tickets[i].title), other);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands.png`) });
+    if (size === "phone") await editorScrollWalk(page);
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the hand bar, its steps, Lower and the needs-you list passed`);
   } catch (error) {
@@ -14436,7 +14537,10 @@ async function ordinaryHandWalk(context, size) {
       if (kind === "question") {
         await field.focus();
         const chat=page.locator("#chat");
+        // Check a snapshot alone, then the earlier page separately. A
+        // prepend changes scrollTop to keep the row at the same screen y.
         await chat.evaluate(el=>{
+          fixture.holdOlder = true;
           el.dispatchEvent(new WheelEvent("wheel",{bubbles:true,deltaY:-300}));
           el.scrollTop=12;
         });
@@ -14444,6 +14548,13 @@ async function ordinaryHandWalk(context, size) {
         await page.evaluate(()=>{fixture.tickets[0].person_hands[2].reason="Review on the board";fixture.update();});
         await page.locator('#chat [data-hand="record"]').getByText("Review on the board",{exact:true}).waitFor({state:"attached"});
         assert(await chat.evaluate(el=>el.scrollTop < 30), "new snapshot respects deliberate scroll with a focused answer");
+        await until(page,()=>fixture.heldTranscript.length > 0);
+        const first = await chat.locator("[data-row-key]").first().elementHandle();
+        const y = (await first.boundingBox()).y;
+        await page.evaluate(()=>{fixture.holdOlder=false; fixture.releaseTranscript();});
+        await until(page,el=>document.querySelector("#chat [data-row-key]") !== el, first);
+        const shift = (await first.boundingBox()).y - y;
+        assert(Math.abs(shift) <= 0.5, `the earlier page moved the row by ${shift}px`);
         await field.press("End"); await field.press("!");
       }
       assert.equal(await row.getByRole("button",{name:"Copy words"}).count(),0);
