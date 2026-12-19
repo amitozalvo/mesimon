@@ -6,7 +6,7 @@ import { Store } from "./store.js";
 import { html, render } from "./html.js";
 import { App } from "./shell.js";
 import { paintBar } from "./themes.js";
-import { followViewport } from "./viewport.js";
+import { followViewport, movedPoint, pressAllowed, tapPoint } from "./viewport.js";
 
 const store = new Store(Browser);
 try {
@@ -37,6 +37,13 @@ followViewport();
 document.addEventListener("touchstart", () => {}, { passive: true });
 // A control acts only on a press that began on it (T-1900): below.
 guardPresses(window);
+store.resumeVisible = ticket => {
+  const card = document.querySelector(`#tickets .stopped .ticket[data-id="${CSS.escape(ticket)}"]`)?.parentElement;
+  if (!card) return false;
+  const list = card.closest("#tickets").getBoundingClientRect();
+  const r = card.getBoundingClientRect();
+  return r.height > 0 && r.top < list.bottom && r.bottom > list.top;
+};
 
 render(html`<${App} store=${store} />`, document.getElementById("app"));
 
@@ -101,16 +108,9 @@ navigator.serviceWorker?.register("./sw.js").catch(() => {});
 // them is dropped before any handler hears it, with its default action (a
 // link, a radio, a label's forward).
 //
-// "The same control" (`sameControl`): the same node, inside the same board
-// objects. A board object says what it is on its element (`data-acts-on`,
-// a JSON array: a hand by ticket, id and revision; a permission, a dialog,
-// a trust request by ticket and request), and the chain of them around a
-// control is compared whole, so a press on permission A's Approve never
-// acts for request B behind the same node. A control that is drawn anew
-// while a press is down (a hand's editor across a connection check) keeps
-// the press only with its own action id (`data-press`), compared with that
-// chain: never words, labels or places, which change under a press (a
-// Copy's "Copied", a ticket's title) or repeat (two Copy buttons).
+// A stable action in a scope survives remounts. An unmarked control
+// (e.g. one of several Copy buttons) is local to its node. Never use
+// changing words or counts to decide what a press meant.
 //
 // Not covered, on purpose: a click with no pointer press (Enter, Space, a
 // screen reader's activate, a script's `click()`), which the browser aims
@@ -134,28 +134,95 @@ function controlOf(el) {
   return target?.matches(CONTROLS) ? target : null;
 }
 
-// What a control is: its node, the board objects around it, innermost
-// first, each as its element says it, and its own action id if it has one.
-function pressOf(node) {
-  const scope = [];
-  for (let s = node.closest(SCOPE); s; s = s.parentElement?.closest(SCOPE)) scope.push(s.dataset.actsOn);
-  return { node, scope, action: node.dataset.press || null };
+const ids = new WeakMap();
+let serial = 0;
+function nodeId(node) {
+  if (!ids.has(node)) ids.set(node, ++serial);
+  return ids.get(node);
 }
-const sameControl = (began, now) =>
-  began.scope.length === now.scope.length && began.scope.every((object, i) => object === now.scope[i]) &&
-  (began.node === now.node || (began.action !== null && began.action === now.action));
+
+function pressKey(node) {
+  const scope = [store.active?.pin.board];
+  for (let s = node.closest(SCOPE); s; s = s.parentElement?.closest(SCOPE)) {
+    scope.push(s.dataset.actsOn);
+    if (s.dataset.session) scope.push(s.dataset.session);
+  }
+  return JSON.stringify([scope, node.dataset.press || node.id || node.dataset.mode || nodeId(node)]);
+}
+
+function rect(node) {
+  const label = node.closest("label");
+  const { left, top, right, bottom } = (label?.control === node ? label : node).getBoundingClientRect();
+  return { key: pressKey(node), left, top, right, bottom };
+}
+
+function readView(nodes, before) {
+  const { scale = 1, pageTop = 0, pageLeft = 0 } = window.visualViewport || {};
+  // Hiding a scroller during navigation can make its reported offset
+  // zero. The person didn't scroll the old page back to the top.
+  const offsets = nodes.map((n, i) => before && !n.getClientRects().length
+    ? before.offsets[i] : { x: n.scrollLeft, y: n.scrollTop });
+  return { scale, pageTop, pageLeft, offsets };
+}
+
+// Capture before any click handler can replace a control. Keep the DOM
+// references here, separate from the plain descriptors used by the verdict.
+function snapshot(control, point, at) {
+  const nodes = [], before = [];
+  const ancestors = new Map();
+  function containers(n) {
+    if (!n || n === document.body) return [];
+    if (ancestors.has(n)) return ancestors.get(n);
+    let chain = containers(n.parentElement);
+    if (/(auto|scroll)/.test(getComputedStyle(n).overflow)) chain = [...chain, nodes.push(n) - 1];
+    ancestors.set(n, chain);
+    return chain;
+  }
+  let first;
+  // Controls behind a modal do not own hits while it is open.
+  const root = control.closest("dialog[open]") || document;
+  for (const n of root.querySelectorAll(CONTROLS)) {
+    const r = rect(n);
+    if (n !== control && (r.bottom <= 0 || r.right <= 0 || r.left >= innerWidth || r.top >= innerHeight ||
+        r.right <= r.left || r.bottom <= r.top || getComputedStyle(n).visibility !== "visible")) continue;
+    r.containers = containers(n.parentElement);
+    before.push(r);
+    if (n === control) first = r;
+  }
+  if (!first) return;
+  return { nodes, guard: { first, point: tapPoint(point, first), at, before, view: readView(nodes) } };
+}
 
 // What a press covers: the point, and for a touch its contact's corners and
 // edges (half its width and height, as the event reports them).
-function pressedAt(doc, event) {
-  const found = new Map();
+function pressedAt(doc, event, guards) {
+  const found = new Set();
   const rx = event.pointerType === "touch" ? Math.max(0, (event.width || 0) / 2) : 0;
   const ry = event.pointerType === "touch" ? Math.max(0, (event.height || 0) / 2) : 0;
   const points = [[0, 0]];
   if (rx || ry) for (const dx of [-rx, 0, rx]) for (const dy of [-ry, 0, ry]) if (dx || dy) points.push([dx, dy]);
-  for (const control of [controlOf(event.target), ...points.map(([dx, dy]) => controlOf(doc.elementFromPoint(event.clientX + dx, event.clientY + dy)))])
-    if (control && !found.has(control)) found.set(control, pressOf(control));
-  return [...found.values()];
+  const views = guards.map(g => readView(g.nodes, g.guard.view));
+  const sampled = new Set();
+  function probe(control, x, y) {
+    if (!control || sampled.has(control)) return;
+    sampled.add(control);
+    const candidate = rect(control);
+    if (control.matches('button[type="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"]'))
+      candidate.submitFor = editorOf(control);
+    if (guards.every(({ guard }, i) => pressAllowed(candidate, { x, y }, guard, views[i], event.timeStamp)))
+      found.add(candidate.key);
+  }
+  probe(controlOf(event.target), event.clientX, event.clientY);
+  for (const [dx, dy] of points) {
+    const x = event.clientX + dx, y = event.clientY + dy;
+    probe(controlOf(doc.elementFromPoint(x, y)), x, y);
+  }
+  return found;
+}
+
+function editorOf(node) {
+  const editor = node.closest(".hand-editor, .proposal-clarify, form");
+  return editor && nodeId(editor);
 }
 
 function guardPresses(win) {
@@ -163,10 +230,43 @@ function guardPresses(win) {
   // The press in progress: what it began on. Cleared by the click it makes,
   // or by a cancelled touch or a drag, which make none (on WebKit a card's
   // drag left standing refused the next click, opening a ticket).
-  let press = null;
+  let press = null, activation, last;
+  const settlements = new Set();
+  // Only the synchronous send can borrow this click. Its reply may be
+  // much later, even during a different hand's press.
+  store.handSettlement = () => {
+    if (!activation?.event.eventPhase) return;
+    const origin = activation.shot;
+    return () => {
+      const { guard, nodes } = origin;
+      const view = readView(nodes, guard.view);
+      if (view.scale !== guard.view.scale) return;
+      const p = movedPoint(guard.point, guard.first, guard.view, view);
+      const owner = () => controlOf(doc.elementFromPoint(p.x, p.y));
+      const button = owner();
+      if (!button || pressKey(button) !== guard.first.key) return;
+      const shot = snapshot(button, p, performance.now());
+      win.requestAnimationFrame(() => {
+        const after = owner();
+        if (!shot || (after && pressKey(after) === guard.first.key)) return;
+        // The collapse can clamp scrollTop. Only a subsequent scroll
+        // moves the protected point away from the finger.
+        shot.guard.view = readView(shot.nodes);
+        settlements.add(shot);
+        win.setTimeout(() => settlements.delete(shot), 500);
+      });
+    };
+  };
   win.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary) return;
-    press = { controls: pressedAt(doc, event), began: event.timeStamp };
+    const guards = last ? [last, ...settlements] : [...settlements];
+    press = { controls: pressedAt(doc, event, guards), began: event.timeStamp };
+  }, true);
+  // Typing starts a new submission. It does not release other controls
+  // under the finger, and neither wheel nor keydown cancels protection.
+  win.addEventListener("input", ({ target }) => {
+    if (last && target.matches('textarea,input[type="text"],input:not([type])'))
+      last.guard.edited = editorOf(target);
   }, true);
   win.addEventListener("pointercancel", (event) => {
     if (event.isPrimary) press = null;
@@ -199,8 +299,12 @@ function guardPresses(win) {
     if (guard && at < guard.until && guard.board === store.active?.pin.board &&
         (control.id === "send" || control.id === "stop") &&
         control.closest(SCOPE)?.dataset.actsOn === JSON.stringify(["composer", guard.ticket])) return cancel();
-    const now = pressOf(control);
-    if (down && !down.controls.some(p => sameControl(p, now))) return cancel();
+    if (down && !down.controls.has(pressKey(control))) return cancel();
+    const shot = snapshot(control, { x: event.clientX, y: event.clientY }, event.timeStamp);
+    last = shot;
+    activation = shot && { event, shot };
+    win.setTimeout(() => { if (activation?.event === event) activation = undefined; }, 0);
+    win.setTimeout(() => { if (last === shot) last = undefined; }, 500);
     // The submit default action follows click. requestSubmit() from the
     // keyboard has no submitter and must never borrow a pointer's clock.
     if (control.id === "send") store.sendPress = at;

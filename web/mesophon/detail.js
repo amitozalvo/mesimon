@@ -488,7 +488,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
     node.style.height = `${node.scrollHeight}px`;
   }, [draft]);
   const hands = store.handBarShown(ticket);
-  return html`<footer class="composer-area" data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id]) : undefined}>
+  return html`<footer class="composer-area" data-session=${ticket?.agent?.session} data-acts-on=${ticket ? JSON.stringify(["composer", ticket.id]) : undefined}>
     <p id="hand-said" class="sr-only" aria-live="polite">${hands ? store.handSaid || "" : ""}</p>
     ${passive && html`<section id="sending-row" class="bubble-row" aria-label="Sending prompt">
       <div class="bubble">

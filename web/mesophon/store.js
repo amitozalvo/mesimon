@@ -1272,7 +1272,7 @@ export class Store {
       // The start's own line follows it (T-1245); the pill says the news
       // only where that line and the start's receipt are both off screen.
       const said = (text, tick) => {
-        if (!this.paneOnScreen(item.board, id)) this.say(text, tick);
+        if (!this.paneOnScreen(item.board, id)) this.say(text, tick, undefined, { ticket: id, start: item });
         else if (tick === "two") this.tap();
       };
       if (item.status === "started") said(`An agent is working on ${item.key}`, "two");
@@ -1425,10 +1425,12 @@ export class Store {
       { op: "answer_hand", ticket: ticket.id, operation: draft.operation, input } :
       { op: "answer_decision", ticket: ticket.id, hand: hand.id, revision: hand.revision,
         operation: draft.operation, option: text, ...(note && {note}) };
+    const settling = this.handSettlement?.();
     draft.pending = true;
     const id = conn.request(body, reply => {
       draft.pending = false;
       if (reply.result === "hand_decision" && reply.hand === hand.id && reply.operation === body.operation) {
+        settling?.();
         draft.open = false;
         draft.detail = undefined;
         draft.previousDraft = undefined;
@@ -3135,6 +3137,8 @@ export class Store {
     }
     clearTimeout(this.toastTimer);
     const toast = (this.toast = { id: (this.toast?.id || 0) + 1, text, tick, action });
+    const item = about?.start;
+    if (item?.kind === "resume" && this.resumeVisible?.(item.ticket)) toast.inline = item.ticket;
     this.toastTimer = setTimeout(() => {
       if (this.toast === toast) {
         this.toast = undefined;

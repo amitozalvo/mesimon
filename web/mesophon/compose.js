@@ -79,7 +79,7 @@ function TagChoices({ allowed, worn, onToggle, disabled = false, paused }) {
     ${groups.map((g) => html`<div class="choice-row" key=${g.group} role="group" aria-label=${`Tag group ${g.group}`}>
       ${g.tags.map((tag) => {
         const on = worn.some((t) => t.group === tag.group && t.name === tag.name);
-        return html`<button type="button" key=${`${tag.name}:${on}`} class=${`tag-chip tint-${tag.tint}`} aria-pressed=${String(on)}
+        return html`<button data-press=${JSON.stringify(["tag",tag.group,tag.name,on])} type="button" key=${`${tag.name}:${on}`} class=${`tag-chip tint-${tag.tint}`} aria-pressed=${String(on)}
           disabled=${paused?.group === tag.group && paused.name === tag.name}
           onClick=${() => onToggle(tag)}><span class="tag-dot" aria-hidden="true"></span><span>${tag.name}</span></button>`;
       })}
@@ -430,10 +430,10 @@ function ArchiveChoice({ store, ticket, pre = "card", phone }) {
   return html`<div ref=${group} class=${armed ? "card-archive archive-confirm" : "card-archive"} role="group"
       aria-labelledby=${armed ? `${pre}-archive-question` : undefined}>
     ${armed && html`<p id=${`${pre}-archive-question`}>Archive ${ticket.key}?</p>`}
-    <button id=${`${pre}-archive`} type="button" class="btn btn-quiet" disabled=${awake}
+    <button data-press=${armed ? "archive-cancel" : "archive-ask"} id=${`${pre}-archive`} type="button" class="btn btn-quiet" disabled=${awake}
       onClick=${() => { if (!armed) pause(); setConfirming(!armed); }}>
       ${!armed && html`<${Icon} name=${phone ? "leave" : "archive"} size=${16} />`}<span>${armed ? "Cancel" : phone ? "Archive this ticket" : "Archive"}</span></button>
-    ${armed && html`<button type="button" class="btn" key=${paused} disabled=${paused} onClick=${() => store.archiveTicket(ticket.id)}>Archive ticket</button>`}
+    ${armed && html`<button data-press="archive-confirm" type="button" class="btn" key=${paused} disabled=${paused} onClick=${() => store.archiveTicket(ticket.id)}>Archive ticket</button>`}
     ${awake && html`<p class="field-note">${why}</p>`}
   </div>`;
 }

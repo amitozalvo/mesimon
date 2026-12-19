@@ -8111,3 +8111,16 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 /* ==== T-1890 slice 21: Phone: faster first open ============================ */
 
 /* ---- end slice 21 --------------------------------------------------------- */
+
+/* A resume reports in the space of the stopped reason, without moving
+   this card's buttons or the next card under a finger. */
+.stopped-message { position: relative; }
+.stopped-message [aria-hidden="true"] { visibility: hidden; }
+.stopped-message [role="status"] {
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

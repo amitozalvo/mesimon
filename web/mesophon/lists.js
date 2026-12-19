@@ -245,7 +245,7 @@ function Face({ store, ticket, board, column, archived }) {
 function Card({ store, ticket, board, column, drag, onBoard }) {
   const needs = needsYou(ticket);
   const cls = `ticket card${needs ? " card-attn" : ""}${drag?.before === ticket.id ? " drop-before" : ""}`;
-  return html`<button type="button" class=${cls} data-id=${ticket.id} data-tint=${tintOf(ticket)}
+  return html`<button data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-press="open" type="button" class=${cls} data-id=${ticket.id} data-tint=${tintOf(ticket)}
     aria-pressed=${String(ticket.id === board.selected)} onClick=${() => store.select(ticket.id)}
     draggable=${drag ? "true" : undefined}
     onDragStart=${drag && ((e) => {
@@ -266,7 +266,7 @@ function Card({ store, ticket, board, column, drag, onBoard }) {
 
 // A ticket written here that has not landed yet (T-497), dashed; it opens Sent.
 function Ghost({ store, item, column }) {
-  return html`<button type="button" class="ticket card ghost" data-id=${item.id} onClick=${() => store.setMode("sent")}>
+  return html`<button data-press="sent" type="button" class="ticket card ghost" data-id=${item.id} data-acts-on=${JSON.stringify(["sent", item.id])} onClick=${() => store.setMode("sent")}>
     <span class="ticket-meta"><span>New</span><${Tick} state=${tickOf[item.status]} /><span>${item.status === "relay" ? "At the relay" : "In this browser"} · ${clock(item.at)}${column ? ` · → ${item.column}` : ""}</span></span>
     <span class="ticket-title" dir="auto">${item.title}</span>
   </button>`;
@@ -292,8 +292,8 @@ function NeedCard({ store, ticket, board, live }) {
   const asked = permission ? requestFields(permission) : undefined;
   const whole = !!asked && asked.command !== undefined && asked.fields.every((f) => f.name === "description");
   const more = asked && !whole ? asked.fields.length : 0;
-  return html`<article class="need" data-tint=${tintOf(ticket)}>
-    <button type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(pressed)}
+  return html`<article class="need" data-acts-on=${JSON.stringify(["ticket", ticket.id])} data-tint=${tintOf(ticket)}>
+    <button data-press="open" type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(pressed)}
       onClick=${() => store.select(ticket.id)}>
       <${Face} store=${store} ticket=${ticket} board=${board} column=${true} />
     </button>
@@ -302,7 +302,7 @@ function NeedCard({ store, ticket, board, live }) {
       ${whole
         ? html`<${RequestFields} permission=${permission} cls="need-code" />`
         : html`${asked.command !== undefined && html`<${CodeBox} key=${`${permission.request}:command`} cls="need-code" text=${asked.command} what="command" />`}
-          <button type="button" class="need-more" onClick=${() => store.select(ticket.id)}><${Icon} name="file" size=${14} />
+          <button data-press="more" type="button" class="need-more" onClick=${() => store.select(ticket.id)}><${Icon} name="file" size=${14} />
             <span>${asked.command !== undefined ? `${more} more ${more === 1 ? "field" : "fields"}` : `${more} ${more === 1 ? "field" : "fields"}`} · open the ticket to read ${more === 1 ? "it" : "them"}</span></button>`}
     </div>`}
     ${trust && html`<div class="need-body" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}>
@@ -324,17 +324,17 @@ function NeedCard({ store, ticket, board, live }) {
       ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
       : permission
         ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
-            <button type="button" class="btn" disabled=${off || expired}
+            <button data-press="deny" type="button" class="btn" disabled=${off || expired}
               onClick=${() => send({ op: "permission", request: permission.request, decision: "deny" })}>Deny</button>
             ${whole
-              ? html`<button type="button" class="btn btn-attn" disabled=${off || expired}
+              ? html`<button data-press="allow" type="button" class="btn btn-attn" disabled=${off || expired}
                   onClick=${() => send({ op: "permission", request: permission.request, decision: "allow" })}>Approve once</button>`
-              : html`<button type="button" class="btn btn-attn need-review" onClick=${() => store.select(ticket.id)}>Review to approve</button>`}
+              : html`<button data-press="review" type="button" class="btn btn-attn need-review" onClick=${() => store.select(ticket.id)}>Review to approve</button>`}
           </div>`
         : trust
           ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["trust", ticket.id, trust.request])}><${TrustAccept} trust=${trust} off=${off} send=${send} /></div>`
         : dialog?.kind === "plan" || (dialog && !question) || agent.dialog_omitted || agent.permission_omitted
-          ? html`<div class="need-actions"><button type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
+          ? html`<div class="need-actions"><button data-press="review" type="button" class="btn btn-attn" onClick=${() => store.select(ticket.id)}>${dialog?.kind === "plan" ? "Review plan" : dialog ? "Answer in the ticket" : "Open ticket"}</button></div>`
           : null}
     ${entry?.delivery && html`<p class="need-delivery" role="status">${tick && html`<${Tick} state=${tick} />`}<span>${entry.delivery}</span></p>`}
   </article>`;
@@ -345,16 +345,20 @@ function NeedCard({ store, ticket, board, live }) {
 function StoppedCard({ store, ticket, board, live }) {
   const waiting = startWaiting(store.startOf(ticket));
   const out = loggedOut(ticket.agent);
-  return html`<article class="need stopped" data-tint=${tintOf(ticket)}>
-    <button type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(ticket.id === board.selected)}
+  const status = store.toast?.inline === ticket.id ? store.toast.text : "";
+  return html`<article class="need stopped" data-acts-on=${JSON.stringify(["stopped", ticket.id, ticket.agent.session])} data-tint=${tintOf(ticket)}>
+    <button data-press="open" type="button" class="ticket need-open" data-id=${ticket.id} aria-pressed=${String(ticket.id === board.selected)}
       onClick=${() => store.select(ticket.id)}>
       <${Face} store=${store} ticket=${ticket} board=${board} column=${true} />
     </button>
-    <div class="need-body"><p class="need-line">${stoppedWhen(board, ticket.agent)} · ${out ? "log in at your terminal first, then Resume" : "its conversation is kept"}</p></div>
+    <div class="need-body"><p class="need-line stopped-message">
+      <span aria-hidden=${!!status}>${stoppedWhen(board, ticket.agent)} · ${out ? "log in at your terminal first, then Resume" : "its conversation is kept"}</span>
+      <span role="status" title=${status}>${status}</span>
+    </p></div>
     <div class="need-actions">
-      <button type="button" class=${`btn${out ? "" : " btn-pri"} resume-agent`} disabled=${!live || !store.canResume || waiting}
+      <button data-press="resume" type="button" class=${`btn${out ? "" : " btn-pri"} resume-agent`} disabled=${!live || !store.canResume || waiting}
         onClick=${() => store.resumeAgent(ticket.id)}><${Icon} name="play" size=${14} /><span>Resume</span></button>
-      <button type="button" class="btn fresh-agent" disabled=${!live || !store.canStart || waiting}
+      <button data-press="fresh" type="button" class="btn fresh-agent" disabled=${!live || !store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>
     </div>
   </article>`;
@@ -371,18 +375,18 @@ function Group({ label, count, attn, children }) {
 // stays in Waiting until dismissed, its words one press from being copied.
 function Stuck({ store, item }) {
   const words = [item.title, item.description].filter(Boolean).join("\n\n");
-  return html`<article class="ticket card stuck" data-id=${item.id} data-status=${item.status}>
+  return html`<article class="ticket card stuck" data-id=${item.id} data-acts-on=${JSON.stringify(["sent", item.id])} data-status=${item.status}>
     <span class="ticket-meta"><span>${item.status === "unknown" ? "Unknown" : "Not created"}</span><span>${clock(item.at)} · → ${item.column}</span></span>
     <span class="ticket-title" dir="auto">${item.title}</span>
     <span class="field-note">${item.status === "unknown"
       ? "The terminal may have created it: check the board before you send it again."
       : item.message || "The terminal refused it."}</span>
     <span class="sent-actions">
-      <button type="button" class="btn btn-quiet stuck-copy" onClick=${async () => {
+      <button data-press="copy" type="button" class="btn btn-quiet stuck-copy" onClick=${async () => {
         store.say((await copyText(words)) ? "Copied" : "Could not copy");
         store.emit();
       }}>Copy text</button>
-      <button type="button" class="btn btn-quiet stuck-dismiss" onClick=${() => store.discardSent(item.id)}>Dismiss</button>
+      <button data-press="dismiss" type="button" class="btn btn-quiet stuck-dismiss" onClick=${() => store.discardSent(item.id)}>Dismiss</button>
     </span>
   </article>`;
 }
@@ -496,7 +500,7 @@ export function BoardList({ store, board, bp }) {
         ${ghosts.map((item) => html`<${Ghost} key=${item.id} store=${store} item=${item} />`)}
         ${group.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} drag=${drag} onBoard=${true} />`)}
       </div>
-      ${store.filesHere && !board.closedColumns.includes(column) && html`<button type="button" class="add-to-column" data-column=${column}
+      ${store.filesHere && !board.closedColumns.includes(column) && html`<button data-press=${"add:" + column} type="button" class="add-to-column" data-column=${column}
         onClick=${() => store.openComposer(column)}><${Icon} name="plus" size=${16} /><span>${bp === "phone" ? `New ticket in ${column}` : `Add to ${column}`}</span></button>`}
     </section>`;
   })}</div>${board.omitted > 0 && html`<p class="empty" id="omitted">${omittedWords(board.omitted)}</p>`}`;
@@ -552,7 +556,7 @@ function SentItem({ store, board, item }) {
       ${tick && !landed && html`<span class="sent-tick" title=${item.picked ? "Picked up" : said}><${Tick} state=${tick} /><span class="sr-only">${item.picked ? "Picked up" : said}</span></span>`}
     </span>`;
   const sys = (words) => html`<p class="sent-sys"><span class="sent-tick" title=${item.picked ? "Picked up" : said}><${Tick} state=${tick} /><span class="sr-only">${item.picked ? "Picked up" : said}</span></span><span>${words}</span></p>`;
-  return html`<article class="sent-item" data-status=${item.status} data-picked=${item.picked?.by} data-id=${item.id}
+  return html`<article class="sent-item" data-status=${item.status} data-picked=${item.picked?.by} data-id=${item.id} data-acts-on=${JSON.stringify(["sent", item.id])}
     data-where=${landed ? (where.archived ? "archived" : where.ticket ? "board" : "gone") : undefined}
     aria-label=${`${item.title}, ${item.picked ? "picked up" : said}`}>
     ${where.archived
@@ -567,8 +571,8 @@ function SentItem({ store, board, item }) {
           : "In this browser. It goes out when the relay answers."
         : "Sealed at the relay. It lands when your terminal is back."}</p>
       <div class="sent-actions">
-        <button type="button" class="btn btn-quiet" onClick=${() => store.unsendSent(item.id)}>Unsend</button>
-        <button type="button" class="btn btn-quiet" onClick=${() => store.editSent(item.id)}>Edit</button>
+        <button data-press="unsend" type="button" class="btn btn-quiet" onClick=${() => store.unsendSent(item.id)}>Unsend</button>
+        <button data-press="edit" type="button" class="btn btn-quiet" onClick=${() => store.editSent(item.id)}>Edit</button>
       </div>
     </div>`}
     ${landed && sys(`Landed as ${item.key} in ${item.column} · ${clock(item.at)}${where.ticket ? "" : " · no longer on the board"}`)}
@@ -578,8 +582,8 @@ function SentItem({ store, board, item }) {
         ? "Delivery unknown. The terminal may have created it: check the board before you send it again."
         : `Not created: ${item.message || "the terminal refused it."}`}</p>
       <div class="sent-actions">
-        <button type="button" class="btn btn-quiet" onClick=${() => store.discardSent(item.id)}>Discard</button>
-        <button type="button" class="btn" onClick=${() => store.editSent(item.id)}>Edit and send again</button>
+        <button data-press="discard" type="button" class="btn btn-quiet" onClick=${() => store.discardSent(item.id)}>Discard</button>
+        <button data-press="edit" type="button" class="btn" onClick=${() => store.editSent(item.id)}>Edit and send again</button>
       </div>
     </div>`}
   </article>`;
@@ -653,7 +657,7 @@ export function ColumnTabs({ store, board }) {
   }, [board.column, board.columns.join("\n")]);
   return html`<div class="column-tabs" role="group" aria-label="Column" ref=${strip} onScroll=${(e) => syncFade(e.currentTarget)}>${board.columns.map((column) => {
     const count = board.visible().filter((t) => t.column === column).length;
-    return html`<button type="button" class="column-tab" data-column=${column} aria-pressed=${String(column === board.column)}
+    return html`<button data-press=${"column:" + column} type="button" class="column-tab" data-column=${column} aria-pressed=${String(column === board.column)}
       title=${board.columnDescriptions[column] || undefined}
       onClick=${() => store.setColumn(column)}><span>${column}</span><span class="group-count">${count}</span></button>`;
   })}</div>`;

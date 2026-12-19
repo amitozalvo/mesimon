@@ -648,6 +648,7 @@ function fixture() {
               return;
             }
             state.resumes.push(request);
+            if (state.holdResume) return;
             if (state.resumeRefusal) {
               answer({ result: "rejected", message: state.resumeRefusal });
               return;
@@ -719,19 +720,27 @@ function fixture() {
               answer({result:"rejected", message:"These words would run a provider command. Edit the answer before sending."});
               return;
             }
-            const ack = input.kind === "acknowledge";
-            Object.assign(hand, {status:ack ? "acknowledged" : "queued", waits:false, actions:[], action:"",
-              revision:(hand.revision ?? 0)+1, option:ack ? undefined : input.text, note:input.note,
-              closed_by:ack ? "person" : undefined});
-            answer({result:"hand_decision",hand:hand.id,operation:request.operation,receipt:{status:hand.status},summary:hand});
-            state.update();
+            const settle = () => {
+              const ack = input.kind === "acknowledge";
+              Object.assign(hand, {status:ack ? "acknowledged" : "queued", waits:false, actions:[], action:"",
+                revision:(hand.revision ?? 0)+1, option:ack ? undefined : input.text, note:input.note,
+                closed_by:ack ? "person" : undefined});
+              answer({result:"hand_decision",hand:hand.id,operation:request.operation,receipt:{status:hand.status},summary:hand});
+              state.update();
+            };
+            if (state.holdHand === input.id) state.settleHand = settle;
+            else settle();
           }
           if (request.op === "answer_decision") {
             (state.decisionWrites ||= []).push(request);
             const hand=state.tickets.find(t=>t.id===request.ticket).person_hands.find(h=>h.id===request.hand);
-            Object.assign(hand,{status:"queued",waits:false,action:"",revision:hand.revision+1,option:request.option,note:request.note});
-            answer({ result: "hand_decision", hand: hand.id, operation: request.operation, receipt: { status: "queued" }, summary: hand });
-            state.update();
+            const settle = () => {
+              Object.assign(hand,{status:"queued",waits:false,action:"",revision:hand.revision+1,option:request.option,note:request.note});
+              answer({ result: "hand_decision", hand: hand.id, operation: request.operation, receipt: { status: "queued" }, summary: hand });
+              state.update();
+            };
+            if (state.holdHand === hand.id) state.settleHand = settle;
+            else settle();
           }
           if (request.op === "proposal") {
             (state.proposalReads ||= []).push(request);
@@ -938,6 +947,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
 
     // Live, with a host that keeps mail: sealed, handed to the relay, and
     // answered by the host's own receipt, so two ticks at once.
+    if (size === "phone") await page.waitForTimeout(510); // New ticket replaces Connect here.
     await openSheet();
     await sheet.waitFor({ state: "visible" });
     assert.equal(await page.evaluate(() => document.activeElement.id), "new-title");
@@ -1972,6 +1982,7 @@ async function startFlow(browser, engineName, size, viewport) {
     });
     assert.deepEqual(await page.evaluate(() => Object.keys(fixture.starts.at(-1)).sort()), ["op", "ticket"]);
     assert.equal(await page.evaluate(() => fixture.starts.length), 1, "one start, once");
+    if (size === "phone") await page.waitForTimeout(510); // The sheet's Send uncovered New ticket.
     await page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
     await page.locator("#new-ticket-sheet").waitFor({ state: "visible" });
     assert(!(await page.locator("#new-start").isChecked()), "the switch is off again");
@@ -1996,6 +2007,7 @@ async function startFlow(browser, engineName, size, viewport) {
       // Opened from the Board, the ticket sits on a backdrop that closes it.
       await page.locator(".detail-scrim").waitFor();
       await shot("start-overlay");
+      await page.waitForTimeout(510); // The new backdrop covers the card that opened it.
       await closeOverlay();
       await until(page, () => document.querySelector("#shell").dataset.detail === "false");
       await page.locator('.ticket[data-id="ticket-3"]').click();
@@ -2196,6 +2208,7 @@ async function startFlow(browser, engineName, size, viewport) {
     // drawer a phone or a tablet opens lists them as it opens (T-699).
     await overview();
     if (size !== "desktop") {
+      await page.waitForTimeout(510); // The menu covers the former Back button.
       await page.locator("#board-menu").click();
       assert.equal(await page.locator("#board-picker").count(), 0, "the drawer has no picker to press");
     } else await page.locator("#board-picker").click();
@@ -2588,7 +2601,9 @@ async function detailsTouch(browser, engineName) {
     await page.waitForTimeout(1000);
     await page.locator("#details-rename").tap();
     assert.equal(await page.locator("#rename-title").inputValue(), "New name");
+    await page.waitForTimeout(510); // Cancel replaces Rename on the small phone.
     await page.locator("#rename-cancel").tap();
+    assert.equal(await page.locator("#rename-form").count(), 0);
     assert.deepEqual(await edits(), saved);
   });
   await check("keyboard", small, async (page, edits) => {
@@ -3343,6 +3358,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
     const beforeArchive = await arm(sheet, "T-3");
     await shot("archive-confirm");
     await sheet.getByRole("button", { name: "Cancel" }).click();
+    await page.waitForTimeout(510); // Archive expands back over Cancel.
     await arm(sheet, "T-3");
     await page.locator("#card-done").click();
     await sheet.waitFor({ state: "hidden" });
@@ -6771,6 +6787,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
     const stop = page.locator(phone ? ".agent-row #stop" : ".composer #stop");
     await change("starting", "s1");
     await stop.waitFor();
+    await page.waitForTimeout(510); // The previous Stop was for another session.
     const heldStop = async (session, doing) => {
       await stop.hover();
       await page.mouse.down();
@@ -8027,14 +8044,469 @@ async function homeHeader(page, viewport) {
   await page.locator("#board-list").waitFor();
   await page.locator(".side-close").click();
   await page.locator("#sidebar").waitFor({ state: "hidden" });
-  await chip.locator("svg").click();
-  await page.locator("#settings-done").click();
+  const gear = chip.locator("svg");
+  const box = await gear.boundingBox();
+  const point = { x: Math.floor(box.x + box.width / 2), y: Math.floor(box.y + box.height / 2) };
+  await gear.click();
+  const done = page.locator("#settings-done");
+  await done.waitFor();
+  // At 320 px Done opens over the gear. A repeat must leave Settings open.
+  assert(await done.evaluate((el, p) => el.contains(document.elementFromPoint(p.x, p.y)), point));
+  await page.mouse.click(point.x, point.y);
+  assert(await done.isVisible());
+  await page.waitForTimeout(510);
+  await done.click();
   await page.locator("#settings-sheet").waitFor({ state: "hidden" });
   await page.evaluate(() => fixture.update());
   await page.setViewportSize(viewport);
 }
 
+// The two taps are real viewport coordinates. Prove the second hit before
+// counting requests, so a layout change cannot turn a collision into a miss.
+async function tapWalk(browser, engine, size, viewport) {
+  const phone = size === "phone";
+  const context = await browser.newContext({ viewport, hasTouch: phone, serviceWorkers: "block", reducedMotion: "reduce" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    fixture.features.push("resume", "start", "transcript", "keys", "hand_decision_v1", "hand_answers_v2", "lower_hand_by_id");
+    // The desktop delayed-receipt walk uses the original answer_decision road.
+    if (innerWidth >= 1200) {
+      fixture.features.splice(fixture.features.indexOf("hand_answers_v2"), 1);
+      fixture.decisionOptions = ["QA","Ship"];
+    }
+    fixture.permission = (id, review) => ({
+      id, key: "T-" + id, title: "Ticket " + id, column: "IN PROGRESS",
+      agent: { session: "s-" + id, provider: "claude", state: "needs attention", promptable: true,
+        permission: { request: "req-" + id, tool: "Bash", input: { command: "echo OK", ...(review && { foo: "bar" }) },
+          expires_at: Date.now() + 600000 } },
+    });
+    fixture.crash = id => ({
+      id, key: "T-" + id, column: "IN PROGRESS", title: id === "A"
+        ? "Restore crashed session layout stability when Working appears above Stopped on narrow phones" : "Crash " + id,
+      tags: id === "A" ? ["LONG LABEL FOR THE FIRST", "LONG LABEL IN THE SECOND"].map((name,i) => ({group:i+1,name,tint:i})) :
+        [{ group: 1, name: "FEATURE", tint: 1 }],
+      stopped: { session: "s-" + id, provider: "claude", state: "exited", since: Date.now() - 300000,
+        exit: { reason: "crashed", at: Date.now() - 300000 } },
+    });
+  });
+  await context.route("**/pkg/mesimon_web.js", r => r.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+  const page = await context.newPage(), failures = [];
+  page.setDefaultTimeout(4000);
+  page.on("pageerror", e => failures.push(e));
+  const frame = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const centre = async el => {
+    const b = await el.boundingBox();
+    return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };
+  };
+  const hit = async (el, p) => assert(await el.evaluate((n, p) => n.contains(document.elementFromPoint(p.x,p.y)), p),
+    `${el} owns ${JSON.stringify(p)}`);
+  const tap = async (el, p, touch = phone) => {
+    await hit(el, p);
+    if (touch) await page.touchscreen.tap(p.x, p.y);
+    else await page.mouse.click(p.x, p.y);
+  };
+  const row = id => page.locator(`#tickets .need:has(.ticket[data-id="${id}"])`);
+  const allow = id => row(id).getByRole("button", { name: "Approve once" });
+  const writes = () => page.evaluate(() => fixture.requests.filter(r => ["permission","dialog"].includes(r.op))
+    .map(r => [r.ticket, r.decision ?? r.response.index]));
+  const show = async (ids, review = false) => {
+    await page.evaluate(([ids, review]) => {
+      fixture.tickets = [...ids].map(id => fixture.permission(id, review));
+      fixture.update();
+    }, [ids, review]);
+    await row(ids[0]).waitFor();
+    await frame();
+  };
+  const check = async (name, fn) => {
+    try {
+      if (phone && await page.locator("#back").isVisible()) await page.locator("#back").click();
+      if (await page.locator("#shell").getAttribute("data-mode") !== "agents") await pressMode(page, "agents");
+      await page.evaluate(() => {
+        fixture.holdResume = false;
+        fixture.requests.length = fixture.resumes.length = 0;
+        fixture.tickets = [];
+        fixture.update();
+      });
+      await page.waitForTimeout(510);
+      await fn();
+    } catch (e) {
+      failures.push(new Error(name, { cause: e }));
+    }
+  };
+  try {
+    await page.goto(origin);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    if (phone) await page.setViewportSize({ width: 393, height: 900 });
+    await check("independent approvals", async () => {
+      await show("AB");
+      await tap(allow("B"), await centre(allow("B")));
+      await page.waitForTimeout(180);
+      await tap(allow("A"), await centre(allow("A")));
+      assert.deepEqual(await writes(), [["B","allow"],["A","allow"]]);
+      await page.evaluate(() => {
+        const a = fixture.tickets[0].agent.permission;
+        a.request = "new-A";
+        a.input.command = "echo NEXT";
+        fixture.update();
+      });
+      await page.waitForTimeout(180);
+      await row("A").getByText("Deny", { exact: true }).click();
+      assert.deepEqual((await writes()).at(-1), ["A","deny"]);
+      if (phone) {
+        await pressMode(page, "find");
+        await page.locator("#find-sent").click();
+        assert.equal(await page.locator("#shell").getAttribute("data-mode"), "sent");
+      }
+    });
+    await check("stable press during a late removal", async () => {
+      await show("GH");
+      await allow("G").click();
+      await page.waitForTimeout(600);
+      await show("FGH");
+      await page.waitForTimeout(580);
+      const p = await centre(allow("F"));
+      await page.mouse.move(p.x,p.y);
+      await page.mouse.down();
+      await show("FH");
+      await page.waitForTimeout(80);
+      await hit(allow("F"), p);
+      await page.mouse.up();
+      assert.deepEqual(await writes(), [["G","allow"],["F","allow"]]);
+    });
+    const hand = id => page.locator(`#chat [data-hand="${id}"]`);
+    const button = (id, name) => hand(id).getByRole("button", { name, exact:true });
+    const openPair = async (kind, second) => {
+      await page.evaluate(([kind, second]) => {
+        const id = "pair-" + crypto.randomUUID(), session = "s-" + id;
+        const make = (name, type, actions) => ({
+          id:name, session, asker:"codex", kind:type, ms:Date.now() - (name === "lane" ? 90000 : 60000),
+          revision:1, status:"open", waits:true, action:actions.length ? "answer_decision" : "lower",
+          actions, reason:"Check " + name,
+        });
+        fixture.handWrites = [];
+        fixture.decisionWrites = [];
+        fixture.holdHand = null;
+        fixture.handDetails = { lane:{ options:["QA","Ship"], why:"" }, reviewer:{ options:["QA","Ship"], why:"" } };
+        fixture.transcript = [];
+        fixture.tickets = [{ id, key:"T-H", title:"Check hands", column:"REVIEW", hand_board:"board-a",
+          agent:{session,provider:"codex",state:"idle",since:Date.now()-100000,promptable:true},
+          hand:{ reason:"Check lane", more:1 },
+          person_hands:[make("lane",kind,["answer","clarify"]),
+            make("reviewer",second,second === "plain" ? [] : second === "step" ? ["done","answer","clarify"] : ["answer","clarify"])] }];
+        fixture.update();
+      }, [kind,second]);
+      await page.locator('#tickets .ticket:visible').first().press("Enter");
+      await button("lane","Answer").press("Enter");
+      if (kind === "decision") await hand("lane").getByRole("radio",{name:"QA"}).check();
+      if (second !== "plain") await button("reviewer","Answer").press("Enter");
+    };
+    // Main has the same controls on separate hands. Align the second by
+    // translation, keeping native hit testing, sizes and the real handlers.
+    const align = async (target,p) => {
+      await target.evaluate((b,p) => {
+        const r = b.getBoundingClientRect();
+        b.style.transform = `translate(${p.x-r.x-r.width/2}px,${p.y-r.y-r.height/2}px)`;
+        b.style.position = "relative";
+        b.style.zIndex = 2;
+      }, p);
+      await frame();
+      await hit(target,p);
+    };
+    if (size === "desktop") await check("reviewer reply during lane Send", async () => {
+      await openPair("decision","decision");
+      await hand("reviewer").getByRole("radio",{name:"QA"}).check();
+      const note = id => hand(id).getByRole("textbox",{ name:"Optional note" });
+      await note("lane").fill("A note");
+      await note("reviewer").fill("B note");
+      await page.evaluate(() => fixture.holdHand = "reviewer");
+      await button("reviewer","Send").click();
+      await note("lane").fill("A notex");
+      await page.waitForTimeout(400);
+      const send = button("lane","Send"), p = await centre(send);
+      await page.mouse.move(p.x,p.y);
+      await page.mouse.down();
+      await page.evaluate(() => fixture.settleHand());
+      await page.waitForTimeout(65);
+      await hit(send,p);
+      await page.mouse.up();
+      assert.deepEqual(await page.evaluate(() => fixture.decisionWrites.map(w => w.note)), ["B note","A notex"]);
+    });
+    if (!phone) return;
+    for (const hold of [390,525]) await check("hold " + hold, async () => {
+      await show("AB");
+      const p = await centre(allow("A"));
+      await hit(allow("A"), p);
+      const cdp = engine === "chromium" && await context.newCDPSession(page);
+      if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [p] });
+      else { await page.mouse.move(p.x,p.y); await page.mouse.down(); }
+      await page.waitForTimeout(hold);
+      if (cdp) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await cdp.detach();
+      } else await page.mouse.up();
+      await show("B");
+      await page.waitForTimeout(120);
+      await tap(allow("B"), p);
+      assert.deepEqual(await writes(), [["A","allow"]]);
+      await page.waitForTimeout(510);
+      await tap(allow("B"), p);
+      assert.deepEqual(await writes(), [["A","allow"],["B","allow"]]);
+    });
+    await check("review becomes approval during press", async () => {
+      await show("A", true);
+      const p = await centre(row("A").getByText("Review to approve"));
+      await page.mouse.move(p.x,p.y);
+      await page.mouse.down();
+      await show("A");
+      await allow("A").evaluate((b,y) => {
+        const r = b.getBoundingClientRect();
+        b.style.transform = `translateY(${y-r.y-r.height/2}px)`;
+      }, p.y);
+      await hit(allow("A"), p);
+      await page.mouse.up();
+      assert.deepEqual(await writes(), []);
+      await tap(allow("A"), p);
+      assert.deepEqual(await writes(), [["A","allow"]]);
+    });
+    await check("review opens Chat", async () => {
+      await show("ABCDEF", true);
+      const review = row("B").getByText("Review to approve");
+      // Locate Chat's approval, then align the review using actual list scroll.
+      await review.press("Enter");
+      const chat = page.locator("#attention").getByText("Approve once");
+      await chat.waitFor();
+      const p = await centre(chat);
+      await page.locator("#back").press("Enter");
+      await review.evaluate((b, y) => {
+        const r = b.getBoundingClientRect();
+        b.closest("#tickets").scrollTop += r.top + r.height/2 - y;
+      }, p.y);
+      await tap(review, p);
+      await page.waitForTimeout(120);
+      await tap(chat, p);
+      assert.deepEqual(await writes(), []);
+      await chat.press("Space");
+      assert.deepEqual(await writes(), [["B","allow"]]);
+      await page.locator("#back").click();
+      await page.waitForTimeout(150);
+      await row("C").locator(".ticket").click();
+      await page.locator("#tab-terminal").click();
+      await page.waitForTimeout(100);
+      await page.locator("#tab-details").click();
+      assert.equal(await page.locator("#tab-details").getAttribute("aria-selected"),"true");
+      await page.locator("#tab-chat").press("Enter");
+      assert.equal(await page.locator("#tab-chat").getAttribute("aria-selected"),"true");
+    });
+    await check("adjacent choices", async () => {
+      await page.evaluate(() => {
+        const t = fixture.permission("Q");
+        delete t.agent.permission;
+        t.agent.dialog = { request:"pick", kind:"questions", questions:[{question:"Pick?", options:[{label:"Yes"},{label:"No"}]}] };
+        fixture.dialogReply = { result:"delivery", status:"unknown", reason:"label_wrapped" };
+        fixture.tickets = [t];
+        fixture.update();
+      });
+      const yes = row("Q").getByRole("button", { name:"Yes" }), no = row("Q").getByRole("button", { name:"No" });
+      const p = await centre(no);
+      p.x = Math.ceil((await no.boundingBox()).x) + 2;
+      const q = { ...p, x: p.x - 18 };
+      await hit(yes, q);
+      await tap(no, p, false);
+      await page.waitForTimeout(180);
+      await tap(yes, q, false);
+      assert.deepEqual(await writes(), [["Q",1],["Q",0]]);
+    });
+    await check("scroll to another card", async () => {
+      await show("ABCDEFG");
+      const p = await centre(allow("A"));
+      await tap(allow("A"), p);
+      await frame();
+      await allow("C").evaluate((b,y) => {
+        const r = b.getBoundingClientRect();
+        b.closest("#tickets").scrollTop += r.top + r.height/2 - y;
+      }, p.y);
+      await tap(allow("C"), p);
+      assert.deepEqual(await writes(), [["A","allow"],["C","allow"]]);
+    });
+    await check("stopped session replaced", async () => {
+      await page.evaluate(() => { fixture.tickets = [fixture.crash("X")]; fixture.update(); });
+      const resume = row("X").locator(".resume-agent");
+      const p = await centre(resume);
+      await page.mouse.move(p.x,p.y);
+      await page.mouse.down();
+      await page.evaluate(() => { fixture.tickets[0].stopped.session = "s2"; fixture.update(); });
+      await frame();
+      await page.mouse.up();
+      assert.equal(await page.evaluate(() => fixture.resumes.length),0);
+      await tap(resume,p);
+      assert.equal(await page.evaluate(() => fixture.resumes[0].session),"s2");
+    });
+    for (const width of [320,393]) await check("Close → Lower " + width, async () => {
+      await page.setViewportSize({width,height:width === 320 ? 568 : 851});
+      await openPair("question","plain");
+      await button("lane","Clarify…").press("Enter");
+      await hand("lane").getByRole("textbox",{name:"Ask codex"}).fill("When can I go?");
+      await page.evaluate(() => {
+        Object.assign(fixture.tickets[0].person_hands[0], { revision:2, actions:[], action:"lower" });
+        fixture.edits = [];
+        fixture.update();
+      });
+      const close = hand("lane").locator(".hand-receipt .decision-close");
+      await close.scrollIntoViewIfNeeded();
+      const p = await centre(close);
+      p.y = Math.round((await close.boundingBox()).y) + 4;
+      await tap(close,p);
+      await close.waitFor({state:"hidden"});
+      const lower = button("lane","Lower");
+      // Each hand is a separate stacking context. Keep the translated
+      // control above the next row when its preview folds.
+      await hand("lane").evaluate(n => n.style.zIndex = 1);
+      await align(lower,p);
+      await page.waitForTimeout(120);
+      await tap(lower,p);
+      assert.equal(await page.evaluate(() => fixture.edits.length),0);
+      await page.waitForTimeout(510);
+      await tap(lower,p);
+      assert.deepEqual(await page.evaluate(() => fixture.edits.map(e => e.hand)),["lane"]);
+    });
+    const cases = ["wheel","Shift","delayed","reply","wide"];
+    if (engine === "chromium") cases.push("pen");
+    for (const between of cases) await check("Send → " + between, async () => {
+      await page.setViewportSize(between === "wide" ? {width:393,height:851} : {width:320,height:568});
+      await openPair("decision","step");
+      if (between !== "reply") await button("reviewer","I’ve done it").press("Enter");
+      if (between === "delayed") await page.evaluate(() => fixture.holdHand = "lane");
+      const send = button("lane","Send");
+      await page.evaluate(() => { document.querySelector("#chat").scrollTop = 0; });
+      await frame();
+      const p = await centre(send);
+      const fire = async (target, at) => {
+        if (between !== "pen") return tap(target,at,between !== "wheel");
+        await hit(target, at);
+        const cdp = await context.newCDPSession(page);
+        for (const type of ["mousePressed","mouseReleased"])
+          await cdp.send("Input.dispatchMouseEvent", { type, pointerType:"pen", ...at, button:"left", clickCount:1 });
+        await cdp.detach();
+      };
+      await fire(send,p);
+      if (between === "delayed") {
+        await page.waitForTimeout(560);
+        await hit(send,p);
+        await page.evaluate(() => fixture.settleHand());
+      }
+      await hand("lane").getByText("Queued",{exact:true}).waitFor();
+      const reply = between === "reply", next = button("reviewer", reply ? "Reply…" : "Send");
+      const q = { x:p.x - (reply ? 42 : 0), y:p.y };
+      await align(next,q);
+      await page.waitForTimeout(120);
+      if (between === "wheel") await page.mouse.wheel(0,1);
+      if (between === "Shift") await page.keyboard.press("Shift");
+      await page.waitForTimeout(38);
+      await fire(next,q);
+      assert.deepEqual(await page.evaluate(() => fixture.handWrites.map(w => w.input.id)),["lane"]);
+      if (reply) await hand("reviewer").getByRole("textbox",{name:"Your answer"}).waitFor();
+      else {
+        await page.waitForTimeout(510);
+        await fire(next,p);
+        assert.deepEqual(await page.evaluate(() => fixture.handWrites.map(w => w.input.kind)),["answer","done"]);
+      }
+    });
+    for (const cardTap of [false,true]) await check(cardTap ? "shifted ticket" : "shifted dialog", async () => {
+      await page.setViewportSize({ width:320, height:568 });
+      await page.evaluate(() => {
+        fixture.tickets = [..."ABC"].map(id => {
+          const t = fixture.permission(id);
+          delete t.agent.permission;
+          t.agent.dialog = { request:"pick-" + id, kind:"questions", questions:[{question:"Pick?", options:[{label:"Yes"},{label:"No"}]}] };
+          return t;
+        });
+        fixture.update();
+      });
+      const yes = id => row(id).getByRole("button",{name:"Yes"});
+      const p = await centre(yes("A"));
+      await tap(yes("A"),p);
+      await page.evaluate(() => { fixture.tickets.shift(); fixture.update(); });
+      await page.waitForTimeout(120);
+      if (!cardTap) {
+        await tap(yes("B"),p);
+        assert.deepEqual(await writes(),[["A",0]]);
+        await yes("B").evaluate(el => el.click());
+        assert.deepEqual(await writes(),[["A",0],["B",0]]);
+        return;
+      }
+      const card = row("B").locator(".ticket");
+      await align(card,p);
+      await tap(card,p);
+      assert(!(await page.locator("#back").isVisible()));
+      await card.press("Enter");
+      await page.locator("#back").waitFor();
+    });
+    for (const inline of [true,false]) await check(inline ? "inline Resume" : "opaque message over approval", async () => {
+      await page.setViewportSize({width:393,height:820});
+      await page.evaluate(() => {
+        fixture.tickets = [...[..."ABCD"].map(id => fixture.permission(id)), ...[..."XYZ"].map(fixture.crash)];
+        fixture.holdResume = true;
+        fixture.update();
+      });
+      if (inline) {
+        const resume = row("X").locator(".resume-agent");
+        await resume.scrollIntoViewIfNeeded();
+        const p = await centre(resume);
+        await tap(resume,p);
+        await page.waitForTimeout(760);
+        await hit(resume,p);
+        assert.match(await row("X").innerText(),/Resuming the agent/);
+        assert.equal(await page.locator("#toast").textContent(),"");
+        return;
+      }
+      // A status for an offscreen card still floats. Put a live approval
+      // behind it, as in the 393×820 Resume walk.
+      await page.locator("#tickets").evaluate(n => n.scrollTop = 0);
+      await row("Z").locator(".resume-agent").evaluate(n => n.click());
+      const toast = page.locator(".toast-body");
+      await toast.waitFor();
+      const q = await centre(toast), approve = allow("D");
+      await approve.evaluate((b,y) => {
+        const r = b.getBoundingClientRect();
+        b.closest("#tickets").scrollTop += r.top + r.height/2 - y;
+      },q.y);
+      await page.waitForTimeout(130);
+      q.x = (await centre(approve)).x;
+      assert(await approve.evaluate((b,p) => {
+        const r = b.getBoundingClientRect();
+        return r.left <= p.x && p.x < r.right && r.top <= p.y && p.y < r.bottom;
+      },q));
+      await tap(toast,q);
+      assert.deepEqual(await writes(),[]);
+      await approve.scrollIntoViewIfNeeded();
+      await page.locator("#tickets").evaluate(n => n.scrollTop += 100);
+      await tap(approve,await centre(approve));
+      assert.deepEqual(await writes(),[["D","allow"]]);
+      await page.evaluate(() => fixture.holdResume = false);
+    });
+    await check("Resume does not cover its neighbour", async () => {
+      await page.setViewportSize({ width:320, height:568 });
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await page.evaluate(() => { fixture.tickets = [..."BACDEF"].map(fixture.crash); fixture.update(); });
+      const a = row("A").locator(".resume-agent"), b = row("B").locator(".resume-agent");
+      await a.waitFor();
+      await page.waitForTimeout(300);
+      await tap(a, await centre(a));
+      await page.waitForTimeout(910);
+      assert.doesNotMatch(await page.locator("#toast").textContent(), /Resuming/);
+      await tap(b, await centre(b));
+      assert.deepEqual(await page.evaluate(() => fixture.resumes.map(r => r.ticket)), ["A","B"]);
+    });
+  } finally {
+    await context.close();
+    if (failures.length) throw new AggregateError(failures, "Tap walk");
+  }
+}
+
 async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
+  await tapWalk(browser, engineName, size, viewport);
   const context = await browser.newContext({
     viewport,
     colorScheme: "dark",
@@ -9119,6 +9591,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert(side.y + side.height - (foot.y + foot.height) < 40, "Settings sits at the sidebar's foot");
       await page.locator("#settings").click();
     } else {
+      if (size === "phone") await page.waitForTimeout(510); // Board menu is under Back.
       await page.locator("#board-menu").click();
       await page.locator("#settings").click();
       await page.locator("#sidebar").waitFor({ state: "hidden" });
@@ -9479,6 +9952,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await until(page, () => document.querySelector("#attention").textContent.includes("Trust this folder"));
     assert((await page.locator("#attention").textContent()).includes("/Users/me/code/app"));
     assert.equal(await page.locator("#attention button").count(), 1);
+    await page.waitForTimeout(510); // Replaces Accept plan on the same spot.
     await attention("Yes, I trust this folder").click();
     assert.deepEqual(
       await page.evaluate(() => { const r = fixture.requests.filter((r) => r.op === "dialog").at(-1); return [r.request, r.response]; }),
@@ -10462,9 +10936,11 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await row.getByRole("button", { name: "Undo settings", exact: true }).click();
     assert.match(await row.innerText(), /Restore what this proposal wrote\? Modified settings, playbooks, tiers and occupied columns stay as now\./);
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-undo-confirm.png`) });
+    await page.waitForTimeout(510); // Confirm undo replaces Undo settings.
     await row.getByRole("button", { name: "Confirm undo", exact: true }).click();
     await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Undone 4 of 5."));
     assert.equal(await row.getByRole("button", { name: "Undo settings" }).count(), 0);
+    await page.waitForTimeout(510); // Dismiss replaces the confirmation.
     await row.getByRole("button", { name: "Dismiss", exact: true }).click();
     await until(page, () => document.querySelectorAll('#chat [data-hand="p1"] button').length === 0);
     assert.match(await row.innerText(), /Asker unavailable/);
@@ -11652,6 +12128,7 @@ async function fullNoteWalk(context) {
     for (const id of ["lane", "reviewer"]) {
       const row = page.locator('#chat [data-hand="' + id + '"]');
       await row.getByRole("button", {name:"Answer",exact:true}).click();
+      await page.waitForTimeout(510); // The first choice or report button can replace Answer.
       if (id === "lane") await row.getByRole("radio").first().check();
       else await row.getByRole("button", {name:"I’ve done it",exact:true}).click();
       const note = row.getByRole("textbox", {name:"Optional note"});
@@ -11682,6 +12159,7 @@ async function longNoteWalk(context, engine, size) {
     await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
     const lane = page.locator('#chat [data-hand="lane"]');
     await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    if (size === "phone") await page.waitForTimeout(510); // QA opens over Answer.
     await lane.getByRole("radio", { name: "QA", exact: true }).check();
     const note = lane.getByRole("textbox", { name: "Optional note" });
     const send = lane.getByRole("button", { name: "Send", exact: true });
@@ -11831,6 +12309,7 @@ async function longNoteWalk(context, engine, size) {
       // out as the person wrote it, its tab a space (CDP: Chromium only).
       const reviewer = page.locator('#chat [data-hand="reviewer"]');
       await reviewer.getByRole("button", { name: "Answer", exact: true }).click();
+      await page.waitForTimeout(510); // QA opens over Answer.
       await reviewer.getByRole("radio").first().check();
       const typed = reviewer.getByRole("textbox", { name: "Optional note" });
       await typed.fill("old");
@@ -14156,6 +14635,7 @@ async function reviewedHandWalk(context, size) {
         await page.screenshot({path:path.join(output,"phone-hand-"+mode+"-keyboard.png"),clip:{x:0,y:0,width:390,height:500},animations:"disabled"});
       }
       const submit = button(({resend:"Send again",edit:"Send answer",cancel:"Cancel the undelivered answer"})[mode] || "Send");
+      if (mode === "cancel") await page.waitForTimeout(510); // The confirmation covers its opener.
       if (size === "phone" && mode === "forge") await submit.tap();
       else await submit.click();
       if (mode === "forge" || mode === "step") {
@@ -14533,6 +15013,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     assert(rows.every(r=>r.h>=44 && r.x===rows[0].x && Math.abs(r.offset-10)<=1));
     if (size==="phone") assert(rows[1].lines>=40);
     await snapHand("long-options");
+    await page.waitForTimeout(510); // The second long option covers Answer.
     await lane.getByRole("radio",{name:long[1],exact:true}).check();
     assert.equal(await lane.locator(".decision-confirm strong").textContent(),long[1]);
     await snapHand("long-selected-confirm");

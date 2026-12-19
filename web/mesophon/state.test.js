@@ -13,7 +13,7 @@ import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
 import { Connection } from "./connection.js";
 import { Mailbox } from "./mailbox.js";
-import { enterSends, keyboardUp, viewportVars } from "./viewport.js";
+import { enterSends, keyboardUp, pressAllowed, tapPoint, viewportVars } from "./viewport.js";
 const ticket = (id, session) => ({
   id,
   key: id,
@@ -9186,4 +9186,64 @@ test("Stopping the turn… clears once the turn ends or the Escape never lands (
   // Even if the next live board is already on a fresh working turn (`since` advanced), the old stop clears.
   snap({ session: "s1", provider: "claude", state: "working", since: 500, promptable: true });
   assert.deepEqual(texts(), []);
+});
+
+// All times are ms. Rectangles and probes use layout-viewport CSS pixels.
+const tapView = { scale: 1, pageLeft: 0, pageTop: 0, offsets: [{ x: 0, y: 0 }, { x: 0, y: 0 }] };
+const buttonAt = (key, left = 100, top = 200, width = 40) =>
+  ({ key, left, top, right: left + width, bottom: top + 44, containers: [0, 1] });
+const firstTap = (first, ...others) => ({
+  at: 1000, view: tapView, point: { x: 120, y: 220 }, first, before: [first, ...others],
+});
+
+for (const [from, to] of [
+  ["ticket/A/allow", "ticket/B/allow"], ["ticket/A/review", "chat/A/allow"],
+  ["stopped/A/s1/resume", "stopped/A/s2/resume"], ["ticket/A/open", "ticket/B/open"],
+  ["hand/H/close", "hand/H/lower"], ["hand/H/open", "hand/H/send"], ["hand/H/send", "hand/J/done"],
+  ["proposal/apply-arm", "proposal/apply-confirm"], ["proposal/undo-ask", "proposal/undo-confirm"],
+  ["ticket/A/archive-ask", "ticket/A/archive-confirm"],
+]) test(`tap replacement: ${from} → ${to}`, () => {
+  const guard = firstTap(buttonAt(from));
+  const tap = (target, at) => pressAllowed(target, guard.point, guard, tapView, at);
+  assert.equal(tap(buttonAt(to), 1499), false);
+  assert.equal(tap(buttonAt(to), 1500), true);
+  assert.equal(tap(buttonAt(from), 1001), true);
+  assert.equal(tap(buttonAt(to), 999), true, "cannot cancel a press already down");
+  assert.equal(pressAllowed(buttonAt(to, 142), { x: 162, y: 220 }, guard, tapView, 1120), true);
+});
+
+test("a stable neighbour keeps its hit even if it grows over the first point", () => {
+  const guard = firstTap(buttonAt("No", 114), buttonAt("Yes", 73));
+  const expanded = buttonAt("Yes", 73, 200, 56);
+  assert(pressAllowed(expanded, { x: 102, y: 220 }, guard, tapView, 1180));
+  assert(!pressAllowed(expanded, guard.point, guard, tapView, 1180));
+});
+
+test("touch adjustment clamps the edge and filters each candidate independently", () => {
+  const guard = firstTap(buttonAt("A"));
+  guard.point = tapPoint({ x: 144, y: 220 }, guard.first);
+  assert(!pressAllowed(buttonAt("B"), guard.point, guard, tapView, 1120));
+  assert(pressAllowed(buttonAt("C", 144), guard.point, guard, tapView, 1120));
+});
+
+test("scroll moves only the content of its own containers, zoom releases the guard", () => {
+  const guard = firstTap(buttonAt("A"), buttonAt("B", 100, 250));
+  const tap = (x, y, changes = {}) => pressAllowed(buttonAt("B"), guard.point, guard,
+    { ...tapView, offsets: [{ x, y }, { x: 0, y: 0 }], ...changes }, 1120);
+  assert(!tap(0, 1));
+  assert(tap(0, 50));
+  assert(tap(50, 0));
+  assert(tap(0, 0, { pageTop: 50 }));
+  assert(tap(0, 0, { scale: 2 }));
+  guard.first.containers = [1];
+  assert(tap(0, 50), "B already owned the translated point");
+  assert(!tap(0, 100), "scrolling a different pane does not move A");
+});
+
+test("typing releases only the submission for the edited field", () => {
+  const guard = { ...firstTap(buttonAt("open")), edited: 7 };
+  const send = { ...buttonAt("send"), submitFor: 7 };
+  assert(pressAllowed(send, guard.point, guard, tapView, 1050));
+  assert(!pressAllowed({ ...send, submitFor: 8 }, guard.point, guard, tapView, 1050));
+  assert(!pressAllowed(buttonAt("allow"), guard.point, guard, tapView, 1050));
 });

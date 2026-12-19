@@ -65818,3 +65818,39 @@ Later arrivals keep the original editor placement rule.
 The held thought masked another gap in the test. Ending an ordinary turn on
 `5f5ead16` shrank Chat by 32 px. The phone check now compares its scroll height and
 every row's top across that turn end as well.
+## A replacement under the finger on Remote Control (T-1944 part A, 2026-12-19)
+
+T-1900 checked one press from down to click. The page now also remembers the visible
+controls **before** a pointer click runs its handlers. For 500 ms from that click, reject
+a candidate at the next down only if its action differs, it now covers the first point,
+and it did not own the second point before. Freeze each candidate's verdict at down.
+The browser can adjust a touch to a nearby button, so clamp the point to its button.
+Use the board, the chain of object scopes and the action, including request, session
+or revision where relevant. Preact can reuse the Review button for Approve or redraw
+the same action on a new node. Words and node equality alone both failed.
+
+`app.js` reads geometry. `viewport.js` makes the decision on plain values and event
+times in milliseconds. Keep it in the existing offline module graph (T-1900). Move
+points and old rectangles with their own scroll containers and visual viewport.
+A scale change ends the comparison. A wheel event or a key alone says nothing about
+movement. A delayed hand reply samples the initiating control just before collapse
+and protects a displaced hit without revisiting a press already down. Pointerless
+activation remains immediate. Typing frees submission in that editor.
+
+The parked Inbox and hand guards lost deliberate taps with a radius or a list lock.
+Two choices 18 px apart must work, as must Reply 42 px from Send even when both
+hands shifted. Conversely a held first press must still protect the newly exposed
+button, including across navigation. An intentional immediate repeat on a newly
+arrived replacement in the same spot is indistinguishable and is suppressed.
+Resume reports in the stopped card's existing line while visible. A transparent
+message let a tap approve underneath and a floating one covered the next Resume.
+Other toast bodies still take their own hits, including Restore.
+
+Keep hand targets still across a page of waiting words. In Chromium a 161.09375 px
+note measured as 161 via `offsetHeight` next to a fractional container. A keyboard
+resize could cap it at 106 px, then the next render at 107, shifting Send and Close.
+`noteRoom` now measures both rectangles in CSS pixels before flooring the cap.
+
+See the millisecond cases in `state.test.js` and the coordinate and write checks
+in `ux.test.js` (`tapWalk` in navigation). Details retains T-1943's pauses. Same-action
+writes, including duplicate answers, Send and Stop, belong to T-1950.

@@ -59,7 +59,7 @@ export const pickedOption = (entry, dialog, index) =>
 export function optionButton(entry, dialog, option, index, prefix, disabled, onPick) {
   const described = option.description ? `${prefix}-${dialog.request}-${index}` : undefined;
   const picked = pickedOption(entry, dialog, index);
-  return html`<button type="button" class=${`option${picked ? " option-picked" : ""}`} disabled=${disabled} aria-label=${option.label} aria-describedby=${described}
+  return html`<button data-press=${"choice:" + index} type="button" class=${`option${picked ? " option-picked" : ""}`} disabled=${disabled} aria-label=${option.label} aria-describedby=${described}
     aria-pressed=${picked ? "true" : undefined} onClick=${onPick}>
     <span class="option-label">${option.label}${picked && html`<${Icon} name="check" size=${15} width=${2.4} />`}</span>
     ${described && html`<span class="option-desc" id=${described}>${option.description}</span>`}
@@ -103,7 +103,7 @@ export function RequestFields({ permission, cls = "attention-code" }) {
   return html`${command !== undefined && html`<${CodeBox} key=${`${permission.request}:command`} cls=${cls} text=${command} what="command" />`}
     ${fields.length > 0 && html`<dl class="request-fields">${fields.map(({ name, kind, value }) => html`<div class="request-field" key=${name}>
       <dt class="request-name">${name}${kind && html`<span class="request-kind"> · ${kind}</span>`}</dt>
-      <dd><${CodeBox} key=${`${permission.request}:${name}`} cls=${cls} text=${value} what="field" /></dd>
+      <dd data-acts-on=${JSON.stringify(["field", name])}><${CodeBox} key=${`${permission.request}:${name}`} cls=${cls} text=${value} what="field" /></dd>
     </div>`)}</dl>`}`;
 }
 
@@ -167,14 +167,14 @@ export function Attention({ store, ticket, entry, live }) {
         ? "This request expired here: answer it at your terminal."
         : "Here or at the terminal, whichever answers first wins."}</p>
       <div class="attention-actions">
-        <button type="button" class="btn" disabled=${off || expired}
+        <button data-press="deny" type="button" class="btn" disabled=${off || expired}
           onClick=${() => send({ op: "permission", request: permission.request, decision: "deny" })}>Deny</button>
         <button id="deny-why" type="button" class="link-press" disabled=${off || expired}
           onClick=${() => {
             send({ op: "permission", request: permission.request, decision: "deny" });
             store.sayWhy();
           }}>Deny and say why</button>
-        <button type="button" class="btn btn-attn" disabled=${off || expired}
+        <button data-press="allow" type="button" class="btn btn-attn" disabled=${off || expired}
           onClick=${() => send({ op: "permission", request: permission.request, decision: "allow" })}>Approve once</button>
       </div>
     </section>`;
@@ -196,11 +196,11 @@ export function Attention({ store, ticket, entry, live }) {
       ${artifact && html`<label class="field">Feedback if rejecting<input type="text" maxlength="1000" autocomplete="off"
         value=${feedback()} onInput=${(e) => { entry.dialogDraft = { request: dialog.request, text: e.currentTarget.value }; }} /></label>`}
       <div class="attention-actions">
-        <button type="button" class="btn" disabled=${off} onClick=${() => {
+        <button data-press="reject" type="button" class="btn" disabled=${off} onClick=${() => {
           const text = artifact && feedback().trim();
           send({ op: "dialog", request: dialog.request, response: text ? { answer: "text", text } : { answer: "reject" } });
         }}>Reject plan</button>
-        <button type="button" class="btn btn-attn" ...${answer({ answer: "accept" })}>Accept plan</button>
+        <button data-press="accept" type="button" class="btn btn-attn" ...${answer({ answer: "accept" })}>Accept plan</button>
       </div>
     </section>`;
   }
@@ -229,8 +229,8 @@ export function Attention({ store, ticket, entry, live }) {
             entry.dialogDraft = { request: dialog.request, text: e.currentTarget.value };
           }} /></label>
         <div class="attention-actions">
-          <button type="button" class="btn" ...${answer({ answer: "reject" })}>Decline question</button>
-          <button type="button" class="btn btn-attn" disabled=${off}
+          <button data-press="reject" type="button" class="btn" ...${answer({ answer: "reject" })}>Decline question</button>
+          <button data-press="submit" type="button" class="btn btn-attn" disabled=${off}
             onClick=${() => {
               const text = entry?.dialogDraft?.request === dialog.request ? entry.dialogDraft.text : "";
               if (text.trim()) send({ op: "dialog", request: dialog.request, response: { answer: "text", text } });
@@ -259,7 +259,7 @@ function TrustCard({ ticket, trust, off, send }) {
 // The one accept of a trust dialog (T-844): the ticket's card and the Now
 // list press the same Yes, with the same frame.
 export function TrustAccept({ trust, off, send }) {
-  return html`<button type="button" class="btn btn-attn" disabled=${off}
+  return html`<button data-press="trust" type="button" class="btn btn-attn" disabled=${off}
     onClick=${() => send({ op: "dialog", request: trust.request, response: { answer: "accept" } })}>Yes, I trust this folder</button>`;
 }
 
@@ -291,7 +291,7 @@ function QuestionsForm({ store, ticket, dialog, entry, off, send }) {
           ${question.options.map((option, index) => {
             const described = option.description ? `${head}-${index}` : undefined;
             const on = !typed && form.picks[q].includes(index);
-            return html`<button type="button" class="option option-pick" role=${multi ? "checkbox" : "radio"}
+            return html`<button data-press=${`pick:${q}:${index}`} type="button" class="option option-pick" role=${multi ? "checkbox" : "radio"}
               aria-checked=${String(on)} aria-label=${option.label} aria-describedby=${described}
               disabled=${off || typed} onClick=${() => pick(q, index)}>
               <span class="option-mark" aria-hidden="true"></span>
@@ -314,9 +314,9 @@ function QuestionsForm({ store, ticket, dialog, entry, off, send }) {
       ? "Every question goes in one Submit, as the terminal sends them."
       : "Your ticks go in one Submit."}</p>
     <div class="attention-actions">
-      <button type="button" class="btn" disabled=${off}
+      <button data-press="reject" type="button" class="btn" disabled=${off}
         onClick=${() => send({ op: "dialog", request: dialog.request, response: { answer: "reject" } })}>Decline ${several ? "questions" : "question"}</button>
-      <button type="button" class="btn btn-attn" disabled=${off || !answers}
+      <button data-press="submit" type="button" class="btn btn-attn" disabled=${off || !answers}
         onClick=${() => answers && send({ op: "dialog", request: dialog.request, response: { answer: "answers", answers } })}>Submit ${several ? "answers" : "answer"}</button>
     </div>
   </section>`;
@@ -352,7 +352,7 @@ export function CodeBox({ text, cls, what = "text", children, measureKey, forceW
     : html`<div ref=${box} class=${state} tabindex=${cut ? "0" : undefined}>${children}</div>`;
   return html`<div class="code-box">
     ${shown}
-    ${(cut || (userWhole && !forceWhole)) && html`<button type="button" class="code-more" aria-expanded=${String(whole)} onClick=${() => setWhole(!userWhole)}>
+    ${(cut || (userWhole && !forceWhole)) && html`<button data-press=${"code-more:" + what} type="button" class="code-more" aria-expanded=${String(whole)} onClick=${() => setWhole(!userWhole)}>
       <${Icon} name="chevronDown" size=${14} width=${2.4} cls=${whole ? "flip" : ""} /><span>${whole ? "Show less" : `Only part shown · show the whole ${what}`}</span></button>`}
   </div>`;
 }
@@ -418,7 +418,7 @@ export function ProposalSheet({ store }) {
     : `${provider}${count ? ` · ${count} ${count === 1 ? "change" : "changes"}` : ""} · nothing applied`;
   const busy = !!open?.pending;
   const close = () => store.closeProposal();
-  return html`<dialog id="proposal-sheet" class="compose proposal-sheet" ref=${ref} aria-labelledby="proposal-heading"
+  return html`<dialog id="proposal-sheet" class="compose proposal-sheet" data-acts-on=${JSON.stringify(["proposal", ticket.id, row.id, row.revision])} ref=${ref} aria-labelledby="proposal-heading"
       onCancel=${(e) => {
         e.preventDefault();
         close();
@@ -433,7 +433,7 @@ export function ProposalSheet({ store }) {
           <h2 id="proposal-heading" dir="auto">${sheet?.reason || row.reason}</h2>
           <p class="proposal-sub">${sub}</p>
         </div>
-        <button type="button" class="icon-btn" aria-label="Close" disabled=${busy} onClick=${close}><${Icon} name="x" size=${20} /></button>
+        <button data-press="close" type="button" class="icon-btn" aria-label="Close" disabled=${busy} onClick=${close}><${Icon} name="x" size=${20} /></button>
       </header>
       <div class="compose-body proposal-body" ref=${bodyRef}
           onScroll=${(e) => store.checkProposalDiffsVisible(e.currentTarget)}>
@@ -482,7 +482,7 @@ function PlainProposal({ store, shown, sheet }) {
         <span class="proposal-line-what" dir="auto">${l.what}${l.indent && change ? ":" : ""}</span>
         ${change && html`<span class="proposal-line-change" dir="auto">${change}</span>`}
         ${l.state && html`<span class="proposal-line-state" dir="auto">${l.state}</span>`}
-        ${long && html`<button type="button" class="btn btn-quiet proposal-line-show" aria-expanded=${String(open)}
+        ${long && html`<button data-press=${"line:" + k} type="button" class="btn btn-quiet proposal-line-show" aria-expanded=${String(open)}
           onClick=${() => store.toggleProposalLine(k)}>${open ? "Hide" : "Show"}</button>`}
         ${diff.length > 0 && open && html`<div class="attention-code proposal-diff proposal-line-diff">${diff.map((d, i) =>
           html`<div key=${i} class="proposal-diff-row" data-mark=${d.mark}>
@@ -547,11 +547,11 @@ function PlainFooter({ store, shown, blocked, provider, busy, canClarify }) {
     <${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="apply" busy=${busy}
       label=${`Note to ${provider} (optional), sent with your answer`} />
     <div class="proposal-action-row proposal-answers">
-      <button type="button" class="btn btn-pri" disabled=${busy || !!blocked || applyOver}
+      <button data-press="approve" type="button" class="btn btn-pri" disabled=${busy || !!blocked || applyOver}
         onClick=${() => store.submitProposalApply()}>Approve</button>
-      <button type="button" class="btn" disabled=${busy || applyOver}
+      <button data-press="reject" type="button" class="btn" disabled=${busy || applyOver}
         onClick=${() => store.submitProposalReject()}>Reject</button>
-      ${canClarify && html`<button type="button" class="btn btn-quiet" disabled=${busy}
+      ${canClarify && html`<button data-press="clarify" type="button" class="btn btn-quiet" disabled=${busy}
         onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>`}
     </div>
   </footer>`;
@@ -595,7 +595,7 @@ function DecidableProposalGroup({ store, shown, group, index, busy }) {
   const diffRows = diffState ? diffState.rows : (group.diff || []);
   const diffSig = group.doc ? store.proposalDiffSig(shown, group) : "";
   return html`<section class=${`proposal-group${group.tick === "skipped" ? " proposal-group-skipped" : ""}`}
-      data-group-key=${groupKey} data-open=${String(isOpen)}>
+      data-acts-on=${JSON.stringify(["group", groupIdx])} data-group-key=${groupKey} data-open=${String(isOpen)}>
     <div class="proposal-group-bar">
       <button type="button" class="proposal-group-fold" id=${headId} aria-expanded=${String(isOpen)}
           onClick=${() => store.toggleProposalGroup(group, index)}>
@@ -607,7 +607,7 @@ function DecidableProposalGroup({ store, shown, group, index, busy }) {
           ${states.length > 0 && html`<span class="proposal-group-state">${states.join(" · ")}</span>`}
         </span>`}
       </button>
-      ${canToggle && group.toggle && html`<button type="button" class="btn btn-quiet proposal-toggle"
+      ${canToggle && group.toggle && html`<button type="button" data-press=${group.toggle} class="btn btn-quiet proposal-toggle"
         aria-describedby=${headId} disabled=${busy}
         onClick=${() => store.toggleProposalSkip(ticket, row.id, { kind: "group", group: groupIdx }, group.toggle === "skip")}>
         ${group.toggle === "skip" ? "Skip" : "Keep"}</button>`}
@@ -621,7 +621,7 @@ function DecidableProposalGroup({ store, shown, group, index, busy }) {
             <dt class="proposal-label" id=${rowId}>${r.section && html`<span class="proposal-section">${r.section} · </span>`}<span dir="auto">${r.label}</span></dt>
             <dd class="proposal-change"><span dir="auto">${r.before ? `${r.before} → ${r.after}` : r.after}</span>${multi && !r.skipped && html`<${Impact} words=${r.impact} />`}</dd>
           </div>
-          ${rowToggle && html`<button type="button" class="btn btn-quiet proposal-toggle"
+          ${rowToggle && html`<button type="button" data-press=${JSON.stringify([r.key,r.toggle])} class="btn btn-quiet proposal-toggle"
             aria-describedby=${rowId} disabled=${busy}
             onClick=${() => store.toggleProposalSkip(ticket, row.id, { kind: "row", key: r.key }, r.toggle === "skip")}>
             ${r.toggle === "skip" ? "Skip" : "Keep"}</button>`}
@@ -669,13 +669,13 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
       </label>
       <${ByteCount} id="proposal-clarify-bytes" text=${clarifySent} max=${ANSWER_MAX_BYTES} />
       <div class="proposal-action-row">
-        <button type="button" class="btn btn-pri" disabled=${busy || !open.clarifyText.trim() || clarifyOver}
+        <button data-press="send-question" type="button" class="btn btn-pri" disabled=${busy || !open.clarifyText.trim() || clarifyOver}
           onClick=${() => store.sendProposalClarify()}>Send question</button>
-        <button type="button" class="btn btn-quiet" disabled=${busy}
+        <button data-press="clarify-back" type="button" class="btn btn-quiet" disabled=${busy}
           onClick=${() => store.setProposalMode("review")}>Back</button>
       </div>
     </div>` : !canDecide ? html`<div class="proposal-action-row">
-      <button type="button" class="btn btn-quiet" disabled=${busy}
+      <button data-press="clarify" type="button" class="btn btn-quiet" disabled=${busy}
         onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>
     </div>` : open.armed ? html`<div class="proposal-armed">
       <p class="proposal-arm-head">Confirm impact of ${applied} kept ${applied === 1 ? "change" : "changes"}:</p>
@@ -686,38 +686,38 @@ function ProposalFooter({ store, shown, sheet, provider, canDecide, canClarify, 
         ? html`<${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`
         : open.notes.apply.trim() && html`<div class="proposal-arm-note">
             <span>Note for Apply: <strong dir="auto">${open.notes.apply.trim()}</strong></span>
-            <button type="button" class="btn btn-quiet" disabled=${busy}
+            <button data-press="edit-note" type="button" class="btn btn-quiet" disabled=${busy}
               onClick=${() => store.toggleProposalNote("apply")}>Edit</button>
           </div>`}
       <div class="proposal-action-row">
-        <button type="button" class="btn btn-pri" disabled=${busy || applied === 0 || refused > 0 || applyOver}
+        <button data-press="apply-confirm" type="button" class="btn btn-pri" disabled=${busy || applied === 0 || refused > 0 || applyOver}
           onClick=${() => store.submitProposalApply()}>Confirm apply (${applyWords})</button>
-        <button type="button" class="btn btn-quiet" disabled=${busy}
+        <button data-press="disarm" type="button" class="btn btn-quiet" disabled=${busy}
           onClick=${() => store.disarmProposal()}>Back</button>
       </div>
     </div>` : html`
       ${unread
         ? html`<p class="proposal-gate-note" role="status">Read the kept CROWN.md diff to its end before applying.</p>
           <div class="proposal-action-row">
-            <button type="button" class="btn btn-pri" disabled=${busy}
+            <button data-press="diff" type="button" class="btn btn-pri" disabled=${busy}
               onClick=${() => store.readNextProposalDiff()}>Read diff</button>
           </div>`
         : html`<div class="proposal-action-row">
-            <button type="button" class="btn btn-pri" disabled=${busy || applied === 0 || refused > 0 || applyOver}
+            <button data-press="apply-arm" type="button" class="btn btn-pri" disabled=${busy || applied === 0 || refused > 0 || applyOver}
               onClick=${() => store.pressProposalApply()}>Apply ${applyWords}</button>
-            <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "apply" || applyOver)} disabled=${busy || applyOver}
+            <button data-press="apply-note" type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "apply" || applyOver)} disabled=${busy || applyOver}
               onClick=${() => store.toggleProposalNote("apply")}>+ Note</button>
           </div>
           ${(open.noteOpen === "apply" || applyOver) && html`<${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="apply" label="Note for Apply" busy=${busy} />`}`}
       <div class="proposal-action-row">
-        <button type="button" class="btn" disabled=${busy || rejectOver}
+        <button data-press="reject-proposal" type="button" class="btn" disabled=${busy || rejectOver}
           onClick=${() => store.submitProposalReject()}>Reject proposal</button>
-        <button type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "reject" || rejectOver)} disabled=${busy || rejectOver}
+        <button data-press="reject-note" type="button" class="btn btn-quiet" aria-expanded=${String(open.noteOpen === "reject" || rejectOver)} disabled=${busy || rejectOver}
           onClick=${() => store.toggleProposalNote("reject")}>+ Note</button>
       </div>
       ${(open.noteOpen === "reject" || rejectOver) && html`<${ProposalNote} maxNote=${maxNote} store=${store} open=${open} which="reject" label="Note for Reject" busy=${busy} />`}
       ${canClarify && html`<div class="proposal-action-row">
-        <button type="button" class="btn btn-quiet" disabled=${busy}
+        <button data-press="clarify" type="button" class="btn btn-quiet" disabled=${busy}
           onClick=${() => store.setProposalMode("clarify")}>Clarify…</button>
       </div>`}
     `}

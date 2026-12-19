@@ -735,7 +735,7 @@ function Hand({ row, provider, store, ticket, target, rk }) {
     <p class="chat-hand-head" dir="auto"><${Icon} name="hand" size=${13} width=${2.2} /><span>${provider || "claude"} raised a hand</span>${row.ms != null &&
       html`<${Stamp} ms=${row.ms} />`}${closed}</p>
     <p class="chat-hand-body" dir="auto"><${Linked} text=${row.text} /></p>
-    ${lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
+    ${lowers && !(store.handDraft(ticket,hand)?.open && store.handActions(ticket,hand).length) && html`<button data-press="lower" type="button" class="chat-hand-lower" disabled=${store.editWaiting(ticket, "lower_hand_by_id")}
       onClick=${() => store.lowerHand(ticket, hand)}>Lower</button>`}
     ${hand && html`<${Decision} store=${store} ticket=${ticket} hand=${hand} questionShown=${row.questionShown} />`}
     ${!hand && row.up && !proposal && html`<p class="hand-status">Answer on the board</p>`}
@@ -933,7 +933,7 @@ function Decision({ store, ticket, hand, questionShown }) {
         }, "chat-hand-lower", false, "report")}${actions.includes("answer") && button("Reply…", () => store.openDecision(ticket,hand,"answer"), "btn btn-quiet", false, "reply")}${clarify}${close}</div>`}
       ${current && decision && html`<div ref=${group} class="decision-radios" role="radiogroup" aria-label=${hand.reason}>
         ${detail.options.map(option=>html`<label class="decision-radio option-pick" key=${option} aria-checked=${String(draft.choice===option)}>
-          <input type="radio" name=${"decision-"+hand.id} checked=${draft.choice===option} aria-label=${option}
+          <input type="radio" data-press=${"option:" + option} name=${"decision-"+hand.id} checked=${draft.choice===option} aria-label=${option}
             disabled=${draft.pending} onChange=${e => { e.currentTarget.focus({ preventScroll: true }); change(option); }} />
           <span class="option-mark" aria-hidden="true"></span><span class="option-label" dir="auto">${option}</span>
           ${detail.recommend===option && html`<small>recommended</small>`}</label>`)}
@@ -963,18 +963,18 @@ function ProposalOutcomeActions({ store, ticket, hand }) {
     return html`<div class="hand-undo-confirm">
       <p class="hand-status">Restore what this proposal wrote? Modified settings, playbooks, tiers and occupied columns stay as now.</p>
       <div class="hand-actions">
-        <button type="button" class="btn btn-pri" disabled=${busy}
+        <button data-press="undo-confirm" type="button" class="btn btn-pri" disabled=${busy}
           onClick=${() => store.undoProposal(ticket, hand)}>Confirm undo</button>
-        <button type="button" class="btn btn-quiet" disabled=${busy}
+        <button data-press="undo-cancel" type="button" class="btn btn-quiet" disabled=${busy}
           onClick=${() => store.cancelProposalUndo(ticket, hand)}>Cancel</button>
       </div>
       ${err && html`<p class="compose-error" role="alert">${err}</p>`}
     </div>`;
   }
   return html`<div class="hand-actions">
-    ${undoAvailable && html`<button type="button" class="btn" disabled=${busy || !hand.can_undo_proposal}
+    ${undoAvailable && html`<button data-press="undo-ask" type="button" class="btn" disabled=${busy || !hand.can_undo_proposal}
       onClick=${() => store.askProposalUndo(ticket, hand)}>Undo settings</button>`}
-    ${hand.can_dismiss_proposal && html`<button type="button" class="btn btn-quiet" disabled=${busy}
+    ${hand.can_dismiss_proposal && html`<button data-press="dismiss" type="button" class="btn btn-quiet" disabled=${busy}
       onClick=${() => store.dismissProposal(ticket, hand)}>${undoAvailable ? "Dismiss (ends undo)" : "Dismiss"}</button>`}
   </div>
   ${err && html`<p class="compose-error" role="alert">${err}</p>`}`;
@@ -1204,7 +1204,9 @@ function noteRoom(el) {
   if (!chat || !controls) return;
   const box = chat.getBoundingClientRect();
   const under = editorFoot(controls) - controls.getBoundingClientRect().bottom;
-  return usableBottom(chat) - box.top - (controls.getBoundingClientRect().height - el.offsetHeight) - under - 8;
+  // Keep both heights fractional until the cap is floored. Rounding just
+  // the field can shift Send and Close by a pixel on the next update.
+  return usableBottom(chat) - box.top - (controls.getBoundingClientRect().height - el.getBoundingClientRect().height) - under - 8;
 }
 // Where an open hand's editor ends: its last row, Close among them.
 const editorFoot = (inside) => (inside.closest(".decision-open") || inside).getBoundingClientRect().bottom;

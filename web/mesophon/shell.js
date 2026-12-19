@@ -204,7 +204,7 @@ function NewTicketButton({ store, board, id, cls }) {
 // One line at a time, above the tab bar: what just happened to a ticket.
 // A swipe sends it off sooner (T-628).
 function Toast({ store }) {
-  const toast = store.toast;
+  const toast = store.toast?.inline ? undefined : store.toast;
   const body = useRef();
   useLayoutEffect(() => body.current && swipeAway(body.current, () => store.dismissToast()), [toast?.id]);
   return html`<div id="toast" class="toast" role="status" aria-live="polite">${toast &&

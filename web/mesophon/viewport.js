@@ -171,3 +171,36 @@ export function enterSends(event, win = window) {
   if (event.shiftKey || event.altKey) return false;
   return !!win.matchMedia?.("(pointer: fine)").matches;
 }
+
+// A tap follows its content through a scroll. Each rectangle names the
+// scroll containers it belongs to, indexed in the snapshot's view.
+export function tapPoint({ x, y }, { left, top, right, bottom }) {
+  return { x: Math.max(left, Math.min(right - 0.01, x)), y: Math.max(top, Math.min(bottom - 0.01, y)) };
+}
+
+export function movedPoint(point, control, before, view) {
+  let x = point.x + before.pageLeft - view.pageLeft;
+  let y = point.y + before.pageTop - view.pageTop;
+  for (const i of control.containers) {
+    x += before.offsets[i].x - view.offsets[i].x;
+    y += before.offsets[i].y - view.offsets[i].y;
+  }
+  return { x, y };
+}
+
+const contains = ({ left, right, top, bottom }, { x, y }) => left <= x && x < right && top <= y && y < bottom;
+
+// Decide once per candidate at pointer down. In particular the next
+// control can have moved AND be close by without covering the first tap.
+export function pressAllowed(candidate, point, guard, view, at) {
+  if (!guard || at < guard.at || at - guard.at >= 500 || guard.view.scale !== view.scale) return true;
+  // Actual typing starts a fresh submission in just that editor.
+  if (guard.edited && guard.edited === candidate.submitFor) return true;
+  const { first, before } = guard;
+  if (candidate.key === first.key ||
+      !contains(candidate, movedPoint(guard.point, first, guard.view, view))) return true;
+  const second = tapPoint(point, candidate);
+  // Move the probe back to the old rectangle's coordinate system.
+  return before.some(old => old.key === candidate.key &&
+    contains(old, movedPoint(second, old, view, guard.view)));
+}
