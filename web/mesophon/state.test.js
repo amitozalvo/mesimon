@@ -15,7 +15,7 @@ import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
 import { Connection } from "./connection.js";
 import { Mailbox } from "./mailbox.js";
-import { chatGeometry, chatScrollStep, enterSends, FADE_PX, keyboardUp, pressAllowed, tapPoint, viewportVars } from "./viewport.js";
+import { chatGeometry, chatScrollStep, controlMoved, enterSends, FADE_PX, keyboardUp, pressAllowed, TAP_WAIT_MS, viewportVars } from "./viewport.js";
 const ticket = (id, session) => ({
   id,
   key: id,
@@ -9634,12 +9634,15 @@ test("Stopping the turn… clears once the turn ends or the Escape never lands (
   assert.deepEqual(texts(), []);
 });
 
-// All times are ms. Rectangles and probes use layout-viewport CSS pixels.
-const tapView = { scale: 1, pageLeft: 0, pageTop: 0, rootLeft: 0, rootTop: 0, offsets: [{ x: 0, y: 0 }, { x: 0, y: 0 }] };
-const buttonAt = (key, left = 100, top = 200, width = 40) =>
-  ({ key, left, top, right: left + width, bottom: top + 44, containers: [0, 1] });
-const firstTap = (first, ...others) => ({
-  at: 1000, view: tapView, point: { x: 120, y: 220 }, first, before: [first, ...others],
+// All times are ms. Controls ignore pointer activations for 500 ms after
+// appearing or moving in layout, independent of where the two taps landed.
+const metricAt = (key, left = 100, top = 200, w = 80, h = 44, sx = 0, sy = 0, extra = {}) => ({
+  key,
+  screen: { cx: left + w / 2, cy: top + h / 2, w, h },
+  content: { cx: left + w / 2 + sx, cy: top + h / 2 + sy, w, h },
+  clamped: false,
+  uncovered: false,
+  ...extra,
 });
 
 for (const [from, to] of [
@@ -9648,112 +9651,223 @@ for (const [from, to] of [
   ["hand/H/close", "hand/H/lower"], ["hand/H/open", "hand/H/send"], ["hand/H/send", "hand/J/done"],
   ["proposal/apply-arm", "proposal/apply-confirm"], ["proposal/undo-ask", "proposal/undo-confirm"],
   ["ticket/A/archive-ask", "ticket/A/archive-confirm"],
-]) test(`tap replacement: ${from} → ${to}`, () => {
-  const guard = firstTap(buttonAt(from));
-  const tap = (target, at) => pressAllowed(target, guard.point, guard, tapView, at);
-  assert.equal(tap(buttonAt(to), 1499), false);
-  assert.equal(tap(buttonAt(to), 1500), true);
-  assert.equal(tap(buttonAt(from), 1001), true);
-  assert.equal(tap(buttonAt(to), 999), true, "cannot cancel a press already down");
-  assert.equal(pressAllowed(buttonAt(to, 142), { x: 162, y: 220 }, guard, tapView, 1120), true);
+]) test(`tap replacement 500 ms boundary: ${from} → ${to}`, () => {
+  const prev = metricAt(from);
+  const next = metricAt(to, 142, 220);
+  assert.equal(TAP_WAIT_MS, 500);
+  assert.equal(controlMoved(undefined, next), true, "newly mounted action triggers wait");
+  assert.equal(controlMoved(prev, next), true, "action key replacement triggers wait regardless of position");
+  const state = { at: 1000 };
+  assert.equal(pressAllowed(state, 1000), false);
+  assert.equal(pressAllowed(state, 1120), false);
+  assert.equal(pressAllowed(state, 1499), false, "499 ms is refused");
+  assert.equal(pressAllowed(state, 1500), true, "500 ms is accepted");
+  assert.equal(pressAllowed(state, 999), true, "cannot cancel a press already down before the move");
 });
 
-test("a stable neighbour keeps its hit even if it grows over the first point", () => {
-  const guard = firstTap(buttonAt("No", 114), buttonAt("Yes", 73));
-  const expanded = buttonAt("Yes", 73, 200, 56);
-  assert(pressAllowed(expanded, { x: 102, y: 220 }, guard, tapView, 1180));
-  assert(!pressAllowed(expanded, guard.point, guard, tapView, 1180));
+test("a stationary neighbour stays clickable while a shifted or resized control waits 500 ms", () => {
+  const yes = metricAt("Yes", 73, 200, 40, 44);
+  assert.equal(controlMoved(yes, metricAt("Yes", 73, 200, 40, 44)), false);
+  // :active scale(0.97) keeps centre and offsetWidth/offsetHeight still.
+  assert.equal(controlMoved(yes, metricAt("Yes", 73.5, 200.5, 40, 44)), false);
+  assert.equal(controlMoved(yes, metricAt("Yes", 73, 122, 40, 44)), true, "shifted up after reflow");
+  assert.equal(controlMoved(yes, metricAt("Yes", 73, 200, 56, 44)), true, "layout width change");
 });
 
-test("touch adjustment clamps the edge, refuses an unmounted neighbour, and keeps a mounted one", () => {
-  const guard = firstTap(buttonAt("A"));
-  guard.point = tapPoint({ x: 144, y: 220 }, guard.first);
-  assert(!pressAllowed(buttonAt("B"), guard.point, guard, tapView, 1120));
-  assert(!pressAllowed(buttonAt("C", 144), guard.point, guard, tapView, 1120), "adjusted second tap onto a new control is refused");
-  assert(pressAllowed(buttonAt("C", 144), { x: 148, y: 220 }, guard, tapView, 1120), "deliberate tap inside the new control still works");
-  assert(pressAllowed(buttonAt("C", 144), guard.point, guard, tapView, 1500), "deliberate second tap after 500 ms works");
-
-  const withMounted = firstTap(buttonAt("A"), buttonAt("C", 144));
-  withMounted.point = tapPoint({ x: 144, y: 220 }, withMounted.first);
-  assert(!pressAllowed(buttonAt("B"), withMounted.point, withMounted, tapView, 1120));
-  assert(pressAllowed(buttonAt("C", 144), withMounted.point, withMounted, tapView, 1120), "mounted neighbour still filters independently");
-});
-
-test("scroll moves only the content of its own containers, zoom releases the guard", () => {
-  const guard = firstTap(buttonAt("A"), buttonAt("B", 100, 250));
-  const tap = (x, y, changes = {}) => pressAllowed(buttonAt("B"), guard.point, guard,
-    { ...tapView, offsets: [{ x, y }, { x: 0, y: 0 }], ...changes }, 1120);
-  assert(!tap(0, 1));
-  assert(tap(0, 50));
-  assert(tap(50, 0));
-  assert(tap(0, 0, { rootTop: 50 }));
-  assert(tap(0, 0, { scale: 2 }));
-  guard.first.containers = [1];
-  assert(tap(0, 50), "B already owned the translated point");
-  assert(!tap(0, 100), "scrolling a different pane does not move A");
-});
-
-for (const [name, from, to, scale] of [
-  ["keyboard opens", 0, 300, 1], ["keyboard closes", 300, 0, 1], ["zoomed horizontal pan", 0, 0, 2],
-]) test(`a tap follows the layout root during a viewport change (${name})`, () => {
-  const start = (key, y) => ({
-    ...firstTap(buttonAt(key, 100, y + from), buttonAt("back", 100, 20 + from)),
-    point: { x: 120, y: y + 20 + from },
-    view: { ...tapView, scale, rootTop: from, pageTop: from },
-  });
-  const view = { ...tapView, scale, rootTop: to, pageTop: to, pageLeft: scale === 2 ? 100 : 0 };
-  const tap = (guard, key, y) => pressAllowed(buttonAt(key, 100, y + to),
-    { x: 120, y: y + 20 + to }, guard, view, 1120);
-  assert(tap(start("reply", 600), "back", 20), "Reply must not block Back");
-  assert(!tap(start("send", 200), "done", 200), "Done moved under Send");
-});
-
-// Exercise the page's own dialog snapshot and root measurement without booting
-// the app. On iOS both clientY and the body's top include the keyboard offset.
-function dialogTap(from, to, buttons, next) {
-  const visualViewport = { scale: 1, offsetTop: from };
-  const body = { getBoundingClientRect: () => ({ left: 0, top: visualViewport.offsetTop }) };
-  const controls = buttons.map(({ id, top }) => ({
-    id, dataset: {}, parentElement: body,
-    closest: selector => selector === "dialog[open]" ? dialog : null,
-    getBoundingClientRect: () => buttonAt(id, 100, top + visualViewport.offsetTop),
-  }));
-  const dialog = { querySelectorAll: selector => selector.includes("button") ? controls : [] };
-  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  const { snapshot, readView } = runInNewContext(
-    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ snapshot, readView })",
-    { window: { visualViewport }, document: { body }, store: {}, tapPoint,
-      innerWidth: 390, innerHeight: 844, getComputedStyle: () => ({ visibility: "visible" }) },
-  );
-  const point = top => ({ x: 120, y: top + 20 + visualViewport.offsetTop });
-  const { nodes, guard } = snapshot(controls[0], point(buttons[0].top), 1000);
-  visualViewport.offsetTop = to;
-  return pressAllowed(buttonAt(next.id, 100, next.top + to), point(next.top), guard, readView(nodes, guard.view), 1100);
-}
-
-test("lowering the keyboard on dialog close protects Back at the same glass spot", () => {
-  assert.equal(dialogTap(340, 0, [{ id: "close", top: 16 }], { id: "back", top: 16 }), false);
-});
-
-test("focusing the proposal's Clarify field leaves a deliberate Close available", () => {
-  const close = { id: "close", top: 16 };
-  assert.equal(dialogTap(0, 340, [{ id: "clarify", top: 355 }, close], close), true);
-});
-
-test("a covered part of an old button owns no hit, its exposed edge still does", () => {
-  const old = buttonAt("allow");
-  old.covers = [buttonAt("toast", 110)];
-  const guard = firstTap(buttonAt("restore"), old);
-  assert(!pressAllowed(old, guard.point, guard, tapView, 1110));
-  assert(pressAllowed(old, { x: 102, y: 220 }, guard, tapView, 1110));
+test("pure container scroll does not trigger a wait; clamped scroll, root shift and uncovering do", () => {
+  const before = metricAt("B", 100, 450, 80, 44, 0, 0);
+  // Pure scroll by +200 px: screen y drops by 200 while scrollTop rises by 200 -> content unchanged.
+  const scrolled = metricAt("B", 100, 250, 80, 44, 0, 200);
+  assert.equal(controlMoved(before, scrolled), false, "pure scroll leaves control ready");
+  // Collapse at end of scroller clamps scrollTop while shrinking scrollHeight -> screen jumped +180 px.
+  const clamped = metricAt("B", 100, 430, 80, 44, 0, 20, { clamped: true });
+  assert.equal(controlMoved(scrolled, clamped), true, "clamped scroll shifts screen target");
+  // iOS keyboard / body offset shifts both screen and content coordinates.
+  const keyboardMoved = metricAt("back", 16, 320, 44, 44);
+  assert.equal(controlMoved(metricAt("back", 16, 20, 44, 44), keyboardMoved), true);
+  // Overlay closing uncovers a stationary control.
+  const uncovered = metricAt("allow", 100, 200, 80, 44, 0, 0, { uncovered: true });
+  assert.equal(controlMoved(metricAt("allow", 100, 200, 80, 44), uncovered), true);
 });
 
 test("typing releases only the submission for the edited field", () => {
-  const guard = { ...firstTap(buttonAt("open")), edited: 7 };
-  const send = { ...buttonAt("send"), submitFor: 7 };
-  assert(pressAllowed(send, guard.point, guard, tapView, 1050));
-  assert(!pressAllowed({ ...send, submitFor: 8 }, guard.point, guard, tapView, 1050));
-  assert(!pressAllowed(buttonAt("allow"), guard.point, guard, tapView, 1050));
+  assert.equal(pressAllowed({ at: 1000, edited: 7, submitFor: 7 }, 1050), true);
+  assert.equal(pressAllowed({ at: 1000, edited: 7, submitFor: 8 }, 1050), false);
+  assert.equal(pressAllowed({ at: 1000, edited: 7 }, 1050), false);
+});
+
+function makeGuardHarness() {
+  let now = 0;
+  const listeners = new Map(), timers = [];
+  let timerId = 0, observerCb;
+  const body = { parentElement: null, closest: () => null, getBoundingClientRect: () => ({ left: 0, top: 0, right: 393, bottom: 851 }) };
+  const docEl = { parentElement: null, closest: () => null };
+  body.parentElement = docEl;
+  const nodes = [];
+  let hit = null;
+  const doc = {
+    body,
+    documentElement: docEl,
+    querySelectorAll: (sel) => nodes.filter((n) => n._matches(sel)),
+    elementFromPoint: () => hit,
+  };
+  const win = {
+    innerWidth: 393,
+    innerHeight: 851,
+    document: doc,
+    performance: { now: () => now },
+    getComputedStyle: (el) => ({ visibility: el._hidden ? "hidden" : "visible", overflow: el._overflow || "visible" }),
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    requestAnimationFrame: (fn) => { const id = ++timerId; timers.push({ id, at: now + 16, fn }); return id; },
+    cancelAnimationFrame: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
+    setTimeout: (fn, ms) => { const id = ++timerId; timers.push({ id, at: now + ms, fn }); return id; },
+    clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
+  };
+  class FakeMO {
+    constructor(cb) { observerCb = cb; }
+    observe() {}
+  }
+  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const bootGuard = runInNewContext(
+    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("\ntry {\n  await init();")) + "\n(() => guardPresses(window))",
+    { window: win, document: doc, store: { active: { pin: { board: "b1" } } }, MutationObserver: FakeMO, controlMoved, pressAllowed, TAP_WAIT_MS },
+  )();
+  const advance = (to) => {
+    now = to;
+    for (;;) {
+      timers.sort((a, b) => a.at - b.at);
+      if (!timers.length || timers[0].at > now) break;
+      timers.shift().fn();
+    }
+  };
+  const mutate = () => observerCb?.([{ type: "childList" }]);
+  const tapAt = (target, detail = 1) => {
+    hit = target;
+    let cancelled = false;
+    if (detail) {
+      for (const fn of listeners.get("pointerdown") || [])
+        fn({ isPrimary: true, pointerType: "touch", width: 20, height: 20, clientX: 120, clientY: 220, timeStamp: now, target });
+      for (const fn of listeners.get("pointerup") || [])
+        fn({ isPrimary: true, pointerType: "touch", clientX: 120, clientY: 220, timeStamp: now, target });
+    }
+    for (const fn of listeners.get("click") || []) {
+      fn({
+        detail, target, clientX: 120, clientY: 220, timeStamp: now,
+        preventDefault() { cancelled = true; },
+        stopImmediatePropagation() { cancelled = true; },
+      });
+    }
+    return !cancelled;
+  };
+  return { win, doc, body, nodes, bootGuard, advance, mutate, tapAt, setNow: (t) => { now = t; }, listeners };
+}
+
+function fakeEl({ id = "", cls = "", tag = "BUTTON", press = "", ticketId, actsOn, rect, parent, tags = [] }) {
+  const classes = new Set(cls.split(/\s+/).filter(Boolean));
+  const attrs = new Map();
+  let box = rect;
+  const el = {
+    id,
+    tagName: tag,
+    parentElement: parent || null,
+    dataset: { ...(press && { press }), ...(ticketId && { id: ticketId }), ...(actsOn && { actsOn }) },
+    classList: { contains: (c) => classes.has(c) },
+    hasAttribute: (k) => attrs.has(k),
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+    get offsetWidth() { return box.right - box.left; },
+    get offsetHeight() { return box.bottom - box.top; },
+    getBoundingClientRect: () => box,
+    setRect: (next) => { box = next; },
+    contains: (other) => other === el || (other?.parentElement ? el.contains(other.parentElement) : false),
+    querySelectorAll: () => [],
+    _matches(sel) {
+      if (sel.includes(".btn") && classes.has("btn")) return true;
+      if (sel.includes(".chat-hand-lower") && classes.has("chat-hand-lower")) return true;
+      if (sel.includes("#deny-why") && id === "deny-why") return true;
+      if (sel.includes(".option:not(.option-pick)") && classes.has("option") && !classes.has("option-pick")) return true;
+      if (sel.includes(".ticket") && classes.has("ticket")) return true;
+      if (sel.includes(".need-open") && classes.has("need-open")) return true;
+      if (sel.includes("#back") && id === "back") return true;
+      if (sel === ".need-rich > .need-open") return classes.has("need-open") && parent?.classList?.contains("need-rich");
+      if (sel.includes("dialog[open]") && tag === "DIALOG" && el.open) return true;
+      if (sel.includes('button[type="submit"]') && tags.includes("submit")) return true;
+      if (sel.startsWith("button,") && tag === "BUTTON") return true;
+      return tags.some((t) => sel.includes(t));
+    },
+    matches(sel) { return el._matches(sel); },
+    closest(sel) {
+      for (let cur = el; cur; cur = cur.parentElement) {
+        if (sel === "[data-acts-on]" && cur.dataset?.actsOn) return cur;
+        if (sel === "#tickets" && cur.id === "tickets") return cur;
+        if (sel === "dialog[open]" && cur.tagName === "DIALOG" && cur.open) return cur;
+        if (sel === ".need-rich" && cur.classList?.contains("need-rich")) return cur;
+        if (sel.includes("form") && cur.tagName === "FORM") return cur;
+        if (cur._matches?.(sel)) return cur;
+      }
+      return null;
+    },
+  };
+  return el;
+}
+
+test("fake-clock guard pins 499 ms refused / 500 ms accepted, data-wait fade, keyboard bypass, tabs and first list mount", () => {
+  const h = makeGuardHarness();
+  const tickets = fakeEl({ id: "tickets", tag: "DIV", rect: { left: 0, top: 64, right: 393, bottom: 800 }, parent: h.body });
+  const tab = fakeEl({ id: "board-mode", cls: "mode", rect: { left: 100, top: 805, right: 180, bottom: 849 }, parent: h.body });
+  h.nodes.push(tab);
+  h.bootGuard();
+
+  // First list mount in #tickets is immediate (no fade, tappable at 0 ms).
+  h.advance(100);
+  const firstCard = fakeEl({ cls: "ticket card", press: "open", ticketId: "A", actsOn: '["ticket","A"]', rect: { left: 16, top: 80, right: 377, bottom: 160 }, parent: tickets });
+  const firstAllow = fakeEl({ cls: "btn btn-attn", press: "allow", actsOn: '["permission","A","p1"]', rect: { left: 200, top: 170, right: 340, bottom: 214 }, parent: tickets });
+  h.nodes.push(firstCard, firstAllow);
+  h.mutate();
+  h.advance(116);
+  assert.equal(firstAllow.hasAttribute("data-wait"), false, "first list mount does not dim");
+  assert.equal(h.tapAt(firstCard), true, "first list mount card opens immediately");
+  assert.equal(h.tapAt(firstAllow), true, "first list mount action button works immediately");
+
+  // Opening Chat mounts Approve once at t = 1000: wears data-wait, refuses 499 ms, accepts 500 ms, accepts keyboard immediately.
+  h.setNow(1000);
+  const chatApprove = fakeEl({ cls: "btn btn-attn", press: "allow", actsOn: '["permission","B","p2"]', rect: { left: 180, top: 395, right: 360, bottom: 439 }, parent: h.body });
+  const radioPick = fakeEl({ cls: "option option-pick", press: "pick:0:1", rect: { left: 20, top: 200, right: 360, bottom: 252 }, parent: h.body });
+  h.nodes.push(chatApprove, radioPick);
+  h.mutate();
+  h.advance(1016);
+  assert.equal(chatApprove.hasAttribute("data-wait"), true, "newly appeared Approve wears data-wait");
+  assert.equal(h.tapAt(radioPick), true, "local form option-pick stays immediate");
+  assert.equal(h.tapAt(tab), true, "mode tab stays immediate");
+  h.setNow(1120);
+  assert.equal(h.tapAt(chatApprove), false, "120 ms repeat tap refused");
+  assert.equal(h.tapAt(chatApprove, 0), true, "keyboard Space/Enter (detail 0) works during wait");
+  h.advance(1499);
+  assert.equal(chatApprove.hasAttribute("data-wait"), true, "still fading at 499 ms");
+  assert.equal(h.tapAt(chatApprove), false, "499 ms pointer tap refused");
+  h.advance(1500);
+  assert.equal(chatApprove.hasAttribute("data-wait"), false, "data-wait cleared at 500 ms");
+  assert.equal(h.tapAt(chatApprove), true, "500 ms pointer tap accepted");
+
+  // Modal dialog closing at t = 2000 uncovers #back: #back refuses 2499 ms and accepts 2500 ms.
+  const back = fakeEl({ id: "back", cls: "icon-btn", rect: { left: 12, top: 12, right: 56, bottom: 56 }, parent: h.body });
+  const dialog = fakeEl({ id: "proposal-sheet", tag: "DIALOG", rect: { left: 0, top: 0, right: 393, bottom: 851 }, parent: h.body });
+  dialog.open = true;
+  h.nodes.push(back, dialog);
+  h.setNow(1600);
+  h.mutate();
+  h.advance(1616);
+  h.setNow(2000);
+  dialog.open = false;
+  h.mutate();
+  h.advance(2016);
+  h.setNow(2499);
+  assert.equal(h.tapAt(back), false, "uncovered Back refused at 499 ms");
+  h.setNow(2500);
+  assert.equal(h.tapAt(back), true, "uncovered Back accepted at 500 ms");
 });
 
 // Phone write identity (T-1950). Exercise the real store entry points and
@@ -10749,85 +10863,56 @@ test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several, >12
   );
 });
 
-test("Phone Inbox rich cards measure the full .need-rich hit surface for .need-open::after while plain cards measure .need-open itself (T-1939)", () => {
-  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  const { rect, snapshot, readView } = runInNewContext(
-    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ rect, snapshot, readView })",
-    { window: {}, document: {}, store: {}, tapPoint, innerWidth: 393, innerHeight: 851, getComputedStyle: () => ({ visibility: "visible" }) },
-  );
-  const richCard = { getBoundingClientRect: () => ({ left: 22, top: 124, right: 371, bottom: 434.34 }) };
-  const richOpen = {
-    id: "",
-    dataset: { press: "open" },
-    parentElement: richCard,
-    contains: (n) => n === richOpen,
-    closest: (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["ticket","t5"]' }, parentElement: null } : null),
-    matches: (s) => s === ".need-rich > .need-open",
-    getBoundingClientRect: () => ({ left: 22, top: 124, right: 371, bottom: 168 }),
-  };
-  const plainOpen = { ...richOpen, matches: () => false };
-  assert.deepEqual(
-    (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(rect(richOpen)),
-    { left: 22, top: 124, right: 371, bottom: 434.34 },
-  );
-  assert.deepEqual(
-    (({ left, top, right, bottom }) => ({ left, top, right, bottom }))(rect(plainOpen)),
-    { left: 22, top: 124, right: 371, bottom: 168 },
-  );
+test("Phone Inbox rich cards measure .need-rich and guard Open and Deny for 500 ms after Show less, including when clipped (T-1939)", () => {
+  const h = makeGuardHarness();
+  const tickets = fakeEl({ id: "tickets", tag: "DIV", rect: { left: 0, top: 64, right: 393, bottom: 800 }, parent: h.body });
+  tickets._overflow = "auto";
+  tickets.scrollLeft = 0; tickets.scrollTop = 270; tickets.scrollWidth = 393; tickets.scrollHeight = 1400; tickets.clientWidth = 393; tickets.clientHeight = 736;
+  const richCard = fakeEl({ cls: "need need-rich", tag: "ARTICLE", actsOn: '["ticket","t5"]', rect: { left: 22, top: -146, right: 371, bottom: 164.34 }, parent: tickets });
+  const richOpen = fakeEl({ cls: "ticket need-open", press: "open", ticketId: "t5", rect: { left: 22, top: -146, right: 371, bottom: -102 }, parent: richCard });
+  const showLess = fakeEl({ cls: "code-more", press: "code-more:command", rect: { left: 74, top: 39.34, right: 160.47, bottom: 83.34 }, parent: richCard });
+  const deny = fakeEl({ cls: "btn", press: "deny", actsOn: '["permission","t5","r1"]', rect: { left: 74, top: 85.34, right: 144.84, bottom: 129.34 }, parent: richCard });
+  richCard.querySelectorAll = () => [showLess, deny];
+  h.nodes.push(richOpen, showLess, deny);
+  h.bootGuard();
 
-  // Child foreground controls inside .need-rich cover .need-open::after in before,
-  // including when the first tap was touch-adjusted onto Show less from 0.66 px below it.
-  const body = { getBoundingClientRect: () => ({ left: 0, top: 0 }) };
-  richCard.parentElement = body;
-  const showLessBox = { left: 74, top: 309.34, right: 160.47, bottom: 353.34, width: 86.47, height: 44 };
-  const denyBox = { left: 74, top: 355.34, right: 144.84, bottom: 399.34, width: 70.84, height: 44 };
-  const showLess = {
-    id: "",
-    dataset: {},
-    parentElement: richCard,
-    contains: (n) => n === showLess,
-    closest: (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["permission","t5","r1"]' }, parentElement: null } : s === "button" || s.includes("button") ? showLess : null),
-    matches: () => false,
-    getBoundingClientRect: () => showLessBox,
-  };
-  const deny = {
-    ...showLess,
-    dataset: { press: "deny" },
-    contains: (n) => n === deny,
-    closest: (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["permission","t5","r1"]' }, parentElement: null } : s.includes("button") ? deny : null),
-    getBoundingClientRect: () => denyBox,
-  };
-  richOpen.closest = (s) => (s === "[data-acts-on]" ? { dataset: { actsOn: '["ticket","t5"]' }, parentElement: null } : s.includes("button") ? richOpen : null);
-  const doc = {
-    body,
-    querySelectorAll: (sel) => (sel.includes(".need-rich") ? [showLess, deny] : [richOpen, showLess, deny]),
-    elementsFromPoint: (x, y) => {
-      const hits = [];
-      if (x >= 74 && x < 160.47 && y >= 309.34 && y < 353.34) hits.push(showLess);
-      if (x >= 74 && x < 144.84 && y >= 355.34 && y < 399.34) hits.push(deny);
-      if (x >= 22 && x < 371 && y >= 124 && y < 434.34) hits.push(richOpen);
-      return hits;
-    },
-  };
-  const vm = runInNewContext(
-    app.slice(app.indexOf("const CONTROLS ="), app.indexOf("function pressedAt(")) + "\n({ rect, snapshot, readView })",
-    { window: {}, document: doc, store: {}, tapPoint, innerWidth: 393, innerHeight: 851, getComputedStyle: () => ({ visibility: "visible", overflow: "visible" }) },
-  );
-  const shot1 = vm.snapshot(showLess, { x: 117, y: 331 }, 1000);
-  richCard.getBoundingClientRect = () => ({ left: 22, top: 124, right: 371, bottom: 356.8 });
-  const collapsedOpen = vm.rect(richOpen);
-  const collapsedDeny = { ...vm.rect(deny), top: 277.8, bottom: 321.8 };
-  const view1 = vm.readView(shot1.nodes, shot1.guard.view);
-  assert.equal(pressAllowed(collapsedOpen, { x: 117, y: 331 }, shot1.guard, view1, 1130), false, "newly exposed Open under Show less is refused");
-  assert.equal(pressAllowed(collapsedOpen, { x: 117, y: 146 }, shot1.guard, view1, 1130), true, "already-exposed title header stays openable");
-  assert.equal(pressAllowed(collapsedOpen, { x: 117, y: 331 }, shot1.guard, view1, 1500), true, "deliberate tap after 500 ms opens");
+  // Collapse partly-clipped Show less at scrollTop 270 (t = 1000): both Open and shifted Deny wait 500 ms.
+  h.setNow(1000);
+  richCard.setRect({ left: 22, top: -146, right: 371, bottom: 86.8 });
+  showLess.setRect({ left: 74, top: -38.2, right: 240, bottom: 5.8 });
+  deny.setRect({ left: 74, top: 7.8, right: 144.84, bottom: 51.8 });
+  h.mutate();
+  h.advance(1016);
+  assert.equal(deny.hasAttribute("data-wait"), true, "shifted Deny fades in");
+  assert.equal(richOpen.hasAttribute("data-wait"), false, "card Open does not dim");
+  h.setNow(1130);
+  assert.equal(h.tapAt(richOpen), false, "clipped Show less repeat onto Open refused at 130 ms");
+  assert.equal(h.tapAt(deny), false, "Show less repeat onto shifted Deny refused at 130 ms");
+  h.advance(1499);
+  assert.equal(h.tapAt(richOpen), false, "Open refused at 499 ms");
+  assert.equal(h.tapAt(deny), false, "shifted Deny refused at 499 ms");
+  h.advance(1500);
+  assert.equal(deny.hasAttribute("data-wait"), false, "Deny fade completes at 500 ms");
+  assert.equal(h.tapAt(richOpen), true, "deliberate tap on Open at 500 ms works");
+  assert.equal(h.tapAt(deny), true, "deliberate tap on Deny at 500 ms works");
 
-  // Touch-adjusted Show less tap at (75, 354) (0.66 px below Show less) refuses both Open and shifted Deny.
-  richCard.getBoundingClientRect = () => ({ left: 22, top: 124, right: 371, bottom: 434.34 });
-  const shot2 = vm.snapshot(showLess, { x: 75, y: 354 }, 1000);
-  richCard.getBoundingClientRect = () => ({ left: 22, top: 124, right: 371, bottom: 356.8 });
-  const shiftedDenyMain = { ...collapsedDeny, top: 305.8, bottom: 349.8 };
-  const view2 = vm.readView(shot2.nodes, shot2.guard.view);
-  assert.equal(pressAllowed(vm.rect(richOpen), { x: 75, y: 354 }, shot2.guard, view2, 1130), false);
-  assert.equal(pressAllowed(shiftedDenyMain, { x: 75, y: 354 }, shot2.guard, view2, 1130), false);
+  // A plain .ticket.card growing downward in place stays immediately tappable, while a shifted card below waits 500 ms.
+  const topPlain = fakeEl({ cls: "ticket card", press: "open", ticketId: "t6", rect: { left: 22, top: 200, right: 371, bottom: 280 }, parent: tickets });
+  const belowPlain = fakeEl({ cls: "ticket card", press: "open", ticketId: "t7", rect: { left: 22, top: 290, right: 371, bottom: 370 }, parent: tickets });
+  h.nodes.push(topPlain, belowPlain);
+  h.setNow(2000);
+  h.mutate();
+  h.advance(2016);
+  h.setNow(2600);
+  topPlain.setRect({ left: 22, top: 200, right: 371, bottom: 302 });
+  belowPlain.setRect({ left: 22, top: 312, right: 371, bottom: 392 });
+  h.mutate();
+  h.advance(2616);
+  h.setNow(2700);
+  assert.equal(h.tapAt(topPlain), true, "plain card growing downward at same top-left opens immediately");
+  assert.equal(h.tapAt(belowPlain), false, "plain card shifted down by card growth above waits 500 ms");
+  h.setNow(3099);
+  assert.equal(h.tapAt(belowPlain), false, "shifted plain card refused at 499 ms");
+  h.setNow(3100);
+  assert.equal(h.tapAt(belowPlain), true, "shifted plain card accepted at 500 ms");
 });

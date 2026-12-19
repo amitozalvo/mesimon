@@ -1530,12 +1530,10 @@ export class Store {
       { op: "answer_hand", ticket: ticket.id, input } :
       { op: "answer_decision", ticket: ticket.id, hand: hand.id, revision: hand.revision,
         option: text, ...(note && {note}) };
-    const settling = this.handSettlement?.();
     draft.pending = true;
     const id = this.write(conn, body, reply => {
       draft.pending = false;
       if (decided(reply, body)) {
-        settling?.();
         draft.open = false;
         draft.detail = undefined;
         draft.previousDraft = undefined;

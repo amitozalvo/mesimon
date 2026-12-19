@@ -1122,6 +1122,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     await quick("Take this back");
     await quick("Edit this one");
     await count("relay", 3);
+    await page.waitForTimeout(510);
     await status("relay").filter({ hasText: "Take this back" }).getByRole("button", { name: "Unsend" }).click();
     await page.locator(".sent-gone").filter({ hasText: "Take this back" }).waitFor();
     assert.equal(await page.evaluate(() => Object.values(fixture.mail).some((m) => m.envelope.body.title === "Take this back")), false);
@@ -1281,6 +1282,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
     await status("rejected").getByRole("button", { name: "Edit and send again" }).click();
     await sheet.waitFor({ state: "visible" });
     assert.equal(await page.locator("#new-title").inputValue(), "Refused one");
+    await page.waitForTimeout(510);
     await page.locator("#send-ticket").click();
     await count("landed", 7);
     await count("rejected", 0);
@@ -1573,6 +1575,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     await toast("Saved");
     const sent = await page.evaluate(() => fixture.noteWrites.at(-1));
     assert.deepEqual([sent.kind, sent.note, sent.rev], ["note", "plan-0", 2]);
+    await page.waitForTimeout(510);
     await page.locator("#toast-action").click();
     await until(page, () => fixture.told.length === 1);
     assert.deepEqual(await page.evaluate(() => fixture.told[0]), { op: "tell_agent", ticket: "ticket-0", note: "plan-0" });
@@ -1591,6 +1594,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     await toast("Not saved: agent changed it");
     await pane.locator(".note-strip-conflict").waitFor();
     assert.match(await pane.locator(".markdown").textContent(), /Mine\./);
+    await page.waitForTimeout(510);
     await page.locator("#save-mine").click();
     await toast("Saved");
     assert.match(await page.evaluate(() => fixture.notes["ticket-0"][1].text), /Mine\./);
@@ -1786,6 +1790,7 @@ async function notesFlow(browser, engineName, size, viewport) {
 
     // A ticket without notes has no note pane: the bar's right end adds a
     // description. One without an agent opens on its description.
+    await page.waitForTimeout(510);
     await open("ticket-4");
     await at(0);
     assert.equal(await page.locator(".pane-note").count(), 0);
@@ -1835,6 +1840,8 @@ async function notesFlow(browser, engineName, size, viewport) {
     // A reload keeps the notes read and the edit on its way; the page
     // lands on the list (T-742) and the ticket is opened again.
     await page.reload();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await page.waitForTimeout(510);
     await open("ticket-0");
     await page.locator("#ticket-tabs").waitFor();
     await goTo("Plan: retry the train");
@@ -1919,8 +1926,10 @@ async function startFlow(browser, engineName, size, viewport) {
   // A desktop's Board opens the ticket over a backdrop (T-510): the next
   // card is behind it until the backdrop closes the ticket.
   const closeOverlay = async () => {
-    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
+    if (size === "desktop" && (await page.locator(".detail-scrim").count())) {
       await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+      await page.waitForTimeout(510);
+    }
   };
   const open = async (id) => {
     await overview();
@@ -1945,6 +1954,7 @@ async function startFlow(browser, engineName, size, viewport) {
     await pageStart.click();
     await sheet.waitFor({ state: "visible" });
     if (text) await page.locator("#start-prompt").fill(text);
+    else await page.waitForTimeout(510);
     await page.locator("#start-send").click();
     await sheet.waitFor({ state: "hidden" });
   };
@@ -2008,6 +2018,7 @@ async function startFlow(browser, engineName, size, viewport) {
       fixture.startCommands.length = 0;
       fixture.update();
     });
+    await page.waitForTimeout(510);
     // No card offers a start (T-510): the ticket page does, over an empty
     // seat or a parked agent.
     await page.locator('.ticket[data-id="ticket-3"]').waitFor();
@@ -2086,6 +2097,7 @@ async function startFlow(browser, engineName, size, viewport) {
     assert.match(await page.locator("#start-heading").textContent(), /^Start agent · T-3$/);
     assert.equal(await page.evaluate(() => document.activeElement.id), "start-prompt");
     await shot("start-sheet");
+    await page.waitForTimeout(510);
     await page.locator("#start-send").click();
     await sheet.waitFor({ state: "hidden" });
     await receiptIs("sending");
@@ -2122,6 +2134,7 @@ async function startFlow(browser, engineName, size, viewport) {
 
     // A parked agent (T-510): the page offers a wake, and the field is the
     // wake with words (T-709), which go with the request.
+    await page.waitForTimeout(510);
     await open("ticket-9");
     await pageStart.waitFor();
     assert.equal(await pageStart.getAttribute("aria-label"), "Wake agent on T-9");
@@ -2192,6 +2205,7 @@ async function startFlow(browser, engineName, size, viewport) {
       fixture.tickets[7].agent = null;
       fixture.update();
     });
+    await page.waitForTimeout(510);
     await open("ticket-7");
     await pageStart.waitFor();
     await page.evaluate(() => {
@@ -2250,6 +2264,7 @@ async function startFlow(browser, engineName, size, viewport) {
       fixture.channel().close();
     });
     await connected();
+    await page.waitForTimeout(510);
     await open("ticket-7");
     // One note: the tab opens it, with no list to pick from (T-1306).
     await page.locator("#tab-notes").click();
@@ -2307,8 +2322,10 @@ async function tierFlow(browser, engineName, size, viewport) {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
   };
   const closeOverlay = async () => {
-    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
+    if (size === "desktop" && (await page.locator(".detail-scrim").count())) {
       await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+      await page.waitForTimeout(510);
+    }
   };
   const shot = (name) =>
     page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
@@ -2589,6 +2606,7 @@ async function detailsTouch(browser, engineName) {
   });
   await check("park", large, async (page, edits, twice) => {
     const park = { op: "park", ticket: "csv", session: "first" };
+    await page.waitForTimeout(510);
     await twice(page.locator("#details-park"));
     assert.deepEqual(await edits(), [park]);
     await page.waitForTimeout(1000);
@@ -2686,6 +2704,7 @@ async function detailsFlow(browser, engineName, size, viewport) {
     await until(page, (s) => document.querySelector("#agent-word")?.textContent.startsWith(s), session, 5000);
     await page.mouse.up();
     assert.deepEqual(await edits(), expected, control + " never acts on the replacement session");
+    await page.waitForTimeout(510);
   };
   try {
     await openDetails(page);
@@ -2702,6 +2721,7 @@ async function detailsFlow(browser, engineName, size, viewport) {
       }
     } else {
       await page.locator("#detail-link").click();
+      await page.waitForTimeout(510);
       await page.locator("#settings-sheet[open] #settings-done").click();
       await page.mouse.move(0, 0);
       await page.evaluate(() => document.fonts.ready);
@@ -2819,6 +2839,7 @@ async function detailsFlow(browser, engineName, size, viewport) {
     await hold(workspace, "claude");
     await once(workspace, { op: "workspace", worktree: true });
     if (phone) await page.locator("#details-archive").evaluate(n => n.scrollIntoView({ block: "end" }));
+    await page.waitForTimeout(510);
     await page.locator("#details-archive").click();
     if (phone) assert(await page.locator("#details .archive-confirm").evaluate(n => {
       const box = n.getBoundingClientRect(), view = n.closest("#details").getBoundingClientRect();
@@ -2829,6 +2850,8 @@ async function detailsFlow(browser, engineName, size, viewport) {
     await hold(confirm, "agy");
     assert.equal(await page.locator(confirm).count(), 0, "a changed session disarms the confirmation");
     await page.locator("#details-archive").click();
+    if (await page.locator(".toast-body").count()) await until(page, () => !document.querySelector(".toast-body"));
+    await page.waitForTimeout(510);
     await once(confirm, { op: "archive" });
     assert.deepEqual(errors, []);
   } catch (error) {
@@ -2847,6 +2870,7 @@ async function dismissBoardBackdrop(page) {
   await page.waitForTimeout(510);
   await scrim.click({ position: { x: 10, y: 10 } });
   await scrim.waitFor({ state: "hidden" });
+  await page.waitForTimeout(510);
 }
 
 // Editing a card from here (T-530): the title written over itself, the
@@ -3186,6 +3210,7 @@ async function workspaceFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#card-workspace .field-note").textContent(), "Its worktree is cut, so this stays.");
     await page.locator("#card-done").click();
     await sheet.waitFor({ state: "hidden" });
+    await page.waitForTimeout(510);
 
     // A ticket not started: its choice is a chip, and the sheet sets it at
     // the press. The card wears the pick at once.
@@ -3301,6 +3326,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
   };
   const confirm = async (surface, before) => {
     const surfaceId = await surface.getAttribute("id");
+    await page.waitForTimeout(510);
     await surface.getByRole("button", { name: "Archive ticket", exact: true }).click();
     const sent = await editCount() - before;
     assert.equal(sent, 1, "confirm sends exactly one edit");
@@ -3345,12 +3371,14 @@ async function archiveFlow(browser, engineName, size, viewport) {
       assert(height >= 44, `the park press is ${height}px`);
     }
     await shot("park-sheet");
+    await page.waitForTimeout(510);
     await page.locator("#card-park").click();
     assert.deepEqual(await lastEdit(), { op: "park", ticket: "ticket-5", session: "session-5" });
     await until(page, () => document.querySelector("#toast")?.textContent.includes("Parked codex on T-5"));
     await page.locator("#card-park").waitFor({ state: "detached" });
     assert.equal(await page.locator("#card-archive").isDisabled(), false);
     assert.equal(await page.locator(".card-archive .field-note").count(), 0);
+    await page.waitForTimeout(510);
     const beforeWake = await arm(sheet, "T-5");
     await page.evaluate(() => {
       fixture.tickets[5].agent.state = "working";
@@ -3361,6 +3389,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
     assert.equal(await editCount(), beforeWake);
     await page.locator("#card-done").click();
     await sheet.waitFor({ state: "hidden" });
+    await page.waitForTimeout(510);
 
     // A ticket with none: the line says it archives, and the press takes
     // the card off the board, the sheet and the page with it.
@@ -3394,6 +3423,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
     await shot("archive-toast");
 
     // The toast's Restore brings it back to its column.
+    await page.waitForTimeout(510);
     await page.locator("#toast-action").click();
     assert.deepEqual(await lastEdit(), { op: "archive", ticket: "ticket-3", restore: true });
     await card("ticket-3").waitFor();
@@ -3416,6 +3446,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#toast")?.textContent.includes("Not archived"));
     assert.equal(await page.locator("#toast").textContent(), "Not archived: sessions still awake — sleep them first");
     await card("ticket-3").waitFor();
+    await page.waitForTimeout(510);
     await page.evaluate(() => {
       fixture.editDisposition = "edited";
     });
@@ -3472,10 +3503,12 @@ async function crownFlow(browser, engineName, size, viewport) {
   const press = page.locator("#card-crown");
   const open = async (id) => {
     await overview();
+    if (size === "tablet") await page.waitForTimeout(510);
     await page.locator(`.ticket.card[data-id="${id}"]`).click();
     await page.locator("#card-line").waitFor();
     await page.locator("#card-line").click();
     await sheet.waitFor({ state: "visible" });
+    await page.waitForTimeout(510);
   };
   try {
     await page.goto(origin);
@@ -3506,6 +3539,7 @@ async function crownFlow(browser, engineName, size, viewport) {
     assert.equal(await need.locator(".spin").count(), 1);
     assert.equal(await need.locator("button").count(), 1, "only the card opens");
     await shot("wake-held-inbox");
+    await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="ticket-6"]').click();
     assert.deepEqual(errors, [], "opening the worker while the crown needs you");
     await page.locator("#needs-mark").click();
@@ -3579,6 +3613,7 @@ async function crownFlow(browser, engineName, size, viewport) {
       const height = await press.evaluate((n) => n.getBoundingClientRect().height);
       assert(height >= 44, `the crown press is ${height}px`);
     }
+    await page.waitForTimeout(510);
     await press.click();
     assert.deepEqual(await lastEdit(), { op: "crown", ticket: "ticket-3", on: true });
     await sheet.waitFor({ state: "hidden" });
@@ -3765,6 +3800,7 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     assert(await send.isDisabled());
     assert.equal(await box.inputValue(), "");
     await release("rejected");
+    await page.waitForTimeout(510);
     await resume.click();
     assert.equal(await page.evaluate(() => fixture.resumes[0].prompt), "Do not resume");
   });
@@ -3803,6 +3839,7 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await until(page, () => fixture.prompts.length === 2);
     assert.match(await page.evaluate(() => fixture.prompts[1].text), /\[Image #2\]\(mesimon-attachment:pic-1\)/);
     assert(await page.locator("#sending-row").isHidden());
+    await page.waitForTimeout(510);
     await swap.click();
     assert(await page.locator("#returned-row").isHidden());
     await release("submitted");
@@ -3866,6 +3903,7 @@ async function sendOnceFlow(browser, engine, size, viewport) {
         await box.fill("By keyboard");
         await box.press("Control+Enter");
         await release("submitted");
+        await page.waitForTimeout(510);
         await page.locator("#stop").click();
         assert.equal(await page.evaluate(() => fixture.keys.length), 2);
       }
@@ -3901,9 +3939,11 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await shot("queue");
     // Another computer replaces the head before this page has its snapshot.
     await page.evaluate(() => { fixture.tickets[0].queue.entry = 38; });
+    await page.waitForTimeout(510);
     await page.locator("#send-now").click();
     await page.locator("#chat").getByText(/the queued words changed/).waitFor();
     assert.equal(await page.evaluate(() => fixture.requests.find(r => r.op === "send_now").entry), 37);
+    await page.waitForTimeout(510);
     await page.locator("#take-back").click();
     assert.equal(await page.evaluate(() => fixture.requests.find(r => r.op === "take_back").entry), 38);
     assert.equal(await box.inputValue(), "Queue this follow-up");
@@ -3911,6 +3951,7 @@ async function sendOnceFlow(browser, engine, size, viewport) {
       Object.assign(fixture.tickets[0], { queued: "Legacy prompt", queue: undefined, detail_omitted: false });
       fixture.update();
     });
+    await page.waitForTimeout(510);
     await page.locator("#send-now").click();
     assert(!("entry" in await page.evaluate(() => fixture.requests.filter(r => r.op === "send_now").at(-1))));
     assert.equal(await box.inputValue(), "Queue this follow-up");
@@ -3960,8 +4001,13 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
     assert.equal(await bubbles.locator(".tick path").count(), 2, "the host acknowledged the send");
     await shot("wake");
 
-    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-    else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+    if (await page.locator("#back").isVisible()) {
+      await page.waitForTimeout(510);
+      await page.locator("#back").click();
+    } else if (await page.locator("#close-detail").isVisible()) {
+      await page.locator("#close-detail").click();
+      await page.waitForTimeout(510);
+    }
     else await page.locator('.ticket[data-id="ticket-1"]').first().click();
     await open();
     await bubbles.waitFor();
@@ -5971,8 +6017,10 @@ async function clusterFlow(browser, engineName, size, viewport) {
   page.on("pageerror", (error) => errors.push(String(error)));
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
-    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
+    if (size === "desktop" && (await page.locator(".detail-scrim").count())) {
       await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+      await page.waitForTimeout(510);
+    }
   };
   const open = async (id) => {
     await overview();
@@ -6028,6 +6076,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-cluster.png`) });
     await page.locator("#detail .start-agent").click();
     await page.locator("#start-sheet").waitFor({ state: "visible" });
+    await page.waitForTimeout(510);
     await page.locator("#start-send").click();
     await until(page, () => fixture.peer.requests.some((r) => r.op === "start" && r.ticket === "ticket-5"));
     assert.equal(await page.evaluate(() => fixture.starts.length), 0, "no start on MacBook");
@@ -6113,6 +6162,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => (fixture.peer.up = true));
     await chipsAre(["MacBook · Asleep", "Studio · Running"]);
     assert.equal(await page.locator("#connection").textContent(), "Connected");
+    await page.waitForTimeout(510);
     await open("studio-1");
     await until(page, () => document.querySelector("#host-asleep") === null);
     await page.locator("#prompt").fill("after reload to studio");
@@ -6201,6 +6251,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#prompt").inputValue(), "Written while away");
     await page.locator("#send").click();
     await sheet.waitFor({ state: "visible" });
+    await page.waitForTimeout(510);
     await page.locator("#away-send").click();
     await sheet.waitFor({ state: "hidden" });
     await letter.waitFor({ state: "visible" });
@@ -6216,6 +6267,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
 
     // Take back: the relay lets it go and the words are in the box again,
     // beside what was typed since.
+    await page.waitForTimeout(510);
     await page.locator("#letter-back").click();
     await letter.waitFor({ state: "hidden" });
     await toast("Taken back");
@@ -6239,6 +6291,8 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
         }),
     );
     await page.reload();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await page.waitForTimeout(510);
     await open("ticket-0");
     await letter.waitFor({ state: "visible" });
     await until(page, () => /at the relay/.test(document.querySelector("#letter-meta").textContent));
@@ -6368,6 +6422,7 @@ async function batchFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     // The needs-you card answers one question in place; this one opens the ticket.
+    await page.waitForTimeout(510);
     await page.getByRole("button", { name: "Answer in the ticket", exact: true }).click();
     await until(page, () => document.querySelector("#attention")?.textContent.includes("Which toppings?"));
     assert.equal(await attention.getByRole("radio").count(), 4);
@@ -6545,6 +6600,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
       });
       for (const [width, height] of [[393, 851], [320, 568]]) {
         await page.setViewportSize({ width, height });
+        await page.waitForTimeout(510);
         await stopped.locator('.ticket[data-id="crashed"]').click();
         await page.locator("#stopped-line").waitFor();
         const last = page.getByText("Done, and the goldens are reminted.", { exact: true });
@@ -6565,6 +6621,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
       await page.setViewportSize(viewport);
       await page.evaluate(() => { fixture.transcript = []; });
     }
+    await page.waitForTimeout(510);
     await stopped.locator(".resume-agent").click();
     await until(page, () => fixture.resumes.length === 1);
     assert.deepEqual(await page.evaluate(() => fixture.resumes[0]), { op: "resume", ticket: "crashed", session: "s-crashed" });
@@ -6578,6 +6635,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
       t.stopped = { session: "s-crashed", provider: "claude", state: "exited", promptable: false, since: Date.now(), exit: { reason: "killed", at: Date.now() } };
       fixture.update();
     });
+    await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="crashed"]').first().click();
     await page.locator("#stopped-line").waitFor();
     assert.match(await page.locator("#stopped-line").textContent(), /Killed just now/);
@@ -6782,6 +6840,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.locator("#keys-form").waitFor();
     await until(page, () => document.querySelector("#keys-text") && !document.querySelector("#keys-text").disabled);
     assert.equal(await page.locator("#keys-text").inputValue(), "", "another ticket's line is not carried over");
+    await page.waitForTimeout(510);
     await page.locator("#keys-send").click();
     await until(page, () => fixture.keys.length === 6);
     assert.deepEqual((await keys()).at(-1), { op: "keys", ticket: other.ticket, session: other.session, key: "enter" });
@@ -7269,6 +7328,7 @@ async function backFlow(browser, engineName) {
     assert.equal(await page.locator("#list-title").textContent(), "Inbox");
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "false", "the launch opens no ticket");
     assert.equal(await page.evaluate(() => !!history.state?.detail), false, "the launch stacks no entry");
+    await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await until(page, () => document.querySelector("#detail .selection-key")?.textContent === "T-0");
     await page.goBack();
@@ -7284,6 +7344,7 @@ async function backFlow(browser, engineName) {
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     assert.equal(await page.evaluate(() => document.querySelector("#shell").dataset.detail), "false", "a reload opens no ticket");
     assert.equal(await page.evaluate(() => !!history.state?.detail), false, "a reload's entry is the list's");
+    await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await until(page, () => document.querySelector("#detail .selection-key")?.textContent === "T-0");
     await page.goBack();
@@ -7371,6 +7432,7 @@ async function bigBoardFlow(browser, engineName) {
     await page.locator("#back").click();
     await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
     await page.locator('.ticket[data-id="ticket-0"]').click();
+    await page.waitForTimeout(510);
     await page.locator("#attention").getByRole("button", { name: "All ticket cards" }).click();
     assert.equal(await page.evaluate(() => fixture.requests.find((r) => r.op === "dialog")?.request), "big-question");
     assert.equal(await page.locator("#queued-text").textContent(), "Read the full queued text");
@@ -8391,6 +8453,7 @@ async function tapWalk(browser, engine, size, viewport) {
       await page.evaluate(name => {
         fixture.walk = name; // A fresh request per walk, stable across its snapshots.
         fixture.holdResume = false;
+        fixture.store.dismissToast();
         fixture.requests.length = fixture.resumes.length = 0;
         fixture.tickets = [];
         fixture.update();
@@ -8421,6 +8484,9 @@ async function tapWalk(browser, engine, size, viewport) {
       });
       await page.waitForTimeout(180);
       await row("A").getByText("Deny", { exact: true }).click();
+      assert.deepEqual(await writes(), [["B","allow"],["A","allow"]]);
+      await page.waitForTimeout(335);
+      await row("A").getByText("Deny", { exact: true }).click();
       assert.deepEqual((await writes()).at(-1), ["A","deny"]);
       if (phone) {
         await pressMode(page, "find");
@@ -8446,6 +8512,7 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.tickets[0].agent.permission.request = "another";
         fixture.update();
       });
+      await page.waitForTimeout(510);
       await why.click();
       assert.deepEqual(await writes(), [["P","allow"],["P","deny"]]);
       await until(page, () => document.activeElement?.id === "prompt");
@@ -8472,6 +8539,7 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.update();
       });
       await frame();
+      await page.waitForTimeout(510);
       await yes.click();
       await until(page, () => document.querySelector(".need-delivery")?.textContent.includes("not confirmed"));
       await page.evaluate(() => fixture.channel().close());
@@ -8574,12 +8642,13 @@ async function tapWalk(browser, engine, size, viewport) {
           neighbour.x = Math.floor(box.x + box.width - 12);
           await hit(approve,neighbour); // exposed alongside Restore before dismissal
         }
+        if (restore) await page.waitForTimeout(510);
         await tap(top,p);
         await page.waitForTimeout(100);
         await tap(approve,p);
         assert.deepEqual(await writes(),[]);
         if (restore) assert(await page.evaluate(() => fixture.edits.some(w => w.restore && w.ticket === "filed")));
-        else await page.waitForTimeout(510); // full-width sidebar covered the whole approval
+        await page.waitForTimeout(510);
         await tap(approve,neighbour);
         assert.deepEqual(await writes(),[[id,"allow"]]);
       });
@@ -8637,6 +8706,7 @@ async function tapWalk(browser, engine, size, viewport) {
       await hit(allow("A"), p);
       await page.mouse.up();
       assert.deepEqual(await writes(), []);
+      await page.waitForTimeout(510);
       await tap(allow("A"), p);
       assert.deepEqual(await writes(), [["A","allow"]]);
     });
@@ -8705,18 +8775,17 @@ async function tapWalk(browser, engine, size, viewport) {
         const freshWrites = () => fresh.evaluate(() =>
           fixture.requests.filter((r) => ["permission", "dialog"].includes(r.op)).map((r) => [r.ticket, r.decision ?? r.response.index]),
         );
-        for (const scrollTop of [152, 124]) {
+        for (const [scrollTop, secondY] of [[152, 443], [152, 442], [124, 443], [124, 442], [116, 443]]) {
           if (await fresh.locator("#back").isVisible()) await fresh.locator("#back").click();
-          await fresh.waitForTimeout(520);
-          await fresh.evaluate((y) => {
-            fixture.walk = "fresh-b1-" + y;
+          await fresh.evaluate(([y, y2]) => {
+            fixture.walk = `fresh-b1-${y}-${y2}`;
             fixture.requests.length = 0;
             fixture.transcript = [];
             fixture.tickets = [..."ABCDEF"].map((id) => fixture.permission(id, true));
             fixture.update();
-          }, scrollTop);
+          }, [scrollTop, secondY]);
           await freshRow("A").waitFor();
-          await freshFrame();
+          await fresh.waitForTimeout(520);
           await fresh.evaluate((y) => { document.querySelector("#tickets").scrollTop = y; }, scrollTop);
           await freshFrame();
           const firstTarget = scrollTop === 152
@@ -8727,20 +8796,40 @@ async function tapWalk(browser, engine, size, viewport) {
           const chatApprove = fresh.locator("#attention").getByRole("button", { name: "Approve once" });
           await chatApprove.waitFor();
           await fresh.waitForTimeout(120);
-          await fresh.touchscreen.tap(197, 443);
+          await fresh.touchscreen.tap(197, secondY);
           await freshFrame();
-          assert.deepEqual(await freshWrites(), [], `scrollTop ${scrollTop}: double tap at (197,443) must not approve before review`);
-          if (scrollTop === 152) {
-            // Valid neighbour: deliberate second tap after 500 ms approves (at (197,443) in Chromium where touch adjustment reaches Approve, or on Approve's centre).
-            await fresh.waitForTimeout(520);
-            if (engine === "chromium") await fresh.touchscreen.tap(197, 443);
+          assert.deepEqual(await freshWrites(), [], `scrollTop ${scrollTop} -> (197,${secondY}): double tap must not approve before review`);
+          if (scrollTop === 152 && secondY === 442) {
+            // Deliberate tap at 500 ms after Approve once appeared works (120 ms already elapsed + 385 ms >= 500 ms; also tested fresh at 500 ms below).
+            await fresh.waitForTimeout(400);
+            if (engine === "chromium") await fresh.touchscreen.tap(197, 442);
             else {
               const b = await chatApprove.boundingBox();
               await fresh.touchscreen.tap(Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2));
             }
             await until(fresh, () => fixture.requests.some((r) => r.op === "permission" && r.ticket === "B"));
             assert.deepEqual(await freshWrites(), [["B", "allow"]]);
-          } else {
+          } else if (scrollTop === 152) {
+            // Deliberate tap 500 ms after opening Chat approves directly.
+            await fresh.locator("#back").click();
+            await fresh.evaluate(() => {
+              fixture.walk = "fresh-b1-500";
+              fixture.requests.length = 0;
+              fixture.tickets = [..."ABCDEF"].map((id) => fixture.permission(id, true));
+              fixture.update();
+            });
+            await freshRow("A").waitFor();
+            await fresh.waitForTimeout(520);
+            await fresh.evaluate(() => { document.querySelector("#tickets").scrollTop = 152; });
+            await freshFrame();
+            await fresh.touchscreen.tap(197, 443);
+            await chatApprove.waitFor();
+            await fresh.waitForTimeout(505);
+            const b = await chatApprove.boundingBox();
+            await fresh.touchscreen.tap(Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2));
+            await until(fresh, () => fixture.requests.some((r) => r.op === "permission" && r.ticket === "B"));
+            assert.deepEqual(await freshWrites(), [["B", "allow"]]);
+          } else if (scrollTop === 124 && secondY === 442) {
             // Valid neighbour: keyboard activation immediately after the refused repeat still approves.
             await chatApprove.press("Space");
             assert.deepEqual(await freshWrites(), [["B", "allow"]]);
@@ -8752,26 +8841,35 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     await check("newly exposed Open after Show less or replaced question", async () => {
       await page.setViewportSize({ width: 393, height: 851 });
-      const showBuild = async (title = "Build") => {
+      const showBuild = async (title = "Build", extraIds = "") => {
         if (await page.locator("#back").isVisible()) await page.locator("#back").click();
         await page.waitForTimeout(540);
-        await page.evaluate((title) => {
+        await page.evaluate(([title, extraIds]) => {
           fixture.requests.length = 0;
           fixture.store.toast = null;
-          fixture.tickets = [{
-            id: "build", key: "T-1", title, column: "TODO",
-            agent: {
-              session: "s-build", provider: "claude", state: "needs attention", promptable: true,
-              permission: {
-                request: "req-build", tool: "Bash",
-                input: { command: "echo one\necho two\necho three\necho four\necho five\necho six" },
-                expires_at: Date.now() + 600000,
+          fixture.tickets = [
+            {
+              id: "build", key: "T-1", title, column: "TODO",
+              agent: {
+                session: "s-build", provider: "claude", state: "needs attention", promptable: true,
+                permission: {
+                  request: "req-build", tool: "Bash",
+                  input: { command: "echo one\necho two\necho three\necho four\necho five\necho six" },
+                  expires_at: Date.now() + 600000,
+                },
               },
             },
-          }];
+            ...[...extraIds].map((id) => ({
+              id, key: "T-" + id, title: "Ticket " + id, column: "TODO",
+              agent: {
+                session: "s-" + id, provider: "claude", state: "needs attention", promptable: true,
+                permission: { request: "req-" + id, tool: "Bash", input: { command: "echo OK" }, expires_at: Date.now() + 600000 },
+              },
+            })),
+          ];
           document.querySelector("#tickets").scrollTop = 0;
           fixture.update();
-        }, title);
+        }, [title, extraIds]);
         const more = row("build").locator(".code-more");
         await more.waitFor();
         await more.click();
@@ -8791,13 +8889,30 @@ async function tapWalk(browser, engine, size, viewport) {
       await frame();
       assert.equal(await page.locator("#back").isVisible(), false, "Show less repeat at (117,331) must keep Inbox open");
       assert.deepEqual(await writes(), []);
-      // Valid neighbours: deliberate tap after 500 ms at (117,331) opens Chat, and keyboard Enter opens Chat.
-      await page.waitForTimeout(520);
+      // Deliberate tap at 500 ms (130 + 375 >= 500 ms) at (117,331) opens Chat, and keyboard Enter opens Chat.
+      await page.waitForTimeout(375);
       await page.touchscreen.tap(117, 331);
       await page.locator("#back").waitFor();
       await page.locator("#back").press("Enter");
       await row("build").locator(".need-open").press("Enter");
       await page.locator("#back").waitFor();
+
+      // Input 2d (Astra Round 2 B2): partly clipped Show less at scrollTop = 270, tapped twice at (117, 70) 130 ms apart -> Inbox stays open, zero writes.
+      await showBuild("Build", "CDEFGH");
+      await page.evaluate(() => { document.querySelector("#tickets").scrollTop = 270; });
+      await frame();
+      await hit(row("build").getByRole("button", { name: "Show less" }), { x: 117, y: 70 });
+      await page.touchscreen.tap(117, 70);
+      await row("build").locator('.code-more[aria-expanded="false"]').waitFor();
+      await page.waitForTimeout(130);
+      await page.touchscreen.tap(117, 70);
+      await frame();
+      assert.equal(await page.locator("#back").isVisible(), false, "clipped Show less repeat at scrollTop 270 (117,70) must keep Inbox open");
+      assert.deepEqual(await writes(), []);
+      await page.waitForTimeout(380);
+      await page.touchscreen.tap(117, 70);
+      await page.locator("#back").waitFor();
+      await page.locator("#back").press("Enter");
 
       // Input 2c: Show less repeat 4.2 px below collapsed Deny: both at this branch's (75, 326) and main's +28 px (75, 354) on 393x851.
       for (const [padTop, pt] of [["", { x: 75, y: 326 }], ["28px", { x: 75, y: 354 }]]) {
@@ -8811,10 +8926,17 @@ async function tapWalk(browser, engine, size, viewport) {
         await frame();
         assert.deepEqual(await writes(), [], `393x851 (${pt.x},${pt.y}): Show less repeat must not send Deny`);
         assert.equal(await page.locator("#back").isVisible(), false, `393x851 (${pt.x},${pt.y}): Inbox stays open`);
+        if (padTop) {
+          // Deliberate tap on Deny after 500 ms works.
+          await page.waitForTimeout(380);
+          const denyBtn = row("build").getByRole("button", { name: "Deny", exact: true });
+          await tap(denyBtn, await centre(denyBtn));
+          assert.deepEqual(await writes(), [["build", "deny"]]);
+        }
         await page.evaluate(() => { document.querySelector("#tickets").style.paddingTop = ""; });
       }
 
-      // Input 2b: Yes at (100, 219) on "Pick?" (Yes/No), confirm q1, replace with long q2, tap (100, 219) 120 ms later -> Inbox stays open.
+      // Input 2b: Yes at (100, 219) on "Pick?" (Yes/No), confirm q1, replace with Astra's exact long q2, tap (100, 219) 120 ms later -> Inbox stays open.
       await page.setViewportSize({ width: 393, height: 851 });
       await page.waitForTimeout(540);
       await page.evaluate(() => {
@@ -8835,7 +8957,7 @@ async function tapWalk(browser, engine, size, viewport) {
       });
       const yes = row("pick").getByRole("button", { name: "Yes" });
       await yes.waitFor();
-      await frame();
+      await page.waitForTimeout(510);
       await hit(yes, { x: 100, y: 219 });
       await page.touchscreen.tap(100, 219);
       await until(page, () => fixture.requests.some((r) => r.op === "dialog" && r.request === "q1"));
@@ -8843,7 +8965,7 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.tickets[0].agent.dialog = {
           request: "q2", kind: "questions",
           questions: [{
-            question: "Which deployment target and rollback window should this build use before opening traffic to users?",
+            question: "Would you like to include the other changes in the release before we run the full set of checks on the current branch?",
             options: [{ label: "Yes" }, { label: "No" }],
           }],
         };
@@ -8857,11 +8979,73 @@ async function tapWalk(browser, engine, size, viewport) {
       assert.equal(await page.locator("#back").isVisible(), false, "replaced question repeat at (100,219) must keep Inbox open");
       assert.deepEqual(await writes(), [["pick", 0]]);
       // Valid neighbour: deliberate tap after 500 ms at (100, 219) opens Chat.
-      await page.waitForTimeout(520);
+      await page.waitForTimeout(390);
       await page.touchscreen.tap(100, 219);
       await page.locator("#back").waitFor();
       await page.locator("#back").click();
       await page.evaluate(() => { fixture.dialogReply = undefined; });
+
+      // Action button 0.5 s fade-in and prefers-reduced-motion behavior.
+      await show("M");
+      await page.evaluate(() => {
+        fixture.tickets[0].agent.permission.request = "m-reduce";
+        fixture.update();
+      });
+      await until(page, () => document.querySelector('#tickets .need button[data-press="allow"]')?.hasAttribute("data-wait"));
+      const reducedStyle = await allow("M").evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { opacity: s.opacity, anim: s.animationName, trans: s.transitionDuration };
+      });
+      assert.equal(reducedStyle.anim, "none", "no animation under reduced motion");
+      assert.equal(reducedStyle.trans, "0s", "no transition under reduced motion");
+      assert.equal(reducedStyle.opacity, "0.35", "dim during the half-second wait under reduced motion");
+      await until(page, () => !document.querySelector('#tickets .need button[data-press="allow"]')?.hasAttribute("data-wait"));
+      const reducedFull = await allow("M").evaluate((el) => ({
+        wait: el.hasAttribute("data-wait"),
+        opacity: getComputedStyle(el).opacity,
+        trans: getComputedStyle(el).transitionDuration,
+      }));
+      assert.deepEqual(reducedFull, { wait: false, opacity: "1", trans: "0s" });
+
+      const fadeCtx = await browser.newContext({
+        viewport: { width: 393, height: 851 }, hasTouch: true, serviceWorkers: "block", reducedMotion: "no-preference",
+      });
+      await fadeCtx.addInitScript(fixture);
+      await fadeCtx.addInitScript(() => {
+        fixture.permission = (id) => ({
+          id, key: "T-" + id, title: "Ticket " + id, column: "IN PROGRESS",
+          agent: {
+            session: "s-" + id, provider: "claude", state: "needs attention", promptable: true,
+            permission: { request: "fade-" + id, tool: "Bash", input: { command: "echo OK" }, expires_at: Date.now() + 600000 },
+          },
+        });
+      });
+      await fadeCtx.route("**/pkg/mesimon_web.js", (r) => r.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+      const fp = await fadeCtx.newPage();
+      try {
+        await fp.goto(origin);
+        await fp.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+        await fp.getByRole("button", { name: "Connect", exact: true }).click();
+        await fp.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+        await fp.evaluate(() => {
+          fixture.tickets = [fixture.permission("M")];
+          fixture.update();
+        });
+        const fadeAllow = fp.locator('#tickets .need:has(.ticket[data-id="M"])').getByRole("button", { name: "Approve once" });
+        await until(fp, () => document.querySelector('#tickets .need button[data-press="allow"]')?.hasAttribute("data-wait"));
+        await fp.waitForTimeout(180);
+        const midFade = await fadeAllow.evaluate((el) => {
+          const s = getComputedStyle(el);
+          return { anim: s.animationName, opacity: Number(s.opacity) };
+        });
+        assert.equal(midFade.anim, "tap-ready");
+        assert(midFade.opacity > 0.35 && midFade.opacity < 0.99, `expected mid-fade opacity in (0.35, 0.99), got ${midFade.opacity}`);
+        await until(fp, () => !document.querySelector('#tickets .need button[data-press="allow"]')?.hasAttribute("data-wait"));
+        await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.equal(await fadeAllow.evaluate((el) => Number(getComputedStyle(el).opacity)), 1);
+      } finally {
+        await fadeCtx.close();
+      }
     });
     await check("adjacent choices", async () => {
       await page.evaluate(() => {
@@ -8905,6 +9089,7 @@ async function tapWalk(browser, engine, size, viewport) {
       await frame();
       await page.mouse.up();
       assert.equal(await page.evaluate(() => fixture.resumes.length),0);
+      await page.waitForTimeout(510);
       await tap(resume,p);
       assert.equal(await page.evaluate(() => fixture.resumes[0].session),"s2");
       // Finish this request before the inline-status walk reuses X.
@@ -8949,7 +9134,7 @@ async function tapWalk(browser, engine, size, viewport) {
       if (between === "delayed") await page.evaluate(() => fixture.holdHand = "lane");
       const send = button("lane","Send");
       await page.evaluate(() => { document.querySelector("#chat").scrollTop = 0; });
-      await frame();
+      await page.waitForTimeout(510);
       const p = await centre(send);
       const fire = async (target, at) => {
         if (between !== "pen") return tap(target,at,between !== "wheel");
@@ -8975,8 +9160,12 @@ async function tapWalk(browser, engine, size, viewport) {
       await page.waitForTimeout(38);
       await fire(next,q);
       assert.deepEqual(await page.evaluate(() => fixture.handWrites.map(w => w.input.id)),["lane"]);
-      if (reply) await hand("reviewer").getByRole("textbox",{name:"Your answer"}).waitFor();
-      else {
+      if (reply) {
+        assert.equal(await hand("reviewer").getByRole("textbox",{name:"Your answer"}).count(), 0);
+        await page.waitForTimeout(510);
+        await fire(next,q);
+        await hand("reviewer").getByRole("textbox",{name:"Your answer"}).waitFor();
+      } else {
         await page.waitForTimeout(510);
         await fire(next,p);
         assert.deepEqual(await page.evaluate(() => fixture.handWrites.map(w => w.input.kind)),["answer","done"]);
@@ -9057,6 +9246,7 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     await check("Resume does not cover its neighbour", async () => {
       await page.setViewportSize({ width:320, height:568 });
+      await frame();
       await page.emulateMedia({ reducedMotion: "no-preference" });
       await page.evaluate(() => { fixture.tickets = [..."BACDEF"].map(fixture.crash); fixture.update(); });
       const a = row("A").locator(".resume-agent"), b = row("B").locator(".resume-agent");
@@ -9501,7 +9691,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       return [getComputedStyle(n, "::before").backgroundColor, `rgb(${r}, ${g}, ${b})`];
     });
     assert.equal(tagGround, tint);
-    if (size === "phone") await page.locator("#line-open").click();
+    if (size === "phone") {
+      await page.locator("#line-open").click();
+      await page.waitForTimeout(510);
+    }
     await until(page, () =>
       document.querySelector("#preview").textContent.includes("line 49"),
     );
@@ -9573,6 +9766,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       await page.locator("#prompt").inputValue(),
       "draft for the second agent",
     );
+    await page.waitForTimeout(510);
     await select(0);
     await until(page, () =>
       document
@@ -9645,6 +9839,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     await page.locator("#review-draft").waitFor();
     assert(await page.locator("#send").isDisabled());
+    await page.waitForTimeout(510);
     await page.locator("#review-draft").click();
     await page.evaluate(() => {
       fixture.disposition = "rejected";
@@ -9699,6 +9894,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.evaluate(() => {
       fixture.holdTakeBack = true;
     });
+    await page.waitForTimeout(510);
     await page.locator("#take-back").click();
     await select(0);
     await page.evaluate(() => fixture.releaseTakeBack());
@@ -9715,6 +9911,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       await page.locator("#returned-text").textContent(),
       "queued follow-up",
     );
+    await page.waitForTimeout(510);
     await page.locator("#swap-returned").click();
     assert.equal(
       await page.locator("#prompt").inputValue(),
@@ -9760,6 +9957,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.locator("#send").click();
     await page.locator("#queued-row").waitFor({ state: "visible" });
     await page.locator("#prompt").fill("keep this draft");
+    await page.waitForTimeout(510);
     await page.locator("#send-now").click();
     await until(page, () =>
       document
@@ -9826,6 +10024,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       assert.deepEqual({ gap: Math.round(stuck.gap), hit: stuck.hit }, { gap: 0, hit: "label" }, JSON.stringify(stuck));
       await page.locator("#search").fill("Agent task 3");
     }
+    await page.waitForTimeout(510);
     await select(3);
     assert.equal(
       await page.locator("#agent-state").textContent(),
@@ -10263,6 +10462,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         await page.evaluate(() => { document.querySelector("#tickets").scrollTop = 0; });
       }
       // Resume on the Stopped Inbox card sends resume for that session.
+      await page.waitForTimeout(510);
       await page.locator('.need.stopped:has(.ticket[data-id="t7"]) .resume-agent').click();
       await until(page, () => fixture.resumes.length === 1);
       assert.deepEqual(await page.evaluate(() => fixture.resumes[0]), { op: "resume", ticket: "t7", session: "s-t7" });
@@ -10310,6 +10510,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             await tp.locator("#list-title").waitFor();
           }
           if (tp && (await tp.locator("#shell").getAttribute("data-mode")) !== "agents") await pressMode(tp, "agents");
+          if (tp) {
+            await tp.evaluate(() => {
+              fixture.store?.dismissToast();
+              fixture.tickets = [];
+              fixture.update();
+            });
+          }
           await fn();
         } catch (err) {
           reviewFailures.push(`${label}: ${err.message}`);
@@ -10609,6 +10816,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             fixture.update();
           });
           await until(tp, () => document.querySelector(".need-code")?.textContent.includes("echo NEXT"));
+          await tp.waitForTimeout(510);
           await tp.touchscreen.tap(pt.x, pt.y);
           await until(tp, () => fixture.requests.some((r) => r.op === "permission" && r.request === "req-next"));
         });
@@ -10674,7 +10882,8 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             await settleTouch();
             await release();
             assert.equal(await tp.locator("#back").isVisible(), false, `${kind}: releasing on shifted beta metadata must not open Ticket beta`);
-            // Valid neighbour: a normal touch tap on beta's bottom metadata opens Ticket beta.
+            // Valid neighbour: a normal touch tap on beta's bottom metadata after 500 ms opens Ticket beta.
+            await tp.waitForTimeout(510);
             const boxBeta = await tp.locator('.need:has(.ticket[data-id="beta"]) .need-meta').boundingBox();
             await tp.touchscreen.tap(boxBeta.x + boxBeta.width / 2, boxBeta.y + boxBeta.height / 2);
             await tp.locator("#back").waitFor({ state: "visible" });
@@ -10894,7 +11103,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             "Yes, No, Yes never resends the already-confirmed Yes",
           );
           // Unconfirmed ("input_sent") same-spot repeat at 120 ms sends once, while a different option or +540 ms retry sends.
-          await tp.waitForTimeout(550);
           await tp.evaluate(() => {
             fixture.requests.length = 0;
             fixture.dialogReply = { result: "delivery", status: "input_sent" };
@@ -10905,6 +11113,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             };
             fixture.update();
           });
+          await tp.waitForTimeout(550);
           await settleTouch();
           await tapOpt(yes);
           await tp.waitForTimeout(120);
@@ -10968,13 +11177,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           await tp.touchscreen.tap(pt.x, pt.y);
           await until(tp, () => fixture.requests.filter((r) => r.op === "dialog" && r.request === "req-tr-1").length === 2, undefined, 1500);
           // Confirmed trust ("answered") never resends at 120 ms or +540 ms, while neighbour req-tr-3 sends.
-          await tp.waitForTimeout(550);
           await tp.evaluate(() => {
             fixture.requests.length = 0;
             fixture.dialogReply = { result: "delivery", status: "answered" };
             fixture.tickets[0].agent.trust = { request: "req-tr-2", folder: "/srv/mesimon" };
             fixture.update();
           });
+          await tp.waitForTimeout(550);
           await settleTouch();
           const box2 = await trustBtn.boundingBox();
           const pt2 = { x: box2.x + box2.width / 2, y: box2.y + box2.height / 2 };
@@ -11120,7 +11329,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
               }, [keyA, titleB]);
               const resumeA = mp.locator('.need.stopped:has(.ticket[data-id="A"]) .resume-agent');
               await resumeA.waitFor();
-              await mp.waitForTimeout(80);
+              await mp.waitForTimeout(510);
               const boxA = await resumeA.boundingBox();
               await mp.touchscreen.tap(boxA.x + boxA.width / 2, boxA.y + boxA.height / 2);
               await mp.waitForTimeout(910);
@@ -11140,7 +11349,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
               );
             }
             // Neighbour: an action toast (Archive -> Restore) on Phone Inbox still receives taps on #toast-action.
-            await mp.waitForTimeout(550);
+            await mp.waitForTimeout(2100);
             await mp.evaluate(() => {
               fixture.tickets.push({ id: "N", key: "T-N", title: "Archive neighbour", column: "TODO", created: Date.now() - 1000, agent: null });
               fixture.update();
@@ -11164,6 +11373,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             }
             await until(mp, () => document.querySelector("#toast-action")?.textContent.trim() === "Restore");
             assert.equal(await mp.locator("#shell").getAttribute("data-detail"), "false");
+            await mp.waitForTimeout(510);
             const restoreBox = await mp.locator("#toast-action").boundingBox();
             await mp.touchscreen.tap(restoreBox.x + restoreBox.width / 2, restoreBox.y + restoreBox.height / 2);
             await until(mp, () => document.querySelector("#toast")?.textContent.includes("Restored T-N"), undefined, 1500);
@@ -11239,6 +11449,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       }, savedInbox);
       await page.setViewportSize(viewport);
       await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+      await page.waitForTimeout(510);
     }
     await select(2); // long title and 50-line output at every width/theme
     await page.locator("#prompt").fill("A comfortable composer");
@@ -11550,6 +11761,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       await until(page, () => !!document.querySelector("#board-header .pip-count-working, #board-header .pip-count-needs"));
       await page.locator("#link-pill").click();
       await settings.waitFor({ state: "visible" });
+      await page.waitForTimeout(510);
       await page.locator("#settings-done").click();
       await settings.waitFor({ state: "hidden" });
     }
@@ -11675,7 +11887,10 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.tickets = fixture.tickets.filter((t) => t.id !== "m2-short");
       fixture.update();
     });
-    if (size === "phone" && !(await page.locator("#back").isVisible())) await page.locator("#tickets button").first().click();
+    if (size === "phone" && !(await page.locator("#back").isVisible())) {
+      await page.waitForTimeout(510);
+      await page.locator("#tickets button").first().click();
+    }
     await until(page, () => document.querySelector("#attention").textContent.includes("Approve once"));
     const chatPermColors = await page.evaluate(() => {
       const probe = document.createElement("div");
@@ -11688,6 +11903,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     assert.equal(chatPermColors[0], chatPermColors[1], "Ticket Approve once wears neutral primary");
     assert.equal(await page.locator("#attention script").count(), 0);
+    await page.waitForTimeout(510);
     await attention("Approve once").click();
     assert.deepEqual(await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").at(-1)),
       { op: "permission", request: "permission-1", decision: "allow", ticket: "m2", session: "m2-session" });
@@ -11713,6 +11929,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     await until(page, () => /^(10:0\d|9:5\d) left$/.test(document.querySelector("#attention .time-left")?.textContent || ""));
     await until(page, () => !document.querySelector("#deny-why").disabled);
+    await page.waitForTimeout(510);
     await page.locator("#deny-why").click();
     assert.deepEqual(await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").at(-1)),
       { op: "permission", request: "permission-why", decision: "deny", ticket: "m2", session: "m2-session" });
@@ -11748,6 +11965,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       document.querySelector("#attention")?.textContent.includes("echo agy-ok") &&
       document.querySelectorAll("#attention .request-field").length === 1,
     );
+    await page.waitForTimeout(510);
     await attention("Approve once").click();
     assert.deepEqual(
       await page.evaluate(() => fixture.requests.filter((r) => r.op === "permission").at(-1)),
@@ -11773,6 +11991,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         multiSelect: false, options: [{ label: "Blue", description: "First color" }, { label: "Green", description: "Second color" }] }] };
       fixture.update();
     });
+    await page.waitForTimeout(510);
     await attention("Green").click();
     assert.deepEqual(await page.evaluate(() => fixture.requests.filter((r) => r.op === "dialog").at(-1).response), { answer: "choice", index: 1 });
     // T-567: keys nothing confirmed are one tick, and the question
@@ -11822,6 +12041,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     const claudePlanText = await page.locator("#attention").textContent();
     assert(!claudePlanText.includes("Never auto-accept") && !claudePlanText.includes("manually"));
     await page.locator("#attention").screenshot({ path: path.join(output, `${engineName}-${size}-plan.png`) });
+    await page.waitForTimeout(510);
     await attention("Accept plan").click();
     assert.deepEqual(await lastReview(), ["plan-1", { answer: "accept" }]);
     await attention("Reject plan").click();
@@ -11832,6 +12052,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       fixture.update();
     });
     await page.getByLabel("Feedback if rejecting").fill("Keep the existing title");
+    await page.waitForTimeout(510);
     await attention("Reject plan").click();
     assert.deepEqual(await lastReview(), ["agy-review", { answer: "text", text: "Keep the existing title" }]);
     await page.evaluate(() => {
@@ -11840,6 +12061,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     });
     await until(page, () => document.querySelector("#attention").textContent.includes("Revised greeting"));
     assert.equal(await page.getByLabel("Feedback if rejecting").inputValue(), "");
+    await page.waitForTimeout(510);
     await attention("Accept plan").click();
     assert.deepEqual(await lastReview(), ["agy-rewrite", { answer: "accept" }]);
     await page.evaluate(() => {
@@ -11930,6 +12152,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert(await page.locator("#send-now").isHidden());
     assert(await attention("Dark").isEnabled(), "a queued prompt does not lock the answer");
     await page.evaluate(() => { fixture.dialogReply = { result: "delivery", status: "answered" }; });
+    await page.waitForTimeout(510);
     await attention("Dark").click();
     await until(page, () => document.querySelector("#delivery").textContent.includes("Answered “Dark”."));
     assert.deepEqual(await page.evaluate(() => fixture.requests.filter((r) => r.op === "dialog").at(-1)),
@@ -12401,6 +12624,7 @@ async function groupedNoteWalk(context, engineName, size, max) {
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await page.evaluate(decidableProposals, max === 2048);
     await page.evaluate(() => { fixture.groupedSheet = true; });
+    await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
     const row = page.locator('#chat [data-hand="p1"]');
     await until(page, () => document.querySelector('#chat [data-hand="p1"]')?.textContent.includes("Review proposal"));
@@ -12525,6 +12749,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
       t.hand = { reason: "Set up a QA lane before DONE", more: 0 };
       fixture.update();
     });
+    await page.waitForTimeout(510);
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
     const row = page.locator('#chat [data-hand="p1"]');
     await row.waitFor();
@@ -12566,6 +12791,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
       const card = large.locator('.ticket[data-id="ticket-0"]').first();
       await card.waitFor();
       await large.evaluate(decidableProposals, true);
+      await large.waitForTimeout(510);
       await card.click();
       for (const id of ["p1", "p2"]) {
         await large.locator('#chat [data-hand="' + id + '"]').getByRole("button", {name:"Review proposal", exact:true}).click();
@@ -12724,6 +12950,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => fixture.renewP1());
     await until(page, (n) => fixture.proposalReads.length > n, reads);
     // One press approves the whole proposal.
+    await page.waitForTimeout(510);
     await sheet.getByRole("button", { name: "Approve", exact: true }).click();
     await until(page, () => !document.querySelector("#proposal-sheet[open]"));
     const applyReq = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "apply_proposal"));
@@ -12809,6 +13036,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     }, prose);
     await chat.getByText(prose, {exact:true}).waitFor();
     await once("one question after prose");
+    await page.waitForTimeout(510);
     if (await page.locator("#back").isVisible()) await page.locator("#back").click();
     else await page.locator('.ticket:visible:not([data-id="ticket-0"])').first().click();
     await row2.waitFor({state:"hidden"});
@@ -12946,6 +13174,7 @@ async function proposalFlow(browser, engineName, size, viewport) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-proposal-older-host.png`) });
     await page.evaluate(() => fixture.p3.keepAll());
     await until(page, () => !document.querySelector("#proposal-sheet .proposal-blocked"));
+    await page.waitForTimeout(510);
     await sheet.getByRole("button", { name: "Approve", exact: true }).click();
     await until(page, () => fixture.proposalWrites.some((r) => r.op === "apply_proposal" && r.hand === "p3"));
     const older_apply = await page.evaluate(() => fixture.proposalWrites.find((r) => r.op === "apply_proposal" && r.hand === "p3"));
@@ -12975,6 +13204,8 @@ async function editorScrollWalk(page) {
   };
   const gap = () => chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop);
   await page.goto(origin + "/?editor-scroll");
+  await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+  await page.waitForTimeout(510);
   await page.locator('.ticket[data-id="ticket-0"]').first().click();
   const answer = hand.getByRole("button", { name: "Answer", exact: true });
   await answer.waitFor();
@@ -13127,8 +13358,13 @@ async function handsFlow(browser, engineName, size, viewport) {
   // Leaving: Back or Close where the page has one; beside the list, the
   // page is left by opening another ticket.
   const leave = async () => {
-    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-    else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+    if (await page.locator("#back").isVisible()) {
+      await page.waitForTimeout(510);
+      await page.locator("#back").click();
+    } else if (await page.locator("#close-detail").isVisible()) {
+      await page.locator("#close-detail").click();
+      await page.waitForTimeout(510);
+    }
     else {
       await page.locator('.ticket[data-id="ticket-1"]').first().click();
       await until(page, () => document.querySelector("#selection")?.textContent.includes(fixture.tickets[1].title));
@@ -13211,6 +13447,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     // count keeps its place.
     const head = () => page.locator('#chat [data-hand="h1"] .chat-hand-head').boundingBox();
     const was = await head();
+    await page.waitForTimeout(510);
     await page.locator('#chat [data-hand="h1"] .chat-hand-lower').click();
     await until(page, () => !document.querySelector('#chat [data-hand="h1"] .chat-hand-lower'));
     assert(Math.abs((await head()).y - was.y) <= 1, "the lowered row did not move");
@@ -13220,6 +13457,7 @@ async function handsFlow(browser, engineName, size, viewport) {
     await main.click();
     await until(page, () => document.querySelector('#chat [data-hand="h2"]')?.classList.contains("chat-hand-target"));
     await page.evaluate(() => { fixture.editDisposition = "rejected"; fixture.editRefusal = "hand is not open on this ticket"; });
+    await page.waitForTimeout(510);
     await page.locator('#chat [data-hand="h2"] .chat-hand-lower').click();
     await until(page, () => document.querySelector("#chat").textContent.includes("Hand not lowered"));
     assert(!(await bar.evaluate((n) => n.classList.contains("hand-bar-quiet"))), "a refused lower keeps the hand open");
@@ -13289,6 +13527,7 @@ async function handsFlow(browser, engineName, size, viewport) {
       fixture.update();
     });
     await until(page, () => !document.querySelector("#hand-bar"));
+    await page.waitForTimeout(510);
     await leave();
     await open();
     await page.waitForTimeout(200);
@@ -13595,6 +13834,7 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     assert(multiline.exposedH >= 44 && multiline.ownsMid && multiline.ownsTop && multiline.ownsBot && multiline.questionVisible,
       `a multiline draft leaves Answer exposed: ${JSON.stringify(multiline)}`);
     await page.locator("#prompt").fill("Hello");
+    await page.waitForTimeout(510);
     await page.locator("#stop").tap();
     await until(page, () => fixture.keys.length > 0);
     assert.deepEqual(await page.evaluate(() => fixture.keys.map(k => k.key)), ["escape"]);
@@ -14031,6 +14271,7 @@ async function layoutBatch1Flow(browser, engineName) {
     await until(page, () => document.querySelector(".keys-prompt")?.classList.contains("keys-prompt-attn"));
 
     // L3 & L6: open t-sleep offline, then reconnect to check the sleeping shin.
+    await page.waitForTimeout(510);
     await page.locator("#back").click();
     const cardHandThemeFailures = await page.evaluate(async () => {
       const { THEMES } = await import("./themes.js");
@@ -15369,6 +15610,7 @@ async function changedRequestWalk(context, engine, size) {
       await settle(page);
       assert.deepEqual(await sent(), [], `${where}: the press that began on A answered nothing`);
       // A tap on B's own control answers B once.
+      await page.waitForTimeout(510);
       await button(c.after || c.control).click();
       await until(page, (op) => fixture.requests.some((r) => r.op === op), c.op);
       await settle(page);
@@ -15587,6 +15829,7 @@ async function samePressWalk(context, engine, size) {
       assert(await node.evaluate((el, p) => el.isConnected && document.elementFromPoint(p.x, p.y)?.closest("button") === el, p), `${where}: B is behind the same button under the finger`);
       await up();
       assert.deepEqual(await requests(page, c.op), [], `${where}: the press that began on A answered nothing`);
+      await page.waitForTimeout(510);
       await button.click();
       await until(page, (op) => fixture.requests.some((r) => r.op === op), c.op);
       await settle(page);
@@ -15618,6 +15861,7 @@ async function samePressWalk(context, engine, size) {
       await up();
       assert.deepEqual(await page.evaluate(() => (fixture.handWrites || []).filter((w) => w.op === "reply_hand")), [], `${where}: nothing was cancelled`);
       // A tap on the confirmation cancels, once.
+      await page.waitForTimeout(510);
       await row.locator(".hand-editor").getByRole("button", { name: "Cancel the undelivered answer", exact: true }).click();
       await until(page, () => (fixture.handWrites || []).some((w) => w.op === "reply_hand"));
       assert.equal(await page.evaluate(() => fixture.handWrites.filter((w) => w.op === "reply_hand" && w.input.kind === "cancel").length), 1, `${where}: a tap on the confirmation cancels once`);
@@ -16056,6 +16300,7 @@ async function earlierCrownWalk(context, size) {
         await button("Back").click();
         await button("Resend…").click();
         assert.deepEqual(await writes(), [initial]);
+        await page.waitForTimeout(510);
         await button("Send again").click();
         await row.getByText("Queued", {exact:true}).waitFor();
         await row.getByText(question, {exact:true}).waitFor();
@@ -16193,6 +16438,7 @@ async function ordinaryHandWalk(context, size) {
         await field.press("End"); await field.press("!");
       }
       assert.equal(await row.getByRole("button",{name:"Copy words"}).count(),0);
+      if (kind === "notice") await page.waitForTimeout(510);
       await button(action).click();
       await row.getByText(kind === "notice" ? "Acknowledged" : "Queued", {exact:true}).waitFor();
       assert.equal(await page.locator(".hand-bar-count").textContent(), "1/2",
@@ -16288,8 +16534,12 @@ async function longOptionReceiptWalk(context, size) {
 // Leaving the ticket page: Back or Close where the page has one; beside
 // the list (a tablet), by opening another ticket.
 async function leaveTicket(page) {
+  let closedOverlay = false;
   if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-  else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+  else if (await page.locator("#close-detail").isVisible()) {
+    await page.locator("#close-detail").click();
+    closedOverlay = true;
+  }
   else {
     const column = page.locator('button.column-tab[data-column="TODO"]:visible');
     if (await column.count()) await column.click();
@@ -16298,6 +16548,7 @@ async function leaveTicket(page) {
     return;
   }
   await until(page, () => !document.querySelector("#chat")?.getClientRects().length);
+  if (closedOverlay) await page.waitForTimeout(510);
 }
 
 // An earlier conversation's hands (T-1858): the crown's closed hands of its
@@ -16571,11 +16822,13 @@ async function noAgentHandsWalk(context, size) {
       fixture.update();
     });
     const left = page.locator('.ticket-hands [data-hand="left"]');
+    await page.waitForTimeout(510);
     await left.getByRole("button", { name: "Lower", exact: true }).click();
     await left.waitFor({ state: "detached" });
     const old = "01M9DBHW884WZ0V8MN3VRYAJ5F";
     for (const id of [old, "receipt"]) {
       const row = page.locator(`.ticket-hands [data-hand="${id}"]`);
+      await page.waitForTimeout(510);
       await row.getByRole("button", { name: "Lower", exact: true }).click();
       await row.waitFor({ state: "detached" });
     }
@@ -16609,6 +16862,7 @@ async function buildStampWalk(context, size) {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: path.join(output, size + "-build.png"), animations: "disabled" });
     assert.equal(await value(), "0.1.0-fixture · f1e2d3c4");
+    await page.waitForTimeout(510);
     await page.locator("#settings-done").click();
     // A release while the page is away: brought back and put away again,
     // it stays on its build, and Settings offers the new one.
@@ -16758,7 +17012,7 @@ async function reviewedHandWalk(context, size) {
         await page.screenshot({path:path.join(output,"phone-hand-"+mode+"-keyboard.png"),clip:{x:0,y:0,width:390,height:500},animations:"disabled"});
       }
       const submit = button(({resend:"Send again",edit:"Send answer",cancel:"Cancel the undelivered answer"})[mode] || "Send");
-      if (mode === "cancel") await page.waitForTimeout(510); // The confirmation covers its opener.
+      if (mode === "cancel" || mode === "resend") await page.waitForTimeout(510); // The confirmation covers its opener.
       if (size === "phone" && mode === "forge") await submit.tap();
       else await submit.click();
       if (mode === "forge" || mode === "step") {
@@ -17164,8 +17418,13 @@ async function decisionFlow(browser, engine, size, viewport) {
     assert.equal(write.hand,"lane");assert.equal(write.option,"QA");assert.equal(write.note,"Run the smoke test first.");
     await lane.scrollIntoViewIfNeeded();
     await shot("queued");
-    if (await page.locator("#back").isVisible()) await page.locator("#back").click();
-    else if (await page.locator("#close-detail").isVisible()) await page.locator("#close-detail").click();
+    if (await page.locator("#back").isVisible()) {
+      await page.waitForTimeout(510);
+      await page.locator("#back").click();
+    } else if (await page.locator("#close-detail").isVisible()) {
+      await page.locator("#close-detail").click();
+      await page.waitForTimeout(510);
+    }
     else await page.locator('.ticket[data-id="background-2"]:visible').first().click();
     await card.click();
     assert.match(await lane.innerText(),/Queued/);

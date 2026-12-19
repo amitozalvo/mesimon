@@ -66568,13 +66568,12 @@ The walker still meets and scores the login screen, then runs `ci/newuser/rig si
 
 ## Phone Inbox: a sentence and surface cards (T-1939, 2026-12-19)
 
-Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the Inbox), rebased onto
-`T-1944` (`guardPresses` / `pressAllowed`) and `T-1950` (`Store.write` / `nextAnswer` /
-`permissionClosed`):
+Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the Inbox) plus the
+0.5 s appear/move time rule and button fade-in replacing position-based repeat-tap guards:
 
 - **Changed (`web/mesophon/app.js`, `web/mesophon/lists.js`, `web/mesophon/shell.js`,
   `web/mesophon/store.js`, `web/mesophon/viewport.js`, and `web/mesophon/style.css` inside slice
-  2's marked block; 223 net product lines, 257 insertions / 34 deletions).** Removed coloured
+  2's marked block; 270 net product lines, 482 insertions / 212 deletions).** Removed coloured
   `[data-tint]::after` edges and `box-shadow` from `.need` across all breakpoints while keeping
   Board `.ticket.card` tag edges until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in
   `NowList`), Phone Inbox opens with a sentence heading (`needsSentence`, omitted when `count === 0`
@@ -66585,41 +66584,41 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
   `.inbox-mark` state circles, shows `"N hands"` or single-hand kind words via `inboxHandKind`, lets
   `.need-line` wrap (`overflow-wrap: anywhere`), places uppercase mono `KEY · COLUMN · TAG`
   (`InboxMeta`) at the bottom of every card, keeps `Waiting` → `Working` → `Stopped` (with
-  label-sized `Resume`, inline `.stopped-message` from `T-1944`, and optional `session` check in
+  label-sized `Resume`, inline `.stopped-message`, and optional `session` check in
   `store.resumeAgent`) → `Idle` → `Recently created`, and stretches `.need-open::after` over
-  `.need.need-rich` (with `:active` scale on `.need.need-rich:has(> .need-open:active)`). In the
-  shared tap guard (`app.js`, `viewport.js`), `rect(node)` measures `node.parentElement`
-  (`.need-rich`) for `.need-rich > .need-open`, `LAYERS` (and `snapshot`'s touch-adjusted first-tap
-  pad from `down.point`) records `.need-rich :is(.need-body, .need-actions)` foreground controls and
-  code boxes in `old.covers` so a control like `Show less` or `Yes` owns its hit instead of the
-  article's Open rectangle behind it (B2), and `pressAllowed` / `pressedAt` check
-  `adjustedBox(candidate, point)` against the translated first point from the raw press point before
-  allowing a browser-adjusted second tap onto a different control (B1, including `scrollTop` 124 and
-  152 and `Show less` → shifted `Deny`). Uses `main`'s `T-1950` confirmed-answer / 500 ms
-  recent-answer tracking and `permissionClosed` chat lock directly, with the branch's earlier
-  per-feature tap guard and choice lock deleted.
-- **Refuted.** Single-line `text-overflow: ellipsis` on `.ticket-meta` (`T-886`) and
-  `white-space: nowrap` on Phone Inbox `.need-line` (Astra B3); unguarded `<article onClick>` on
-  `.need.need-rich` (Astra B2a) and `:active` `transform` on `.need-open`; `pointer-events: none` on
-  Phone Inbox `.toast-body:not(:has(.toast-action))` (let taps on an offscreen Resume status toast
-  pass through onto a covered `Approve once` button behind it; `T-1944` instead renders onscreen
-  Resume status inline in `.stopped-message` and tracks floating `.toast-body` in `LAYERS`);
-  measuring only `node.getBoundingClientRect()` on `.need-rich > .need-open` (`B1a_320`); saving the
-  whole `.need-rich` Open rectangle in `before` without covering child `.need-body`/`.need-actions`
-  controls (Astra HOLD B2: let `Show less` at `(117, 331)` and `Yes` at `(100, 219)` open Chat when
-  the second tap landed on newly exposed `.need-open::after`); checking `contains(candidate, ...)`
-  before accounting for the second tap's browser touch adjustment (Astra HOLD B1: let Chromium nudge
-  a `120 ms` double tap at `(197, 443)` onto Chat's `Approve once` ending at `y = 438.95`, and on
-  `main` onto shifted `Deny` at `(75, 354)`); and per-feature `24 px` spot guards / single-last-choice
-  locks (replaced by `T-1944` and `T-1950`).
-- **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`487/487`) and
-  the Chromium + WebKit UX matrix (`navigation` with `tapWalk` covering B1 at `scrollTop` 152 & 124,
-  B2 `Show less` at `(117, 331)` / `(75, 326)` / `(75, 354)` and `Pick?` `Yes` at `(100, 219)` →
-  long `q2`, real-touch `18 px` adjacent choices, scroll, keyboard, `500 ms` deliberate second taps,
-  all six round-3 inputs, and 15-theme contrast sweep; plus `hands`, `decision`, `send-once`, `chat`
-  on `phone` and `desktop`, `20/20` passed). Named reruns in the B1/B2 pass: `chromium phone
-  navigation` and `webkit phone navigation` reran twice while fixing test-harness setup in the new
-  `tapWalk` checks (first isolating B1 onto a fresh `393×851` touch context free of prior `A`/`B`
-  `.need-delivery` lines and matching collapsed `.code-more[aria-expanded="false"]`; second testing
-  `main`'s `(75, 354)` `Show less` coordinate via `+28 px` `#tickets` top padding at `393×851`
-  instead of `768×851` where the left sidebar covers `x = 75`), followed by a clean `20/20` pass.
+  `.need.need-rich` (with `:active` scale on `.need.need-rich:has(> .need-open:active)`). Replaced
+  all position-based repeat-tap guards (`tapPoint`, `movedPoint`, `adjustedBox`, saved-rectangle
+  comparisons, and `store.handSettlement`) with one time rule (`TAP_WAIT_MS = 500`, `controlMoved`,
+  `pressAllowed` in `viewport.js`; `guardPresses` in `app.js`): action buttons
+  (`:is(.btn, .option, #deny-why, #keys-send, .chat-hand-lower):not(LOCAL_SWITCH)`) ignore pointer
+  taps for `500 ms` after appearing, changing action key, moving, or being uncovered and wear
+  `[data-wait]:not(:disabled)` (`tap-ready 0.5s linear both` from `opacity: 0.35` to `1`, or static
+  `opacity: 0.35` with `animation: none; transition: none` under `prefers-reduced-motion: reduce`);
+  cards, `#back`, `.hand-editor [data-press="reply"]`, and `[data-press="archive-ask"]` ignore
+  pointer taps for `500 ms` when moved or uncovered (with plain `.ticket.card` measured by top-left
+  plus shrink so downward subtitle growth in place stays immediate while `.need-rich > .need-open`
+  measures full `.need-rich` bounds + foreground control area); tabs, radios, checkboxes, local form
+  disclosures (`LOCAL_SWITCH`), pure container scrolling (`overflow`/`overflowX`/`overflowY`,
+  distinguishing clamped scroll bounds), keyboard `Space`/`Enter` (`detail === 0`), editor-scoped
+  submits after typing/picking (`editedScopes`), and the first list mount remain immediate;
+  running `ENTRANCE_ANIMS` (`sheet`, `rise`, `drop`, `swap-in`) settle resting coordinates on
+  `animationend`, and `prevByKey` preserves `readyFrom` across same-frame Preact `key=${paused}`
+  remounts.
+- **Refuted.** Five iterations of position/geometry repeat-tap guards (`tapPoint` / `movedPoint` /
+  `adjustedBox` failed on 1-px finger drift between taps at `(197, 443) → (197, 442)` in Astra
+  Round 2 HOLD B1, and midpoint `old.covers` missed partly clipped `Show less` at `#tickets.scrollTop
+  = 270`, `(117, 70)` in Astra Round 2 HOLD B2); putting `opacity: 0.35` outside
+  `@media (prefers-reduced-motion: reduce)` on `[data-wait]:not(:disabled)` (triggered WebKit's
+  `.btn` `transition: opacity 0.15s` when `data-wait` cleared at `500 ms`, leaving `opacity` at
+  `0.895`); overriding `<dialog>` bounding rects to fullscreen `(0, 0, innerWidth, innerHeight)`
+  (falsely marked `#back` uncovered whenever a phone bottom sheet closed) or treating `#latest`
+  label-width shrink as uncovering controls elsewhere; checking `getComputedStyle(el).overflow`
+  alone (missed two-value `overflow: hidden auto` on `.details-scroll`); and guarding tabs or local
+  form disclosures that send nothing.
+- **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`481/481`,
+  including fake-clock `499 ms` refused / `500 ms` accepted boundaries, `data-wait` lifecycle,
+  clipped `Show less` at `scrollTop = 270`, and downward plain-card growth vs shifted neighbour)
+  and `python3 -B ci/test-run.py -- node web/mesophon/ux.test.js` (`190/190` passed across Chromium
+  and WebKit on `phone`, `tablet`, and `desktop`, including all Astra Round 1 & Round 2 HOLD B1/B2
+  inputs, deliberate `500 ms` taps, reduced-motion + normal-motion fade checks, and 15-theme
+  contrast sweeps), plus `phone-inbox-393x851-mid-fade.png` and `phone-inbox-393x851-full.png`.

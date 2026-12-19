@@ -7704,6 +7704,12 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .need, .card-attn { box-shadow: none; }
 .need[data-tint]::after,
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need[data-tint]::after { content: none; }
+[data-wait]:not(:disabled) { animation: tap-ready 0.5s linear both; }
+@media (prefers-reduced-motion: reduce) {
+  [data-wait]:not(:disabled) { opacity: 0.35; }
+}
+[data-wait]:active { transform: none; }
+@keyframes tap-ready { from { opacity: 0.35; } to { opacity: 1; } }
 @media (max-width: 700px) {
   #shell[data-mode="agents"] :is(#list-title, #count),
   #shell[data-mode="agents"] #tickets .group-count {

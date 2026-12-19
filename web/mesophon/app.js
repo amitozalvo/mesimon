@@ -6,7 +6,7 @@ import { Store } from "./store.js";
 import { html, render } from "./html.js";
 import { App } from "./shell.js";
 import { paintBar } from "./themes.js";
-import { followViewport, movedPoint, pressAllowed, tapPoint } from "./viewport.js";
+import { controlMoved, followViewport, pressAllowed, TAP_WAIT_MS } from "./viewport.js";
 
 const store = new Store(Browser);
 try {
@@ -36,8 +36,9 @@ followViewport();
 matchMedia("(max-width: 700px)").addEventListener("change", (e) => { if (e.matches) store.clearHiddenSearch(); });
 // Let CSS :active feedback paint under a touch on iOS Safari (T-1925).
 document.addEventListener("touchstart", () => {}, { passive: true });
-// A control acts only on a press that began on it (T-1900): below.
-guardPresses(window);
+// A control acts only on a press that began on it (T-1900), and ignores taps
+// for 500 ms after it appears or moves (T-1939): below.
+const markBooted = guardPresses(window);
 store.resumeVisible = (ticket, started) => {
   const button = document.querySelector(`#tickets .ticket[data-id="${CSS.escape(ticket)}"]`);
   const card = button?.closest(".stopped") || (started && button);
@@ -116,17 +117,33 @@ navigator.serviceWorker?.register("./sw.js").catch(() => {});
 //
 // Not covered, on purpose: a click with no pointer press (Enter, Space, a
 // screen reader's activate, a script's `click()`), which the browser aims
-// at the control itself and which leaves a held press alone; a press that
-// began on a control and is released on it after it moved; anything that
-// acts on other events than click (the hand chip's touch release, swipes,
-// drags, keys); fields, whose focus is not an action. Its known limit: a
-// contact wide enough to touch two neighbours begins on both.
+// at the control itself; anything that acts on other events than click;
+// tabs, local form toggles and the first list mount. Action buttons
+// ignore pointer taps and fade in for 500 ms after appearing or moving;
+// cards and Back ignore pointer taps for 500 ms after moving or uncovering.
 const CONTROLS = [
   "button", "a[href]", "summary", "select",
   "input:is([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=image])",
   ":is([role=button], [role=link], [role=tab], [role=radio], [role=checkbox], [role=switch], [role=option], [role=menuitem])",
 ].join(", ");
 const SCOPE = "[data-acts-on]";
+const LOCAL_SWITCH = [
+  ".option-pick",
+  '.chat-hand-lower:is(.chat-hand-see, [data-press="open"], [data-press="report"])',
+  '.hand-editor :is([data-press="clarify"], [data-press="reply"], [data-press="close"], [data-press="back"], [data-press="reopen"]), .decision-close',
+  ".hand-link .btn, .attach-item, #pair, #rename-cancel, .stuck-copy, .stuck-dismiss, .sent-item [data-press=\"edit\"], #find-sent, #new-ticket, .start-agent, #edit-note, #add-note, .notes-add, .note-pic-add, .side-board-no",
+  ':is([data-press="archive-ask"], [data-press="archive-cancel"], [data-press="delete-ask"], [data-press="undo-ask"], [data-press="undo-cancel"])',
+  '#proposal-sheet :is(.proposal-line-show, .proposal-toggle, [data-press="clarify"], [data-press="clarify-back"], [data-press="edit-note"], [data-press="apply-arm"], [data-press="disarm"], [data-press="diff"], [data-press="apply-note"], [data-press="reject-note"])',
+  '#settings-back, #card-done, #needs-close, #cancel-pair, dialog.compose .compose-head .btn-quiet:not([type="submit"]):not(#settings-done)',
+].join(", ");
+const ACTION_CONTROLS = `:is(.btn, .option, #deny-why, #keys-send, .chat-hand-lower):not(${LOCAL_SWITCH})`;
+const MOVE_CONTROLS = '.ticket, .need-open, #back, .hand-editor [data-press="reply"], [data-press="archive-ask"]';
+const GUARDED_CONTROLS = `${ACTION_CONTROLS}, ${MOVE_CONTROLS}`;
+const SUBMIT_CONTROLS = 'button[type="submit"],[data-press="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"],[data-press="approve"],[data-press="apply"],[data-press="apply-confirm"],[data-press="reject"],[data-press="reject-proposal"]';
+const OVERLAYS = "dialog[open], .toast-body, #sidebar.open, .scrim, #needs-sheet, #latest, #attach-menu, " +
+  '#board-list, .detail-scrim, #shell[data-mode="board"][data-detail="true"] #detail';
+const NEED_FG = ":is(.need-body, .need-actions) :is(button, a, input, textarea, select, pre, code, .need-code)";
+const ENTRANCE_ANIMS = new Set(["sheet", "rise", "drop", "swap-in"]);
 
 function controlOf(el) {
   if (!el?.closest) return null;
@@ -143,216 +160,264 @@ function nodeId(node) {
   return ids.get(node);
 }
 
-function pressKey(node) {
+function scopeKeyOf(node) {
   const scope = [store.active?.pin.board];
   for (let s = node.closest(SCOPE); s; s = s.parentElement?.closest(SCOPE)) {
     scope.push(s.dataset.actsOn);
     if (s.dataset.session) scope.push(s.dataset.session);
   }
-  return JSON.stringify([scope, node.dataset.press || node.id || node.dataset.mode || nodeId(node)]);
+  return JSON.stringify(scope);
 }
 
-function rect(node) {
+function pressKey(node) {
+  return JSON.stringify([scopeKeyOf(node), node.dataset.press || node.id || node.dataset.mode || nodeId(node)]);
+}
+
+function boxOf(node) {
   const label = node.closest("label");
-  const box = label?.control === node ? label : node.matches?.(".need-rich > .need-open") ? node.parentElement : node;
-  const { left, top, right, bottom } = box.getBoundingClientRect();
-  return { key: pressKey(node), left, top, right, bottom };
+  return label?.control === node ? label : node.matches?.(".need-rich > .need-open") ? node.parentElement : node;
 }
 
-function readView(nodes, before) {
-  const scale = window.visualViewport?.scale ?? 1;
-  // The keyboard shifts client coordinates even for taps inside a dialog.
-  const { left: rootLeft, top: rootTop } = document.body.getBoundingClientRect();
-  // Hiding a scroller during navigation can make its reported offset
-  // zero. The person didn't scroll the old page back to the top.
-  const offsets = nodes.map((n, i) => before && !n.getClientRects().length
-    ? before.offsets[i] : { x: n.scrollLeft, y: n.scrollTop });
-  return { scale, rootLeft, rootTop, offsets };
+function overlapArea(a, b) {
+  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  return w > 0 && h > 0 ? w * h : 0;
 }
 
-// A mounted control can be covered at just part of its rectangle. Capture
-// the overlap before the first click dismisses the layer. Ask the browser
-// for paint order so the scrim never obscures controls in its own sheet.
-const LAYERS = ".toast-body, #sidebar.open, .scrim, #needs-sheet, #latest, #attach-menu, " +
-  '#board-list, .detail-scrim, #shell[data-mode="board"][data-detail="true"] #detail, ' +
-  ".need-rich :is(.need-body, .need-actions) :is(button, a, input, textarea, select, pre, code, .need-code)";
-function coveredParts(node, r, layers) {
-  const covers = [];
-  for (const [layer, box] of layers) {
-    if (layer.contains(node)) continue;
-    const left = Math.max(r.left, box.left), right = Math.min(r.right, box.right);
-    const top = Math.max(r.top, box.top), bottom = Math.min(r.bottom, box.bottom);
-    if (right <= left || bottom <= top) continue;
-    const stack = document.elementsFromPoint(
-      (Math.max(0, left) + Math.min(innerWidth, right)) / 2,
-      (Math.max(0, top) + Math.min(innerHeight, bottom)) / 2,
-    );
-    if (stack.find(el => el === layer || controlOf(el) === node) === layer)
-      covers.push({ left, right, top, bottom });
-  }
-  return covers;
-}
-
-// Capture before any click handler can replace a control. Keep the DOM
-// references here, separate from the plain descriptors used by the verdict.
-function snapshot(control, point, at) {
-  const nodes = [], before = [];
-  const ancestors = new Map();
-  function containers(n) {
-    if (!n || n === document.body) return [];
-    if (ancestors.has(n)) return ancestors.get(n);
-    let chain = containers(n.parentElement);
-    if (/(auto|scroll)/.test(getComputedStyle(n).overflow)) chain = [...chain, nodes.push(n) - 1];
-    ancestors.set(n, chain);
-    return chain;
-  }
-  let first;
-  // Controls behind a modal do not own hits while it is open.
-  const root = control.closest("dialog[open]") || document;
-  const layers = Array.from(root.querySelectorAll(LAYERS), n => [n, n.getBoundingClientRect()])
-    .filter(([, box]) => box.width && box.height);
-  for (const n of root.querySelectorAll(CONTROLS)) {
-    const r = rect(n);
-    if (n !== control && (r.bottom <= 0 || r.right <= 0 || r.left >= innerWidth || r.top >= innerHeight ||
-        r.right <= r.left || r.bottom <= r.top || getComputedStyle(n).visibility !== "visible")) continue;
-    r.containers = containers(n.parentElement);
-    if (layers.length) r.covers = coveredParts(n, r, layers);
-    before.push(r);
-    if (n === control) first = r;
-  }
-  if (!first) return;
-  const clamped = tapPoint(point, first);
-  if (clamped.x !== point.x || clamped.y !== point.y) {
-    const pad = {
-      left: first.left + Math.min(0, point.x - clamped.x),
-      right: first.right + Math.max(0, point.x - clamped.x),
-      top: first.top + Math.min(0, point.y - clamped.y),
-      bottom: first.bottom + Math.max(0, point.y - clamped.y),
-    };
-    for (const r of before)
-      if (r !== first && r.left <= point.x && point.x < r.right && r.top <= point.y && point.y < r.bottom)
-        (r.covers ??= []).push(pad);
-  }
-  const view = readView(nodes);
-  return { nodes, guard: { first, point: clamped, at, before, view } };
-}
-
-// What a press covers: the point, and for a touch its contact's corners and
-// edges (half its width and height, as the event reports them).
-function pressedAt(doc, event, guards) {
-  const found = new Set();
-  const rx = event.pointerType === "touch" ? Math.max(0, (event.width || 0) / 2) : 0;
-  const ry = event.pointerType === "touch" ? Math.max(0, (event.height || 0) / 2) : 0;
-  const points = [[0, 0]];
-  if (rx || ry) for (const dx of [-rx, 0, rx]) for (const dy of [-ry, 0, ry]) if (dx || dy) points.push([dx, dy]);
-  const views = guards.map(g => readView(g.nodes, g.guard.view));
-  const sampled = new Set();
-  const point = { x: event.clientX, y: event.clientY };
-  function probe(control) {
-    if (!control || sampled.has(control)) return;
-    sampled.add(control);
-    const candidate = rect(control);
-    if (control.matches('button[type="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"]'))
-      candidate.submitFor = editorOf(control);
-    if (guards.every(({ guard }, i) => pressAllowed(candidate, point, guard, views[i], event.timeStamp)))
-      found.add(candidate.key);
-  }
-  probe(controlOf(event.target));
-  for (const [dx, dy] of points)
-    probe(controlOf(doc.elementFromPoint(point.x + dx, point.y + dy)));
-  return found;
-}
-
-function editorOf(node) {
-  const editor = node.closest(".hand-editor, .proposal-clarify, form");
-  return editor && nodeId(editor);
+function editorNodeOf(node) {
+  return node.closest(".hand-editor, .proposal-clarify, .proposal-actions, #attention, form");
 }
 
 function guardPresses(win) {
   const doc = win.document;
-  // The press in progress: what it began on. Cleared by the click it makes,
-  // or by a cancelled touch or a drag, which make none (on WebKit a card's
-  // drag left standing refused the next click, opening a ticket).
-  let press = null, activation, last;
-  const settlements = new Set();
-  // Only the synchronous send can borrow this click. Its reply may be
-  // much later, even during a different hand's press.
-  store.handSettlement = () => {
-    if (!activation?.event.eventPhase) return;
-    const origin = activation.shot;
-    return () => {
-      const { guard, nodes } = origin;
-      const view = readView(nodes, guard.view);
-      if (view.scale !== guard.view.scale) return;
-      const p = movedPoint(guard.point, guard.first, guard.view, view);
-      const owner = () => controlOf(doc.elementFromPoint(p.x, p.y));
-      const button = owner();
-      if (!button || pressKey(button) !== guard.first.key) return;
-      const shot = snapshot(button, p, performance.now());
-      win.requestAnimationFrame(() => {
-        const after = owner();
-        if (!shot || (after && pressKey(after) === guard.first.key)) return;
-        // The collapse can clamp scrollTop. Only a subsequent scroll
-        // moves the protected point away from the finger.
-        shot.guard.view.offsets = readView(shot.nodes, shot.guard.view).offsets;
-        settlements.add(shot);
-        win.setTimeout(() => settlements.delete(shot), 500);
-      });
-    };
+  const states = new WeakMap(), scrollerPrev = new WeakMap(), editedScopes = new Set();
+  let prevByKey = new Map(), tracked = new Set();
+  let booted = false, prevListKey = "", raf = 0, dirtyAt, press = null;
+
+  const clearWait = (node, st) => {
+    if (st?.timer) win.clearTimeout(st.timer);
+    if (node.hasAttribute?.("data-wait")) node.removeAttribute("data-wait");
   };
+  const syncNow = () => {
+    if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
+    const mutated = dirtyAt !== undefined;
+    const stamp = dirtyAt ?? win.performance.now();
+    dirtyAt = undefined;
+    syncLayout(stamp, null, mutated);
+  };
+
+  function syncLayout(stamp = win.performance.now(), settledRoot = null, mutated = true) {
+    const entering = [];
+    for (const anim of doc.getAnimations?.() || []) {
+      if (ENTRANCE_ANIMS.has(anim.animationName) && anim.playState === "running" && anim.effect?.target) {
+        entering.push(anim.effect.target);
+      }
+    }
+    const scrollerCache = new Map(), nextScrollers = [];
+    function scrollerInfo(el) {
+      if (!el || el === doc.body || el === doc.documentElement) return { sx: 0, sy: 0, clamped: false };
+      if (scrollerCache.has(el)) return scrollerCache.get(el);
+      let { sx, sy, clamped } = scrollerInfo(el.parentElement);
+      const st = win.getComputedStyle(el);
+      if (/(auto|scroll)/.test(`${st.overflow || ""}${st.overflowX || ""}${st.overflowY || ""}`)) {
+        const cur = { x: el.scrollLeft, y: el.scrollTop, w: el.scrollWidth, h: el.scrollHeight, cw: el.clientWidth, ch: el.clientHeight };
+        const old = scrollerPrev.get(el);
+        if (old && (old.x !== cur.x || old.y !== cur.y) && (old.w !== cur.w || old.h !== cur.h || old.cw !== cur.cw || old.ch !== cur.ch)) clamped = true;
+        sx += cur.x; sy += cur.y;
+        nextScrollers.push([el, cur]);
+      }
+      const res = { sx, sy, clamped };
+      scrollerCache.set(el, res);
+      return res;
+    }
+
+    const layers = [], layerSet = new Set();
+    for (const layer of doc.querySelectorAll(OVERLAYS)) {
+      const lbox = layer.getBoundingClientRect();
+      if (lbox.width <= 0 || lbox.height <= 0) continue;
+      layers.push([layer, lbox]);
+      layerSet.add(layer);
+    }
+
+    const visible = [];
+    let hasList = false;
+    for (const node of doc.querySelectorAll(GUARDED_CONTROLS)) {
+      const box = boxOf(node), r = box.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0 || win.getComputedStyle(node).visibility !== "visible") {
+        clearWait(node, states.get(node));
+        states.delete(node);
+        continue;
+      }
+      if (!hasList && node.classList?.contains("ticket") && node.closest("#tickets")) hasList = true;
+      visible.push([node, box, r]);
+    }
+    const modeKey = `${store.active?.pin.board || ""}:${doc.getElementById?.("shell")?.dataset?.mode || ""}:${store.board?.column || ""}`;
+    const listKey = hasList ? modeKey : "";
+    const firstList = !!listKey && listKey !== prevListKey;
+    if (firstList) prevByKey.clear();
+
+    const seen = new Set(), nextByKey = new Map();
+    for (const [node] of visible) seen.add(node);
+    for (const [node, box, r] of visible) {
+      const isAction = !!node.matches?.(ACTION_CONTROLS);
+      const isRichOpen = !isAction && !!node.classList?.contains("need-open");
+      const ticketId = !isAction && node.classList?.contains("ticket") ? node.dataset?.id : undefined;
+      const isPlainCard = !!ticketId && !isRichOpen;
+      const key = ticketId ? `ticket:${store.active?.pin.board || ""}:${ticketId}` : pressKey(node);
+      let prev = states.get(node);
+      if (!prev) {
+        const old = prevByKey.get(key);
+        if (old && !seen.has(old[0])) prev = old[1];
+      }
+      const w = box.offsetWidth || r.width, h = box.offsetHeight || r.height;
+      const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+      const ox = isPlainCard ? cx - w / 2 : cx, oy = isPlainCard ? cy - h / 2 : cy;
+      const ow = isPlainCard ? 0 : w, oh = isPlainCard ? 0 : h;
+      const { sx, sy, clamped } = scrollerInfo(box.parentElement);
+      const modal = node.closest("dialog[open]"), overlays = new Set();
+      for (const [layer, lbox] of layers) {
+        if (layer.contains(node) || (modal && layer !== modal && !modal.contains(layer))) continue;
+        if ((layer.matches?.(".scrim") && node.closest("#sidebar")) || (layer.matches?.(".detail-scrim") && node.closest("#detail"))) continue;
+        if (overlapArea(r, lbox) > 1) overlays.add(layer);
+      }
+      let fgArea = 0;
+      const rich = !isAction && (box !== node ? box : node.closest?.(".need-rich"));
+      if (rich) {
+        for (const fg of rich.querySelectorAll(NEED_FG)) {
+          const fr = fg.getBoundingClientRect();
+          if (fr.width > 0 && fr.height > 0) fgArea += (fg.offsetWidth || fr.width) * (fg.offsetHeight || fr.height);
+        }
+      }
+      let uncovered = false;
+      if (prev) {
+        if (fgArea < prev.fgArea - 1 || (isPlainCard && (prev.richOpen || w < prev.rawW - 1.5 || h < prev.rawH - 1.5))) uncovered = true;
+        else for (const oldLayer of prev.overlays) if (!layerSet.has(oldLayer)) { uncovered = true; break; }
+      }
+
+      const curr = { key, richOpen: isRichOpen, rawW: w, rawH: h, screen: { cx: ox, cy: oy, w: ow, h: oh }, content: { cx: ox + sx, cy: oy + sy, w: ow, h: oh }, clamped, uncovered, overlays, fgArea };
+      const inEntering = entering.some((root) => root.contains?.(node));
+      const settling = !!prev && prev.key === key && !uncovered &&
+        (inEntering || !!settledRoot?.contains?.(node) || (prev.entering && !inEntering && !mutated));
+      const moved = !settling && (isAction ? controlMoved(prev, curr) : (!!prev && controlMoved(prev, curr)));
+      const shouldWait = booted && !(firstList && node.closest("#tickets")) && moved;
+      const readyFrom = shouldWait ? stamp : prev ? prev.at : -TAP_WAIT_MS;
+      const ed = isAction && node.matches?.(SUBMIT_CONTROLS) ? editorNodeOf(node) : null;
+      const submitFor = ed ? nodeId(ed) : undefined;
+      const edited = ed && editedScopes.has(scopeKeyOf(ed)) ? submitFor : undefined;
+      let timer = states.get(node)?.timer;
+
+      if (shouldWait) {
+        if (timer) { win.clearTimeout(timer); timer = undefined; }
+        const left = readyFrom + TAP_WAIT_MS - win.performance.now();
+        if (isAction && left > 0 && !edited) {
+          if (node.hasAttribute("data-wait")) { node.removeAttribute("data-wait"); void node.offsetWidth; }
+          node.setAttribute("data-wait", "");
+          timer = win.setTimeout(() => node.removeAttribute("data-wait"), Math.ceil(left));
+        } else if (node.hasAttribute?.("data-wait")) node.removeAttribute("data-wait");
+      } else if (edited && node.hasAttribute?.("data-wait")) {
+        clearWait(node, prev);
+        timer = undefined;
+      }
+
+      const saved = { ...curr, at: readyFrom, entering: inEntering, submitFor, edited, timer };
+      states.set(node, saved);
+      nextByKey.set(key, [node, saved]);
+    }
+    for (const old of tracked) if (!seen.has(old)) { clearWait(old, states.get(old)); states.delete(old); }
+    tracked = seen; prevByKey = nextByKey; prevListKey = listKey;
+    for (const [el, cur] of nextScrollers) scrollerPrev.set(el, cur);
+  }
+
+  const scheduleSync = () => {
+    if (dirtyAt === undefined) dirtyAt = win.performance.now();
+    if (!raf) raf = win.requestAnimationFrame(() => { raf = 0; syncNow(); });
+  };
+  if (typeof MutationObserver === "function") {
+    new MutationObserver((records) => {
+      if (!records.every((r) => r.type === "attributes" && r.attributeName === "data-wait")) scheduleSync();
+    }).observe(doc.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+  }
+  win.addEventListener("resize", scheduleSync);
+  win.visualViewport?.addEventListener("resize", scheduleSync);
+  win.addEventListener("animationend", (e) => {
+    if (ENTRANCE_ANIMS.has(e.animationName)) {
+      if (dirtyAt !== undefined) syncNow();
+      syncLayout(win.performance.now(), e.target, false);
+    }
+  }, true);
+  win.visualViewport?.addEventListener("scroll", scheduleSync);
+
+  function pressedAt(event, at) {
+    const found = new Set(), sampled = new Set();
+    const rx = event.pointerType === "touch" ? Math.max(0, (event.width || 0) / 2) : 0;
+    const ry = event.pointerType === "touch" ? Math.max(0, (event.height || 0) / 2) : 0;
+    const points = [[0, 0]];
+    if (rx || ry) for (const dx of [-rx, 0, rx]) for (const dy of [-ry, 0, ry]) if (dx || dy) points.push([dx, dy]);
+    const probe = (control) => {
+      if (!control || sampled.has(control)) return;
+      sampled.add(control);
+      if (pressAllowed(states.get(control), at)) found.add(pressKey(control));
+    };
+    probe(controlOf(event.target));
+    for (const [dx, dy] of points) probe(controlOf(doc.elementFromPoint(event.clientX + dx, event.clientY + dy)));
+    return found;
+  }
+
   win.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary) return;
-    const guards = last ? [last, ...settlements] : [...settlements];
-    press = { controls: pressedAt(doc, event, guards), began: event.timeStamp, point: { x: event.clientX, y: event.clientY } };
+    syncNow();
+    press = { controls: pressedAt(event, win.performance.now()), began: event.timeStamp };
   }, true);
-  // Typing starts a new submission. It does not release other controls
-  // under the finger, and neither wheel nor keydown cancels protection.
-  win.addEventListener("input", ({ target }) => {
-    if (last && target.matches('textarea,input[type="text"],input:not([type])'))
-      last.guard.edited = editorOf(target);
-  }, true);
-  win.addEventListener("pointercancel", (event) => {
-    if (event.isPrimary) press = null;
-  }, true);
+  const markEdited = ({ target }) => {
+    if (!target?.matches?.('textarea,input:is([type="text"],[type="search"],[type="radio"],[type="checkbox"],:not([type]))') &&
+        !target?.closest?.('.option-pick,[data-press="report"]')) return;
+    const ed = editorNodeOf(target);
+    if (!ed) return;
+    editedScopes.add(scopeKeyOf(ed));
+    for (const btn of ed.querySelectorAll(SUBMIT_CONTROLS)) {
+      const st = states.get(btn);
+      if (st && st.submitFor === nodeId(ed)) { st.edited = st.submitFor; clearWait(btn, st); st.timer = undefined; }
+    }
+  };
+  win.addEventListener("input", markEdited, true);
+  win.addEventListener("change", markEdited, true);
+  win.addEventListener("pointercancel", (event) => { if (event.isPrimary) press = null; }, true);
   win.addEventListener("dragstart", () => { press = null; }, true);
-  // A click follows its release at once; a press with none (a release off
-  // the page, a gesture the engine kept) is forgotten soon after.
   win.addEventListener("pointerup", (event) => {
     if (!event.isPrimary) return;
-    if (press) press.point = { x: event.clientX, y: event.clientY };
     const was = press;
     win.setTimeout(() => { if (press === was) press = null; }, 1000);
   }, true);
   win.addEventListener("click", (event) => {
-    // `detail` counts the pointer's clicks: a keyboard's or a script's click
-    // has none, is not this press's, and leaves it for the release.
     store.sendPress = undefined;
     if (!event.detail) return;
     const down = press;
     press = null;
     const control = controlOf(event.target);
     if (!control) return;
-    const cancel = () => {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    };
-    // A second press can start on Stop, retry, mail or a replacement
-    // session's launch. Only the two composer buttons share this guard.
+    const cancel = () => { event.preventDefault(); event.stopImmediatePropagation(); };
     const at = down?.began ?? event.timeStamp;
     const guard = store.sendGuard;
     if (guard && at < guard.until && guard.board === store.active?.pin.board &&
         (control.id === "send" || control.id === "stop") &&
         control.closest(SCOPE)?.dataset.actsOn === JSON.stringify(["composer", guard.ticket])) return cancel();
-    if (down && !down.controls.has(pressKey(control))) return cancel();
-    const shot = snapshot(control, down?.point ?? { x: event.clientX, y: event.clientY }, event.timeStamp);
-    last = shot;
-    activation = shot && { event, shot };
-    win.setTimeout(() => { if (activation?.event === event) activation = undefined; }, 0);
-    win.setTimeout(() => { if (last === shot) last = undefined; }, 500);
-    // The submit default action follows click. requestSubmit() from the
-    // keyboard has no submitter and must never borrow a pointer's clock.
+    if (down) {
+      if (!down.controls.has(pressKey(control))) return cancel();
+    } else {
+      syncNow();
+      if (!pressAllowed(states.get(control), win.performance.now())) return cancel();
+    }
+    if (control.matches?.('.option-pick,[data-press="report"]')) markEdited({ target: control });
+    else if (control.matches?.(ACTION_CONTROLS)) editedScopes.clear();
     if (control.id === "send") store.sendPress = at;
   }, true);
+
+  return () => {
+    if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
+    dirtyAt = undefined;
+    syncLayout(-TAP_WAIT_MS);
+    booted = true;
+  };
 }
 
 try {
@@ -372,4 +437,6 @@ try {
   store.status =
     "Could not load the browser module or device storage. Check the deployment and browser storage permissions.";
   store.emit();
+} finally {
+  requestAnimationFrame(markBooted);
 }

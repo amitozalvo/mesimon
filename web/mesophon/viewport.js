@@ -174,48 +174,24 @@ export function enterSends(event, win = window) {
   return !!win.matchMedia?.("(pointer: fine)").matches;
 }
 
-// A tap follows its content through a scroll. Each rectangle names the
-// scroll containers it belongs to, indexed in the snapshot's view.
-export function tapPoint({ x, y }, { left, top, right, bottom }) {
-  return { x: Math.max(left, Math.min(right - 0.01, x)), y: Math.max(top, Math.min(bottom - 0.01, y)) };
+export const TAP_WAIT_MS = 500;
+
+const boxMoved = (a, b) =>
+  Math.abs(a.cx - b.cx) > 1.5 || Math.abs(a.cy - b.cy) > 1.5 ||
+  Math.abs(a.w - b.w) > 1.5 || Math.abs(a.h - b.h) > 1.5;
+
+// Whether a control appeared or moved since the previous layout pass.
+// Pure container scrolling shifts screen coordinates and scroll offsets in
+// opposite directions while leaving content coordinates and scroll bounds still.
+export function controlMoved(prev, curr) {
+  if (!prev || prev.key !== curr.key || curr.uncovered) return true;
+  if (curr.clamped) return boxMoved(prev.screen, curr.screen);
+  return boxMoved(prev.content, curr.content);
 }
 
-export function movedPoint(point, control, before, view) {
-  let x = point.x + view.rootLeft - before.rootLeft;
-  let y = point.y + view.rootTop - before.rootTop;
-  for (const i of control.containers) {
-    x += before.offsets[i].x - view.offsets[i].x;
-    y += before.offsets[i].y - view.offsets[i].y;
-  }
-  return { x, y };
-}
-
-export function adjustedBox(rect, point) {
-  const clamped = tapPoint(point, rect);
-  return {
-    left: rect.left + Math.min(0, point.x - clamped.x),
-    right: rect.right + Math.max(0, point.x - clamped.x),
-    top: rect.top + Math.min(0, point.y - clamped.y),
-    bottom: rect.bottom + Math.max(0, point.y - clamped.y),
-  };
-}
-
-const contains = ({ left, right, top, bottom }, { x, y }) => left <= x && x < right && top <= y && y < bottom;
-
-// Decide once per candidate at pointer down. In particular the next
-// control can have moved AND be close by without covering the first tap.
-export function pressAllowed(candidate, point, guard, view, at) {
-  if (!guard || at < guard.at || at - guard.at >= 500 || guard.view.scale !== view.scale) return true;
-  // Actual typing starts a fresh submission in just that editor.
-  if (guard.edited && guard.edited === candidate.submitFor) return true;
-  const { first, before } = guard;
-  if (candidate.key === first.key ||
-      !contains(adjustedBox(candidate, point), movedPoint(guard.point, first, guard.view, view))) return true;
-  const second = tapPoint(point, candidate);
-  // Move the probe back to the old rectangle's coordinate system.
-  return before.some(old => {
-    if (old.key !== candidate.key) return false;
-    const hit = movedPoint(second, old, view, guard.view);
-    return contains(old, hit) && !old.covers?.some(box => contains(box, hit));
-  });
+// A control ignores pointer activations for 500 ms after it appeared or moved.
+// Typing into an editor releases only that editor's own submit control.
+export function pressAllowed(state, at) {
+  if (!state || at < state.at || at - state.at >= TAP_WAIT_MS) return true;
+  return !!(state.edited && state.edited === state.submitFor);
 }
