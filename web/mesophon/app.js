@@ -137,7 +137,7 @@ const LOCAL_SWITCH = [
   '#settings-back, #card-done, #needs-close, #cancel-pair, dialog.compose .compose-head .btn-quiet:not([type="submit"]):not(#settings-done)',
 ].join(", ");
 const ACTION_CONTROLS = `:is(.btn, .option, #deny-why, #keys-send, .chat-hand-lower):not(${LOCAL_SWITCH})`;
-const MOVE_CONTROLS = '.ticket, .need-open, #back, .hand-editor [data-press="reply"], [data-press="archive-ask"]';
+const MOVE_CONTROLS = '.ticket, .need-open, .need-more, #back, .hand-editor [data-press="reply"], [data-press="archive-ask"]';
 const GUARDED_CONTROLS = `${ACTION_CONTROLS}, ${MOVE_CONTROLS}`;
 const SUBMIT_CONTROLS = 'button[type="submit"],[data-press="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"],[data-press="approve"],[data-press="apply"],[data-press="apply-confirm"],[data-press="reject"],[data-press="reject-proposal"]';
 const OVERLAYS = "dialog[open], .toast-body, #sidebar.open, .scrim, #needs-sheet, #latest, #attach-menu, " +
@@ -251,9 +251,11 @@ function guardPresses(win) {
       if (!hasList && node.classList?.contains("ticket") && node.closest("#tickets")) hasList = true;
       visible.push([node, box, r]);
     }
-    const modeKey = `${store.active?.pin.board || ""}:${doc.getElementById?.("shell")?.dataset?.mode || ""}:${store.board?.column || ""}`;
-    const listKey = hasList ? modeKey : "";
-    const firstList = !!listKey && listKey !== prevListKey;
+    const ticketsBox = doc.getElementById?.("tickets")?.getBoundingClientRect();
+    const ticketsHidden = !!ticketsBox && (ticketsBox.width <= 0 || ticketsBox.height <= 0);
+    const modeKey = ticketsHidden ? "" : `${store.active?.pin.board || ""}:${doc.getElementById?.("shell")?.dataset?.mode || ""}:${store.board?.column || ""}`;
+    const listMounted = !ticketsHidden && (hasList || !!store.board);
+    const firstList = listMounted && modeKey !== prevListKey;
     if (firstList) prevByKey.clear();
 
     const seen = new Set(), nextByKey = new Map();
@@ -281,7 +283,7 @@ function guardPresses(win) {
         if (overlapArea(r, lbox) > 1) overlays.add(layer);
       }
       let fgArea = 0;
-      const rich = !isAction && (box !== node ? box : node.closest?.(".need-rich"));
+      const rich = isRichOpen ? (box !== node ? box : node.closest?.(".need-rich")) : null;
       if (rich) {
         for (const fg of rich.querySelectorAll(NEED_FG)) {
           const fr = fg.getBoundingClientRect();
@@ -324,7 +326,9 @@ function guardPresses(win) {
       nextByKey.set(key, [node, saved]);
     }
     for (const old of tracked) if (!seen.has(old)) { clearWait(old, states.get(old)); states.delete(old); }
-    tracked = seen; prevByKey = nextByKey; prevListKey = listKey;
+    tracked = seen; prevByKey = nextByKey;
+    if (listMounted) prevListKey = modeKey;
+    else if (modeKey !== prevListKey) prevListKey = "";
     for (const [el, cur] of nextScrollers) scrollerPrev.set(el, cur);
   }
 

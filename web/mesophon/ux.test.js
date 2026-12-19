@@ -8472,6 +8472,7 @@ async function tapWalk(browser, engine, size, viewport) {
     if (phone) await page.setViewportSize({ width: 393, height: 900 });
     await check("independent approvals", async () => {
       await show("AB");
+      await page.waitForTimeout(510);
       await tap(allow("B"), await centre(allow("B")));
       await page.waitForTimeout(180);
       await tap(allow("A"), await centre(allow("A")));
@@ -8496,6 +8497,7 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     await check("Inbox approval closes Chat", async () => {
       await show("P");
+      await page.waitForTimeout(510);
       await allow("P").click();
       await page.waitForTimeout(570);
       assert(await allow("P").isDisabled());
@@ -8527,6 +8529,8 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.update();
       });
       const yes = row("Q").getByRole("button", { name:"Yes" });
+      await yes.waitFor();
+      await page.waitForTimeout(510);
       await yes.click();
       await page.waitForTimeout(570);
       await row("Q").getByRole("button", { name:"No" }).click();
@@ -8550,6 +8554,7 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     await check("stable press during a late removal", async () => {
       await show("GH");
+      await page.waitForTimeout(510);
       await allow("G").click();
       await page.waitForTimeout(600);
       await show("FGH");
@@ -8675,6 +8680,7 @@ async function tapWalk(browser, engine, size, viewport) {
     if (!phone) return;
     for (const hold of [390,525]) await check("hold " + hold, async () => {
       await show("AB");
+      await page.waitForTimeout(510);
       const p = await centre(allow("A"));
       await hit(allow("A"), p);
       const cdp = engine === "chromium" && await context.newCDPSession(page);
@@ -8695,6 +8701,7 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     await check("review becomes approval during press", async () => {
       await show("A", true);
+      await page.waitForTimeout(510);
       const p = await centre(row("A").getByText("Review to approve"));
       await page.mouse.move(p.x,p.y);
       await page.mouse.down();
@@ -8712,6 +8719,7 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     await check("review opens Chat", async () => {
       await show("ABCDEF", true);
+      await page.waitForTimeout(510);
       const review = row("B").getByText("Review to approve");
       // Locate Chat's approval, then align the review using actual list scroll.
       await review.press("Enter");
@@ -9047,6 +9055,130 @@ async function tapWalk(browser, engine, size, viewport) {
         await fadeCtx.close();
       }
     });
+    await check("empty Inbox keeps first-mount history", async () => {
+      // Round-3 HOLD case 1: Approve AZ, AZ leaves, "Nothing needs you" shows for ~90 ms,
+      // then Z lands in the same place. Z gets the wait and fade; tap at 110 ms is refused.
+      for (const withBacklog of [true, false]) {
+        await page.setViewportSize({ width: 393, height: 851 });
+        const azId = withBacklog ? "AZ" : "AZ0", zId = withBacklog ? "Z" : "Z0";
+        await page.evaluate(([azId, withBacklog]) => {
+          fixture.requests.length = 0;
+          const old = { id: "old-backlog", key: "T-0", title: "Backlog", column: "TODO", agent: null, created: Date.now() - 7200000 };
+          fixture.oldBacklog = withBacklog ? [old] : [];
+          fixture.tickets = [...fixture.oldBacklog, fixture.permission(azId)];
+          document.querySelector("#tickets").scrollTop = 0;
+          fixture.update();
+        }, [azId, withBacklog]);
+        await allow(azId).waitFor();
+        await page.waitForTimeout(520);
+        const azPt = await centre(allow(azId));
+        await hit(allow(azId), azPt);
+        await page.touchscreen.tap(azPt.x, azPt.y);
+        await page.waitForTimeout(45);
+        await page.evaluate(() => {
+          fixture.tickets = [...fixture.oldBacklog];
+          fixture.update();
+        });
+        await until(page, () => document.querySelector("#tickets .inbox-sentence")?.textContent === "Nothing needs you" &&
+          document.querySelectorAll("#tickets .ticket").length === 0);
+        await page.waitForTimeout(90);
+        await page.evaluate((zId) => {
+          fixture.tickets = [...fixture.oldBacklog, fixture.permission(zId)];
+          fixture.update();
+        }, zId);
+        await allow(zId).waitFor();
+        await frame();
+        const woreWait = await allow(zId).evaluate((el) => el.hasAttribute("data-wait"));
+        await hit(allow(zId), azPt);
+        await page.waitForTimeout(110);
+        await page.touchscreen.tap(azPt.x, azPt.y);
+        await frame();
+        assert.deepEqual(await writes(), [[azId, "allow"]],
+          `${zId}: second tap 110 ms after appearing across empty Inbox must not approve ${zId}`);
+        assert.equal(woreWait, true, `${zId}: request arriving after empty Inbox must wear data-wait`);
+        // Neighbour: a tap on Z after its 500 ms wait approves Z only.
+        await page.evaluate(() => { fixture.requests.length = 0; });
+        await page.waitForTimeout(410);
+        assert.equal(await allow(zId).evaluate((el) => el.hasAttribute("data-wait")), false);
+        await page.touchscreen.tap(azPt.x, azPt.y);
+        await until(page, (id) => fixture.requests.some((r) => r.op === "permission" && r.ticket === id), zId);
+        assert.deepEqual(await writes(), [[zId, "allow"]], `${zId}: deliberate tap after wait approves ${zId} only`);
+      }
+    });
+    for (const [lines, tapY] of [[6, 314], [5, 305]]) {
+      await check(`Show less repeat onto shifted .need-more (${lines} lines)`, async () => {
+        // Round-3 HOLD case 2: Bash permission with 5–6 lines + extra field. Expand, wait 560 ms,
+        // tap twice 130 ms apart where Show less was (117,314 with 6 lines, 117,305 with 5).
+        await page.setViewportSize({ width: 393, height: 851 });
+        const id = `more-${lines}`;
+        await page.evaluate(([id, lines]) => {
+          fixture.requests.length = 0;
+          const t = fixture.permission(id, true);
+          t.agent.permission.input.command = Array.from({ length: lines }, (_, i) => `echo ${i}`).join("\n");
+          fixture.tickets = [t];
+          document.querySelector("#tickets").scrollTop = 0;
+          fixture.update();
+        }, [id, lines]);
+        const toggle = row(id).locator(".code-more"), moreFields = row(id).locator(".need-more");
+        await moreFields.waitFor();
+        await toggle.click();
+        await row(id).getByRole("button", { name: "Show less" }).waitFor();
+        await page.waitForTimeout(560);
+        const pt = { x: 117, y: tapY };
+        await hit(row(id).getByRole("button", { name: "Show less" }), pt);
+        await page.touchscreen.tap(pt.x, pt.y);
+        await row(id).locator('.code-more[aria-expanded="false"]').waitFor();
+        await hit(moreFields, pt);
+        await page.waitForTimeout(130);
+        await page.touchscreen.tap(pt.x, pt.y);
+        await frame();
+        assert.equal(await page.locator("#back").isVisible(), false,
+          `${lines} lines (117,${tapY}): Show less repeat onto shifted .need-more must keep Inbox open`);
+        assert.deepEqual(await writes(), []);
+        await page.waitForTimeout(390);
+        await page.touchscreen.tap(pt.x, pt.y);
+        await page.locator("#back").waitFor();
+        await page.locator("#back").press("Enter");
+      });
+    }
+    await check("unmoved .need-more opens at once", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.evaluate(() => {
+        const a = fixture.permission("more-still", true);
+        a.agent.permission.input.command = "echo 0\necho 1\necho 2\necho 3\necho 4";
+        fixture.tickets = [a, fixture.permission("below-still")];
+        document.querySelector("#tickets").scrollTop = 0;
+        fixture.update();
+      });
+      const stillMore = row("more-still").locator(".need-more");
+      await stillMore.waitFor();
+      const beforeBox = await stillMore.boundingBox();
+      const stillPt = await centre(stillMore);
+      await hit(stillMore, stillPt);
+      await page.touchscreen.tap(stillPt.x, stillPt.y);
+      await page.locator("#back").waitFor();
+      await page.locator("#back").press("Enter");
+      await page.evaluate(() => {
+        const a2 = fixture.permission("more-still-2", true);
+        a2.agent.permission.input.command = "echo 0\necho 1\necho 2\necho 3\necho 4";
+        fixture.tickets = [a2, fixture.permission("below-still")];
+        document.querySelector("#tickets").scrollTop = 0;
+        fixture.update();
+      });
+      const stillMore2 = row("more-still-2").locator(".need-more");
+      await stillMore2.waitFor();
+      await page.evaluate(() => {
+        fixture.tickets[1] = fixture.permission("below-replaced");
+        fixture.update();
+      });
+      await row("below-replaced").waitFor();
+      await frame();
+      assert.deepEqual(await stillMore2.boundingBox(), beforeBox);
+      await hit(stillMore2, stillPt);
+      await page.touchscreen.tap(stillPt.x, stillPt.y);
+      await page.locator("#back").waitFor();
+      await page.locator("#back").press("Enter");
+    });
     await check("adjacent choices", async () => {
       await page.evaluate(() => {
         const t = fixture.permission("Q");
@@ -9057,6 +9189,8 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.update();
       });
       const yes = row("Q").getByRole("button", { name:"Yes" }), no = row("Q").getByRole("button", { name:"No" });
+      await no.waitFor();
+      await page.waitForTimeout(510);
       const p = await centre(no);
       p.x = Math.ceil((await no.boundingBox()).x) + 2;
       const q = { ...p, x: p.x - 18 };
@@ -9069,6 +9203,7 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     await check("scroll to another card", async () => {
       await show("ABCDEFG");
+      await page.waitForTimeout(510);
       const p = await centre(allow("A"));
       await tap(allow("A"), p);
       await frame();
@@ -9082,6 +9217,8 @@ async function tapWalk(browser, engine, size, viewport) {
     await check("stopped session replaced", async () => {
       await page.evaluate(() => { fixture.tickets = [fixture.crash("X")]; fixture.update(); });
       const resume = row("X").locator(".resume-agent");
+      await resume.waitFor();
+      await page.waitForTimeout(510);
       const p = await centre(resume);
       await page.mouse.move(p.x,p.y);
       await page.mouse.down();
@@ -9183,6 +9320,8 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.update();
       });
       const yes = id => row(id).getByRole("button",{name:"Yes"});
+      await yes("A").waitFor();
+      await page.waitForTimeout(510);
       const p = await centre(yes("A"));
       await tap(yes("A"),p);
       await page.evaluate(() => { fixture.tickets.shift(); fixture.update(); });
@@ -9208,6 +9347,8 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.holdResume = true;
         fixture.update();
       });
+      await allow("A").waitFor();
+      await page.waitForTimeout(510);
       if (inline) {
         const resume = row("X").locator(".resume-agent");
         await resume.scrollIntoViewIfNeeded();
@@ -9251,7 +9392,7 @@ async function tapWalk(browser, engine, size, viewport) {
       await page.evaluate(() => { fixture.tickets = [..."BACDEF"].map(fixture.crash); fixture.update(); });
       const a = row("A").locator(".resume-agent"), b = row("B").locator(".resume-agent");
       await a.waitFor();
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(510);
       await tap(a, await centre(a));
       await row("A").locator(".resume-agent").waitFor({ state:"hidden" });
       // Main puts Working below Stopped. Recreate the reviewed order so A
@@ -10592,7 +10733,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         // 3-line title and two long tags. Double-tap A's Resume across reflow at 393 and 320.
         for (const [w, h, gapMs, useFixedPt] of [[393, 851, 150, true], [320, 568, 115, false]]) {
           await sub(`B1a_${w}`, async () => {
-            await tp.waitForTimeout(520);
             const idA = `A_${w}`, idB = `B_${w}`;
             await tp.setViewportSize({ width: w, height: h });
             await tp.evaluate(([idA, idB, w]) => {
@@ -10633,6 +10773,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             }, [idA, idB, w]);
             const resumeA = tp.locator(`.need.stopped:has(.ticket[data-id="${idA}"]) .resume-agent`);
             await resumeA.waitFor();
+            await tp.waitForTimeout(520);
             if (w === 320) await tp.evaluate(() => { document.querySelector("#tickets").scrollTop = 80; });
             await settleTouch();
             const box = await resumeA.boundingBox();
@@ -10668,7 +10809,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
 
         // B1(b): at 320, two stacked single-choice cards and two stacked Bash permission cards.
         await sub("B1b_dialog_320", async () => {
-          await tp.waitForTimeout(520);
           await tp.setViewportSize({ width: 320, height: 568 });
           await tp.evaluate(() => {
             fixture.requests.length = 0;
@@ -10695,6 +10835,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           });
           const yes1 = tp.locator('.need:has(.ticket[data-id="q1"]) .option', { hasText: "Yes" });
           await yes1.waitFor();
+          await tp.waitForTimeout(520);
           await settleTouch();
           const box = await yes1.boundingBox();
           const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -10718,7 +10859,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         });
 
         await sub("B1b_perm_320", async () => {
-          await tp.waitForTimeout(520);
           await tp.setViewportSize({ width: 320, height: 568 });
           await tp.evaluate(() => {
             fixture.requests.length = 0;
@@ -10741,6 +10881,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           });
           const allow1 = tp.locator('.need:has(.ticket[data-id="p1"])').getByRole("button", { name: "Approve once", exact: true });
           await allow1.waitFor();
+          await tp.waitForTimeout(520);
           await settleTouch();
           const box = await allow1.boundingBox();
           const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -10764,7 +10905,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
 
         // B1(c): quick receipt with the same card still present sends no duplicate for that id.
         await sub("B1c_same_card_receipt", async () => {
-          await tp.waitForTimeout(520);
           await tp.setViewportSize({ width: 393, height: 851 });
           await tp.evaluate(() => {
             fixture.requests.length = 0;
@@ -10788,6 +10928,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           });
           const allow = tp.locator('.need:has(.ticket[data-id="p-same"])').getByRole("button", { name: "Approve once", exact: true });
           await allow.waitFor();
+          await tp.waitForTimeout(520);
           await settleTouch();
           const box = await allow.boundingBox();
           const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -10914,6 +11055,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           });
           const btn = tp.locator('.need.stopped:has(.ticket[data-id="1"]) .resume-agent');
           await btn.waitFor();
+          await tp.waitForTimeout(520);
           await settleTouch();
           const box = await btn.boundingBox();
           const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -11045,7 +11187,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         // then tap No (sends once), then past 540 ms tap Yes again — Yes is remembered as confirmed and not resent.
         // Neighbour: with unconfirmed status "input_sent", a same-spot repeat at 120 ms is suppressed while a tap after 540 ms retries deliberately (T-567).
         await sub("R2_dialog_confirmed_choice_no_resend", async () => {
-          await tp.waitForTimeout(550);
           await tp.setViewportSize({ width: 393, height: 851 });
           await tp.evaluate(() => {
             fixture.requests.length = 0;
@@ -11075,6 +11216,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           const yes = tp.locator('.need:has(.ticket[data-id="dq"]) .option', { hasText: "Yes" });
           const no = tp.locator('.need:has(.ticket[data-id="dq"]) .option', { hasText: "No" });
           await yes.waitFor();
+          await tp.waitForTimeout(550);
           await settleTouch();
           const tapOpt = async (loc) => {
             const b = await loc.boundingBox();
@@ -11135,7 +11277,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         // under default input_sent (with deliberate retry past 500 ms allowed), and once confirmed ("answered")
         // never resends until a new trust request arrives.
         await sub("R3_same_spot_repeat_trust", async () => {
-          await tp.waitForTimeout(550);
           await tp.setViewportSize({ width: 393, height: 851 });
           await tp.evaluate(() => {
             fixture.requests.length = 0;
@@ -11160,6 +11301,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           });
           const trustBtn = tp.locator('.need:has(.ticket[data-id="tr"])').getByRole("button", { name: "Yes, I trust this folder", exact: true });
           await trustBtn.waitFor();
+          await tp.waitForTimeout(550);
           await settleTouch();
           const box = await trustBtn.boundingBox();
           const pt = { x: box.x + box.width / 2, y: box.y + box.height / 2 };

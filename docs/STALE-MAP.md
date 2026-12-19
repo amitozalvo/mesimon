@@ -66573,7 +66573,7 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
 
 - **Changed (`web/mesophon/app.js`, `web/mesophon/lists.js`, `web/mesophon/shell.js`,
   `web/mesophon/store.js`, `web/mesophon/viewport.js`, and `web/mesophon/style.css` inside slice
-  2's marked block; 270 net product lines, 482 insertions / 212 deletions).** Removed coloured
+  2's marked block; 274 net product lines, 486 insertions / 212 deletions).** Removed coloured
   `[data-tint]::after` edges and `box-shadow` from `.need` across all breakpoints while keeping
   Board `.ticket.card` tag edges until slice 13. Under `@media (max-width: 700px)` (`usePhone()` in
   `NowList`), Phone Inbox opens with a sentence heading (`needsSentence`, omitted when `count === 0`
@@ -66594,31 +66594,41 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
   taps for `500 ms` after appearing, changing action key, moving, or being uncovered and wear
   `[data-wait]:not(:disabled)` (`tap-ready 0.5s linear both` from `opacity: 0.35` to `1`, or static
   `opacity: 0.35` with `animation: none; transition: none` under `prefers-reduced-motion: reduce`);
-  cards, `#back`, `.hand-editor [data-press="reply"]`, and `[data-press="archive-ask"]` ignore
-  pointer taps for `500 ms` when moved or uncovered (with plain `.ticket.card` measured by top-left
-  plus shrink so downward subtitle growth in place stays immediate while `.need-rich > .need-open`
-  measures full `.need-rich` bounds + foreground control area); tabs, radios, checkboxes, local form
-  disclosures (`LOCAL_SWITCH`), pure container scrolling (`overflow`/`overflowX`/`overflowY`,
-  distinguishing clamped scroll bounds), keyboard `Space`/`Enter` (`detail === 0`), editor-scoped
-  submits after typing/picking (`editedScopes`), and the first list mount remain immediate;
-  running `ENTRANCE_ANIMS` (`sheet`, `rise`, `drop`, `swap-in`) settle resting coordinates on
-  `animationend`, and `prevByKey` preserves `readyFrom` across same-frame Preact `key=${paused}`
-  remounts.
+  cards, `.need-more`, `#back`, `.hand-editor [data-press="reply"]`, and `[data-press="archive-ask"]`
+  ignore pointer taps for `500 ms` when moved or uncovered (with plain `.ticket.card` measured by
+  top-left plus shrink so downward subtitle growth in place stays immediate while
+  `.need-rich > .need-open` alone measures full `.need-rich` bounds + foreground control area);
+  `prevListKey` persists across empty `#tickets` updates while `#tickets` stays mounted on the same
+  `board:mode:column` (resetting only when `#tickets` hides or `modeKey` changes) so requests
+  arriving after `"Nothing needs you"` count as appeared and get the wait and fade; tabs, radios,
+  checkboxes, local form disclosures (`LOCAL_SWITCH`), pure container scrolling
+  (`overflow`/`overflowX`/`overflowY`, distinguishing clamped scroll bounds), keyboard `Space`/`Enter`
+  (`detail === 0`), editor-scoped submits after typing/picking (`editedScopes`), and the first list
+  mount remain immediate; running `ENTRANCE_ANIMS` (`sheet`, `rise`, `drop`, `swap-in`) settle
+  resting coordinates on `animationend`, and `prevByKey` preserves `readyFrom` across same-frame
+  Preact `key=${paused}` remounts.
 - **Refuted.** Five iterations of position/geometry repeat-tap guards (`tapPoint` / `movedPoint` /
   `adjustedBox` failed on 1-px finger drift between taps at `(197, 443) → (197, 442)` in Astra
   Round 2 HOLD B1, and midpoint `old.covers` missed partly clipped `Show less` at `#tickets.scrollTop
-  = 270`, `(117, 70)` in Astra Round 2 HOLD B2); putting `opacity: 0.35` outside
-  `@media (prefers-reduced-motion: reduce)` on `[data-wait]:not(:disabled)` (triggered WebKit's
-  `.btn` `transition: opacity 0.15s` when `data-wait` cleared at `500 ms`, leaving `opacity` at
-  `0.895`); overriding `<dialog>` bounding rects to fullscreen `(0, 0, innerWidth, innerHeight)`
-  (falsely marked `#back` uncovered whenever a phone bottom sheet closed) or treating `#latest`
-  label-width shrink as uncovering controls elsewhere; checking `getComputedStyle(el).overflow`
-  alone (missed two-value `overflow: hidden auto` on `.details-scroll`); and guarding tabs or local
-  form disclosures that send nothing.
+  = 270`, `(117, 70)` in Astra Round 2 HOLD B2); clearing `prevListKey` whenever `hasList` dropped
+  to `false` on an empty-Inbox frame (`AZ` → `"Nothing needs you"` for `90 ms` → `Z` treated `Z` as
+  a first mount and skipped the wait/fade, allowing `110 ms` repeat tap to approve both `AZ` and
+  `Z` in Astra Round 3 HOLD #1); omitting `.need-more` (`"N more fields"`) from `MOVE_CONTROLS`
+  (`Show less` collapse on a 5–6 line Bash permission with an extra field at `(117, 305)` /
+  `(117, 314)` shifted `.need-more` under the second tap and opened Chat in Astra Round 3 HOLD #2);
+  putting `opacity: 0.35` outside `@media (prefers-reduced-motion: reduce)` on
+  `[data-wait]:not(:disabled)` (triggered WebKit's `.btn` `transition: opacity 0.15s` when
+  `data-wait` cleared at `500 ms`, leaving `opacity` at `0.895`); overriding `<dialog>` bounding
+  rects to fullscreen `(0, 0, innerWidth, innerHeight)` (falsely marked `#back` uncovered whenever a
+  phone bottom sheet closed) or treating `#latest` label-width shrink as uncovering controls
+  elsewhere; checking `getComputedStyle(el).overflow` alone (missed two-value `overflow: hidden auto`
+  on `.details-scroll`); and guarding tabs or local form disclosures that send nothing.
 - **Verified.** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`481/481`,
   including fake-clock `499 ms` refused / `500 ms` accepted boundaries, `data-wait` lifecycle,
+  empty-Inbox history preservation + neighbour, `.need-more` unmoved neighbour + `Show less` shift,
   clipped `Show less` at `scrollTop = 270`, and downward plain-card growth vs shifted neighbour)
   and `python3 -B ci/test-run.py -- node web/mesophon/ux.test.js` (`190/190` passed across Chromium
-  and WebKit on `phone`, `tablet`, and `desktop`, including all Astra Round 1 & Round 2 HOLD B1/B2
-  inputs, deliberate `500 ms` taps, reduced-motion + normal-motion fade checks, and 15-theme
-  contrast sweeps), plus `phone-inbox-393x851-mid-fade.png` and `phone-inbox-393x851-full.png`.
+  and WebKit on `phone`, `tablet`, and `desktop`, including all Astra Round 1, Round 2, and Round 3
+  HOLD inputs + valid neighbours, deliberate `500 ms` taps, reduced-motion + normal-motion fade
+  checks, and 15-theme contrast sweeps), plus `phone-inbox-393x851-mid-fade.png` and
+  `phone-inbox-393x851-full.png`.

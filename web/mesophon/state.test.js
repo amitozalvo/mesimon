@@ -9791,6 +9791,7 @@ function fakeEl({ id = "", cls = "", tag = "BUTTON", press = "", ticketId, actsO
       if (sel.includes(".option:not(.option-pick)") && classes.has("option") && !classes.has("option-pick")) return true;
       if (sel.includes(".ticket") && classes.has("ticket")) return true;
       if (sel.includes(".need-open") && classes.has("need-open")) return true;
+      if (sel.includes(".need-more") && classes.has("need-more")) return true;
       if (sel.includes("#back") && id === "back") return true;
       if (sel === ".need-rich > .need-open") return classes.has("need-open") && parent?.classList?.contains("need-rich");
       if (sel.includes("dialog[open]") && tag === "DIALOG" && el.open) return true;
@@ -9831,6 +9832,26 @@ test("fake-clock guard pins 499 ms refused / 500 ms accepted, data-wait fade, ke
   assert.equal(firstAllow.hasAttribute("data-wait"), false, "first list mount does not dim");
   assert.equal(h.tapAt(firstCard), true, "first list mount card opens immediately");
   assert.equal(h.tapAt(firstAllow), true, "first list mount action button works immediately");
+
+  // An empty-Inbox frame ("Nothing needs you" for 90 ms) keeps first-mount history so Z gets the 500 ms wait and fade.
+  h.setNow(200);
+  h.nodes.splice(h.nodes.indexOf(firstCard), 2);
+  h.mutate();
+  h.advance(216);
+  h.setNow(290);
+  const zCard = fakeEl({ cls: "ticket need-open", press: "open", ticketId: "Z", actsOn: '["ticket","Z"]', rect: { left: 16, top: 80, right: 377, bottom: 160 }, parent: tickets });
+  const zAllow = fakeEl({ cls: "btn btn-attn", press: "allow", actsOn: '["permission","Z","pZ"]', rect: { left: 200, top: 170, right: 340, bottom: 214 }, parent: tickets });
+  h.nodes.push(zCard, zAllow);
+  h.mutate();
+  h.advance(306);
+  assert.equal(zAllow.hasAttribute("data-wait"), true, "Z arriving after empty Inbox wears data-wait");
+  h.setNow(400);
+  assert.equal(h.tapAt(zAllow), false, "Z refused 110 ms after appearing across empty Inbox");
+  h.advance(789);
+  assert.equal(h.tapAt(zAllow), false, "Z refused at 499 ms");
+  h.advance(790);
+  assert.equal(zAllow.hasAttribute("data-wait"), false, "Z data-wait clears at 500 ms");
+  assert.equal(h.tapAt(zAllow), true, "neighbour: tap on Z after wait approves Z");
 
   // Opening Chat mounts Approve once at t = 1000: wears data-wait, refuses 499 ms, accepts 500 ms, accepts keyboard immediately.
   h.setNow(1000);
@@ -10915,4 +10936,25 @@ test("Phone Inbox rich cards measure .need-rich and guard Open and Deny for 500 
   assert.equal(h.tapAt(belowPlain), false, "shifted plain card refused at 499 ms");
   h.setNow(3100);
   assert.equal(h.tapAt(belowPlain), true, "shifted plain card accepted at 500 ms");
+
+  // .need-more ("N more fields") opens at once when unmoved, and waits 500 ms after moving under Show less.
+  const moreCard = fakeEl({ cls: "need need-rich", tag: "ARTICLE", actsOn: '["ticket","t8"]', rect: { left: 22, top: 108, right: 371, bottom: 454 }, parent: tickets });
+  const moreBtn = fakeEl({ cls: "need-more", press: "more", actsOn: '["permission","t8","r8"]', rect: { left: 74, top: 353.34, right: 349, bottom: 397.34 }, parent: moreCard });
+  h.nodes.push(moreBtn);
+  h.setNow(3200);
+  h.mutate();
+  h.advance(3216);
+  assert.equal(moreBtn.hasAttribute("data-wait"), false, ".need-more does not dim on mount");
+  assert.equal(h.tapAt(moreBtn), true, "neighbour: unmoved .need-more opens at once");
+  h.setNow(3800);
+  moreCard.setRect({ left: 22, top: 108, right: 371, bottom: 376.5 });
+  moreBtn.setRect({ left: 74, top: 275.8, right: 349, bottom: 319.8 });
+  h.mutate();
+  h.advance(3816);
+  h.setNow(3930);
+  assert.equal(h.tapAt(moreBtn), false, "shifted .need-more after Show less refused at 130 ms");
+  h.setNow(4299);
+  assert.equal(h.tapAt(moreBtn), false, "shifted .need-more refused at 499 ms");
+  h.setNow(4300);
+  assert.equal(h.tapAt(moreBtn), true, "shifted .need-more accepted at 500 ms");
 });
