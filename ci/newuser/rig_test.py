@@ -548,5 +548,140 @@ class Hold(SignIn):
         self.assertEqual(report["leaks_left"], 0)
 
 
+class SecondHold(Hold):
+    """The second review's four points (2026-12-20): each test fails with its fix reverted."""
+
+    def stop(self):
+        """cmd_stop as a person runs it: (its report as printed, exit code, run.jsonl)."""
+        out, code = io.StringIO(), 0
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                rig.cmd_stop(argparse.Namespace(run=str(self.run.dir)))
+            except SystemExit as e:
+                code = e.code
+        return out.getvalue(), code, (self.run.dir / "run.jsonl").read_text()
+
+    # 1. the stop report is masked before the inventory goes -------------------
+    def test_the_final_stop_report_is_masked_though_the_inventory_is_deleted(self):
+        rig.signin(self.run)
+        # A file named for the account, holding a token: stop deletes it and names it.
+        named = self.home / ".claude" / "projects" / f"{EMAIL}.jsonl"
+        named.parent.mkdir(parents=True)
+        named.write_text("auth " + FAKE["claude"]["accessToken"])
+        printed, code, log = self.stop()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.home / rig.INVENTORY).exists())     # the cleanup did finish
+        report = json.loads(printed.splitlines()[0])
+        self.assertTrue(any(p.endswith("<account email>.jsonl") for p in report["signin"]["scrubbed"]))
+        self.assert_clean(printed, log)
+        self.assertEqual(json.loads(log.splitlines()[-1])["signin"], report["signin"])  # one report
+
+    # 2. an unreadable inventory is not an empty one ---------------------------
+    def corrupt(self, how):
+        inv = self.home / rig.INVENTORY
+        if how == "garbage":
+            inv.write_text("{not json")
+        else:
+            os.chmod(inv, 0)        # rmtree still deletes it if the test fails
+        return inv
+
+    def test_stop_with_an_unreadable_inventory_is_incomplete_and_keeps_it(self):
+        for how in ("garbage", "unreadable"):
+            with self.subTest(how):
+                rig.signin(self.run)
+                inv = self.corrupt(how)
+                printed, code, log = self.stop()
+                self.assertEqual(code, 1)
+                report = json.loads(printed.splitlines()[0])
+                self.assertIn("inventory_unreadable", report["signin"])
+                self.assertTrue(any("inventory" in c for c in report["cleanup_incomplete"]))
+                self.assertTrue(inv.exists())                         # kept for a retry
+                self.assertNotIn("inventory_deleted", report["signin"])
+                self.assert_clean(printed, log)
+                os.chmod(inv, 0o600)
+                inv.unlink()
+                self.run = rig.Run(self.run.dir)
+                self.run.state.pop("stopped", None)
+                self.run.save()
+
+    def test_signin_and_the_log_refuse_an_unreadable_inventory(self):
+        rig.signin(self.run)
+        inv = self.corrupt("unreadable")
+        lines = (self.run.dir / "run.jsonl").read_text()
+        with self.assertRaises(rig.InventoryUnreadable):
+            rig.signin(self.run)                  # would replace it with this signin's values only
+        with self.assertRaises(rig.InventoryUnreadable):
+            self.run.log({"cmd": "note", "text": "I saw " + EMAIL})
+        self.assertEqual((self.run.dir / "run.jsonl").read_text(), lines)
+        os.chmod(inv, 0o600)
+        kept = {v["value"] for v in json.loads(inv.read_text())["values"]}
+        self.assertIn(FAKE["claude"]["accessToken"], kept)            # the first signin's values
+
+    # 3. the log, the screen files and the PNG page stay inside the run --------
+    def started(self):
+        """A run that has taken one screen, so screens/, .chrome/ and run.jsonl exist."""
+        os.environ["NEWUSER_CHROME"] = "/usr/bin/true"   # writes the page, draws no PNG
+        self.addCleanup(os.environ.pop, "NEWUSER_CHROME", None)
+        self.run.capture = lambda colour=False: "a stranger's screen"
+        self.run.pane = lambda fmt: "0 0 0"
+        self.run.screen(quiet=0.0, timeout=1.0)
+        for f in ("screens", ".chrome/screen.html", "run.jsonl"):
+            self.assertTrue((self.run.dir / f).exists(), f)
+        outside = Path(tempfile.mkdtemp(prefix="nu-outside-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        return outside
+
+    def swap(self, rel, target):
+        """Replace a run path with a link, after the run started."""
+        path = self.run.dir / rel
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        path.symlink_to(target)
+
+    def test_a_log_swapped_for_a_link_is_refused(self):
+        outside = self.started()
+        victim = outside / "victim.jsonl"
+        victim.write_text("keep\n")
+        self.swap("run.jsonl", victim)
+        with self.assertRaises(rig.Refused):
+            self.run.log({"cmd": "note", "text": "hello"})
+        self.assertEqual(victim.read_text(), "keep\n")
+
+    def test_a_screens_folder_swapped_for_a_link_is_refused(self):
+        outside = self.started()
+        self.swap("screens", outside)
+        with self.assertRaises(rig.Refused):
+            self.run.screen(quiet=0.0, timeout=1.0)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_a_png_scratch_folder_swapped_for_a_link_is_refused(self):
+        outside = self.started()
+        self.swap(".chrome", outside)
+        with self.assertRaises(rig.Refused):
+            self.run.screen(quiet=0.0, timeout=1.0)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    # 4. docker rm's success is not the container's absence --------------------
+    def test_rm_succeeds_but_inspect_still_shows_the_container(self):
+        self.linux_run()
+        calls = []
+
+        def runner(cmd, **kw):
+            calls.append(cmd)
+            done = lambda code, out="", err="": subprocess.CompletedProcess(cmd, code, out, err)
+            if cmd[:3] == ["docker", "inspect", "-f"] and "Labels" in cmd[3]:
+                return done(0, "test\n")
+            if cmd[:2] == ["docker", "rm"]:
+                return done(0, "mesimon-newuser-test\n")       # rm says it worked
+            if cmd[:3] == ["docker", "inspect", "-f"]:
+                return done(0, "abc\n")                         # and the container is still there
+            return done(1)
+        report = rig.stop_run(self.run, runner=runner, signins={})
+        self.assertIn(["docker", "rm", "-f", "mesimon-newuser-test"], calls)
+        self.assertFalse(report["container_gone"])
+        self.assertTrue(any(c.startswith("container mesimon-newuser-test") for c in report["cleanup_incomplete"]))
+        self.assertEqual(report["signin"]["still_in_container"], ["/home/stranger/.claude/.credentials.json"])
+        self.assertTrue((self.home / rig.INVENTORY).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -341,8 +341,13 @@ def chrome_binary():
     return shutil.which("chromium") or shutil.which("google-chrome")
 
 
-def render_png(lines, cols, rows, png, cursor=None, scratch=None):
-    """Draw the screen with headless Chromium. Returns the PNG path or None (and why)."""
+def render_png(lines, cols, rows, png, cursor=None, scratch=None, check=None):
+    """Draw the screen with headless Chromium. Returns the PNG path or None (and why).
+
+    `check(path)` vets every path written here (the run's check_write) and
+    raises to refuse one.
+    """
+    check = check or (lambda path: path)
     chrome = chrome_binary()
     if not chrome:
         return None, "no headless Chromium (set NEWUSER_CHROME or install Playwright's)"
@@ -354,10 +359,12 @@ html,body{{margin:0;background:{BG};}}
 #s{{padding:{pad}px;font:14px/{cell_h}px Menlo,"SF Mono",monospace;color:{FG};white-space:pre;}}
 #s div{{height:{cell_h}px;overflow:hidden;}}
 </style><div id="s">{body}</div>"""
-    scratch = Path(scratch or tempfile.mkdtemp())
+    scratch = Path(check(Path(scratch or tempfile.mkdtemp())))
     scratch.mkdir(parents=True, exist_ok=True)
-    page_file = scratch / "screen.html"
-    page_file.write_text(page, encoding="utf-8")
+    page_file = check(scratch / "screen.html")
+    atomic_write(page_file, page, 0o644)
+    check(scratch / "profile")
+    check(png)
     cmd = [chrome, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
            "--force-device-scale-factor=1", f"--user-data-dir={scratch / 'profile'}",
            f"--window-size={width},{height}", f"--screenshot={png}", page_file.as_uri()]
@@ -409,9 +416,13 @@ class Run:
         self.save()
         return self.state["step"]
 
-    def log(self, record):
-        record = {"step": self.next_step(), "time": now_iso(), **self.redactor().obj(record)}
-        with open(self.dir / "run.jsonl", "a", encoding="utf-8") as f:
+    def log(self, record, redactor=None):
+        """Append a record, masked by `redactor` (default: the inventory as it stands)."""
+        masked = (redactor or self.redactor()).obj(record)
+        record = {"step": self.next_step(), "time": now_iso(), **masked}
+        path = check_write(self, self.dir / "run.jsonl")
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o644)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         return record
 
@@ -436,15 +447,15 @@ class Run:
 
     def shot(self, step, label, text_lines, ansi_lines, cursor=None):
         """Save text, colour text and PNG for a step; return their paths."""
-        screens = self.dir / "screens"
+        screens = check_write(self, self.dir / "screens")
         screens.mkdir(exist_ok=True)
         stem = f"{step:03d}-{label}"
         txt, ansi = screens / f"{stem}.txt", screens / f"{stem}.ansi"
-        txt.write_text("\n".join(text_lines) + "\n", encoding="utf-8")
-        ansi.write_text("\n".join(ansi_lines) + "\n", encoding="utf-8")
+        atomic_write(check_write(self, txt), "\n".join(text_lines) + "\n", 0o644)
+        atomic_write(check_write(self, ansi), "\n".join(ansi_lines) + "\n", 0o644)
         cols, rows = self.state["size"]
         png, why = render_png(ansi_lines, cols, max(rows, len(ansi_lines)), screens / f"{stem}.png",
-                              cursor, self.dir / ".chrome")
+                              cursor, self.dir / ".chrome", check=lambda path: check_write(self, path))
         return {"screen_text": str(txt.relative_to(self.dir)), "screen_ansi": str(ansi.relative_to(self.dir)),
                 "png": str(Path(png).relative_to(self.dir)) if png else None,
                 **({"png_error": why} if why else {})}
@@ -915,14 +926,45 @@ def safe_unlink(run, path, report):
 
 # --- the inventory and the redactor ---------------------------------------------
 
+class InventoryUnreadable(Exception):
+    """The inventory exists but cannot be read or parsed: what signin copied is unknown."""
+
+
 def load_inventory(run):
+    """The inventory: empty only when there is no file (first use).
+
+    A file that cannot be read or parsed raises InventoryUnreadable, so no
+    caller takes it for an empty one: signin would overwrite it, stop would
+    delete it and call the cleanup complete, a screen would go out unmasked.
+    """
     f = Path(run.home) / INVENTORY
     try:
+        os.lstat(f)
+    except FileNotFoundError:
+        return {"values": [], "files": []}
+    except OSError as e:
+        raise InventoryUnreadable(f"{f}: {e.strerror or e}")
+    try:
         inv = json.loads(f.read_text())
-    except (OSError, ValueError):
-        inv = {}
-    return {"values": [v for v in inv.get("values", []) if isinstance(v, dict) and v.get("value")],
-            "files": list(inv.get("files", []))}
+    except OSError as e:
+        raise InventoryUnreadable(f"{f}: {e.strerror or e}")
+    except ValueError as e:
+        raise InventoryUnreadable(f"{f}: not JSON ({e})")
+    values, files = (inv.get("values", []), inv.get("files", [])) if isinstance(inv, dict) else (None, None)
+    if not (isinstance(values, list) and isinstance(files, list)
+            and all(isinstance(v, dict) and v.get("kind") in MARKS and isinstance(v.get("value"), str)
+                    and v["value"] for v in values)
+            and all(isinstance(x, str) for x in files)):
+        raise InventoryUnreadable(f"{f}: not an inventory")
+    return {"values": values, "files": files}
+
+
+def read_inventory(run):
+    """(inventory, None), or (an empty one, why) when the file is unreadable."""
+    try:
+        return load_inventory(run), None
+    except InventoryUnreadable as e:
+        return {"values": [], "files": []}, str(e)
 
 
 def add_to_inventory(run, values, files):
@@ -1145,7 +1187,9 @@ def scrub(run, signins=None, keep_inventory=False):
     signins = person_signins() if signins is None else signins
     report = {"removed": [], "scrubbed": [], "redacted": [], "deleted_large": [], "refused": [],
               "account_profile_removed": [], "scanned_files": 0}
-    inv = load_inventory(run)
+    inv, unreadable = read_inventory(run)
+    if unreadable:
+        report["inventory_unreadable"] = unreadable      # kept, and the stop is incomplete
     home = Path(run.home)
     inventory = (home / INVENTORY).resolve()
     listed = inv["files"] + run.state.get("signin", {}).get("files", [])
@@ -1185,7 +1229,7 @@ def scrub(run, signins=None, keep_inventory=False):
     left = leaks(run, tok_n + em_n, skip={inventory})
     report["leaks_left"] = len(left)
     report["tokens_checked"], report["emails_checked"] = len(tok_n), len(em_n)
-    if not left and not report["refused"] and not keep_inventory:
+    if not left and not report["refused"] and not keep_inventory and not unreadable:
         if safe_unlink(run, home / INVENTORY, report):
             report["inventory_deleted"] = True
         try:
@@ -1230,7 +1274,19 @@ def remove_container(run, runner=subprocess.run):
     return out
 
 
+def stop_mask(run, inv, signins):
+    """The stop report's mask, made before scrub can delete the inventory: every
+    inventoried value, and the person's current tokens and account emails."""
+    home = Path(run.home)
+    values = list(inv["values"]) + [{"kind": "token", "value": t} for t in secret_strings(signins)]
+    emails = codex_emails(signins) | set(account_emails([home / ".claude.json", person_home() / ".claude.json"]))
+    return Redactor(values + [{"kind": "email", "value": e} for e in emails])
+
+
 def stop_run(run, runner=subprocess.run, signins=None):
+    signins = person_signins() if signins is None else signins
+    inv, unreadable = read_inventory(run)
+    redact = stop_mask(run, inv, signins)
     report = {"tmux": False, "container": None}
     incomplete = []
     if run.linux and run.state.get("container"):
@@ -1245,25 +1301,30 @@ def stop_run(run, runner=subprocess.run, signins=None):
         incomplete.append(f"processes still alive: {report['left']}")
     # The copied sign-ins go once nothing of the run can write them back; the
     # inventory stays for a retry while anything is incomplete.
-    in_container = sorted({f for f in load_inventory(run)["files"] + run.state.get("signin", {}).get("files", [])
+    in_container = sorted({f for f in inv["files"] + run.state.get("signin", {}).get("files", [])
                            if f.startswith("/home/stranger/")})
     report["signin"] = scrub(run, signins, keep_inventory=bool(incomplete))
     if in_container:
         report["signin"]["removed_with_container" if report.get("container_gone") else "still_in_container"] = in_container
     if report["signin"]["leaks_left"] or report["signin"]["refused"]:
         incomplete.append("sign-in traces left or refused")
+    if report["signin"].get("inventory_unreadable"):
+        incomplete.append("the sign-in inventory cannot be read, so what to clean is unknown; it is kept")
     # tmux leaves its socket file behind a killed server.
     sock = Path(f"/private/tmp/tmux-{os.getuid()}") / run.state["socket"]
     if sock.exists() and runner([run.state["tmux"], "-S", str(sock), "ls"], capture_output=True).returncode:
         sock.unlink()
     if incomplete:
         report["cleanup_incomplete"] = incomplete
-        run.state["cleanup_incomplete"] = incomplete
+    # One masked report for the state, the log and stdout (cmd_stop prints it).
+    report = redact.obj(report)
+    if incomplete:
+        run.state["cleanup_incomplete"] = report["cleanup_incomplete"]
     else:
         run.state.pop("cleanup_incomplete", None)
     run.state["stopped"] = now_iso()
     run.save()
-    run.log({"cmd": "stop", **report})
+    run.log({"cmd": "stop", **report}, redactor=redact)
     return report
 
 
@@ -1318,7 +1379,16 @@ def main(argv=None):
     sub.add_parser("signin", help="at a login screen, after scoring it: copy the person's sign-ins in")
     sub.add_parser("stop")
     a = p.parse_args(argv)
+    try:
+        return dispatch(a)
+    except Refused as e:
+        sys.exit(f"rig: refused a write outside the run directory and its HOME: {e}")
+    except InventoryUnreadable as e:
+        sys.exit(f"rig: the sign-in inventory cannot be read ({e}); nothing more is printed or "
+                 "written until it can, and rig stop reports the cleanup incomplete")
 
+
+def dispatch(a):
     if a.cmd == "start":
         return cmd_start(a)
     if a.cmd == "stop":
