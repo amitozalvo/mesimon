@@ -292,7 +292,7 @@ fn clear_crown(h: &Harness, c: &mut TestClient, sid: uuid::Uuid) -> uuid::Uuid {
     assert!(tmux(&h.paths.tmux_sock())
         .args(["send-keys", "-t", &target, "Enter"])
         .status()
-        .unwrap()
+        .expect("tmux runs send-keys")
         .success());
     let next = uuid::Uuid::new_v4();
     let clear = json!({"source":"clear","session_id":next,"transcript_path":h.dir.join(format!("{next}.jsonl"))});

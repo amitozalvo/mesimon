@@ -22883,13 +22883,14 @@ impl Daemon {
     /// drew (`Pending.entry`): a key pressed on words that have since gone
     /// or changed acts on nothing, never on the entry now in their place,
     /// even one with the same author and words. `None` is an older client's
-    /// ticket-only command, which takes the actionable head.
-    fn person_target(&self, ticket: ulid::Ulid, entry: Option<u64>) -> Result<usize, Response> {
+    /// ticket-only command, which takes the actionable head. A refusal is
+    /// its words.
+    fn person_target(&self, ticket: ulid::Ulid, entry: Option<u64>) -> Result<usize, String> {
         let Some(i) = self.actionable_head(ticket) else {
-            return Err(self.nothing_of_yours(ticket));
+            return Err(self.nothing_of_yours_words(ticket).into());
         };
         if entry.is_some_and(|e| e != self.queued[i].queued_order) {
-            return Err(Response::Err { message: QUEUED_WORDS_CHANGED.into() });
+            return Err(QUEUED_WORDS_CHANGED.into());
         }
         Ok(i)
     }
@@ -22897,17 +22898,23 @@ impl Daemon {
     /// Nothing the person's key can reach: the old words when nothing at all
     /// waits, and whose they are not when someone else's do (T-1872).
     fn nothing_of_yours(&self, ticket: ulid::Ulid) -> Response {
+        Response::Err { message: self.nothing_of_yours_words(ticket).into() }
+    }
+
+    fn nothing_of_yours_words(&self, ticket: ulid::Ulid) -> &'static str {
         let others = self.queued.iter().any(|q| q.ticket == ticket);
-        let message =
-            if others { NOTHING_OF_YOURS_QUEUED } else { "nothing queued on this ticket" };
-        Response::Err { message: message.into() }
+        if others {
+            NOTHING_OF_YOURS_QUEUED
+        } else {
+            "nothing queued on this ticket"
+        }
     }
 
     /// A person's `^y` (T-1872): the entry they saw, sent now.
     fn person_send_queued(&mut self, ticket: ulid::Ulid, entry: Option<u64>) -> Response {
         match self.person_target(ticket, entry) {
             Ok(_) => self.send_queued_ask(ticket),
-            Err(refused) => refused,
+            Err(message) => Response::Err { message },
         }
     }
 
@@ -22918,7 +22925,7 @@ impl Daemon {
         let i = match self.person_target(ticket, None) {
             Ok(i) if self.queued[i].persons() => i,
             Ok(_) => return self.nothing_of_yours(ticket),
-            Err(refused) => return refused,
+            Err(message) => return Response::Err { message },
         };
         let order = self.queued[i].queued_order;
         let text = self.queued[i].text.clone();
@@ -22934,7 +22941,7 @@ impl Daemon {
     fn drop_queued_ask(&mut self, ticket: ulid::Ulid, entry: Option<u64>) -> Response {
         let i = match self.person_target(ticket, entry) {
             Ok(i) => i,
-            Err(refused) => return refused,
+            Err(message) => return Response::Err { message },
         };
         let order = self.queued[i].queued_order;
         if self.take_queued_where(ticket, |q| q.queued_order == order, "person").is_none() {

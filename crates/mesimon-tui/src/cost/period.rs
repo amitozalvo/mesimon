@@ -42,7 +42,7 @@ pub fn span(zone: Zone, now_secs: u64, start: Weekday, period: CostPeriod) -> Op
         from = h;
     }
     let mut to = now + 1;
-    for h in to..from + WINDOW_REACH_HOURS {
+    for h in now + 1..from + WINDOW_REACH_HOURS {
         if of(h)? != here {
             break;
         }

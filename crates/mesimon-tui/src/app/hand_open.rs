@@ -123,7 +123,7 @@ impl FullMotion {
     /// once it stands.
     pub fn full_at(&self, now: u64) -> Option<f32> {
         let t = now.saturating_sub(self.at_ms) as f32 / HAND_GROW_MS as f32;
-        (t < 1.0).then(|| 1.0 - (1.0 - t) * (1.0 - t))
+        (t < 1.0).then_some(1.0 - (1.0 - t) * (1.0 - t))
     }
 }
 

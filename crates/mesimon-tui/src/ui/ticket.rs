@@ -4559,7 +4559,7 @@ fn hand_fold(
     // rows are laid at most once for both questions.
     let laid = std::cell::OnceCell::new();
     let below = || *laid.get_or_init(|| answers::sheet_lines(app, &h.id, width));
-    if answers::opens_whole(app, &h.id, &below)
+    if answers::opens_whole(app, &h.id, below)
         || app.hand_folding().is_some_and(|(id, _)| id == h.id)
     {
         return Some(hand_words::Fold::Whole);

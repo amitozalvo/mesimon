@@ -79,8 +79,11 @@ pub(super) struct Daemon {
     pub doc_error_scope: Option<mesimon_core::command::CrownScope>,
     /// Each hand's detail and command as `ReadHandText` answers them
     /// (T-1884): hand, detail, command, whether this computer keeps them.
-    pub texts: Rc<RefCell<Vec<(String, String, String, bool)>>>,
+    pub texts: Rc<RefCell<Vec<HandText>>>,
 }
+
+/// A hand, its detail, its command, and whether this computer keeps them.
+type HandText = (String, String, String, bool);
 
 impl Daemon {
     fn answer(&self, command: &Command) -> Option<Response> {
@@ -2620,7 +2623,7 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
             p.press(KeyCode::Esc);
         }
         p.typed("X");
-        assert_eq!(p.writes(), [expected.clone()], "{kind}");
+        assert_eq!(p.writes(), std::slice::from_ref(&expected), "{kind}");
         if kind == "decision" {
             let mut p = Page::new(snapshot(vec![old]), (80, 24));
             *p.refuse.borrow_mut() = Some("asker unavailable".into());
@@ -2630,7 +2633,7 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
             assert!(p.text().contains("Lower the hand"), "{}", p.text());
             p.writes.borrow_mut().clear();
             p.typed("X");
-            assert_eq!(p.writes(), [expected.clone()]);
+            assert_eq!(p.writes(), std::slice::from_ref(&expected));
         }
     }
 }

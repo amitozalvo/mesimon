@@ -412,6 +412,8 @@ pub fn compose_with_proposal(
     proposal: Option<&crate::proposal::Proposal>,
 ) -> String {
     use std::fmt::Write;
+    // A `String` takes every write; only a `Display` that fails could refuse one.
+    const TAKEN: &str = "a String takes every write";
     let h = hand.history.iter().rev().find(|old| old.revision == r.revision).unwrap_or(hand);
     let kind = h.ask.as_ref().map_or("plain", |a| a.kind.as_str());
     let previous = h.redirected(r);
@@ -420,16 +422,16 @@ pub fn compose_with_proposal(
         out.push_str("From a previous conversation · ");
     }
     if is_change(h) {
-        write!(out, "setup proposal {}", hand.id).unwrap();
+        write!(out, "setup proposal {}", hand.id).expect(TAKEN);
         if r.kind != "clarify" {
             return format!("{out}\n{}", with_note(r));
         }
     } else {
-        write!(out, "{kind} hand {}", hand.id).unwrap();
+        write!(out, "{kind} hand {}", hand.id).expect(TAKEN);
     }
     if r.kind == "clarify" && h.ask.is_some() {
         // Revoking a paired resend advances the hand but keeps the original response.
-        write!(out, " · revision {}", h.revision).unwrap();
+        write!(out, " · revision {}", h.revision).expect(TAKEN);
     }
     if previous {
         let at = crate::usage::utc_of(h.at_ms / 1000);
@@ -443,32 +445,33 @@ pub fn compose_with_proposal(
             at.min,
             at.sec
         )
-        .unwrap();
+        .expect(TAKEN);
     }
-    write!(out, "\n> {}", crate::text::scrub_lines(&h.reason).replace('\n', "\n> ")).unwrap();
+    write!(out, "\n> {}", crate::text::scrub_lines(&h.reason).replace('\n', "\n> ")).expect(TAKEN);
     if let Some(a) = h.ask.as_ref().filter(|_| previous) {
-        write!(out, "\n> Why: {}", crate::text::scrub_lines(&a.why).replace('\n', "\n> ")).unwrap();
+        write!(out, "\n> Why: {}", crate::text::scrub_lines(&a.why).replace('\n', "\n> "))
+            .expect(TAKEN);
         for (i, option) in a.options.iter().enumerate() {
-            write!(out, "\n> {}. {}", i + 1, crate::text::scrub_text(option)).unwrap();
+            write!(out, "\n> {}. {}", i + 1, crate::text::scrub_text(option)).expect(TAKEN);
         }
         for (label, value) in
             [("Recommended", &a.recommend), ("Link", &a.url), ("Context", &a.context_url)]
         {
             if let Some(words) = value {
-                write!(out, "\n> {label}: {}", crate::text::scrub_text(words)).unwrap();
+                write!(out, "\n> {label}: {}", crate::text::scrub_text(words)).expect(TAKEN);
             }
         }
         // The detail is the person's to read, never quoted to a model
         // (T-1884): the new conversation learns only that there was one.
         if h.detail_bytes > 0 {
             write!(out, "\n> Detail: {} bytes the person could open, not quoted", h.detail_bytes)
-                .unwrap();
+                .expect(TAKEN);
         }
     }
     if let Some(p) = proposal {
         for i in 0..p.changes.len() {
             let line = crate::text::scrub_text(&crate::proposal::line(p, i));
-            write!(out, "\n> {}. {line}", i + 1).unwrap();
+            write!(out, "\n> {}. {line}", i + 1).expect(TAKEN);
         }
     }
     let label = match (r.kind.as_str(), kind) {
@@ -477,14 +480,14 @@ pub fn compose_with_proposal(
         (_, "step") => "The person reports:",
         _ => "The person answers:",
     };
-    write!(out, "\n\n{label}\n{}", with_note(r)).unwrap();
+    write!(out, "\n\n{label}\n{}", with_note(r)).expect(TAKEN);
     if r.kind == "clarify" {
         let tail = match kind {
             crate::proposal::KIND => CHANGE_CLARIFY_TAIL,
             "plain" => HAND_CLARIFY_TAIL,
             _ => CLARIFY_TAIL,
         };
-        write!(out, "\n\n{tail}").unwrap();
+        write!(out, "\n\n{tail}").expect(TAKEN);
     }
     out
 }

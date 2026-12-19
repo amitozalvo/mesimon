@@ -48,7 +48,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
         );
         return;
     }
-    let c = d.chart.as_ref().unwrap();
+    let c = d.chart.as_ref().expect("no chart drew the message above and returned");
     let s = &c.window;
     let picked = s.picked();
     let a = inner.x + 2;
@@ -65,7 +65,12 @@ pub(super) fn draw(f: &mut Frame, app: &App, d: &Dialog) {
         x += prefix.len() as u16;
     }
     buf.set_string(x, y, truncate(&summary, (end - x) as usize), ink.dim1);
-    buf.set_string(x, y, summary.split_whitespace().next().unwrap(), bold(ink.base));
+    buf.set_string(
+        x,
+        y,
+        summary.split_whitespace().next().expect("a summary opens with its total"),
+        bold(ink.base),
+    );
     if c.total.unpriced < c.total.tokens {
         for estimate in ["estimate ∙ at API prices", "estimate"] {
             if summary.width() + estimate.width() < (end - x) as usize {

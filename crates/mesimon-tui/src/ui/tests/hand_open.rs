@@ -978,7 +978,7 @@ fn a_sheet_the_frame_did_not_draw_takes_no_key() {
             assert!(!p.app.answers.shown.get(), "{kind}: that frame did not draw it");
             let what = format!("{kind} {what}");
             match key {
-                Some(key) => drop(p.app.handle_key(key, KeyModifiers::NONE).unwrap()),
+                Some(key) => p.app.handle_key(key, KeyModifiers::NONE).unwrap(),
                 None => {
                     assert!(p.app.on_paste(" --release").unwrap(), "{what}: the paste consumed")
                 }
@@ -1191,7 +1191,7 @@ fn the_first_frames_of_the_unfold_send_no_key_to_the_ticket() {
                 assert!(p.app.answers.shown.get(), "{what}: the hand opening is drawn");
                 input(&mut p);
                 no_ticket_verb(&p, &what, &title, &note, &tags);
-                if *what.split(' ').last().unwrap() == *"paste" && kind == "question" {
+                if *what.split(' ').next_back().unwrap() == *"paste" && kind == "question" {
                     // Into the hand's field, open or kept as its draft.
                     let open = p
                         .app

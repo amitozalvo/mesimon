@@ -8197,8 +8197,7 @@ impl Daemon {
         };
         let i = match self.person_target(ticket, entry) {
             Ok(i) => i,
-            Err(Response::Err { message }) => return Reply::Rejected { message },
-            Err(_) => return Reply::Rejected { message: "nothing queued on this session".into() },
+            Err(message) => return Reply::Rejected { message },
         };
         let q = &self.queued[i];
         let at_session = match q.seat {

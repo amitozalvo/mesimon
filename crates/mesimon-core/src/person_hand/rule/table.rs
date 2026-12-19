@@ -54,7 +54,7 @@ fn status_at(status: &HandStatus) -> u8 {
         HandStatus::Other(_) => "other",
         known => known.as_str(),
     };
-    STATUSES.iter().position(|w| *w == word).unwrap() as u8
+    STATUSES.iter().position(|w| *w == word).expect("every status has a column word") as u8
 }
 
 /// An ask's outcome columns.

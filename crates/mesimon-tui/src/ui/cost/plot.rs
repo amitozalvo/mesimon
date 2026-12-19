@@ -125,7 +125,12 @@ impl Brush<'_> {
                 ('▄', self.palette.sample(level(z - 7)), self.palette.sample(level(z - 1)))
             } else {
                 let bg = if picked { self.palette.wash } else { ground };
-                (char::from_u32(0x2580 + u32::from(cap)).unwrap(), ink, bg)
+                (
+                    char::from_u32(0x2580 + u32::from(cap))
+                        .expect("a block element, U+2581 to U+2588"),
+                    ink,
+                    bg,
+                )
             };
             for xx in x..x + width {
                 self.put(xx, y, ch, fg, bg);
@@ -238,7 +243,7 @@ pub(in crate::ui) fn draw(buf: &mut Buffer, app: &App, c: &Chart, bounds: Rect) 
                     brush.put(
                         xx,
                         y,
-                        cell.symbol().chars().next().unwrap(),
+                        cell.symbol().chars().next().expect("a drawn cell holds a symbol"),
                         cell.fg,
                         brush.palette.wash,
                     );

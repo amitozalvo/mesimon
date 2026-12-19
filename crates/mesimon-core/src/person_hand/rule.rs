@@ -464,15 +464,16 @@ impl Facts {
         if !routed {
             return Some(Why::NoAsker);
         }
-        let fits = match (act, self.kind) {
-            (Some(Act::Clarify), _) | (Some(Act::Acknowledge), Kind::Notice) => true,
-            (
-                Some(Act::Answer),
-                Kind::Question | Kind::Step | Kind::Decision | Kind::DecisionOdd,
-            ) => true,
-            (Some(Act::Done), Kind::Step) => true,
-            _ => false,
-        };
+        let fits = matches!(
+            (act, self.kind),
+            (Some(Act::Clarify), _)
+                | (Some(Act::Acknowledge), Kind::Notice)
+                | (
+                    Some(Act::Answer),
+                    Kind::Question | Kind::Step | Kind::Decision | Kind::DecisionOdd
+                )
+                | (Some(Act::Done), Kind::Step)
+        );
         (!fits).then_some(Why::Mismatch)
     }
 
