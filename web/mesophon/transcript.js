@@ -6,7 +6,7 @@ import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
-import { chatGeometry, keepAtEnd, resizeScroll, unheardScroll } from "./viewport.js";
+import { chatGeometry, chatScrollStep } from "./viewport.js";
 import { startLine } from "./lists.js";
 import { drawsAttention } from "./dialogs.js";
 import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
@@ -521,10 +521,11 @@ export function revealTop(row, height, scrollTop, max, pillShown) {
 // Brings a hand's row into the conversation's box: the transcript pane's own
 // scroller first, when it scrolls, so the conversation is wholly in view;
 // then the row, found by its id as data, never as a selector.
-export function revealHand(node, id, pillShown) {
+export function revealHand(owner, id, pillShown) {
+  const { node } = owner;
   if (!node) return null;
   const outer = node.closest?.(".detail-scroll");
-  if (outer && outer.scrollHeight > outer.clientHeight) outer.scrollTop = outer.scrollHeight;
+  if (outer && outer.scrollHeight > outer.clientHeight) owner.move(outer.scrollHeight, outer);
   const row = [...node.querySelectorAll("[data-hand]")].find((el) => el.dataset.hand === id);
   if (!row) return null;
   const metrics = chatBox(node);
@@ -538,7 +539,7 @@ export function revealHand(node, id, pillShown) {
   }
   const top = revealTop(target, usableHeight, offset, max, pillShown);
   if (top == null) return { row, top: null };
-  node.scrollTop = top;
+  owner.move(top);
   return { row, top: node.scrollTop };
 }
 
@@ -925,7 +926,7 @@ function Decision({ store, ticket, hand, questionShown }) {
     ${open && html`<section class="decision-open hand-editor" onMouseDown=${e => {
         // Keep the keyboard and chat in place until the button receives the
         // click. A press that moved the focus onto a button (Chromium does)
-        // held the editor in view (`holdDecision`) and scrolled the button
+        // held the editor in view (`holdEditor`) and scrolled the button
         // from under the press, so the click missed it (T-1888).
         if (e.target.closest("button")) e.preventDefault();
       }} onFocusIn=${() => {
@@ -1065,12 +1066,9 @@ function Row({ row, rk, running, inRun = false }) {
   return html`<p class="chat-row chat-notice" dir="auto" data-row-key=${rk}><span>${row.text}</span></p>`;
 }
 
-// The rows a reader has in view, top first, each with where it stands
-// against the box's bottom edge (T-1599): what a render keeps in place. The
-// bottom edge, as a resize keeps it (`keepAtEnd`): a render that also
-// changed the box (the composer grew) places the rows as the keyboard
-// does. A hand the bar pinned (T-1598) comes first, wherever it is. A row
-// is a top-level child that carries its key (`data-row-key`).
+// Keep several rows in case one folds away. The pinned hand comes first.
+// Their reference edge follows the keyboard but stays fixed on screen
+// when the prompt, hand bar, mascot or header changes height.
 const ANCHORS = 6;
 // The conversation's rows stand in a box of their own inside the scroller
 // (T-1601), which clips rows on their way in; a list without one is its own.
@@ -1104,17 +1102,17 @@ export function anchorsOf(node, pin) {
 
 // Puts the first anchor still drawn back where it stood, and says which,
 // and whether the box could not scroll far enough to (`short`).
-export function restoreAnchor(node, anchors) {
+export function restoreAnchor(owner, anchors, edge) {
+  const { node } = owner;
   const keyed = new Map();
   for (const el of rowsOf(node)) if (el.dataset.rowKey) keyed.set(el.dataset.rowKey, el);
-  const box = node.getBoundingClientRect();
   for (const anchor of anchors) {
     const el = keyed.get(anchor.key);
     if (!el) continue;
-    const off = () => el.getBoundingClientRect().top - box.bottom - anchor.edge;
+    const off = () => el.getBoundingClientRect().top - edge - anchor.edge;
     const moved = off();
     if (Math.abs(moved) < 0.5) return { anchor, short: false };
-    node.scrollTop += moved;
+    owner.move(node.scrollTop + moved);
     return { anchor, short: Math.abs(off()) >= 1 };
   }
   return null;
@@ -1277,43 +1275,153 @@ function handInFoot(node, metrics) {
   });
 }
 
-// While choosing or writing, keep the question through Send in the chat.
-// Include the heading and Close if there is room. In a smaller box the
-// confirmation controls take priority, including when the keyboard rises.
-function holdDecision(chat, includeStep = false) {
-  if (!chat) return;
-  const editor = document.activeElement?.closest(".decision-open");
-  const controls = editor?.querySelector(".decision-confirm-controls");
-  if (!controls || !chat.contains(editor)) return;
-  return () => {
-    // While reading away from this field, neither the editor nor the chat tail places the box.
-    if (chat.dataset.readingPastEditor) return;
-    const step = includeStep ? chat.querySelector(".chat-doing:not(.chat-doing-given)") : null;
-    const { editorDelta } = editorGeometry(chat, controls, null, step?.getBoundingClientRect().bottom);
-    if (editorDelta) chat.scrollTop += editorDelta;
-  };
+// One instance per mounted conversation. Record the actual offset before
+// returning to the browser. Scroll events can be late, coalesced or absent.
+export class ChatViewport {
+  constructor(node) {
+    this.node = node;
+    this.watched = new Set();
+  }
+
+  move(top, target = this.node) {
+    if (target.scrollTo) target.scrollTo({ top, behavior: "instant" });
+    else target.scrollTop = top;
+    if (target === this.node) this.commit();
+  }
+
+  commit(source = "placement") {
+    const metrics = chatBox(this.node);
+    this.screenHeight = metrics.screenHeight;
+    const frame = chatGeometry(metrics);
+    this.position = chatScrollStep({ top: frame.top, following: this.entry?.chatFollowing !== false }, frame, source);
+    if (this.entry) this.entry.chatScroll = frame.top;
+  }
+
+  place(pin) {
+    const { box, screenHeight, scrollHeight, clientHeight } = chatBox(this.node);
+    return { key: this.key, anchors: anchorsOf(this.node, pin?.id), bottom: box.bottom, width: box.width,
+      screenHeight, scrollHeight, clientHeight, offset: globalThis.visualViewport?.offsetTop || 0 };
+  }
+
+  // Capture before Preact diffs the rows. Removing and replacing a tall
+  // subtree can clamp the offset mid-diff, then restore the original range.
+  sample() {
+    const { node, entry, position } = this;
+    if (!position || !entry || !node.getClientRects().length) return;
+    const active = node.ownerDocument?.activeElement;
+    const caret = !this.released && active && node.contains(active) &&
+      active.closest("input, textarea, select, [contenteditable], .decision-open, #attention, pre, .md-table");
+    const metrics = chatBox(node);
+    // WebKit can scroll to an intermediate limit as the keyboard closes
+    // and report it before resize, already inside the final range. A pin
+    // can move on the width change preceding that resize, too.
+    const resizing = !this.gesture && (this.screenHeight !== metrics.screenHeight ||
+      (entry.handPin && entry.chatPlace?.width !== metrics.box.width));
+    const step = chatScrollStep(position, chatGeometry(metrics), resizing ? "resize" : caret ? "caret" : "observe");
+    return { position, step, place: step.reader && this.place() };
+  }
+
+  reconcile(sample) {
+    const { entry, store } = this;
+    if (!sample || sample.position !== this.position || entry !== store.entry || entry.chatJumped || entry.handReveal) return;
+    this.position = sample.step;
+    if (!sample.step.reader) return;
+    this.gesture = false;
+    this.readingStart = sample.step.top <= 1;
+    entry.chatPlace = sample.place;
+    store.chatScrolled(sample.step);
+  }
+
+  holdEditor(includeStep) {
+    const { node, entry } = this;
+    const active = node.ownerDocument?.activeElement?.closest(".decision-open");
+    // While reading past the focused editor leave the scroll alone, even
+    // when scrolling up brought an earlier page. Jump resumes following.
+    if (this.released) return active && node.contains(active) && !entry.chatFollowing &&
+      !entry.handPin && entry.chatPlace?.screenHeight === globalThis.visualViewport?.height;
+    const editor = active && node.contains(active) ? active :
+      entry.handTarget && [...node.querySelectorAll("[data-hand]")].find(r => r.dataset.hand === entry.handTarget)?.querySelector(".decision-open");
+    const controls = editor?.querySelector(".decision-confirm-controls") ||
+      editor?.querySelector(".decision-radios") || editor?.querySelector(".hand-actions");
+    if (!controls) return false;
+    const step = includeStep ? node.querySelector(".chat-doing:not(.chat-doing-given)") : null;
+    const { editorDelta } = editorGeometry(node, controls, null, step?.getBoundingClientRect().bottom);
+    if (editorDelta) this.move(node.scrollTop + editorDelta);
+    return true;
+  }
+
+  focus(event) {
+    if (!this.entry || !event.target.closest(".decision-open, #attention, input, textarea, select, [contenteditable]")) return;
+    this.released = false;
+    if (event.target.closest(".decision-open")) this.holdEditor(false);
+    this.commit("caret");
+  }
+
+  // Render and ResizeObserver use the same priority and the same saved
+  // place. A resize must hear a pending scroll before it can follow the tail.
+  layout(sample, { reopen = false, includeStep = false, reveal } = {}) {
+    const { node, entry, store } = this;
+    if (!entry || entry !== store.entry || !node.getClientRects().length) return;
+    if (!reopen) this.reconcile(sample);
+    const jumped = entry.chatJumped;
+    const pin = entry.handPin;
+    if (jumped || reveal) {
+      this.released = true;
+      this.gesture = false;
+      this.readingStart = false;
+    }
+    let save = true;
+    if (jumped) {
+      entry.chatJumped = false;
+      this.move(node.scrollHeight);
+    } else if (reveal) {
+      store.handRevealed(entry, revealHand(this, reveal.id, entry.chatFollowing === false), reveal);
+    } else if (!this.holdEditor(includeStep)) {
+      if (entry.chatFollowing !== false) {
+        const { remaining, max } = chatGeometry(chatBox(node));
+        if (remaining >= 1) this.move(max);
+        save = false;
+      } else {
+        const saved = entry.chatPlace?.key === this.key ? entry.chatPlace : null;
+        const { box, screenHeight, clientHeight, scrollHeight } = chatBox(node);
+        const keyboard = saved && screenHeight !== saved.screenHeight;
+        const edge = !saved || keyboard ? box.bottom : saved.bottom + (globalThis.visualViewport?.offsetTop || 0) - saved.offset;
+        const got = saved?.anchors && restoreAnchor(this, saved.anchors, edge);
+        // A short viewport can contain only live words, with no keyed
+        // row to restore. Keep the content offset at the keyboard edge.
+        if (!got && keyboard) this.move(entry.chatScroll + saved.clientHeight - clientHeight);
+        else if (!got && reopen) this.move(entry.chatScroll || 0);
+        if (pin && (!got?.anchor.pin || saved.clientHeight !== clientHeight || saved.width !== box.width)) {
+          revealHand(this, pin.id, true);
+        } else if (got) {
+          // Keep an unreachable place across a content shrink, never a
+          // stale negative target after the keyboard closes at the top.
+          const shrank = scrollHeight < saved.scrollHeight && node.scrollTop + clientHeight >= scrollHeight - 1;
+          save = got.short ? !shrank || clientHeight > saved.clientHeight :
+            keyboard || got.anchor !== saved.anchors[0] || clientHeight !== saved.clientHeight;
+        }
+      }
+    }
+    this.commit();
+    if (entry.handPin) entry.handPin.top = entry.chatScroll;
+    if (save) entry.chatPlace = this.place(entry.handPin);
+    markMore(node, entry, store.live);
+  }
+
+  observe(composer, setHidden) {
+    this.composer = composer;
+    this.watch ??= new ResizeObserver(() => {
+      this.layout(this.sample());
+      if (this.composer) setHidden(getComputedStyle(this.composer).display === "none");
+    });
+    const now = new Set([this.node, ...this.node.children, ...rowsOf(this.node)]);
+    if (composer) now.add(composer);
+    for (const el of this.watched) if (!now.has(el)) this.watch.unobserve(el);
+    for (const el of now) if (!this.watched.has(el)) this.watch.observe(el);
+    this.watched = now;
+  }
 }
 
-function releaseEditor(e) {
-  if (document.activeElement?.closest(".decision-open")) e.currentTarget.dataset.readingPastEditor = "true";
-}
-function resumeEditor(e) {
-  if (!e.target.closest(".decision-open")) return;
-  const chat = e.currentTarget;
-  delete chat.dataset.readingPastEditor;
-  holdDecision(chat)?.();
-}
-
-// Newest at the bottom. Scrolling near the top asks for the page before.
-// One owner places the box after each render (T-1599), first that applies:
-// - opened, or shown again from `display: none` (which forgets the place):
-//   the end, or the place the reader left;
-// - a hand the bar pinned (T-1598) stays where it stood, else is shown again;
-// - a reader scrolled up keeps the rows in view where they were, whatever
-//   came or went above them (a page put on top, thoughts folded, a hand or
-//   an act placed, a page drawn away);
-// - a reader at the end stays at the end.
-// `tail` is drawn after the rows: the dialog waiting on you (T-701).
 export function Chat({ store, entry, agent, tail, agentRow }) {
   const { doing, hand, provider, live } = agent || {};
   // A turn under way says so from its first moment (T-1476): before the
@@ -1338,26 +1446,9 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   const chat = entry?.chat;
   const ghosts = ghostsOf(entry);
   const key = `${entry?.key}|${chat?.conversation}`;
-  // The box's offset as this page last left it: a scroll to anywhere else
-  // is the reader's (or the keyboard's), and moves the place kept.
-  const left = useRef();
-  // The rows' height as this page last left the box, and when the reader's
-  // own hand (a wheel, a touch, a press, a key) was last on it: what tells
-  // a reader's scroll from the browser holding its place as rows settle.
-  const placed = useRef();
-  const touched = useRef(-Infinity);
-  // Where the reader is (`entry.chatPlace`, T-1599): the rows in view as
-  // the last placement or the reader's last scroll left them, read once
-  // the page is drawn (Preact writes the page as it goes, so a render's own
-  // body may see the box half changed). A place the box could not keep
-  // (rows drawn away below a reader, as while the connection is checked,
-  // clamp it) is kept as it was until it is reached or the reader scrolls.
-  const keep = (node, pin) => {
-    landArrivals(node);
-    left.current = node.scrollTop;
-    placed.current = node.scrollHeight;
-    entry.chatPlace = { key, anchors: anchorsOf(node, pin?.id) };
-  };
+  const viewport = useRef();
+  const pending = viewport.current?.sample();
+  const [composerHidden, setComposerHidden] = useState(false);
   // The rows each render left (T-1601), by key, and whether words were
   // being written live under them: what is new is what comes in.
   const arrived = useRef({ key: undefined, keys: new Set(), live: false });
@@ -1365,72 +1456,31 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     const node = ref.current;
     const visible = !!node?.getClientRects().length;
     const last = seen.current;
-    seen.current = { key, visible };
+    seen.current = { key, visible, composerHidden, floor: chat?.floor };
     const before = arrived.current;
     landArrivals(node);
     if (!visible || !entry) {
       arrived.current = { key: undefined, keys: new Set(), live: false };
       return;
     }
-    // A jump to the latest page moves the box itself (T-1888): its new
-    // place is the jump's, whatever the reader touched a moment before.
-    const jumped = entry.chatJumped;
-    entry.chatJumped = false;
-    const decision = holdDecision(node);
-    if (decision && !entry.handReveal) {
-      decision();
-      return;
-    }
-    // A reader's scroll not yet heard (T-1869): the box left the place this
-    // page last gave it, at the same height, and stands off the end, with
-    // the rows as they were or the reader's hand just on it (rows settling
-    // move it too, as the browser holds its place). The scroll event comes
-    // at the next frame, and a render before it (a busy page) read the box
-    // as still following, took it back to the end, and took the late event
-    // for its own placement. It is the reader's.
-    if (!jumped && entry.chatFollowing !== false && last.key === key && last.visible && node.scrollTop !== left.current &&
-        unheardScroll(node) && node.scrollHeight - node.clientHeight - node.scrollTop >= 24 &&
-        (node.scrollHeight === placed.current || performance.now() - touched.current < 1000)) {
-      keep(node, entry.handPin);
-      store.chatScrolled(node);
-    }
+    const owner = viewport.current ??= new ChatViewport(node);
+    const reopen = last.key !== key || !last.visible;
+    if (reopen) owner.released = owner.gesture = owner.readingStart = false;
+    Object.assign(owner, { store, entry, key });
     const from = node.scrollTop;
-    // What the box shows now: the page as drawn away is shorter than the
-    // live one, and its scroll is judged by that (`chatScrolled`).
+    const ask = entry.handReveal;
+    const reveal = ask && (!projected || hands.some(h => h.id === ask.id)) ? ask : null;
+    const moved = entry.chatJumped || reveal;
+    owner.layout(pending, { reopen, reveal, includeStep: agentRow && composerHidden && !last.composerHidden });
     entry.chatAway = away;
     const following = entry.chatFollowing !== false;
     const pin = entry.handPin;
-    const saved = entry.chatPlace?.key === key ? entry.chatPlace.anchors : undefined;
-    let got = null;
-    if (following) node.scrollTop = node.scrollHeight;
-    else {
-      // Opened, or shown again from `display: none`, which forgets the
-      // offset: the place the reader left, then the rows they were reading.
-      if (last.key !== key || !last.visible) node.scrollTop = entry.chatScroll || 0;
-      if (saved) got = restoreAnchor(node, saved);
-    }
-    // A hand the bar took you to (T-1598) that is no longer where it stood
-    // (an earlier page brought its call, and it moved there) is shown again.
-    // Every move here is the pin's, not the reader's.
-    let moved = false;
-    if (pin) {
-      const again = got?.anchor.pin ? null : revealHand(node, pin.id, true);
-      moved = again?.top != null;
-      pin.top = again?.top ?? node.scrollTop;
-    }
-    if (entry.handReveal && (!projected || hands.some(h=>h.id===entry.handReveal.id))) {
-      moved = true;
-      store.handRevealed(entry, revealHand(node, entry.handReveal.id, !following), entry.handReveal);
-    }
-    // The place is read again only where it changed: the reader's own row
-    // is put back each render, so no rounding adds up across them.
-    if (!moved && (got?.short || (got && got.anchor === saved[0]))) {
-      left.current = node.scrollTop;
-      placed.current = node.scrollHeight;
-    }
-    else keep(node, entry.handPin);
-    // A page too short to scroll asks for the one before by itself.
-    if (chat?.floor != null && node.scrollHeight <= node.clientHeight) store.olderSoon();
+    const composer = agentRow && node.closest("#detail")?.querySelector(".composer-area");
+    owner.observe(composer, setComposerHidden);
+    // A page can land entirely below a hand at the head. A reader who
+    // reached zero cannot scroll farther to request the next page.
+    const stillAtStart = !reopen && chat?.floor < last.floor && owner.readingStart && !pin && !following && node.scrollTop <= 1;
+    if (chat?.floor != null && (stillAtStart || node.scrollHeight <= node.clientHeight)) store.olderSoon();
     // New rows under a follower come in line by line (T-1601): never on the
     // page's first draw, a page drawn away, a pin or a jump, an earlier page
     // put on top, the person's own words, or words already read live.
@@ -1451,52 +1501,13 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     fresh = fresh.filter((el) => !el.classList.contains("chat-prompt"));
     if (fresh.length) arrive(node, box, fresh, node.scrollTop - from);
   });
-  // The reader's own touch has every row where it is going (T-1601).
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node) return undefined;
-    const land = () => {
-      touched.current = performance.now();
-      landArrivals(node);
-    };
-    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
-    for (const e of events) node.addEventListener(e, land, { passive: true });
-    return () => { for (const e of events) node.removeEventListener(e, land); };
-  }, [ref.current]);
-  // A resize while a hand is pinned shows the hand again; else the end holds.
-  // Placed before `markMore`'s observer so a resize (the keyboard going up or
-  // down) moves the box first and marks `data-more` and the fade band in the
-  // same pass before paint.
-  useLayoutEffect(() => keepAtEnd(ref.current, () => entry?.chatFollowing !== false, () => {
-    const decision = holdDecision(ref.current);
-    if (decision) return decision;
-    return entry?.handPin && (() => {
-      const again = revealHand(ref.current, entry.handPin.id, true);
-      if (again?.top != null) entry.handPin.top = again.top;
-    });
-  }));
-  const mark = useRef();
-  mark.current = () => markMore(ref.current, entry, store.live);
-  useLayoutEffect(() => mark.current());
-  const [composerHidden, setComposerHidden] = useState(false);
-  useLayoutEffect(() => {
-    if (agentRow && composerHidden) holdDecision(ref.current, true)?.();
-  }, [agentRow, composerHidden]);
-  useLayoutEffect(() => {
-    const node = ref.current;
-    if (!node || typeof ResizeObserver !== "function") return undefined;
-    // A focused hand field with the keyboard up hides the whole composer.
-    // Follow its CSS display so either blur or keyboard dismissal restores the row.
-    const composer = agentRow && node.closest("#detail")?.querySelector(".composer-area");
-    const watch = new ResizeObserver(() => {
-      mark.current();
-      if (composer) setComposerHidden(getComputedStyle(composer).display === "none");
-    });
-    if (composer) watch.observe(composer);
-    watch.observe(node);
-    if (node.firstElementChild) watch.observe(node.firstElementChild);
-    return () => watch.disconnect();
-  }, [ref.current, agentRow]);
+  useLayoutEffect(() => () => viewport.current?.watch?.disconnect(), []);
+  const release = () => {
+    const owner = viewport.current;
+    if (owner) owner.gesture = owner.released = true;
+  };
+  const land = e => landArrivals(e.currentTarget);
+  const focus = e => viewport.current?.focus(e);
   const split = splitThoughts(chat?.rows || []);
   const held = split.rows;
   // Away, the hand the board last said is not known to be up.
@@ -1553,19 +1564,23 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     });
   };
   return html`<div id="chat" ref=${ref} class="chat" aria-label="Conversation" tabindex="0"
-      onWheel=${releaseEditor} onTouchMove=${releaseEditor}
-      onFocusIn=${resumeEditor} onInput=${resumeEditor}
-      onScroll=${(e) => {
+      onWheel=${e => { land(e); release(); }} onTouchStart=${land} onTouchMove=${release}
+      onPointerDown=${e => {
+        land(e);
         const n = e.currentTarget;
-        mark.current();
-        // The follower's own placement at the end (T-1601) says nothing new:
-        // rows coming in under it never move the box.
-        if (entry && n.scrollTop === left.current && entry.chatFollowing !== false) return;
-        // A resize's scroll keeps the place: it is held against the bottom
-        // edge, which the resize keeps.
-        if (entry && n.scrollTop !== left.current && n.getClientRects().length && !resizeScroll(n)) keep(n, entry.handPin);
-        store.chatScrolled(n);
-        mark.current();
+        if (e.target === n && e.offsetX >= n.clientWidth) release();
+      }}
+      onKeyDown=${e => {
+        land(e);
+        if (!e.target.closest("input, textarea, select, [contenteditable]") &&
+            ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(e.key)) release();
+      }}
+      onFocusIn=${focus} onInput=${focus}
+      onScroll=${() => {
+        const owner = viewport.current;
+        if (!owner) return;
+        owner.reconcile(owner.sample());
+        markMore(owner.node, entry, store.live);
       }}><div class="chat-rows">
     ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? "Earlier parts need your terminal" : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
     ${chat && chat.floor == null && held.length > 0 && html`<p class="chat-edge">Start of the conversation</p>`}

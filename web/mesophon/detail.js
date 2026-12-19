@@ -255,7 +255,7 @@ function HandBar({ store }) {
   const handoff = useRef();
   useLayoutEffect(() => {
     if (!handoff.current) return;
-    document.getElementById(handoff.current)?.focus();
+    document.getElementById(handoff.current)?.focus({ preventScroll: true });
     handoff.current = undefined;
   });
   const step = (by, other) => {
@@ -321,7 +321,7 @@ function NeedsSheet({ store }) {
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
-    node.querySelector("button")?.focus();
+    node.querySelector("button")?.focus({ preventScroll: true });
     return swipeAway(node, () => store.openNeeds(false));
   }, [!!store.needsOpen && rows.length > 0]);
   if (!store.needsOpen || !rows.length) return null;

@@ -66020,3 +66020,39 @@ step has ordering tests. Wiring it to the viewport belongs to part 2.
 - At 320 the scroll walk's live reply filled the chat even 80 px up, leaving
   no saved row to mark. A shorter live reply there leaves one visible. The
   walk checks that the disappearing reply still exceeds the 80 px gap.
+
+## One owner for the conversation's scroll (T-1951 part 2, 2026-12-19)
+
+`ChatViewport` samples the scroller before Preact changes the rows, at entry
+to the resize observer and on scroll. Every placement uses an instant scroll
+and records its clamped readback immediately. A late or coalesced event at that
+offset has nothing to tell the store. The store keeps the pages, the held tail
+and the decision to follow. The terminal preview still uses `keepAtEnd`.
+
+- A recent press cannot identify a reader. On main, moving 80 px up and
+  delivering the chat resize observer before the scroll event took the entire
+  80 px back (`run-J2ChH0`). The render check alone missed that ordering.
+  The walk now forces it on both engines. A caret moving in an answer leaves
+  it held until a scroll gesture or explicit navigation. Jump releases the
+  editor across the next render. When the composer disappears the same owner
+  includes the running step if it fits with the hand (T-1947).
+- The hand bar, mascot, prompt and queue change the box while the screen
+  stays the same. Hold the row at its screen coordinate. Following the
+  bottom for those changes moved the reader 50 px on prompt wrap on main
+  (`run-W0jGOw`). A keyboard resize keeps the bottom-relative place instead.
+  Sample afresh after a clamp at zero. Keep an unreachable anchor at the
+  far end only across content shrink, as when a connection check hides live
+  words. If live words fill the box alone, retain the content offset at its foot.
+- WebKit can report an intermediate keyboard clamp before resize. In
+  `run-SD4P9k` the offset went from 843 to 1139 on opening, then to 1080
+  on dismissal while the final maximum was 1122. Clamping to the final
+  range alone treated 1080 as a reader scroll. Check the visual height at
+  reconciliation and honour an intervening gesture. A pinned hand also
+  needs the width change and the subsequent keyboard dismissal handled
+  separately (`run-Zy7lU4`).
+- Switching conversations must start at the new tail even if the old one
+  was scrolled up. The old code could resume following by accident when a
+  short replacement clamped the offset. With placements accounted for,
+  `one-call` in `run-h2nnSf` exposed the stale reader state on Send. Reset
+  it in the store when the conversation changes. A burst or a reply in
+  the same conversation leaves the reader alone.

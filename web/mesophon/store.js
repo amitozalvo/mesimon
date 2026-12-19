@@ -14,7 +14,6 @@ import { toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
-import { resizeScroll } from "./viewport.js";
 import { answerLines, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
@@ -5154,9 +5153,15 @@ export class Store {
         } else {
           // A reader scrolled up keeps what they read past a burst (T-1599).
           const got = landTail(entry.chat, entry.chatPendingTail, original.body, reply, entry.chatFollowing);
+          // A new conversation starts at its own tail. A clamp as the old
+          // rows disappear no longer looks like the reader scrolling there.
+          if (entry.chat && entry.chat.conversation !== got.chat.conversation) {
+            entry.chatFollowing = true;
+            entry.chatUnread = false;
+            entry.chatPlace = undefined;
+          } else if (got.unread) entry.chatUnread = true;
           entry.chat = got.chat;
           entry.chatPendingTail = got.pending;
-          if (got.unread) entry.chatUnread = true;
         }
         this.placeLines(entry);
         entry.chatAt = Date.now();
@@ -5286,7 +5291,11 @@ export class Store {
     const at = stops.findIndex((s) => s.id === id);
     if (!entry || at < 0) return;
     entry.handAt = entry.handTarget = id;
-    entry.handReveal = { id, focus: how === "main" };
+    entry.handReveal = how === "answer" ? undefined : { id, focus: how === "main" };
+    if (how === "answer") {
+      entry.handPin = undefined;
+      if (this.chatShown) entry.chatFollowing = false;
+    }
     const stop = stops[at];
     const state = !stop.closed_by ? "waiting on you" : stop.closed_by === "person" ? "lowered by you" : stop.closed_by === "agent" ? "withdrawn" : "closed";
     this.handSaid = `Hand ${at + 1} of ${stops.length}, ${state}: ${stop.reason}`;
@@ -5373,44 +5382,31 @@ export class Store {
     }
     if (wasFollowing !== entry.following || wasUnread !== entry.unread) this.emit();
   }
-  chatScrolled(node) {
+  // Only a reader move can break a pin, promote a held page or request
+  // older rows. The viewport already classified and measured the scroll.
+  chatScrolled({ top, following }) {
     const entry = this.entry;
-    if (!entry || !node.getClientRects().length) return;
-    // The hand bar's own move (T-1598): the reader stays off the end, and
-    // no earlier page is asked for, or a jump near the top would pull page
-    // after page. Any other scroll is the reader's, and lets the hand go.
-    const pin = entry.handPin;
-    if (pin && Math.abs(node.scrollTop - pin.top) <= 2) {
-      entry.chatScroll = node.scrollTop;
-      return;
-    }
-    // The box's own resize (the keyboard) clamped it or kept the lines read
-    // in view: it says nothing of where the reader wants to be (T-1599).
-    if (resizeScroll(node)) {
-      if (!pin) entry.chatScroll = node.scrollTop;
-      return;
-    }
-    const end = node.scrollHeight - node.clientHeight - node.scrollTop < 24;
+    if (!entry) return;
     // While the connection is being checked, the conversation is drawn
     // without what only a live page shows (its words being written, its
     // step, the board's hands), and a box that got shorter under a reader
     // just off its end reads as the end: a reader scrolled up stays
     // scrolled up until the page is live again and drawn so (T-1599, S1).
-    if ((!this.live || entry.chatAway) && entry.chatFollowing === false && end) {
-      if (!pin) entry.chatScroll = node.scrollTop;
+    if ((!this.live || entry.chatAway) && entry.chatFollowing === false && following) {
+      if (!entry.handPin) entry.chatScroll = top;
       return;
     }
     entry.handPin = undefined;
     const was = [entry.chatFollowing, entry.chatUnread];
-    entry.chatScroll = node.scrollTop;
-    entry.chatFollowing = end;
+    entry.chatScroll = top;
+    entry.chatFollowing = following;
     if (entry.chatFollowing) {
       entry.chatUnread = false;
       this.promoteTail(entry);
     }
     // Near the top asks for the page before; at the end it does not (a short
     // held part, its tail just swapped in, is both).
-    if (!end && node.scrollTop < 240) this.older();
+    if (!following && top < 240) this.older();
     if (was[0] !== entry.chatFollowing || was[1] !== entry.chatUnread) this.emit();
   }
   // The tail held beside a reader scrolled up (T-1599) becomes the
@@ -5427,9 +5423,8 @@ export class Store {
     if (!entry) return;
     if (this.chatShown) {
       entry.chatFollowing = true;
-      // The place this render gives the box is the jump's, never a
-      // reader's scroll not yet heard (T-1869, `Chat`'s layout effect).
       entry.chatJumped = true;
+      entry.handReveal = undefined;
       entry.chatUnread = false;
       entry.handPin = entry.handTarget = undefined;
       this.promoteTail(entry);

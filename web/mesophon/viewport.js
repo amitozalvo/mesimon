@@ -122,105 +122,38 @@ export function chatScrollStep(previous, { top, max, atLatest }, source = "obser
 // listener with it: a render that subscribes again (the list's own scroll
 // handler can cause one, mid-event) never drops a scroll.
 const ends = new WeakMap();
-// A list can also hold a place of its own (T-1598, a hand the hand bar took
-// the reader to): `hold` then answers what to do on a resize instead of
-// keeping the end, and a place held is never the end, even before the
-// scroll that moved there is heard.
-//
-// One observer watches each list for its life (T-1599): every call watches
-// the rows added since and lets go of the rows gone, so a picture loading in
-// a new row is seen and nothing is watched twice. A list that holds places
-// (the conversation) and is off its end keeps its bottom edge where it was
-// when its box changes height: the keyboard rising over the last lines read
-// leaves them in view. That move is the resize's, not the reader's
-// (`resizeScroll`).
-export function keepAtEnd(node, following, hold) {
+export function keepAtEnd(node, following) {
   if (!node || typeof ResizeObserver !== "function") return undefined;
   let end = ends.get(node);
   if (!end) {
     end = { top: node.scrollTop, height: node.clientHeight, atEnd: following(), following, watched: new Set() };
     end.watch = new ResizeObserver(() => {
-      const was = end.height;
       end.height = node.clientHeight;
-      const shown = node.getClientRects().length > 0;
-      const again = end.hold?.();
-      if (again && shown) again();
-      else if (end.atEnd && shown) node.scrollTop = node.scrollHeight;
-      else if (end.hold && shown && was > 0 && end.height > 0 && was !== end.height) {
-        const next = Math.max(0, Math.min(node.scrollHeight - end.height, end.top + was - end.height));
-        if (Math.abs(next - node.scrollTop) >= 1) {
-          node.scrollTop = next;
-          end.moved = node.scrollTop;
-        }
-      }
+      if (end.atEnd && node.getClientRects().length) node.scrollTop = node.scrollHeight;
       end.top = node.scrollTop;
     });
     ends.set(node, end);
     node.addEventListener("scroll", () => {
-      end.moved = undefined;
       if (node.clientHeight !== end.height || node.scrollTop === end.top) return;
       end.top = node.scrollTop;
-      end.atEnd = end.following() && !end.hold?.();
+      end.atEnd = end.following();
     });
   }
   end.following = following;
-  end.hold = hold;
-  // Where the render left the box is where a resize next starts from: its
-  // scroll is heard only after the resize in the same frame. While the box
-  // is the height last seen, that scroll is read here as the listener
-  // would read it.
   if (node.scrollTop !== end.top) {
-    if (node.clientHeight === end.height) end.atEnd = following() && !hold?.();
+    if (node.clientHeight === end.height) end.atEnd = following();
     end.top = node.scrollTop;
   }
-  // A place held is never the end, and neither is a list that holds places
-  // and does not follow: its own word is the reader's, whatever the box did
-  // since the last render (shown again from `display: none`, another
-  // ticket's taller head). A list that follows again and sits at its end is
-  // at it (Jump to latest from a place already at the end moves nothing, so
-  // no scroll says so). Only ever to the end here otherwise: mid-resize the
-  // box is not yet where a follower's end will be (the trap above).
-  if (hold?.() || (hold && !following())) end.atEnd = false;
-  // Only a list that holds places has this case, and only it is touched.
-  else if (hold && following() && node.scrollHeight - node.clientHeight - node.scrollTop < 24) end.atEnd = true;
-  // A list that holds places and is off its end was placed by the render
-  // for the box it has now (the conversation keeps its rows in view): a
-  // box changed with the render is not moved again for it.
-  if (hold && !end.atEnd && node.clientHeight > 0) end.height = node.clientHeight;
-  // The conversation's rows stand in a box of their own (T-1601): it and
-  // they are watched too.
-  const rows = node.querySelector?.(":scope > .chat-rows");
-  const now = new Set([node, ...node.children, ...(rows ? rows.children : [])]);
+  const now = new Set([node, ...node.children]);
   for (const el of end.watched) if (!now.has(el)) end.watch.unobserve(el);
   for (const el of now) if (!end.watched.has(el)) end.watch.observe(el);
   end.watched = now;
-  // A list taken off the page is let go once the render that took it is done.
   return () => queueMicrotask(() => {
     if (!node.isConnected && ends.get(node) === end) {
       end.watch.disconnect();
       ends.delete(node);
     }
   });
-}
-
-// Whether the box was scrolled since anything here last placed it or heard
-// it (T-1869): not by a render, this watcher's own move or a scroll event
-// already heard, and at the height last seen. Only the reader moves it so,
-// and that scroll's event is still to come.
-export function unheardScroll(node) {
-  const end = ends.get(node);
-  return !!end && node.scrollTop !== end.top && node.clientHeight === end.height;
-}
-
-// Whether a list's scroll is its resize's (T-1599): one that comes while
-// the box is not the height last seen (a box that grows clamps the offset
-// before the resize is seen), or the move the resize made to keep the
-// bottom edge. Neither says where the reader wants to be. The list's own
-// scroll handler runs before `keepAtEnd`'s, which forgets the move.
-export function resizeScroll(node) {
-  const end = ends.get(node);
-  if (!end) return false;
-  return node.clientHeight !== end.height || (end.moved !== undefined && end.moved === node.scrollTop);
 }
 
 // Whether a key in a message field sends it (T-1267). On a computer Enter

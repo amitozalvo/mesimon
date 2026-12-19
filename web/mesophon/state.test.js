@@ -2893,6 +2893,16 @@ test("the same visible edge bounds the hand, note, pill and fade", () => {
   assert.equal(short.editorDelta, 44, "Send wins when neither the controls nor Close fit");
 });
 
+test("hiding the composer includes its step only when it fits with the open hand", () => {
+  const delta = stepBottom => chatFrame({ editor: {
+    hand: { top: 72, bottom: 436 }, question: { top: 80 },
+    controls: { top: 160, bottom: 380 }, editorFoot: 432, stepBottom,
+  } }).editorDelta;
+  assert.equal(delta(), 0);
+  assert.equal(delta(472), 28);
+  assert.equal(delta(473), 0);
+});
+
 test("a fractional note height gives the same cap before and after the note fits", () => {
   const cap = height => chatFrame({ outerBottom: 264, screenHeight: 430, editor: {
     hand: { top: -70, bottom: 455 }, question: { top: 0 },
@@ -2939,10 +2949,11 @@ test("a hand's row is found by its id as data, whatever the id holds", () => {
   const rows = ['x"]', "h1"].map((id, i) => ({ dataset: { hand: id }, getBoundingClientRect: rect(-800 + i * 10, 60) }));
   const node = { clientHeight: 400, scrollHeight: 3000, scrollTop: 1000, closest: () => null,
     querySelectorAll: () => rows, getBoundingClientRect: rect(0, 400) };
-  const shown = revealHand(node, 'x"]', true);
+  const owner = new ChatViewport(node);
+  const shown = revealHand(owner, 'x"]', true);
   assert.equal(shown.row, rows[0]);
   assert.equal(node.scrollTop, shown.top);
-  assert.equal(revealHand(node, "gone", true), null);
+  assert.equal(revealHand(owner, "gone", true), null);
 });
 
 test("markMore separates the pill's rectangle from the full-width 72 px fade band (T-1911)", () => {
@@ -3089,21 +3100,25 @@ test("decision reads, drafts, receipts and sends stay with the projecting comput
 test("a pinned hand holds the conversation off its end until the reader scrolls, and asks for no earlier page", () => {
   const { store, emits } = handStore();
   const entry = store.entry;
-  const node = (scrollTop) => ({ scrollTop, scrollHeight: 1000, clientHeight: 400, getClientRects: () => [1] });
+  const { node, owner } = testViewport(store);
   store.handRevealed(entry, { row: { focus() {} }, top: 100 }, { id: "h1" });
   assert.equal(entry.chatFollowing, false);
   assert.deepEqual(entry.handPin, { id: "h1", top: 100 });
   assert.equal(emits.length, 1, "one emit so Jump to latest is drawn");
   // Our own scroll, near the top: no earlier page, still pinned.
-  store.chatScrolled(node(101));
+  owner.move(100);
+  node.scrollTop = 101;
+  owner.reconcile(owner.sample());
   assert.equal(entry.handPin?.id, "h1");
   assert.ok(!emits.includes("older"));
   // At the very end, but it is the pin's place: still off the end.
   entry.handPin.top = 600;
-  store.chatScrolled(node(600));
+  owner.move(600);
+  owner.reconcile(owner.sample());
   assert.equal(entry.chatFollowing, false);
   // The reader's own scroll lets the hand go and the usual rules apply.
-  store.chatScrolled(node(597));
+  node.scrollTop = 597;
+  owner.reconcile(owner.sample());
   assert.equal(entry.handPin, undefined);
   assert.equal(entry.chatFollowing, true);
   // Jump to latest clears the ring and the pin.
@@ -3191,37 +3206,59 @@ test("a ticket waiting on a hand alone needs you, however long its agent has bee
   assert.equal(board.tickets.filter(needsYou).length, 2);
 });
 
-test("a list holding a hand's place shows the hand again on a resize instead of keeping the end", (t) => {
-  const watchers = [];
-  globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; watchers.push(this); } observe() {} disconnect() {} };
-  t.after(() => delete globalThis.ResizeObserver);
-  const node = { scrollTop: 100, scrollHeight: 1000, clientHeight: 400, children: [], getClientRects: () => [1], addEventListener() {} };
-  let pinned = false, shown = 0;
-  const hold = () => pinned && (() => { shown++; node.scrollTop = 250; });
-  keepAtEnd(node, () => true, hold);
-  watchers.at(-1).fn();
-  assert.equal(node.scrollTop, 1000, "unpinned at the end: the end holds");
-  pinned = true;
-  keepAtEnd(node, () => true, hold);
-  watchers.at(-1).fn();
-  assert.equal(shown, 1);
-  assert.equal(node.scrollTop, 250, "pinned: the hand is shown again, the end not kept");
-  pinned = false;
-  keepAtEnd(node, () => true, hold);
-  watchers.at(-1).fn();
-  assert.equal(node.scrollTop, 250, "a place held is never the end, even before a scroll says so");
-  // Jump to latest from a held place already at the end moves nothing and
-  // no scroll says so: following again at the end is the end once more.
-  node.scrollTop = node.scrollHeight - node.clientHeight;
-  keepAtEnd(node, () => true, hold);
+function testViewport(store = placeStore().store) {
+  const node = { scrollTop: 300, scrollHeight: 1000, clientHeight: 400, dataset: {},
+    getClientRects: () => node.clientHeight ? [1] : [],
+    getBoundingClientRect: () => ({ top: node.y, bottom: node.y + node.clientHeight }),
+    y: 0, querySelectorAll: () => [], children: [],
+    scrollTo({ top, behavior }) {
+      assert.equal(behavior, "instant");
+      node.scrollTop = Math.max(0, Math.min(node.scrollHeight - node.clientHeight, top));
+    } };
+  const row = { dataset: { rowKey: "a" }, getBoundingClientRect() {
+    const top = node.y - node.scrollTop;
+    return { top, bottom: top + 1000, height: 1000 };
+  } };
+  node.children.push(row);
+  const owner = Object.assign(new ChatViewport(node), { entry: store.entry, store, key: "a" });
+  owner.commit();
+  store.entry.chatPlace = owner.place();
+  return { node, row, owner, entry: store.entry, resize: () => owner.layout(owner.sample()) };
+}
+
+test("a native caret move keeps reader intent until a deliberate scroll past the editor", () => {
+  const { owner, node, entry } = testViewport();
+  const field = { closest: () => field };
+  node.ownerDocument = { activeElement: field };
+  node.contains = el => el === field;
+  node.scrollTop = 600;
+  owner.reconcile(owner.sample());
+  assert.equal(entry.chatFollowing, false);
+  owner.released = true;
+  node.scrollTop = 590;
+  owner.reconcile(owner.sample());
+  assert.equal(entry.chatFollowing, true);
+});
+
+test("a pinned hand resizes into view, then a Jump from the same offset follows again", () => {
+  const { node, row, entry, resize, owner } = testViewport();
+  row.dataset.hand = "h";
+  node.querySelectorAll = selector => selector === "[data-hand]" ? [row] : [];
+  row.getBoundingClientRect = () => ({ top: 600 - node.scrollTop, bottom: 680 - node.scrollTop, height: 80 });
+  entry.handPin = { id: "h" };
+  entry.chatPlace = owner.place(entry.handPin);
+  node.clientHeight = 300;
+  resize();
+  assert(node.scrollTop > 300 && node.scrollTop < 700);
+  assert.equal(entry.handPin.top, node.scrollTop);
+  owner.reconcile(owner.sample());
+  assert.equal(entry.chatFollowing, false);
+  owner.move(700);
+  owner.store.latest();
+  resize();
   node.scrollHeight = 1200;
-  watchers.at(-1).fn();
-  assert.equal(node.scrollTop, 1200, "back at the end, the end holds");
-  // Following but not at the end (mid-resize) is never turned off here.
-  node.scrollTop = 0;
-  keepAtEnd(node, () => true, hold);
-  watchers.at(-1).fn();
-  assert.equal(node.scrollTop, 1200, "a follower is kept at the end");
+  resize();
+  assert.equal(node.scrollTop, 900);
 });
 
 test("promptTier keeps ticket.tier ahead of agent.tier for pending switches and falls back to agent.tier then blank default (T-1597)", () => {
@@ -3323,8 +3360,8 @@ test("offline transcript capability persists via KEPT_FEATURES and older hosts k
 });
 
 // ---- the conversation's place (T-1599) ---------------------------------------
-import { anchorsOf, landTail, restoreAnchor } from "./transcript.js";
-import { resizeScroll } from "./viewport.js";
+import { ChatViewport, anchorsOf, landTail, restoreAnchor } from "./transcript.js";
+
 
 test("a burst past one page holds the rows a reader scrolled up is reading, and asks on from the tail's end", () => {
   const row = (at) => ({ at, kind: "reply", text: `r${at}` });
@@ -3373,7 +3410,7 @@ function placeStore({ live = true } = {}) {
   store.entry = { chatFollowing: false, chatUnread: true, chatScroll: 300, chat: { conversation: "a", rows: [], end: 60 } };
   return { store, emits };
 }
-const box = (scrollTop) => ({ scrollTop, scrollHeight: 1000, clientHeight: 400, getClientRects: () => [1] });
+const box = top => ({ top, following: chatFrame({ scrollTop: top }).atLatest });
 
 test("while the connection is checked, a reader scrolled up is never taken to the end by a shorter page", () => {
   const { store } = placeStore({ live: false });
@@ -3418,51 +3455,30 @@ test("the tail held beside a reader becomes the conversation at the end or on Ju
   assert.equal(entry.chatFollowing, true);
 });
 
-test("a box's own resize keeps the lines read at its bottom edge, and that move is not the reader's", (t) => {
+test("one chat observer hears a reader before resize, ignores the delayed event and tracks rows", t => {
   const watchers = [];
   globalThis.ResizeObserver = class {
     constructor(fn) { this.fn = fn; this.seen = new Set(); watchers.push(this); }
-    observe(el) { this.seen.add(el); } unobserve(el) { this.seen.delete(el); } disconnect() { this.seen.clear(); }
+    observe(el) { this.seen.add(el); } unobserve(el) { this.seen.delete(el); }
   };
   t.after(() => delete globalThis.ResizeObserver);
-  let listener;
-  const rows = [{}, {}];
-  const node = { scrollTop: 300, scrollHeight: 1000, clientHeight: 400, children: rows, isConnected: true,
-    getClientRects: () => [1], addEventListener(_, fn) { listener = fn; } };
-  keepAtEnd(node, () => false, () => false);
-  keepAtEnd(node, () => false, () => false);
-  assert.equal(watchers.length, 1, "one observer for the list's life");
-  assert.deepEqual([...watchers[0].seen], [node, ...rows]);
-  // A row added is watched; a row gone is let go.
-  node.children = [rows[1], { added: true }];
-  keepAtEnd(node, () => false, () => false);
-  assert.equal(watchers[0].seen.has(rows[0]), false);
-  assert.equal(watchers[0].seen.has(node.children[1]), true);
-  // The keyboard takes 336 px: the bottom edge (700) stays where it was.
-  node.clientHeight = 64;
+  const { owner, entry, node, row } = testViewport();
+  entry.chatFollowing = true;
+  owner.move(600);
+  owner.observe();
+  owner.observe();
+  assert.equal(watchers.length, 1);
+  assert.deepEqual([...watchers[0].seen], [node, row]);
+  node.scrollTop = 520;
   watchers[0].fn();
-  assert.equal(node.scrollTop, 636);
-  assert.equal(resizeScroll(node), true);
-  listener();
-  assert.equal(resizeScroll(node), false, "forgotten once the scroll is heard");
-  node.clientHeight = 400;
-  watchers[0].fn();
-  assert.equal(node.scrollTop, 300, "the keyboard down: back where it was");
-  listener();
-  // Close to the end, the move stops at the end.
-  node.scrollTop = 620;
-  listener();
-  node.clientHeight = 64;
-  watchers[0].fn();
-  assert.equal(node.scrollTop, 936, "never past the end");
-  // The chat's scroll handler hears the resize's move first: a reader
-  // scrolled up is not taken for one at the end.
-  const { store } = placeStore();
-  store.chatScrolled(node);
-  assert.equal(store.entry.chatFollowing, false);
-  listener();
-  store.chatScrolled(node);
-  assert.equal(store.entry.chatFollowing, true, "the reader's own scroll there is");
+  assert.equal(node.scrollTop, 520);
+  assert.equal(entry.chatFollowing, false);
+  const saved = entry.chatPlace;
+  owner.reconcile(owner.sample());
+  assert.equal(entry.chatPlace, saved);
+  node.children = [{ ...row }];
+  owner.observe();
+  assert.deepEqual([...watchers[0].seen], [node, ...node.children]);
   // A list without a held place (the terminal's screen) is not moved.
   const screen = { scrollTop: 300, scrollHeight: 1000, clientHeight: 400, children: [], getClientRects: () => [1], addEventListener() {} };
   keepAtEnd(screen, () => false);
@@ -3484,51 +3500,112 @@ test("a render keeps the first row in view still drawn where it stood, the pinne
   el.base = 500;
   node.children = [{ dataset: {}, getBoundingClientRect: () => ({ top: -900, bottom: -880 }) },
     el("a", -100), el("b", -30), el("c", 60, 50, "h1"), el("d", 500)];
+  const owner = new ChatViewport(node);
   const anchors = anchorsOf(node, "h1");
   assert.deepEqual(anchors.map((a) => [a.key, a.edge]), [["c", -340], ["b", -430], ["c", -340]], "against the bottom edge");
   assert.equal(anchors[0].pin, true);
   // Rows put above move everything down by 120: the box follows them.
   el.shift = 120;
-  assert.deepEqual(restoreAnchor(node, anchors), { anchor: anchors[0], short: false });
+  assert.deepEqual(restoreAnchor(owner, anchors, 400), { anchor: anchors[0], short: false });
   assert.equal(node.scrollTop, 620);
   // The pinned row gone, the next one stands in.
   node.children = node.children.filter((c) => c.dataset.rowKey !== "c");
   el.shift = 200;
-  assert.equal(restoreAnchor(node, anchors).anchor.key, "b");
+  assert.equal(restoreAnchor(owner, anchors, 400).anchor.key, "b");
   assert.equal(node.scrollTop, 700);
-  assert.equal(restoreAnchor(node, [{ key: "gone", edge: 0 }]), null);
+  assert.equal(restoreAnchor(owner, [{ key: "gone", edge: 0 }], 400), null);
   // A box that cannot scroll that far says so.
   const clamp = Object.getOwnPropertyDescriptor(node, "scrollTop");
   Object.defineProperty(node, "scrollTop", { get: () => clamp.value, set: (v) => (clamp.value = Math.min(v, 750)) });
   el.shift = 300;
-  assert.deepEqual(restoreAnchor(node, anchors).short, true);
+  assert.deepEqual(restoreAnchor(owner, anchors, 400).short, true);
   assert.equal(node.scrollTop, 750);
 });
 
-test("a list that holds places and does not follow is never the end, whatever its box did since (T-1599 review B1)", (t) => {
-  const watchers = [];
-  globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; watchers.push(this); } observe() {} unobserve() {} disconnect() {} };
-  t.after(() => delete globalThis.ResizeObserver);
-  const node = { scrollTop: 600, scrollHeight: 1000, clientHeight: 400, children: [], isConnected: true,
-    getClientRects: () => [1], addEventListener() {} };
-  let following = true;
-  const hold = () => false;
-  keepAtEnd(node, () => following, hold);
-  // Hidden (the phone's Back), then shown for a reader who is scrolled up.
+test("screen position holds across chrome changes, bottom edge across a keyboard resize", t => {
+  globalThis.visualViewport = { height: 844, offsetTop: 0 };
+  t.after(() => delete globalThis.visualViewport);
+  const { node, entry, resize, owner } = testViewport();
   node.clientHeight = 0;
-  watchers[0].fn();
-  keepAtEnd(node, () => following, hold);
-  following = false;
-  node.clientHeight = 400;
-  node.scrollTop = 200;
-  keepAtEnd(node, () => following, hold);
-  watchers[0].fn();
-  assert.equal(node.scrollTop, 200, "not taken to the end");
-  // Another ticket's taller head in the same box: the same.
+  resize();
   node.clientHeight = 360;
-  keepAtEnd(node, () => following, hold);
-  watchers[0].fn();
-  assert.equal(node.scrollTop, 200);
+  node.scrollTop = 0;
+  owner.layout(null, { reopen: true });
+  assert.equal(node.scrollTop, 300, "still off the end after hiding and reopening");
+  node.y = 22;
+  node.clientHeight -= 22;
+  resize();
+  assert.equal(node.scrollTop, 322, "the header grew");
+  node.clientHeight -= 40;
+  resize();
+  assert.equal(node.scrollTop, 322, "the hand bar appeared");
+  visualViewport.height -= 220;
+  node.clientHeight -= 220;
+  resize();
+  assert.equal(node.scrollTop, 542);
+  visualViewport.height += 220;
+  node.clientHeight += 220;
+  resize();
+  assert.equal(node.scrollTop, 322);
+  assert.equal(entry.chatFollowing, false);
+});
+
+test("WebKit reports an intermediate keyboard clamp before resize, inside the final range", t => {
+  globalThis.visualViewport = { height: 844, offsetTop: 0 };
+  t.after(() => delete globalThis.visualViewport);
+  const { node, resize, owner, entry } = testViewport();
+  visualViewport.height -= 220;
+  node.clientHeight -= 220;
+  resize();
+  assert.equal(node.scrollTop, 520);
+  visualViewport.height += 220;
+  node.clientHeight += 220;
+  node.scrollTop = 480;
+  owner.reconcile(owner.sample());
+  resize();
+  assert.equal(node.scrollTop, 300);
+  assert.equal(entry.chatFollowing, false);
+  owner.gesture = owner.released = true;
+  visualViewport.height -= 220;
+  node.clientHeight -= 220;
+  node.scrollTop = 260;
+  resize();
+  assert.equal(node.scrollTop, 260, "a simultaneous gesture still counts");
+});
+
+test("dismissal restores the reader even if the keyboard left only unkeyed live words in view", t => {
+  globalThis.visualViewport = { height: 844, offsetTop: 0 };
+  t.after(() => delete globalThis.visualViewport);
+  const { node, row, resize, owner, entry } = testViewport();
+  row.getBoundingClientRect = () => ({ top: -node.scrollTop, bottom: 420 - node.scrollTop });
+  node.children.push({ dataset: {}, getBoundingClientRect: () => ({ top: 420 - node.scrollTop, bottom: 1000 - node.scrollTop }) });
+  entry.chatPlace = owner.place();
+  visualViewport.height -= 220;
+  node.clientHeight -= 220;
+  resize();
+  assert.equal(node.scrollTop, 520);
+  assert.equal(anchorsOf(node), undefined);
+  visualViewport.height += 220;
+  node.clientHeight += 220;
+  resize();
+  assert.equal(node.scrollTop, 300);
+});
+
+test("only the pre-diff scroll counts when replacing rows temporarily clamps the browser", () => {
+  const { node, entry, owner } = testViewport();
+  entry.chatFollowing = true;
+  owner.move(600);
+  const before = owner.sample();
+  node.scrollTop = 0;
+  node.scrollHeight = 1400;
+  owner.layout(before);
+  assert.equal(node.scrollTop, 1000);
+  node.scrollTop -= 80;
+  const moved = owner.sample();
+  node.scrollTop = 0;
+  owner.layout(moved);
+  assert.equal(node.scrollTop, 920);
+  assert.equal(entry.chatFollowing, false);
 });
 
 test("the rows in view are found past a hidden box among them (T-1599 review B2)", () => {
@@ -3567,11 +3644,11 @@ test("a prompt sent and a line said while a tail is held are placed after that t
 test("a scroll to the end of a short held part swaps the tail in and asks for no earlier page (T-1599 review N1)", () => {
   const { store, emits } = placeStore();
   store.entry.chatPendingTail = { conversation: "a", rows: [], end: 910, floor: 900 };
-  store.chatScrolled({ scrollTop: 100, scrollHeight: 500, clientHeight: 400, getClientRects: () => [1] });
+  store.chatScrolled({ top: 100, following: true });
   assert.equal(store.entry.chatFollowing, true);
   assert.equal(store.entry.chatPendingTail, undefined);
   assert.ok(!emits.includes("older"));
-  store.chatScrolled({ scrollTop: 50, scrollHeight: 900, clientHeight: 400, getClientRects: () => [1] });
+  store.chatScrolled({ top: 50, following: false });
   assert.ok(emits.includes("older"), "off the end, near the top, it does");
 });
 
@@ -4507,6 +4584,25 @@ for (const result of ["submitted", "queued", "unknown", "rejected", "lost", "edi
     }
   });
 }
+
+test("only a different conversation resets a reader to following the tail", t => {
+  const { store } = twoAwake(t);
+  store.board.selected = "u1";
+  store.sync();
+  const entry = store.entry;
+  entry.chat = { conversation: "a", end: 50, rows: [] };
+  entry.chatFollowing = false;
+  entry.chatPlace = { key: "a" };
+  const arrive = conversation => store.onReply({ result: "transcript", conversation, from: 50, end: 60,
+    rows: [{ at: 50, kind: "reply", text: "Here" }] }, { body: { op: "transcript", after: 50 }, context: entry.key });
+  arrive("a");
+  assert.equal(entry.chatFollowing, false);
+  assert.equal(entry.chatUnread, true);
+  arrive("b");
+  assert.equal(entry.chatFollowing, true);
+  assert.equal(entry.chatUnread, false);
+  assert.equal(entry.chatPlace, undefined);
+});
 
 test("a pictured prompt lands on the uploaded link sent to the agent", async t => {
   const { store, base } = twoAwake(t);

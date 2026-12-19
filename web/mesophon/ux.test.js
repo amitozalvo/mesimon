@@ -558,7 +558,7 @@ function fixture() {
           if (request.op === "transcript") {
             state.transcriptAsks.push(request);
             const reply = () => answer(state.transcriptPage(request));
-            if (state.transcriptHold) state.heldTranscript.push(reply);
+            if (state.transcriptHold || (state.holdOlder && request.before != null)) state.heldTranscript.push(reply);
             else reply();
           }
           if (request.op === "prompt") {
@@ -4555,6 +4555,23 @@ async function scrollFlow(browser, engineName, size, viewport) {
   await context.addInitScript(() => {
     window.fixture.features.push("transcript");
     localStorage.setItem("mesophon-view", "chat");
+    // Deliver the actual chat observer callbacks synchronously, before the
+    // engine can deliver a queued scroll (the WebKit ordering under load).
+    const observers = new Map();
+    window.ResizeObserver = class extends ResizeObserver {
+      constructor(callback) { super(callback); this.callback = callback; }
+      observe(el, options) {
+        if (el.id === "chat") observers.set(this, el);
+        super.observe(el, options);
+      }
+      unobserve(el) { if (observers.get(this) === el) observers.delete(this); super.unobserve(el); }
+      disconnect() { observers.delete(this); super.disconnect(); }
+    };
+    window.resizeChat = node => {
+      const active = [...observers].filter(([, el]) => el === node);
+      for (const [observer] of active) observer.callback([{ target: node }], observer);
+      return active.length;
+    };
     // The visual viewport, so a keyboard can take its height (T-700).
     class Visual extends EventTarget {
       constructor() {
@@ -4622,6 +4639,16 @@ async function scrollFlow(browser, engineName, size, viewport) {
     assert(await chat.evaluate((n) => n.scrollHeight - n.clientHeight - n.scrollTop < 24), "opened at the end");
     // Every row the reader can be reading carries its key.
     assert.equal(await chat.evaluate((n) => [...n.querySelectorAll(":scope > .chat-rows > .chat-row:not(.chat-live, .chat-doing, .chat-thought-live)")].filter((el) => !el.dataset.rowKey).length), 0);
+
+    const race = await chat.evaluate(n => {
+      n.scrollTop = n.scrollHeight - n.clientHeight - 80;
+      const count = resizeChat(n);
+      return { count, gap: n.scrollHeight - n.clientHeight - n.scrollTop };
+    });
+    assert(race.count > 0);
+    near(race.gap, 80, "resize before the scroll event keeps the reader");
+    await page.locator("#latest").click();
+    await until(page, () => document.querySelector("#latest").hidden);
 
     // S0 (T-1869): a render between the reader's scroll and its scroll
     // event (WebKit hears a scroll at the next frame; a busy page renders
@@ -4763,6 +4790,33 @@ async function scrollFlow(browser, engineName, size, viewport) {
       near(await where(), s5, "back from Details");
       assert(await page.locator("#latest").isVisible());
     }
+    if (size === "phone") {
+      // At the first row the keyboard closing cannot preserve the old
+      // bottom edge. An earlier page must restore the settled top instead.
+      await page.evaluate(() => { fixture.holdOlder = true; visualViewport.keyboard(220); });
+      await frames();
+      await chat.evaluate(n => { n.scrollTop = 0; });
+      await until(page, () => fixture.heldTranscript.length > 0);
+      await page.evaluate(() => visualViewport.keyboard(0));
+      await frames();
+      const atTop = await mark();
+      await page.evaluate(() => {
+        fixture.holdOlder = false;
+        fixture.releaseTranscript();
+      });
+      await until(page, () => document.querySelector("#chat").scrollTop > 0);
+      await frames();
+      near(await where(), atTop, "prepend after keyboard dismissal at zero");
+      const beforeSend = await mark();
+      await page.evaluate(() => { fixture.disposition = "queued"; });
+      await page.locator("#prompt").fill("one\ntwo\nthree");
+      await frames();
+      assert.equal(await where(), beforeSend, "prompt wraps below the reader");
+      await page.locator("#send").click();
+      await page.locator("#queued-row").waitFor();
+      await frames();
+      assert.equal(await where(), beforeSend, "Send clears the prompt and queues without moving a row");
+    }
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the reader's place through a check, folds, a burst, the keyboard${tabbed ? " and a tab" : ""} passed`);
   } catch (error) {
@@ -4841,21 +4895,23 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await frames();
 
     if (size === "phone") {
-      // No thought to hold the step open. Read from the top so the shorter
-      // idle composer can give Chat more room without moving the reader.
-      await agent({ doing: "Run the whole suite" });
-      await waitForStep(page, "Run the whole suite");
-      await chat.evaluate(n => { n.scrollTop = 0; });
-      await page.locator("#latest").waitFor();
-      const layout = () => chat.evaluate(n => ({
-        height: n.scrollHeight,
-        tops: [...n.querySelectorAll("[data-row-key]")].map(row => row.getBoundingClientRect().top),
-      }));
-      const working = await layout();
-      await agent({ state: "idle", doing: undefined });
-      await waitForStep(page, "Idle");
-      await frames();
-      assert.deepEqual(await layout(), working, "ending a turn without a thought keeps the transcript height and row tops");
+      // The top clamp (T-1947), then away from it so a shift with the
+      // mascot row is visible in both directions.
+      for (const offset of [0, 250]) {
+        await agent({ state: "working", doing: "Run the whole suite" });
+        await waitForStep(page, "Run the whole suite");
+        await chat.evaluate((n, offset) => { n.scrollTop = offset; }, offset);
+        await page.locator("#latest").waitFor();
+        const layout = () => chat.evaluate(n => ({
+          height: n.scrollHeight,
+          tops: [...n.querySelectorAll("[data-row-key]")].map(row => row.getBoundingClientRect().top),
+        }));
+        const working = await layout();
+        await agent({ state: "idle", doing: undefined });
+        await waitForStep(page, "Idle");
+        await frames();
+        assert.deepEqual(await layout(), working, "ending a turn without a thought keeps the transcript height and row tops");
+      }
       await page.locator("#latest").click();
       await agent({ state: "working", doing: "Read live.rs", since: Date.now() });
       await waitForStep(page, "Read live.rs");
@@ -5050,6 +5106,16 @@ async function arriveFlow(browser, engineName, size, viewport) {
       });
       const lane = chat.locator('[data-hand="lane"]');
       await lane.getByRole("button", { name: "Answer", exact: true }).click();
+      const options = lane.locator(".decision-radios");
+      await options.waitFor();
+      await frames();
+      const choicesTop = (await options.boundingBox()).y;
+      await agent({ live: "While choosing. ".repeat(80) });
+      await chat.locator(".chat-live").waitFor();
+      await frames();
+      assert.equal((await options.boundingBox()).y, choicesTop, "arriving text leaves the unchosen options in view");
+      await agent({ live: undefined });
+      await chat.locator(".chat-live").waitFor({ state: "detached" });
       await lane.getByRole("radio", { name: "QA", exact: true }).check();
       const note = lane.getByRole("textbox", { name: "Optional note" });
       const keyboard = height => page.evaluate(height => {
@@ -5071,6 +5137,37 @@ async function arriveFlow(browser, engineName, size, viewport) {
       await checkStep(true);
       await keyboard(viewport.height);
       await checkStep(false);
+      const radio = lane.getByRole("radio", { name: "QA", exact: true });
+      await radio.focus();
+      await frames();
+      const radioTop = (await radio.boundingBox()).y;
+      const outerTop = () => page.locator(".pane-transcript .detail-scroll").evaluate(n => n.scrollTop);
+      const outer = await outerTop();
+      await page.evaluate(() => {
+        fixture.transcript.push(...Array.from({ length: 12 }, (_, i) => ({
+          at: 20 + i * 10, ms: Date.now(), kind: "reply", text: "Waiting reply " + i + ". " + "words ".repeat(28),
+        })));
+        fixture.update();
+      });
+      await until(page, () => document.querySelector("#latest span").textContent.startsWith("New words"));
+      await frames();
+      assert.equal((await radio.boundingBox()).y, radioTop, "words wait while the radio stays focused");
+      await page.locator("#latest").click();
+      await until(page, () => document.querySelector("#chat").textContent.includes("Waiting reply 11"));
+      await frames();
+      assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop < 2), "one Jump reaches the tail");
+      await push([{ kind: "reply", text: "After the jump" }]);
+      await until(page, () => document.querySelector("#chat").textContent.includes("After the jump"));
+      await frames();
+      assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop < 2), "a later render cannot bounce to the editor");
+      assert.equal(await outerTop(), outer, "Jump did not move the outer pane");
+      await agent({ live: "Writing more. ".repeat(70) + " `tail`" });
+      await chat.locator(".chat-live code").click();
+      await agent({ live: undefined });
+      await push([{ kind: "reply", text: "Final after copy. " + "words ".repeat(120) }]);
+      await until(page, () => document.querySelector("#chat").textContent.includes("Final after copy."));
+      await frames();
+      assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop < 2), "copying at the end does not interrupt following");
     }
     assert.equal(await page.evaluate(() => window.violations.length), 0, "no CSP report");
     assert.deepEqual(errors, []);
@@ -11339,8 +11436,36 @@ async function handsFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(200);
     assert.equal(await bar.count(), 0);
     const baseline = await composerTop();
+    const watched = page.locator("#chat .chat-row").filter({ hasText: "Reply 35:" }).first();
+    const screenY = async () => watched.evaluate(async row => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return row.getBoundingClientRect().top;
+    });
+    let reading;
+    if (size === "phone") {
+      await watched.evaluate(row => {
+        const chat = row.closest("#chat");
+        chat.scrollTop += row.getBoundingClientRect().top - chat.getBoundingClientRect().top - 10;
+      });
+      await page.locator("#latest").waitFor();
+      reading = await screenY();
+      assert(reading > 0 && reading < viewport.height);
+    }
     await page.evaluate(threeHands);
     await bar.waitFor();
+    if (size === "phone") {
+      const withHands = await screenY();
+      // New rows above the reader have fractional heights, scrollTop rounds.
+      assert(Math.abs(withHands - reading) <= 0.5, "the first hand bar leaves the row still");
+      reading = withHands;
+      const field = page.locator("#prompt");
+      const initial = (await field.boundingBox()).height;
+      await field.fill("one\ntwo\nthree");
+      assert((await field.boundingBox()).height > initial);
+      assert.equal(await screenY(), reading, "wrapping the prompt leaves the row still");
+      await field.fill("");
+      assert.equal(await screenY(), reading, "clearing the prompt leaves the row still");
+    }
     assert.match(await main.textContent(), /3\/3\s*Ship it\?/, "the newest hand first");
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-hands-bar.png`) });
     assert(await page.locator("#hand-newer").isDisabled());
