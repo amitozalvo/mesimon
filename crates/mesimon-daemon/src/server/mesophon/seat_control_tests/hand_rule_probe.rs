@@ -483,7 +483,8 @@ impl Probe {
         self.setup();
         self.lay_board(p.seat, p.agent, p.crowned, p.viewer, p.held);
         let setup = self.setup.as_ref().unwrap();
-        let author = if p.seat == Seat::Away && !p.agent { self.stranger } else { self.asker };
+        let unknown = p.seat == Seat::Sibling || p.seat == Seat::Away && !p.agent;
+        let author = if unknown { self.stranger } else { self.asker };
         let conversation = match (p.conversation, p.same) {
             (false, _) => "",
             (true, true) => self.now.as_str(),
@@ -1103,4 +1104,93 @@ fn the_client_is_told_a_hand_ticket_this_computer_does_not_hold() {
     p.lay(&Facts { held: false, ..an_ask(Kind::Question, "open") });
     assert!(told(&p).remote_runs.is_empty(), "no run names the ticket");
     assert_eq!(told(&p).hands_elsewhere, vec![p.ticket.to_string()]);
+}
+
+/// The desk's confirmed Resend of the words `previous` sent, and the hand after it.
+fn resent(p: &mut Probe, previous: Uuid) -> (Response, OpenHand) {
+    let resend = Command::ResendHandAnswers {
+        ticket: p.ticket,
+        operation: Uuid::new_v4(),
+        previous_operation: previous,
+        accept_duplicate: true,
+    };
+    let said = p.local(resend);
+    (said, p.b.d.board.ticket(p.ticket).unwrap().open_hands[0].clone())
+}
+
+fn refused(r: &Response, words: &str) -> bool {
+    matches!(r, Response::Err { message } if message == words)
+}
+
+// T-1952, the cold review of the desk's Resend on the rule: an Apply's own
+// answer to the crown, its delivery cut mid-send, goes again to the address
+// it was saved with, and the setup change is not made twice.
+#[test]
+fn the_desk_resends_a_finished_proposals_outcome_to_its_saved_destination() {
+    let mut p = Probe::new();
+    p.setup();
+    let ticket = p.ticket;
+    let applied = p.b.d.board.ticket(ticket).unwrap().open_hands[0].clone();
+    let sent = applied.responses.last().unwrap().clone();
+    assert_eq!((applied.status.as_str(), sent.kind.as_str()), ("queued", "applied"));
+    assert!(sent.recipient.is_some());
+    let mut cut = serde_json::to_value(&applied).unwrap();
+    cut["status"] = "sending".into();
+    p.b.d.board.ticket_mut(ticket).unwrap().open_hands[0] = serde_json::from_value(cut).unwrap();
+    p.b.d.recover_answers();
+    let laid = (std::fs::read(p.body_path()).unwrap(), p.b.d.paths.board_crown_file());
+    let doc = std::fs::read(&laid.1).unwrap();
+
+    // The neighbour: the crown parked, there is no pane to send it to.
+    p.b.d.board.sessions[0].state = SessionState::Sleeping;
+    let (said, hand) = resent(&mut p, sent.operation);
+    assert!(
+        refused(&said, "resend requires duplicate confirmation and the original asker"),
+        "{said:?}"
+    );
+    assert_eq!(hand.status.as_str(), "delivery_unknown");
+
+    p.b.d.board.sessions[0] = p.seat.clone();
+    let (said, hand) = resent(&mut p, sent.operation);
+    assert!(matches!(said, Response::HandReceipt { .. }), "{said:?}");
+    let again = hand.responses.last().unwrap();
+    assert_eq!((hand.status.as_str(), again.kind.as_str()), ("queued", "applied"));
+    assert_eq!(again.recipient, sent.recipient);
+    assert_ne!(again.operation, sent.operation);
+    assert_eq!(std::fs::read(p.body_path()).unwrap(), laid.0, "the body was written again");
+    assert_eq!(std::fs::read(&laid.1).unwrap(), doc, "the setup change was made again");
+}
+
+// The same review: a question to a crown another of the person's computers
+// runs waits in the hands for that computer, as its first send did. One a
+// phone sent goes back through the computer that took it.
+#[test]
+fn the_desk_resends_a_question_for_the_sibling_computer_that_holds_the_ticket() {
+    let mut p = Probe::new();
+    let there = Proposal {
+        sent: Sent::Other,
+        held: false,
+        seat: Seat::Sibling,
+        agent: false,
+        same: false,
+        ..a_proposal("delivery_unknown", Said::Clarify, Body::Clean)
+    };
+    let previous = p.operation;
+
+    let laid = p.lay_proposal(&Proposal { phoned: true, ..there.clone() });
+    let (said, hand) = resent(&mut p, previous);
+    assert!(
+        refused(&said, "resend requires duplicate confirmation and the original asker"),
+        "{said:?}"
+    );
+    assert_eq!((hand.status.as_str(), hand.responses.len()), ("delivery_unknown", 1));
+    assert!(laid.responses[0].paired.is_some());
+
+    let laid = p.lay_proposal(&there);
+    let (said, hand) = resent(&mut p, previous);
+    assert!(matches!(said, Response::HandReceipt { .. }), "{said:?}");
+    let again = hand.responses.last().unwrap();
+    assert_eq!((hand.status.as_str(), again.kind.as_str()), ("queued", "clarify"));
+    assert_eq!(again.recipient, laid.responses[0].recipient);
+    assert!(again.recipient.is_some() && again.paired.is_none());
 }

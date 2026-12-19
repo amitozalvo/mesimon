@@ -103,9 +103,9 @@ pub fn held_back(status: &HandStatus, said: Said) -> Option<Why> {
 pub struct Proposal {
     pub status: HandStatus,
     pub said: Said,
-    /// Where the person's question was addressed: the one the crown has
-    /// while the hand waits on it, else the last. `Nowhere` unless a
-    /// question is the last word.
+    /// Where the last word was addressed. Of the person's question, the
+    /// one the crown has while the hand waits on it, else the last; of an
+    /// outcome, the address its answer to the crown was saved with.
     pub sent: Sent,
     pub body: Body,
     pub conversation: bool,
@@ -115,14 +115,14 @@ pub struct Proposal {
     pub held: bool,
     /// The ticket wears the crown.
     pub crowned: bool,
-    /// The proposing session, as an ask's: never `Sibling`, since a
-    /// proposal's answer is typed on the computer that holds its body.
+    /// The proposing session, as an ask's. On a `Sibling` nothing is
+    /// typed here but a question sent again for that computer.
     pub seat: Seat,
     /// The ticket's agent proposed it, its conversation known here or not.
     pub agent: bool,
     pub same: bool,
-    /// The undelivered question came from a paired phone. False where none
-    /// is undelivered.
+    /// The undelivered last word came from a paired phone. False where
+    /// none is undelivered.
     pub phoned: bool,
 }
 
@@ -193,18 +193,24 @@ impl Proposal {
             }
             return self.dismissible().then_some(Why::Decided);
         }
-        // A question alone is sent again with its body quoted.
-        if self.said != Said::Clarify || self.sent == Sent::Nowhere || self.alone && !self.awaited()
-        {
+        // A question alone is sent again with its body quoted. An outcome
+        // goes again as it was saved: its words, to its address.
+        let question = self.said == Said::Clarify;
+        if self.sent == Sent::Nowhere || question && self.alone && !self.awaited() {
             return Some(Why::Unsent);
         }
-        if self.sent == Sent::Moved && !self.crown() {
-            return Some(Why::Moved);
-        }
-        // A question that left the proposing conversation goes only to a crown.
-        let astray = self.conversation && !self.same && !self.crowned;
-        if self.seat != Seat::Pane || self.sent == Sent::Other || astray {
-            return Some(Why::NoAsker);
+        // The desk's own words for a crown another of the person's
+        // computers runs wait in the hands for that computer.
+        let remote = self.seat == Seat::Sibling && !self.phoned;
+        if !remote {
+            if self.sent == Sent::Moved && !self.crown() {
+                return Some(Why::Moved);
+            }
+            // A question that left the proposing conversation goes only to a crown.
+            let astray = question && self.conversation && !self.same && !self.crowned;
+            if self.seat != Seat::Pane || self.sent == Sent::Other || astray {
+                return Some(Why::NoAsker);
+            }
         }
         (self.status != HandStatus::DeliveryUnknown).then_some(Why::Changed)
     }

@@ -187,7 +187,7 @@ pub mod change {
 }
 
 /// The seats a proposal's hand is gathered with.
-const SEATS: [Seat; 4] = [Seat::Away, Seat::Idle, Seat::Parked, Seat::Pane];
+const SEATS: [Seat; 5] = [Seat::Away, Seat::Idle, Seat::Parked, Seat::Pane, Seat::Sibling];
 
 /// The space of every proposed setup change.
 pub fn proposals() -> Space {
@@ -261,7 +261,7 @@ pub fn proposal_cell(p: &Proposal) -> Cell {
         p.viewer.into(),
         p.held.into(),
         p.crowned.into(),
-        SEATS.iter().position(|s| *s == p.seat).expect("a proposal has no sibling seat") as u8,
+        SEATS.iter().position(|s| *s == p.seat).expect("a seat of the proposals' space") as u8,
         p.agent.into(),
         p.same.into(),
         p.phoned.into(),
@@ -270,22 +270,27 @@ pub fn proposal_cell(p: &Proposal) -> Cell {
 
 fn coherent_proposal(p: &Proposal) -> bool {
     let seated = matches!(p.seat, Seat::Parked | Seat::Pane);
+    let known = seated || p.seat == Seat::Idle;
     let undelivered = matches!(
         p.status,
         HandStatus::UnsafeInput | HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable
-    ) && p.said == Said::Clarify;
+    );
     let open =
         matches!(p.body, Body::ForeignPartial | Body::StalePartial | Body::Clean | Body::Partial);
     let ended = matches!(p.body, Body::Decided | Body::Applied);
-    // Gathered only where they are read: a question's address and its batch.
-    (p.said == Said::Clarify || p.sent == Sent::Nowhere)
-        && (p.alone || undelivered)
-        && (!p.phoned || undelivered)
-        && (p.seat != Seat::Away || !p.same && !matches!(p.sent, Sent::Current | Sent::Moved))
+    // Words go somewhere; with none there is no address to compare.
+    (p.said != Said::None || p.sent == Sent::Nowhere)
+        // Gathered only where they are read: a question's batch, and words
+        // a phone sent that did not arrive.
+        && (p.alone || undelivered && p.said == Said::Clarify)
+        && (!p.phoned || undelivered && p.said != Said::None)
+        && (known || !p.same && !matches!(p.sent, Sent::Current | Sent::Moved))
         && (p.conversation || !p.same)
         // The ticket's agent with a conversation known here is seated; one
         // with none is away, as a stranger is.
         && (p.agent == seated || p.seat == Seat::Away)
+        // A sibling's run is a ticket held there, found by its conversation.
+        && (p.seat != Seat::Sibling || !p.held && p.conversation)
         && (!p.viewer || p.held)
         // A body awaits an answer only while the hand does, and ends only
         // once the hand has.
@@ -586,12 +591,18 @@ mod tests {
         };
         let was = space.expand(&space.parse(&read("HAND_RULE_WAS")));
         let is = space.expand(&space.parse(&read("HAND_RULE_IS")));
-        assert_eq!(was.len(), is.len(), "the two files cover different cells");
-        for (cell, before) in &was {
-            for line in space.differences(before, &is[cell]) {
-                println!("{line}\t{}", space.words(cell));
+        // A file written before the space grew has no row for the new cells.
+        for (cell, after) in &is {
+            match was.get(cell) {
+                Some(before) => {
+                    for line in space.differences(before, after) {
+                        println!("{line}\t{}", space.words(cell));
+                    }
+                }
+                None => println!("new\t{}", space.words(cell)),
             }
         }
+        assert!(was.keys().all(|cell| is.contains_key(cell)), "a cell was dropped");
     }
 
     /// Names where a surface and its writer part: every cell of

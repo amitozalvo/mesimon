@@ -66408,6 +66408,42 @@ walk.
 Dismiss still run the client's own predicates, of which Lower and ask-again read the rule),
 and whatever the person decides of the board's rows.
 
+### Slice 4, fifth part · the desk's Resend of an outcome, and for a sibling (2026-12-20)
+
+The cold review of the third part held it on two regressions of the desk's Resend, both in
+states the tables did not lay, both gone with the gate taken out of `delivery.rs`:
+
+- **A finished proposal's outcome** (Apply, Reject, Undo: an addressed answer to the crown)
+  at `delivery_unknown` was refused as "previous operation unavailable". The rule read an
+  address only of a question. `Proposal.sent` is now the last word's address whatever the
+  word, and `desk_refusal` asks for a quoted body, and minds a conversation left, of a
+  question alone. The resend copies the saved answer to its saved address; nothing is
+  applied again.
+- **A question for a crown another computer runs** was refused for want of the original
+  asker. `rule::read` gave a proposal no `Sibling` seat; it does now, and `desk_refusal`
+  lets the desk's own words wait for that computer, words a phone sent excepted, as an
+  ask's do. `phoned` is read of any undelivered last word.
+
+`delivery.rs` is unchanged: the gate was right to ask the rule, and the rule lacked the
+facts. The proposals space grew from 90,468 cells to 186,480 (an outcome's address in
+every status, the sibling seat), probed whole. No cell the table held changed;
+`board.admit` has Resend in 696 of the new ones (624 an outcome whose crown has its pane
+here, 72 on a sibling). Checked against the writer before the gate: with `3bbbf251`'s
+`delivery.rs` in place the probe writes the same file byte for byte, and the desk's
+344,143 refusals read word for word the same.
+
+Two writer tests, each failing on `d3da1a2c` past its neighbour and passing here:
+`the_desk_resends_a_finished_proposals_outcome_to_its_saved_destination` (a real Apply,
+cut mid-send and recovered; neighbour: the crown parked) and
+`the_desk_resends_a_question_for_the_sibling_computer_that_holds_the_ticket` (neighbour:
+the same question sent by a phone).
+
+**Refuted:** *a state the probe does not lay may be left to the mechanics under the gate.*
+The gate answers first, so a fact the rule cannot read is a refusal. One such state is
+still unlaid: words addressed to a session this board does not know, on a hand whose own
+author it does, on a ticket a sibling runs. The mechanics would hold them for the sibling;
+the rule reads the author's seat.
+
 ## `]` on a focused hand leaves it at the latest (T-1963, 2026-12-19, "it acts like a } moving a few lines down, i wanted it to act like ], go to the bottom")
 
 - **What T-1919 got wrong.** It read "just like { } on it" as "the same move as `}`". The person

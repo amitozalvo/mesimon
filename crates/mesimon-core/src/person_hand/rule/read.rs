@@ -36,9 +36,8 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
     });
     let seat = match (&here, seated) {
         (None, _) => {
-            // A proposal's answer is typed where its body is: no sibling.
             let unknown = author.is_some_and(|id| board.session(id).is_none());
-            if kind.is_some() && unknown && !h.conversation.is_empty() && desk.sibling {
+            if unknown && !h.conversation.is_empty() && desk.sibling {
                 Seat::Sibling
             } else {
                 Seat::Away
@@ -70,9 +69,9 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
     let same = here.as_ref().is_some_and(|now| now.conversation == h.conversation);
     let Some(kind) = kind else {
         let said = Said::of(h);
-        // A question's address is read where a question is the last
-        // word: the one the crown has while the hand waits, else the last.
-        let asked = h.current_response().filter(|_| said == Said::Clarify);
+        // A question's address is the one the crown has while the hand
+        // waits, else the last; an outcome's is its own.
+        let asked = if said == Said::Clarify { h.current_response() } else { last };
         return Hand::Change(Proposal {
             status: h.status.clone(),
             said,
@@ -86,7 +85,7 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
             seat,
             agent: seated.is_some(),
             same,
-            phoned: phoned(last.filter(|_| said == Said::Clarify)),
+            phoned: phoned(last),
         });
     };
     let not_sent = |r: &HandResponse| {
