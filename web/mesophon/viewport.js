@@ -45,6 +45,71 @@ export function followViewport(win = window, root = win.document.documentElement
   apply();
 }
 
+// All rectangles are in client coordinates. The pane ends above the mascot
+// and composer. Flex layout normally already excludes both them and the
+// keyboard, so intersect the three edges instead of subtracting heights.
+export const FADE_PX = 72;
+export function chatGeometry({
+  box, outerBottom = Infinity, visualBottom = Infinity, screenHeight,
+  scrollHeight, clientHeight, scrollTop, pending = false, awayReader = false,
+  editor, pill, handControls = [],
+}) {
+  const usableBottom = Math.min(box.bottom, outerBottom, visualBottom);
+  const usableHeight = Math.max(0, usableBottom - box.top);
+  // Clipping doesn't extend the browser's scroll range. In particular,
+  // rubber-band offsets at either end don't change what can be reached.
+  const max = Math.max(0, scrollHeight - clientHeight);
+  const top = Math.max(0, Math.min(max, scrollTop));
+  const remaining = max - top;
+  const atLatest = remaining < 24;
+  const more = remaining > 2 || pending || awayReader;
+
+  let editorDelta = 0, noteMaxHeight;
+  if (editor) {
+    const { hand, question, controls, editorFoot, noteOffsetHeight } = editor;
+    // Jump and the fade take no room. A change of label must never move
+    // Send under a finger. Allow for the count and Close below the note.
+    if (noteOffsetHeight != null) {
+      const room = usableHeight - (editorFoot - controls.top - noteOffsetHeight) - 8;
+      noteMaxHeight = Math.max(44, Math.floor(Math.min(screenHeight / 2, room)));
+    }
+    let { top: start, bottom: end } = hand;
+    // Only on the transition that hides the composer (T-1947).
+    if (editor.stepBottom > end && editor.stepBottom - start <= usableHeight) end = editor.stepBottom;
+    if (end - start > usableHeight) {
+      end = editorFoot - controls.top <= usableHeight ? editorFoot : controls.bottom;
+      start = end - question.top <= usableHeight ? question.top : controls.top;
+    }
+    // Even the controls can exceed a short screen. Keep their action end
+    // visible, including when the top is already above the viewport.
+    if (end - start > usableHeight || end > usableBottom) editorDelta = Math.ceil(end - usableBottom);
+    else if (start < box.top) editorDelta = Math.floor(start - box.top);
+  }
+
+  const bandTop = Math.max(box.top, usableBottom - FADE_PX), slop = 4;
+  let underPill = false, inBand = false;
+  if (more && usableHeight > 0) for (const r of handControls) {
+    if (r.right <= r.left || r.bottom <= r.top || r.bottom <= box.top || r.top >= usableBottom) continue;
+    if (r.right > box.left && r.left < box.right && r.bottom > bandTop) inBand = true;
+    if (pill && r.right > pill.left - slop && r.left < pill.right + slop &&
+        r.bottom > pill.top - slop && r.top < pill.bottom + slop) underPill = true;
+    if (inBand && (underPill || !pill)) break;
+  }
+  return { usableBottom, usableHeight, max, top, remaining, atLatest, more,
+    editorDelta, noteMaxHeight, underPill, inBand };
+}
+
+// Observe before a render diff, at resize entry or on scroll. A placement
+// commits its actual readback immediately, even when no event will fire.
+// A native caret move also sets the baseline without changing reader intent.
+export function chatScrollStep(previous, { top, max, atLatest }, source = "observe") {
+  const expected = Math.min(previous.top, max);
+  const reader = source === "observe" && Math.abs(top - expected) > 1;
+  // Don't forgive a fresh pixel on every frame of a slow drag.
+  return { top: !reader && source === "observe" ? expected : top,
+    reader, following: reader ? atLatest : previous.following };
+}
+
 // A list that follows its newest line stays on it when its box or its rows
 // change size without a render (T-1219): the keyboard opening shrinks the
 // box, a larger text size or a picture loading grows a row. A reader who

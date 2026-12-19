@@ -4611,8 +4611,10 @@ async function scrollFlow(browser, engineName, size, viewport) {
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.evaluate(() => {
+      // At 320 the long live reply fills the entire chat even 80 px up.
+      // Leave a saved row visible for S1 while still forcing its clamp.
       Object.assign(fixture.tickets[0].agent, { state: "working", doing: "Run the whole suite",
-        live: `Writing now. ${"More words being written. ".repeat(30)}` });
+        live: `Writing now. ${"More words being written. ".repeat(innerWidth <= 320 ? 9 : 30)}` });
       fixture.update();
     });
     await page.locator('.ticket[data-id="ticket-0"]').click();
@@ -4644,6 +4646,8 @@ async function scrollFlow(browser, engineName, size, viewport) {
     // its end; that is not the reader going there.
     await chat.evaluate((n) => (n.scrollTop = n.scrollHeight - n.clientHeight - 80));
     await page.locator("#latest").waitFor();
+    assert(await chat.evaluate(n => n.querySelector(".chat-live").getBoundingClientRect().height > 80),
+      "drawing the live reply away will clamp the reader to the end");
     const s1 = await mark();
     await page.evaluate(() => {
       fixture.holdAll = true;
@@ -11657,6 +11661,19 @@ async function handKeysFlow(browser, engineName) {
     await setVisual(320, 568, 280);
     await until(page, () => document.documentElement.dataset.keyboard === "up");
     await page.waitForTimeout(100);
+    // Check before the chip can scroll the outer pane to reveal the hand.
+    const chatFits = async () => {
+      const bounds = await page.locator("#chat").evaluate(chat => {
+        const outer = chat.closest(".detail-scroll");
+        const box = chat.getBoundingClientRect();
+        return { top: box.top, bottom: box.bottom, pane: outer.getBoundingClientRect().bottom,
+          mascot: document.querySelector(".agent-row").getBoundingClientRect().top,
+          overflow: outer.scrollHeight - outer.clientHeight, visible: visualViewport.height };
+      });
+      assert(bounds.bottom > bounds.top && bounds.bottom <= Math.min(bounds.pane, bounds.mascot) + 1 &&
+        bounds.overflow <= 1, `the chat fits above the mascot without an outer scroll: ${JSON.stringify(bounds)}`);
+    };
+    await chatFits();
     await chip.tap();
     await page.waitForTimeout(120);
     const probeAnswer = () =>
@@ -11735,6 +11752,7 @@ async function handKeysFlow(browser, engineName) {
     await setVisual(393, 851, 440);
     await page.waitForTimeout(100);
     const kb440 = await probeAnswer();
+    await chatFits();
     await checkStop();
     assert(kb440.exposedH >= 44 && kb440.ownsMid && kb440.ownsTop && kb440.ownsBot, `393x440 neighbour Answer reachable: ${JSON.stringify(kb440)}`);
     // Dismissed-keyboard neighbour at 320x568.
@@ -11743,6 +11761,7 @@ async function handKeysFlow(browser, engineName) {
     await setVisual(320, 568, 568);
     await until(page, () => document.documentElement.dataset.keyboard !== "up");
     await page.waitForTimeout(100);
+    await chatFits();
     const kbDown = await page.evaluate(() => {
       const tabs = document.querySelector(".ticket-tabs").getBoundingClientRect();
       const comp = document.querySelector(".composer-area").getBoundingClientRect();

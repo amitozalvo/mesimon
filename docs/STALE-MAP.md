@@ -65996,3 +65996,27 @@ across refusals, then exercise Reject or completion followed by Undo. PC8 uses
 the board's review stamp and interrupts the column write. Its offline daemon
 fixture interrupts the second turn too, checking permission restoration and
 Reject cleanup even on that exit.
+## Phone chat geometry with the keyboard up (T-1951 part 1, 2026-12-19)
+
+`chatGeometry` intersects the chat, the pane above the mascot and the visual
+viewport. Flex layout usually already excludes the keyboard and mascot. Taking
+their heights off again would charge twice. The native scroll range still comes
+from the scroller itself. Following (<24 px left), drawing the fade (>2 px left)
+and keeping Jump for a waiting page are separate decisions. The pure scroll
+step has ordering tests. Wiring it to the viewport belongs to part 2.
+
+- At 320×568 with 280 px visible, the pane had 92 px for chat. The phone's
+  160 px output floor gave the outer pane 68 px of scroll. Removing that floor
+  alone would still leave the body's 120 px minimum. Apply both short-screen
+  rules when the visual keyboard rises. The hand chip used to move the outer
+  pane before the test measured it. Check the fit first. In the smaller chat
+  aligning the heading left only 29.6 px of Answer visible, so give the
+  question and button priority when that pair fits.
+- Chromium measured a wrapped note at 161.09375 px and reported 161 through
+  `offsetHeight`. Subtracting that integer from fractional editor bounds made
+  the cap 106 px on one fit and 107 on the next. Keep the border box fractional
+  through subtraction and round once. The waiting-page walk still requires
+  identical row coordinates.
+- At 320 the scroll walk's live reply filled the chat even 80 px up, leaving
+  no saved row to mark. A shorter live reply there leaves one visible. The
+  walk checks that the disappearing reply still exceeds the 80 px gap.

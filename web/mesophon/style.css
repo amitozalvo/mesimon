@@ -6357,6 +6357,14 @@ input[type="checkbox"][role="switch"]:checked::before {
     margin-bottom: 0;
   }
 }
+/* On iOS only the visual viewport shrinks. Use the short-screen floors
+   here too, or the chat extends behind the mascot and scrolls twice. */
+:root[data-keyboard="up"] .output {
+  min-height: 0;
+}
+:root[data-keyboard="up"] .output-body {
+  min-height: 60px;
+}
 :root[data-keyboard="up"] .detail-head {
   align-items: center;
   padding-top: 0;

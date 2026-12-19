@@ -6,7 +6,7 @@ import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { awaitingRows, ghostsOf, receiptTick } from "./sessions.js";
 import { Linked, Markdown, tapCopy, copyText } from "./markdown.js";
-import { keepAtEnd, resizeScroll, unheardScroll } from "./viewport.js";
+import { chatGeometry, keepAtEnd, resizeScroll, unheardScroll } from "./viewport.js";
 import { startLine } from "./lists.js";
 import { drawsAttention } from "./dialogs.js";
 import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
@@ -488,6 +488,17 @@ export function newestOpen(stops) {
 // the oldest round to the newest.
 export const walkFrom = (at, n, shown) => (!shown ? at : at === 0 ? n - 1 : at - 1);
 
+function chatBox(node) {
+  const view = globalThis.visualViewport;
+  return {
+    box: node.getBoundingClientRect(),
+    outerBottom: node.closest?.(".detail-scroll")?.getBoundingClientRect().bottom,
+    visualBottom: view ? view.offsetTop + view.height : Infinity,
+    screenHeight: view?.height || globalThis.innerHeight,
+    scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, scrollTop: node.scrollTop,
+  };
+}
+
 // Where a jump puts the conversation (T-1598): null when the row is wholly
 // in the box already (8 px in from each edge, and clear of Jump to latest
 // while it shows). Otherwise a row that fits is centred in the room above
@@ -498,7 +509,12 @@ export function revealTop(row, height, scrollTop, max, pillShown) {
   const lo = 8;
   if (row.top >= lo && row.top + row.height <= height - 8 - (pillShown ? PILL_CUT : 0)) return null;
   const usable = height - 8 - PILL_CUT - lo;
-  const want = row.height <= usable - 24 ? row.top - (lo + (usable - row.height) / 2) : row.top - 12;
+  let want = row.height <= usable - 24 ? row.top - (lo + (usable - row.height) / 2) : row.top - 12;
+  // At 320×280 even the heading can cost Answer its last line. Keep the
+  // question and button together when only that pair fits.
+  if (row.answerBottom != null && row.answerBottom - want > height && row.answerBottom - row.questionTop <= height) {
+    want = row.questionTop - (height - (row.answerBottom - row.questionTop)) / 2;
+  }
   return Math.round(Math.max(0, Math.min(max, scrollTop + want)));
 }
 
@@ -511,9 +527,16 @@ export function revealHand(node, id, pillShown) {
   if (outer && outer.scrollHeight > outer.clientHeight) outer.scrollTop = outer.scrollHeight;
   const row = [...node.querySelectorAll("[data-hand]")].find((el) => el.dataset.hand === id);
   if (!row) return null;
-  const box = node.getBoundingClientRect(), r = row.getBoundingClientRect();
-  const top = revealTop({ top: r.top - box.top, height: r.height }, node.clientHeight, node.scrollTop,
-    node.scrollHeight - node.clientHeight, pillShown);
+  const metrics = chatBox(node);
+  const { usableHeight, max, top: offset } = chatGeometry(metrics);
+  const r = row.getBoundingClientRect(), origin = metrics.box.top;
+  const target = { top: r.top - origin, height: r.height };
+  const answer = row.querySelector?.('[data-press="open"]');
+  if (answer) {
+    target.questionTop = row.querySelector(".chat-hand-body").getBoundingClientRect().top - origin;
+    target.answerBottom = answer.getBoundingClientRect().bottom - origin;
+  }
+  const top = revealTop(target, usableHeight, offset, max, pillShown);
   if (top == null) return { row, top: null };
   node.scrollTop = top;
   return { row, top: node.scrollTop };
@@ -1194,25 +1217,24 @@ function Thinking({ text, held, scope }) {
   return html`<div key=${`${scope}|${n}`} class=${cls} dir="auto" data-was=${was || undefined}><p>${text}</p></div>`;
 }
 
-// The note's room in the chat (T-1887 review): what the chat shows, the
-// keyboard up included, less the count and Send beside it and the editor's
-// rows under them (Close, T-1888), so holdDecision can keep the whole
-// confirmation and Close in view.
+function editorGeometry(chat, controls, note, stepBottom) {
+  const row = controls.closest(".chat-hand");
+  return chatGeometry({ ...chatBox(chat), editor: {
+    hand: row.getBoundingClientRect(), stepBottom,
+    question: row.querySelector(".chat-hand-body").getBoundingClientRect(),
+    controls: controls.getBoundingClientRect(),
+    editorFoot: controls.closest(".decision-open").getBoundingClientRect().bottom,
+    // Use the same fractional border box as controls. offsetHeight rounds
+    // before subtraction and can grow the cap by 1 px on the next render.
+    noteOffsetHeight: note?.getBoundingClientRect().height,
+  } });
+}
+
 function noteRoom(el) {
   const chat = el.closest("#chat");
   const controls = el.closest(".decision-confirm-controls");
-  if (!chat || !controls) return;
-  const box = chat.getBoundingClientRect();
-  const under = editorFoot(controls) - controls.getBoundingClientRect().bottom;
-  // Keep both heights fractional until the cap is floored. Rounding just
-  // the field can shift Send and Close by a pixel on the next update.
-  return usableBottom(chat) - box.top - (controls.getBoundingClientRect().height - el.getBoundingClientRect().height) - under - 8;
+  if (chat && controls) return editorGeometry(chat, controls, el).noteMaxHeight;
 }
-// Where an open hand's editor ends: its last row, Close among them.
-const editorFoot = (inside) => (inside.closest(".decision-open") || inside).getBoundingClientRect().bottom;
-
-// The bottom band of `.chat` that `style.css` fades while there is more below.
-export const FADE_PX = 72;
 
 // Whether there is more below (T-1888): Jump to latest and the fade under
 // it show only then (style.css), whatever the store's word on following,
@@ -1223,14 +1245,15 @@ export const FADE_PX = 72;
 // conversation that fits once the keyboard is down, has nothing below.
 export function markMore(node, entry, live) {
   if (!node?.getClientRects().length || !entry) return;
-  const more = String(node.scrollHeight - node.clientHeight - node.scrollTop > 2 || !!entry.chatPendingTail ||
-    ((!live || !!entry.chatAway) && entry.chatFollowing === false));
+  const metrics = { ...chatBox(node), pending: !!entry.chatPendingTail,
+    awayReader: (!live || !!entry.chatAway) && entry.chatFollowing === false };
+  const more = String(chatGeometry(metrics).more);
   if (node.dataset.more !== more) node.dataset.more = more;
   // A page waiting behind Jump (T-1599's held tail) keeps the pill: it is
   // the only way to those words, scroll range or none (the crown's reading
   // of the person's choice, T-1888 round 3). The fade never draws over a
   // hand's control anywhere in its 72 px band (T-1911, the person's choice).
-  const foot = more === "true" ? handInFoot(node) : { underPill: false, inBand: false };
+  const foot = more === "true" ? handInFoot(node, metrics) : { underPill: false, inBand: false };
   const strip = String(foot.underPill);
   if (node.dataset.strip !== strip) node.dataset.strip = strip;
   const covers = String(foot.underPill && !entry.chatPendingTail);
@@ -1244,45 +1267,14 @@ export function markMore(node, entry, live) {
 // `data-hand`) included. Message rows, pictures and code are not.
 const HAND_CONTROLS = ".chat-hand :is(button, input, textarea, select, a[href], label)";
 
-// Whether any of a hand's controls stands under Jump to latest (`underPill`,
-// T-1888: hides the pill by `visibility` when nothing waits, so its place is
-// still read and no row moves) or anywhere in the 72 px band the fade would
-// cover (`inBand`, T-1911: drops the fade across the whole width, waiting
-// page or not). Read in one geometry pass with `data-more`.
-function handInFoot(node) {
+// Setting data-more above gives the pill its rectangle. A pill hidden by
+// visibility still has one, so a control can move out from under it.
+function handInFoot(node, metrics) {
   const pill = node.parentElement?.querySelector(":scope > #latest:not([hidden])");
-  const p = pill?.getClientRects().length ? pill.getBoundingClientRect() : null;
-  const box = node.getBoundingClientRect(), bandTop = Math.max(box.top, box.bottom - FADE_PX), slop = 4;
-  let underPill = false, inBand = false;
-  for (const el of node.querySelectorAll(HAND_CONTROLS)) {
-    const r = el.getBoundingClientRect();
-    if (!r.width || !r.height || r.bottom <= box.top || r.top >= box.bottom) continue;
-    if (r.right > box.left && r.left < box.right && r.bottom > bandTop) inBand = true;
-    if (p && r.right > p.left - slop && r.left < p.right + slop && r.bottom > p.top - slop && r.top < p.bottom + slop)
-      underPill = true;
-    if (inBand && (underPill || !p)) break;
-  }
-  return { underPill, inBand };
-}
-
-// The conversation's usable foot (T-1887, T-1888): what the person sees of
-// the box, clipped to the visual viewport so the keyboard counts. One
-// bottom for the note's room and for holding the editor in view.
-//
-// The pill is never charged here (T-1900, as T-1888 did with the keyboard
-// up): an open hand's editor takes the room whether the pill shows or not,
-// and where its controls stand in the pill's strip the pill hides over them
-// (the person's choice), or, on a waiting page, is drawn over them. Charging
-// the strip while the pill showed over messages made the editor follow the
-// pill: "New words" is wider than "Jump to latest", reached a hand's control,
-// stopped being charged, and the note grew 56 px under a finger already
-// down, which the lifted finger turned into a tap on Send. Arriving words
-// never move an open hand's editor: its cap, the hold, and where Send and
-// Close stand follow the viewport, the keyboard and the note only.
-function usableBottom(chat) {
-  const box = chat.getBoundingClientRect();
-  const view = window.visualViewport;
-  return Math.min(box.bottom, view ? view.offsetTop + view.height : box.bottom);
+  return chatGeometry({ ...metrics,
+    pill: pill?.getClientRects().length ? pill.getBoundingClientRect() : null,
+    handControls: Array.from(node.querySelectorAll(HAND_CONTROLS), el => el.getBoundingClientRect()),
+  });
 }
 
 // While choosing or writing, keep the question through Send in the chat.
@@ -1296,29 +1288,9 @@ function holdDecision(chat, includeStep = false) {
   return () => {
     // While reading away from this field, neither the editor nor the chat tail places the box.
     if (chat.dataset.readingPastEditor) return;
-    const row = editor.closest("[data-hand]");
-    const rect = chat.getBoundingClientRect();
-    const foot = usableBottom(chat);
-    const box = { top: rect.top, bottom: foot, height: foot - rect.top };
-    const hand = row.getBoundingClientRect();
-    const question = row.querySelector(".chat-hand-body").getBoundingClientRect();
-    const fields = controls.getBoundingClientRect();
-    let top = hand.top, bottom = hand.bottom;
-    // When the keyboard hides the agent row, show the step with the hand
-    // if both fit. Later arrivals must never move the editor under a finger.
-    if (includeStep) {
-      const step = chat.querySelector(".chat-doing:not(.chat-doing-given)")?.getBoundingClientRect();
-      if (step && step.bottom - top <= box.height) bottom = step.bottom;
-    }
-    if (hand.height > box.height) {
-      // The editor's foot (Close, T-1888) where the box holds it with the
-      // fields, else the fields' own.
-      const foot = editorFoot(controls);
-      bottom = foot - fields.top <= box.height ? foot : fields.bottom;
-      top = bottom - question.top <= box.height ? question.top : fields.top;
-    }
-    if (top < box.top) chat.scrollTop += Math.floor(top - box.top);
-    else if (bottom > box.bottom) chat.scrollTop += Math.ceil(bottom - box.bottom);
+    const step = includeStep ? chat.querySelector(".chat-doing:not(.chat-doing-given)") : null;
+    const { editorDelta } = editorGeometry(chat, controls, null, step?.getBoundingClientRect().bottom);
+    if (editorDelta) chat.scrollTop += editorDelta;
   };
 }
 

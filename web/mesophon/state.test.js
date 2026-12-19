@@ -15,7 +15,7 @@ import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
 import { Connection } from "./connection.js";
 import { Mailbox } from "./mailbox.js";
-import { enterSends, keyboardUp, pressAllowed, tapPoint, viewportVars } from "./viewport.js";
+import { chatGeometry, chatScrollStep, enterSends, FADE_PX, keyboardUp, pressAllowed, tapPoint, viewportVars } from "./viewport.js";
 const ticket = (id, session) => ({
   id,
   key: id,
@@ -2788,7 +2788,7 @@ test("crown.md rows lead notes read-only while the first regular note stays Desc
 });
 
 // ---- the hand bar (T-1598) ---------------------------------------------------
-import { boxHands, handDone, handSource, markMore, proposalsToRead, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, FADE_PX, PILL_CUT } from "./transcript.js";
+import { boxHands, handDone, handSource, markMore, proposalsToRead, newestOpen, nextVisit, revealHand, revealTop, walkFrom, withVisit, PILL_CUT } from "./transcript.js";
 import { handCounts, needsYou, newHands } from "./board.js";
 import { keepAtEnd } from "./viewport.js";
 
@@ -2837,6 +2837,101 @@ test("a jump: in view does nothing, a row that fits is centred above the pill, a
   assert.equal(revealTop({ top: -600, height: 500 }, height, 1000, max, true), 1000 - 600 - 12, "a tall row: its head 12 px down");
   assert.equal(revealTop({ top: -600, height: 80 }, height, 100, max, true), 0, "clamped at the start");
   assert.equal(revealTop({ top: 5000, height: 80 }, height, 100, max, true), max, "clamped at the end");
+});
+
+const chatFrame = (overrides = {}) => chatGeometry({
+  box: { left: 0, right: 320, top: 44, bottom: 444 },
+  clientHeight: 400, scrollHeight: 1000, scrollTop: 600, screenHeight: 568,
+  ...overrides,
+});
+
+test("chat intersects keyboard, pane above the mascot and box exactly once", () => {
+  assert.equal(chatFrame().usableHeight, 400);
+  assert.equal(chatFrame({ outerBottom: 444, visualBottom: 568 }).usableHeight, 400);
+  assert.equal(chatFrame({ outerBottom: 420, visualBottom: 380 }).usableHeight, 336);
+  const clipped = chatFrame({ outerBottom: 136, visualBottom: 280 });
+  assert.equal(clipped.usableBottom, 136);
+  assert.equal(clipped.usableHeight, 92);
+  assert.equal(clipped.max, 600, "clipping creates no extra native scroll range");
+  const fitted = chatFrame({ box: { top: 44, bottom: 136 }, clientHeight: 92, outerBottom: 136, visualBottom: 280 });
+  assert.equal(fitted.usableHeight, 92);
+  assert.equal(fitted.max, 908);
+  assert.equal(chatFrame({ visualBottom: 40 }).usableHeight, 0);
+});
+
+test("following, visible overflow and a held page have different boundaries", () => {
+  assert.equal(chatFrame({ scrollTop: 576 }).atLatest, false);
+  assert.equal(chatFrame({ scrollTop: 576.5 }).atLatest, true);
+  assert.equal(chatFrame({ scrollTop: 597.5 }).more, true);
+  assert.equal(chatFrame({ scrollTop: 598 }).more, false);
+  const fit = chatFrame({ scrollHeight: 380 });
+  assert.deepEqual([fit.top, fit.max, fit.remaining, fit.atLatest, fit.more], [0, 0, 0, true, false]);
+  assert.equal(chatFrame({ scrollHeight: 400, pending: true }).more, true);
+  assert.equal(chatFrame({ awayReader: true }).more, true);
+  assert.equal(chatFrame({ scrollTop: -12 }).top, 0);
+  assert.equal(chatFrame({ scrollTop: 630 }).remaining, 0);
+});
+
+test("the same visible edge bounds the hand, note, pill and fade", () => {
+  const editor = { hand: { top: -70, bottom: 340 }, question: { top: 50 },
+    controls: { top: 174, bottom: 280 }, editorFoot: 332, noteOffsetHeight: 60 };
+  const frame = { editor, outerBottom: 300, visualBottom: 380, screenHeight: 380 };
+  const held = chatFrame(frame);
+  assert.equal(held.editorDelta, 32, "keep Close with the fields");
+  assert.equal(held.noteMaxHeight, 150, "256 visible less 46 for count/Send, 52 for Close and 8 padding");
+  const pill = { left: 156, right: 300, top: 244, bottom: 288 };
+  const waiting = chatFrame({ ...frame, pending: true, pill, handControls: [pill] });
+  assert.equal(waiting.underPill && waiting.inBand, true);
+  assert.equal(waiting.noteMaxHeight, held.noteMaxHeight);
+  assert.equal(waiting.editorDelta, held.editorDelta);
+  assert.equal(chatFrame({ ...frame, pending: true, handControls: [{ ...pill, top: 300, bottom: 344 }] }).inBand, false);
+  assert.equal(chatFrame({ editor, screenHeight: 568 }).noteMaxHeight, 284, "half the screen");
+  assert.equal(chatFrame({ editor: { ...editor, hand: { top: 32.5, bottom: 340 } } }).editorDelta, -12);
+  const short = chatFrame({ editor: { ...editor, controls: { top: 18, bottom: 180 }, editorFoot: 230 },
+    outerBottom: 136, visualBottom: 280, screenHeight: 280 });
+  assert.equal(short.noteMaxHeight, 44);
+  assert.equal(short.editorDelta, 44, "Send wins when neither the controls nor Close fit");
+});
+
+test("a fractional note height gives the same cap before and after the note fits", () => {
+  const cap = height => chatFrame({ outerBottom: 264, screenHeight: 430, editor: {
+    hand: { top: -70, bottom: 455 }, question: { top: 0 },
+    controls: { top: 163, bottom: 163 + height + 52 }, editorFoot: 163 + height + 105,
+    noteOffsetHeight: height,
+  } }).noteMaxHeight;
+  assert.equal(cap(161.09375), 107);
+  assert.equal(cap(107), 107);
+});
+
+test("a short reveal keeps the question and Answer together if they fit", () => {
+  const row = { top: 200, height: 95, questionTop: 223, answerBottom: 295 };
+  assert.equal(revealTop(row, 92, 100, 600, true), 313);
+  assert.equal(revealTop({ ...row, answerBottom: 330, height: 130 }, 92, 100, 600, true), 288,
+    "a longer question still starts at the heading");
+});
+
+test("a resize before the scroll event hears the reader once, even just after Jump", () => {
+  const jumped = chatScrollStep({ top: 100, following: true }, chatFrame(), "placement");
+  const moved = chatFrame({ scrollTop: 520 });
+  const resize = chatScrollStep(jumped, moved);
+  assert.deepEqual(resize, { top: 520, following: false, reader: true });
+  assert.equal(chatScrollStep(resize, moved).reader, false, "the late event adds nothing");
+  const clamp = chatScrollStep(resize, chatFrame({ scrollHeight: 820 }));
+  assert.deepEqual(clamp, { top: 420, following: false, reader: false }, "a shorter page clamps to its end");
+  const restored = chatScrollStep(clamp, moved, "placement");
+  const caret = chatScrollStep(restored, chatFrame(), "caret");
+  assert.deepEqual(chatScrollStep(caret, chatFrame()), { top: 600, following: false, reader: false });
+  assert.equal(chatScrollStep(restored, chatFrame()).following, true, "the reader going to the end resumes following");
+});
+
+test("coalesced placements use the latest readback and tolerate one pixel without losing a slow drag", () => {
+  const placed = chatScrollStep({ top: 600, following: false }, chatFrame({ scrollTop: 180 }), "placement");
+  const again = chatScrollStep(placed, chatFrame({ scrollTop: 100 }), "placement");
+  const rounded = chatScrollStep(again, chatFrame({ scrollTop: 101 }));
+  assert.equal(rounded.reader, false);
+  assert.equal(chatScrollStep(rounded, chatFrame({ scrollTop: 102 })).reader, true);
+  assert.equal(chatScrollStep(again, chatFrame({ scrollTop: 180 })).reader, true, "returning to an older target is new");
+  assert.equal(chatScrollStep({ top: 600, following: true }, chatFrame({ scrollTop: 620 })).reader, false);
 });
 
 test("a hand's row is found by its id as data, whatever the id holds", () => {
