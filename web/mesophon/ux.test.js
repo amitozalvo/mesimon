@@ -1607,8 +1607,21 @@ async function notesFlow(browser, engineName, size, viewport) {
     assert.match(await page.locator("#pane-next").textContent(), /3\/3/);
     await page.locator("#edit-note").click();
     await sheet.waitFor({ state: "visible" });
-    await page.locator("#delete-note").click();
+    const del = page.locator("#delete-note");
+    await del.scrollIntoViewIfNeeded();
+    const box = await del.boundingBox();
+    const repeat = async () => {
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      assert(await del.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
+      await page.mouse.click(x,y);
+    };
+    await repeat();
     assert.match(await page.locator("#delete-note").textContent(), /Delete for good/);
+    await page.waitForTimeout(100);
+    await repeat();
+    assert(await del.isVisible(), "a double tap on Delete leaves the confirmation open");
+    assert.equal(await page.evaluate(() => fixture.notes["ticket-0"].length), 3);
+    await page.waitForTimeout(510);
     await page.locator("#delete-note").click();
     await sheet.waitFor({ state: "hidden" });
     await toast("Deleted");
@@ -1733,6 +1746,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     assert.equal(Object.keys(await page.evaluate(() => fixture.uploads)).length, before + 1, "the removed picture never went up");
     assert.equal(await page.evaluate(() => fixture.deposits.length), deposits, "a pictured ticket is never sealed");
     // The sheet starts the next ticket empty.
+    if (size === "phone") await page.waitForTimeout(510); // New ticket was behind the sheet's Send.
     await page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
     await composer.waitFor({ state: "visible" });
     assert.equal(await composer.locator(".note-pic").count(), 0);
@@ -2825,6 +2839,16 @@ async function detailsFlow(browser, engineName, size, viewport) {
   }
 }
 
+// After the card sheet closes the backdrop covers the point just pressed.
+// Allow a deliberate dismissal before moving to another card.
+async function dismissBoardBackdrop(page) {
+  const scrim = page.locator(".detail-scrim");
+  if (!await scrim.count()) return;
+  await page.waitForTimeout(510);
+  await scrim.click({ position: { x: 10, y: 10 } });
+  await scrim.waitFor({ state: "hidden" });
+}
+
 // Editing a card from here (T-530): the title written over itself, the
 // line's sheet moving and tagging the ticket a press at a time, a refusal
 // in the sheet's own words, drag and drop where the columns sit side by side,
@@ -2845,8 +2869,7 @@ async function editFlow(browser, engineName, size, viewport) {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
   };
   const closeOverlay = async () => {
-    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
-      await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+    if (size === "desktop") await dismissBoardBackdrop(page);
   };
   const connected = () =>
     until(page, () => document.querySelector("#connection").textContent === "Connected");
@@ -3125,8 +3148,7 @@ async function workspaceFlow(browser, engineName, size, viewport) {
   page.on("pageerror", (error) => errors.push(String(error)));
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
-    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
-      await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+    if (size === "desktop") await dismissBoardBackdrop(page);
   };
   const shot = (name) =>
     page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
@@ -3261,8 +3283,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
   page.on("pageerror", (error) => errors.push(String(error)));
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
-    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
-      await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+    if (size === "desktop") await dismissBoardBackdrop(page);
   };
   const shot = (name) =>
     page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
@@ -3440,8 +3461,7 @@ async function crownFlow(browser, engineName, size, viewport) {
   page.on("pageerror", (error) => errors.push(String(error)));
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
-    if (size === "desktop" && (await page.locator(".detail-scrim").count()))
-      await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+    if (size === "desktop") await dismissBoardBackdrop(page);
   };
   const shot = (name) =>
     page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
@@ -7287,9 +7307,30 @@ async function forgetFlow(browser, engineName, size, viewport) {
     await page.getByRole(role, { name: "Forget Old test board on this browser" }).click();
     assert.match(await page.locator("#board-list .side-board-ask").textContent(), /Forget Old test board here\?/);
     await page.screenshot({ path: path.join(output, `${engineName}-forget-ask.png`) });
+    const yes = page.locator("#board-list .side-board-yes");
+    await page.waitForTimeout(510);
     await page.locator("#board-list .side-board-no").click();
     assert.equal(await rows.count(), 2, "Keep forgets nothing");
-    await page.getByRole(role, { name: "Forget Old test board on this browser" }).click();
+    // Align the two presses over Switch, whose node Preact recycles for
+    // Forget. Neither the opener nor Switch can own the new confirmation.
+    const forget = page.getByRole(role, { name: "Forget Old test board on this browser" });
+    const board = await rows.filter({ has: forget }).locator(".side-board").boundingBox();
+    const x = board.x + board.width / 2, y = board.y + board.height / 2;
+    await page.waitForTimeout(510);
+    for (const target of [forget, yes]) {
+      await target.evaluate((el, [x,y]) => {
+        const r = el.getBoundingClientRect();
+        el.style.transition = "none";
+        el.style.transform = `translate(${x-r.left-r.width/2}px,${y-r.top-r.height/2}px)`;
+      }, [x,y]);
+      assert(await target.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
+      await page.mouse.click(x,y);
+      if (target === forget) await page.locator(".side-board-no").evaluate(n => n.style.removeProperty("transform"));
+      await page.waitForTimeout(100);
+    }
+    assert(await yes.isVisible(), "a double tap does not forget the board");
+    assert.equal((await identity()).boards.length, 2);
+    await page.waitForTimeout(510);
     await page.locator("#board-list .side-board-yes").click();
     await until(page, () => document.querySelector("#connection").textContent.includes("Forgot Old test board"));
     assert.match(await page.locator("#connection").textContent(), /Forgot Old test board/);
@@ -7314,6 +7355,7 @@ async function forgetFlow(browser, engineName, size, viewport) {
     assert.equal(await rows.count(), 1);
     assert(!(await page.locator("#board-list").textContent()).includes("Old test board"));
     await page.getByRole(role, { name: /^Forget .* on this browser$/ }).click();
+    await page.waitForTimeout(510);
     await page.locator("#board-list .side-board-yes").click();
     await until(page, () => !document.querySelector("#pair").disabled);
     assert.deepEqual((await identity()).boards, []);
@@ -8068,7 +8110,7 @@ async function tapWalk(browser, engine, size, viewport) {
   const context = await browser.newContext({ viewport, hasTouch: phone, serviceWorkers: "block", reducedMotion: "reduce" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
-    fixture.features.push("resume", "start", "transcript", "keys", "hand_decision_v1", "hand_answers_v2", "lower_hand_by_id");
+    fixture.features.push("archive", "resume", "start", "transcript", "keys", "hand_decision_v1", "hand_answers_v2", "lower_hand_by_id");
     // The desktop delayed-receipt walk uses the original answer_decision road.
     if (innerWidth >= 1200) {
       fixture.features.splice(fixture.features.indexOf("hand_answers_v2"), 1);
@@ -8090,6 +8132,12 @@ async function tapWalk(browser, engine, size, viewport) {
     });
   });
   await context.route("**/pkg/mesimon_web.js", r => r.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+  // Drive the real receipt poll on demand, so Resume can't race the 2 s timer.
+  await context.route("**/app.js", async route => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace("setInterval(() => store.tick(), 2000);", "fixture.store = store;");
+    await route.fulfill({ response, body });
+  });
   const page = await context.newPage(), failures = [];
   page.setDefaultTimeout(4000);
   page.on("pageerror", e => failures.push(e));
@@ -8214,6 +8262,56 @@ async function tapWalk(browser, engine, size, viewport) {
       await frame();
       await hit(target,p);
     };
+    // The approval remains mounted the whole time behind the overlay.
+    for (const overlay of phone ? ["Restore", "sidebar close"] : ["Restore"]) {
+      await check(overlay + " over approval", async () => {
+        if (phone) await page.setViewportSize({ width:393, height:820 });
+        await show("ABCDEFG");
+        const restore = overlay === "Restore";
+        if (restore) {
+          await page.evaluate(() => {
+            fixture.tickets.push({ id:"filed", key:"T-3", title:"Filed", column:"TODO" });
+            fixture.update();
+          });
+          await until(page, () => fixture.store.board.tickets.some(t => t.id === "filed"));
+          await page.evaluate(() => fixture.store.archiveTicket("filed"));
+        } else await page.locator("#board-menu").press("Enter");
+        const top = page.locator(restore ? "#toast-action" : ".side-close");
+        await top.waitFor();
+        const id = phone ? "D" : "E";
+        const approve = allow(id);
+        // Desktop's toast normally floats to the right of the Inbox.
+        if (!phone) await top.evaluate((el,x) => {
+          const r = el.getBoundingClientRect();
+          el.closest(".toast-body").style.translate = (x-r.left-r.width/2) + "px 0";
+        }, (await centre(approve)).x);
+        const p = await centre(top);
+        if (restore) {
+          const box = await top.boundingBox();
+          p.x = Math.floor(box.x + box.width - 10); // clear of the smaller Restored message
+        }
+        await approve.evaluate((el,y) => {
+          const r = el.getBoundingClientRect();
+          el.closest("#tickets").scrollTop += r.top + r.height/2 - y;
+        },p.y);
+        await frame();
+        assert(await approve.evaluate((el,p) => document.elementsFromPoint(p.x,p.y).includes(el),p));
+        const neighbour = { ...p };
+        if (restore) {
+          const box = await approve.boundingBox();
+          neighbour.x = Math.floor(box.x + box.width - 12);
+          await hit(approve,neighbour); // exposed alongside Restore before dismissal
+        }
+        await tap(top,p);
+        await page.waitForTimeout(100);
+        await tap(approve,p);
+        assert.deepEqual(await writes(),[]);
+        if (restore) assert(await page.evaluate(() => fixture.edits.some(w => w.restore && w.ticket === "filed")));
+        else await page.waitForTimeout(510); // full-width sidebar covered the whole approval
+        await tap(approve,neighbour);
+        assert.deepEqual(await writes(),[[id,"allow"]]);
+      });
+    }
     if (size === "desktop") await check("reviewer reply during lane Send", async () => {
       await openPair("decision","decision");
       await hand("reviewer").getByRole("radio",{name:"QA"}).check();
@@ -8342,6 +8440,10 @@ async function tapWalk(browser, engine, size, viewport) {
       assert.equal(await page.evaluate(() => fixture.resumes.length),0);
       await tap(resume,p);
       assert.equal(await page.evaluate(() => fixture.resumes[0].session),"s2");
+      // Finish this request before the inline-status walk reuses X.
+      await page.locator('#tickets .ticket.card[data-id="X"]').waitFor();
+      await page.evaluate(() => fixture.store.tick());
+      await until(page, () => fixture.store.starts.get("board-a","X")?.status === "started");
     });
     for (const width of [320,393]) await check("Close → Lower " + width, async () => {
       await page.setViewportSize({width,height:width === 320 ? 568 : 851});
@@ -8494,10 +8596,28 @@ async function tapWalk(browser, engine, size, viewport) {
       await a.waitFor();
       await page.waitForTimeout(300);
       await tap(a, await centre(a));
-      await page.waitForTimeout(910);
-      assert.doesNotMatch(await page.locator("#toast").textContent(), /Resuming/);
+      await row("A").locator(".resume-agent").waitFor({ state:"hidden" });
+      // Main puts Working below Stopped. Recreate the reviewed order so A
+      // is visible when its receipt arrives, with Resume B at the foot.
+      const working = page.locator('#tickets .ticket.card[data-id="A"]');
+      await working.evaluate(n => n.closest(".group").style.order = "-1");
+      await page.waitForTimeout(510); // deliberate second Resume after the list moves
+      await hit(working, await centre(working));
+      await page.evaluate(() => fixture.store.tick());
+      await until(page, () => fixture.store.starts.get("board-a","A")?.status === "started");
+      await frame();
+      assert.equal(await page.locator("#toast").textContent(), "");
       await tap(b, await centre(b));
       assert.deepEqual(await page.evaluate(() => fixture.resumes.map(r => r.ticket)), ["A","B"]);
+      // A visible Working card can replace a success message, never an error.
+      await page.locator('#tickets .ticket.card[data-id="B"]').waitFor();
+      await page.evaluate(() => { fixture.receipt = "unknown"; fixture.store.tick(); });
+      await until(page, () => document.querySelector("#toast").textContent.includes("Start unknown"));
+      const c = row("C").locator(".resume-agent");
+      await c.evaluate(n => n.scrollIntoView({ block:"center" }));
+      await page.evaluate(() => { fixture.resumeRefusal = "try again"; });
+      await c.press("Enter");
+      await row("C").getByText(/Not started: try again/).waitFor();
     });
   } finally {
     await context.close();
@@ -11674,6 +11794,7 @@ async function layoutBatch1Flow(browser, engineName) {
 
     // L5 (N4): on 768x1024 portrait tablet, .composer-area container query hides .mode-help while #attach-menu still opens cleanly.
     await page.setViewportSize({ width: 768, height: 1024 });
+    await page.waitForTimeout(510); // This card now covers the phone's Connect point.
     await page.locator('.ticket[data-id="t-worker"]').click();
     await page.locator("#prompt-tier").waitFor();
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector(".mode-help")).display), "none");

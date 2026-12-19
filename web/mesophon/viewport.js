@@ -179,8 +179,8 @@ export function tapPoint({ x, y }, { left, top, right, bottom }) {
 }
 
 export function movedPoint(point, control, before, view) {
-  let x = point.x + before.pageLeft - view.pageLeft;
-  let y = point.y + before.pageTop - view.pageTop;
+  let x = point.x + view.rootLeft - before.rootLeft;
+  let y = point.y + view.rootTop - before.rootTop;
   for (const i of control.containers) {
     x += before.offsets[i].x - view.offsets[i].x;
     y += before.offsets[i].y - view.offsets[i].y;
@@ -201,6 +201,9 @@ export function pressAllowed(candidate, point, guard, view, at) {
       !contains(candidate, movedPoint(guard.point, first, guard.view, view))) return true;
   const second = tapPoint(point, candidate);
   // Move the probe back to the old rectangle's coordinate system.
-  return before.some(old => old.key === candidate.key &&
-    contains(old, movedPoint(second, old, view, guard.view)));
+  return before.some(old => {
+    if (old.key !== candidate.key) return false;
+    const hit = movedPoint(second, old, view, guard.view);
+    return contains(old, hit) && !old.covers?.some(box => contains(box, hit));
+  });
 }

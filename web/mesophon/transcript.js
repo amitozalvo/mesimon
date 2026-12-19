@@ -709,7 +709,7 @@ function Said({ store, line, rk }) {
   const offered = !!line.action && Date.now() < line.until;
   return html`<p class=${`chat-row chat-said${now.err ? " chat-said-err" : ""}`} dir="auto" data-row-key=${rk}><span>${now.text}</span>${now.tick &&
     html`<${Tick} state=${now.tick} />`}<${Stamp} ms=${now.at} />${offered &&
-    html`<button type="button" class="chat-said-act" onClick=${() => store.lineAction(line)}>${line.action.label}</button>`}</p>`;
+    html`<button type="button" class="chat-said-act" data-acts-on=${JSON.stringify(["line", line.id])} data-press="action" onClick=${() => store.lineAction(line)}>${line.action.label}</button>`}</p>`;
 }
 
 // A raised hand (T-1304), as the ticket page draws it (T-1155): who raised

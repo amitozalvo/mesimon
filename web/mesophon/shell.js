@@ -208,8 +208,8 @@ function Toast({ store }) {
   const body = useRef();
   useLayoutEffect(() => body.current && swipeAway(body.current, () => store.dismissToast()), [toast?.id]);
   return html`<div id="toast" class="toast" role="status" aria-live="polite">${toast &&
-    html`<p class="toast-body swipe" key=${toast.id} ref=${body}>${toast.tick && html`<${Tick} state=${toast.tick} />`}<span>${toast.text}</span>${toast.action &&
-      html`<button id="toast-action" type="button" class="btn toast-action" onClick=${() => store.toastAction()}>${toast.action.label}</button>`}</p>`}</div>`;
+    html`<p class="toast-body swipe" data-acts-on=${JSON.stringify(["toast", toast.id])} key=${toast.id} ref=${body}>${toast.tick && html`<${Tick} state=${toast.tick} />`}<span>${toast.text}</span>${toast.action &&
+      html`<button id="toast-action" data-press="action" type="button" class="btn toast-action" onClick=${() => store.toastAction()}>${toast.action.label}</button>`}</p>`}</div>`;
 }
 
 function Hop({ icon, name, state, ok }) {
@@ -428,22 +428,22 @@ function BoardMenu({ store, drawer }) {
     ${boards.map((b) => {
       const name = b.title || "Paired board";
       if (store.forgetting === b.pin.board)
-        return html`<div role=${drawer ? undefined : "none"} class="side-board side-board-ask" key=${b.pin.board}>
+        return html`<div role=${drawer ? undefined : "none"} class="side-board side-board-ask" key=${b.pin.board} data-acts-on=${JSON.stringify(["board-row", b.pin.board])}>
           <span class="side-board-name">Forget ${name} here?</span>
-          <button type="button" role=${item} class="btn btn-quiet btn-danger side-board-yes"
+          <button type="button" role=${item} class="btn btn-quiet btn-danger side-board-yes" data-press="forget-confirm"
             onClick=${() => store.forgetBoard(b.pin.board)}>Forget</button>
-          <button type="button" role=${item} class="btn btn-quiet side-board-no"
+          <button type="button" role=${item} class="btn btn-quiet side-board-no" data-press="forget-keep"
             onClick=${() => store.askForget(undefined)}>Keep</button>
         </div>`;
       const shown = store.showsBoard(b);
-      return html`<div role=${drawer ? undefined : "none"} class="side-board-row" key=${b.pin.board}>
-        <button type="button" role=${item} class="side-board"
+      return html`<div role=${drawer ? undefined : "none"} class="side-board-row" key=${b.pin.board} data-acts-on=${JSON.stringify(["board-row", b.pin.board])}>
+        <button type="button" role=${item} class="side-board" data-press="switch"
           aria-current=${String(shown)} onClick=${() => store.switchBoard(shown ? store.active.pin.board : b.pin.board)}>
           <span class=${`hop-dot${shown && store.live ? " ok" : ""}`} aria-hidden="true"></span>
           <span class="side-board-name">${name}</span>
           <span class="side-board-state">${b.revoked ? "Access removed" : shown ? linkLabel[link] : ""}</span>
         </button>
-        <button type="button" role=${item} class="icon-btn side-board-forget" aria-label=${`Forget ${name} on this browser`}
+        <button type="button" role=${item} class="icon-btn side-board-forget" data-press="forget-ask" aria-label=${`Forget ${name} on this browser`}
           title="Forget" onClick=${() => store.askForget(b.pin.board)}><${Icon} name="trash" size=${16} /></button>
       </div>`;
     })}

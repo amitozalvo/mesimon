@@ -37,8 +37,9 @@ followViewport();
 document.addEventListener("touchstart", () => {}, { passive: true });
 // A control acts only on a press that began on it (T-1900): below.
 guardPresses(window);
-store.resumeVisible = ticket => {
-  const card = document.querySelector(`#tickets .stopped .ticket[data-id="${CSS.escape(ticket)}"]`)?.parentElement;
+store.resumeVisible = (ticket, started) => {
+  const button = document.querySelector(`#tickets .ticket[data-id="${CSS.escape(ticket)}"]`);
+  const card = button?.closest(".stopped") || (started && button);
   if (!card) return false;
   const list = card.closest("#tickets").getBoundingClientRect();
   const r = card.getBoundingClientRect();
@@ -156,13 +157,34 @@ function rect(node) {
   return { key: pressKey(node), left, top, right, bottom };
 }
 
-function readView(nodes, before) {
-  const { scale = 1, pageTop = 0, pageLeft = 0 } = window.visualViewport || {};
+function readView(nodes, before, modal = before?.modal) {
+  const scale = window.visualViewport?.scale ?? 1;
+  // The keyboard translates body. A top-layer dialog stays viewport-relative.
+  const { left: rootLeft, top: rootTop } = modal ? { left: 0, top: 0 } : document.body.getBoundingClientRect();
   // Hiding a scroller during navigation can make its reported offset
   // zero. The person didn't scroll the old page back to the top.
   const offsets = nodes.map((n, i) => before && !n.getClientRects().length
     ? before.offsets[i] : { x: n.scrollLeft, y: n.scrollTop });
-  return { scale, pageTop, pageLeft, offsets };
+  return { scale, rootLeft, rootTop, modal, offsets };
+}
+
+// A mounted control can be covered at just part of its rectangle. Capture
+// the overlap before the first click dismisses the layer. Ask the browser
+// for paint order so the scrim never obscures controls in its own sheet.
+const LAYERS = ".toast-body, #sidebar.open, .scrim, #needs-sheet, #latest, #attach-menu, " +
+  '#board-list, .detail-scrim, #shell[data-mode="board"][data-detail="true"] #detail';
+function coveredParts(node, r, layers) {
+  const covers = [];
+  for (const [layer, box] of layers) {
+    if (layer.contains(node)) continue;
+    const left = Math.max(r.left, box.left), right = Math.min(r.right, box.right);
+    const top = Math.max(r.top, box.top), bottom = Math.min(r.bottom, box.bottom);
+    if (right <= left || bottom <= top) continue;
+    const stack = document.elementsFromPoint((left + right) / 2, (top + bottom) / 2);
+    if (stack.find(el => el === layer || controlOf(el) === node) === layer)
+      covers.push({ left, right, top, bottom });
+  }
+  return covers;
 }
 
 // Capture before any click handler can replace a control. Keep the DOM
@@ -181,16 +203,20 @@ function snapshot(control, point, at) {
   let first;
   // Controls behind a modal do not own hits while it is open.
   const root = control.closest("dialog[open]") || document;
+  const layers = Array.from(root.querySelectorAll(LAYERS), n => [n, n.getBoundingClientRect()])
+    .filter(([, box]) => box.width && box.height);
   for (const n of root.querySelectorAll(CONTROLS)) {
     const r = rect(n);
     if (n !== control && (r.bottom <= 0 || r.right <= 0 || r.left >= innerWidth || r.top >= innerHeight ||
         r.right <= r.left || r.bottom <= r.top || getComputedStyle(n).visibility !== "visible")) continue;
     r.containers = containers(n.parentElement);
+    if (layers.length) r.covers = coveredParts(n, r, layers);
     before.push(r);
     if (n === control) first = r;
   }
   if (!first) return;
-  return { nodes, guard: { first, point: tapPoint(point, first), at, before, view: readView(nodes) } };
+  const view = readView(nodes, undefined, root !== document);
+  return { nodes, guard: { first, point: tapPoint(point, first), at, before, view } };
 }
 
 // What a press covers: the point, and for a touch its contact's corners and
@@ -251,7 +277,7 @@ function guardPresses(win) {
         if (!shot || (after && pressKey(after) === guard.first.key)) return;
         // The collapse can clamp scrollTop. Only a subsequent scroll
         // moves the protected point away from the finger.
-        shot.guard.view = readView(shot.nodes);
+        shot.guard.view.offsets = readView(shot.nodes, shot.guard.view).offsets;
         settlements.add(shot);
         win.setTimeout(() => settlements.delete(shot), 500);
       });

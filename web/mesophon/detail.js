@@ -100,12 +100,12 @@ function KeyBar({ store, ticket }) {
   // A typed line and its Enter on their way: no second line, no Enter.
   const typing = store.typing;
   const send = (press) => store.sendKeys(press);
-  return html`<footer class="keys-area" aria-label="Keys">
+  return html`<footer class="keys-area" data-acts-on=${JSON.stringify(["keys", ticket.id, ticket.agent?.session])} aria-label="Keys">
     ${asks && live && html`<p id="keys-asks" class="stopped-why">These keys answer what the agent’s terminal is asking.</p>`}
     <div class="key-bar" role="group" aria-label="Keys for the agent's terminal">
-      ${KEYS.map(([key, label]) => html`<button type="button" class="key" key=${key} data-key=${key} disabled=${!live}
+      ${KEYS.map(([key, label]) => html`<button type="button" class="key" key=${key} data-key=${key} data-press=${"key:" + key} disabled=${!live}
         aria-label=${key.replace("_", " ")} onClick=${() => send({ key })}>${label}</button>`)}
-      ${DIGITS.map((d) => html`<button type="button" class="key" key=${d} data-text=${d} disabled=${!live}
+      ${DIGITS.map((d) => html`<button type="button" class="key" key=${d} data-text=${d} data-press=${"digit:" + d} disabled=${!live}
         onClick=${() => send({ text: d })}>${d}</button>`)}
     </div>
     <form id="keys-form" class="keys-line" onSubmit=${(e) => {
@@ -131,7 +131,7 @@ function KeyBar({ store, ticket }) {
           if (entry) entry.keysLine = e.currentTarget.value;
         }}
         placeholder=${live ? "Type a line, then ⏎" : card ? "The agent waits on you: answer it above" : "The agent's terminal is out of reach"} />
-      <button id="keys-send" type="submit" class="send" disabled=${!live || typing} aria-label="Send the line and Enter, or Enter alone"><${Icon} name="enter" size=${18} width=${2.2} /></button>
+      <button id="keys-send" data-press=${entry?.keysLine ? "line" : "enter"} type="submit" class="send" disabled=${!live || typing} aria-label="Send the line and Enter, or Enter alone"><${Icon} name="enter" size=${18} width=${2.2} /></button>
     </form>
   </footer>`;
 }
@@ -145,16 +145,16 @@ function StoppedLine({ store, ticket }) {
   const agent = ticket.agent;
   const entry = store.entry;
   const waiting = startWaiting(store.startOf(ticket));
-  return html`<div id="stopped-line" class="agent-line stopped-line" role="group" aria-label="Agent stopped">
+  return html`<div id="stopped-line" data-acts-on=${JSON.stringify(["stopped", ticket.id, agent.session])} class="agent-line stopped-line" role="group" aria-label="Agent stopped">
     <p><span class="mark mark-stopped" aria-hidden="true"></span><b>${stoppedWhen(store.board, agent)}</b></p>
     <p class="stopped-why">${loggedOut(agent)
       ? `${agent.provider} was logged out. Log in to ${agent.provider} at your terminal first; then Resume picks its conversation up where it stopped, with what you type below if anything.`
       : `${agent.provider}’s process ended. Its conversation is kept: Resume picks it up where it stopped, with what you type below if anything.`}</p>
     <div class="stopped-actions">
-      <button id="resume-agent" type="button" class=${loggedOut(agent) ? "btn" : "btn btn-pri"}
+      <button id="resume-agent" data-press="resume" type="button" class=${loggedOut(agent) ? "btn" : "btn btn-pri"}
         disabled=${!store.canResume || waiting || !!entry?.sending || !!maskedBy(entry) || entry?.reading > 0}
         onClick=${() => (entry?.draft.trim() ? store.submitPrompt() : store.resumeAgent(ticket.id, "", entry?.tier || ""))}><${Icon} name="play" size=${15} /><span>Resume</span></button>
-      <button id="fresh-agent" type="button" class="btn" disabled=${!store.canStart || waiting}
+      <button id="fresh-agent" data-press="fresh" type="button" class="btn" disabled=${!store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>
     </div>
     ${!store.live && html`<p class="stopped-why">Resuming needs your terminal back.</p>`}
@@ -509,14 +509,14 @@ function Composer({ store, ticket, entry, live, agentRow }) {
     <section id="waiting-row" class="bubble-row" aria-label="Queued by others" hidden=${!waiting.length}>
       ${waiting.map((w) => html`<p class="bubble-meta waiting-line"><${Icon} name="hourglass" size=${13} /><span>${waitingWords(w)}</span></p>`)}
     </section>
-    <section id="queued-row" class="bubble-row" aria-label="Queued prompt" hidden=${!queuedRow}>
+    <section id="queued-row" data-acts-on=${JSON.stringify(["queue", ticket?.id, ticket?.queue?.entry])} class="bubble-row" aria-label="Queued prompt" hidden=${!queuedRow}>
       <div class=${othersHeld ? "bubble plain" : "bubble"}>
         <pre id="queued-text" dir="auto" hidden=${othersHeld}>${ticket?.queued || ""}</pre>
         <p class="bubble-meta"><${Icon} name="hourglass" size=${13} /><span id="queued-meta">${queueWords(ticket)}</span><${Tick} state="one" /></p>
       </div>
       <div class="bubble-actions">
-        <button id="take-back" type="button" class="btn btn-quiet" disabled=${queueOff} onClick=${() => store.queueAction("take_back")}>Take back</button>
-        <button id="send-now" type="button" class="btn" disabled=${queueOff} hidden=${sendRefused(ticket)}
+        <button id="take-back" data-press="take-back" type="button" class="btn btn-quiet" disabled=${queueOff} onClick=${() => store.queueAction("take_back")}>Take back</button>
+        <button id="send-now" data-press="send-now" type="button" class="btn" disabled=${queueOff} hidden=${sendRefused(ticket)}
           onClick=${() => store.queueAction("send_now")}>Send now</button>
       </div>
     </section>

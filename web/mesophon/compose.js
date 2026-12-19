@@ -110,7 +110,7 @@ export function NewTicket({ store }) {
   };
   const addPictures = (files, at) => store.addTicketPictures(files, at);
   const oversize = new TextEncoder().encode(draft.description).length > DESCRIPTION_MAX_BYTES;
-  return html`<dialog id="new-ticket-sheet" class="compose" ref=${ref} aria-labelledby="new-ticket-heading"
+  return html`<dialog id="new-ticket-sheet" class="compose" ref=${ref} aria-labelledby="new-ticket-heading" data-acts-on=${JSON.stringify(["new-ticket", draft.replaces])}
       onCancel=${(e) => {
         e.preventDefault();
         store.closeComposer();
@@ -126,7 +126,7 @@ export function NewTicket({ store }) {
       <header class="compose-head">
         <button type="button" class="btn btn-quiet" onClick=${() => store.closeComposer()}>Cancel</button>
         <h2 id="new-ticket-heading">${draft.replaces ? "Edit ticket" : "New ticket"}</h2>
-        <button type="submit" class="btn btn-quiet compose-send-top" disabled=${!ready}>Send</button>
+        <button type="submit" class="btn btn-quiet compose-send-top" data-press="send-top" disabled=${!ready}>Send</button>
       </header>
       <div class="compose-body">
         ${(dest.link !== "live" || store.boardRows.filter((b) => !b.revoked).length > 1) && html`<p class="compose-dest" data-link=${dest.link}>
@@ -156,7 +156,7 @@ export function NewTicket({ store }) {
         <fieldset class="choices">
           <legend>Column</legend>
           <div class="choice-row">${board.open().map((column) => html`<label class="choice" key=${column}>
-            <input type="radio" name="new-column" value=${column} checked=${column === draft.column}
+            <input type="radio" name="new-column" data-press=${"column:" + column} value=${column} checked=${column === draft.column}
               onChange=${() => store.setComposer("column", column)} /><span>${column}</span></label>`)}</div>
           ${about && html`<p class="field-note" dir="auto">${about}</p>`}
         </fieldset>
@@ -171,7 +171,7 @@ export function NewTicket({ store }) {
         ${draft.sending && html`<p class="note-sending" role="status"><${Tick} state="clock" /><span>${draft.sending}</span></p>`}
         ${draft.waiting && html`<p id="ticket-waiting" class="note-sending" role="status"><${Tick} state="clock" /><span>Waiting for your terminal.</span></p>`}
         ${draft.error && html`<p class="compose-error" role="alert">${draft.error}</p>`}
-        <button id="send-ticket" type="submit" class="btn btn-pri compose-send" disabled=${!ready}>
+        <button id="send-ticket" data-press="send-ticket" type="submit" class="btn btn-pri compose-send" disabled=${!ready}>
           <${Icon} name="send" size=${18} /><span>Send ticket</span></button>
         <p class="compose-note">${dest.note}</p>
       </footer>
@@ -217,7 +217,7 @@ function TierChoices({ tiers, picked, onPick }) {
   return html`<fieldset class="choices">
     <legend>Agent tier</legend>
     <div class="choice-row">${tiers.map((tier) => html`<label class="choice" key=${tier.id}>
-      <input type="radio" name="start-tier" value=${tier.id} checked=${tier.id === picked}
+      <input type="radio" name="start-tier" data-press=${"tier:" + tier.id} value=${tier.id} checked=${tier.id === picked}
         onChange=${() => onPick(tier.id)} /><span>${tier.name}</span></label>`)}</div>
     ${about && html`<p class="field-note">${about}</p>`}
   </fieldset>`;
@@ -243,7 +243,7 @@ export function StartSheet({ store }) {
   const fresh = store.stopped(ticket);
   const words = !!ask.text.trim();
   const tiers = store.tierChoices(ticket);
-  return html`<dialog id="start-sheet" class="compose" ref=${ref} aria-labelledby="start-heading"
+  return html`<dialog id="start-sheet" class="compose" ref=${ref} aria-labelledby="start-heading" data-acts-on=${JSON.stringify(["start", ask.ticket, ticket.agent?.session])}
       onCancel=${(e) => {
         e.preventDefault();
         store.closeStart();
@@ -281,7 +281,7 @@ export function StartSheet({ store }) {
         <${TierChoices} tiers=${tiers} picked=${ask.tier} onPick=${(tier) => store.setStartTier(tier)} />
       </div>
       <footer class="compose-foot">
-        <button id="start-send" type="submit" class="btn btn-pri compose-send">
+        <button id="start-send" data-press=${asleep ? "wake" : fresh ? "fresh" : "start"} type="submit" class="btn btn-pri compose-send">
           <${Icon} name="play" size=${18} /><span>${asleep ? (words ? "Wake with these words" : "Wake agent") : words ? "Start with these words" : "Start on the title"}</span></button>
       </footer>
     </form>
@@ -303,7 +303,7 @@ export function AwaySheet({ store }) {
   });
   if (!ask || !ticket?.agent) return html`<dialog id="away-sheet" class="compose" ref=${ref}></dialog>`;
   const who = ticket.agent.provider;
-  return html`<dialog id="away-sheet" class="compose" ref=${ref} aria-labelledby="away-heading"
+  return html`<dialog id="away-sheet" class="compose" ref=${ref} aria-labelledby="away-heading" data-acts-on=${JSON.stringify(["away", ask.ticket, ticket.agent.session])}
       onCancel=${(e) => {
         e.preventDefault();
         store.closeAway();
@@ -331,7 +331,7 @@ export function AwaySheet({ store }) {
         <p class="field-note">You can take it back until your terminal has it. If ${who} is gone by then, the words come back here.</p>
       </div>
       <footer class="compose-foot">
-        <button id="away-send" type="submit" class="btn btn-pri compose-send">
+        <button id="away-send" data-press="queue" type="submit" class="btn btn-pri compose-send">
           <${Icon} name="moon" size=${18} /><span>Queue for later</span></button>
       </footer>
     </form>
@@ -358,9 +358,9 @@ function WorkspaceChoice({ store, ticket, pre = "card" }) {
   return html`<fieldset id=${`${pre}-workspace`} class="choices" disabled=${!ws.open}>
     <legend>Workspace</legend>
     <div class="choice-row">
-      <label class="choice"><input type="radio" name=${`${pre}-workspace`} value="shared" checked=${!worktree}
+      <label class="choice"><input type="radio" name=${`${pre}-workspace`} value="shared" data-press="shared" checked=${!worktree}
         onChange=${() => pick(false)} /><span>Shared checkout</span></label>
-      <label class="choice"><input type="radio" name=${`${pre}-workspace`} value="worktree" checked=${worktree}
+      <label class="choice"><input type="radio" name=${`${pre}-workspace`} value="worktree" data-press="worktree" checked=${worktree}
         onChange=${() => pick(true)} /><span>Own worktree</span></label>
     </div>
     <p class="field-note">${note}</p>
@@ -383,7 +383,7 @@ function CrownChoice({ store, ticket, pre = "card", phone }) {
   if (holder && pre === "card") return null;
   const noPlaybook = !ticket.crown && store.board.hasCrownDocs === false;
   return html`<div class="card-crown">
-    <button id=${`${pre}-crown`} key=${ticket.crown ? "off" : holder?.id || "on"} type="button" class="btn btn-quiet" disabled=${store.editWaiting(ticket, "crown")}
+    <button id=${`${pre}-crown`} data-press=${JSON.stringify(["crown", ticket.crown ? "off" : holder?.id || "on"])} key=${ticket.crown ? "off" : holder?.id || "on"} type="button" class="btn btn-quiet" disabled=${store.editWaiting(ticket, "crown")}
       onClick=${() => store.crownTicket(ticket.id, !ticket.crown)}><${Icon} name="crown" size=${16} width=${2.2} /><span>${ticket.crown ? "Take the crown off" : "Wear the crown"}</span>${phone && html`<${Icon} name="chevronRight" size=${18} />`}</button>
     ${holder && html`<p class="field-note">${holder.key} wears it now. This moves it here.</p>`}
     ${noPlaybook && html`<p class="field-note">No CROWN.md yet — basic board rules only until you add a playbook at the desk.</p>`}
@@ -469,7 +469,7 @@ function CardBody({ store, ticket, pre = "card", phone, facts, shin, saved }) {
     <fieldset class="choices" disabled=${!store.canEdit("move")}>
       <legend>Column</legend>
       <div class="choice-row">${board.columns.map((column) => html`<label class="choice" key=${column}>
-        <input type="radio" name=${`${pre}-column`} value=${column} checked=${column === ticket.column}
+        <input type="radio" name=${`${pre}-column`} data-press=${"column:" + column} value=${column} checked=${column === ticket.column}
           onChange=${() => store.moveTicket(ticket.id, column)} /><span>${column}</span></label>`)}</div>
       ${about && html`<p class="field-note" dir="auto">${about}</p>`}
     </fieldset>`;

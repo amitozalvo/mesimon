@@ -254,6 +254,7 @@ export class Store {
     // transcript and n the nth note; none, and the page picks.
     this.pane = undefined;
     this.toast = undefined;
+    this.toastId = 0;
     // A ticket's news as lines in its conversation (T-1245): board id →
     // ticket id → lines, oldest first. In this tab only, until a reload.
     this.lines = new Map();
@@ -3136,9 +3137,10 @@ export class Store {
       if (line) return line;
     }
     clearTimeout(this.toastTimer);
-    const toast = (this.toast = { id: (this.toast?.id || 0) + 1, text, tick, action });
+    const toast = (this.toast = { id: ++this.toastId, text, tick, action });
     const item = about?.start;
-    if (item?.kind === "resume" && this.resumeVisible?.(item.ticket)) toast.inline = item.ticket;
+    if (item?.kind === "resume" && this.resumeVisible?.(item.ticket, item.status === "started"))
+      toast.inline = item.ticket;
     this.toastTimer = setTimeout(() => {
       if (this.toast === toast) {
         this.toast = undefined;

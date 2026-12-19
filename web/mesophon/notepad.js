@@ -24,24 +24,24 @@ function PendingMark({ item }) {
 function PendingStrip({ store, item }) {
   if (!item) return null;
   if (waitTick[item.status])
-    return html`<div class="note-strip" role="status">
+    return html`<div class="note-strip" data-acts-on=${JSON.stringify(["pending-note", item.id])} role="status">
       <${Tick} state=${waitTick[item.status]} /><span>${item.status === "relay" ? "Waits for your terminal" : "Saving…"}</span>
       ${["local", "relay"].includes(item.status) &&
-        html`<button type="button" class="btn btn-quiet" onClick=${() => store.retractNote(item.id)}>Unsend</button>`}
+        html`<button type="button" class="btn btn-quiet" onClick=${() => store.retractNote(item.id)} data-press="unsend">Unsend</button>`}
     </div>`;
   if (item.status === "stale")
-    return html`<div class="note-strip note-strip-conflict" role="alert">
+    return html`<div class="note-strip note-strip-conflict" data-acts-on=${JSON.stringify(["pending-note", item.id])} role="alert">
       <p><strong>${item.stale.by} changed it</strong> at ${clock(item.stale.at)}. Your words are below.</p>
       <div class="note-strip-actions">
-        <button id="keep-theirs" type="button" class="btn" onClick=${() => store.dropNote(item.id)}>Keep theirs</button>
-        <button id="save-mine" type="button" class="btn btn-pri" disabled=${!store.canWriteNotes}
+        <button id="keep-theirs" data-press="keep-theirs" type="button" class="btn" onClick=${() => store.dropNote(item.id)}>Keep theirs</button>
+        <button id="save-mine" data-press="save-mine" type="button" class="btn btn-pri" disabled=${!store.canWriteNotes}
           onClick=${() => store.saveMine(item.id)}>Save mine</button>
       </div>
     </div>`;
-  return html`<div class="note-strip note-strip-conflict" role="alert">
+  return html`<div class="note-strip note-strip-conflict" data-acts-on=${JSON.stringify(["pending-note", item.id])} role="alert">
     <p>${item.status === "unknown" ? "Save unknown." : `Not saved: ${item.message || "refused"}.`}</p>
     <div class="note-strip-actions">
-      <button type="button" class="btn" onClick=${() => store.dropNote(item.id)}>Discard</button>
+      <button type="button" class="btn" onClick=${() => store.dropNote(item.id)} data-press="discard">Discard</button>
     </div>
   </div>`;
 }
@@ -59,16 +59,16 @@ export function NotePane({ store, ticket, pane, shown }) {
   if (pane.kind === "fresh") {
     const item = pane.item;
     const unsent = ["local", "relay"].includes(item.status);
-    return html`<div class="note-pane" data-fresh="true">
+    return html`<div class="note-pane" data-fresh="true" data-acts-on=${JSON.stringify(["fresh-note", ticket.id, item.id])}>
       <p class="note-pane-meta"><${PendingMark} item=${item} /><span>${item.status === "stale" || item.status === "rejected" || item.status === "unknown"
         ? item.message || "Not saved"
         : unsent ? "On its way · waits for your terminal" : "Saving…"}</span></p>
       <div class="note-pane-body"><${Markdown} text=${item.text} breaks=${true} /></div>
       <div class="note-pane-foot">
         ${unsent
-          ? html`<button type="button" class="btn btn-quiet" onClick=${() => store.retractNote(item.id)}>Unsend</button>`
+          ? html`<button type="button" class="btn btn-quiet" onClick=${() => store.retractNote(item.id)} data-press="unsend">Unsend</button>`
           : !waitTick[item.status] &&
-            html`<button type="button" class="btn btn-quiet" onClick=${() => store.dropNote(item.id)}>Discard</button>`}
+            html`<button type="button" class="btn btn-quiet" data-press="discard" onClick=${() => store.dropNote(item.id)}>Discard</button>`}
       </div>
     </div>`;
   }
@@ -88,7 +88,7 @@ export function NotePane({ store, ticket, pane, shown }) {
   // A page an agent published (T-1410): its note opens it from the first
   // line, a link the browser follows in a new tab, away or not.
   const page = crown ? undefined : pageOf(row);
-  return html`<div class="note-pane" data-note=${row.id} data-crown=${crown ? "true" : undefined}>
+  return html`<div class="note-pane" data-note=${row.id} data-acts-on=${JSON.stringify(["note", ticket.id, row.id])} data-crown=${crown ? "true" : undefined}>
     ${page && html`<a id=${shown ? "open-page" : undefined} class="btn note-open-page" href=${page}
       target="_blank" rel="noopener noreferrer">Open page</a>`}
     <p class="note-pane-meta"><span>${row.by} · ${ago(row.at)}${asOf}${proposed ? " · change proposed" : ""}</span></p>
@@ -155,9 +155,9 @@ export function NotesList({ store, ticket, panes }) {
   }
   const done = boxes.filter((b) => b.done).length;
   return html`<div id="notes-list" class="notes-list">
-    ${boxes.length > 0 && html`<section id="summary-card" class="summary-card" aria-label="Summary">
+    ${boxes.length > 0 && html`<section id="summary-card" data-acts-on=${JSON.stringify(["summary", ticket.id])} class="summary-card" aria-label="Summary">
       <h3><span>Summary</span><span class="summary-count">${done}/${boxes.length}</span></h3>
-      ${boxes.map((box) => html`<button type="button" class=${`summary-box${box.done ? " done" : ""}`} key=${`${box.note}:${box.line}`}
+      ${boxes.map((box) => html`<button type="button" class=${`summary-box${box.done ? " done" : ""}`} key=${`${box.note}:${box.line}`} data-press=${JSON.stringify([box.note, box.line, box.text, box.done])}
         role="checkbox" aria-checked=${String(box.done)} disabled=${!writes || box.busy}
         onClick=${() => store.tickSummary(ticket.id, box.note, box.line)}>
         <span class="summary-mark" aria-hidden="true">${box.done && html`<${Icon} name="check" size=${13} width=${3} />`}</span>
@@ -310,7 +310,7 @@ export function NoteSheet({ store }) {
   const hasRegular = (store.noteBook().entry(draft.ticket)?.rows || []).some((r) => !isCrownRow(r));
   const heading = draft.description ? "Description" : draft.note ? "Edit note" : hasRegular ? "New note" : "Description";
   const away = !store.live;
-  return html`<dialog id="note-sheet" class="compose note-sheet" ref=${ref} aria-labelledby="note-heading"
+  return html`<dialog id="note-sheet" class="compose note-sheet" data-acts-on=${JSON.stringify(["note", draft.ticket, draft.note, draft.rev, draft.replaces])} ref=${ref} aria-labelledby="note-heading"
       onCancel=${(e) => {
         e.preventDefault();
         store.closeNoteSheet();
@@ -326,7 +326,7 @@ export function NoteSheet({ store }) {
       <header class="compose-head">
         <button type="button" class="btn btn-quiet" onClick=${() => store.closeNoteSheet()}>Cancel</button>
         <h2 id="note-heading">${heading} · ${draft.key}</h2>
-        <button id="save-note" type="submit" class="btn btn-quiet compose-send-top"
+        <button id="save-note" data-press="save" type="submit" class="btn btn-quiet compose-send-top"
           disabled=${!draft.text.trim() || !!draft.sending || draft.reading > 0}>Save</button>
       </header>
       <div class="compose-body note-sheet-body">
@@ -353,7 +353,7 @@ export function NoteSheet({ store }) {
         ${draft.error && html`<p class="compose-error" role="alert">${draft.error}</p>`}
         <div class="note-sheet-row">
           ${draft.note && !draft.description
-            ? html`<button id="delete-note" type="button" class="btn btn-quiet btn-danger" onClick=${() => store.deleteNote()}>
+            ? html`<button id="delete-note" data-press=${draft.confirmDelete ? "delete-confirm" : "delete-ask"} type="button" class="btn btn-quiet btn-danger" onClick=${() => store.deleteNote()}>
                 <${Icon} name="trash" size=${17} /><span>${draft.confirmDelete ? "Delete for good" : "Delete"}</span></button>`
             : html`<span></span>`}
           <span class="note-bytes" data-over=${String(bytes > NOTE_MAX_BYTES)}>${(bytes / 1024).toFixed(1)} of 32 KiB</span>

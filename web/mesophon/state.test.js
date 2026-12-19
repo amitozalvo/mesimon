@@ -9189,7 +9189,7 @@ test("Stopping the turn… clears once the turn ends or the Escape never lands (
 });
 
 // All times are ms. Rectangles and probes use layout-viewport CSS pixels.
-const tapView = { scale: 1, pageLeft: 0, pageTop: 0, offsets: [{ x: 0, y: 0 }, { x: 0, y: 0 }] };
+const tapView = { scale: 1, pageLeft: 0, pageTop: 0, rootLeft: 0, rootTop: 0, offsets: [{ x: 0, y: 0 }, { x: 0, y: 0 }] };
 const buttonAt = (key, left = 100, top = 200, width = 40) =>
   ({ key, left, top, right: left + width, bottom: top + 44, containers: [0, 1] });
 const firstTap = (first, ...others) => ({
@@ -9233,11 +9233,34 @@ test("scroll moves only the content of its own containers, zoom releases the gua
   assert(!tap(0, 1));
   assert(tap(0, 50));
   assert(tap(50, 0));
-  assert(tap(0, 0, { pageTop: 50 }));
+  assert(tap(0, 0, { rootTop: 50 }));
   assert(tap(0, 0, { scale: 2 }));
   guard.first.containers = [1];
   assert(tap(0, 50), "B already owned the translated point");
   assert(!tap(0, 100), "scrolling a different pane does not move A");
+});
+
+for (const [name, from, to, scale] of [
+  ["keyboard opens", 0, 300, 1], ["keyboard closes", 300, 0, 1], ["zoomed horizontal pan", 0, 0, 2],
+]) test(`a tap follows the layout root during a viewport change (${name})`, () => {
+  const start = (key, y) => ({
+    ...firstTap(buttonAt(key, 100, y + from), buttonAt("back", 100, 20 + from)),
+    point: { x: 120, y: y + 20 + from },
+    view: { ...tapView, scale, rootTop: from, pageTop: from },
+  });
+  const view = { ...tapView, scale, rootTop: to, pageTop: to, pageLeft: scale === 2 ? 100 : 0 };
+  const tap = (guard, key, y) => pressAllowed(buttonAt(key, 100, y + to),
+    { x: 120, y: y + 20 + to }, guard, view, 1120);
+  assert(tap(start("reply", 600), "back", 20), "Reply must not block Back");
+  assert(!tap(start("send", 200), "done", 200), "Done moved under Send");
+});
+
+test("a covered part of an old button owns no hit, its exposed edge still does", () => {
+  const old = buttonAt("allow");
+  old.covers = [buttonAt("toast", 110)];
+  const guard = firstTap(buttonAt("restore"), old);
+  assert(!pressAllowed(old, guard.point, guard, tapView, 1110));
+  assert(pressAllowed(old, { x: 102, y: 220 }, guard, tapView, 1110));
 });
 
 test("typing releases only the submission for the edited field", () => {

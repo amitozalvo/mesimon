@@ -65831,7 +65831,7 @@ the same action on a new node. Words and node equality alone both failed.
 
 `app.js` reads geometry. `viewport.js` makes the decision on plain values and event
 times in milliseconds. Keep it in the existing offline module graph (T-1900). Move
-points and old rectangles with their own scroll containers and visual viewport.
+points and old rectangles with their own scroll containers and layout root.
 A scale change ends the comparison. A wheel event or a key alone says nothing about
 movement. A delayed hand reply samples the initiating control just before collapse
 and protects a displaced hit without revisiting a press already down. Pointerless
@@ -65854,3 +65854,20 @@ resize could cap it at 106 px, then the next render at 107, shifting Send and Cl
 See the millisecond cases in `state.test.js` and the coordinate and write checks
 in `ux.test.js` (`tapWalk` in navigation). Details retains T-1943's pauses. Same-action
 writes, including duplicate answers, Send and Stop, belong to T-1950.
+
+### Cold review of 0adbd6c8
+
+Measure the body's origin in the same layout coordinates as the hit. A top-layer
+dialog's origin stays at zero. Subtracting visual viewport page offsets reversed a
+300 px keyboard shift and invented horizontal motion during a fixed-scale pan.
+Save the parts covered by non-modal layers in paint order. A button behind Restore,
+a sheet or a backdrop did not own that spot, even if it was mounted and its exposed
+edge still worked. A static id or a reused button also conflated Delete with Delete
+for good and a board switch with Forget. Scope writes by action and the object they
+change, including the session, queue entry, note or toast instance where applicable.
+
+After Resume succeeds the visible Working card itself reports the change. Looking
+only for a stopped card let the receipt cover the next Resume. Keep rejection and
+unknown status visible. The walk drives the receipt poll explicitly, checks Restore
+over Approve on phone and desktop and sidebar close on phone, and counts writes
+before and after deliberate confirmation in notes and forget.
