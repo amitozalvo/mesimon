@@ -66130,8 +66130,7 @@ refuses all four. Both halves are tests now (core `a_queue_command_on_its_ticket
 daemon `queue_commands_authorize_their_ticket_…`). A new road that brings an agent or a
 teammate to the local chokepoint has to revisit this arm.
 
-**Still to come:** the board's own offer as a probed column and the client's remaining
-surfaces, and the board rows that come back to the person.
+**Still to come:** see the fourth part of slice 4, below.
 
 ### Slice 2 · the rule, its table, the phone allowlist and the writers
 
@@ -66369,6 +66368,45 @@ stay: they find the batch and its asker, and a phone's resend runs through them 
   it refuses exactly the same. A state it does not lay, where the rule is the stricter: a
   proposal's question whose crown another computer runs (the old Resend left it in the hand
   for that computer; the rule knows no sibling seat for a proposal).
+
+
+### Slice 4, fourth part · the board's own offer on asks, probed, and its surfaces on the rule (2026-12-20)
+
+- **The client reads `held` from its daemon** (Astra's finding on the first part). The
+  client took a ticket for its own unless a sibling's run named it, so a sibling whose
+  listing overflows and names no run left `X lower hand` on the page while the writer
+  refused it. `TeamBoard.hands_elsewhere` now carries the tickets with an open hand that
+  `holds_hand_ticket` says this computer does not hold, and `App::hand_rule` reads it (a
+  named run still counts). Two tests, each failing with its side reverted:
+  `a_stranded_ask_offers_no_lower_on_a_ticket_its_daemon_does_not_hold` (the client's
+  `hand_rule` put back) and `the_client_is_told_a_hand_ticket_this_computer_does_not_hold`
+  (the daemon's list emptied).
+- **`board.offer`, a probed column of the asks table.** `ui/tests/hand_rule_probe.rs` lays
+  each of the 175,520 ask cells as the board and team state a client is sent, checks that
+  `App::hand_rule` gathers exactly the cell's facts, and reads the page's hints, the rows of
+  the hand Enter opens and what its answer field sends. The two probes share the file and
+  each holds and writes its own columns (`Space::merged`, `Space::strays`); the daemon's
+  writes first. `shown_on_board` says the same of every cell. The table changed by that
+  column alone.
+- **The surfaces read the rule:** `answerable`, `recovery`, `clarifiable` and the open
+  hand's Resend and Cancel rows are `rule::answerable`, `rule::recovers`,
+  `Facts::board_clarifies` and `rule::recovery_row`; Lower and ask-again already were. A
+  pure move: 2,263 board tests and every golden frame unchanged, the table byte-identical.
+  That the surfaces read the rule was checked as the writers were: with `answerable`,
+  `recovers` and `board_clarifies` made to refuse, the client probe fails with the wiring
+  and passes on the commit before it.
+- **Where the page and its writer part, on asks**
+  (`name_the_cells_a_surface_and_its_writer_part_in`, an ignored test in the table harness,
+  prints them): none on Lower once the client reads `held`, a viewer aside. The rest are
+  listed for the person in the delivery; none is applied here.
+
+**Refuted:** *the board's offer needs key presses on every row to be read.* The hints, the
+rows and one send from the answer field say it; the rule matched all cells at the first
+walk.
+
+**Still to come:** the proposals table's `board.offer` (the change sheet, Review, Undo and
+Dismiss still run the client's own predicates, of which Lower and ask-again read the rule),
+and whatever the person decides of the board's rows.
 
 ## `]` on a focused hand leaves it at the latest (T-1963, 2026-12-19, "it acts like a } moving a few lines down, i wanted it to act like ], go to the bottom")
 

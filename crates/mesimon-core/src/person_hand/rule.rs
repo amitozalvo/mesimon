@@ -618,6 +618,15 @@ pub fn recovers(status: &HandStatus) -> bool {
     matches!(status, HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable | HandStatus::Stale)
 }
 
+/// The one row the open hand offers about words that did not arrive.
+pub fn recovery_row(status: &HandStatus) -> Option<Act> {
+    match status {
+        HandStatus::DeliveryUnknown => Some(Act::Resend),
+        HandStatus::AskerUnavailable => Some(Act::Cancel),
+        _ => None,
+    }
+}
+
 impl Facts {
     /// The board offers the question back: an ask that takes an answer, a
     /// hand of words alone whose raising conversation the board knows, or
@@ -631,11 +640,11 @@ impl Facts {
     /// The rows of the hand Enter opens at the board, and what its answer
     /// field sends; none where Enter opens nothing to answer.
     pub fn board_rows(&self) -> Acts {
-        let answers = answerable(self.kind, &self.status);
+        if let Some(row) = recovery_row(&self.status) {
+            return Acts::of(&[row]);
+        }
         let own = match (&self.status, self.kind) {
-            (HandStatus::DeliveryUnknown, _) => return Acts::of(&[Act::Resend]),
-            (HandStatus::AskerUnavailable, _) => return Acts::of(&[Act::Cancel]),
-            _ if !answers => return Acts::NONE,
+            _ if !answerable(self.kind, &self.status) => return Acts::NONE,
             // A hand of words alone is lowered from its own row.
             (_, Kind::Plain) => Acts::of(&[Act::Lower]),
             // A held answer's words, and a question's answer: the field.

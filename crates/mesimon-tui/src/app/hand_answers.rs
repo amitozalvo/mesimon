@@ -407,8 +407,7 @@ impl App {
         // Whether this computer holds the ticket is its daemon's to say:
         // a sibling may run it, or list more tickets than it names.
         let id = ticket.to_string();
-        let elsewhere =
-            self.team.board.as_ref().is_some_and(|b| b.hands_elsewhere.iter().any(|t| *t == id));
+        let elsewhere = self.team.board.as_ref().is_some_and(|b| b.hands_elsewhere.contains(&id));
         let sibling = self.remote_run(ticket).is_some();
         let desk = rule::Desk {
             viewer: self.team_viewer(),
@@ -435,14 +434,14 @@ impl App {
     /// Whether an open hand takes an answer from the person now: an ask
     /// open or held, or a hand of words alone not yet asked about.
     pub(crate) fn answerable(h: &OpenHand) -> bool {
-        // A proposal the person already applied or rejected waits on its
-        // delivery alone (T-1573 S3).
-        if mesimon_core::person_hand::is_change(h) && !super::proposals::live(h) {
-            return false;
-        }
-        match &h.ask {
-            Some(_) => matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput),
-            None => matches!(h.status, HandStatus::Unset | HandStatus::Open),
+        match rule::Kind::of(h) {
+            Some(kind) => rule::answerable(kind, &h.status),
+            // A proposal the person already applied or rejected waits on
+            // its delivery alone (T-1573 S3).
+            None => {
+                super::proposals::live(h)
+                    && matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput)
+            }
         }
     }
 
@@ -457,17 +456,16 @@ impl App {
                     s.id == h.id && s.note_edit.is_none() && Self::change_live(s, h)
                 });
         }
-        self.asks_again(h) || Self::answerable(h) && (h.ask.is_some() || !h.conversation.is_empty())
+        match self.ticket_page().map(|t| self.hand_rule(t, h)) {
+            Some(rule::Hand::Ask(f)) => f.board_clarifies(),
+            _ => false,
+        }
     }
 
     /// A hand in a state the open hand recovers: delivery unknown, its
     /// asker gone, its target stale.
     pub(crate) fn recovery(h: &OpenHand) -> bool {
-        !h.dismissible_proposal()
-            && matches!(
-                h.status,
-                HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable | HandStatus::Stale
-            )
+        !h.dismissible_proposal() && rule::recovers(&h.status)
     }
 
     /// The open hand and the hand it is about: open, or as last seen where
@@ -552,33 +550,24 @@ impl App {
                 Row::new("Close", Act::Close).key("esc"),
             ];
         }
-        match h.status {
-            HandStatus::DeliveryUnknown => {
+        match rule::recovery_row(&h.status) {
+            Some(rule::Act::Resend) => {
                 let label = if s.armed { "Resend: enter again sends" } else { "Resend" };
                 return vec![
                     Row::new(label, Act::Resend).detail(format!("it may reach {who} twice")),
                     Row::new("Close", Act::Close).key("esc"),
                 ];
             }
-            HandStatus::AskerUnavailable => {
+            Some(_) => {
                 return vec![
                     Row::new("Cancel the undelivered answer", Act::CancelUndelivered),
                     Row::new("Close", Act::Close).key("esc"),
                 ]
             }
-            HandStatus::Stale => return vec![Row::new("Close", Act::Close).key("esc")],
-            HandStatus::Unset
-            | HandStatus::Open
-            | HandStatus::Queued
-            | HandStatus::Sending
-            | HandStatus::Waiting
-            | HandStatus::Delivered
-            | HandStatus::UnsafeInput
-            | HandStatus::NotSent
-            | HandStatus::Withdrawn
-            | HandStatus::Cancelled
-            | HandStatus::Acknowledged
-            | HandStatus::Other(_) => {}
+            None if h.status == HandStatus::Stale => {
+                return vec![Row::new("Close", Act::Close).key("esc")]
+            }
+            None => {}
         }
         let Some(spec) = &h.ask else {
             // A hand of words alone (T-1633): lowered, or asked about.
