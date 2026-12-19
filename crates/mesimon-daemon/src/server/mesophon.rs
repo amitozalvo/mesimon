@@ -1,6 +1,7 @@
 //! Owner control is authenticated and applied here, on the board's single writer.
 pub(super) mod decisions;
 pub(super) mod hand_replies;
+mod operations;
 pub(super) mod proposals;
 
 use super::*;
@@ -459,7 +460,7 @@ struct Pending {
     send_now_receipt: Option<(BoardId, DeviceId, u64)>,
     /// A mailed prompt queued here (T-1674, Astra round 8 H4b): the browser
     /// whose words they are holds and withdraws them as a live Queue's
-    /// would, and their receipt was the letter's, so `command` names none.
+    /// would. A legacy letter has no live status slot (command zero).
     mail: bool,
     /// The receipt of the Owed entry or pending resume carrying these words.
     /// While the words wait in the queue this is `None`.
@@ -474,9 +475,9 @@ impl Pending {
     }
 
     /// The phone receipts this delivery answers: its send-now's, then its
-    /// own unless mailed.
+    /// own unless the letter had no operation ID.
     fn slots(&self) -> impl Iterator<Item = (BoardId, u64)> {
-        let own = (!self.mail).then_some((self.grant, self.command));
+        let own = (self.command != 0).then_some((self.grant, self.command));
         self.send_now_receipt.map(|(grant, _, command)| (grant, command)).into_iter().chain(own)
     }
 
@@ -521,6 +522,8 @@ pub(super) struct Control {
     /// a browser the relay does not list yet would be refused its pairing.
     welcomes_waiting: Vec<WaitingWelcome>,
     high: HashMap<BoardId, u64>,
+    operations: HashMap<(DeviceId, BoardId), operations::Ledger>,
+    mail_command: u64,
     receipts: HashMap<BoardId, indexmap::IndexMap<u64, Reply>>,
     taken_submits: HashMap<BoardId, indexmap::IndexMap<u64, TakenSubmit>>,
     pending: HashMap<uuid::Uuid, Pending>,
@@ -734,6 +737,9 @@ impl Control {
             peers: HashMap::new(),
             welcomes_waiting: Vec::new(),
             high: HashMap::new(),
+            operations: HashMap::new(),
+            // Internal mail slots are above the browser's safe integer range.
+            mail_command: u64::MAX,
             receipts: HashMap::new(),
             taken_submits: HashMap::new(),
             pending: HashMap::new(),
@@ -897,25 +903,34 @@ impl Control {
             Deliverer::Phone { grant, command, .. } => Some((grant, command)),
             _ => None,
         });
-        let held: Vec<u64> = starts
+        let mut held: HashSet<u64> = starts
             .chain(prompts)
             .chain(answers)
             .filter(|(g, _)| *g == grant)
             .map(|(_, c)| c)
             .collect();
+        let taken = self.taken_submits.get(&grant);
+        let mut extra = taken.map_or(0, |slots| slots.len());
+        if let Some(slots) = taken {
+            held.extend(slots.keys().copied());
+        }
+        let pending = held.len();
+        self.retain_operations(grant, &mut held);
+        // Pinned writes must not crowd older phones out of their replay window.
+        extra += held.len() - pending;
         let receipts = self.receipts.entry(grant).or_default();
         // A delayed command starts its retention window again when its result
         // changes. The browser still needs to poll for the final receipt.
-        receipts.shift_remove(&id);
+        let mut reply = reply;
+        if let (Some(Reply::Delivery { replaced: old, .. }), Reply::Delivery { replaced, .. }) =
+            (receipts.shift_remove(&id), &mut reply)
+        {
+            *replaced = replaced.take().or(old);
+        }
         receipts.insert(id, reply);
-        let taken = self.taken_submits.get(&grant);
         // Keep the ordinary replay window as well as the bounded submits.
-        while receipts.len() > RECEIPTS_KEPT + taken.map_or(0, |slots| slots.len()) {
-            let Some(oldest) = receipts
-                .keys()
-                .copied()
-                .find(|k| !held.contains(k) && !taken.is_some_and(|slots| slots.contains_key(k)))
-            else {
+        while receipts.len() > RECEIPTS_KEPT + extra {
+            let Some(oldest) = receipts.keys().copied().find(|k| !held.contains(k)) else {
                 break;
             };
             receipts.shift_remove(&oldest);
@@ -1174,6 +1189,7 @@ impl Daemon {
                 self.control.barred = false;
                 self.control.high.clear();
                 self.control.receipts.clear();
+                self.control.operations.clear();
                 self.control.taken_submits.clear();
                 self.control.starts.clear();
                 self.control.error = None;
@@ -1936,6 +1952,7 @@ impl Daemon {
                 incarnation: self.control.incarnation.to_hex(),
                 next,
                 features: [
+                    "write_operations_v1",
                     "permission",
                     "dialog",
                     "ticket_detail",
@@ -2131,14 +2148,50 @@ impl Daemon {
             );
             return;
         }
-        if command.id <= p.high {
-            let reply = self
-                .control
-                .receipts
-                .get(&grant)
-                .and_then(|r| r.get(&command.id))
-                .cloned()
-                .unwrap_or(Reply::delivery("unknown"));
+        let repeated = command.id <= p.high;
+        if let Some(p) = self.control.peers.get_mut(peer) {
+            p.high = p.high.max(command.id);
+        }
+        let Ok(write) = operations::Write::live(&command) else {
+            return self.control.answer(peer, command.id, operations::conflict());
+        };
+        if let Some(w) = &write {
+            if let Some(entry) =
+                self.control.operations.get_mut(&(device, grant)).and_then(|l| l.get_mut(&w.id))
+            {
+                if !entry.matches(w) {
+                    return self.control.answer(peer, command.id, operations::conflict());
+                }
+                if !repeated {
+                    entry.alias(command.id);
+                }
+                if entry.owns(command.id) {
+                    // A later save can start before the retry. Read the
+                    // original's result after its own callback has run.
+                    let wait = entry.saving;
+                    let operation = w.id;
+                    let peer = peer.to_owned();
+                    return self.after_session_save(wait, move |daemon, _| {
+                        let control = &mut daemon.control;
+                        if control
+                            .peers
+                            .get(&peer)
+                            .is_some_and(|p| (p.device, p.grant) == (device, grant))
+                        {
+                            let reply = control
+                                .operations
+                                .get(&(device, grant))
+                                .and_then(|l| l.get(&operation))
+                                .map(|e| e.first.clone())
+                                .unwrap_or_else(|| Reply::delivery("unknown"));
+                            control.answer(&peer, command.id, reply);
+                        }
+                    });
+                }
+            }
+        }
+        if repeated {
+            let reply = self.control.receipt(grant, device, command.id);
             self.control_session_reply(peer, grant, command.id, reply, None, true, board_request);
             return;
         }
@@ -2150,29 +2203,12 @@ impl Daemon {
                 .and_then(|p| p.foreground_seen.as_ref())
                 .map(|o| o.as_deref()),
         );
-        if let Some(p) = self.control.peers.get_mut(peer) {
-            p.high = command.id;
-        }
         let by = Principal::Paired { device: device.to_hex(), grant: grant.to_hex() };
         // The board answer comes measured (T-688); every other is measured
         // once on its way out.
         let before = self.session_saves.revision();
         let status = matches!(command.request, api::Request::Status { .. });
-        let read = matches!(
-            command.request,
-            api::Request::BoardSnapshot { .. }
-                | api::Request::TicketDetail { .. }
-                | api::Request::HandDetail { .. }
-                | api::Request::HandText { .. }
-                | api::Request::ReviewHand { .. }
-                | api::Request::Proposal { .. }
-                | api::Request::ProposalDiff { .. }
-                | api::Request::Preview { .. }
-                | api::Request::Transcript { .. }
-                | api::Request::Notes { .. }
-                | api::Request::Note { .. }
-                | api::Request::Foreground { .. }
-        );
+        let read = !status && !command.request.is_write();
 
         // A hand's lower writes its ticket alone, saved before the answer:
         // no sessions save for the answer to wait on (phase 1).
@@ -2354,13 +2390,7 @@ impl Daemon {
             api::Request::TakeBack { ticket, session, entry } => {
                 self.control_queue_action(&by, &ticket, &session, None, entry)
             }
-            api::Request::Status { command } => self
-                .control
-                .receipts
-                .get(&grant)
-                .and_then(|r| r.get(&command))
-                .cloned()
-                .unwrap_or(Reply::delivery("unknown")),
+            api::Request::Status { command } => self.control.receipt(grant, device, command),
             api::Request::Create { title, description, column, tags, uploads } => {
                 let pictures = (grant, uploads);
                 self.control_create_pictured(&by, title, description, column, &tags, pictures)
@@ -2484,6 +2514,32 @@ impl Daemon {
         if !sessionless {
             self.persist_sessions();
         }
+        let saving = self.session_saves.revision() != before;
+        if let Some(write) = write {
+            let operation = write.id;
+            self.control.operations.entry((device, grant)).or_default().insert(
+                operation,
+                operations::Entry::new(write, command.id, reply.clone(), saving),
+            );
+            if saving {
+                // Pin through the exact revision the original command waits
+                // for, even if its connection disappears before completion.
+                self.after_session_save(true, move |daemon, result| {
+                    if let Some(entry) = daemon
+                        .control
+                        .operations
+                        .get_mut(&(device, grant))
+                        .and_then(|l| l.get_mut(&operation))
+                        .filter(|e| e.command == command.id)
+                    {
+                        entry.saving = false;
+                        if let Err(message) = result {
+                            entry.first = Reply::Rejected { message };
+                        }
+                    }
+                });
+            }
+        }
         self.control.remember(grant, command.id, reply.clone());
         self.control_session_reply(
             peer,
@@ -2491,7 +2547,7 @@ impl Daemon {
             command.id,
             reply,
             measured,
-            status || self.session_saves.revision() != before,
+            status || saving,
             board_request,
         );
     }
@@ -6280,6 +6336,18 @@ impl Daemon {
     }
 
     fn control_mail(&mut self, items: Vec<control::MailItem>) {
+        // A retry by mail must not seal a provisional success while the
+        // original live write still waits on a session save.
+        if !items.is_empty()
+            && !self.session_saves.idle()
+            && !self.sessions_barred
+            && self.control.operations.values().any(|l| l.values().any(|e| e.saving))
+        {
+            let generation = self.control.generation;
+            return self.after_session_save(true, move |daemon, _| {
+                daemon.on_control(generation, NetEvent::Frame(Wire::Mail { items }));
+            });
+        }
         let Some(board) = self.control.stored.as_ref().map(|s| s.board) else { return };
         let more = !items.is_empty();
         let mut accepted = false;
@@ -6504,9 +6572,33 @@ impl Daemon {
         if let Some(answer) = self.control_answered(id) {
             return (answer, false);
         }
+        let pair = (grant.device, grant.id);
+        let write = operations::Write::mail(&prompt);
+        if let Some(w) = &write {
+            if let Some(entry) = self.control.operations.get(&pair).and_then(|l| l.get(&w.id)) {
+                let reply = entry.mailed(w);
+                self.control_keep_answer(id, &reply);
+                return (reply, false);
+            }
+        }
         let by = Principal::Paired { device: grant.device.to_hex(), grant: grant.id.to_hex() };
         let target = (prompt.ticket.as_str(), prompt.session.as_deref());
-        let answer = self.control_mail_prompt(&by, (grant.id, grant.device), target, prompt.text);
+        let command = if write.is_some() {
+            self.control.mail_command -= 1;
+            self.control.mail_command
+        } else {
+            0
+        };
+        let answer =
+            self.control_mail_prompt(&by, (grant.id, grant.device, command), target, prompt.text);
+        if let Some(write) = write {
+            self.control
+                .operations
+                .entry(pair)
+                .or_default()
+                .insert(write.id, operations::Entry::new(write, command, answer.clone(), false));
+            self.control.remember(grant.id, command, answer.clone());
+        }
         self.control_keep_answer(id, &answer);
         let applied = !matches!(answer, Reply::Revoked | Reply::Rejected { .. });
         if let Reply::Delivery { .. } = answer {
@@ -6555,7 +6647,7 @@ impl Daemon {
     fn control_mail_prompt(
         &mut self,
         by: &Principal,
-        (grant, device): (BoardId, DeviceId),
+        (grant, device, command): (BoardId, DeviceId, u64),
         (ticket, session): (&str, Option<&str>),
         text: String,
     ) -> Reply {
@@ -6593,10 +6685,10 @@ impl Daemon {
         // The browser's words, as the live Queue's (T-1674, Astra round 8
         // H4b): held while the seat holds, taken back once the relay's
         // answer leaves it out, delivered under its grant, never the
-        // automation's. The letter's receipt is its answer, so it owes none.
+        // automation's. Only a letter with a write ID also has a status slot.
         self.control
             .pending
-            .insert(id, Pending { mail: true, ..Pending::new(grant, device, 0, ticket) });
+            .insert(id, Pending { mail: true, ..Pending::new(grant, device, command, ticket) });
         self.feed.board(by.actor(), "mesophon_prompt_mail", Some(ticket));
         Reply::Delivery { status: "queued".into(), reason: None, replaced }
     }
@@ -8544,6 +8636,7 @@ impl Daemon {
         self.control.pending.insert(c.id, c.pending);
     }
     fn control_revoke(&mut self, grant: BoardId) {
+        self.control.operations.retain(|(_, g), _| *g != grant);
         self.control.taken_submits.remove(&grant);
         self.control.legacy_hand_visits.remove(&grant);
         // The agent started stays: it is the owner's, like one started at
@@ -19729,7 +19822,7 @@ mod t1527_remote_awake_tests {
     }
 
     fn cmd(d: &Daemon, id: u64, request: api::Request) -> api::Command {
-        api::Command { incarnation: d.control.incarnation.to_hex(), id, request }
+        api::Command { operation: None, incarnation: d.control.incarnation.to_hex(), id, request }
     }
 
     /// Blockers #1 & #2: passive Note prefetches and initial reconnect
@@ -19970,6 +20063,8 @@ mod seat_control_tests {
     use crate::team::state::TeamState;
     use mesimon_team::crypto::DeviceKeys;
     use mesimon_team::wire::Role;
+
+    mod write_tests;
 
     struct Bed {
         _dir: tempfile::TempDir,
@@ -20793,6 +20888,7 @@ exit 1
             host,
         };
         let command = |id, request| api::Command {
+            operation: None,
             incarnation: b.d.control.incarnation.to_hex(),
             id,
             request,
@@ -24248,6 +24344,7 @@ exit 1
                 .cloned()
                 .unwrap();
         let prompt = api::MailPrompt {
+            operation: None,
             ticket: ticket.to_string(),
             session: Some(id.to_string()),
             text: "mailed words".into(),
@@ -24385,6 +24482,7 @@ exit 1
                 .cloned()
                 .unwrap();
         let prompt = api::MailPrompt {
+            operation: None,
             ticket: ticket.to_string(),
             session: Some(id.to_string()),
             text: "mailed words".into(),

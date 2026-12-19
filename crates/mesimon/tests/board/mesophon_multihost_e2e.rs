@@ -127,11 +127,12 @@ impl Phone {
     fn link(&self, sock: WsSocket, welcome: Welcome, challenge: ObjectId) -> Link {
         assert_eq!(welcome.connection, challenge);
         let (channel, ready) = Channel::client(&welcome, &self.keys).unwrap();
-        let Answer { reply: Reply::Ready { incarnation, next, .. }, .. } =
+        let Answer { reply: Reply::Ready { incarnation, next, features, .. }, .. } =
             serde_json::from_value(ready).unwrap()
         else {
             panic!("ready")
         };
+        assert!(features.iter().any(|f| f == "write_operations_v1"));
         Link {
             sock,
             channel,
@@ -148,7 +149,8 @@ impl Link {
     fn call(&mut self, keys: &DeviceKeys, request: api::Request) -> Reply {
         let id = self.next;
         self.next += 1;
-        let cmd = api::Command { incarnation: self.incarnation.clone(), id, request };
+        let cmd =
+            api::Command { operation: None, incarnation: self.incarnation.clone(), id, request };
         let record = self.channel.seal(keys, serde_json::to_value(&cmd).unwrap()).unwrap();
         self.sock.send_json(&Wire::Packet { peer: String::new(), record });
         loop {

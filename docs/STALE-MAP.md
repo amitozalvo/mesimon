@@ -65875,3 +65875,27 @@ before and after deliberate confirmation in notes and forget.
 Review of 476381a7 refuted the zero origin above. Dialog taps follow the body's
 keyboard shift too. Update Terminal Send when the field switches between empty
 and nonempty so a live frame cannot change the action mid-press.
+
+## Paired writes have an operation ID on the host (T-1950, slice 1, 2026-12-19)
+
+The host advertises `write_operations_v1`. A phone can now send a UUID on
+`Command` and on a sealed prompt letter. Older hosts deny unknown command
+fields, so a page must check the destination's feature list first. A command
+without the field still works. The six existing inner hand and proposal IDs
+stay in place and must agree with an envelope ID. The relay sees no change.
+
+**Why the transport number was insufficient.** It belongs to one connection.
+A retry after reconnect has another number, and a mailed retry has none. The
+writer checks admission and transport bounds first, then compares the typed
+request digest in the device and grant's ledger. A matching UUID returns the
+first reply. A changed request is refused. Live and mailed prompts compare
+their common ticket, session and words. A new ID reaches the handler.
+
+**Why a copy of the last reply was insufficient.** A queue, start or dialog
+can settle later. Even a submitted prompt can be reported dropped. The last
+128 retry numbers per write point at the original status slot, including
+cancellation rollback, replacement attribution and save failure. Keep 128
+settled writes per pair plus outstanding deliveries, bridge takes and session
+saves. Reads do not displace them. Revocation, Disable and restart end this
+in-memory guarantee. Existing durable hand and letter records keep their own
+lifetimes. The page's ID selection and confirmation rules follow separately.

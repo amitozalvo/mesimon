@@ -599,6 +599,9 @@ pub struct MailNote {
 /// hint only, since the words are the ticket's.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MailPrompt {
+    /// Shared with a live prompt whose receipt was lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<uuid::Uuid>,
     pub ticket: String,
     #[serde(default)]
     pub session: Option<String>,
@@ -725,6 +728,68 @@ pub struct TagOption {
 }
 
 impl Request {
+    /// Only mutations participate in paired write replay.
+    pub fn is_write(&self) -> bool {
+        use Request::*;
+        match self {
+            BoardSnapshot { .. }
+            | TicketDetail { .. }
+            | HandDetail { .. }
+            | HandText { .. }
+            | ReviewHand { .. }
+            | Proposal { .. }
+            | ProposalDiff { .. }
+            | Preview { .. }
+            | Transcript { .. }
+            | Notes { .. }
+            | Note { .. }
+            | Foreground { .. }
+            | Status { .. } => false,
+            Create { .. }
+            | WriteNote { .. }
+            | TellAgent { .. }
+            | Upload { .. }
+            | Rename { .. }
+            | Move { .. }
+            | Tag { .. }
+            | Workspace { .. }
+            | Archive { .. }
+            | Crown { .. }
+            | Park { .. }
+            | Start { .. }
+            | Resume { .. }
+            | Prompt { .. }
+            | SendNow { .. }
+            | TakeBack { .. }
+            | Keys { .. }
+            | Permission { .. }
+            | Dialog { .. }
+            | LowerHandById { .. }
+            | AnswerDecision { .. }
+            | AnswerHand { .. }
+            | ReplyHand { .. }
+            | ProposalSkips { .. }
+            | ApplyProposal { .. }
+            | RejectProposal { .. }
+            | UndoProposal { .. }
+            | DismissProposal { .. } => true,
+        }
+    }
+
+    /// The original, durable hand operation is also the envelope identity.
+    pub fn inner_operation(&self) -> Option<uuid::Uuid> {
+        use Request::*;
+        match self {
+            AnswerDecision { operation, .. }
+            | AnswerHand { operation, .. }
+            | ReplyHand { operation, .. }
+            | ApplyProposal { operation, .. }
+            | RejectProposal { operation, .. }
+            | UndoProposal { operation, .. } => Some(*operation),
+            _ => None,
+        }
+    }
+
     /// Existing native clients request the original compatible board representation.
     #[allow(non_upper_case_globals)]
     pub const Snapshot: Self = Self::BoardSnapshot {
@@ -745,6 +810,9 @@ pub enum ProposalSkipTarget {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
+    /// Stable across transport commands on hosts advertising write_operations_v1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<uuid::Uuid>,
     pub incarnation: String,
     pub id: u64,
     pub request: Request,

@@ -1387,7 +1387,8 @@ impl TestPhone {
     fn call(&mut self, request: api::Request) -> (u64, Reply) {
         let id = self.next;
         self.next += 1;
-        let cmd = api::Command { incarnation: self.incarnation.clone(), id, request };
+        let cmd =
+            api::Command { operation: None, incarnation: self.incarnation.clone(), id, request };
         let record = self.channel.seal(&self.keys, serde_json::to_value(&cmd).unwrap()).unwrap();
         let pkt = Wire::Packet { peer: String::new(), record };
         self.sock.send_json(&pkt);

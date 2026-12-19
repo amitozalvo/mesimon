@@ -1,0 +1,149 @@
+//! A transport command belongs to one connection. A write may come back
+//! over another connection, or (for a prompt) in a sealed letter.
+use super::*;
+use indexmap::IndexMap;
+use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
+use uuid::Uuid;
+
+type DigestBytes = [u8; 32];
+
+fn fingerprint(value: &impl Serialize) -> DigestBytes {
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, value).expect("typed Mesophon request");
+    hash.finalize().into()
+}
+
+pub(super) fn conflict() -> Reply {
+    Reply::Rejected { message: "operation does not match the request".into() }
+}
+
+pub(super) struct Write {
+    pub id: Uuid,
+    body: DigestBytes,
+    // Mail can carry only the destination and words. Two *live* commands
+    // must still agree on everything, including queue mode and tier.
+    letter: Option<DigestBytes>,
+}
+
+impl Write {
+    pub fn live(command: &api::Command) -> Result<Option<Self>, ()> {
+        let Some(id) = command.operation else { return Ok(None) };
+        if !command.request.is_write() || command.request.inner_operation().is_some_and(|x| x != id)
+        {
+            return Err(());
+        }
+        let letter = match &command.request {
+            api::Request::Prompt { ticket, session, text, uploads, .. } if uploads.is_empty() => {
+                Some(fingerprint(&(ticket, session, text)))
+            }
+            _ => None,
+        };
+        Ok(Some(Self { id, body: fingerprint(&command.request), letter }))
+    }
+
+    pub fn mail(prompt: &api::MailPrompt) -> Option<Self> {
+        let id = prompt.operation?;
+        let letter = Some(fingerprint(&(&prompt.ticket, &prompt.session, &prompt.text)));
+        // A withdrawn letter rerouted over the live channel is a Queue.
+        let body = fingerprint(&api::Request::Prompt {
+            ticket: prompt.ticket.clone(),
+            session: prompt.session.clone().unwrap_or_default(),
+            text: prompt.text.clone(),
+            queued: true,
+            tier: None,
+            uploads: vec![],
+        });
+        Some(Self { id, body, letter })
+    }
+}
+
+pub(super) struct Entry {
+    write: Write,
+    pub command: u64,
+    pub first: Reply,
+    pub saving: bool,
+    pending: bool,
+    aliases: VecDeque<u64>,
+}
+
+impl Entry {
+    pub fn new(write: Write, command: u64, first: Reply, saving: bool) -> Self {
+        Self { write, command, first, saving, pending: saving, aliases: VecDeque::new() }
+    }
+
+    pub fn matches(&self, write: &Write) -> bool {
+        self.write.body == write.body
+    }
+
+    pub fn owns(&self, command: u64) -> bool {
+        self.command == command || self.aliases.contains(&command)
+    }
+
+    pub fn alias(&mut self, alias: u64) {
+        if self.aliases.len() == RECEIPTS_KEPT {
+            self.aliases.pop_front();
+        }
+        self.aliases.push_back(alias);
+    }
+
+    pub fn mailed(&self, write: &Write) -> Reply {
+        if self.write.letter == write.letter {
+            self.first.clone()
+        } else {
+            conflict()
+        }
+    }
+}
+
+pub(super) type Ledger = IndexMap<Uuid, Entry>;
+
+impl Control {
+    /// Aliases share the original mutable status slot. The operation's
+    /// first reply stays fixed even when the status has since moved on.
+    pub(super) fn receipt(&self, grant: BoardId, device: DeviceId, command: u64) -> Reply {
+        let original = self
+            .operations
+            .get(&(device, grant))
+            .and_then(|entries| entries.values().find(|e| e.aliases.contains(&command)))
+            .map_or(command, |e| e.command);
+        self.receipts
+            .get(&grant)
+            .and_then(|r| r.get(&original))
+            .cloned()
+            .unwrap_or_else(|| Reply::delivery("unknown"))
+    }
+
+    /// Keep canonical receipts in the same map used by delayed completions
+    /// and cancellation rollback. Reads and alias commands cost no writes.
+    pub(super) fn retain_operations(&mut self, grant: BoardId, held: &mut HashSet<u64>) {
+        for ((_, g), entries) in &mut self.operations {
+            if *g != grant {
+                continue;
+            }
+            // Settlement starts a full window, even after a very long wait.
+            let mut finished = Vec::new();
+            for (id, entry) in entries.iter_mut() {
+                let pending = entry.saving || held.contains(&entry.command);
+                if entry.pending && !pending {
+                    finished.push(*id);
+                }
+                entry.pending = pending;
+            }
+            for id in finished {
+                let index = entries.get_index_of(&id).expect("just visited");
+                entries.move_index(index, entries.len() - 1);
+            }
+            let mut excess =
+                entries.values().filter(|e| !e.pending).count().saturating_sub(RECEIPTS_KEPT);
+            entries.retain(|_, e| {
+                if excess > 0 && !e.pending {
+                    excess -= 1;
+                    return false;
+                }
+                true
+            });
+            held.extend(entries.values().map(|e| e.command));
+        }
+    }
+}
