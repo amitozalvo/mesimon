@@ -3,7 +3,7 @@
 //! points. No product code reads this: it is compiled for tests alone
 //! (`test-support`).
 
-use super::{allowed, shown_on_phone, Acts, Caller, Facts, Kind, Last, Seat, Sent};
+use super::{allowed, shown_on_board, shown_on_phone, Acts, Caller, Facts, Kind, Last, Seat, Sent};
 use super::{Body, Proposal, Said};
 use crate::person_hand::HandStatus;
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ pub const WIDTH: usize = 13;
 pub type Cell = [u8; WIDTH];
 /// What one cell allows and shows: a set of acts per outcome column, in the
 /// space's order; the columns a space lacks stay empty.
-pub type Outcome = [Acts; 6];
+pub type Outcome = [Acts; 7];
 
 /// One kind of hand's fact space: its columns, which cells name a state of a
 /// board, and what the rule says of one.
@@ -64,10 +64,11 @@ pub mod ask {
     pub const V1_OFFER: usize = 2;
     pub const PHONE: usize = 3;
     pub const PHONE_OFFER: usize = 4;
+    /// What the board's own page offers: the board client's probe writes it.
+    pub const BOARD_OFFER: usize = 5;
 }
 
-/// The space of every ask and hand of words alone. The board's own offer is
-/// not probed yet.
+/// The space of every ask and hand of words alone.
 pub fn asks() -> Space {
     let yes_no = || NO_YES.to_vec();
     Space {
@@ -92,6 +93,7 @@ pub fn asks() -> Space {
             "phone-v1.offer",
             "phone.admit",
             "phone.offer",
+            "board.offer",
         ],
         coherent: |c| coherent(&facts(c)),
         ruled: |c| {
@@ -102,6 +104,7 @@ pub fn asks() -> Space {
                 shown_on_phone(&f, false),
                 allowed(&f, Caller::Phone),
                 shown_on_phone(&f, true),
+                shown_on_board(&f),
                 Acts::NONE,
             ]
         },
@@ -223,6 +226,7 @@ pub fn proposals() -> Space {
                 p.shown_on_phone(false, false),
                 p.shown_on_phone(true, false),
                 p.shown_on_phone(true, true),
+                Acts::NONE,
             ]
         },
     }
@@ -287,6 +291,14 @@ fn coherent_proposal(p: &Proposal) -> bool {
         // once the hand has.
         && if p.said.live() { !ended } else { !open }
 }
+
+/// The head of a table file.
+pub const HEAD: &str = "# What the person may do with an open hand, by cell (T-1952). Written by\n\
+# the probes of the real entry points, never by hand: the daemon's for what\n\
+# the writers admit and the phone is offered, the board client's for\n\
+# `board.offer` (`MESIMON_HAND_RULE=write`, the daemon's first). `*` is any\n\
+# value, `a|b` either. A change here is a change to what the writers admit\n\
+# or a surface offers: the person's decision.\n";
 
 /// A row's cells: per column, the set of values it takes, as a bit mask.
 pub type Pattern = [u16; WIDTH];
@@ -423,6 +435,55 @@ impl Space {
         orders.map(|order| fold(cells, &order)).min_by_key(Vec::len).expect("twenty-four orders")
     }
 
+    /// A table file of `rows`, under its head.
+    pub fn file(&self, rows: &[Row]) -> String {
+        format!("{HEAD}{}", self.render(rows))
+    }
+
+    /// The file's cells with `probed`'s sets in the `slots` columns: what
+    /// a probe of those columns writes. Another probe's columns stay as
+    /// the file has them, and are empty in a cell it lacks.
+    pub fn merged(
+        &self,
+        text: &str,
+        slots: &[usize],
+        probed: &HashMap<Cell, Outcome>,
+    ) -> HashMap<Cell, Outcome> {
+        let file = self.expand(&self.parse(text));
+        let merge = |(c, real): (&Cell, &Outcome)| {
+            let mut out = file.get(c).copied().unwrap_or_default();
+            for &slot in slots {
+                out[slot] = real[slot];
+            }
+            (*c, out)
+        };
+        probed.iter().map(merge).collect()
+    }
+
+    /// The probed cells whose `slots` columns are not what the file's rows
+    /// say, each with its differences; sorted.
+    pub fn strays(
+        &self,
+        text: &str,
+        slots: &[usize],
+        probed: &HashMap<Cell, Outcome>,
+    ) -> Vec<String> {
+        let rows = self.expand(&self.parse(text));
+        let stray = |(c, real): (&Cell, &Outcome)| {
+            let Some(row) = rows.get(c) else { return Some(format!("{}: no row", self.words(c))) };
+            // Only this probe's columns are its own to compare.
+            let mut held = *row;
+            for &slot in slots {
+                held[slot] = real[slot];
+            }
+            let lines = self.differences(row, &held);
+            (!lines.is_empty()).then(|| format!("{}: {}", self.words(c), lines.join("; ")))
+        };
+        let mut wrong: Vec<String> = probed.iter().filter_map(stray).collect();
+        wrong.sort();
+        wrong
+    }
+
     /// The outcome columns where `is` and `was` differ, each named as a
     /// widening or a narrowing.
     pub fn differences(&self, was: &Outcome, is: &Outcome) -> Vec<String> {
@@ -533,6 +594,34 @@ mod tests {
         }
     }
 
+    /// Names where a surface and its writer part: every cell of
+    /// `HAND_RULE_SPACE` whose `HAND_RULE_OFFER` column is not its
+    /// `HAND_RULE_ADMIT` column, with the acts offered and refused, and
+    /// those admitted and not offered. Run with `--ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn name_the_cells_a_surface_and_its_writer_part_in() {
+        let (space, name) = match std::env::var("HAND_RULE_SPACE").unwrap().as_str() {
+            "asks" => (asks(), "asks"),
+            _ => (proposals(), "proposals"),
+        };
+        let path = format!("{}/testdata/hand_rule_{name}.tsv", env!("CARGO_MANIFEST_DIR"));
+        let at = |var: &str| {
+            let column = std::env::var(var).unwrap();
+            space.outcomes.iter().position(|o| *o == column).expect("an outcome column")
+        };
+        let (offer, admit) = (at("HAND_RULE_OFFER"), at("HAND_RULE_ADMIT"));
+        for (cell, out) in space.expand(&space.parse(&std::fs::read_to_string(path).unwrap())) {
+            let (refused, hidden) = (out[offer].beyond(out[admit]), out[admit].beyond(out[offer]));
+            if !refused.is_empty() {
+                println!("offered, refused: {refused:?}\t{}", space.words(&cell));
+            }
+            if !hidden.is_empty() {
+                println!("admitted, not offered: {hidden:?}\t{}", space.words(&cell));
+            }
+        }
+    }
+
     #[test]
     #[ignore]
     fn refold_the_files() {
@@ -542,9 +631,7 @@ mod tests {
             let cells = space.expand(&space.parse(&text));
             let rows = space.compress(&cells);
             assert_eq!(space.expand(&rows), cells);
-            let head: String =
-                text.lines().filter(|l| l.starts_with('#')).map(|l| format!("{l}\n")).collect();
-            std::fs::write(&path, format!("{head}{}", space.render(&rows))).unwrap();
+            std::fs::write(&path, space.file(&rows)).unwrap();
             eprintln!("{name}: {} cells in {} rows", cells.len(), rows.len());
         }
     }

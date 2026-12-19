@@ -603,6 +603,71 @@ pub fn allowed(f: &Facts, caller: Caller) -> Acts {
     acts
 }
 
+/// Whether a hand of `kind` takes an answer from the person at the board
+/// now: an ask open or held, a hand of words alone not yet asked about.
+pub fn answerable(kind: Kind, status: &HandStatus) -> bool {
+    match kind {
+        Kind::Plain => matches!(status, HandStatus::Unset | HandStatus::Open),
+        _ => matches!(status, HandStatus::Open | HandStatus::UnsafeInput),
+    }
+}
+
+/// A status the open hand recovers at the board: delivery unknown, its
+/// asker gone, its target stale.
+pub fn recovers(status: &HandStatus) -> bool {
+    matches!(status, HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable | HandStatus::Stale)
+}
+
+impl Facts {
+    /// The board offers the question back: an ask that takes an answer, a
+    /// hand of words alone whose raising conversation the board knows, or
+    /// a question to ask again.
+    pub fn board_clarifies(&self) -> bool {
+        self.asks_again()
+            || answerable(self.kind, &self.status)
+                && (self.kind != Kind::Plain || self.conversation)
+    }
+
+    /// The rows of the hand Enter opens at the board, and what its answer
+    /// field sends; none where Enter opens nothing to answer.
+    pub fn board_rows(&self) -> Acts {
+        let answers = answerable(self.kind, &self.status);
+        let own = match (&self.status, self.kind) {
+            (HandStatus::DeliveryUnknown, _) => return Acts::of(&[Act::Resend]),
+            (HandStatus::AskerUnavailable, _) => return Acts::of(&[Act::Cancel]),
+            _ if !answers => return Acts::NONE,
+            // A hand of words alone is lowered from its own row.
+            (_, Kind::Plain) => Acts::of(&[Act::Lower]),
+            // A held answer's words, and a question's answer: the field.
+            (HandStatus::UnsafeInput, _) | (_, Kind::Question) => return Acts::of(&[Act::Answer]),
+            (_, Kind::Decision | Kind::DecisionOdd) => Acts::of(&[Act::Answer]),
+            (_, Kind::Notice) => Acts::of(&[Act::Acknowledge]),
+            (_, Kind::Step) => Acts::of(&[Act::Done, Act::Answer]),
+            (_, Kind::DecisionEmpty | Kind::Unknown) => Acts::NONE,
+        };
+        let mut rows = own;
+        if self.board_clarifies() {
+            rows = rows.with(Act::Clarify);
+        }
+        if self.kind != Kind::Plain && self.lower_refusal(Caller::Board).is_none() {
+            rows = rows.with(Act::Lower);
+        }
+        rows
+    }
+}
+
+/// What the board's own page offers: its hints and the open hand's rows.
+pub fn shown_on_board(f: &Facts) -> Acts {
+    let mut acts = f.board_rows();
+    if f.board_clarifies() {
+        acts = acts.with(Act::Clarify);
+    }
+    if f.lower_refusal(Caller::Board).is_none() {
+        acts = acts.with(Act::Lower);
+    }
+    acts
+}
+
 /// What a paired phone's page is offered. `typed` is the typed-answer page.
 pub fn shown_on_phone(f: &Facts, typed: bool) -> Acts {
     let mut acts = Acts::NONE;

@@ -290,6 +290,9 @@ mod hand_invariant;
 #[path = "phase2_answers.rs"]
 mod phase2_answers;
 
+#[path = "hand_rule_probe.rs"]
+mod hand_rule_probe;
+
 #[path = "change_proposals.rs"]
 mod change_proposals;
 

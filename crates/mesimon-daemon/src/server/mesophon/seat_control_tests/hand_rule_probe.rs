@@ -889,29 +889,16 @@ fn run(
         let all = probed.values().fold(Acts::NONE, |all, o| all.and(o[*slot]));
         assert_eq!(all, Acts::of(acts), "{}", space.outcomes[*slot]);
     }
+    // The daemon's own columns: the board client's probe holds the rest.
+    let slots: Vec<usize> = somewhere.iter().map(|(slot, _)| *slot).collect();
+    let text = std::fs::read_to_string(&path).unwrap();
     if mode == "write" {
-        let rows = space.compress(&probed);
-        let head = "# What the person may do with an open hand, by cell (T-1952). Written by\n\
-                    # the daemon's probe of the real entry points (`MESIMON_HAND_RULE=write`);\n\
-                    # never by hand. `*` is any value, `a|b` either. A change here is a change\n\
-                    # to what the writers admit or the phone is offered: the person's\n\
-                    # decision.\n";
-        std::fs::write(&path, format!("{head}{}", space.render(&rows))).unwrap();
+        let rows = space.compress(&space.merged(&text, &slots, &probed));
+        std::fs::write(&path, space.file(&rows)).unwrap();
         eprintln!("{name}: {} cells in {} rows", probed.len(), rows.len());
         return;
     }
-    let rows = space.expand(&space.parse(&std::fs::read_to_string(&path).unwrap()));
-    let mut wrong: Vec<String> = probed
-        .iter()
-        .filter_map(|(c, real)| match rows.get(c) {
-            Some(row) => {
-                let lines = space.differences(row, real);
-                (!lines.is_empty()).then(|| format!("{}: {}", space.words(c), lines.join("; ")))
-            }
-            None => Some(format!("{}: no row", space.words(c))),
-        })
-        .collect();
-    wrong.sort();
+    let mut wrong = space.strays(&text, &slots, &probed);
     let total = wrong.len();
     wrong.truncate(40);
     assert!(wrong.is_empty(), "{total} of {} cells:\n{}", probed.len(), wrong.join("\n"));
