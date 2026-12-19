@@ -2,9 +2,15 @@
 
     python3 -B ci/newuser/rig_test.py
 """
+import argparse
+import contextlib
+import io
+import json
 import os
 from pathlib import Path
 import re
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -197,14 +203,16 @@ class Keys(unittest.TestCase):
         for text in ("q", "o", "?", "Add a count command", "enter", "cd ~/code/pantry && mesimon"):
             self.assertFalse(rig.TMUX_KEY.match(text), text)
 
-    def test_text_goes_literal_and_escape_gets_its_gap(self):
+    def test_text_goes_literal_and_escape_and_text_get_their_gap(self):
         run = FakeRun()
-        run.send_keys(["Escape", "j", "Enter"])
-        (t0, esc), (t1, j), (_, enter) = run.sent
+        run.send_keys(["Escape", "j", "Enter", "Down"])
+        (t0, esc), (t1, j), (t2, enter), (t3, down) = run.sent
         self.assertEqual(esc[-1], "Escape")
         self.assertEqual(j[-2:], ("-l", "j"))
         self.assertEqual(enter[-1], "Enter")
-        self.assertGreaterEqual(t1 - t0, rig.ESC_GAP - 0.02)
+        self.assertGreaterEqual(t1 - t0, rig.KEY_GAP - 0.02)   # Escape, then a key
+        self.assertGreaterEqual(t2 - t1, rig.KEY_GAP - 0.02)   # text, then Enter
+        self.assertLess(t3 - t2, rig.KEY_GAP / 2)              # key after key: no pause
 
 
 class Picture(unittest.TestCase):
@@ -221,6 +229,99 @@ class Picture(unittest.TestCase):
             png, why = rig.render_png(["\x1b[1mhello\x1b[0m"], 20, 2, Path(d) / "s.png", None, Path(d) / "c")
             self.assertIsNone(why)
             self.assertEqual(Path(png).read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+
+def jwt(payload):
+    import base64, json
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    return f"{enc({'alg': 'none'})}.{enc(payload)}.signaturesignaturesig"
+
+
+FAKE = {
+    "claude": {"accessToken": "sk-ant-oat01-FAKEACCESSTOKENfakeaccesstoken", "refreshToken": "sk-ant-ort01-FAKEREFRESHfakerefresh",
+               "expiresAt": int((time.time() + 3600) * 1000), "refreshTokenExpiresAt": 1, "scopes": ["user:inference"],
+               "subscriptionType": "max"},
+    "codex": {"OPENAI_API_KEY": None, "auth_mode": "chatgpt", "last_refresh": "2026-12-16T12:54:28Z",
+              "tokens": {"access_token": "codex-FAKEACCESS-0123456789abcdef", "refresh_token": "codex-FAKEREFRESH-0123456789",
+                         "id_token": jwt({"email": "walker-owner@example.invalid"}), "account_id": "acct"}},
+}
+
+
+class SignIn(unittest.TestCase):
+    """The person's sign-ins go into the throwaway HOME only, and stop takes them out."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="nu-signin-"))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        run_dir = self.tmp / "run"
+        run_dir.mkdir()
+        tmux = shutil.which("tmux") or "/usr/bin/false"
+        (run_dir / "rig.json").write_text(json.dumps({
+            "variant": "mac", "id": "test", "home": str(self.home), "tools": ["claude", "codex"],
+            "socket": "mesimon-newuser-test-signin", "tmux": tmux, "step": 0}))
+        self.run = rig.Run(run_dir)
+        self.saved = rig.person_signins, rig.person_home
+        rig.person_signins = lambda: FAKE      # never the real keychain in a test
+        rig.person_home = lambda: self.tmp     # no real ~/.claude.json either
+
+    def tearDown(self):
+        rig.person_signins, rig.person_home = self.saved
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def tokens(self):
+        return rig.secret_strings(FAKE)
+
+    def test_signin_copies_without_refresh_tokens_and_records_no_secret(self):
+        rec = rig.signin(self.run)
+        self.assertEqual(rec["copied"], ["claude", "codex"])
+        claude = self.home / rig.CLAUDE_FILE
+        codex = self.home / rig.CODEX_FILE
+        self.assertEqual(stat.S_IMODE(claude.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(claude.parent.stat().st_mode), 0o700)
+        copied = json.loads(claude.read_text())["claudeAiOauth"]
+        self.assertEqual(copied["accessToken"], FAKE["claude"]["accessToken"])
+        self.assertNotIn("refreshToken", copied)
+        self.assertEqual(json.loads(codex.read_text())["tokens"]["refresh_token"], "")
+        log = (self.run.dir / "run.jsonl").read_text() + (self.run.dir / "rig.json").read_text()
+        for token in self.tokens():
+            self.assertNotIn(token, log)
+
+    def test_stop_removes_the_sign_ins_and_every_copy_of_a_token(self):
+        rig.signin(self.run)
+        # What a crashed walk can leave: a log that caught a token, Claude's
+        # account profile, and a transcript naming the account's email.
+        (self.home / ".claude").mkdir(exist_ok=True)
+        (self.home / ".claude" / "debug.log").write_text("auth " + FAKE["codex"]["tokens"]["access_token"])
+        (self.home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "owner@example.invalid"}}))
+        transcript = self.home / ".claude" / "projects" / "t.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.write_text("hello owner@example.invalid and walker-owner@example.invalid\n")
+        self.run.state["stopped"] = "earlier"    # stop works on a run that already ended
+        self.run.save()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rig.cmd_stop(argparse.Namespace(run=str(self.run.dir)))
+        report = json.loads(out.getvalue().splitlines()[0])["signin"]
+        self.assertFalse((self.home / rig.CLAUDE_FILE).exists())
+        self.assertFalse((self.home / rig.CODEX_FILE).exists())
+        self.assertEqual(len(report["removed"]), 2)
+        self.assertEqual(report["scrubbed"], [str(self.home / ".claude" / "debug.log")])
+        self.assertEqual(report["account_profile_removed"], [str(self.home / ".claude.json")])
+        self.assertEqual(report["leaks_left"], 0)
+        self.assertEqual(transcript.read_text(), "hello <account email> and <account email>\n")
+        everything = b"".join(f.read_bytes() for f in rig.run_files(self.run))
+        for token in self.tokens():
+            self.assertNotIn(token.encode(), everything)
+        self.assertNotIn(b"example.invalid", everything)
+
+    def test_stop_twice_is_harmless(self):
+        rig.signin(self.run)
+        first = rig.scrub(self.run)
+        second = rig.scrub(self.run)
+        self.assertEqual(len(first["removed"]), 2)
+        self.assertEqual(second["removed"], [])
+        self.assertEqual(second["leaks_left"], 0)
 
 
 if __name__ == "__main__":

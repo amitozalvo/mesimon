@@ -66374,3 +66374,37 @@ host image, as a user `stranger`). No product change.
   another board" with the person's own boards. WALKER.md forbids choosing it.
 - Walks on beta.29: Claude Code and Codex both ask to sign in from the empty HOME (no keychain
   sign-in was picked up), so the `mac` smoke walk stopped at Claude's login screen.
+
+## `rig signin`: walks reuse the person's sign-ins (T-1968, 2026-12-20, the person's choice)
+
+The person chose "reuse my sign-ins in the throwaway home, copied in at start, deleted at stop".
+The walker still meets and scores the login screen, then runs `ci/newuser/rig signin`.
+
+- **What is copied.** Claude Code: only `claudeAiOauth` from the person's login-keychain item
+  `Claude Code-credentials`, without `refreshToken`/`refreshTokenExpiresAt` and without the
+  item's `mcpOAuth`, into the throwaway `~/.claude/.credentials.json` (0600). Codex:
+  `~/.codex/auth.json` with `tokens.refresh_token` blanked. A copy with no refresh token can
+  never refresh, so it can never rotate, and so invalidate, the person's own sign-in; an expired
+  copy shows the login screen again. The access-token-only Claude copy was enough on 2.1.353.
+- **Why a file is enough and safe**: with HOME changed, `security list-keychains` shows only the
+  System keychain, so the walk's Claude cannot see the login keychain at all. It never found the
+  person's sign-in, and it cannot write the person's items. It falls back to its credentials
+  file. The keychain item's `mdat` and `auth.json`'s mtime were unchanged after three walks.
+- **The waiting agent must restart.** Claude's onboarding login screen ignores Escape and Ctrl-C,
+  and the board refuses to sleep it ("only idle sessions sleep"). `signin` stops the run's
+  processes of each tool it signs in for the first time: they can only be at a login screen. The
+  ticket page then reads `FAILED`, `enter` resumes, and Codex asks a second `enter` to acknowledge
+  an unverified cleanup. WALKER.md tells the walker not to score that rig-made step.
+- **`stop` scrubs on every call**, also after a crash, also twice. It deletes the copied files,
+  then deletes any file under the run directory or its HOME that holds one of the person's
+  tokens. It deletes Claude Code's saved account profile (`~/.claude.json` and its backups:
+  email, name, organization) and replaces the account email (Claude's profile, Codex's id token)
+  with `<account email>` wherever else it is (it reached a transcript). It reports paths and
+  counts, never values. The email redaction first replaced a shorter email inside a longer one
+  (`walker-owner@…` became `walker-<account email>`); the longest is now replaced first.
+- **Key gap widened**: Codex took an Enter sent right behind typed text as part of a paste and did
+  not submit. `send_keys` now pauses 300 ms after typed text before a key, as after an Escape.
+- Walks: `mac` went install → Setup → T-1 → signin → Claude onboarding → work → REVIEW.
+  `mac-codex-only` went to a working Codex (folder and hook trust, then a test run it asked to
+  approve). After stop, both runs held no token, no 20-character end of one, and no account
+  email. `linux` signin (a file piped into the container, which `stop` removes) was not walked.

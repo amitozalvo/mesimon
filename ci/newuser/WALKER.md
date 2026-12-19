@@ -11,7 +11,7 @@ where it confused you, stopped you, or made you guess.
 - **The public README**: `stranger/README.md` in the run directory.
 - **Your terminal**, through the rig below. It is a fresh Mac account in all that matters: an
   empty home folder with Claude Code (or, on `mac-codex-only`, Codex) installed and never signed
-  in. Your project is `~/code/pantry`, a small Python app.
+  in (see Sign-ins below). Your project is `~/code/pantry`, a small Python app.
 
 **Never read the mesimon repository**: not its source, not `docs/`, not `CLAUDE.md`, not `ci/`
 (this rig's code included), and not mesimon's state files under `~/.local/state/mesimon`. A
@@ -32,6 +32,7 @@ ci/newuser/rig keys 'Fix the typo in README' Enter
 ci/newuser/rig keys Escape   C-]   Up   Tab # key names: Enter Escape Tab BTab Space BSpace Up Down
                                             # Left Right Home End PageUp PageDown F1-F12, C-x (Ctrl), M-x (Alt)
 ci/newuser/rig shell mesimon doctor         # a second terminal tab: run one command, see its output
+ci/newuser/rig signin                       # only at Claude's or Codex's sign-in screen (below)
 ci/newuser/rig stop                         # always, at the end, whatever happened
 ```
 
@@ -60,9 +61,17 @@ Keep mesimon's defaults: change a setting only when you, as a stranger, believe 
 on, and say why. On a Mac variant never choose Setup's **"Like another board"**: the boards it
 lists belong to the person whose machine this is.
 
-**Sign-ins.** If Claude Code or Codex asks you to sign in, stop there. Record it with `rig fail
---kind stuck` (which tool, what it showed), then `rig stop`. Never use, copy or look for anyone's
-credentials.
+**Sign-ins.** Claude Code and Codex start signed out, as on a new machine, and each shows its own
+sign-in screen the first time an agent starts. Meet that screen as a stranger would: `screen` it
+and `score` it, and note what you would have done (a real sign-in opens a browser, so do not
+pick an option). Then run `ci/newuser/rig signin`. It copies the machine owner's sign-in into
+your throwaway home folder and stops the agent that was waiting at the sign-in screen, which
+never notices a sign-in made elsewhere. What follows is the rig's doing, not mesimon's, so do not
+score it: the ticket page shows that session as `FAILED`, and `enter` resumes it (a Codex
+session asks for a second `enter` to acknowledge its cleanup). The agent's own first-run
+screens after that (theme, trust) are part of the walk again. If `signin` says there is no
+sign-in for a tool on this machine, stop there with `rig fail --kind stuck`. Never look for,
+read or copy credentials yourself; `rig stop` deletes the copies.
 
 ## Scoring, in run.jsonl
 

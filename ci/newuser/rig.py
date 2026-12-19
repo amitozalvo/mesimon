@@ -11,9 +11,11 @@ the walker's brief; this file is the machinery and the walker never reads it.
     rig keys <key or text>...      tmux key names (Enter, Escape, C-c, Up) or literal text
     rig screen [--until RE]        wait for a stable screen; print it; save .txt/.ansi/.png
     rig shell <cmd>                a second terminal tab: run, record the output
+    rig signin                     at an agent's login screen: copy the person's sign-ins in
     rig note|score|fail ...        the walker's own words, into run.jsonl
     rig status                     the run's variant, paths and what is still alive
-    rig stop                       kill only this run's processes; keep its files
+    rig stop                       kill only this run's processes, delete the copied
+                                   sign-ins; keep its files
 
 The run is --run DIR, else $NEWUSER_RUN, else the newest run (runs/current).
 Runs live in $NEWUSER_RUNS (default ~/.local/state/mesimon-newuser/runs). The
@@ -27,7 +29,9 @@ PATH="$HOME/.local/bin:$PATH"`), the variant's agent CLIs linked into
 ~/.local/bin where their installers put them, and a git identity. mesimon
 reads the login shell's environment for agents (daemon/src/shellenv.rs), so
 a PATH given any other way never reaches them. No login and no agent config:
-Claude Code and Codex each ask to sign in.
+Claude Code and Codex each ask to sign in, and `rig signin` (the person's
+choice, 2026-12-19) then copies the person's own sign-ins in without their
+refresh tokens; `rig stop` deletes them (see the signin section).
 
 Not isolated: mesimon's runtime folder is /tmp/mesimon-<uid>, per user, not
 per HOME, so the stranger's board can see this user's own open boards
@@ -67,7 +71,7 @@ SPINNER = re.compile("[\u2800-\u28ff\u00b7\u2722\u2733\u2736\u273b\u273d\u2217]"
 TMUX_KEY = re.compile(
     r"^(?:[CMS]-)*(?:Enter|Escape|Esc|Tab|BTab|Space|BSpace|Up|Down|Left|Right|Home|End|"
     r"PageUp|PageDown|PgUp|PgDn|PPage|NPage|DC|IC|F(?:[1-9]|1[0-2]))$|^(?:[CM]-)+.$")
-ESC_GAP = 0.3
+KEY_GAP = 0.3
 ESC = re.compile(r"\x1b(?:\[([0-9;:?]*)([A-Za-z])|\][^\x07\x1b]*(?:\x07|\x1b\\)|[()][0-9A-B]|.)")
 
 
@@ -455,20 +459,24 @@ class Run:
         return "\n".join(l.rstrip() for l in text_lines).rstrip("\n"), rec
 
     def send_keys(self, keys, literal=False):
-        """Send each key; a lone Escape is given ESC_GAP before the next key.
+        """Send each key, with a person's pause after an Escape or typed text.
 
-        A terminal app reads ESC and a byte close behind it as one Alt chord;
-        two rig calls 50 ms apart did exactly that. A person's fingers never do.
+        A terminal app reads ESC and a byte close behind it as one Alt chord
+        (two rig calls 50 ms apart did exactly that), and Codex reads an Enter
+        right behind typed text as part of a paste, which it does not submit.
         """
         for key in keys:
-            wait = self.state.get("esc_at", 0) + ESC_GAP - time.time()
+            is_text = literal or not TMUX_KEY.match(key)
+            gap_from = self.state.get("esc_at", 0) or (0 if is_text else self.state.get("text_at", 0))
+            wait = gap_from + KEY_GAP - time.time()
             if wait > 0:
                 time.sleep(wait)
-            if literal or not TMUX_KEY.match(key):
+            if is_text:
                 self.tmux("send-keys", "-t", "walk", "-l", key)
             else:
                 self.tmux("send-keys", "-t", "walk", key)
-            self.state["esc_at"] = time.time() if not literal and key in ("Escape", "Esc") else 0
+            self.state["esc_at"] = time.time() if not is_text and key in ("Escape", "Esc") else 0
+            self.state["text_at"] = time.time() if is_text else 0
         self.save()
 
     def wait_prompt(self, timeout):
@@ -701,6 +709,247 @@ def make_repo(run, variant):
     run.log({"cmd": "repo", "path": repo, "commits": 1 if commit else 0, "by": "rig"})
 
 
+# --- signin ---------------------------------------------------------------------
+#
+# The person's own sign-ins, copied into the throwaway HOME when the walker has
+# met and scored a login screen (the person's choice, 2026-12-19), and deleted
+# by stop. Only what an agent needs to work: no refresh token, so the copy can
+# never refresh and so never rotate (and invalidate) the person's own sign-in;
+# an expired copy shows the login screen again. Nothing here prints, logs or
+# saves a secret: records name files and counts, never values.
+
+CLAUDE_SERVICE = "Claude Code-credentials"
+CLAUDE_FILE = ".claude/.credentials.json"   # Claude Code's store where it has no keychain
+CODEX_FILE = ".codex/auth.json"
+MIN_TOKEN = 16
+
+
+def person_home():
+    import pwd
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def person_signins():
+    """The person's sign-ins, read and never changed: {'claude': dict, 'codex': dict}.
+
+    Claude Code keeps its sign-in in the login keychain; a throwaway HOME's
+    `security` sees only the System keychain, so the walk's Claude can neither
+    find nor touch the person's item and falls back to its credentials file.
+    """
+    found = {}
+    user = os.environ.get("USER") or os.getlogin()
+    r = subprocess.run(["security", "find-generic-password", "-a", user, "-s", CLAUDE_SERVICE, "-w"],
+                       capture_output=True, text=True, env={**os.environ, "HOME": str(person_home())})
+    if r.returncode == 0:
+        try:
+            oauth = json.loads(r.stdout).get("claudeAiOauth")
+        except ValueError:
+            oauth = None
+        if oauth and oauth.get("accessToken"):
+            found["claude"] = oauth
+    codex_home = Path(os.environ.get("CODEX_HOME") or person_home() / ".codex")
+    try:
+        auth = json.loads((codex_home / "auth.json").read_text())
+        if auth.get("tokens", {}).get("access_token") or auth.get("OPENAI_API_KEY"):
+            found["codex"] = auth
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def secret_strings(signins):
+    """Every token-like value in the sign-ins: what must never be found in a run."""
+    out = set()
+
+    def walk(v):
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str) and len(v) >= MIN_TOKEN and not re.fullmatch(r"[0-9a-f-]{36}", v):
+            out.add(v)
+    for key, value in signins.items():
+        if key == "claude":
+            walk({k: value.get(k) for k in ("accessToken", "refreshToken")})
+        elif key == "codex":
+            walk({"tokens": {k: value.get("tokens", {}).get(k) for k in ("access_token", "refresh_token", "id_token")},
+                  "key": value.get("OPENAI_API_KEY")})
+    return out
+
+
+def claude_copy(oauth):
+    return {"claudeAiOauth": {k: v for k, v in oauth.items() if k not in ("refreshToken", "refreshTokenExpiresAt")}}
+
+
+def codex_copy(auth):
+    copy = json.loads(json.dumps(auth))
+    if isinstance(copy.get("tokens"), dict):
+        copy["tokens"]["refresh_token"] = ""
+    return copy
+
+
+def write_private(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f)
+    os.chmod(path, 0o600)
+
+
+def signin(run, signins=None):
+    """Copy the sign-ins the stranger's agent CLIs need; return a record without secrets."""
+    signins = person_signins() if signins is None else signins
+    tools = set(run.state.get("tools") or ()) | ({"claude"} if run.linux else set())
+    copied, missing, files = [], [], []
+    for tool, rel, make in (("claude", CLAUDE_FILE, claude_copy), ("codex", CODEX_FILE, codex_copy)):
+        if tool not in tools:
+            continue
+        if tool not in signins:
+            missing.append(tool)
+            continue
+        data = make(signins[tool])
+        if run.linux:
+            if tool == "codex":
+                continue
+            target = f"/home/stranger/{rel}"
+            subprocess.run(["docker", "exec", "-i", "-u", "stranger", run.state["container"], "sh", "-c",
+                            f"umask 077; mkdir -p \"$(dirname {target})\" && cat > {target}"],
+                           input=json.dumps(data), text=True, check=True, capture_output=True)
+            files.append(target)
+        else:
+            write_private(Path(run.home) / rel, data)
+            files.append(str(Path(run.home) / rel))
+        copied.append(tool)
+    before = set(run.state.get("signin", {}).get("tools", []))
+    run.state["signin"] = {"files": sorted(set(run.state.get("signin", {}).get("files", []) + files)),
+                           "tools": sorted(before | set(copied)), "at": now_iso()}
+    run.save()
+    # An agent started before its tool had a sign-in can only be at its login
+    # screen, which never notices a sign-in made elsewhere: it is stopped, and
+    # the board offers to resume it. An agent signed in before is never touched.
+    restarted = restart_agents(run, [t for t in copied if t not in before])
+    record = {"cmd": "signin", "copied": copied, "missing": missing, "files": files,
+              "refresh_tokens": "withheld", "restarted": restarted}
+    exp = signins.get("claude", {}).get("expiresAt") if "claude" in copied else None
+    if exp:
+        record["claude_valid_min"] = int((exp / 1000 - time.time()) // 60)
+    run.log(record)
+    return record
+
+
+def restart_agents(run, tools):
+    """Stop the run's own processes of these agent CLIs; return what was stopped."""
+    if not tools:
+        return []
+    if run.linux:
+        for tool in tools:
+            subprocess.run(["docker", "exec", run.state["container"], "pkill", "-TERM", "-u", "stranger", "-x", tool],
+                           capture_output=True)
+        return [f"{t} (in the container)" for t in tools]
+    rows = ps_table()
+    command = {pid: cmd for pid, _, cmd, _ in rows}
+    agents = [p for p in pids_with_home(rows, run.home)
+              if os.path.basename(command[p].split(" ")[0]) in tools]
+    terminate(agents, 5.0)
+    return [f"{os.path.basename(command[p].split(' ')[0])} {p}" for p in agents]
+
+
+def scrub(run, signins=None):
+    """Delete the copied sign-ins and any file in the run that holds one of their tokens.
+
+    Runs on every stop, also after a crash, also twice. Reports paths and counts only.
+    """
+    signins = person_signins() if signins is None else signins
+    report = {"removed": [], "scrubbed": [], "scanned_files": 0}
+    home = Path(run.home)
+    for f in [home / CLAUDE_FILE, home / CODEX_FILE] + [Path(f) for f in run.state.get("signin", {}).get("files", [])]:
+        if not run.linux or str(f).startswith(str(home)):
+            if f.is_file() or f.is_symlink():
+                f.unlink()
+                report["removed"].append(str(f))
+    needles = [s.encode() for s in secret_strings(signins)]
+    if needles:
+        for f in run_files(run):
+            report["scanned_files"] += 1
+            if any(n in f.read_bytes() for n in needles):
+                f.unlink()
+                report["scrubbed"].append(str(f))
+    # Not a credential, but the person's identity: Claude Code saves the signed-in
+    # account's profile (email, name, organization) in ~/.claude.json and its
+    # backups, and the email reaches transcripts. The profiles go; the email is
+    # replaced wherever else it is.
+    profiles = [home / ".claude.json", *sorted((home / ".claude" / "backups").glob(".claude.json*"))]
+    emails = set(account_emails(profiles + [person_home() / ".claude.json"])) | codex_emails(signins)
+    report["account_profile_removed"] = []
+    for f in profiles:
+        if f.is_file() and b'"oauthAccount"' in f.read_bytes():
+            f.unlink()
+            report["account_profile_removed"].append(str(f))
+    report["email_redacted"] = redact(run, [e.encode() for e in emails], b"<account email>")
+    report["leaks_left"] = len(leaks(run, needles)) if needles else None
+    report["tokens_checked"] = len(needles)
+    run.state.pop("signin", None)
+    run.save()
+    return report
+
+
+def account_emails(files):
+    for f in files:
+        try:
+            email = json.loads(f.read_text()).get("oauthAccount", {}).get("emailAddress")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if email:
+            yield email
+
+
+def codex_emails(signins):
+    """The email inside Codex's id token (a JWT), read in memory."""
+    import base64
+    token = signins.get("codex", {}).get("tokens", {}).get("id_token") or ""
+    try:
+        part = token.split(".")[1]
+        email = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("email")
+    except (IndexError, ValueError, AttributeError):
+        return set()
+    return {email} if isinstance(email, str) and "@" in email else set()
+
+
+def run_files(run):
+    """Every regular file under the run directory and its HOME (links not followed)."""
+    for root in (Path(run.home), run.dir):
+        for dirpath, _, filenames in os.walk(root, followlinks=False):
+            for name in filenames:
+                f = Path(dirpath) / name
+                if not f.is_symlink() and f.is_file() and f.stat().st_size <= 64 << 20:
+                    yield f
+
+
+def redact(run, needles, mark):
+    """Replace each needle with mark in the run's files; return the paths changed."""
+    changed = []
+    if not needles:
+        return changed
+    needles = sorted(set(needles), key=len, reverse=True)   # a longer one may contain a shorter
+    for f in run_files(run):
+        data = f.read_bytes()
+        new = data
+        for n in needles:
+            new = new.replace(n, mark)
+        if new != data:
+            f.write_bytes(new)
+            changed.append(str(f))
+    return changed
+
+
+def leaks(run, needles):
+    """Files under the run directory or its HOME that still hold a token."""
+    return [str(f) for f in run_files(run) if any(n in f.read_bytes() for n in needles)]
+
+
 # --- stop -----------------------------------------------------------------------
 
 def cmd_stop(args):
@@ -717,6 +966,12 @@ def cmd_stop(args):
     report["tmux"] = subprocess.run([run.state["tmux"], "-L", run.state["socket"], "kill-server"],
                                     capture_output=True).returncode == 0
     report.update(stop_home(run.home))
+    # The copied sign-ins go once nothing of the run can write them back.
+    if run.linux and report["container"]:
+        report["signin"] = {"removed_with_container": run.state.get("signin", {}).get("files", [])}
+        report["signin"].update(scrub(run))
+    else:
+        report["signin"] = scrub(run)
     # tmux leaves its socket file behind a killed server.
     sock = Path(f"/private/tmp/tmux-{os.getuid()}") / run.state["socket"]
     if sock.exists() and subprocess.run([run.state["tmux"], "-S", str(sock), "ls"],
@@ -766,6 +1021,7 @@ def main(argv=None):
     f.add_argument("--kind", choices=("stuck", "guessed", "read"), default="stuck")
     f.add_argument("reason", nargs="+")
     sub.add_parser("status")
+    sub.add_parser("signin", help="at a login screen, after scoring it: copy the person's sign-ins in")
     sub.add_parser("stop")
     a = p.parse_args(argv)
 
@@ -776,7 +1032,7 @@ def main(argv=None):
     if a.cmd == "status":
         return cmd_status(a)
     run = Run.find(a.run)
-    if run.state.get("stopped") and a.cmd in ("keys", "screen", "shell"):
+    if run.state.get("stopped") and a.cmd in ("keys", "screen", "shell", "signin"):
         sys.exit(f"rig: this run was stopped at {run.state['stopped']}")
     if a.cmd == "keys":
         run.send_keys(a.keys, a.literal)
@@ -791,6 +1047,17 @@ def main(argv=None):
         out, code = run.shell(command, a.timeout)
         print(out.rstrip("\n"))
         print(f"\n[exit {code}]")
+    elif a.cmd == "signin":
+        rec = signin(run)
+        said = f"signed in: {', '.join(rec['copied']) or 'nothing'}"
+        if rec["missing"]:
+            said += f" · no sign-in on this machine for {', '.join(rec['missing'])}"
+        if "claude_valid_min" in rec:
+            said += f" · Claude's copy is good for {rec['claude_valid_min']} min"
+        if rec["restarted"]:
+            said += (" · the agent waiting at its login screen was stopped: on its ticket page, "
+                     "enter resumes it")
+        print(said + " · rig stop deletes the copies")
     elif a.cmd == "note":
         run.log({"cmd": "note", "text": " ".join(a.text)})
     elif a.cmd == "score":
