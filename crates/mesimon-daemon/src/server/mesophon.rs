@@ -10289,7 +10289,11 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         .filter(|h| {
             h.by == by
                 && (h.ask.is_none() || mesimon_core::person_hand::is_change(h))
-                && (h.status.is_empty() || h.status == "open")
+                && matches!(
+                    h.status,
+                    mesimon_core::person_hand::HandStatus::Unset
+                        | mesimon_core::person_hand::HandStatus::Open
+                )
         })
         .map(row);
     let closed = t
@@ -10298,7 +10302,7 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         .filter(|c| {
             c.hand.by == by
                 && (c.hand.ask.is_none()
-                    || c.hand.status == "acknowledged"
+                    || c.hand.status == mesimon_core::person_hand::HandStatus::Acknowledged
                     || mesimon_core::person_hand::is_change(&c.hand))
         })
         .map(|c| api::HandRow {

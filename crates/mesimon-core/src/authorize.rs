@@ -1005,4 +1005,52 @@ mod tests {
             assert!(authorize(&agent(), &action, &shell).denied());
         }
     }
+
+    /// T-1952: the four queue commands (take, confirm, send and drop a
+    /// queued ask) are authorized against the ticket they act on. Under
+    /// `Mutate` that is neutral for the person at this machine, a rule, a
+    /// linked board and a paired device, and it turns a refusal into an
+    /// allowance for an agent and for a teammate. So naming the ticket is
+    /// safe only while neither reaches the local chokepoint with these
+    /// commands: the daemon's `handle` answers both before it (its own
+    /// test), and the agent tier refuses all four here.
+    #[test]
+    fn a_queue_command_on_its_ticket_widens_only_for_principals_that_never_reach_it() {
+        use crate::command::{Command, Deliver};
+        let t = ulid::Ulid::new();
+        let (board, ticket) = (Resource::Board, Resource::Ticket { id: t });
+        let allowed = |p: &Principal, r: &Resource| !authorize(p, &Action::Mutate, r).denied();
+        let paired = Principal::Paired { device: "device".into(), grant: "grant".into() };
+        let peer = Principal::Peer { board: "b".into() };
+        let remote = Principal::Remote { member: "m".into() };
+        // (principal, on the board, on the ticket)
+        for (p, on_board, on_ticket) in [
+            (Principal::Local, true, true),
+            (automation(), true, true),
+            (peer, false, false),
+            (paired, false, false),
+            (agent(), false, true),
+            (remote, false, true),
+        ] {
+            assert_eq!(allowed(&p, &board), on_board, "{p:?} on the board");
+            assert_eq!(allowed(&p, &ticket), on_ticket, "{p:?} on the ticket");
+        }
+        for command in [
+            Command::TakeQueuedAsk { ticket: t },
+            Command::ConfirmQueuedAsk {
+                ticket: t,
+                text: "ask".into(),
+                accept_plan: false,
+                plan: false,
+                deliver: Deliver::Idle,
+            },
+            Command::SendQueuedAsk { ticket: t, entry: None },
+            Command::DropQueuedAsk { ticket: t, entry: None },
+        ] {
+            let meta = command.meta();
+            assert_eq!(meta.action, Action::Mutate, "{}", command.wire_name());
+            assert_eq!(meta.subject, Some(t), "{}", command.wire_name());
+            assert!(!crate::mcp::agent_allows(&command), "{}", command.wire_name());
+        }
+    }
 }

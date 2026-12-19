@@ -15,7 +15,7 @@ use crate::store::proposals::{self as files, Outcome, PreImage, ProposalFile};
 use mesimon_core::command::{AgentCrownDocView, CrownScope};
 use mesimon_core::person_hand::{
     self as person_hand, is_change, AskSpec, AskState, HandOperation, HandReceipt, HandResponse,
-    OpenHand, PairedHandOrigin, PersonHands,
+    HandStatus, OpenHand, PairedHandOrigin, PersonHands,
 };
 use mesimon_core::proposal::{self, ColRef, Doc, Input, Op, Plan, Proposal, Verdict, World};
 use mesimon_core::structure::Parts;
@@ -106,7 +106,7 @@ impl Daemon {
             let mut hands = None;
             for (i, h) in t.open_hands.iter().enumerate() {
                 if live(h)
-                    && h.status != "open"
+                    && h.status != HandStatus::Open
                     && h.responses.last().is_some_and(|r| r.kind == "clarify")
                     && files::read(&self.paths, &h.id).is_ok_and(|f| {
                         f.outcome.is_none()
@@ -115,7 +115,7 @@ impl Daemon {
                     })
                 {
                     let copy = hands.get_or_insert_with(|| t.person_hands());
-                    copy.open_hands[i].details.status = "open".into();
+                    copy.open_hands[i].details.status = HandStatus::Open;
                 }
             }
             if let Some(hands) = hands {
@@ -176,7 +176,7 @@ pub(in crate::server) fn cancel_question(h: &mut OpenHand) {
         // Only a resend shares a revision. Restore its original operation
         // for another explicit resend and keep the cancellation receipt.
         h.details.responses.pop();
-        h.details.status = "delivery_unknown".into();
+        h.details.status = HandStatus::DeliveryUnknown;
         return;
     }
     // Keep every question for open_proposal's revision check. A refusal
@@ -184,14 +184,19 @@ pub(in crate::server) fn cancel_question(h: &mut OpenHand) {
     if let Some(r) = h.details.responses.last_mut() {
         r.sent_ms = None;
     }
-    h.details.status = if h.dispatched_question().is_some() { "waiting" } else { "open" }.into();
+    h.details.status =
+        if h.dispatched_question().is_some() { HandStatus::Waiting } else { HandStatus::Open };
 }
 
 /// A question gives the proposal back to the crown until renewal or withdrawal.
 fn decision_blocked(h: &OpenHand) -> Result<(), &'static str> {
-    match h.status.as_str() {
-        "queued" | "sending" => Err("a question about this proposal is on its way to the crown"),
-        _ if h.status != "open" && h.responses.last().is_some_and(|r| r.kind == "clarify") => {
+    match h.status {
+        HandStatus::Queued | HandStatus::Sending => {
+            Err("a question about this proposal is on its way to the crown")
+        }
+        _ if h.status != HandStatus::Open
+            && h.responses.last().is_some_and(|r| r.kind == "clarify") =>
+        {
             Err("Still waiting for the crown to renew or withdraw the proposal.")
         }
         _ => Ok(()),
@@ -369,8 +374,11 @@ impl Daemon {
             }
             // A question back on its way, or an answer, is not overwritten.
             if !matches!(
-                hands.open_hands[idx].status.as_str(),
-                "open" | "waiting" | "stale" | "unsafe_input"
+                hands.open_hands[idx].status,
+                HandStatus::Open
+                    | HandStatus::Waiting
+                    | HandStatus::Stale
+                    | HandStatus::UnsafeInput
             ) {
                 return error("this revision already has a response");
             }
@@ -493,7 +501,7 @@ impl Daemon {
                 recommend: None,
                 forge_target: None,
             });
-            hand.details.status = "open".into();
+            hand.details.status = HandStatus::Open;
             let file = ProposalFile {
                 ticket: Some(ticket),
                 hand: hand.id.clone(),
@@ -554,14 +562,14 @@ impl Daemon {
         me: &person_hand::Recipient,
     ) {
         if live(h)
-            && h.status == "delivery_unknown"
+            && h.status == HandStatus::DeliveryUnknown
             && h.responses.last().is_some_and(|r| {
                 r.kind == "clarify" && r.sent_ms.is_some() && r.recipient.as_ref() == Some(me)
             })
             && person_hand::crown_recipient(&self.board, ticket, h).as_ref() == Some(me)
             && self.question_body(ticket, h).is_ok()
         {
-            h.details.status = "waiting".into();
+            h.details.status = HandStatus::Waiting;
         }
     }
 
@@ -589,7 +597,7 @@ impl Daemon {
         if !self.board.is_crowned(ticket) || self.paired_hand_asker(ticket, h).is_none() {
             return Err("asker unavailable".into());
         }
-        if !matches!(h.status.as_str(), "open" | "unsafe_input")
+        if !matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput)
             && !h.can_ask_again(&self.board, ticket)
         {
             return Err(CHANGED.into());
@@ -752,7 +760,7 @@ impl Daemon {
         let dest = self.proposal_recipient(ticket, &hands.open_hands[idx], paired.is_some());
         let now = now_ms();
         let h = &mut hands.open_hands[idx];
-        let status = if dest.is_some() { "queued" } else { "asker_unavailable" };
+        let status = if dest.is_some() { HandStatus::Queued } else { HandStatus::AskerUnavailable };
         h.details.responses.push(HandResponse {
             paired,
             kind: kind.into(),
@@ -769,11 +777,11 @@ impl Daemon {
             sent_ms: None,
         });
         h.details.revision += 1;
-        h.details.status = status.into();
+        h.details.status = status.clone();
         let receipt = HandReceipt {
             id: h.id.clone(),
             revision: h.revision,
-            status: status.into(),
+            status: status.as_str().into(),
             route: "person".into(),
         };
         h.details.operations.push(HandOperation { operation, request, receipt: receipt.clone() });
@@ -1160,12 +1168,12 @@ impl Daemon {
         }
         // The Apply's answer is being handed to the crown right now: a
         // second response would cut into that dispatch.
-        if h.status == "sending" {
+        if h.status == HandStatus::Sending {
             return error("the answer is on its way to the crown ∙ undo in a moment");
         }
         // Delivery sends a hand's last response alone: an Apply's answer the
         // crown has not had yet goes with the undo's, so it hears both.
-        let unheard = (h.status != "delivered")
+        let unheard = (h.status != HandStatus::Delivered)
             .then(|| h.responses.last().cloned())
             .flatten()
             .filter(|r| r.kind == "applied");
@@ -1484,7 +1492,7 @@ impl Daemon {
         {
             let h = &mut hands.open_hands[idx];
             h.details.withdrawal_reason = "crown taken off".into();
-            h.details.status = "withdrawn".into();
+            h.details.status = HandStatus::Withdrawn;
             h.details.revision += 1;
             withdrawn.push((h.id.clone(), h.revision));
             hands.close(idx, "automation".into(), now);

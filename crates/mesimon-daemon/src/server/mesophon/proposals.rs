@@ -3,7 +3,7 @@
 use super::decisions::{refused, HandAuthority};
 use super::*;
 use crate::server::proposals::{ELSEWHERE, UNDO_ELSEWHERE, WHOLE};
-use mesimon_core::person_hand::{is_change, OpenHand, PairedHandOrigin};
+use mesimon_core::person_hand::{is_change, HandStatus, OpenHand, PairedHandOrigin};
 use ulid::Ulid;
 use uuid::Uuid;
 
@@ -22,8 +22,8 @@ impl Daemon {
         let applied_last = h.responses.last().is_some_and(|r| r.kind == "applied");
         let file_applied =
             file.outcome.as_ref().is_some_and(|o| o.kind == "applied") && file.undone.is_none();
-        let undo_busy = applied_last && file_applied && h.status == "sending";
-        let can_undo = applied_last && file_applied && h.status != "sending";
+        let undo_busy = applied_last && file_applied && h.status == HandStatus::Sending;
+        let can_undo = applied_last && file_applied && h.status != HandStatus::Sending;
         let can_dismiss = h.dismissible_proposal();
         (can_undo, undo_busy, can_dismiss)
     }

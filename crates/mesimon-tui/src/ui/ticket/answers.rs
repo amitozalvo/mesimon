@@ -10,7 +10,7 @@
 use super::*;
 use crate::app::hand_answers::{Act, Drawn, DrawnLine, Row, Sheet, Spliced, Step};
 use crate::app::hand_open::{CopyRow, Folding, ScreenRow};
-use mesimon_core::person_hand::OpenHand;
+use mesimon_core::person_hand::{HandStatus, OpenHand};
 
 #[path = "change.rs"]
 mod change;
@@ -135,13 +135,13 @@ fn head_words(app: &App, h: &OpenHand) -> (String, &'static str) {
     }
     let who = app.asker_word(h);
     let Some(spec) = &h.ask else {
-        return match h.status.as_str() {
-            "" | "open" => (String::new(), "enter answer"),
+        return match &h.status {
+            HandStatus::Unset | HandStatus::Open => (String::new(), "enter answer"),
             other => status_words(other, who),
         };
     };
-    match h.status.as_str() {
-        "open" => (
+    match &h.status {
+        HandStatus::Open => (
             match spec.kind.as_str() {
                 "decision" => format!("{} choices", spec.options.len()),
                 "question" => "your written answer".into(),
@@ -170,7 +170,7 @@ pub(crate) fn change_words(app: &App, h: &OpenHand) -> (String, &'static str) {
             }
             _ => "",
         };
-        let done = if matches!(h.status.as_str(), "asker_unavailable" | "stale") {
+        let done = if matches!(h.status, HandStatus::AskerUnavailable | HandStatus::Stale) {
             format!("{done} ∙ undelivered")
         } else {
             done
@@ -180,7 +180,7 @@ pub(crate) fn change_words(app: &App, h: &OpenHand) -> (String, &'static str) {
     if app.proposal_elsewhere(&h.id) {
         return ("a setup proposal on another computer".into(), "");
     }
-    if h.status != "open" {
+    if h.status != HandStatus::Open {
         return status_words(&h.status, app.asker_word(h));
     }
     let n =
@@ -194,18 +194,24 @@ pub(crate) fn change_words(app: &App, h: &OpenHand) -> (String, &'static str) {
     }
 }
 
-fn status_words(status: &str, who: &str) -> (String, &'static str) {
+fn status_words(status: &HandStatus, who: &str) -> (String, &'static str) {
     match status {
-        "unsafe_input" => ("held: edit your answer".into(), "enter answer"),
-        "queued" | "sending" => (format!("sending to {who}"), ""),
-        "waiting" => (format!("waiting for {who}"), ""),
+        HandStatus::UnsafeInput => ("held: edit your answer".into(), "enter answer"),
+        HandStatus::Queued | HandStatus::Sending => (format!("sending to {who}"), ""),
+        HandStatus::Waiting => (format!("waiting for {who}"), ""),
         // The daemon closes an answered ask (T-1661); one a linked computer's
         // older build left open has still had its answer.
-        "delivered" => ("answered".into(), ""),
-        "delivery_unknown" => ("delivery unknown".into(), "enter review"),
-        "asker_unavailable" => ("undelivered".into(), "enter review"),
-        "stale" => ("target changed".into(), "enter review"),
-        _ => (String::new(), ""),
+        HandStatus::Delivered => ("answered".into(), ""),
+        HandStatus::DeliveryUnknown => ("delivery unknown".into(), "enter review"),
+        HandStatus::AskerUnavailable => ("undelivered".into(), "enter review"),
+        HandStatus::Stale => ("target changed".into(), "enter review"),
+        HandStatus::Unset
+        | HandStatus::Open
+        | HandStatus::NotSent
+        | HandStatus::Withdrawn
+        | HandStatus::Cancelled
+        | HandStatus::Acknowledged
+        | HandStatus::Other(_) => (String::new(), ""),
     }
 }
 
@@ -217,10 +223,11 @@ fn open_words(s: &Sheet, h: &OpenHand) -> String {
     if s.revision != h.revision {
         return "changed".into();
     }
-    match h.status.as_str() {
-        status @ ("unsafe_input" | "delivery_unknown" | "asker_unavailable" | "stale") => {
-            status_words(status, "").0
-        }
+    match &h.status {
+        status @ (HandStatus::UnsafeInput
+        | HandStatus::DeliveryUnknown
+        | HandStatus::AskerUnavailable
+        | HandStatus::Stale) => status_words(status, "").0,
         _ => String::new(),
     }
 }
@@ -1052,11 +1059,11 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
         }
     } else if crate::app::App::recovery(h) {
         out.pop();
-        let line = match h.status.as_str() {
-            "delivery_unknown" => {
+        let line = match h.status {
+            HandStatus::DeliveryUnknown => {
                 format!("Your answer may not have reached {who}. The words as sent:")
             }
-            "asker_unavailable" => {
+            HandStatus::AskerUnavailable => {
                 "The conversation that asked is gone. Your words are kept:".into()
             }
             _ => "The target changed or could not be verified. Your words are kept:".into(),
@@ -1065,7 +1072,7 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
         out.extend(sent_words(app, lit, h, width));
         out.push(blank(theme, lit));
         push_rows(&mut out, &mut caret);
-        if h.status != "delivery_unknown" {
+        if h.status != HandStatus::DeliveryUnknown {
             copy_foot(&mut out);
         }
     } else {
@@ -1080,7 +1087,7 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
                 push_rows(&mut out, &mut caret)
             }
             Step::Write => {
-                if h.status == "unsafe_input" {
+                if h.status == HandStatus::UnsafeInput {
                     out.pop();
                     say(
                         &mut out,

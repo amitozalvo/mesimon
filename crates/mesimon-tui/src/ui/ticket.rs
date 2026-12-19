@@ -4004,7 +4004,14 @@ fn answered_hand<'a>(
     let revision = match at {
         Some(ms) => Some(h.history.iter().find(|o| o.at_ms == ms)?.revision),
         // Still the person's to answer: nothing of theirs stands under it.
-        None if !closed && matches!(h.status.as_str(), "" | "open" | "unsafe_input") => {
+        None if !closed
+            && matches!(
+                h.status,
+                mesimon_core::person_hand::HandStatus::Unset
+                    | mesimon_core::person_hand::HandStatus::Open
+                    | mesimon_core::person_hand::HandStatus::UnsafeInput
+            ) =>
+        {
             return None
         }
         None => None,
@@ -5934,9 +5941,11 @@ fn draw_rail(
                     _ => t,
                 });
             let kept = change.or_else(|| {
-                state.and_then(|o| match o.status.as_str() {
-                    "queued" | "sending" | "delivered" => Some("sent".to_string()),
-                    "waiting" => Some("waiting".to_string()),
+                state.and_then(|o| match o.status {
+                    mesimon_core::person_hand::HandStatus::Queued
+                    | mesimon_core::person_hand::HandStatus::Sending
+                    | mesimon_core::person_hand::HandStatus::Delivered => Some("sent".to_string()),
+                    mesimon_core::person_hand::HandStatus::Waiting => Some("waiting".to_string()),
                     _ => None,
                 })
             });

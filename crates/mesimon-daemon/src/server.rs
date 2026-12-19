@@ -4560,6 +4560,15 @@ impl Daemon {
             | Command::AdoptTerminal { ticket, .. }
             // A hand lowered is one ticket's (phase 1).
             | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
+            // Queued words are one ticket's (T-1952). Only the person at
+            // this machine reaches this table (`handle` answers every other
+            // principal first), which is what keeps the name safe: under
+            // `Mutate`, a ticket admits an agent and a teammate where the
+            // board refuses them.
+            Command::TakeQueuedAsk { ticket }
+            | Command::ConfirmQueuedAsk { ticket, .. }
+            | Command::SendQueuedAsk { ticket, .. }
+            | Command::DropQueuedAsk { ticket, .. } => Resource::Ticket { id: *ticket },
             // A crown's proposal is one ticket's hand (T-1573).
             Command::ReadProposal { ticket, .. }
             | Command::ReadHandText { ticket, .. }
@@ -11589,7 +11598,7 @@ impl Daemon {
                                     &h.responses[..]
                                 };
                                 if brief {
-                                    v["status"] = h.status.clone().into();
+                                    v["status"] = h.status.as_str().into();
                                     v["responses"] = responses
                                         .iter()
                                         .map(|r| {
@@ -11605,7 +11614,7 @@ impl Daemon {
                                 if let Some(a) = &h.ask {
                                     v["ask"] = json!(a);
                                     v["revision"] = h.revision.into();
-                                    v["status"] = h.status.clone().into();
+                                    v["status"] = h.status.as_str().into();
                                     v["responses"] = json!(responses);
                                     v["route"] = "person".into();
                                 }
@@ -29112,6 +29121,77 @@ mod cost_scan_tests {
         assert!(
             matches!(d.local_resource(&Command::TicketCostHistory { ticket }), Resource::Ticket { id } if id == ticket)
         );
+    }
+
+    /// T-1952: the four queue commands name the ticket they act on, and
+    /// only the person at this machine reaches that check. Every other
+    /// principal is answered before it, in the words of its own gate and
+    /// never the chokepoint's `denied:`. That is what makes the name safe:
+    /// under `Mutate` a ticket admits an agent and a teammate where the
+    /// board refuses them (core's
+    /// `a_queue_command_on_its_ticket_widens_only_for_principals_that_never_reach_it`).
+    #[test]
+    fn queue_commands_authorize_their_ticket_and_only_the_local_person_reaches_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = daemon(dir.path());
+        // A ticket with nothing queued, so the person's four answers are
+        // the queue's and change nothing.
+        let ticket = ulid::Ulid::new();
+        let session = d.board.sessions[0].id;
+        let commands = || {
+            [
+                Command::TakeQueuedAsk { ticket },
+                Command::ConfirmQueuedAsk {
+                    ticket,
+                    text: "ask".into(),
+                    accept_plan: false,
+                    plan: false,
+                    deliver: mesimon_core::command::Deliver::Idle,
+                },
+                Command::SendQueuedAsk { ticket, entry: None },
+                Command::DropQueuedAsk { ticket, entry: None },
+            ]
+        };
+        for command in commands() {
+            assert!(
+                matches!(d.local_resource(&command), Resource::Ticket { id } if id == ticket),
+                "{}",
+                command.wire_name()
+            );
+        }
+        let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
+        let remote = "remote identities cannot be claimed by a local client";
+        for (principal, gate) in [
+            (Principal::Agent { session }, "not available to an agent session"),
+            (
+                Principal::Automation { rule: "automove".into() },
+                "automation is not a principal a client may claim",
+            ),
+            (
+                Principal::Peer { board: "/other".into() },
+                "a linked board's daemon only asks this board's crown",
+            ),
+            (Principal::Remote { member: "m".into() }, remote),
+            (Principal::Paired { device: "phone".into(), grant: "owner".into() }, remote),
+        ] {
+            for command in commands() {
+                let name = command.wire_name();
+                let answer = d.handle(Envelope { principal: principal.clone(), command }, &stream);
+                assert!(
+                    matches!(&answer, Response::Err { message } if message == gate),
+                    "{name} by {principal:?}: {answer:?}"
+                );
+            }
+        }
+        // The person passes the chokepoint and hears the queue's own words.
+        for command in commands() {
+            let name = command.wire_name();
+            let answer = d.handle(Envelope { principal: Principal::Local, command }, &stream);
+            assert!(
+                matches!(&answer, Response::Err { message } if message == "nothing queued on this ticket"),
+                "{name}: {answer:?}"
+            );
+        }
     }
 
     #[test]

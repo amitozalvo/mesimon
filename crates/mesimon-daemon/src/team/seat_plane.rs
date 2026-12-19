@@ -7,7 +7,7 @@
 //! lists the ticket, only quiet, so it reads asleep, and the ticket stays its
 //! own until a newer presence leaves the ticket out or the computer leaves
 //! the seat.
-use mesimon_core::person_hand::{OpenHand, PersonHands};
+use mesimon_core::person_hand::{HandStatus, OpenHand, PersonHands};
 use mesimon_core::team::{SharedSeatHands, SharedSeatPresence, SharedSeatRun};
 use std::collections::BTreeMap;
 
@@ -97,15 +97,26 @@ pub fn normalise_runs(mut runs: Vec<SharedSeatRun>) -> Vec<SharedSeatRun> {
 
 /// How far a hand's delivery got: a later step never goes back to an
 /// earlier one when two computers' copies meet.
-fn status_rank(status: &str) -> u8 {
+fn status_rank(status: &HandStatus) -> u8 {
     match status {
-        "" | "open" => 0,
-        "queued" => 1,
-        "sending" => 2,
+        HandStatus::Unset | HandStatus::Open => 0,
+        HandStatus::Queued => 1,
+        HandStatus::Sending => 2,
         // A delivery judged at the asker's end: never put back to queued
         // by the answering computer's older copy.
-        "stale" | "delivery_unknown" | "asker_unavailable" | "unsafe_input" => 3,
-        _ => 4,
+        HandStatus::Stale
+        | HandStatus::DeliveryUnknown
+        | HandStatus::AskerUnavailable
+        | HandStatus::UnsafeInput => 3,
+        // A word a newer build wrote ranks with the settled ones, as any
+        // word this function did not name always has.
+        HandStatus::Waiting
+        | HandStatus::Delivered
+        | HandStatus::NotSent
+        | HandStatus::Withdrawn
+        | HandStatus::Cancelled
+        | HandStatus::Acknowledged
+        | HandStatus::Other(_) => 4,
     }
 }
 

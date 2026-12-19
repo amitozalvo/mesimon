@@ -5,6 +5,9 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod status;
+pub use status::HandStatus;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenHand {
     #[serde(default)]
@@ -50,8 +53,13 @@ impl OpenHand {
     /// reads `queued`, `sending`, `waiting`, as an ask does, and is the
     /// agent's until it raises it again.
     pub fn needs_person(&self) -> bool {
-        self.status.is_empty()
-            || matches!(self.status.as_str(), "open" | "unsafe_input" | "asker_unavailable")
+        matches!(
+            self.status,
+            HandStatus::Unset
+                | HandStatus::Open
+                | HandStatus::UnsafeInput
+                | HandStatus::AskerUnavailable
+        )
     }
 
     /// Can the person retire this hand because the local asker is unavailable?
@@ -61,19 +69,25 @@ impl OpenHand {
         if is_change(self) {
             // Open proposals have Reject, undelivered questions have Cancel,
             // and completed proposals have their own receipt controls.
-            return matches!(self.status.as_str(), "waiting" | "delivery_unknown" | "unsafe_input")
-                && self.responses.last().is_some_and(|r| r.kind == "clarify")
+            return matches!(
+                self.status,
+                HandStatus::Waiting | HandStatus::DeliveryUnknown | HandStatus::UnsafeInput
+            ) && self.responses.last().is_some_and(|r| r.kind == "clarify")
                 && !(board.is_crowned(ticket)
                     && board.live_agent(ticket).is_some_and(|s| {
                         is_author(&self.by, s.id) && s.state.is_live() && !s.observe_only()
                     }));
         }
-        if self.status == "asker_unavailable" {
+        if self.status == HandStatus::AskerUnavailable {
             return true;
         }
         matches!(
-            self.status.as_str(),
-            "" | "open" | "waiting" | "delivery_unknown" | "unsafe_input"
+            self.status,
+            HandStatus::Unset
+                | HandStatus::Open
+                | HandStatus::Waiting
+                | HandStatus::DeliveryUnknown
+                | HandStatus::UnsafeInput
         ) && !board.live_agent(ticket).is_some_and(|s| {
             is_author(&self.by, s.id)
                 && s.state.is_live()
@@ -88,12 +102,22 @@ impl OpenHand {
             return false;
         }
         let outcome = self.responses.last().map(|r| r.kind.as_str());
-        match self.status.as_str() {
-            "delivered" => outcome == Some("applied"),
-            "asker_unavailable" | "stale" | "not_sent" => {
+        match self.status {
+            HandStatus::Delivered => outcome == Some("applied"),
+            HandStatus::AskerUnavailable | HandStatus::Stale | HandStatus::NotSent => {
                 matches!(outcome, Some("applied" | "undone" | "rejected"))
             }
-            _ => false,
+            HandStatus::Unset
+            | HandStatus::Open
+            | HandStatus::Queued
+            | HandStatus::Sending
+            | HandStatus::Waiting
+            | HandStatus::DeliveryUnknown
+            | HandStatus::UnsafeInput
+            | HandStatus::Withdrawn
+            | HandStatus::Cancelled
+            | HandStatus::Acknowledged
+            | HandStatus::Other(_) => false,
         }
     }
 
@@ -135,7 +159,7 @@ impl OpenHand {
     }
 
     pub fn waiting(&self) -> bool {
-        self.status == "waiting"
+        self.status == HandStatus::Waiting
     }
 }
 
@@ -147,8 +171,8 @@ pub struct AskState {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub conversation: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub status: String,
+    #[serde(default, skip_serializing_if = "HandStatus::is_empty")]
+    pub status: HandStatus,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub responses: Vec<HandResponse>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -851,7 +875,7 @@ impl PersonHands {
     pub fn close_answered(&mut self, now_ms: u64) -> bool {
         let mut closed = false;
         while let Some(i) = self.open_hands.iter().position(|h| {
-            h.status == "delivered"
+            h.status == HandStatus::Delivered
                 && (!is_change(h)
                     || h.responses
                         .last()
@@ -933,7 +957,7 @@ impl PersonHands {
         let at = self.renew(index, now_ms);
         let h = &mut self.open_hands[at];
         h.reason = reason;
-        h.details.status.clear();
+        h.details.status = HandStatus::Unset;
         Ok(Outcome::Renewed { id: h.id.clone() })
     }
 
@@ -1032,7 +1056,7 @@ pub fn for_asker(hands: &PersonHands, asker: Uuid, now_ms: u64) -> Vec<serde_jso
             let mut v = serde_json::json!({"id": h.id, "reason": h.reason, "age_secs": age_secs(h.at_ms, now_ms)});
             // A hand the person asked about waits on its asker (T-1633).
             if !h.status.is_empty() {
-                v["status"] = h.status.clone().into();
+                v["status"] = h.status.as_str().into();
             }
             v
         })

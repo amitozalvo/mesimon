@@ -2,7 +2,7 @@
 //! The session's UUID comes from its authenticated envelope. Crown-directed
 //! raises continue through the existing wake and told-hand acknowledgement.
 use super::{authorize, now_ms, store, Action, Daemon, Decision, Principal, Resource, Response};
-use mesimon_core::person_hand::{self, change, Change, Outcome, PersonHands, Refusal};
+use mesimon_core::person_hand::{self, change, Change, HandStatus, Outcome, PersonHands, Refusal};
 
 pub(super) enum Edit<'a> {
     Raise { reason: &'a str, id: Option<&'a str> },
@@ -193,10 +193,9 @@ impl Daemon {
             (Edit::Lower { id, .. }, None) => {
                 // The person's question back is on its way to the asker
                 // (T-1633): the hand is lowered once it has arrived.
-                if t.open_hands
-                    .iter()
-                    .any(|h| h.id == id && matches!(h.status.as_str(), "queued" | "sending"))
-                {
+                if t.open_hands.iter().any(|h| {
+                    h.id == id && matches!(h.status, HandStatus::Queued | HandStatus::Sending)
+                }) {
                     return answers::error("its words are on the way");
                 }
                 let mut hands = t.person_hands();

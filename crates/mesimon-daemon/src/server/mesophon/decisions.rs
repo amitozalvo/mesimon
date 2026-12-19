@@ -1,6 +1,6 @@
 //! Readable hand state and the paired writer’s replies to the original local asker.
 use super::*;
-use mesimon_core::person_hand::{is_change, AnswerInput, OpenHand, PairedHandOrigin};
+use mesimon_core::person_hand::{is_change, AnswerInput, HandStatus, OpenHand, PairedHandOrigin};
 use mesimon_core::text::scrub_text;
 use ulid::Ulid;
 use uuid::Uuid;
@@ -32,7 +32,7 @@ impl Daemon {
             .and_then(|tickets| tickets.get(&ticket))
             .is_some_and(|ids| ids.contains(&h.id));
         if is_change(h) {
-            return !matches!(h.status.as_str(), "" | "open")
+            return !matches!(h.status, HandStatus::Unset | HandStatus::Open)
                 && (old_visit
                     || seen
                     || h.responses.last().is_some_and(|r| g.paired_ms <= r.queued_ms));
@@ -40,15 +40,19 @@ impl Daemon {
         if h.ask.is_none()
             && h.responses.last().is_some_and(|r| r.kind == "clarify")
             && matches!(
-                h.status.as_str(),
-                "queued" | "sending" | "waiting" | "delivery_unknown" | "asker_unavailable"
+                h.status,
+                HandStatus::Queued
+                    | HandStatus::Sending
+                    | HandStatus::Waiting
+                    | HandStatus::DeliveryUnknown
+                    | HandStatus::AskerUnavailable
             )
         {
             return true;
         }
         (h.ask.is_some() && (old_visit || seen))
             || ((h.ask.is_none() || !h.history.is_empty())
-                && !matches!(h.status.as_str(), "" | "open")
+                && !matches!(h.status, HandStatus::Unset | HandStatus::Open)
                 && h.responses.last().is_some_and(|r| g.paired_ms <= r.queued_ms))
     }
 
@@ -202,7 +206,7 @@ impl Daemon {
 
     pub(in crate::server) fn paired_decision_eligible(&self, ticket: Ulid, h: &OpenHand) -> bool {
         h.ask.as_ref().is_some_and(|ask| ask.kind == "decision")
-            && h.status == "open"
+            && h.status == HandStatus::Open
             && self.board.live_agent(ticket).is_some_and(|s| {
                 s.state.has_pane()
                     && self.hand_recipient(s.id).is_some_and(|r| r.conversation == h.conversation)
@@ -232,7 +236,8 @@ impl Daemon {
         h: &OpenHand,
     ) -> &'static [&'static str] {
         if is_change(h) {
-            return if h.status != "unsafe_input" && self.check_proposal_question(ticket, h).is_ok()
+            return if h.status != HandStatus::UnsafeInput
+                && self.check_proposal_question(ticket, h).is_ok()
             {
                 &["clarify"]
             } else {
@@ -248,7 +253,7 @@ impl Daemon {
         if h.can_ask_again(&self.board, ticket) {
             return &["clarify"];
         }
-        if !matches!(h.status.as_str(), "" | "open") {
+        if !matches!(h.status, HandStatus::Unset | HandStatus::Open) {
             return &[];
         }
         let Some(a) = &h.ask else { return &["clarify"] };
@@ -284,21 +289,29 @@ impl Daemon {
                     .iter()
                     .any(|o| o.operation == r.operation && o.receipt.status == "not_sent")
         });
-        let status = if closed.is_none() && h.status == "open" && declined {
+        // The summary's word: the phone's own vocabulary, the stored word
+        // plus `closed`, with no word read as `open`.
+        let status = if closed.is_none() && h.status == HandStatus::Open && declined {
             "not_sent"
         } else if closed.is_some()
             && !matches!(
-                h.status.as_str(),
-                "delivered" | "cancelled" | "withdrawn" | "acknowledged"
+                h.status,
+                HandStatus::Delivered
+                    | HandStatus::Cancelled
+                    | HandStatus::Withdrawn
+                    | HandStatus::Acknowledged
             )
             && !(setup_decided
-                && matches!(h.status.as_str(), "asker_unavailable" | "stale" | "not_sent"))
+                && matches!(
+                    h.status,
+                    HandStatus::AskerUnavailable | HandStatus::Stale | HandStatus::NotSent
+                ))
         {
             "closed"
-        } else if h.status.is_empty() {
+        } else if h.status == HandStatus::Unset {
             "open"
         } else {
-            &h.status
+            h.status.as_str()
         };
         let review = if v2 && closed.is_none() && (!setup || proposal_v1) {
             self.hand_review(ticket, h)

@@ -66102,3 +66102,34 @@ and hid Send. Chromium kept Send visible, so the walk checks the target as
 well as the button. A dialog in `#attention` needs caret protection without
 reclaiming the hand. Tying both to the editor release made a 40 px caret
 move after Jump look like a reader scroll on both engines (`run-0YLLUa`).
+
+## One rule for what may be done with a hand (T-1952, 2026-12-19)
+
+Debt 2 of the fourteenth simplify pass, built in four slices, each reviewed alone.
+The plan took one cold cross-family review (GO WITH CHANGES, five changes folded in).
+**No cell of what the person may do changes in this ticket.**
+
+### Slice 1 · the status is an enum, queue commands name their ticket
+
+`AskState.status` is `person_hand::HandStatus`, thirteen words plus `Unset` (no word) and
+`Other` (a word this build does not know, kept byte for byte and matching nothing). Product
+code matches on the variant in the seventeen files that read it. The words in `ticket.toml`,
+the snapshot, seat sync, `get_ticket` and the phone summary are the ones they were, pinned by
+a round trip of every word, of an unknown one, and of a non-string. `HandReceipt.status` and
+the phone's `HandSummary.status` stay strings: other vocabularies (`opened`, `closed`).
+
+`PartialEq<&str>` and `From<&str>` exist for tests, whose string assertions and fixtures are
+untouched. Two test helpers changed one token each to compile (`member_stamps`,
+`set_status`). The delivery writer's `"received"` pseudo-status became `batch_received`.
+
+`TakeQueuedAsk`, `ConfirmQueuedAsk`, `SendQueuedAsk` and `DropQueuedAsk` are authorized
+against their ticket. **Refuted: "naming the ticket changes no decision".** Under `Mutate`,
+Board→Ticket turns Deny into Allow for an agent and for a teammate. It is safe only because
+`handle` answers every principal but `Local` before `local_resource`, and `agent_allows`
+refuses all four. Both halves are tests now (core `a_queue_command_on_its_ticket_widens_…`,
+daemon `queue_commands_authorize_their_ticket_…`). A new road that brings an agent or a
+teammate to the local chokepoint has to revisit this arm.
+
+**Still to come:** S2 the rule and the asks table on the phone allowlist and the
+`person_hands` writers, S3 proposals, S4 the board and the decision hand for the cells where
+a surface and its writer disagree today.

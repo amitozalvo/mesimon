@@ -7,7 +7,7 @@
 use super::hand_texts::has_detail;
 use super::*;
 use crate::image_paste::{self, DraftImage, Landing};
-use mesimon_core::person_hand::{AnswerInput, OpenHand};
+use mesimon_core::person_hand::{AnswerInput, HandStatus, OpenHand};
 use ulid::Ulid;
 
 /// A note is one line of at most this many bytes, the daemon's cap.
@@ -401,7 +401,7 @@ impl App {
 
     pub(super) fn can_lower_hand(&self, ticket: Ulid, h: &OpenHand) -> bool {
         if h.ask.is_none() {
-            !matches!(h.status.as_str(), "queued" | "sending")
+            !matches!(h.status, HandStatus::Queued | HandStatus::Sending)
         } else {
             self.remote_run(ticket).is_none() && h.lower_without_asker(&self.board, ticket)
         }
@@ -416,8 +416,8 @@ impl App {
             return false;
         }
         match &h.ask {
-            Some(_) => matches!(h.status.as_str(), "open" | "unsafe_input"),
-            None => h.status.is_empty() || h.status == "open",
+            Some(_) => matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput),
+            None => matches!(h.status, HandStatus::Unset | HandStatus::Open),
         }
     }
 
@@ -427,7 +427,7 @@ impl App {
     /// Only an unfolded, current proposal takes the question gesture.
     pub(crate) fn clarifiable(&self, h: &OpenHand) -> bool {
         if mesimon_core::person_hand::is_change(h) {
-            return (h.status == "open"
+            return (h.status == HandStatus::Open
                 || self.ticket_page().is_some_and(|t| h.can_ask_again(&self.board, t)))
                 && self.answers.sheet.as_ref().is_some_and(|s| {
                     s.id == h.id && s.note_edit.is_none() && Self::change_live(s, h)
@@ -441,7 +441,10 @@ impl App {
     /// asker gone, its target stale.
     pub(crate) fn recovery(h: &OpenHand) -> bool {
         !h.dismissible_proposal()
-            && matches!(h.status.as_str(), "delivery_unknown" | "asker_unavailable" | "stale")
+            && matches!(
+                h.status,
+                HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable | HandStatus::Stale
+            )
     }
 
     /// The open hand and the hand it is about: open, or as last seen where
@@ -526,22 +529,33 @@ impl App {
                 Row::new("Close", Act::Close).key("esc"),
             ];
         }
-        match h.status.as_str() {
-            "delivery_unknown" => {
+        match h.status {
+            HandStatus::DeliveryUnknown => {
                 let label = if s.armed { "Resend: enter again sends" } else { "Resend" };
                 return vec![
                     Row::new(label, Act::Resend).detail(format!("it may reach {who} twice")),
                     Row::new("Close", Act::Close).key("esc"),
                 ];
             }
-            "asker_unavailable" => {
+            HandStatus::AskerUnavailable => {
                 return vec![
                     Row::new("Cancel the undelivered answer", Act::CancelUndelivered),
                     Row::new("Close", Act::Close).key("esc"),
                 ]
             }
-            "stale" => return vec![Row::new("Close", Act::Close).key("esc")],
-            _ => {}
+            HandStatus::Stale => return vec![Row::new("Close", Act::Close).key("esc")],
+            HandStatus::Unset
+            | HandStatus::Open
+            | HandStatus::Queued
+            | HandStatus::Sending
+            | HandStatus::Waiting
+            | HandStatus::Delivered
+            | HandStatus::UnsafeInput
+            | HandStatus::NotSent
+            | HandStatus::Withdrawn
+            | HandStatus::Cancelled
+            | HandStatus::Acknowledged
+            | HandStatus::Other(_) => {}
         }
         let Some(spec) = &h.ask else {
             // A hand of words alone (T-1633): lowered, or asked about.
@@ -785,8 +799,8 @@ impl App {
         let now = (self.now)();
         let first = match &h.ask {
             Some(spec)
-                if h.status == "unsafe_input"
-                    || (spec.kind == "question" && h.status == "open") =>
+                if h.status == HandStatus::UnsafeInput
+                    || (spec.kind == "question" && h.status == HandStatus::Open) =>
             {
                 Step::Write
             }
@@ -808,7 +822,7 @@ impl App {
                 s.change = d.change;
             }
         }
-        if h.status == "unsafe_input" && s.field.as_str().is_empty() {
+        if h.status == HandStatus::UnsafeInput && s.field.as_str().is_empty() {
             if let Some(r) = h.responses.last() {
                 s.field = EditBuffer::from_text(String::new(), ANSWER_MAX);
                 let (words, images) = image_paste::unpack(&r.text);
@@ -1112,7 +1126,7 @@ impl App {
         s.step == Step::Write
             && s.closed.is_none()
             && s.revision == h.revision
-            && h.status == "open"
+            && h.status == HandStatus::Open
             && h.ask.as_ref().is_some_and(|a| a.kind == "step")
     }
 

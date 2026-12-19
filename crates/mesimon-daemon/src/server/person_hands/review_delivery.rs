@@ -659,7 +659,7 @@ fn member_stamps(d: &Daemon, ticket: Ulid, op: Uuid) -> Vec<(Option<u64>, Option
         .iter()
         .filter_map(|h| {
             let r = h.responses.last().filter(|r| r.operation == op)?;
-            Some((r.wire_key, r.sent_ms, h.status.clone()))
+            Some((r.wire_key, r.sent_ms, h.status.to_string()))
         })
         .collect()
 }

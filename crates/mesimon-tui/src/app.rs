@@ -993,9 +993,13 @@ impl Edit {
             Edit::HandSent { ticket, id, revision } => {
                 let Some(t) = board.ticket_mut(*ticket) else { return };
                 let Some(h) = t.open_hands.iter_mut().find(|h| &h.id == id) else { return };
-                let open = matches!(h.status.as_str(), "" | "open" | "unsafe_input");
+                use mesimon_core::person_hand::HandStatus;
+                let open = matches!(
+                    h.status,
+                    HandStatus::Unset | HandStatus::Open | HandStatus::UnsafeInput
+                );
                 if h.revision == *revision && open && !mesimon_core::person_hand::is_change(h) {
-                    h.details.status = "queued".into();
+                    h.details.status = HandStatus::Queued;
                 }
             }
         }

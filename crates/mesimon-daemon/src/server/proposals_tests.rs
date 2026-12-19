@@ -641,7 +641,8 @@ impl Bed {
         let (id, status) = (id.to_string(), status.to_string());
         self.d
             .save_ticket_change(self.crown, |t| {
-                t.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status = status;
+                t.open_hands.iter_mut().find(|h| h.id == id).unwrap().details.status =
+                    status.as_str().into();
             })
             .unwrap();
     }

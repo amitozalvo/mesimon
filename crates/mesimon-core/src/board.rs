@@ -1,3 +1,4 @@
+use crate::person_hand::HandStatus;
 use serde::{Deserialize, Serialize};
 
 /// The project default for new agent sessions. A session's `kind` retains
@@ -3371,14 +3372,14 @@ impl Ticket {
         self.open_hands.iter().any(|h| {
             h.ask.is_some()
                 && matches!(
-                    h.status.as_str(),
-                    "queued"
-                        | "sending"
-                        | "waiting"
-                        | "delivery_unknown"
-                        | "asker_unavailable"
-                        | "stale"
-                        | "unsafe_input"
+                    h.status,
+                    HandStatus::Queued
+                        | HandStatus::Sending
+                        | HandStatus::Waiting
+                        | HandStatus::DeliveryUnknown
+                        | HandStatus::AskerUnavailable
+                        | HandStatus::Stale
+                        | HandStatus::UnsafeInput
                 )
         })
     }

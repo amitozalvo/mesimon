@@ -3,7 +3,7 @@
 //! is never read (T-1780).
 use crate::server::mesophon::decisions::HandAuthority;
 use crate::server::*;
-use mesimon_core::person_hand::{HandOperation, HandReceipt, Recipient};
+use mesimon_core::person_hand::{HandOperation, HandReceipt, HandStatus, Recipient};
 use ulid::Ulid;
 use uuid::Uuid;
 
@@ -92,7 +92,31 @@ impl Daemon {
         })
     }
 
-    fn set_batch(&mut self, b: &Batch, from: &str, to: &str, frame: Option<&str>) -> bool {
+    /// The batch's hands at `from` move to `to`.
+    fn set_batch(
+        &mut self,
+        b: &Batch,
+        from: impl Into<HandStatus>,
+        to: impl Into<HandStatus>,
+        frame: Option<&str>,
+    ) -> bool {
+        self.move_batch(b, from.into(), Some(to.into()), frame)
+    }
+
+    /// The asker has the batch's words: a question back now waits on its
+    /// agent, any other answer is delivered.
+    fn batch_received(&mut self, b: &Batch) -> bool {
+        self.move_batch(b, HandStatus::Sending, None, None)
+    }
+
+    /// `to` is the status to store, `None` for received (`batch_received`).
+    fn move_batch(
+        &mut self,
+        b: &Batch,
+        from: HandStatus,
+        to: Option<HandStatus>,
+        frame: Option<&str>,
+    ) -> bool {
         let Some(t) = self.board.ticket(b.ticket) else { return false };
         let mut hands = t.person_hands();
         let mut changed = false;
@@ -105,9 +129,11 @@ impl Daemon {
             else {
                 continue;
             };
-            if from == "sending" && matches!(to, "queued" | "delivery_unknown") {
+            if from == HandStatus::Sending
+                && matches!(to, Some(HandStatus::Queued | HandStatus::DeliveryUnknown))
+            {
                 expired_frame.clone_from(&r.frame);
-                if to == "queued" {
+                if to == Some(HandStatus::Queued) {
                     r.frame = None;
                     r.pane = None;
                     r.sent_ms = None;
@@ -117,16 +143,11 @@ impl Daemon {
             if let Some(fid) = frame {
                 r.frame = Some(fid.into());
             }
-            h.details.status = if to == "received" {
-                if r.kind == "clarify" {
-                    "waiting"
-                } else {
-                    "delivered"
-                }
-            } else {
-                to
-            }
-            .into();
+            h.details.status = match &to {
+                Some(status) => status.clone(),
+                None if r.kind == "clarify" => HandStatus::Waiting,
+                None => HandStatus::Delivered,
+            };
             changed = true;
         }
         // The agent has the answer: the ask is done (T-1661).
@@ -135,9 +156,9 @@ impl Daemon {
         if let Some(id) = expired_frame {
             self.mod_unqueue(b.dest.session, &id);
         }
-        if saved && from == "sending" && to != "sending" {
+        if saved && from == HandStatus::Sending && to != Some(HandStatus::Sending) {
             self.awaiting_hand_input.remove(&b.operation);
-            if to != "received" {
+            if to.is_some() {
                 self.hand_prompts.retain(|p| p.batch.operation != b.operation);
             }
         }
@@ -162,17 +183,18 @@ impl Daemon {
                 self.journal.line(&format!("answered asks not closed: {e}"));
             }
         }
-        for (t, op, _) in self.answer_operations("sending") {
+        for (t, op, _) in self.answer_operations(HandStatus::Sending) {
             if let Some(b) = self.batch(t, op) {
                 if self.batch_authority(&b) != HandAuthority::Elsewhere {
-                    self.set_batch(&b, "sending", "delivery_unknown", None);
+                    self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
                 }
             }
         }
     }
 
     /// Whether the batch's hands still stand at `status`.
-    fn batch_at(&self, ticket: Ulid, op: Uuid, status: &str) -> bool {
+    fn batch_at(&self, ticket: Ulid, op: Uuid, status: impl Into<HandStatus>) -> bool {
+        let status = status.into();
         self.board.ticket(ticket).is_some_and(|t| {
             t.open_hands.iter().any(|h| {
                 h.status == status && h.responses.last().is_some_and(|r| r.operation == op)
@@ -185,7 +207,8 @@ impl Daemon {
         self.owed.get(&id)?.hand_answer.as_ref().map(|(op, _)| *op)
     }
 
-    fn answer_operations(&self, status: &str) -> Vec<(Ulid, Uuid, u64)> {
+    fn answer_operations(&self, status: impl Into<HandStatus>) -> Vec<(Ulid, Uuid, u64)> {
+        let status = status.into();
         let mut ops = Vec::new();
         for t in &self.board.tickets {
             for h in &t.open_hands {
@@ -214,7 +237,7 @@ impl Daemon {
         match self.batch_authority(b) {
             HandAuthority::Allowed => true,
             HandAuthority::Revoked => {
-                self.revoke_hand_answer(b, "queued");
+                self.revoke_hand_answer(b, HandStatus::Queued);
                 false
             }
             HandAuthority::Held | HandAuthority::Elsewhere => false,
@@ -223,7 +246,7 @@ impl Daemon {
 
     // Restore a queued, revoked decision to the person. Keep the old operation
     // as a terminal receipt so a replay can never queue its words again.
-    fn revoke_hand_answer(&mut self, b: &Batch, from: &str) {
+    fn revoke_hand_answer(&mut self, b: &Batch, from: HandStatus) {
         let Some(t) = self.board.ticket(b.ticket) else { return };
         let mut hands = t.person_hands();
         let Some(h) = hands.open_hands.iter_mut().find(|h| {
@@ -247,15 +270,14 @@ impl Daemon {
                 // Keep the revoked operation's terminal receipt. The previous
                 // response is again the one whose delivery needs confirmation.
                 h.details.responses.pop();
-                "delivery_unknown"
+                HandStatus::DeliveryUnknown
             } else if mesimon_core::person_hand::is_change(h) {
                 // A proposal whose setup writes or rejection already committed on
                 // the writer never reopens when a browser grant is later revoked.
-                "not_sent"
+                HandStatus::NotSent
             } else {
-                "open"
-            }
-            .into();
+                HandStatus::Open
+            };
         }
         h.details.revision += 1;
         if self.save_person_hands(b.ticket, hands).is_ok() {
@@ -275,7 +297,7 @@ impl Daemon {
         {
             return false;
         }
-        self.batch_at(ticket, op, "sending")
+        self.batch_at(ticket, op, HandStatus::Sending)
             && self.asker_available(&b)
             && self.board.session(b.dest.session).is_some_and(|s| s.pane_key == b.pane)
             && self.batch_authority(&b) == HandAuthority::Allowed
@@ -324,7 +346,7 @@ impl Daemon {
         self.hand_workers.contains_key(&id)
             || self.board.session(id).and_then(|s| self.board.ticket(s.ticket)).is_some_and(|t| {
                 t.open_hands.iter().any(|h| {
-                    h.status == "sending"
+                    h.status == HandStatus::Sending
                         && h.responses.last().is_some_and(|r| {
                             r.recipient.as_ref().is_some_and(|dest| dest.session == id)
                                 && self.answer_attempts.contains_key(&r.operation)
@@ -370,7 +392,7 @@ impl Daemon {
                     .is_some_and(|s| s.pane_key == p.batch.pane)
         });
         let mut occupied = std::collections::HashSet::new();
-        for (t, op, _) in self.answer_operations("sending") {
+        for (t, op, _) in self.answer_operations(HandStatus::Sending) {
             let Some(b) = self.batch(t, op) else { continue };
             let expired = !self.answer_in_window(op);
             let authority = self.batch_authority(&b);
@@ -401,9 +423,9 @@ impl Daemon {
                 }
                 self.cancel_codex_answer(&b);
                 if self.awaiting_hand_input.contains(&op) {
-                    self.revoke_hand_answer(&b, "sending");
+                    self.revoke_hand_answer(&b, HandStatus::Sending);
                 } else {
-                    self.set_batch(&b, "sending", "delivery_unknown", None);
+                    self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
                 }
                 self.answer_attempts.remove(&op);
                 continue;
@@ -413,13 +435,13 @@ impl Daemon {
                 || self.board.session(b.dest.session).is_some_and(|s| s.pane_key != b.pane)
             {
                 self.cancel_codex_answer(&b);
-                self.set_batch(&b, "sending", "delivery_unknown", None);
+                self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
                 self.answer_attempts.remove(&op);
             } else {
                 occupied.insert(b.dest.session);
             }
         }
-        for (t, op, _) in self.answer_operations("queued") {
+        for (t, op, _) in self.answer_operations(HandStatus::Queued) {
             let Some(b) = self.batch(t, op) else { continue };
             if !self.queued_batch_allowed(&b) {
                 continue;
@@ -430,14 +452,14 @@ impl Daemon {
                 continue;
             }
             if !self.asker_seated(&b) {
-                self.set_batch(&b, "queued", "asker_unavailable", None);
+                self.set_batch(&b, HandStatus::Queued, HandStatus::AskerUnavailable, None);
                 continue;
             }
             if !occupied.insert(b.dest.session) || !self.ready_for_answer(&b) {
                 continue;
             }
             if b.unsafe_input || super::answers::command_input(&b.words) {
-                self.set_batch(&b, "queued", "unsafe_input", None);
+                self.set_batch(&b, HandStatus::Queued, HandStatus::UnsafeInput, None);
                 continue;
             }
             self.probe_answer(b);
@@ -516,7 +538,7 @@ impl Daemon {
         key: Option<String>,
         probe: Probe,
     ) {
-        if !self.batch_at(b.ticket, b.operation, "queued") {
+        if !self.batch_at(b.ticket, b.operation, HandStatus::Queued) {
             return;
         }
         let id = b.dest.session;
@@ -545,7 +567,7 @@ impl Daemon {
         let wire_key = mesimon_core::crownact::words_key(&b.words);
         let mut count = 0;
         for h in &mut hands.open_hands {
-            if h.status != "queued" {
+            if h.status != HandStatus::Queued {
                 continue;
             }
             let Some(r) = h.details.responses.last_mut().filter(|r| r.operation == b.operation)
@@ -555,7 +577,7 @@ impl Daemon {
             r.pane = key.clone();
             r.wire_key = Some(wire_key);
             r.sent_ms = Some(sent_ms);
-            h.details.status = "sending".into();
+            h.details.status = HandStatus::Sending;
             count += 1;
         }
         if count == 0 || self.save_person_hands(b.ticket, hands).is_err() {
@@ -572,7 +594,7 @@ impl Daemon {
             let guard = Some((b.ticket, b.operation));
             let frame =
                 self.mod_enqueue_guarded(id, ModCommand::Submit { text: b.words.clone() }, guard);
-            if !self.set_batch(&b, "sending", "sending", Some(&frame)) {
+            if !self.set_batch(&b, HandStatus::Sending, HandStatus::Sending, Some(&frame)) {
                 self.mod_unqueue(id, &frame);
             } else {
                 self.hand_prompts.push(HandPrompt { batch: b, sent, frame: Some(frame) });
@@ -583,7 +605,7 @@ impl Daemon {
                 self.owed.get_mut(&id).expect("parked Codex words").hand_answer =
                     Some((b.operation, pane));
             } else {
-                self.set_batch(&b, "sending", "delivery_unknown", None);
+                self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
             }
         } else if let Probe::Pane(pane) = probe {
             let backend = self.backend.clone();
@@ -668,7 +690,7 @@ impl Daemon {
         }
         if authority == HandAuthority::Revoked && self.awaiting_hand_input.contains(&op) {
             self.cancel_codex_answer(&b);
-            self.revoke_hand_answer(&b, "sending");
+            self.revoke_hand_answer(&b, HandStatus::Sending);
             self.answer_attempts.remove(&op);
             return false;
         }
@@ -680,7 +702,7 @@ impl Daemon {
             return true;
         }
         self.cancel_codex_answer(&b);
-        self.set_batch(&b, "sending", "delivery_unknown", None);
+        self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
         self.answer_attempts.remove(&op);
         false
     }
@@ -700,22 +722,26 @@ impl Daemon {
         if self.awaiting_hand_input.contains(&b.operation) {
             match self.batch_authority(&b) {
                 HandAuthority::Revoked => {
-                    self.revoke_hand_answer(&b, "sending");
+                    self.revoke_hand_answer(&b, HandStatus::Sending);
                     return;
                 }
                 HandAuthority::Held => {
-                    self.set_batch(&b, "sending", "queued", None);
+                    self.set_batch(&b, HandStatus::Sending, HandStatus::Queued, None);
                     return;
                 }
                 HandAuthority::Allowed => {
-                    let next = if self.asker_seated(&b) { "queued" } else { "asker_unavailable" };
-                    self.set_batch(&b, "sending", next, None);
+                    let next = if self.asker_seated(&b) {
+                        HandStatus::Queued
+                    } else {
+                        HandStatus::AskerUnavailable
+                    };
+                    self.set_batch(&b, HandStatus::Sending, next, None);
                     return;
                 }
                 HandAuthority::Elsewhere => return,
             }
         }
-        self.set_batch(&b, "sending", "delivery_unknown", None);
+        self.set_batch(&b, HandStatus::Sending, HandStatus::DeliveryUnknown, None);
     }
 
     /// A terminal report belongs only to the active Submit in its original pane.
@@ -730,7 +756,7 @@ impl Daemon {
         let Some(op) = self.board.ticket(s.ticket).and_then(|t| {
             t.open_hands
                 .iter()
-                .filter(|h| h.status == "sending")
+                .filter(|h| h.status == HandStatus::Sending)
                 .filter_map(|h| h.responses.last())
                 .find(|r| r.frame.as_deref() == Some(frame))
                 .map(|r| r.operation)
@@ -749,8 +775,8 @@ impl Daemon {
         if refused {
             self.crown_submit_refused.insert(id);
         }
-        let status = if refused { "queued" } else { "delivery_unknown" };
-        if self.set_batch(&b, "sending", status, None) {
+        let status = if refused { HandStatus::Queued } else { HandStatus::DeliveryUnknown };
+        if self.set_batch(&b, HandStatus::Sending, status, None) {
             self.answer_attempts.remove(&op);
         }
         true
@@ -793,9 +819,7 @@ impl Daemon {
             return false;
         };
         let b = self.hand_prompts.remove(i).batch;
-        if self.batch_at(b.ticket, b.operation, "sending")
-            && self.set_batch(&b, "sending", "received", None)
-        {
+        if self.batch_at(b.ticket, b.operation, HandStatus::Sending) && self.batch_received(&b) {
             self.answer_attempts.remove(&b.operation);
         }
         true
@@ -808,7 +832,7 @@ impl Daemon {
         frame: Option<&str>,
         codex: bool,
     ) {
-        for (t, op, _) in self.answer_operations("sending") {
+        for (t, op, _) in self.answer_operations(HandStatus::Sending) {
             let Some(b) = self.batch(t, op) else { continue };
             if self.awaiting_hand_input.contains(&op)
                 || b.dest.session != id
@@ -831,7 +855,7 @@ impl Daemon {
                         })
                 });
             if exact || (codex && self.owed_hand_op(id) == Some(op)) {
-                self.set_batch(&b, "sending", "received", None);
+                self.batch_received(&b);
                 self.answer_attempts.remove(&op);
             }
         }
@@ -859,7 +883,7 @@ impl Daemon {
                     .iter()
                     .any(|op| op.operation == operation && op.receipt.status == "cancelled")
             }) || hands.closed_hands.iter().any(|c| {
-                c.hand.status == "cancelled"
+                c.hand.status == HandStatus::Cancelled
                     && c.hand.responses.last().is_some_and(|r| r.operation == operation)
             }) {
                 Response::Ok
@@ -877,7 +901,7 @@ impl Daemon {
                     if op.receipt.status == "cancelled" {
                         return Response::Ok;
                     }
-                    if h.details.status == "asker_unavailable" {
+                    if h.details.status == HandStatus::AskerUnavailable {
                         h.details.revision += 1;
                         op.receipt.status = "cancelled".into();
                         op.receipt.revision = h.details.revision;
@@ -890,7 +914,7 @@ impl Daemon {
                 }
             }
         }
-        if members.iter().any(|&i| hands.open_hands[i].status != "asker_unavailable") {
+        if members.iter().any(|&i| hands.open_hands[i].status != HandStatus::AskerUnavailable) {
             return super::answers::error("only undelivered answers can be cancelled");
         }
         if members.iter().any(|&i| hands.open_hands[i].dismissible_proposal()) {
@@ -899,7 +923,7 @@ impl Daemon {
             );
         }
         for i in members.into_iter().rev() {
-            hands.open_hands[i].details.status = "cancelled".into();
+            hands.open_hands[i].details.status = HandStatus::Cancelled;
             hands.close(i, "local".into(), now_ms());
         }
         match self.save_person_hands(ticket, hands) {
@@ -988,7 +1012,7 @@ impl Daemon {
             .collect();
         members.sort_by_key(|(_, r)| r.position);
         for (position, (h, mut r)) in members.into_iter().enumerate() {
-            if h.status != "delivery_unknown" {
+            if h.status != HandStatus::DeliveryUnknown {
                 return super::answers::error("only an unknown delivery may be resent");
             }
             r.position = position;
@@ -1010,7 +1034,7 @@ impl Daemon {
                 });
             }
             h.details.responses.push(r);
-            h.details.status = "queued".into();
+            h.details.status = HandStatus::Queued;
         }
         match self.save_person_hands(t, hands) {
             Ok(()) => Response::HandReceipt { receipt },

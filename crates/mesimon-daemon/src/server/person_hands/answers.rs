@@ -48,7 +48,7 @@ fn lay_ask(
     let h = &mut hands.open_hands[index];
     h.reason = reason;
     h.details.ask = Some(ask);
-    h.details.status = "open".into();
+    h.details.status = HandStatus::Open;
     Ok((index, if renewed { "renewed" } else { "updated" }))
 }
 
@@ -221,7 +221,7 @@ impl Daemon {
         h: &OpenHand,
         me: &Recipient,
     ) -> bool {
-        matches!(h.status.as_str(), "waiting" | "delivered" | "withdrawn")
+        matches!(h.status, HandStatus::Waiting | HandStatus::Delivered | HandStatus::Withdrawn)
             && h.current_response()
                 .is_some_and(|r| h.redirected(r) && r.recipient.as_ref() == Some(me))
             && crown_recipient(&self.board, ticket, h).as_ref() == Some(me)
@@ -293,7 +293,7 @@ impl Daemon {
             // private copy. The recipient, live crown and revision checks below
             // must all pass before the renewal or withdrawal is saved.
             self.recognize_proposal_reply(ticket, h, &recipient);
-            if h.status == "delivery_unknown"
+            if h.status == HandStatus::DeliveryUnknown
                 && !is_change(h)
                 && h.ask.is_some()
                 && h.conversation != recipient.conversation
@@ -303,7 +303,7 @@ impl Daemon {
                         && r.revision.checked_add(1) == Some(h.revision)
                 })
             {
-                h.details.status = "waiting".into();
+                h.details.status = HandStatus::Waiting;
             }
             // A hand of words alone waiting on this asker after the person's
             // question back becomes the ask (T-1633); any other is not one.
@@ -326,7 +326,13 @@ impl Daemon {
             if Some(h.revision) != edit.revision && !(upgrade && edit.revision.is_none()) {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
-            if !matches!(h.status.as_str(), "open" | "waiting" | "stale" | "unsafe_input") {
+            if !matches!(
+                h.status,
+                HandStatus::Open
+                    | HandStatus::Waiting
+                    | HandStatus::Stale
+                    | HandStatus::UnsafeInput
+            ) {
                 return error("this revision already has a response");
             }
             if let Some(a) = edit.ask {
@@ -340,7 +346,7 @@ impl Daemon {
                     return error(message);
                 }
                 h.details.withdrawal_reason = reason;
-                h.details.status = "withdrawn".into();
+                h.details.status = HandStatus::Withdrawn;
                 h.details.revision += 1;
                 (idx, "withdrawn")
             }
@@ -405,7 +411,7 @@ impl Daemon {
                         ask: Some(a),
                         revision: 1,
                         conversation: recipient.conversation.clone(),
-                        status: "open".into(),
+                        status: HandStatus::Open,
                         ..Default::default()
                     },
                 });
@@ -622,11 +628,11 @@ impl Daemon {
                 forge_target: None,
             });
             let open = if ordinary {
-                h.status.is_empty()
-                    || h.status == "open"
-                    || (matches!(source, AnswerSource::Reviewed(..)) && h.status == "unsafe_input")
+                matches!(h.status, HandStatus::Unset | HandStatus::Open)
+                    || (matches!(source, AnswerSource::Reviewed(..))
+                        && h.status == HandStatus::UnsafeInput)
             } else {
-                matches!(h.status.as_str(), "open" | "unsafe_input")
+                matches!(h.status, HandStatus::Open | HandStatus::UnsafeInput)
             };
             let repeat = a.kind == "clarify" && h.can_ask_again(&self.board, ticket);
             if h.revision != a.revision || !(open || repeat) {
@@ -690,7 +696,8 @@ impl Daemon {
                 sent_ms: None,
             });
             h.details.revision += 1;
-            h.details.status = if ack.is_some() { "acknowledged" } else { "queued" }.into();
+            h.details.status =
+                if ack.is_some() { HandStatus::Acknowledged } else { HandStatus::Queued };
         }
         let receipt = HandReceipt {
             status: if ack.is_some() { "acknowledged" } else { "queued" }.into(),

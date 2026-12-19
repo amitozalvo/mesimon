@@ -289,7 +289,7 @@ impl App {
         (mesimon_core::person_hand::is_change(h)
             && applied
             && !self.proposal_elsewhere(&h.id)
-            && h.status != "sending")
+            && h.status != mesimon_core::person_hand::HandStatus::Sending)
             .then(|| (ticket, h.id.clone()))
     }
 

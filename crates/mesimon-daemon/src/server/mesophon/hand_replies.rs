@@ -5,7 +5,7 @@ use super::decisions::refused;
 use super::*;
 use crate::server::person_hands::answers;
 use mesimon_core::person_hand::{
-    is_change, AnswerInput, HandOperation, HandReceipt, OpenHand, PairedHandOrigin,
+    is_change, AnswerInput, HandOperation, HandReceipt, HandStatus, OpenHand, PairedHandOrigin,
 };
 use ulid::Ulid;
 use uuid::Uuid;
@@ -40,7 +40,10 @@ fn sole_open_answer(t: &Ticket, h: &OpenHand, mut op: Uuid) -> bool {
         let lowered = || {
             t.closed_hands.iter().filter(|c| {
                 (c.closed_by == "local" || c.closed_by.starts_with("device:"))
-                    && matches!(c.hand.status.as_str(), "delivery_unknown" | "asker_unavailable")
+                    && matches!(
+                        c.hand.status,
+                        HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable
+                    )
                     && c.hand.responses.iter().any(|r| r.operation == op)
             })
         };
@@ -97,9 +100,11 @@ impl Daemon {
             }
         }
         let original = self.paired_hand_asker(ticket, h);
-        let (action, previous) = match h.status.as_str() {
-            "stale" => ("inspect", None),
-            "unsafe_input" | "delivery_unknown" | "asker_unavailable" => {
+        let (action, previous) = match h.status {
+            HandStatus::Stale => ("inspect", None),
+            HandStatus::UnsafeInput
+            | HandStatus::DeliveryUnknown
+            | HandStatus::AskerUnavailable => {
                 let r = h.responses.last()?;
                 let t = self.board.ticket(ticket)?;
                 if !sole_open_answer(t, h, r.operation) {
@@ -110,15 +115,27 @@ impl Daemon {
                         || mesimon_core::person_hand::crown_recipient(&self.board, ticket, h)
                             .is_some()
                 });
-                let action = match h.status.as_str() {
-                    "asker_unavailable" => "cancel",
-                    "delivery_unknown" if eligible.is_some_and(|s| s.state.has_pane()) => "resend",
-                    "unsafe_input" if eligible.is_some() => "edit",
+                let action = match h.status {
+                    HandStatus::AskerUnavailable => "cancel",
+                    HandStatus::DeliveryUnknown if eligible.is_some_and(|s| s.state.has_pane()) => {
+                        "resend"
+                    }
+                    HandStatus::UnsafeInput if eligible.is_some() => "edit",
                     _ => return None,
                 };
                 (action, Some(r.operation))
             }
-            _ => return None,
+            HandStatus::Unset
+            | HandStatus::Open
+            | HandStatus::Queued
+            | HandStatus::Sending
+            | HandStatus::Waiting
+            | HandStatus::Delivered
+            | HandStatus::NotSent
+            | HandStatus::Withdrawn
+            | HandStatus::Cancelled
+            | HandStatus::Acknowledged
+            | HandStatus::Other(_) => return None,
         };
         Some(api::HandReview { action: action.into(), previous })
     }
@@ -230,7 +247,7 @@ impl Daemon {
                     hands.open_hands[i].details.revision = next_rev;
                     crate::server::proposals::cancel_question(&mut hands.open_hands[i]);
                 } else {
-                    hands.open_hands[i].details.status = "cancelled".into();
+                    hands.open_hands[i].details.status = HandStatus::Cancelled;
                     let by = Principal::Paired {
                         device: w.origin.device.clone(),
                         grant: w.origin.grant.clone(),
