@@ -1227,7 +1227,8 @@ mod tests {
         let spaced = r#"tools.mcp__mesimon__raise_hand ({reason:"Run?",ask:{kind:"step",why:"w",command:"make C7"}})"#;
         assert_eq!(got(spaced), hand("Run?"));
         // `reason` in a detail's words is the detail's; the call's is last.
-        let nested = r#"raise_hand({ask:{kind:"step",why:"w",detail:'reason: "E7"'},reason:"Run?"})"#;
+        let nested =
+            r#"raise_hand({ask:{kind:"step",why:"w",detail:'reason: "E7"'},reason:"Run?"})"#;
         assert_eq!(
             got(nested),
             [(RowKind::Tool, "raise_hand".to_string()), (RowKind::Reply, "Run?".to_string())]

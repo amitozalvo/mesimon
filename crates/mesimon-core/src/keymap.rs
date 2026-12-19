@@ -2340,9 +2340,7 @@ impl Binding {
     fn verb_for(&self, ctx: &Ctx) -> Verb {
         if self.verb == Verb::CopyTicket && lowercase_collect(ctx) {
             Verb::CollectTicket
-        } else if self.verb == Verb::Foot
-            && ctx.hand_focused
-            && self.keys.contains(&Key::Char(']'))
+        } else if self.verb == Verb::Foot && ctx.hand_focused && self.keys.contains(&Key::Char(']'))
         {
             // `]` on a focused hand is `}` (T-1919); End keeps the foot.
             Verb::HalfPageDown
