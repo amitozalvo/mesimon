@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod rule;
 mod status;
 pub use status::HandStatus;
 

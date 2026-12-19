@@ -1,0 +1,526 @@
+//! One rule for what the person may do with an open hand, and from where
+//! (T-1952). The board, the paired phone's allowlist and the daemon's writers
+//! each worked this out over the hand's status, and four tickets fixed one
+//! copy drifting from another. The daemon gathers [`Facts`] once; the phone's
+//! allowlist and the writers read them here.
+//!
+//! `testdata/hand_rule_asks.tsv` pins every cell. It was written by probing
+//! the writers and the phone's reads before any of them read this module, and
+//! a test walks the whole cell space against it: a set that grew fails as
+//! widened, one that shrank fails too.
+//!
+//! A crown's proposed setup change is not here yet: [`Kind::of`] is `None`
+//! for one, and its callers keep their own reading. Neither is what the board
+//! itself offers.
+
+use super::{HandStatus, OpenHand};
+
+pub mod table;
+
+macro_rules! words {
+    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident = $w:literal),+ $(,)? }) => {
+        $(#[$m])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum $name { $($(#[$vm])* $v),+ }
+        impl $name {
+            pub const ALL: &'static [$name] = &[$($name::$v),+];
+            pub fn word(self) -> &'static str { match self { $($name::$v => $w),+ } }
+        }
+    };
+}
+
+words! {
+    /// One thing the person does with a hand.
+    Act {
+        Answer = "answer",
+        Clarify = "clarify",
+        Acknowledge = "acknowledge",
+        Done = "done",
+        Lower = "lower",
+        /// An answer whose delivery is unknown, sent again.
+        Resend = "resend",
+        /// An answer its asker never took, cancelled.
+        Cancel = "cancel",
+        /// An answer held as a provider command, reworded.
+        Edit = "edit",
+        /// A read: the phone opens a hand whose target changed. No writer takes it.
+        Inspect = "inspect",
+    }
+}
+
+impl Act {
+    /// The act a reply's `kind` word names.
+    pub fn reply(kind: &str) -> Option<Act> {
+        REPLIES.into_iter().find(|a| a.word() == kind)
+    }
+}
+
+/// The replies, in the order the phone lists them.
+const REPLIES: [Act; 4] = [Act::Done, Act::Answer, Act::Acknowledge, Act::Clarify];
+
+/// A set of acts.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Acts(u16);
+
+impl Acts {
+    pub const NONE: Acts = Acts(0);
+
+    pub fn of(acts: &[Act]) -> Acts {
+        acts.iter().fold(Acts::NONE, |set, &a| set.with(a))
+    }
+    pub fn has(self, act: Act) -> bool {
+        self.0 & (1 << act as u16) != 0
+    }
+    #[must_use]
+    pub fn with(self, act: Act) -> Acts {
+        Acts(self.0 | 1 << act as u16)
+    }
+    #[must_use]
+    pub fn and(self, other: Acts) -> Acts {
+        Acts(self.0 | other.0)
+    }
+    /// The acts here that `other` lacks.
+    #[must_use]
+    pub fn beyond(self, other: Acts) -> Acts {
+        Acts(self.0 & !other.0)
+    }
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    pub fn iter(self) -> impl Iterator<Item = Act> {
+        Act::ALL.iter().copied().filter(move |&a| self.has(a))
+    }
+    /// The replies among them, as the phone lists them.
+    pub fn reply_words(self) -> Vec<&'static str> {
+        REPLIES.into_iter().filter(|&a| self.has(a)).map(Act::word).collect()
+    }
+}
+
+impl std::fmt::Debug for Acts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_empty() {
+            return f.write_str("-");
+        }
+        f.write_str(&self.iter().map(Act::word).collect::<Vec<_>>().join(","))
+    }
+}
+
+words! {
+    /// What the hand asks.
+    Kind {
+        /// Words alone: no typed ask.
+        Plain = "plain",
+        /// Two to nine choices.
+        Decision = "decision",
+        /// One choice, or ten or more: a count no agent's ask is saved with.
+        DecisionOdd = "decision-odd",
+        DecisionEmpty = "decision-empty",
+        Question = "question",
+        Notice = "notice",
+        Step = "step",
+        /// A kind this build does not know.
+        Unknown = "unknown",
+    }
+}
+
+impl Kind {
+    /// `None` for a proposed setup change, which this rule does not read yet.
+    pub fn of(h: &OpenHand) -> Option<Kind> {
+        let Some(ask) = &h.ask else { return Some(Kind::Plain) };
+        Some(match ask.kind.as_str() {
+            crate::proposal::KIND => return None,
+            "decision" => match ask.options.len() {
+                0 => Kind::DecisionEmpty,
+                2..=9 => Kind::Decision,
+                _ => Kind::DecisionOdd,
+            },
+            "question" => Kind::Question,
+            "notice" => Kind::Notice,
+            "step" => Kind::Step,
+            _ => Kind::Unknown,
+        })
+    }
+}
+
+words! {
+    /// The kind of the person's last words on the hand.
+    Last {
+        None = "none",
+        Answer = "answer",
+        Clarify = "clarify",
+        Done = "done",
+        Acknowledge = "acknowledge",
+        Other = "other",
+    }
+}
+
+impl Last {
+    pub fn of(h: &OpenHand) -> Last {
+        match h.responses.last().map(|r| r.kind.as_str()) {
+            None => Last::None,
+            Some("answer") => Last::Answer,
+            Some("clarify") => Last::Clarify,
+            Some("done") => Last::Done,
+            Some("acknowledge") => Last::Acknowledge,
+            Some(_) => Last::Other,
+        }
+    }
+    fn act(self) -> Option<Act> {
+        match self {
+            Last::Answer => Some(Act::Answer),
+            Last::Clarify => Some(Act::Clarify),
+            Last::Done => Some(Act::Done),
+            Last::Acknowledge => Some(Act::Acknowledge),
+            Last::None | Last::Other => None,
+        }
+    }
+}
+
+words! {
+    /// Where the last words were addressed, against where the asker is now.
+    Sent {
+        /// No words, or words with no address.
+        Nowhere = "nowhere",
+        /// The asker's conversation as it is now.
+        Current = "current",
+        /// The asker's session, in a conversation it has since left.
+        Moved = "moved",
+        /// Another session, or an asker this board does not know.
+        Other = "other",
+    }
+}
+
+words! {
+    /// The session that raised the hand, as this board knows it.
+    Seat {
+        /// No conversation of it is known here.
+        Away = "away",
+        /// The same, and another of the person's computers runs the ticket.
+        Sibling = "sibling",
+        /// A record here that is not the ticket's agent now: ended, only
+        /// observed, or replaced.
+        Idle = "idle",
+        /// The ticket's agent, asleep.
+        Parked = "parked",
+        /// The ticket's agent, with a pane.
+        Pane = "pane",
+    }
+}
+
+words! {
+    /// Who asks to act.
+    Caller {
+        /// The person at this computer.
+        Board = "board",
+        /// A paired phone on the typed-answer page.
+        Phone = "phone",
+        /// A paired phone on the page that only chooses a decision's option.
+        PhoneV1 = "phone-v1",
+    }
+}
+
+/// The road a reply arrives by: each has its own gate before the checks
+/// they share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Road {
+    Board,
+    /// A decision's chosen option, from the older page.
+    PhoneDecision,
+    PhoneAnswer,
+    /// A held answer reworded, which its holder already checked.
+    PhoneReply,
+}
+
+/// Why a write is refused: the first reason, in the order the writers give
+/// their words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The phone was not offered it.
+    NotOffered,
+    /// A hand of words alone takes a question back, or Lower.
+    TakesLower,
+    NoConversation,
+    /// The hand is no longer at a status that takes the reply.
+    Changed,
+    NoAsker,
+    /// The reply is not one this kind of ask takes.
+    Mismatch,
+    /// An ask is lowered only when stranded, with its revision.
+    NeedsTyped,
+    OnTheWay,
+}
+
+/// Everything the rule reads. The daemon gathers it; nothing here does I/O.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Facts {
+    pub kind: Kind,
+    pub status: HandStatus,
+    pub last: Last,
+    pub sent: Sent,
+    /// The hand names the conversation that raised it.
+    pub conversation: bool,
+    /// Open again because its last answer was declined before it was sent.
+    pub declined: bool,
+    /// An undelivered answer covers this hand alone. True where there is none.
+    pub alone: bool,
+    /// This computer only views the shared board.
+    pub viewer: bool,
+    /// This computer holds the ticket.
+    pub held: bool,
+    pub seat: Seat,
+    /// The asker is still in the conversation that raised the hand.
+    pub same: bool,
+    /// The asker is the crowned ticket's agent, which takes a reply across
+    /// its conversations.
+    pub crown: bool,
+}
+
+impl Facts {
+    fn seated(&self) -> bool {
+        matches!(self.seat, Seat::Parked | Seat::Pane)
+    }
+
+    /// The phone types only into the seat that asked.
+    fn phone_asker(&self) -> bool {
+        self.seated() && (self.same || self.crown)
+    }
+
+    /// The person's question back was answered to a conversation the crown
+    /// has since left: only a new question restarts the exchange.
+    fn asks_again(&self) -> bool {
+        self.status == HandStatus::Waiting
+            && self.last == Last::Clarify
+            && matches!(self.sent, Sent::Moved | Sent::Other)
+            && self.crown
+    }
+
+    /// No asker here can take an answer, so the person may retire the ask.
+    fn stranded(&self) -> bool {
+        self.status == HandStatus::AskerUnavailable
+            || matches!(
+                self.status,
+                HandStatus::Unset
+                    | HandStatus::Open
+                    | HandStatus::Waiting
+                    | HandStatus::DeliveryUnknown
+                    | HandStatus::UnsafeInput
+            ) && !(self.seated() && self.same)
+                && !self.crown
+    }
+
+    /// The replies the phone's page lists, which is also its write allowlist.
+    pub fn phone_replies(&self) -> Acts {
+        if self.viewer || !self.held || !self.phone_asker() {
+            return Acts::NONE;
+        }
+        if self.asks_again() {
+            return Acts::of(&[Act::Clarify]);
+        }
+        if !matches!(self.status, HandStatus::Unset | HandStatus::Open) {
+            return Acts::NONE;
+        }
+        match self.kind {
+            Kind::Plain => Acts::of(&[Act::Clarify]),
+            Kind::Decision | Kind::Question => Acts::of(&[Act::Answer, Act::Clarify]),
+            Kind::Notice => Acts::of(&[Act::Acknowledge, Act::Clarify]),
+            Kind::Step => Acts::of(&[Act::Done, Act::Answer, Act::Clarify]),
+            Kind::DecisionOdd | Kind::DecisionEmpty | Kind::Unknown => Acts::NONE,
+        }
+    }
+
+    /// The older page's one button: a decision's option, typed into the pane
+    /// of the conversation that asked.
+    pub fn phone_decision(&self) -> bool {
+        self.kind == Kind::Decision
+            && self.status == HandStatus::Open
+            && self.seat == Seat::Pane
+            && self.same
+            && self.phone_replies().has(Act::Answer)
+    }
+
+    /// What the phone may do about an answer that did not arrive.
+    pub fn recovery(&self) -> Option<Act> {
+        if self.viewer || !self.held {
+            return None;
+        }
+        let eligible = self.phone_asker() && (self.sent == Sent::Current || self.crown);
+        match self.status {
+            HandStatus::Stale => Some(Act::Inspect),
+            HandStatus::UnsafeInput
+            | HandStatus::DeliveryUnknown
+            | HandStatus::AskerUnavailable
+                if self.last == Last::None || !self.alone =>
+            {
+                None
+            }
+            HandStatus::AskerUnavailable => Some(Act::Cancel),
+            HandStatus::DeliveryUnknown if eligible && self.seat == Seat::Pane => Some(Act::Resend),
+            HandStatus::UnsafeInput if eligible => Some(Act::Edit),
+            _ => None,
+        }
+    }
+
+    /// Why the writer refuses reply `act` by `road`; `None` admits it. An
+    /// `act` of `None` is a reply word no hand takes.
+    pub fn reply_refusal(&self, road: Road, act: Option<Act>) -> Option<Why> {
+        let offered = match road {
+            Road::PhoneAnswer => act.is_some_and(|a| self.phone_replies().has(a)),
+            Road::PhoneDecision => act == Some(Act::Answer) && self.phone_decision(),
+            Road::Board | Road::PhoneReply => true,
+        };
+        if !offered {
+            return Some(Why::NotOffered);
+        }
+        let plain = self.kind == Kind::Plain;
+        if plain && act != Some(Act::Clarify) {
+            return Some(Why::TakesLower);
+        }
+        if plain && !self.conversation {
+            return Some(Why::NoConversation);
+        }
+        let open = match self.status {
+            HandStatus::Open => true,
+            HandStatus::Unset => plain,
+            HandStatus::UnsafeInput => !plain || road == Road::PhoneReply,
+            _ => false,
+        };
+        if !(open || act == Some(Act::Clarify) && self.asks_again()) {
+            return Some(Why::Changed);
+        }
+        let routed = match self.seat {
+            Seat::Parked | Seat::Pane => self.same || self.crown,
+            Seat::Idle => self.same,
+            Seat::Sibling => road == Road::Board,
+            Seat::Away => false,
+        };
+        if !routed {
+            return Some(Why::NoAsker);
+        }
+        let fits = match (act, self.kind) {
+            (Some(Act::Clarify), _) | (Some(Act::Acknowledge), Kind::Notice) => true,
+            (
+                Some(Act::Answer),
+                Kind::Question | Kind::Step | Kind::Decision | Kind::DecisionOdd,
+            ) => true,
+            (Some(Act::Done), Kind::Step) => true,
+            _ => false,
+        };
+        (!fits).then_some(Why::Mismatch)
+    }
+
+    /// Why the writer refuses Lower; `None` admits it.
+    pub fn lower_refusal(&self) -> Option<Why> {
+        if self.kind != Kind::Plain && !(self.held && self.stranded()) {
+            return Some(Why::NeedsTyped);
+        }
+        matches!(self.status, HandStatus::Queued | HandStatus::Sending).then_some(Why::OnTheWay)
+    }
+
+    /// Whether the phone's page shows Lower.
+    pub fn phone_lower(&self, typed: bool) -> bool {
+        let plain_open = self.kind == Kind::Plain
+            && match self.status {
+                HandStatus::Unset | HandStatus::Waiting => true,
+                HandStatus::Open => !self.declined,
+                _ => false,
+            };
+        !self.viewer
+            && !self.phone_decision()
+            && self.held
+            && (plain_open || typed && self.recovery().is_none() && self.stranded())
+    }
+}
+
+/// What the writers admit from `caller`. A viewer of a shared board is
+/// turned away before any writer: at the desk and on the phone alike.
+pub fn allowed(f: &Facts, caller: Caller) -> Acts {
+    if f.viewer {
+        return Acts::NONE;
+    }
+    let replies = |road| {
+        REPLIES
+            .into_iter()
+            .filter(|&a| f.reply_refusal(road, Some(a)).is_none())
+            .fold(Acts::NONE, Acts::with)
+    };
+    let mut acts = match caller {
+        Caller::Board => replies(Road::Board),
+        Caller::PhoneV1 => replies(Road::PhoneDecision),
+        Caller::Phone => {
+            let recovered = match f.recovery() {
+                Some(Act::Cancel) => true,
+                // The batch writer finds the words by the session they went
+                // to, and a decision with no choices has no answer to resend.
+                Some(Act::Resend) => {
+                    matches!(f.sent, Sent::Current | Sent::Moved)
+                        && !(f.kind == Kind::DecisionEmpty && f.last == Last::Answer)
+                }
+                Some(Act::Edit) => f
+                    .last
+                    .act()
+                    .is_some_and(|a| f.reply_refusal(Road::PhoneReply, Some(a)).is_none()),
+                _ => false,
+            };
+            let recovery = f.recovery().filter(|_| recovered);
+            recovery.into_iter().fold(replies(Road::PhoneAnswer), Acts::with)
+        }
+    };
+    if f.lower_refusal().is_none() {
+        acts = acts.with(Act::Lower);
+    }
+    acts
+}
+
+/// What a paired phone's page is offered. `typed` is the typed-answer page.
+pub fn shown_on_phone(f: &Facts, typed: bool) -> Acts {
+    let mut acts = Acts::NONE;
+    if typed {
+        acts = f.recovery().into_iter().fold(f.phone_replies(), Acts::with);
+    }
+    if f.phone_decision() {
+        acts = acts.with(Act::Answer);
+    }
+    if f.phone_lower(typed) {
+        acts = acts.with(Act::Lower);
+    }
+    acts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::table::{self, Outcome};
+
+    const ASKS: &str = include_str!("../../testdata/hand_rule_asks.tsv");
+
+    /// Every cell of the fact space has exactly one row, and the rule says
+    /// of it what the entry points did before they read the rule. This is
+    /// the phone's allowlist and the writers' admission: a set that grew is
+    /// a widening, and no cell changes without the person's decision.
+    #[test]
+    fn the_rule_allows_and_shows_exactly_what_the_table_pins_in_every_cell() {
+        let rows = table::expand(&table::parse(ASKS));
+        let cells = table::cells();
+        assert_eq!(rows.len(), cells.len(), "rows cover cells the fact space lacks");
+        let mut wrong = Vec::new();
+        for c in &cells {
+            let f = table::facts(c);
+            let Some(row) = rows.get(c) else {
+                wrong.push(format!("{f:?}: no row"));
+                continue;
+            };
+            let rule = table::ruled(&f);
+            for ((name, pinned), says) in Outcome::NAMES.iter().zip(row.sets()).zip(rule.sets()) {
+                if !says.beyond(pinned).is_empty() {
+                    wrong.push(format!("{name} WIDENED by {:?}: {f:?}", says.beyond(pinned)));
+                }
+                if !pinned.beyond(says).is_empty() {
+                    wrong.push(format!("{name} narrowed by {:?}: {f:?}", pinned.beyond(says)));
+                }
+            }
+        }
+        wrong.sort();
+        let total = wrong.len();
+        wrong.dedup_by_key(|w| w.split(": ").next().map(str::to_owned));
+        assert!(wrong.is_empty(), "{total} cells differ, one of each kind:\n{}", wrong.join("\n"));
+    }
+}

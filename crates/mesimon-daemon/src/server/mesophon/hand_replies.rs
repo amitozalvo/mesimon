@@ -28,7 +28,7 @@ impl Write {
 
 // A phone button addresses one hand. Require proof that every other
 // answer was lowered. Missing history alone cannot make a batch safe.
-fn sole_open_answer(t: &Ticket, h: &OpenHand, mut op: Uuid) -> bool {
+pub(super) fn sole_open_answer(t: &Ticket, h: &OpenHand, mut op: Uuid) -> bool {
     if t.open_hands
         .iter()
         .any(|other| other.id != h.id && other.responses.iter().any(|r| r.operation == op))

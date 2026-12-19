@@ -20068,6 +20068,7 @@ mod seat_control_tests {
     use mesimon_team::crypto::DeviceKeys;
     use mesimon_team::wire::Role;
 
+    mod hand_rule_probe;
     mod write_tests;
 
     struct Bed {

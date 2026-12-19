@@ -28,9 +28,15 @@ pub enum HandStatus {
     Acknowledged,
     /// A word this build does not know, kept byte for byte: a newer build on
     /// another of the person's computers wrote it. It matches no known
-    /// status, so nothing is offered or admitted on it.
-    Other(String),
+    /// status, so nothing is offered or admitted on it. Built only by
+    /// `From<&str>` and `From<String>`, so it never holds a known word or
+    /// the empty one: `as_str`, `is_empty` and `==` cannot disagree.
+    Other(Unknown),
 }
+
+/// A status word this build does not know. Only this module makes one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Unknown(String);
 
 impl HandStatus {
     /// The stored word. `Unset` is the empty string, which no file holds.
@@ -50,7 +56,7 @@ impl HandStatus {
             HandStatus::Withdrawn => "withdrawn",
             HandStatus::Cancelled => "cancelled",
             HandStatus::Acknowledged => "acknowledged",
-            HandStatus::Other(word) => word,
+            HandStatus::Other(word) => &word.0,
         }
     }
 
@@ -77,7 +83,7 @@ impl From<&str> for HandStatus {
             "withdrawn" => HandStatus::Withdrawn,
             "cancelled" => HandStatus::Cancelled,
             "acknowledged" => HandStatus::Acknowledged,
-            other => HandStatus::Other(other.to_owned()),
+            other => HandStatus::Other(Unknown(other.to_owned())),
         }
     }
 }
@@ -86,7 +92,7 @@ impl From<String> for HandStatus {
     fn from(word: String) -> Self {
         match HandStatus::from(word.as_str()) {
             // Keep the allocation an unknown word arrived in.
-            HandStatus::Other(_) => HandStatus::Other(word),
+            HandStatus::Other(_) => HandStatus::Other(Unknown(word)),
             known => known,
         }
     }
@@ -95,7 +101,7 @@ impl From<String> for HandStatus {
 impl From<HandStatus> for String {
     fn from(status: HandStatus) -> Self {
         match status {
-            HandStatus::Other(word) => word,
+            HandStatus::Other(word) => word.0,
             known => known.as_str().to_owned(),
         }
     }
@@ -221,7 +227,8 @@ mod tests {
     fn an_unknown_word_round_trips_byte_for_byte_and_is_no_known_status() {
         for word in ["held_for_review", "Open", "open ", " ", "délivré"] {
             let status = HandStatus::from(word);
-            assert_eq!(status, HandStatus::Other(word.to_owned()));
+            assert!(matches!(status, HandStatus::Other(_)), "{word:?}");
+            assert_eq!(status.as_str(), word);
             assert!(!KNOWN.contains(&status));
             assert!(!status.is_empty());
 

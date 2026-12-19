@@ -1,6 +1,8 @@
 //! Readable hand state and the paired writer’s replies to the original local asker.
 use super::*;
-use mesimon_core::person_hand::{is_change, AnswerInput, HandStatus, OpenHand, PairedHandOrigin};
+use mesimon_core::person_hand::{
+    is_change, rule, AnswerInput, HandStatus, OpenHand, PairedHandOrigin,
+};
 use mesimon_core::text::scrub_text;
 use ulid::Ulid;
 use uuid::Uuid;
@@ -202,6 +204,73 @@ impl Daemon {
         } else {
             Held
         }
+    }
+
+    /// What the hand rule reads of `h` on `ticket` (T-1952): the one place
+    /// the board's state becomes its facts. `None` for a proposed setup
+    /// change, which the rule does not read yet.
+    pub(in crate::server) fn hand_facts(&self, ticket: Ulid, h: &OpenHand) -> Option<rule::Facts> {
+        use rule::{Seat, Sent};
+        let kind = rule::Kind::of(h)?;
+        let author: Option<Uuid> = h.by.strip_prefix("agent:").and_then(|id| id.parse().ok());
+        let here = author.and_then(|id| self.hand_recipient(id));
+        let seated = self.board.live_agent(ticket).filter(|s| {
+            s.state.is_live()
+                && !s.observe_only()
+                && h.by == mesimon_core::person_hand::author(s.id)
+        });
+        let seat = match (&here, seated) {
+            (None, _) => {
+                let sibling = |id| self.seat_remote_recipient(ticket, id, &h.conversation);
+                if author.and_then(sibling).is_some() {
+                    Seat::Sibling
+                } else {
+                    Seat::Away
+                }
+            }
+            (Some(_), None) => Seat::Idle,
+            (Some(_), Some(s)) if s.state.has_pane() => Seat::Pane,
+            (Some(_), Some(_)) => Seat::Parked,
+        };
+        let last = h.responses.last();
+        let sent = match (last.and_then(|r| r.recipient.as_ref()), &here) {
+            (None, _) => Sent::Nowhere,
+            (Some(to), Some(now)) if to == now => Sent::Current,
+            (Some(to), Some(now)) if to.session == now.session => Sent::Moved,
+            (Some(_), _) => Sent::Other,
+        };
+        let undelivered = last.filter(|_| {
+            matches!(
+                h.status,
+                HandStatus::UnsafeInput
+                    | HandStatus::DeliveryUnknown
+                    | HandStatus::AskerUnavailable
+            )
+        });
+        let not_sent = |r: &mesimon_core::person_hand::HandResponse| {
+            h.revision == r.revision.saturating_add(2)
+                && h.operations
+                    .iter()
+                    .any(|o| o.operation == r.operation && o.receipt.status == "not_sent")
+        };
+        Some(rule::Facts {
+            kind,
+            status: h.status.clone(),
+            last: rule::Last::of(h),
+            sent,
+            conversation: !h.conversation.is_empty(),
+            declined: h.status == HandStatus::Open && last.is_some_and(not_sent),
+            alone: undelivered.is_none_or(|r| {
+                self.board
+                    .ticket(ticket)
+                    .is_some_and(|t| hand_replies::sole_open_answer(t, h, r.operation))
+            }),
+            viewer: self.team_viewer_refusal().is_some(),
+            held: self.holds_hand_ticket(ticket),
+            seat,
+            same: here.is_some_and(|now| now.conversation == h.conversation),
+            crown: mesimon_core::person_hand::crown_recipient(&self.board, ticket, h).is_some(),
+        })
     }
 
     pub(in crate::server) fn paired_decision_eligible(&self, ticket: Ulid, h: &OpenHand) -> bool {

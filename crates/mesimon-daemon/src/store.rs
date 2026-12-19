@@ -382,7 +382,18 @@ pub fn write_atomic_bytes(path: &Path, content: &[u8], mode: u32) -> Result<()> 
     atomic_replace(path, content, mode, false)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test that saves many thousands of times on its own thread (the
+    /// hand rule's probe) skips the disk barrier, which is most of its time.
+    pub(crate) static UNSYNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn atomic_replace(path: &Path, content: &[u8], mode: u32, require_dir_sync: bool) -> Result<()> {
+    #[cfg(test)]
+    let barrier = !UNSYNCED.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let barrier = true;
     // 13 §13.9.1: temp + fsync + rename + directory fsync. Without the fsync
     // a crash between write and rename leaves a truncated file — precisely
     // the malformed input `load` now has to quarantine, so this is the
@@ -412,10 +423,12 @@ fn atomic_replace(path: &Path, content: &[u8], mode: u32, require_dir_sync: bool
         // `mode` only applies at creation; a leftover temp keeps its old bits.
         f.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
         std::io::Write::write_all(&mut f, content)?;
-        f.sync_all()?;
+        if barrier {
+            f.sync_all()?;
+        }
     }
     std::fs::rename(&tmp, path)?;
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|_| barrier) {
         // Session receipts require the rename to be durable. Other files
         // retain best-effort directory sync on filesystems that refuse it.
         let synced = std::fs::File::open(dir).and_then(|d| d.sync_all());
