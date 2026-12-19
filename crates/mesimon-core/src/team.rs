@@ -937,6 +937,12 @@ pub struct TeamBoard {
     /// badge reads, and what a start here is refused over.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_runs: Vec<TeamRemoteRun>,
+    /// Tickets with an open hand that this computer does not hold
+    /// (T-1952): another of the person's computers runs them, or lists
+    /// more tickets than it names. What the hand rule's `held` is on the
+    /// board's client, so the client offers what its daemon takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hands_elsewhere: Vec<String>,
 }
 
 /// A ticket held on another computer of this seat.

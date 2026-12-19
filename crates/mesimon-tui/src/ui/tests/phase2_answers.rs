@@ -2659,3 +2659,21 @@ fn a_stranded_ask_on_another_computers_ticket_offers_no_lower() {
     p.typed("X");
     p.untouched();
 }
+
+/// A sibling that lists more tickets than it names runs none this client
+/// can see: its daemon says the hand's ticket is not this computer's, and
+/// the page stops offering a Lower that daemon refuses (T-1952).
+#[test]
+fn a_stranded_ask_offers_no_lower_on_a_ticket_its_daemon_does_not_hold() {
+    let mut old = paper();
+    old["by"] = json!(format!("agent:{}", uuid_n(999)));
+    let mut p = Page::new(snapshot(vec![old]), (80, 24));
+    p.app.team = crate::app::shared_team_fixture();
+    // Another ticket's hand held elsewhere says nothing of this one.
+    p.app.team.board.as_mut().unwrap().hands_elsewhere = vec![ulid_n(6).to_string()];
+    assert!(p.text().contains("X lower hand"), "{}", p.text());
+    p.app.team.board.as_mut().unwrap().hands_elsewhere = vec![ulid_n(5).to_string()];
+    assert!(!p.text().contains("X lower hand"), "{}", p.text());
+    p.typed("X");
+    p.untouched();
+}

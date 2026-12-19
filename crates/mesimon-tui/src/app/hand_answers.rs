@@ -404,11 +404,16 @@ impl App {
     /// computer. It holds no proposal's body: the daemon's sheet says what
     /// may be done with one.
     pub(crate) fn hand_rule(&self, ticket: Ulid, h: &OpenHand) -> rule::Hand {
-        let elsewhere = self.remote_run(ticket).is_some();
+        // Whether this computer holds the ticket is its daemon's to say:
+        // a sibling may run it, or list more tickets than it names.
+        let id = ticket.to_string();
+        let elsewhere =
+            self.team.board.as_ref().is_some_and(|b| b.hands_elsewhere.iter().any(|t| *t == id));
+        let sibling = self.remote_run(ticket).is_some();
         let desk = rule::Desk {
             viewer: self.team_viewer(),
-            held: !elsewhere,
-            sibling: elsewhere,
+            held: !(elsewhere || sibling),
+            sibling,
             body: None,
         };
         rule::read(&self.board, ticket, h, &desk)

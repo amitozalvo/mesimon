@@ -1101,3 +1101,19 @@ fn an_uncrowned_proposal_with_nothing_written_offers_reject_alone() {
     assert_eq!(among(bare[change::PHONE], &decide), Acts::of(&[Act::Reject]), "the writers' own");
     assert_eq!(among(bare[change::PHONE_OFFER], &decide), Acts::of(&[Act::Reject]));
 }
+
+/// The board's client is told which hand tickets this computer does not
+/// hold, a sibling that lists more tickets than it names included: it
+/// offers Lower by the same fact the writer admits it by.
+#[test]
+fn the_client_is_told_a_hand_ticket_this_computer_does_not_hold() {
+    let mut p = Probe::new();
+    let told = |p: &Probe| p.b.d.team_info().board.unwrap();
+    p.lay(&an_ask(Kind::Question, "open"));
+    assert_eq!(told(&p).hands_elsewhere, Vec::<String>::new());
+    // `lay` gives a ticket not held, with no sibling seat, to a sibling
+    // whose listing overflows and names no run.
+    p.lay(&Facts { held: false, ..an_ask(Kind::Question, "open") });
+    assert!(told(&p).remote_runs.is_empty(), "no run names the ticket");
+    assert_eq!(told(&p).hands_elsewhere, vec![p.ticket.to_string()]);
+}

@@ -776,6 +776,13 @@ impl Daemon {
             link_sas: s.link_sas.clone(),
             seat_devices: self.team_seat_device_rows(),
             remote_runs: self.seat_remote_runs(),
+            hands_elsewhere: self
+                .board
+                .tickets
+                .iter()
+                .filter(|t| !t.open_hands.is_empty() && !self.holds_hand_ticket(t.id))
+                .map(|t| t.id.to_string())
+                .collect(),
         });
         let boards = self
             .team
