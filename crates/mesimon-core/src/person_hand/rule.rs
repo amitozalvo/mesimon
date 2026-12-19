@@ -272,6 +272,14 @@ pub enum Why {
     Partial,
     /// The person's question gave the proposal back to the crown.
     WithCrown,
+    /// The proposal is applied, rejected or undone: its receipt is
+    /// dismissed, not cancelled.
+    Decided,
+    /// The words were addressed to no session this computer can find.
+    Unsent,
+    /// The asker left the conversation the words went to, and no crown
+    /// carries them across.
+    Moved,
 }
 
 /// What the rule reads of any open hand: an ask's facts, or a proposal's.
@@ -301,6 +309,12 @@ impl Hand {
         match self {
             Hand::Ask(f) => f.reply_refusal(road, act),
             Hand::Change(p) => p.reply_refusal(road, act),
+        }
+    }
+    pub fn desk_refusal(&self, act: Act) -> Option<Why> {
+        match self {
+            Hand::Ask(f) => f.desk_refusal(act),
+            Hand::Change(p) => p.desk_refusal(act),
         }
     }
     pub fn lower_refusal(&self, caller: Caller) -> Option<Why> {
@@ -350,6 +364,9 @@ pub struct Facts {
     /// The asker is the crowned ticket's agent, which takes a reply across
     /// its conversations.
     pub crown: bool,
+    /// The undelivered words came from a paired phone. False where none
+    /// are undelivered.
+    pub phoned: bool,
 }
 
 impl Facts {
@@ -504,6 +521,32 @@ impl Facts {
         (!fits).then_some(Why::Mismatch)
     }
 
+    /// Why the desk's own Cancel or Resend of undelivered words is
+    /// refused, in the batch writers' order; `None` admits it.
+    pub fn desk_refusal(&self, act: Act) -> Option<Why> {
+        if act == Act::Cancel {
+            return (self.status != HandStatus::AskerUnavailable).then_some(Why::Changed);
+        }
+        if self.sent == Sent::Nowhere {
+            return Some(Why::Unsent);
+        }
+        // Another of the person's computers runs the asker: the words wait
+        // in the hand for it, as a send does. A phone's words are its own
+        // computer's to send again.
+        let remote = self.seat == Seat::Sibling && !self.phoned;
+        if !remote {
+            if self.sent == Sent::Moved && !self.crown {
+                return Some(Why::Moved);
+            }
+            // Words that left the hand's own conversation go only to a crown.
+            let astray = self.conversation && !self.same && !self.crown;
+            if self.seat != Seat::Pane || self.sent == Sent::Other || astray {
+                return Some(Why::NoAsker);
+            }
+        }
+        (self.status != HandStatus::DeliveryUnknown).then_some(Why::Changed)
+    }
+
     /// Why the writer refuses Lower from `caller`; `None` admits it. A
     /// phone lowers only through the computer that holds the ticket.
     pub fn lower_refusal(&self, caller: Caller) -> Option<Why> {
@@ -544,7 +587,10 @@ pub fn allowed(f: &Facts, caller: Caller) -> Acts {
             .fold(Acts::NONE, Acts::with)
     };
     let mut acts = match caller {
-        Caller::Board => replies(Road::Board),
+        Caller::Board => [Act::Cancel, Act::Resend]
+            .into_iter()
+            .filter(|&a| f.last != Last::None && f.desk_refusal(a).is_none())
+            .fold(replies(Road::Board), Acts::with),
         Caller::PhoneV1 => replies(Road::PhoneDecision),
         Caller::Phone => {
             let recovery = f.recovery().filter(|a| *a != Act::Inspect);

@@ -121,6 +121,9 @@ pub struct Proposal {
     /// The ticket's agent proposed it, its conversation known here or not.
     pub agent: bool,
     pub same: bool,
+    /// The undelivered question came from a paired phone. False where none
+    /// is undelivered.
+    pub phoned: bool,
 }
 
 impl Proposal {
@@ -179,6 +182,31 @@ impl Proposal {
 
     fn held_back(&self) -> Option<Why> {
         held_back(&self.status, self.said)
+    }
+
+    /// Why the desk's own Cancel or Resend of an undelivered question is
+    /// refused, in the batch writers' order; `None` admits it.
+    pub fn desk_refusal(&self, act: Act) -> Option<Why> {
+        if act == Act::Cancel {
+            if self.status != HandStatus::AskerUnavailable {
+                return Some(Why::Changed);
+            }
+            return self.dismissible().then_some(Why::Decided);
+        }
+        // A question alone is sent again with its body quoted.
+        if self.said != Said::Clarify || self.sent == Sent::Nowhere || self.alone && !self.awaited()
+        {
+            return Some(Why::Unsent);
+        }
+        if self.sent == Sent::Moved && !self.crown() {
+            return Some(Why::Moved);
+        }
+        // A question that left the proposing conversation goes only to a crown.
+        let astray = self.conversation && !self.same && !self.crowned;
+        if self.seat != Seat::Pane || self.sent == Sent::Other || astray {
+            return Some(Why::NoAsker);
+        }
+        (self.status != HandStatus::DeliveryUnknown).then_some(Why::Changed)
     }
 
     /// Why a question back is refused, whoever asks; `None` admits it.
@@ -364,6 +392,10 @@ impl Proposal {
         if phone {
             acts =
                 self.recovery().filter(|a| *a != Act::Inspect).into_iter().fold(acts, Acts::with);
+        } else if self.said != Said::None {
+            let own = [Act::Cancel, Act::Resend];
+            acts =
+                own.into_iter().filter(|&a| self.desk_refusal(a).is_none()).fold(acts, Acts::with);
         }
         acts
     }

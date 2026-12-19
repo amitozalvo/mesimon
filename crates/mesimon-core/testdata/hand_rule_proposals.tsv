@@ -3,234 +3,323 @@
 # never by hand. `*` is any value, `a|b` either. A change here is a change
 # to what the writers admit or the phone is offered: the person's
 # decision.
-status	said	sent	body	conversation	alone	viewer	held	crowned	seat	agent	same	board.admit	phone-v1.admit	phone.admit	phone-v1.offer	phone-answers.offer	phone.offer
-unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	no	away	*	no	-	-	-	-	-	-
-unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	yes	away	no	no	-	-	-	-	-	-
-unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	no	parked|pane	yes	no	-	-	-	-	-	-
-unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	*	idle	no	no	-	-	-	-	-	-
-unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	no	parked|pane	yes	*	-	-	-	-	-	-
-unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	idle	no	*	-	-	-	-	-	-
-unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	yes	pane	yes	*	-	-	-	-	-	-
-unset|queued|sending|delivered|delivery_unknown|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	yes	parked	yes	*	-	-	-	-	-	-
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	no	yes	no	no	*	idle	no	no	undo	-	-	-	-	-
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	no	yes	no	no	*	parked|pane	yes	no	undo	-	-	-	-	-
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	no	yes	no	yes	*	idle	no	no	undo	-	undo	-	-	undo
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	no	yes	no	yes	*	parked|pane	yes	no	undo	-	undo	-	-	undo
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	*	yes	no	no	*	away	*	no	undo	-	-	-	-	-
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	*	yes	no	yes	*	away	*	no	undo	-	undo	-	-	undo
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	no	*	idle	no	*	undo	-	-	-	-	-
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	no	*	parked|pane	yes	*	undo	-	-	-	-	-
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	yes	*	idle	no	*	undo	-	undo	-	-	undo
-unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	yes	*	parked|pane	yes	*	undo	-	undo	-	-	undo
-unset|waiting|delivered|delivery_unknown|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	yes	yes	parked|pane	yes	*	approve,reject	-	approve,reject	-	-	approve,reject
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	no	yes	no	*	*	idle	no	no	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	no	yes	no	*	*	parked|pane	yes	no	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	no	*	*	away	*	no	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	*	*	idle	no	*	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	*	*	parked|pane	yes	*	-	-	-	-	-	-
-unset|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|not_sent|withdrawn|cancelled|acknowledged|other	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	yes	away	yes	no	-	-	-	-	-	-
-unset|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	yes	parked|pane	yes	no	-	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	no	yes	no	*	*	idle	no	no	-	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	no	yes	no	*	*	parked|pane	yes	no	-	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away	*	no	-	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	idle	no	*	-	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	parked|pane	yes	*	-	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	no	no	idle	no	no	reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	no	no	parked|pane	yes	no	reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	no	yes	idle	no	no	approve,reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	no	yes	parked|pane	yes	no	approve,reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	yes	no	idle	no	no	reject	-	reject	-	-	reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	yes	no	parked|pane	yes	no	reject	-	reject	-	-	reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	yes	yes	idle	no	no	approve,reject	-	approve,reject	-	-	approve,reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	no	yes	no	yes	yes	parked|pane	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	*	yes	no	no	no	away	*	no	reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	*	yes	no	no	yes	away	*	no	approve,reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	*	yes	no	yes	no	away	*	no	reject	-	reject	-	-	reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	*	yes	no	yes	yes	away	*	no	approve,reject	-	approve,reject	-	-	approve,reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	no	no	idle	no	*	reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	no	no	parked|pane	yes	*	reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	no	yes	idle	no	*	approve,reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	no	yes	parked|pane	yes	*	approve,reject	-	-	-	-	-
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	yes	no	idle	no	*	reject	-	reject	-	-	reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	yes	no	parked|pane	yes	*	reject	-	reject	-	-	reject
-unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	clean|partial	yes	yes	no	yes	yes	idle	no	*	approve,reject	-	approve,reject	-	-	approve,reject
-unset|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	no	*	away	*	no	-	-	-	-	-	-
-unset|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	no	*	idle	no	no	-	-	-	-	-	-
-unset|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	no	*	parked|pane	yes	no	-	-	-	-	-	-
-unset|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	no	*	idle	no	*	-	-	-	-	-	-
-unset|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	no	*	parked|pane	yes	*	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	no	yes	no	*	*	idle	no	no	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	no	yes	no	*	*	parked|pane	yes	no	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	*	yes	no	*	*	away	*	no	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	yes	yes	no	*	*	idle	no	*	-	-	-	-	-	-
-unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	yes	yes	no	*	*	parked|pane	yes	*	-	-	-	-	-	-
-*	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	yes	yes	*	idle	no	no	-	-	-	-	-	-
-*	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	yes	yes	*	parked|pane	yes	no	-	-	-	-	-	-
-*	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	away	*	no	-	-	-	-	-	-
-*	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	idle	no	*	-	-	-	-	-	-
-*	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	parked|pane	yes	*	-	-	-	-	-	-
-*	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	away	*	no	-	-	-	-	-	-
-*	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	yes	yes	*	idle	no	no	-	-	-	-	-	-
-*	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	yes	yes	*	parked|pane	yes	no	-	-	-	-	-	-
-*	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	idle	no	*	-	-	-	-	-	-
-*	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	parked|pane	yes	*	-	-	-	-	-	-
-*	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	no	yes	yes	yes	*	idle	no	no	-	-	-	-	-	-
-*	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	no	yes	yes	yes	*	parked|pane	yes	no	-	-	-	-	-	-
-*	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	yes	yes	*	away	*	no	-	-	-	-	-	-
-*	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	yes	yes	*	idle	no	*	-	-	-	-	-	-
-*	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	yes	yes	*	parked|pane	yes	*	-	-	-	-	-	-
-open	none	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	no	clarify,approve,reject	-	clarify,approve,reject	-	clarify	clarify,approve,reject
-open	none|other	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	yes	clarify,approve,reject	-	clarify,approve,reject	-	clarify	clarify,approve,reject
-open	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away	*	no	-	-	-	-	-	-
-open	clarify	nowhere|other	clean|partial	*	yes	no	no	no	away	*	no	reject	-	-	-	-	-
-open	clarify	nowhere|other	clean|partial	*	yes	no	no	yes	away	*	no	approve,reject	-	-	-	-	-
-open	clarify	nowhere|other	clean|partial	*	yes	no	yes	no	away	*	no	reject	-	reject	-	-	reject
-open	clarify	nowhere|other	clean|partial	*	yes	no	yes	yes	away	*	no	approve,reject	-	approve,reject	-	-	approve,reject
-open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	no	yes	no	*	*	idle	no	no	-	-	-	-	-	-
-open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	no	yes	no	*	*	parked|pane	yes	no	-	-	-	-	-	-
-open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	idle	no	*	-	-	-	-	-	-
-open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	parked|pane	yes	*	-	-	-	-	-	-
-open	clarify	*	clean	yes	yes	no	yes	yes	parked|pane	yes	*	clarify,approve,reject	-	clarify,approve,reject	-	clarify	clarify,approve,reject
-open	clarify	*	clean|partial	no	yes	no	no	no	idle	no	no	reject	-	-	-	-	-
-open	clarify	*	clean|partial	no	yes	no	no	no	parked|pane	yes	no	reject	-	-	-	-	-
-open	clarify	*	clean|partial	no	yes	no	no	yes	idle	no	no	approve,reject	-	-	-	-	-
-open	clarify	*	clean|partial	no	yes	no	no	yes	parked|pane	yes	no	approve,reject	-	-	-	-	-
-open	clarify	*	clean|partial	no	yes	no	yes	no	idle	no	no	reject	-	reject	-	-	reject
-open	clarify	*	clean|partial	no	yes	no	yes	no	parked|pane	yes	no	reject	-	reject	-	-	reject
-open	clarify	*	clean|partial	no	yes	no	yes	yes	idle	no	no	approve,reject	-	approve,reject	-	-	approve,reject
-open	clarify	*	clean|partial	no	yes	no	yes	yes	parked|pane	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
-open	clarify	*	clean|partial	yes	yes	no	no	no	idle	no	*	reject	-	-	-	-	-
-open	clarify	*	clean|partial	yes	yes	no	no	no	parked|pane	yes	*	reject	-	-	-	-	-
-open	clarify	*	clean|partial	yes	yes	no	no	yes	idle	no	*	approve,reject	-	-	-	-	-
-open	clarify	*	clean|partial	yes	yes	no	no	yes	parked|pane	yes	*	approve,reject	-	-	-	-	-
-open	clarify	*	clean|partial	yes	yes	no	yes	no	idle	no	*	reject	-	reject	-	-	reject
-open	clarify	*	clean|partial	yes	yes	no	yes	no	parked|pane	yes	*	reject	-	reject	-	-	reject
-open	clarify	*	clean|partial	yes	yes	no	yes	yes	idle	no	*	approve,reject	-	approve,reject	-	-	approve,reject
-open	clarify	*	partial	yes	yes	no	yes	yes	parked|pane	yes	*	approve,reject	-	approve,reject	-	-	approve,reject
-open|unsafe_input	none	nowhere	partial	yes	yes	no	yes	yes	parked|pane	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
-open|unsafe_input	none|other	nowhere	partial	yes	yes	no	yes	yes	parked|pane	yes	yes	approve,reject	-	approve,reject	-	-	approve,reject
-open|unsafe_input	other	nowhere	clean|partial	yes	yes	no	yes	yes	parked|pane	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
-queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	*	*	idle	no	no	-	-	-	-	-	-
-queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	*	*	parked|pane	yes	no	-	-	-	-	-	-
-queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	*	*	away	*	no	-	-	-	-	-	-
-queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	*	*	idle	no	*	-	-	-	-	-	-
-queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	*	*	parked|pane	yes	*	-	-	-	-	-	-
-sending	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	no	yes	no	*	*	idle	no	no	-	-	-	-	-	-
-sending	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	no	yes	no	*	*	parked|pane	yes	no	-	-	-	-	-	-
-sending	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	no	*	*	away	*	no	-	-	-	-	-	-
-sending	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	*	*	idle	no	*	-	-	-	-	-	-
-sending	applied|rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	*	*	parked|pane	yes	*	-	-	-	-	-	-
-waiting	clarify	nowhere|current	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	yes	parked|pane	yes	*	-	-	-	-	-	-
-waiting	clarify	moved|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|partial	yes	yes	no	yes	yes	parked|pane	yes	*	-	-	-	-	-	-
-waiting	clarify	moved|other	clean	yes	yes	no	yes	yes	parked|pane	yes	*	clarify	-	clarify	-	clarify	clarify
-waiting|unsafe_input	clarify	*	missing|foreign|stale|clean	yes	yes	no	yes	no	pane	yes	yes	lower	lower	lower	-	lower	lower
-waiting|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	yes	no	yes	no	pane	yes	yes	-	-	-	-	-	-
-waiting|delivery_unknown|unsafe_input	clarify	nowhere|other	missing|foreign|stale|clean	*	yes	no	yes	no	away	*	no	lower	lower	lower	-	lower	lower
-waiting|delivery_unknown|unsafe_input	clarify	nowhere|other	missing|foreign|stale|clean	*	yes	no	yes	yes	away	no	no	lower	lower	lower	-	lower	lower
-waiting|delivery_unknown|unsafe_input	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	yes	no	yes	no	away	*	no	-	-	-	-	-	-
-waiting|delivery_unknown|unsafe_input	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	yes	no	yes	yes	away	no	no	-	-	-	-	-	-
-waiting|delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	no	yes	no	yes	no	parked|pane	yes	no	lower	lower	lower	-	lower	lower
-waiting|delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	no	yes	no	yes	*	idle	no	no	lower	lower	lower	-	lower	lower
-waiting|delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	yes	yes	no	yes	no	parked	yes	*	lower	lower	lower	-	lower	lower
-waiting|delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	yes	yes	no	yes	no	pane	yes	no	lower	lower	lower	-	lower	lower
-waiting|delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	yes	yes	no	yes	*	idle	no	*	lower	lower	lower	-	lower	lower
-waiting|delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	no	yes	no	yes	no	parked|pane	yes	no	-	-	-	-	-	-
-waiting|delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	no	yes	no	yes	*	idle	no	no	-	-	-	-	-	-
-waiting|delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	yes	no	yes	no	parked	yes	*	-	-	-	-	-	-
-waiting|delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	yes	no	yes	no	pane	yes	no	-	-	-	-	-	-
-waiting|delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	yes	no	yes	*	idle	no	*	-	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	no	yes	no	no	*	idle	no	no	undo,dismiss	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	no	yes	no	no	*	parked|pane	yes	no	undo,dismiss	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	no	yes	no	yes	*	idle	no	no	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	no	yes	no	yes	*	parked|pane	yes	no	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	*	yes	no	no	*	away	*	no	undo,dismiss	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	*	yes	no	yes	*	away	*	no	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	no	*	idle	no	*	undo,dismiss	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	no	*	parked|pane	yes	*	undo,dismiss	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	yes	*	idle	no	*	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	yes	*	parked|pane	yes	*	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	no	yes	no	no	*	idle	no	no	undo	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	no	yes	no	no	*	parked|pane	yes	no	undo	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	no	yes	no	yes	*	idle	no	no	undo	-	undo	-	-	undo
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	no	yes	no	yes	*	parked|pane	yes	no	undo	-	undo	-	-	undo
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	*	yes	no	no	*	away	*	no	undo	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	*	yes	no	yes	*	away	*	no	undo	-	undo	-	-	undo
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	no	*	idle	no	*	undo	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	no	*	parked|pane	yes	*	undo	-	-	-	-	-
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	yes	*	idle	no	*	undo	-	undo	-	-	undo
-delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	yes	*	parked|pane	yes	*	undo	-	undo	-	-	undo
-delivery_unknown	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	yes	pane	yes	*	-	-	-	-	-	-
-delivery_unknown	clarify	nowhere|moved|other	missing|foreign|stale|clean	yes	yes	no	yes	no	pane	yes	yes	lower	lower	lower	-	lower	lower
-delivery_unknown	clarify	nowhere|moved|other	unreadable|foreign-partial|stale-partial|partial	yes	yes	no	yes	no	pane	yes	yes	-	-	-	-	-	-
-delivery_unknown	clarify	current	missing|foreign|stale	yes	yes	no	yes	no	pane	yes	yes	lower	lower	lower	-	lower	lower
-delivery_unknown	clarify	current	unreadable|foreign-partial|stale-partial	yes	yes	no	yes	no	pane	yes	yes	-	-	-	-	-	-
-delivery_unknown	clarify	current	clean	yes	yes	no	yes	no	pane	yes	yes	lower	lower	lower,resend	-	lower	resend
-delivery_unknown	clarify	current	partial	yes	yes	no	yes	no	pane	yes	yes	-	-	resend	-	-	resend
-delivery_unknown	clarify	current|moved	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	yes	yes	pane	yes	*	-	-	-	-	-	-
-delivery_unknown	clarify	current|moved	clean|partial	yes	yes	no	yes	yes	pane	yes	*	-	-	resend	-	-	resend
-delivery_unknown|unsafe_input	clarify	nowhere|other	missing|foreign|stale|clean	*	no	no	yes	no	away	*	no	lower	lower	lower	-	lower	lower
-delivery_unknown|unsafe_input	clarify	nowhere|other	missing|foreign|stale|clean	*	no	no	yes	yes	away	no	no	lower	lower	lower	-	lower	lower
-delivery_unknown|unsafe_input	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	no	no	yes	no	away	*	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	no	no	yes	yes	away	no	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	no	no	no	yes	no	parked|pane	yes	no	lower	lower	lower	-	lower	lower
-delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	no	no	no	yes	*	idle	no	no	lower	lower	lower	-	lower	lower
-delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	yes	no	no	yes	no	parked|pane	yes	*	lower	lower	lower	-	lower	lower
-delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	yes	no	no	yes	*	idle	no	*	lower	lower	lower	-	lower	lower
-delivery_unknown|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	yes	yes	parked|pane	yes	*	-	-	-	-	-	-
-delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	no	no	no	yes	no	parked|pane	yes	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	no	no	no	yes	*	idle	no	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	no	no	yes	no	parked|pane	yes	*	-	-	-	-	-	-
-delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	no	no	yes	*	idle	no	*	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	no	no	*	away	*	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	no	yes	yes	away	yes	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	yes	yes	*	away	*	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	no	*	idle	no	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	no	*	parked|pane	yes	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	yes	yes	parked|pane	yes	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	yes	yes	*	idle	no	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	yes	yes	*	parked|pane	yes	no	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	no	*	idle	no	*	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	no	*	parked|pane	yes	*	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	yes	yes	*	idle	no	*	-	-	-	-	-	-
-delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	yes	yes	*	parked|pane	yes	*	-	-	-	-	-	-
-unsafe_input	none	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	no	clarify,approve,reject	-	approve,reject	-	-	approve,reject
-unsafe_input	none|other	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	yes	clarify,approve,reject	-	approve,reject	-	-	approve,reject
-unsafe_input	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|partial	yes	*	no	yes	yes	parked|pane	yes	*	-	-	-	-	-	-
-unsafe_input	clarify	*	clean	yes	no	no	yes	yes	parked|pane	yes	*	clarify	-	-	-	-	-
-unsafe_input	clarify	*	clean	yes	yes	no	yes	yes	parked|pane	yes	*	clarify	-	edit	-	-	edit
-asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	no	yes	no	away	*	no	-	-	-	-	-	-
-asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	no	yes	yes	away	no	no	-	-	-	-	-	-
-asker_unavailable	clarify	nowhere|other	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	away	*	no	-	-	cancel	-	-	cancel
-asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	yes	no	parked|pane	yes	no	-	-	-	-	-	-
-asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	yes	*	idle	no	no	-	-	-	-	-	-
-asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	yes	no	parked|pane	yes	*	-	-	-	-	-	-
-asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	yes	*	idle	no	*	-	-	-	-	-	-
-asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	*	idle	no	no	-	-	cancel	-	-	cancel
-asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	*	parked|pane	yes	no	-	-	cancel	-	-	cancel
-asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	idle	no	*	-	-	cancel	-	-	cancel
-asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	parked|pane	yes	*	-	-	cancel	-	-	cancel
-asker_unavailable|stale	clarify	nowhere|other	missing|unreadable	*	yes	no	yes	*	away	*	no	-	-	-	-	-	-
-asker_unavailable|stale	clarify	*	missing|unreadable	no	yes	no	yes	*	idle	no	no	-	-	-	-	-	-
-asker_unavailable|stale	clarify	*	missing|unreadable	no	yes	no	yes	*	parked|pane	yes	no	-	-	-	-	-	-
-asker_unavailable|stale	clarify	*	missing|unreadable	yes	yes	no	yes	*	idle	no	*	-	-	-	-	-	-
-asker_unavailable|stale	clarify	*	missing|unreadable	yes	yes	no	yes	*	parked|pane	yes	*	-	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	no	yes	no	*	*	idle	no	no	-	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	no	yes	no	*	*	parked|pane	yes	no	-	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	*	yes	no	*	*	away	*	no	-	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	yes	yes	no	*	*	idle	no	*	-	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	yes	yes	no	*	*	parked|pane	yes	*	-	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	no	yes	no	no	*	idle	no	no	dismiss	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	no	yes	no	no	*	parked|pane	yes	no	dismiss	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	no	yes	no	yes	*	idle	no	no	dismiss	-	dismiss	-	-	dismiss
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	no	yes	no	yes	*	parked|pane	yes	no	dismiss	-	dismiss	-	-	dismiss
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	*	yes	no	no	*	away	*	no	dismiss	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	*	yes	no	yes	*	away	*	no	dismiss	-	dismiss	-	-	dismiss
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	no	*	idle	no	*	dismiss	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	no	*	parked|pane	yes	*	dismiss	-	-	-	-	-
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	yes	*	idle	no	*	dismiss	-	dismiss	-	-	dismiss
-asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	yes	*	parked|pane	yes	*	dismiss	-	dismiss	-	-	dismiss
-stale	clarify	nowhere|other	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	away	*	no	-	-	-	-	-	inspect
-stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	*	idle	no	no	-	-	-	-	-	inspect
-stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	*	parked|pane	yes	no	-	-	-	-	-	inspect
-stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	idle	no	*	-	-	-	-	-	inspect
-stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	parked|pane	yes	*	-	-	-	-	-	inspect
+status	said	sent	body	conversation	alone	viewer	held	crowned	seat	agent	same	phoned	board.admit	phone-v1.admit	phone.admit	phone-v1.offer	phone-answers.offer	phone.offer
+unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	*	yes	*	away	*	no	no	-	-	-	-	-	-
+unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	*	yes	*	idle	no	no	no	-	-	-	-	-	-
+unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	*	yes	*	parked|pane	yes	no	no	-	-	-	-	-	-
+unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	*	yes	*	idle	no	yes	no	-	-	-	-	-	-
+unset|queued|sending|delivered|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	*	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	*	yes	no	no	*	away|idle	no	no	no	undo	-	-	-	-	-
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	*	yes	no	no	*	away|parked|pane	yes	no	no	undo	-	-	-	-	-
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	*	yes	no	yes	*	away|idle	no	no	no	undo	-	undo	-	-	undo
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	*	yes	no	yes	*	away|parked|pane	yes	no	no	undo	-	undo	-	-	undo
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	no	*	idle	no	yes	no	undo	-	-	-	-	-
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	no	*	parked|pane	yes	yes	no	undo	-	-	-	-	-
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	yes	*	idle	no	yes	no	undo	-	undo	-	-	undo
+unset|open|queued|waiting|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	applied	nowhere	decided|applied	yes	yes	no	yes	*	parked|pane	yes	yes	no	undo	-	undo	-	-	undo
+unset|waiting|delivered|delivery_unknown|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	yes	yes	parked|pane	yes	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|waiting|delivered|delivery_unknown|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	yes	yes	away|parked|pane	yes	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|waiting|delivered|delivery_unknown|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	yes	yes	parked|pane	yes	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|queued|sending|waiting|delivered|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	no	*	away	*	no	no	-	-	-	-	-	-
+unset|queued|sending|waiting|delivered|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	no	*	idle	no	no	no	-	-	-	-	-	-
+unset|queued|sending|waiting|delivered|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	no	*	parked|pane	yes	no	no	-	-	-	-	-	-
+unset|queued|sending|waiting|delivered|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	no	*	idle	no	yes	no	-	-	-	-	-	-
+unset|queued|sending|waiting|delivered|stale|not_sent|withdrawn|cancelled|acknowledged|other	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	no	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	no	no	*	away|idle	no	no	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	no	no	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	*	yes	*	away|idle	no	no	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	*	yes	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	no	*	idle	no	yes	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	no	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	*	yes	*	idle	no	yes	no	-	-	-	-	-	-
+unset|open|queued|sending|waiting|delivered|delivery_unknown|unsafe_input|withdrawn|cancelled|acknowledged|other	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	*	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away|idle	no	no	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	idle	no	yes	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	no	no	away|idle	no	no	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	no	no	away|parked|pane	yes	no	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	no	yes	away|idle	no	no	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	no	yes	away|parked|pane	yes	no	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	yes	no	away|idle	no	no	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	yes	no	away|parked|pane	yes	no	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	yes	yes	away|idle	no	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	*	yes	no	yes	yes	away|parked|pane	yes	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	no	no	idle	no	yes	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	no	no	parked|pane	yes	yes	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	no	yes	idle	no	yes	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	no	yes	parked|pane	yes	yes	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	yes	no	idle	no	yes	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	yes	no	parked|pane	yes	yes	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|stale|not_sent|withdrawn|cancelled|acknowledged|other	other	nowhere	clean|partial	yes	yes	no	yes	yes	idle	no	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away|idle	no	no	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	idle	no	yes	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	no	no	away|idle	no	no	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	no	no	away|parked|pane	yes	no	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	no	yes	away|idle	no	no	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	no	yes	away|parked|pane	yes	no	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	yes	no	away|idle	no	no	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	yes	no	away|parked|pane	yes	no	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	*	yes	no	yes	yes	away|idle	no	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	no	no	idle	no	yes	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	no	no	parked|pane	yes	yes	no	reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	no	yes	idle	no	yes	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	no	yes	parked|pane	yes	yes	no	approve,reject	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	yes	no	idle	no	yes	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	yes	no	parked|pane	yes	yes	no	reject	-	reject	-	-	reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none	nowhere	clean|partial	yes	yes	no	yes	yes	idle	no	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	away|idle	no	no	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	idle	no	yes	no	-	-	-	-	-	-
+unset|open|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	*	yes	no	*	*	away|idle	no	no	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	*	yes	no	*	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	yes	yes	no	*	*	idle	no	yes	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale	yes	yes	no	*	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	yes	yes	*	away|idle	no	no	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	yes	yes	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	yes	yes	*	idle	no	yes	no	-	-	-	-	-	-
+unset|open|queued|waiting|delivered|delivery_unknown|unsafe_input|asker_unavailable|stale|not_sent|withdrawn|cancelled|acknowledged|other	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	yes	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+open	none	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	*	no	clarify,approve,reject	-	clarify,approve,reject	-	clarify	clarify,approve,reject
+open	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away	*	no	no	-	-	-	-	-	-
+open	clarify	nowhere|other	clean|partial	*	yes	no	no	no	away	*	no	no	reject	-	-	-	-	-
+open	clarify	nowhere|other	clean|partial	*	yes	no	no	yes	away	*	no	no	approve,reject	-	-	-	-	-
+open	clarify	nowhere|other	clean|partial	*	yes	no	yes	no	away	*	no	no	reject	-	reject	-	-	reject
+open	clarify	nowhere|other	clean|partial	*	yes	no	yes	yes	away	*	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	idle	no	no	no	-	-	-	-	-	-
+open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	parked|pane	yes	no	no	-	-	-	-	-	-
+open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	idle	no	yes	no	-	-	-	-	-	-
+open	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+open	clarify	*	clean	yes	yes	no	yes	yes	parked|pane	yes	*	no	clarify,approve,reject	-	clarify,approve,reject	-	clarify	clarify,approve,reject
+open	clarify	*	clean|partial	no	yes	no	yes	yes	parked|pane	yes	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+open	clarify	*	clean|partial	*	yes	no	no	no	idle	no	no	no	reject	-	-	-	-	-
+open	clarify	*	clean|partial	*	yes	no	no	no	parked|pane	yes	no	no	reject	-	-	-	-	-
+open	clarify	*	clean|partial	*	yes	no	no	yes	idle	no	no	no	approve,reject	-	-	-	-	-
+open	clarify	*	clean|partial	*	yes	no	no	yes	parked|pane	yes	no	no	approve,reject	-	-	-	-	-
+open	clarify	*	clean|partial	*	yes	no	yes	no	idle	no	no	no	reject	-	reject	-	-	reject
+open	clarify	*	clean|partial	*	yes	no	yes	no	parked|pane	yes	no	no	reject	-	reject	-	-	reject
+open	clarify	*	clean|partial	*	yes	no	yes	yes	idle	no	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+open	clarify	*	clean|partial	yes	yes	no	no	no	idle	no	yes	no	reject	-	-	-	-	-
+open	clarify	*	clean|partial	yes	yes	no	no	no	parked|pane	yes	yes	no	reject	-	-	-	-	-
+open	clarify	*	clean|partial	yes	yes	no	no	yes	idle	no	yes	no	approve,reject	-	-	-	-	-
+open	clarify	*	clean|partial	yes	yes	no	no	yes	parked|pane	yes	yes	no	approve,reject	-	-	-	-	-
+open	clarify	*	clean|partial	yes	yes	no	yes	no	idle	no	yes	no	reject	-	reject	-	-	reject
+open	clarify	*	clean|partial	yes	yes	no	yes	no	parked|pane	yes	yes	no	reject	-	reject	-	-	reject
+open	clarify	*	clean|partial	yes	yes	no	yes	yes	idle	no	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
+open	clarify	*	partial	yes	yes	no	yes	yes	parked|pane	yes	*	no	approve,reject	-	approve,reject	-	-	approve,reject
+open	other	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	yes	no	clarify,approve,reject	-	clarify,approve,reject	-	clarify	clarify,approve,reject
+open|unsafe_input	none	nowhere	clean|partial	no	yes	no	yes	yes	parked|pane	yes	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+open|unsafe_input	none	nowhere	clean|partial	*	yes	no	yes	yes	away	yes	no	no	approve,reject	-	approve,reject	-	-	approve,reject
+open|unsafe_input	none	nowhere	partial	yes	yes	no	yes	yes	parked|pane	yes	*	no	approve,reject	-	approve,reject	-	-	approve,reject
+open|stale	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	away	*	no	no	-	-	-	-	-	-
+open|unsafe_input	other	nowhere	partial	yes	yes	no	yes	yes	parked|pane	yes	yes	no	approve,reject	-	approve,reject	-	-	approve,reject
+open|waiting|stale	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	idle	no	no	no	-	-	-	-	-	-
+open|waiting|stale	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	parked|pane	yes	no	no	-	-	-	-	-	-
+open|waiting|stale	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	idle	no	yes	no	-	-	-	-	-	-
+open|waiting|stale	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	yes	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	no	*	away|idle	no	no	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	no	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	*	yes	*	away|idle	no	no	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	*	yes	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	no	*	idle	no	yes	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	no	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	*	yes	*	idle	no	yes	no	-	-	-	-	-	-
+queued|sending	none|other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	*	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	no	no	*	away|idle	no	no	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	no	no	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	*	yes	*	away|idle	no	no	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	*	yes	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	no	*	idle	no	yes	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	no	no	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	*	yes	*	idle	no	yes	no	-	-	-	-	-	-
+sending	applied	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	*	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+waiting	clarify	nowhere|other	missing|foreign|stale|clean	*	yes	no	yes	no	away	yes	no	no	lower	lower	lower	-	lower	lower
+waiting	clarify	nowhere|other	missing|foreign|stale|clean	*	yes	no	yes	*	away	no	no	no	lower	lower	lower	-	lower	lower
+waiting	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	*	yes	yes	away	yes	no	no	-	-	-	-	-	-
+waiting	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	no	away	yes	no	no	-	-	-	-	-	-
+waiting	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	yes	yes	*	away	no	no	no	-	-	-	-	-	-
+waiting	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	yes	no	yes	no	away	yes	no	no	-	-	-	-	-	-
+waiting	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	yes	no	yes	*	away	no	no	no	-	-	-	-	-	-
+waiting	clarify	nowhere|current	clean	yes	yes	no	yes	yes	parked|pane	yes	*	no	-	-	-	-	-	-
+waiting	clarify	*	missing|foreign|stale|clean	*	yes	no	yes	no	parked|pane	yes	no	no	lower	lower	lower	-	lower	lower
+waiting	clarify	*	missing|foreign|stale|clean	*	yes	no	yes	*	idle	no	no	no	lower	lower	lower	-	lower	lower
+waiting	clarify	*	missing|foreign|stale|clean	yes	yes	no	yes	no	parked|pane	yes	yes	no	lower	lower	lower	-	lower	lower
+waiting	clarify	*	missing|foreign|stale|clean	yes	yes	no	yes	*	idle	no	yes	no	lower	lower	lower	-	lower	lower
+waiting	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|partial	yes	yes	no	yes	yes	parked|pane	yes	*	no	-	-	-	-	-	-
+waiting	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	yes	no	yes	yes	parked|pane	yes	no	no	-	-	-	-	-	-
+waiting	clarify	*	unreadable|foreign-partial|stale-partial|partial	*	yes	no	yes	no	parked|pane	yes	no	no	-	-	-	-	-	-
+waiting	clarify	*	unreadable|foreign-partial|stale-partial|partial	*	yes	no	yes	*	idle	no	no	no	-	-	-	-	-	-
+waiting	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	yes	no	yes	no	parked|pane	yes	yes	no	-	-	-	-	-	-
+waiting	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	yes	no	yes	*	idle	no	yes	no	-	-	-	-	-	-
+waiting	clarify	moved|other	clean	yes	yes	no	yes	yes	parked|pane	yes	*	no	clarify	-	clarify	-	clarify	clarify
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	*	yes	no	no	*	away|idle	no	no	no	undo,dismiss	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	*	yes	no	no	*	away|parked|pane	yes	no	no	undo,dismiss	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	*	yes	no	yes	*	away|idle	no	no	no	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	*	yes	no	yes	*	away|parked|pane	yes	no	no	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	no	*	idle	no	yes	no	undo,dismiss	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	no	*	parked|pane	yes	yes	no	undo,dismiss	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	yes	*	idle	no	yes	no	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	decided	yes	yes	no	yes	*	parked|pane	yes	yes	no	undo,dismiss	-	undo,dismiss	-	-	undo,dismiss
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	*	yes	no	no	*	away|idle	no	no	no	undo	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	*	yes	no	no	*	away|parked|pane	yes	no	no	undo	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	*	yes	no	yes	*	away|idle	no	no	no	undo	-	undo	-	-	undo
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	*	yes	no	yes	*	away|parked|pane	yes	no	no	undo	-	undo	-	-	undo
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	no	*	idle	no	yes	no	undo	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	no	*	parked|pane	yes	yes	no	undo	-	-	-	-	-
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	yes	*	idle	no	yes	no	undo	-	undo	-	-	undo
+delivered|asker_unavailable|stale|not_sent	applied	nowhere	applied	yes	yes	no	yes	*	parked|pane	yes	yes	no	undo	-	undo	-	-	undo
+delivery_unknown	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	*	yes	pane	yes	*	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|other	clean|partial	yes	yes	no	*	yes	pane	yes	*	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	missing|foreign|stale|clean	no	no	no	yes	no	pane	yes	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	nowhere|moved|other	missing|foreign|stale|clean	yes	no	no	yes	no	pane	yes	yes	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	nowhere|moved|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	no	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	*	yes	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	no	no	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	unreadable|foreign-partial|stale-partial|partial	no	no	no	yes	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	unreadable|foreign-partial|stale-partial|partial	yes	no	no	yes	no	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	clean	no	yes	no	yes	no	pane	yes	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	nowhere|moved|other	clean	yes	yes	no	yes	no	pane	yes	yes	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	nowhere|moved|other	clean|partial	no	yes	no	no	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	clean|partial	no	yes	no	*	yes	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	clean|partial	yes	yes	no	no	no	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	partial	no	yes	no	yes	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	nowhere|moved|other	partial	yes	yes	no	yes	no	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|foreign|stale	no	yes	no	yes	no	pane	yes	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	*	missing|foreign|stale	yes	yes	no	yes	no	pane	yes	yes	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	*	missing|foreign|stale|clean	*	*	no	yes	no	parked	yes	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	*	missing|foreign|stale|clean	yes	*	no	yes	no	parked	yes	yes	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	*	missing|foreign|stale|clean	yes	*	no	yes	no	pane	yes	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	no	yes	no	no	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	yes	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	no	no	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	yes	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	no	no	*	parked	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	*	yes	yes	parked	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	yes	yes	no	parked	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	yes	yes	*	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	no	no	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	no	no	*	parked	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	*	yes	yes	parked	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	yes	yes	no	parked	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	yes	yes	*	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	unreadable|foreign-partial|stale-partial	no	yes	no	yes	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	unreadable|foreign-partial|stale-partial	yes	yes	no	yes	no	pane	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	unreadable|foreign-partial|stale-partial|partial	*	*	no	yes	no	parked	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	*	no	yes	no	parked	yes	yes	*	-	-	-	-	-	-
+delivery_unknown	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	*	no	yes	no	pane	yes	no	*	-	-	-	-	-	-
+delivery_unknown	clarify	current	missing|foreign|stale|clean	no	no	no	yes	no	pane	yes	no	*	lower,resend	lower	lower	-	lower	lower
+delivery_unknown	clarify	current	missing|foreign|stale|clean	yes	no	no	yes	no	pane	yes	yes	*	lower,resend	lower	lower	-	lower	lower
+delivery_unknown	clarify	current	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	no	no	pane	yes	no	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	no	no	*	yes	pane	yes	no	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	no	no	pane	yes	yes	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	unreadable|foreign-partial|stale-partial|partial	no	no	no	yes	no	pane	yes	no	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	unreadable|foreign-partial|stale-partial|partial	yes	no	no	yes	no	pane	yes	yes	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	clean	no	yes	no	yes	no	pane	yes	no	*	lower,resend	lower	lower	-	lower	lower
+delivery_unknown	clarify	current	clean	yes	yes	no	yes	no	pane	yes	yes	*	lower,resend	lower	lower,resend	-	lower	resend
+delivery_unknown	clarify	current	clean|partial	no	yes	no	no	no	pane	yes	no	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	clean|partial	no	yes	no	*	yes	pane	yes	no	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	clean|partial	yes	yes	no	no	no	pane	yes	yes	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	partial	no	yes	no	yes	no	pane	yes	no	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current	partial	yes	yes	no	yes	no	pane	yes	yes	*	resend	-	resend	-	-	resend
+delivery_unknown	clarify	current|moved	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	*	yes	pane	yes	*	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current|moved	clean|partial	yes	yes	no	no	yes	pane	yes	*	*	resend	-	-	-	-	-
+delivery_unknown	clarify	current|moved	clean|partial	yes	yes	no	yes	yes	pane	yes	*	*	resend	-	resend	-	-	resend
+delivery_unknown|unsafe_input	clarify	nowhere|other	missing|foreign|stale|clean	*	*	no	yes	no	away	yes	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown|unsafe_input	clarify	nowhere|other	missing|foreign|stale|clean	*	*	no	yes	*	away	no	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown|unsafe_input	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	no	no	*	away	*	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	*	yes	yes	away	yes	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	yes	yes	no	away	yes	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	yes	yes	*	away	no	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	*	no	yes	no	away	yes	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	nowhere|other	unreadable|foreign-partial|stale-partial|partial	*	*	no	yes	*	away	no	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	*	*	no	yes	*	idle	no	no	*	lower	lower	lower	-	lower	lower
+delivery_unknown|unsafe_input	clarify	*	missing|foreign|stale|clean	yes	*	no	yes	*	idle	no	yes	*	lower	lower	lower	-	lower	lower
+delivery_unknown|unsafe_input	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	no	no	*	idle	no	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	no	no	*	idle	no	yes	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	*	*	no	yes	*	idle	no	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	*	no	yes	*	idle	no	yes	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	yes	yes	*	idle	no	no	*	-	-	-	-	-	-
+delivery_unknown|unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	yes	yes	*	idle	no	yes	*	-	-	-	-	-	-
+unsafe_input	none	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	*	no	clarify,approve,reject	-	approve,reject	-	-	approve,reject
+unsafe_input	clarify	*	missing|foreign|stale|clean	*	*	no	yes	no	parked|pane	yes	no	*	lower	lower	lower	-	lower	lower
+unsafe_input	clarify	*	missing|foreign|stale|clean	yes	*	no	yes	no	parked|pane	yes	yes	*	lower	lower	lower	-	lower	lower
+unsafe_input	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|partial	yes	*	no	yes	yes	parked|pane	yes	*	*	-	-	-	-	-	-
+unsafe_input	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	no	*	no	yes	yes	parked|pane	yes	no	*	-	-	-	-	-	-
+unsafe_input	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	no	no	*	parked|pane	yes	no	*	-	-	-	-	-	-
+unsafe_input	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	no	no	*	parked|pane	yes	yes	*	-	-	-	-	-	-
+unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	*	*	no	yes	no	parked|pane	yes	no	*	-	-	-	-	-	-
+unsafe_input	clarify	*	unreadable|foreign-partial|stale-partial|partial	yes	*	no	yes	no	parked|pane	yes	yes	*	-	-	-	-	-	-
+unsafe_input	clarify	*	clean	yes	no	no	yes	yes	parked|pane	yes	*	*	clarify	-	-	-	-	-
+unsafe_input	clarify	*	clean	yes	yes	no	yes	yes	parked|pane	yes	*	*	clarify	-	edit	-	-	edit
+unsafe_input	other	nowhere	clean	yes	yes	no	yes	yes	parked|pane	yes	yes	no	clarify,approve,reject	-	approve,reject	-	-	approve,reject
+unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	yes	yes	*	parked|pane	yes	no	*	-	-	-	-	-	-
+unsafe_input|asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	yes	yes	*	parked|pane	yes	yes	*	-	-	-	-	-	-
+asker_unavailable	clarify	nowhere|other	missing|unreadable	*	yes	no	yes	*	away	*	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	no	yes	*	away	*	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	no	no	*	away	*	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	nowhere|other	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	yes	yes	*	away	*	no	*	-	-	-	-	-	-
+asker_unavailable	clarify	nowhere|other	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	away	*	no	*	cancel	-	cancel	-	-	cancel
+asker_unavailable	clarify	*	missing|unreadable	*	yes	no	yes	*	idle	no	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable	*	yes	no	yes	*	parked|pane	yes	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable	yes	yes	no	yes	*	idle	no	yes	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable	yes	yes	no	yes	*	parked|pane	yes	yes	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	no	yes	*	idle	no	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	no	no	yes	*	parked|pane	yes	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	no	no	*	idle	no	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	*	*	no	no	*	parked|pane	yes	no	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	yes	*	idle	no	yes	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	no	no	yes	*	parked|pane	yes	yes	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	no	no	*	idle	no	yes	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	missing|unreadable|foreign|foreign-partial|stale|stale-partial|clean|partial	yes	*	no	no	*	parked|pane	yes	yes	*	cancel	-	-	-	-	-
+asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	idle	no	no	*	cancel	-	cancel	-	-	cancel
+asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	parked|pane	yes	no	*	cancel	-	cancel	-	-	cancel
+asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	idle	no	yes	*	cancel	-	cancel	-	-	cancel
+asker_unavailable	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	parked|pane	yes	yes	*	cancel	-	cancel	-	-	cancel
+asker_unavailable	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away|idle	no	no	no	cancel	-	-	-	-	-
+asker_unavailable	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	*	yes	no	*	*	away|parked|pane	yes	no	no	cancel	-	-	-	-	-
+asker_unavailable	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	idle	no	yes	no	cancel	-	-	-	-	-
+asker_unavailable	other	nowhere	missing|unreadable|foreign|foreign-partial|stale|stale-partial	yes	yes	no	*	*	parked|pane	yes	yes	no	cancel	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	no	no	away|idle	no	no	no	cancel,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	no	no	away|parked|pane	yes	no	no	cancel,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	no	yes	away|idle	no	no	no	cancel,approve,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	no	yes	away|parked|pane	yes	no	no	cancel,approve,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	yes	no	away|idle	no	no	no	cancel,reject	-	reject	-	-	reject
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	yes	no	away|parked|pane	yes	no	no	cancel,reject	-	reject	-	-	reject
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	yes	yes	away|idle	no	no	no	cancel,approve,reject	-	approve,reject	-	-	approve,reject
+asker_unavailable	other	nowhere	clean|partial	*	yes	no	yes	yes	away|parked|pane	yes	no	no	cancel,approve,reject	-	approve,reject	-	-	approve,reject
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	no	no	idle	no	yes	no	cancel,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	no	no	parked|pane	yes	yes	no	cancel,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	no	yes	idle	no	yes	no	cancel,approve,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	no	yes	parked|pane	yes	yes	no	cancel,approve,reject	-	-	-	-	-
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	yes	no	idle	no	yes	no	cancel,reject	-	reject	-	-	reject
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	yes	no	parked|pane	yes	yes	no	cancel,reject	-	reject	-	-	reject
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	yes	yes	idle	no	yes	no	cancel,approve,reject	-	approve,reject	-	-	approve,reject
+asker_unavailable	other	nowhere	clean|partial	yes	yes	no	yes	yes	parked|pane	yes	yes	no	cancel,approve,reject	-	approve,reject	-	-	approve,reject
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	*	yes	no	*	*	away|idle	no	no	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	*	yes	no	*	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	yes	yes	no	*	*	idle	no	yes	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|applied	yes	yes	no	*	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	yes	yes	*	away|idle	no	no	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	*	yes	yes	yes	*	away|parked|pane	yes	no	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	yes	yes	*	idle	no	yes	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	missing|unreadable|foreign|stale|decided|applied	yes	yes	yes	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	*	yes	no	no	*	away|idle	no	no	no	dismiss	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	*	yes	no	no	*	away|parked|pane	yes	no	no	dismiss	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	*	yes	no	yes	*	away|idle	no	no	no	dismiss	-	dismiss	-	-	dismiss
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	*	yes	no	yes	*	away|parked|pane	yes	no	no	dismiss	-	dismiss	-	-	dismiss
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	no	*	idle	no	yes	no	dismiss	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	no	*	parked|pane	yes	yes	no	dismiss	-	-	-	-	-
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	yes	*	idle	no	yes	no	dismiss	-	dismiss	-	-	dismiss
+asker_unavailable|stale|not_sent	rejected|undone	nowhere	decided	yes	yes	no	yes	*	parked|pane	yes	yes	no	dismiss	-	dismiss	-	-	dismiss
+stale	clarify	nowhere|other	missing|unreadable	*	yes	no	yes	*	away	*	no	no	-	-	-	-	-	-
+stale	clarify	nowhere|other	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	away	*	no	no	-	-	-	-	-	inspect
+stale	clarify	*	missing|unreadable	*	yes	no	yes	*	idle	no	no	no	-	-	-	-	-	-
+stale	clarify	*	missing|unreadable	*	yes	no	yes	*	parked|pane	yes	no	no	-	-	-	-	-	-
+stale	clarify	*	missing|unreadable	yes	yes	no	yes	*	idle	no	yes	no	-	-	-	-	-	-
+stale	clarify	*	missing|unreadable	yes	yes	no	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	-
+stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	idle	no	no	no	-	-	-	-	-	inspect
+stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	*	yes	no	yes	*	parked|pane	yes	no	no	-	-	-	-	-	inspect
+stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	idle	no	yes	no	-	-	-	-	-	inspect
+stale	clarify	*	foreign|foreign-partial|stale|stale-partial|clean|partial	yes	yes	no	yes	*	parked|pane	yes	yes	no	-	-	-	-	-	inspect

@@ -8,7 +8,7 @@ use super::{Body, Proposal, Said};
 use crate::person_hand::HandStatus;
 use std::collections::HashMap;
 
-pub const WIDTH: usize = 12;
+pub const WIDTH: usize = 13;
 /// One value per column.
 pub type Cell = [u8; WIDTH];
 /// What one cell allows and shows: a set of acts per outcome column, in the
@@ -84,6 +84,7 @@ pub fn asks() -> Space {
             ("seat", Seat::ALL.iter().map(|k| k.word()).collect()),
             ("same", yes_no()),
             ("crown", yes_no()),
+            ("phoned", yes_no()),
         ],
         outcomes: &[
             "board.admit",
@@ -121,6 +122,7 @@ pub fn facts(c: &Cell) -> Facts {
         seat: Seat::ALL[c[9] as usize],
         same: c[10] == 1,
         crown: c[11] == 1,
+        phoned: c[12] == 1,
     }
 }
 
@@ -138,6 +140,7 @@ pub fn cell(f: &Facts) -> Cell {
         f.seat as u8,
         f.same.into(),
         f.crown.into(),
+        f.phoned.into(),
     ]
 }
 
@@ -166,6 +169,7 @@ fn coherent(f: &Facts) -> bool {
         // Gathered only where they are read.
         && (!f.declined || f.status == HandStatus::Open && f.last != Last::None)
         && (f.alone || undelivered)
+        && (!f.phoned || undelivered)
 }
 
 /// A proposal's outcome columns.
@@ -199,6 +203,7 @@ pub fn proposals() -> Space {
             ("seat", SEATS.iter().map(|k| k.word()).collect()),
             ("agent", yes_no()),
             ("same", yes_no()),
+            ("phoned", yes_no()),
         ],
         outcomes: &[
             "board.admit",
@@ -237,6 +242,7 @@ pub fn proposal(c: &Cell) -> Proposal {
         seat: SEATS[c[9] as usize],
         agent: c[10] == 1,
         same: c[11] == 1,
+        phoned: c[12] == 1,
     }
 }
 
@@ -254,6 +260,7 @@ pub fn proposal_cell(p: &Proposal) -> Cell {
         SEATS.iter().position(|s| *s == p.seat).expect("a proposal has no sibling seat") as u8,
         p.agent.into(),
         p.same.into(),
+        p.phoned.into(),
     ]
 }
 
@@ -269,6 +276,7 @@ fn coherent_proposal(p: &Proposal) -> bool {
     // Gathered only where they are read: a question's address and its batch.
     (p.said == Said::Clarify || p.sent == Sent::Nowhere)
         && (p.alone || undelivered)
+        && (!p.phoned || undelivered)
         && (p.seat != Seat::Away || !p.same && !matches!(p.sent, Sent::Current | Sent::Moved))
         && (p.conversation || !p.same)
         // The ticket's agent with a conversation known here is seated; one
@@ -340,29 +348,32 @@ impl Space {
     }
 
     /// The file's rows. A column holds one value, several joined by `|`, or
-    /// `*` for any; `#` starts a comment line.
+    /// `*` for any; `#` starts a comment line. The head line names the
+    /// file's columns: one of the space's that an older file lacks takes
+    /// any value, and an outcome it lacks is empty.
     pub fn parse(&self, text: &str) -> Vec<Row> {
+        let mut lines = text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
+        let head: Vec<&str> = lines.next().expect("a head line").split('\t').collect();
+        let at = |name: &str| head.iter().position(|h| *h == name);
         let mut rows = Vec::new();
-        for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+        for line in lines {
             let fields: Vec<&str> = line.split('\t').collect();
-            if fields[0] == self.columns[0].0 {
-                continue;
-            }
-            assert_eq!(fields.len(), WIDTH + self.outcomes.len(), "{line}");
+            assert_eq!(fields.len(), head.len(), "{line}");
             let mut p = [0u16; WIDTH];
             for (d, (name, words)) in self.columns.iter().enumerate() {
-                if fields[d] == "*" {
+                let field = at(name).map_or("*", |i| fields[i]);
+                if field == "*" {
                     p[d] = self.any(d);
                     continue;
                 }
-                for word in fields[d].split('|') {
+                for word in field.split('|') {
                     let found = words.iter().position(|w| *w == word);
                     p[d] |= 1 << found.unwrap_or_else(|| panic!("no {name} {word:?}"));
                 }
             }
             let mut outcome = Outcome::default();
-            for (set, words) in outcome.iter_mut().zip(&fields[WIDTH..]) {
-                *set = acts(words);
+            for (set, name) in outcome.iter_mut().zip(self.outcomes) {
+                *set = at(name).map_or(Acts::NONE, |i| acts(fields[i]));
             }
             rows.push((p, outcome));
         }

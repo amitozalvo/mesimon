@@ -65,6 +65,7 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
         })
     };
     let last = h.responses.last();
+    let phoned = |r: Option<&HandResponse>| r.is_some_and(|r| undelivered && r.paired.is_some());
     let conversation = !h.conversation.is_empty();
     let same = here.as_ref().is_some_and(|now| now.conversation == h.conversation);
     let Some(kind) = kind else {
@@ -85,6 +86,7 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
             seat,
             agent: seated.is_some(),
             same,
+            phoned: phoned(last.filter(|_| said == Said::Clarify)),
         });
     };
     let not_sent = |r: &HandResponse| {
@@ -106,6 +108,7 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
         seat,
         same,
         crown: crown_recipient(board, ticket, h).is_some(),
+        phoned: phoned(last),
     })
 }
 

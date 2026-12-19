@@ -24,6 +24,26 @@ const STRIDE: usize = 61;
 const HAND: &str = "h";
 const REVISION: u64 = 5;
 
+thread_local! {
+    static CELL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+static REFUSALS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// `MESIMON_HAND_RULE_WORDS=<file>` keeps the words of every refusal the
+/// desk's Cancel and Resend gave, by cell, in `<file>.<table>`: what a
+/// change to those writers is held to, word for word.
+fn heard(act: &str, r: Response) -> Response {
+    if let (Response::Err { message }, true) = (&r, keeps_words()) {
+        let line = CELL.with(|c| format!("{}\t{act}\t{message}", c.borrow()));
+        REFUSALS.lock().unwrap().push(line);
+    }
+    r
+}
+
+fn keeps_words() -> bool {
+    std::env::var_os("MESIMON_HAND_RULE_WORDS").is_some()
+}
+
 fn table_path(name: &str) -> String {
     format!("{}/../mesimon-core/testdata/hand_rule_{name}.tsv", env!("CARGO_MANIFEST_DIR"))
 }
@@ -142,6 +162,37 @@ impl Probe {
         }
     }
 
+    /// The bed's paired phone, as the origin of words it sent.
+    fn phone_origin(&self) -> serde_json::Value {
+        let Principal::Paired { device, grant } = self.paired.clone() else { unreachable!() };
+        let host = self.b.d.control.stored.as_ref().unwrap().host.to_hex();
+        serde_json::json!({"host": host, "device": device, "grant": grant})
+    }
+
+    /// The desk's own Cancel and Resend of the words `previous` sent.
+    fn desk_recovery(&mut self, ticket: ulid::Ulid, previous: Option<Uuid>) -> Acts {
+        let Some(previous) = previous else { return Acts::NONE };
+        let mut acts = Acts::NONE;
+        if self.tries(|p| {
+            let cancel = Command::CancelUndeliveredHandAnswers { ticket, operation: previous };
+            matches!(heard("cancel", p.local(cancel)), Response::Ok)
+        }) {
+            acts = acts.with(Act::Cancel);
+        }
+        if self.tries(|p| {
+            let resend = Command::ResendHandAnswers {
+                ticket,
+                operation: Uuid::new_v4(),
+                previous_operation: previous,
+                accept_duplicate: true,
+            };
+            matches!(heard("resend", p.local(resend)), Response::HandReceipt { .. })
+        }) {
+            acts = acts.with(Act::Resend);
+        }
+        acts
+    }
+
     /// The paired phone is one the writers take words from exactly where
     /// this computer holds the ticket and may edit the board: a refusal in
     /// a cell is the cell's, never a bed that drifted.
@@ -192,11 +243,14 @@ impl Probe {
         let mut others = Vec::new();
         if let Some(kind) = kind {
             let recipient = self.address(f.sent, author);
-            let response = serde_json::json!({
+            let mut response = serde_json::json!({
                 "kind": kind, "text": reply_text(f, kind), "operation": self.operation,
                 "revision": REVISION - if f.declined { 2 } else { 1 },
                 "recipient": recipient, "queued_ms": 1, "sent_ms": 1,
             });
+            if f.phoned {
+                response["paired"] = self.phone_origin();
+            }
             hand["responses"] = serde_json::json!([response]);
             hand["operations"] = serde_json::json!([{
                 "operation": self.operation,
@@ -344,6 +398,7 @@ impl Probe {
                 out[ask::V1] = out[ask::V1].with(Act::Lower);
             }
         }
+        out[ask::BOARD] = out[ask::BOARD].and(self.desk_recovery(ticket, previous));
         let recoveries = [
             (Act::Cancel, "cancel".to_string(), "Cancel".to_string()),
             (Act::Resend, "resend".into(), "Send again".into()),
@@ -446,11 +501,14 @@ impl Probe {
         };
         let mut others = Vec::new();
         if let Some(kind) = kind {
-            let response = serde_json::json!({
+            let mut response = serde_json::json!({
                 "kind": kind, "text": "Why this?", "operation": self.operation,
                 "revision": REVISION - 1, "recipient": self.address(p.sent, author),
                 "queued_ms": 1, "sent_ms": 1,
             });
+            if p.phoned {
+                response["paired"] = self.phone_origin();
+            }
             hand["responses"] = serde_json::json!([response]);
             hand["operations"] = serde_json::json!([{
                 "operation": self.operation,
@@ -744,6 +802,22 @@ impl Probe {
             });
         }
         let previous = hand.responses.last().map(|r| r.operation);
+        for (act, kind) in [(Act::Cancel, "cancel"), (Act::Resend, "resend")] {
+            let Some(previous) = previous else { break };
+            admit(self, &board, act, &|p| {
+                let command = if kind == "cancel" {
+                    Command::CancelUndeliveredHandAnswers { ticket, operation: previous }
+                } else {
+                    Command::ResendHandAnswers {
+                        ticket,
+                        operation: fresh(),
+                        previous_operation: previous,
+                        accept_duplicate: true,
+                    }
+                };
+                matches!(heard(kind, p.local(command)), Response::Ok | Response::HandReceipt { .. })
+            });
+        }
         let last = hand.responses.last().map(|r| r.kind.clone()).unwrap_or_default();
         let recoveries = [
             (Act::Cancel, "cancel", "Cancel"),
@@ -793,13 +867,24 @@ fn run(
                 scope.spawn(move || {
                     let mut p = Probe::new();
                     let mine = cells.iter().skip(share).step_by(threads);
-                    mine.map(|c| (*c, probe(&mut p, c))).collect::<Vec<_>>()
+                    let each = mine.map(|c| {
+                        if keeps_words() {
+                            CELL.with(|w| *w.borrow_mut() = space.words(c));
+                        }
+                        (*c, probe(&mut p, c))
+                    });
+                    each.collect::<Vec<_>>()
                 })
             })
             .collect();
         shares.into_iter().flat_map(|share| share.join().unwrap()).collect()
     });
     eprintln!("{name}: {} cells probed in {:.1?}", probed.len(), started.elapsed());
+    if let Ok(file) = std::env::var("MESIMON_HAND_RULE_WORDS") {
+        let mut lines = std::mem::take(&mut *REFUSALS.lock().unwrap());
+        lines.sort();
+        std::fs::write(format!("{file}.{name}"), lines.join("\n")).unwrap();
+    }
     for (slot, acts) in somewhere {
         let all = probed.values().fold(Acts::NONE, |all, o| all.and(o[*slot]));
         assert_eq!(all, Acts::of(acts), "{}", space.outcomes[*slot]);
@@ -839,7 +924,7 @@ fn the_entry_points_do_what_the_hand_rule_table_says() {
     let typed = [REPLIES.as_slice(), &[Act::Resend, Act::Cancel, Act::Edit]].concat();
     let shown = [typed.as_slice(), &[Act::Inspect]].concat();
     let somewhere: [(usize, &[Act]); 5] = [
-        (ask::BOARD, &REPLIES),
+        (ask::BOARD, &[REPLIES.as_slice(), &[Act::Resend, Act::Cancel]].concat()),
         (ask::V1, &[Act::Answer, Act::Lower]),
         (ask::V1_OFFER, &[Act::Answer, Act::Lower]),
         (ask::PHONE, &typed),
@@ -854,7 +939,7 @@ fn the_entry_points_do_what_the_proposal_rule_table_says() {
     let phone = [decides.as_slice(), &[Act::Resend, Act::Cancel, Act::Edit]].concat();
     let shown = [phone.as_slice(), &[Act::Inspect]].concat();
     let somewhere: [(usize, &[Act]); 6] = [
-        (change::BOARD, &decides),
+        (change::BOARD, &[decides.as_slice(), &[Act::Resend, Act::Cancel]].concat()),
         (change::V1, &[Act::Lower]),
         (change::PHONE, &phone),
         (change::V1_OFFER, &[]),
@@ -884,6 +969,7 @@ fn an_ask(kind: Kind, status: &str) -> Facts {
         seat: Seat::Pane,
         same: true,
         crown: false,
+        phoned: false,
     }
 }
 
@@ -906,6 +992,7 @@ fn a_proposal(status: &str, said: Said, body: Body) -> Proposal {
         seat: Seat::Pane,
         agent: true,
         same: true,
+        phoned: false,
     }
 }
 
