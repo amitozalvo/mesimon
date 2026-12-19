@@ -28,6 +28,13 @@ FOLLOWUP = {"id": "ticket", "open_hands": [ORIGINAL, SECOND]}
 
 
 class ProposalQuestion(unittest.TestCase):
+    def test_partial_approval_needs_the_write_and_both_choices(self):
+        self.assertTrue(hands.explains_partial(
+            "Part of the proposal applied. Reject puts it back. Approve finishes the rest."))
+        for reply in ["Approve or Reject.", "Partially applied. Approve finishes it.",
+                      "The rule already landed. Reject it.", "The partial approval was rejected."]:
+            self.assertFalse(hands.explains_partial(reply), reply)
+
     def test_renewal_needs_the_same_hand_and_both_changes(self):
         h = dict(ORIGINAL, revision=1)
         current = dict(h, status="open", revision=3)

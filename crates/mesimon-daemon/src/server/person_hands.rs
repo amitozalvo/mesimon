@@ -83,6 +83,11 @@ impl Daemon {
             Edit::Lower { id, .. } | Edit::Withdraw { id } => Some(*id),
         };
         if let Some(h) = target.and_then(|id| t.open_hands.iter().find(|h| h.id == id)) {
+            if matches!(edit, Edit::Withdraw { .. } | Edit::Lower { .. }) {
+                if let Err(reason) = self.check_proposal_release(h) {
+                    return answers::error(reason);
+                }
+            }
             // Only the person can lower a stranded ask. Recheck both the
             // revision and the seat here, even if the page offered Lower.
             if let Edit::Lower { revision: Some(seen), .. } = edit {

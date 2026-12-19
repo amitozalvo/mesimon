@@ -145,6 +145,7 @@ impl Daemon {
     }
 
     pub(in crate::server) fn recover_answers(&mut self) {
+        self.recover_partial_questions();
         // An ask a build before T-1661 left open at `delivered` closes now.
         let stuck: Vec<Ulid> = self
             .board

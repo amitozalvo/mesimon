@@ -65966,3 +65966,30 @@ an edit. Applying it to the separate Resume button swallowed a deliberate
 resume after refusal in `sendOnceFlow`. Resume now identifies that action.
 Stop sends one Escape while pending or within 500 ms, even if the conversation
 line disappeared. A later Stop gets a fresh operation.
+## A partial Approve keeps its proposal until the person decides (T-1953, 2026-12-19)
+
+T-1877's repro returned `renewed` at revision 2 on `a3e3d0fb` after the board
+instructions landed and the column write failed. Rebuilding can omit the landed
+change as already so, or fail on its old base. Neither result lets a renewal
+discard the saved originals. The person chose refusal over carrying applied
+changes into a different proposal. The writer checks the existing hand and
+body before reporting a build error. A matching body still works, including
+the save before a write, with its pre-images kept on both renewal paths.
+
+Taking off the crown did orphan writes too. It closed the hand with an empty
+withdrawal outcome. The writer now leaves partial and unreadable local proposals
+open and withdraws the others. Reject remains available on the former crown's
+ticket, including on the phone. Approve still requires the crown. Omitting the
+ID or transferring the crown cannot open a fresh proposal against a partial
+write anywhere on the active board. Archive and delete await a separate decision.
+
+A question would lock both decisions while withdrawal and a changed renewal
+are refused. The writer refuses new questions on a partial write. At startup it
+returns older outstanding questions on these proposals to open before delivery
+recovery, preserving the responses and revision used to match the saved body.
+
+The writer tests compare hand and file contents, version, feed and crown activity
+across refusals, then exercise Reject or completion followed by Undo. PC8 uses
+the board's review stamp and interrupts the column write. Its offline daemon
+fixture interrupts the second turn too, checking permission restoration and
+Reject cleanup even on that exit.

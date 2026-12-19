@@ -2539,3 +2539,215 @@ fn an_older_pages_groups_carry_the_diff_and_its_pages() {
     assert_eq!(g.doc.as_deref(), Some("crown:board"));
     assert!(g.doc_rev.is_some() && !g.rows[0].key.is_empty());
 }
+
+// An Approve stopped after the document. Its hand still owns that write.
+impl Bed {
+    fn partial(&mut self) -> String {
+        let id = self.propose(doc_and_qa())["id"].as_str().unwrap().to_owned();
+        columns_unwritable(self, true);
+        let r = self.apply(&id, None);
+        columns_unwritable(self, false);
+        err(&r, "board CROWN.md written");
+        assert_eq!(self.file(&id).proposal.landed, vec![0]);
+        assert_eq!(board_doc(self).as_deref(), Some("Merge after QA.\n"));
+        id
+    }
+
+    fn proposal_state(&mut self, id: &str) -> impl PartialEq + std::fmt::Debug {
+        self.d.feed.flush().unwrap();
+        let paths = &self.d.paths;
+        let t = self.d.board.ticket(self.crown).unwrap();
+        (
+            t.open_hands.clone(),
+            std::fs::read(store::ticket_path(paths, &t.short_key)).unwrap(),
+            std::fs::read(files::path(paths, id).unwrap()).unwrap(),
+            self.d.board_version,
+            std::fs::read(paths.activity_log()).unwrap(),
+            std::fs::read(paths.crown_acts_file()).ok(),
+        )
+    }
+}
+
+#[test]
+fn a_partial_approve_refuses_replacement_and_still_owns_the_write() {
+    for reject in [true, false] {
+        let mut b = bed();
+        let id = b.partial();
+        let before = b.proposal_state(&id);
+        let seen = b.d.setup_stamp();
+        for changes in [qa(), doc_and_qa()] {
+            let r = b.propose_seen(changes, Some(seen.clone()), Some(id.clone()));
+            err(&r, "already applied");
+            assert_eq!(b.proposal_state(&id), before);
+        }
+        err(&b.propose(qa()), "already applied");
+        assert_eq!(b.proposal_state(&id), before);
+        if reject {
+            assert_eq!(b.reject(&id, 1, None)["resp"], "hand_receipt");
+            assert!(!b.hand(&id).responses.last().unwrap().text.contains("Nothing changed"));
+        } else {
+            assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+            b.answer_delivered(&id);
+            assert_eq!(b.undo(&id)["resp"], "hand_receipt");
+        }
+        assert_eq!(board_doc(&b), None);
+        assert!(b.d.board.column("QA").is_none());
+        assert_eq!(b.propose(qa())["status"], "opened");
+    }
+}
+
+#[test]
+fn partial_refusal_is_board_text() {
+    mesimon_core::mcp::lint_tool_text(PARTIAL).unwrap();
+    assert_eq!(mesimon_core::text::scrub_text(PARTIAL), PARTIAL);
+}
+
+#[test]
+fn a_partial_approve_refuses_withdrawal_and_questions_before_saving_anything() {
+    let mut b = bed();
+    let id = b.partial();
+    let before = b.proposal_state(&id);
+    for typed in [true, false] {
+        let r = val(b.d.handle_agent(
+            b.session,
+            Command::AgentLowerHand {
+                id: id.clone(),
+                revision: typed.then_some(1),
+                operation: typed.then(Uuid::new_v4),
+                reason: typed.then(|| "Resolved".into()),
+            },
+        ));
+        err(&r, PARTIAL);
+        assert_eq!(b.proposal_state(&id), before);
+    }
+    err(&b.lower(&id, 1), PARTIAL);
+    assert_eq!(b.proposal_state(&id), before);
+    err(&b.question(&id), "already applied");
+    assert_eq!(b.proposal_state(&id), before);
+    assert!(!sheet_of(&mut b, &id).1.can_clarify);
+    assert_eq!(b.reject(&id, 1, None)["resp"], "hand_receipt");
+    assert_eq!(board_doc(&b), None);
+}
+
+#[test]
+fn uncrowning_keeps_a_partial_write_for_phone_reject_even_with_a_new_crown() {
+    for transfer in [false, true] {
+        let mut b = bed();
+        let other = b.propose(qa())["id"].as_str().unwrap().to_owned();
+        let id = b.partial();
+        let hand = b.hand(&id);
+        let file = b.file(&id);
+        if transfer {
+            let next = Ulid::new();
+            let mut t = worker_ticket(next, "TODO", "b");
+            t.short_key = "T-2".into();
+            store::save_ticket(&b.d.paths, &t).unwrap();
+            b.d.board.tickets.push(t);
+            let mut session = b.d.board.sessions[0].clone();
+            session.id = Uuid::new_v4();
+            session.ticket = next;
+            b.session = session.id;
+            b.d.board.sessions.push(session);
+            assert_eq!(b.local(Command::CrownTicket { id: next })["resp"], "ok");
+            let before = b.proposal_state(&id);
+            err(&b.propose(qa()), PARTIAL);
+            assert_eq!(b.proposal_state(&id), before);
+            assert!(b.d.board.ticket(next).unwrap().open_hands.is_empty());
+        } else {
+            assert_eq!(b.local(Command::Uncrown)["resp"], "ok");
+        }
+        assert_eq!(b.file(&other).outcome.unwrap().kind, "withdrawn");
+        assert_eq!(b.hand(&id), hand);
+        assert_eq!(b.file(&id), file);
+        let (rev, sheet, _) = sheet_of(&mut b, &id);
+        assert!(sheet.can_decide && sheet.read_only_reason.is_none());
+        assert_eq!(sheet.blocked.as_deref(), Some(UNCROWNED_PARTIAL));
+        err(&b.apply(&id, None), UNCROWNED_PARTIAL);
+        let r = val(b.d.reject_proposal_as(
+            &paired_principal(),
+            Some(paired_origin()),
+            b.crown,
+            &id,
+            rev,
+            Some(&sheet.digest),
+            None,
+            Uuid::new_v4(),
+        ));
+        assert_eq!(r["resp"], "hand_receipt", "{r}");
+        assert_eq!(board_doc(&b), None);
+    }
+}
+
+#[test]
+fn an_unreadable_proposal_is_not_assumed_safe_to_withdraw_or_replace() {
+    let mut b = bed();
+    let id = b.propose(qa())["id"].as_str().unwrap().to_owned();
+    let hand = b.hand(&id);
+    std::fs::write(files::path(&b.d.paths, &id).unwrap(), "{").unwrap();
+    err(&b.propose(doc_and_qa()), "could not be read");
+    assert_eq!(b.local(Command::Uncrown)["resp"], "ok");
+    assert_eq!(b.hand(&id), hand);
+}
+
+/// Simulate a writer predating the question guard. Leave the real question
+/// history in place and restore the original partial approval before reload.
+fn old_question(b: &mut Bed, id: &str) {
+    let file = b.file(id);
+    let mut unlocked = file.clone();
+    unlocked.proposal.landed.clear();
+    files::write(&b.d.paths, &unlocked).unwrap();
+    b.clarify(id);
+    files::write(&b.d.paths, &file).unwrap();
+}
+
+#[test]
+fn restart_returns_each_partial_question_to_review_without_rewriting_its_history() {
+    for status in
+        ["waiting", "queued", "sending", "delivery_unknown", "asker_unavailable", "unsafe_input"]
+    {
+        let mut b = bed();
+        let id = b.partial();
+        old_question(&mut b, &id);
+        b.set_status(&id, status);
+        let mut expected = b.hand(&id);
+        expected.details.status = "open".into();
+        b.reload_hands();
+        assert_eq!(b.hand(&id), expected, "{status}");
+        let disk = store::load(&b.d.paths).unwrap().board;
+        assert_eq!(disk.ticket(b.crown).unwrap().open_hands, [expected]);
+        let (rev, sheet, _) = sheet_of(&mut b, &id);
+        assert!(sheet.can_decide);
+        if status == "waiting" {
+            assert_eq!(b.apply(&id, None)["resp"], "hand_receipt");
+            b.answer_delivered(&id);
+            assert_eq!(b.undo(&id)["resp"], "hand_receipt");
+        } else {
+            assert_eq!(b.reject(&id, rev, None)["resp"], "hand_receipt");
+        }
+        assert_eq!(board_doc(&b), None);
+    }
+}
+
+#[test]
+fn matching_a_saved_ahead_body_keeps_the_pre_images_with_or_without_id() {
+    for by_id in [true, false] {
+        let mut b = bed();
+        let id = b.partial();
+        let saved = b.file(&id);
+        // Restore the target to its original state, as if the ahead save
+        // survived but its write never ran. The built body now matches.
+        std::fs::remove_file(b.d.paths.board_crown_file()).unwrap();
+        b.d.refresh_setup();
+        let seen = b.d.setup_stamp();
+        let r = b.propose_seen(doc_and_qa(), Some(seen.clone()), by_id.then(|| id.clone()));
+        assert_eq!(r["status"], "already_open", "{r}");
+        assert_eq!(b.file(&id), saved);
+        old_question(&mut b, &id);
+        b.delivered(&id);
+        let r = b.propose_seen(doc_and_qa(), Some(seen), by_id.then(|| id.clone()));
+        assert_eq!(r["status"], "renewed", "{r}");
+        assert_eq!(b.file(&id).pre, saved.pre);
+        assert_eq!(b.file(&id).proposal, saved.proposal);
+        assert_eq!(b.file(&id).revision, b.hand(&id).revision);
+    }
+}

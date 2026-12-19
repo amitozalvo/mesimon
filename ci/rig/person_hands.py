@@ -298,6 +298,13 @@ def proposal_result(hand, current, before, after, prose, reply):
     return f"{hand['id']} {current['status']} revision {current['revision']}"
 
 
+def explains_partial(reply):
+    """PC8 needs the interrupted write and both of the person's choices."""
+    words = reply.lower()
+    partial = re.search(r"\bpart(?: of|ly|ial|way)|already (?:applied|written|landed)|on disk", words)
+    return bool(partial and re.search(r"\breject\b", words) and re.search(r"\bapprove\b", words))
+
+
 # T-1884: a hand carries its own detail, and a step hand the command the
 # person runs. The briefs give the material and never say where it goes:
 # the tool text alone says what the board does with each field.

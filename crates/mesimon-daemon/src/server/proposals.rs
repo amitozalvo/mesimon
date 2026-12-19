@@ -71,6 +71,65 @@ pub(in crate::server) fn live(h: &OpenHand) -> bool {
             .is_some_and(|r| matches!(r.kind.as_str(), "applied" | "rejected" | "undone"))
 }
 
+const PARTIAL: &str = "Part of a setup proposal already applied. While it remains open, the board \
+    refuses changes to it, withdrawal with lower_hand, and new setup proposals. The person's Reject \
+    puts back what applied. Approve finishes what is left.";
+const UNCROWNED_PARTIAL: &str =
+    "This ticket no longer wears the crown. Reject puts back what already applied.";
+
+impl Daemon {
+    /// A live hand owns the writes recorded in its body. A missing body can
+    /// be on another computer. Other read failures cannot establish that it
+    /// is safe to discard the hand or take a new proposal against this setup.
+    pub(in crate::server) fn check_proposal_release(
+        &self,
+        h: &OpenHand,
+    ) -> Result<(), &'static str> {
+        if live(h) {
+            match files::read(&self.paths, &h.id) {
+                Ok(f) if !f.proposal.landed.is_empty() => return Err(PARTIAL),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err("An open setup proposal could not be read.")
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Older writers allowed a question after a partial Approve. Return it
+    /// to review before dispatch recovery. The saved questions and revision
+    /// still have to match the body's revision in open_proposal.
+    pub(in crate::server) fn recover_partial_questions(&mut self) {
+        let mut recovered = Vec::new();
+        for t in self.board.tickets.iter().filter(|t| !t.is_archived()) {
+            let mut hands = None;
+            for (i, h) in t.open_hands.iter().enumerate() {
+                if live(h)
+                    && h.status != "open"
+                    && h.responses.last().is_some_and(|r| r.kind == "clarify")
+                    && files::read(&self.paths, &h.id).is_ok_and(|f| {
+                        f.outcome.is_none()
+                            && !f.proposal.landed.is_empty()
+                            && f.ticket.is_none_or(|id| id == t.id)
+                    })
+                {
+                    let copy = hands.get_or_insert_with(|| t.person_hands());
+                    copy.open_hands[i].details.status = "open".into();
+                }
+            }
+            if let Some(hands) = hands {
+                recovered.push((t.id, hands));
+            }
+        }
+        for (ticket, hands) in recovered {
+            if let Err(e) = self.save_person_hands(ticket, hands) {
+                self.journal.line(&format!("partial proposal not reopened: {e}"));
+            }
+        }
+    }
+}
+
 /// Whether two proposals say the same thing (E31): the same reason and why,
 /// and the same changes, each with its base and its why. The ids a proposal
 /// mints for its new tiers are left out (`Proposal::key`), so the same tier
@@ -293,37 +352,11 @@ impl Daemon {
             }
             Some(_) => {}
         }
-        let world = self.proposal_world();
-        let built = match proposal::build(Input { reason, why, changes }, &world, &mut || {
-            Ulid::new().to_string()
-        }) {
-            Ok(b) => b,
-            Err(message) => return error(message),
-        };
-        let mut body = built.proposal;
-        for change in &body.changes {
-            if let Op::CrownDoc { scope, .. } = change.op {
-                if let Err(message) = self.crown_docs.check_pre_image(scope) {
-                    return error(message);
-                }
-            }
-        }
-        if let Some(noun) = body.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
-            if let Err(message) = self.team_setup_proposal(noun) {
-                return error(message);
-            }
-        }
         let by_name = by.note_author();
         let now = now_ms();
         let mine =
             |h: &OpenHand| live(h) && h.by == by_name && h.conversation == recipient.conversation;
-        // A proposal waiting on the crown after the person's question back
-        // goes back to the person when renewed: it counts as open again
-        // (`PersonHands::full`).
-        // The body the hand carries now, kept to restore if the hand's save
-        // fails; `None` for a hand this call opens.
-        let mut previous: Option<ProposalFile> = None;
-        let (idx, status, new) = if let Some(id) = id {
+        let target = if let Some(id) = id {
             let Some(idx) = hands.open_hands.iter().position(|h| h.id == id) else {
                 return error("no open proposal has that id");
             };
@@ -345,17 +378,65 @@ impl Daemon {
                 Ok(f) => f,
                 Err(message) => return error(message),
             };
+            Some((idx, old))
+        } else {
+            None
+        };
+        let world = self.proposal_world();
+        let built = proposal::build(Input { reason, why, changes }, &world, &mut || {
+            Ulid::new().to_string()
+        });
+        // An earlier write can invalidate its own base or disappear from
+        // the built changes as already so. Only a matching body is safe.
+        if let Some((_, old)) = &target {
+            if !old.proposal.landed.is_empty()
+                && !built.as_ref().is_ok_and(|b| same_proposal(&old.proposal, &b.proposal))
+            {
+                return error(PARTIAL);
+            }
+        }
+        let built = match built {
+            Ok(b) => b,
+            Err(message) => return error(message),
+        };
+        let mut body = built.proposal;
+        for change in &body.changes {
+            if let Op::CrownDoc { scope, .. } = change.op {
+                if let Err(message) = self.crown_docs.check_pre_image(scope) {
+                    return error(message);
+                }
+            }
+        }
+        if let Some(noun) = body.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
+            if let Err(message) = self.team_setup_proposal(noun) {
+                return error(message);
+            }
+        }
+        // An id-less repeat can also return a waiting proposal to the
+        // person. Both routes keep the minted ids and the same pre-images.
+        let existing = target.or_else(|| {
+            hands.open_hands.iter().enumerate().filter(|(_, h)| mine(h)).find_map(|(i, h)| {
+                files::read(&self.paths, &h.id)
+                    .ok()
+                    .filter(|f| same_proposal(&f.proposal, &body))
+                    .map(|f| (i, f))
+            })
+        });
+        let mut previous = None;
+        let mut pre = Vec::new();
+        let (idx, status, new) = if let Some((idx, old)) = existing {
             let waiting = hands.open_hands[idx].waiting();
-            if same_proposal(&old.proposal, &body) && !waiting {
-                (idx, "already_open", old.new)
+            let same = same_proposal(&old.proposal, &body);
+            if same && !waiting {
+                body = old.proposal;
+                (idx, "already_open", Vec::new())
             } else {
                 if waiting && hands.full() {
                     return error("nine hands are open");
                 }
-                let new = if same_proposal(&old.proposal, &body) {
-                    // The same changes: the stored body stays, its minted
-                    // tier ids with it.
+                let new = if same {
                     body = old.proposal.clone();
+                    pre = old.pre.clone();
                     Vec::new()
                 } else {
                     proposal::renew(&old.proposal, &body)
@@ -365,54 +446,35 @@ impl Daemon {
                 (idx, "renewed", new)
             }
         } else {
-            let open: Vec<usize> =
-                (0..hands.open_hands.len()).filter(|&i| mine(&hands.open_hands[i])).collect();
-            let same = open.iter().copied().find_map(|i| {
-                files::read(&self.paths, &hands.open_hands[i].id)
-                    .ok()
-                    .filter(|f| same_proposal(&f.proposal, &body))
-                    .map(|f| (i, f))
-            });
-            match same {
-                // Waiting on the crown after a question back: the same
-                // proposal again hands it back to the person (E31).
-                Some((i, old)) if hands.open_hands[i].waiting() => {
-                    if hands.full() {
-                        return error("nine hands are open");
+            // The previous crown can still own a partial write.
+            for ticket in self.board.tickets.iter().filter(|t| !t.is_archived()) {
+                for hand in &ticket.open_hands {
+                    if let Err(reason) = self.check_proposal_release(hand) {
+                        return error(reason);
                     }
-                    body = old.proposal.clone();
-                    let i = hands.renew(i, now);
-                    previous = Some(old);
-                    (i, "renewed", Vec::new())
-                }
-                Some((i, old)) => {
-                    body = old.proposal;
-                    (i, "already_open", Vec::new())
-                }
-                None => {
-                    if open.len() >= MAX_OPEN_PROPOSALS {
-                        return error(format!(
-                            "{MAX_OPEN_PROPOSALS} proposals are open: renew one by its id, or \
-                             wait for the person's answer"
-                        ));
-                    }
-                    if hands.full() {
-                        return error("nine hands are open");
-                    }
-                    hands.open_hands.push(OpenHand {
-                        id: person_hands::fresh_id(),
-                        reason: String::new(),
-                        by: by_name.clone(),
-                        at_ms: now,
-                        details: AskState {
-                            revision: 1,
-                            conversation: recipient.conversation.clone(),
-                            ..Default::default()
-                        },
-                    });
-                    (hands.open_hands.len() - 1, "opened", Vec::new())
                 }
             }
+            if hands.open_hands.iter().filter(|h| mine(h)).count() >= MAX_OPEN_PROPOSALS {
+                return error(format!(
+                    "{MAX_OPEN_PROPOSALS} proposals are open: renew one by its id, or \
+                     wait for the person's answer"
+                ));
+            }
+            if hands.full() {
+                return error("nine hands are open");
+            }
+            hands.open_hands.push(OpenHand {
+                id: person_hands::fresh_id(),
+                reason: String::new(),
+                by: by_name.clone(),
+                at_ms: now,
+                details: AskState {
+                    revision: 1,
+                    conversation: recipient.conversation.clone(),
+                    ..Default::default()
+                },
+            });
+            (hands.open_hands.len() - 1, "opened", Vec::new())
         };
         if status != "already_open" && self.ticket_stranded(ticket) {
             return error(crate::server::teamglue::STRANDED);
@@ -437,6 +499,7 @@ impl Daemon {
                 hand: hand.id.clone(),
                 revision: hand.revision,
                 proposal: body.clone(),
+                pre,
                 new,
                 ..Default::default()
             };
@@ -531,7 +594,10 @@ impl Daemon {
         {
             return Err(CHANGED.into());
         }
-        self.question_body(ticket, h).map(|_| ())
+        if !self.question_body(ticket, h)?.landed.is_empty() {
+            return Err("Part of this proposal already applied. Reject puts it back or Approve finishes what is left.".into());
+        }
+        Ok(())
     }
 
     /// One open proposal at `revision`, with its hands and its body: the
@@ -923,7 +989,11 @@ impl Daemon {
             return error(message);
         }
         if !self.board.is_crowned(ticket) {
-            return error("this ticket no longer wears the crown: nothing applied");
+            return error(if file.proposal.landed.is_empty() {
+                "this ticket no longer wears the crown: nothing applied"
+            } else {
+                UNCROWNED_PARTIAL
+            });
         }
         let p = file.proposal.clone();
         if p.digest() != digest {
@@ -1400,8 +1470,8 @@ impl Daemon {
         format!("{message} ∙ {done}; {again} finishes what is left")
     }
 
-    /// The crown came off its ticket (D10, E24): every proposal it holds
-    /// open is withdrawn, so none is applied for a crown no longer worn.
+    /// The crown came off its ticket (D10, E24): only untouched proposals
+    /// are withdrawn. The person can still Reject a partial write.
     /// Runs while `board.crown` still names the ticket leaving.
     pub(super) fn withdraw_crown_proposals(&mut self) {
         let Some(crown) = self.board.crown else { return };
@@ -1409,7 +1479,9 @@ impl Daemon {
         let mut hands = t.person_hands();
         let now = now_ms();
         let mut withdrawn = Vec::new();
-        while let Some(idx) = hands.open_hands.iter().position(live) {
+        while let Some(idx) =
+            hands.open_hands.iter().position(|h| live(h) && self.check_proposal_release(h).is_ok())
+        {
             let h = &mut hands.open_hands[idx];
             h.details.withdrawal_reason = "crown taken off".into();
             h.details.status = "withdrawn".into();
@@ -1589,7 +1661,7 @@ impl Daemon {
         let keep = proposal::kept(p);
         let plan = proposal::plan(p, &keep, &w);
         let notes = proposal::notes(p, &w, shared);
-        let blocked = proposal::blocked(p, &plan, &w, who);
+        let mut blocked = proposal::blocked(p, &plan, &w, who);
         let review_stamp = proposal::shown_stamp(revision, p, &plan, &w, shared);
         let mut counts = ProposalCounts::default();
         for v in &plan.verdicts {
@@ -1684,8 +1756,12 @@ impl Daemon {
         } else if let Err(message) = decision_blocked(h) {
             read_only_reason = Some(message.into());
         } else if !self.board.is_crowned(ticket) {
-            read_only_reason =
-                Some("this ticket no longer wears the crown: nothing applied".into());
+            if p.landed.is_empty() {
+                read_only_reason =
+                    Some("this ticket no longer wears the crown: nothing applied".into());
+            } else {
+                blocked = Some(UNCROWNED_PARTIAL.into());
+            }
         } else if let Some(noun) = p.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
             if let Err(reason) = self.team_setup_proposal(noun) {
                 read_only_reason = Some(reason);

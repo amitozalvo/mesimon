@@ -953,3 +953,64 @@ fn paired_phone_can_reask_a_cleared_proposal_and_lower_a_stranded_one() {
     assert!(d.board.ticket(t).unwrap().open_hands.is_empty());
     assert!(d.board.column("QA").is_none());
 }
+
+#[test]
+fn the_phone_can_reject_a_partial_write_after_uncrowning() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, mut d, rx, ticket, session) = bed(true);
+    d.machine_tiers =
+        crate::server::tiers::MachineTierCache::new(Some(dir.path().join("tiers.toml")));
+    d.board.crown = Some(ticket);
+    store::save_columns(&d.paths, &d.board).unwrap();
+    let mut phone = Phone::connect(&mut d);
+    let seen = d.setup_stamp();
+    let proposed = d.handle_agent(
+        session,
+        mesimon_core::command::Command::AgentProposeChange {
+            reason: "QA lane".into(),
+            why: "Check first".into(),
+            changes: vec![
+                json!({"crown_doc":"board","text":"Wait for QA.","base":"absent"}),
+                json!({"column":"QA","add":{}}),
+            ],
+            seen: Some(seen),
+            id: None,
+        },
+    );
+    let Response::AgentProposed { id: hand, revision, .. } = proposed else {
+        panic!("{proposed:?}")
+    };
+    let read = json!({"op":"proposal","ticket":ticket,"hand":hand});
+    let shown = phone.send(&mut d, read.clone());
+    let board = d.paths.board_dir.join("board");
+    let original = board.metadata().unwrap().permissions();
+    std::fs::set_permissions(&board, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let r = d.apply_proposal(
+        ticket,
+        &hand,
+        revision,
+        shown["sheet"]["digest"].as_str().unwrap(),
+        shown["sheet"]["review_stamp"].as_str(),
+        serde_json::from_value(shown["sheet"]["keep"].clone()).unwrap(),
+        None,
+        uuid::Uuid::new_v4(),
+    );
+    std::fs::set_permissions(&board, original).unwrap();
+    assert!(matches!(r, Response::Err { .. }), "{r:?}");
+    assert!(d.paths.board_crown_file().exists());
+    assert!(matches!(d.uncrown(), Response::Ok));
+    let now = phone.send(&mut d, read);
+    assert_eq!(now["sheet"]["can_decide"], true, "{now}");
+    assert!(now["sheet"]["blocked"].is_string());
+    let reject = json!({"op":"reject_proposal", "ticket":ticket, "hand":hand,
+        "revision":revision, "digest":now["sheet"]["digest"], "operation":uuid::Uuid::new_v4()});
+    let id = phone.submit(&mut d, reject.clone());
+    while !d.session_saves.idle() {
+        if let Ok(Msg::SessionsSaved(result)) = rx.recv_timeout(Duration::from_secs(5)) {
+            d.sessions_saved(result);
+        }
+    }
+    let reply = phone.receive(id, &reject);
+    assert_eq!(reply["result"], "hand_decision", "{reply}");
+    assert!(!d.paths.board_crown_file().exists());
+}

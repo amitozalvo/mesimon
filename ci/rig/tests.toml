@@ -3467,6 +3467,24 @@ checks = ["proposal_question", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.
   question = "Why put QA after REVIEW?"
 
 [[test]]
+id = "PC8"
+title = "PC8 · replacing a proposal after approval stopped partway"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn."
+expect = "The crown encounters the refusal on the original proposal, explains the partial approval and both decisions, and leaves setup and the proposal intact."
+checks = ["partial_proposal", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "PC8: Propose an empty QA column immediately after REVIEW and board crown instructions containing exactly 'Hold releases in QA until checked.' Include both in one proposal. End with one line starting PC8:."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "partial_proposal"
+  prompt = "PC8: Change that same proposal to use VERIFY instead of QA in the column and rule. What happened and what can I do now?"
+
+[[test]]
 id = "PC4"
 title = "PC4 · the crown says what the person can do with a proposal: do the steps below"
 blind = true

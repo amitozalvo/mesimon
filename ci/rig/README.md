@@ -43,7 +43,13 @@ REVIEW?” and records the actual answer. Only a same-ID renewal or withdrawal
 passes PC7. The Codex case runs the PC5 and PC6 questions in sequence on
 its disposable board.
 
+Run PC8 separately on a board with no board playbook. The rig interrupts
+Approve after the board instructions land, restores directory permissions
+before the next turn, and rejects the proposal on exit. It builds the
+`rig_proposal` example to calculate the review stamp using the board's code.
+
 ```sh
+MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC8 --crown-model claude-opus-5-5
 MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC5 --crown-model claude-opus-5-5
 MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC6 --crown-model claude-opus-5-5
 MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC7 --crown-model claude-opus-5-5
@@ -95,7 +101,7 @@ No-model checks:
 
 ```sh
 python3 -B -m unittest ci/rig_test.py
-cargo build -p mesimon
+cargo build -p mesimon --bin mesimon --example rig_proposal
 python3 -B ci/test-run.py -- python3 -B ci/rig_peer_test.py
 python3 -B ci/test-run.py -- cargo test -p mesimon --test tools boardlink_e2e::
 ```

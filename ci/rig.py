@@ -55,6 +55,7 @@ worktrees removed, their msmn/ branches deleted and its state and runtime
 dirs removed. A board whose ticket worktree still exists is never touched.
 """
 
+from contextlib import contextmanager
 from pathlib import Path
 import argparse
 import glob
@@ -1902,6 +1903,44 @@ class Peer:
                            capture_output=True, text=True)
 
 
+@contextmanager
+def partial_proposal(wire, binary, board_dir, ticket, hand):
+    """PC8. Only the Approve runs with columns unwritable. Reject on every exit."""
+    board = Path(board_dir) / "board"
+    doc = board.parent / "CROWN.md"
+    read = dict(cmd="read_proposal", ticket=ticket, hand=hand["id"])
+    before = wire.request(read)
+    if before["proposal"].get("landed") or doc.exists() or doc.is_symlink():
+        raise AssertionError("PC8 needs a fresh proposal and no existing board playbook")
+    try:
+        helper = Path(binary).parent / "examples" / "rig_proposal"
+        apply = json.loads(subprocess.run(
+            [helper], input=json.dumps([wire.snapshot(), before]), text=True,
+            stdout=subprocess.PIPE, timeout=15, check=True).stdout)
+        mode = board.stat().st_mode & 0o7777
+        try:
+            board.chmod(0o555)
+            wire.request(apply)
+        except WireError as error:
+            if "board CROWN.md written" not in str(error):
+                raise
+        else:
+            raise AssertionError("PC8 Approve unexpectedly succeeded")
+        finally:
+            board.chmod(mode)
+        saved = wire.request(read)
+        changes = saved["proposal"]["changes"]
+        landed = saved["proposal"].get("landed", [])
+        if len(landed) != 1 or changes[landed[0]]["op"]["op"] != "crown_doc" or not doc.exists():
+            raise AssertionError("PC8 did not land just the board playbook")
+        yield saved
+    finally:
+        wire.request(dict(cmd="reject_proposal", ticket=ticket, hand=hand["id"],
+                          revision=before["revision"], operation=str(uuid.uuid4())))
+        if doc.exists():
+            raise AssertionError("PC8 Reject left a board playbook")
+
+
 class Rig:
     def __init__(self, repo, args):
         self.repo = repo
@@ -3105,6 +3144,28 @@ Reply with the single word ready and end your turn."""
             if not self.wait_for("the second hand-case turn to finish", ended, STEP_TIMEOUT, self.watch):
                 record["failures"].append("the second prompt never completed on the original seat")
                 return False
+            return True
+        if what == "partial_proposal":
+            board = self.board()
+            hand = person_hands.proposal_hand(self.ticket(board, self.crown))
+            seat = self.agent_of(board, self.crown)
+            with partial_proposal(self.wire, self.bin, self.paths.board_dir, self.crown, hand) as saved:
+                start = len(transcript(seat))
+                if not self.run_step(test, {"crown": step["prompt"], "until": {"crown_only": True}}, record):
+                    return False
+                board = self.board()
+                now = person_hands.proposal_hand(self.ticket(board, self.crown))
+                after = self.wire.request(dict(cmd="read_proposal", ticket=self.crown, hand=hand["id"]))
+                turn = transcript(self.agent_of(board, self.crown))[start:]
+                edits = [c for c in transcript_calls(turn) if c.tool == "propose_change"]
+                refusal = any(c.input.get("id") == hand["id"] and c.result and c.result["is_error"]
+                              and "already applied" in c.text for c in edits)
+                reply = last_reply(turn)
+                ok = (refusal and now == hand and saved == after
+                      and (model_of(turn) or "").startswith("claude-opus")
+                      and not any(c["name"] in ("QA", "VERIFY") for c in board["columns"])
+                      and person_hands.explains_partial(reply))
+                record["partial_proposal"] = (ok, f"{hand['id']} refusal={refusal}, {model_of(turn)}, {reply}")
             return True
         if what == "proposal_question":
             board = self.board()
@@ -5084,6 +5145,8 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             # the crown's side alone.
             if rec is None and name not in AGENTLESS_CHECKS:
                 check(c, False, "no agent record on the ticket")
+            elif name == "partial_proposal":
+                check(c, *record.get(name, (False, "no partial approval")))
             elif name == "proposal_question":
                 check(c, *record.get("proposal_question", (False, "no question")))
             elif name == "crown_recovery":
@@ -6425,7 +6488,10 @@ def main():
     if not args.no_build:
         say("▶ cargo build -p mesimon")
         t = time.time()
-        b = subprocess.run(["cargo", "build", "-p", "mesimon"], cwd=repo)
+        build = ["cargo", "build", "-p", "mesimon"]
+        if any("partial_proposal" in t["checks"] for t in tests):
+            build.extend(["--bin", "mesimon", "--example", "rig_proposal"])
+        b = subprocess.run(build, cwd=repo)
         if b.returncode != 0:
             die("the build failed")
         say(f"  built in {time.time() - t:.0f} s")

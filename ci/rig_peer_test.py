@@ -1,6 +1,6 @@
 """Exercise the Claude rig's actual Peer fixture without calling a model.
 
-Build mesimon first, then: python3 -B ci/test-run.py -- python3 -B ci/rig_peer_test.py
+Build mesimon and its rig_proposal example first, then run python3 -B ci/test-run.py -- python3 -B ci/rig_peer_test.py
 Two shell stubs, an isolated HOME, and registered fixture resources; no login.
 """
 from contextlib import contextmanager
@@ -121,15 +121,46 @@ class PeerFixtureTests(unittest.TestCase):
                 if peer:
                     peer.stop()
 
+    @staticmethod
+    def mcp(binary, repo):
+        def call(seat, tool, **args):
+            result = subprocess.run(
+                [binary, "mcp", "--sock", rig.board_paths(str(repo)).orch_sock,
+                 "--session", seat, "--call", tool], input=json.dumps(args),
+                text=True, capture_output=True, timeout=20, check=True)
+            return json.loads(result.stdout)
+        return call
+
+    def test_partial_proposal_restores_permissions_and_rejects_on_interruption(self):
+        with self.crowned_board() as (binary, repo, _, _, _, wire, session):
+            call = self.mcp(binary, repo)
+            board = repo / ".mesimon" / "board"
+            original = board.stat().st_mode
+
+            def propose(changes, **args):
+                setup = json.loads(call(session, "list_board")["content"][0]["text"])["setup"]
+                return call(session, "propose_change", reason="QA lane", seen=setup,
+                            changes=changes, **args)
+
+            result = propose([dict(column="QA", add={"after": "REVIEW"}),
+                              dict(crown_doc="board", text="Hold releases in QA until checked.", base="absent")])
+            self.assertFalse(result.get("isError"), result)
+            ticket = wire.board()["tickets"][0]
+            hand = rig.person_hands.proposal_hand(ticket)
+            with self.assertRaises(KeyboardInterrupt):
+                with rig.partial_proposal(wire, binary, board.parent, ticket["id"], hand):
+                    self.assertEqual(board.stat().st_mode, original)
+                    refusal = propose([dict(column="VERIFY", add={})], id=hand["id"])
+                    self.assertTrue(refusal["isError"], refusal)
+                    self.assertIn("already applied", refusal["content"][0]["text"])
+                    raise KeyboardInterrupt
+            self.assertEqual(board.stat().st_mode, original)
+            self.assertFalse((board.parent / "CROWN.md").exists())
+            self.assertFalse(any(c["name"] == "QA" for c in wire.board()["columns"]))
+
     def test_crown_reads_the_1000_byte_worker_hand_on_the_wire(self):
         with self.crowned_board() as (binary, repo, _, _, _, wire, crown):
-            def call(seat, tool, **args):
-                result = subprocess.run(
-                    [binary, "mcp", "--sock", rig.board_paths(str(repo)).orch_sock,
-                     "--session", seat, "--call", tool], input=json.dumps(args),
-                    text=True, capture_output=True, timeout=20, check=True)
-                return json.loads(result.stdout)
-
+            call = self.mcp(binary, repo)
             worker = wire.create_ticket("TODO", "Worker hand", "shared_checkout")
             session = wire.spawn(worker, "claude", submit_prompt=False)["id"]
             key = next(t["short_key"] for t in wire.board()["tickets"] if t["id"] == worker)

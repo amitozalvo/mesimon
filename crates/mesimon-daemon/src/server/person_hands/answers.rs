@@ -336,6 +336,9 @@ impl Daemon {
                 }
             } else {
                 let h = &mut hands.open_hands[idx];
+                if let Err(message) = self.check_proposal_release(h) {
+                    return error(message);
+                }
                 h.details.withdrawal_reason = reason;
                 h.details.status = "withdrawn".into();
                 h.details.revision += 1;
