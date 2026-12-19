@@ -4276,6 +4276,7 @@ test("live Send keeps a new picture even with its marker erased before reconnect
 });
 
 test("live Send never launches hidden words if the same seat stops or sleeps", t => {
+  submissionClock(t);
   const { store, base, reply } = liveBox(t);
   store.setDraft("one");
   store.submitPrompt();
@@ -4288,6 +4289,8 @@ test("live Send never launches hidden words if the same seat stops or sleeps", t
   assert.deepEqual(base.sent.filter(r => ["start", "resume"].includes(r.op)), []);
   reply("rejected");
   store.submitPrompt();
+  assert.equal(base.sent.filter(r => r.op === "resume").length, 0);
+  store.submitPrompt(undefined, { resume: true });
   assert.equal(base.sent.find(r => r.op === "resume").prompt, "one");
 });
 
@@ -9157,7 +9160,8 @@ test("proposal_decisions_v1 gates wire requests, routes only to the projecting h
   }
 });
 
-test("Stopping the turn… clears once the turn ends or the Escape never lands (T-1903)", () => {
+test("Stopping the turn… clears once the turn ends or the Escape never lands (T-1903)", t => {
+  const advance = submissionClock(t);
   const sent = [];
   const conn = {
     online: true,
@@ -9196,9 +9200,12 @@ test("Stopping the turn… clears once the turn ends or the Escape never lands (
   snap({ session: "s1", provider: "claude", state: "starting", since: 100, promptable: true });
   store.stopTurn();
   store.stopTurn();
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 1);
   assert.deepEqual(texts(), ["Stopping the turn…"], "repeat taps do not stack a second line");
   sent[0].onReply({ result: "edited", ticket: "t1" });
+  advance(500);
+  store.stopTurn();
+  assert.equal(sent.length, 2);
   sent[1].onReply({ result: "rejected", message: "wait a moment after Escape" });
   assert.deepEqual(texts(), ["Stopping the turn…", "Not sent: wait a moment after Escape"],
     "a later rejected repeat keeps the accepted stop until the turn ends");
@@ -9210,6 +9217,7 @@ test("Stopping the turn… clears once the turn ends or the Escape never lands (
   // A rejected Stop with no accepted Escape clears the pending line while the turn keeps running.
   store.lines.clear();
   snap({ session: "s1", provider: "claude", state: "working", since: 300, promptable: true });
+  advance(500);
   store.stopTurn();
   assert.deepEqual(texts(), ["Stopping the turn…"]);
   sent.at(-1).onReply({ result: "rejected", message: "pane is busy" });
@@ -9217,11 +9225,13 @@ test("Stopping the turn… clears once the turn ends or the Escape never lands (
 
   // An unconfirmed Stop on a dropped socket clears; an accepted one waits for the turn to change.
   store.lines.clear();
+  advance(500);
   store.stopTurn();
   assert.deepEqual(texts(), ["Stopping the turn…"]);
   store.lostStops();
   assert.deepEqual(texts(), []);
 
+  advance(500);
   store.stopTurn();
   sent.at(-1).onReply({ result: "edited", ticket: "t1" });
   store.lostStops();
@@ -9417,9 +9427,11 @@ for (const [op, first, change] of [
 
 for (const op of ["prompt", "take_back", "send_now", "permission", "dialog"]) {
   test(`write operation for ${op} survives loss, changes with input and retires via status`, t => {
+    const advance = submissionClock(t);
     const { store, last, lost, target, ticket } = phoneWrites(t);
     const write = (changed = false) => {
       if (op === "prompt") {
+        advance(500);
         target.draft = changed ? "continue!" : "continue";
         store.submitPrompt();
       } else if (op === "permission" || op === "dialog") {
@@ -9447,11 +9459,13 @@ for (const op of ["prompt", "take_back", "send_now", "permission", "dialog"]) {
     const again = write(true);
     assert.notEqual(again.operation, next.operation);
     again.reply({ result: "delivery", status: op === "prompt" ? "submitted" : "input_sent" });
+    advance(500);
     assert.notEqual(write(true).operation, again.operation);
   });
 }
 
 for (const edit of [false, true]) test(`write operation crosses to mail only on restored words (edit=${edit})`, t => {
+  const advance = submissionClock(t);
   const { store, base, entry, last, mail, lost, target } = phoneWrites(t);
   target.draft = "continue";
   store.submitPrompt();
@@ -9460,6 +9474,7 @@ for (const edit of [false, true]) test(`write operation crosses to mail only on 
   base.online = store.live = false;
   entry.collects = true;
   if (edit) store.setDraft("different");
+  else advance(500);
   store.submitPrompt();
   const letter = mail.at(-1).envelope;
   assert.ok(letter.body.operation);
@@ -9698,8 +9713,10 @@ test("write operations keep two separately sealed, identical reroutes distinct",
 });
 
 test("a pending write operation survives awaiting_delivery but ends at queued or a new incarnation", t => {
+  const advance = submissionClock(t);
   const { store, last, target, lost, base } = phoneWrites(t);
   const send = () => {
+    advance(500);
     target.draft = "continue";
     store.submitPrompt();
     return last("prompt");
@@ -9891,6 +9908,7 @@ test("lost peer write: switching back keeps Studio's Tell while readPeers is pen
 
 for (const event of ["deposited", "dismissed", "edited", "local take-back"]) {
   test(`lost write: steer to mail, ${event}, then continue live`, t => {
+    const advance = submissionClock(t);
     const { store, base, last, entry, lost, target } = phoneWrites(t);
     store.setDraft("continue");
     store.submitPrompt();
@@ -9899,6 +9917,7 @@ for (const event of ["deposited", "dismissed", "edited", "local take-back"]) {
     lost();
     base.online = store.live = false;
     entry.collects = true;
+    advance(500);
     store.submitPrompt();
     const item = store.letterOf(store.board.current);
     assert.equal(item.envelope.body.operation, live.operation);
@@ -9919,6 +9938,7 @@ for (const event of ["deposited", "dismissed", "edited", "local take-back"]) {
     base.online = store.live = true;
     store.receipts();
     if (event !== "local take-back") store.setDraft("continue");
+    else advance(500);
     store.submitPrompt();
     const next = last("prompt");
     assert.deepEqual(next.body, live.body);
@@ -9943,4 +9963,319 @@ test("lost write: a pending status covers a retry and cannot retire a newer edit
   const changed = rename("two");
   poll.reply({ result: "edited" });
   assert.equal(rename("two").operation, changed.operation);
+});
+
+// Slice 3. Drive the store clock independently of the connection and its replies.
+function submissionClock(t) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 10000 });
+  return ms => t.mock.timers.tick(ms);
+}
+
+function answering(t, kind = "dialog") {
+  const advance = submissionClock(t);
+  const agent = request => ({ ...working("s", "needs attention"), [kind]: { request } });
+  const ctx = phoneWrites(t, agent("one"));
+  const { store, base, target, last } = ctx;
+  const op = kind === "permission" ? kind : "dialog";
+  const show = (request, field = kind) => store.onReply(boardOf([
+    card("x", { ...working("s", "needs attention"), [field]: { request } }),
+  ]));
+  const tap = (value, request = "one") => {
+    const body = { ticket: "x", session: "s", op, request };
+    if (op === "permission") body.decision = value;
+    else body.response = typeof value === "number" ? { answer: "choice", index: value } : value;
+    return store.sendInteraction(body, target);
+  };
+  const count = () => base.sent.filter(r => r.op === op).length;
+  const settle = status => last(op).reply(status === "rejected" ? { result: "rejected" } : { result: "delivery", status });
+  return { ...ctx, advance, show, tap, count, settle };
+}
+
+test("submission: Yes, No, Yes remembers both confirmations until a new request", t => {
+  const { tap, count, settle, advance, show } = answering(t);
+  tap(0);
+  settle("answered");
+  advance(570);
+  tap(1);
+  assert.equal(count(), 2);
+  settle("answered");
+  advance(570);
+  tap(0);
+  tap(1);
+  assert.equal(count(), 2);
+  show("two");
+  tap(0, "two");
+  assert.equal(count(), 3);
+});
+
+for (const kind of ["dialog", "permission", "trust"]) {
+  test("submission: cached and omitted frames preserve " + kind + " through loss", t => {
+    const { store, show, tap, count, settle, advance } = answering(t, kind);
+    const answer = kind === "permission" ? "allow" : { answer: "accept" };
+    tap(answer);
+    settle(kind === "permission" ? "decision_sent" : "answered");
+    store.onLost();
+    store.board.update(store.board.snapshot(), { cached: true });
+    store.sync();
+    assert.equal(store.entry.session, "s");
+    assert.equal(store.board.current.agent[kind], undefined);
+    store.onReply(boardOf([card("x", { ...working("s", "needs attention"), [kind + "_omitted"]: true },
+      { detail_omitted: true })]));
+    advance(600);
+    show("one");
+    tap(answer);
+    assert.equal(count(), 1);
+    // Seeing the replacement, even without tapping it, ends the old confirmation.
+    show("two");
+    show("one");
+    tap(answer);
+    assert.equal(count(), 2);
+  });
+}
+
+test("submission: a trust request replaces a dialog, independently of a permission", t => {
+  const { store, target, tap, show, count, settle, advance, last } = answering(t);
+  const accept = { answer: "accept" };
+  tap(accept);
+  settle("answered");
+  show("p", "permission");
+  store.sendInteraction({ ticket: "x", session: "s", op: "permission", request: "p", decision: "allow" }, target);
+  last("permission").reply({ result: "delivery", status: "decision_sent" });
+  advance(550);
+  show("one");
+  tap(accept);
+  assert.equal(count(), 1);
+  show("trust", "trust");
+  show("one");
+  tap(accept);
+  assert.equal(count(), 2);
+});
+
+for (const first of ["allow", "deny"]) test("submission: decision_sent closes every choice after " + first, t => {
+  const { tap, count, settle, advance, show } = answering(t, "permission");
+  tap(first);
+  settle("decision_sent");
+  advance(570);
+  const denied = tap("deny");
+  const approved = tap("allow");
+  assert.equal(count(), 1);
+  assert.equal(denied, false);
+  assert.equal(approved, false);
+  show("two");
+  assert.equal(tap("deny", "two"), true);
+  assert.equal(count(), 2);
+});
+
+for (const status of ["input_sent", "unknown", "rejected"]) {
+  test("submission: " + status + " suppresses the same answer at 499 ms but allows it at 500", t => {
+    const { tap, count, last, settle, advance } = answering(t);
+    tap(0);
+    const id = last("dialog").operation;
+    settle(status);
+    advance(120);
+    tap(1);
+    assert.equal(count(), 2, "a different answer is immediate");
+    settle(status);
+    advance(379);
+    tap(0);
+    assert.equal(count(), 2);
+    advance(1);
+    tap(0);
+    assert.equal(count(), 3);
+    assert.notEqual(last("dialog").operation, id);
+  });
+}
+
+for (const kind of ["dialog", "permission"]) test("submission: " + kind + " retries immediately on reconnect", t => {
+  const { store, base, tap, count, last, settle, advance } = answering(t, kind);
+  const choice = kind === "dialog" ? 1 : "deny";
+  tap(choice);
+  settle("unknown");
+  advance(120);
+  tap(choice);
+  assert.equal(count(), 1);
+  advance(380);
+  tap(choice);
+  const id = last(kind).operation;
+  advance(80);
+  base.pending.clear();
+  store.onLost();
+  advance(120);
+  store.live = true;
+  store.receipts();
+  advance(150);
+  tap(choice);
+  assert.equal(count(), 3);
+  assert.equal(last(kind).operation, id, "the first attempt may have landed");
+});
+
+test("submission: equivalent batches stay confirmed, changed text sends", t => {
+  const { tap, count, settle, advance } = answering(t);
+  const batch = (indices, text) => ({ answer: "answers", answers: [
+    { answer: "choices", indices }, { answer: "text", text },
+  ] });
+  tap(batch([2, 1], " hi\r\nthere "));
+  settle("answered");
+  advance(700);
+  tap(batch([1, 2], "hi\nthere"));
+  assert.equal(count(), 1);
+  tap(batch([1, 2], "hi"));
+  assert.equal(count(), 2);
+});
+
+for (const route of ["live", "mail", "refusal"]) test("submission: double Send after " + route + " waits for 500 ms or an edit", t => {
+  const advance = submissionClock(t);
+  const { store, base, last, lost, entry, mail } = phoneWrites(t);
+  store.setDraft("continue");
+  store.submitPrompt();
+  const first = last("prompt");
+  if (route === "refusal") first.reply({ result: "rejected" });
+  else lost();
+  if (route === "mail") {
+    base.online = store.live = false;
+    entry.collects = true;
+  }
+  const count = () => base.sent.filter(r => r.op === "prompt").length + mail.filter(m => m.kind === "deposit").length;
+  advance(499);
+  store.submitPrompt();
+  assert.equal(count(), 1);
+  advance(1);
+  store.submitPrompt();
+  assert.equal(count(), 2);
+  if (route === "mail") assert.equal(mail.at(-1).envelope.body.operation, first.operation);
+  else {
+    assert.equal(last("prompt").operation === first.operation, route === "live");
+    last("prompt").reply({ result: "delivery", status: "submitted" });
+    store.setDraft("continue");
+    store.submitPrompt();
+    assert.equal(count(), 3);
+    assert.notEqual(last("prompt").operation, first.operation);
+  }
+});
+
+for (const outcome of ["pending", "edited", "rejected", "lost"]) test("submission: Stop after " + outcome + " sends one Escape until settled and 500 ms", t => {
+  const advance = submissionClock(t);
+  const { store, last, base, lost } = phoneWrites(t);
+  const escapes = () => base.sent.filter(r => r.key === "escape").length;
+  store.stopTurn();
+  const first = last("keys");
+  if (outcome === "lost") {
+    lost();
+    store.lostStops();
+  } else if (outcome !== "pending") first.reply({ result: outcome });
+  advance(outcome === "pending" ? 700 : 499);
+  store.stopTurn();
+  assert.equal(escapes(), 1);
+  if (outcome === "pending") first.reply({ result: "edited" });
+  else advance(1);
+  store.stopTurn();
+  assert.equal(escapes(), 2);
+  assert.notEqual(last("keys").operation, first.operation);
+  store.onReply(boardOf([card("x", working("s2"))]));
+  store.stopTurn();
+  assert.equal(escapes(), 3, "another session can stop immediately");
+});
+
+test("submission: a late status confirms Yes without replacing the newer No receipt", t => {
+  const { store, last, tap, count, settle, advance, lost, target } = answering(t);
+  tap(0);
+  const first = last("dialog");
+  lost();
+  store.receipts();
+  const status = last("status", first.id);
+  tap(1);
+  settle("unknown");
+  status.reply({ result: "delivery", status: "answered" });
+  assert.equal(target.answer.status, "unknown");
+  advance(510);
+  tap(0);
+  assert.equal(count(), 2);
+  tap(1);
+  assert.equal(count(), 3);
+});
+
+test("submission: a returned letter blocks an immediate Send until the draft changes", t => {
+  const advance = submissionClock(t);
+  const { store, entry, base, mail } = phoneWrites(t);
+  entry.collects = true;
+  base.online = store.live = false;
+  store.setDraft("first");
+  store.submitPrompt();
+  const item = store.letterOf(store.board.current);
+  store.onPromptMail({ kind: "refused", code: "capacity" }, item);
+  assert.equal(store.entry.draft, "first");
+  advance(100);
+  store.submitPrompt();
+  const texts = () => mail.filter(m => m.kind === "deposit").map(m => m.envelope.body.text);
+  assert.deepEqual(texts(), ["first"]);
+  store.setDraft("second");
+  store.submitPrompt();
+  assert.deepEqual(texts(), ["first", "second"]);
+});
+
+test("submission: a background card sees replacements even while another ticket is open", t => {
+  const { store, tap, count, settle, advance } = answering(t);
+  tap(0);
+  settle("answered");
+  const show = request => store.onReply(boardOf([
+    card("y", working("other")), card("x", { ...working("s", "needs attention"), dialog: { request } }),
+  ]));
+  show("one");
+  store.board.selected = "y";
+  store.sync();
+  advance(550);
+  tap(0);
+  assert.equal(count(), 1);
+  show("two");
+  show("one");
+  assert.equal(store.entry.ticket, "y");
+  tap(0);
+  assert.equal(count(), 2);
+});
+
+test("submission: an outstanding mail confirmation cannot repeat a dropped live Send", t => {
+  const advance = submissionClock(t);
+  const { store, base, lost, entry, mail } = phoneWrites(t);
+  store.setDraft("hello");
+  store.submitPrompt();
+  lost();
+  base.online = store.live = false;
+  entry.collects = true;
+  store.awayAsk = { ticket: "x" };
+  store.confirmAway();
+  assert.equal(mail.filter(m => m.kind === "deposit").length, 0);
+  advance(500);
+  store.submitPrompt();
+  assert.equal(mail.filter(m => m.kind === "deposit").length, 1);
+});
+
+for (const kind of ["permission", "dialog"]) test("submission: only a matching ticket_detail can replace a confirmed " + kind, t => {
+  const { store, base, last, tap, count, settle, advance } = answering(t, kind);
+  base.features.push("ticket_detail");
+  const choice = kind === "permission" ? "deny" : 0;
+  tap(choice);
+  settle(kind === "permission" ? "decision_sent" : "answered");
+  advance(600);
+  const compact = stamp => store.onReply(boardOf([card("x", {
+    ...working("s", "needs attention"), [kind + "_omitted"]: true,
+  }, { detail_omitted: true, detail_stamp: stamp })]));
+  const detail = (stamp, request) => last("ticket_detail").reply({
+    result: "ticket_detail", ticket: card("x", {
+      ...working("s", "needs attention"), [kind]: { request },
+    }, { detail_stamp: stamp }),
+  });
+  compact("old");
+  compact("current");
+  detail("old", "obsolete");
+  detail("current", "one");
+  assert.equal(store.currentTicket.agent[kind].request, "one");
+  tap(choice);
+  assert.equal(count(), 1);
+  compact("new");
+  detail("new", "two");
+  assert.equal(store.currentTicket.agent[kind].request, "two");
+  compact("back");
+  detail("back", "one");
+  tap(choice);
+  assert.equal(count(), 2);
 });

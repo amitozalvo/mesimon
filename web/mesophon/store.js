@@ -3,7 +3,7 @@
 // requests and the theme attribute. Transport stays in connection.js.
 import { Connection } from "./connection.js";
 import { BoardState, handCount, handCounts, needsYou, newHands, refusedBoardWords, withTicketDetail } from "./board.js";
-import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
+import { LATE_STATUS_MS, Sessions, answerBusy, answerWords, nextAnswer, draftPictures, dropPictures, editPrompt, maskedBy, ghostly, receiptTick } from "./sessions.js";
 import { replacedWords, sendRefused, waitsOnYou } from "./queue.js";
 import { Sent } from "./sent.js";
 import { Mailbox } from "./mailbox.js";
@@ -993,7 +993,7 @@ export class Store {
       const c = this.via(session.ticket);
       // The prompt's receipt and the answer's (T-568), each asked after
       // while no request about it is on its way.
-      for (const receipt of [session.receipt, session.answer, ...(session.ghosts || [])]) {
+      for (const receipt of [session.receipt, session.answer, ...(session.earlierAnswers || []), ...(session.ghosts || [])]) {
         if (receipt?.status === "submitted") this.pollSubmitted(session, receipt, now);
         if (!receipt?.unresolved || ((c.nowhere || this.cluster.size > 1) && !c.online)) continue;
         if (receipt.incarnation !== c.incarnation) {
@@ -1057,11 +1057,14 @@ export class Store {
   sendInteraction(body, target) {
     const c = this.via(body.ticket);
     if (!this.live || !c.online || !c.features?.includes(body.op) || !target || answerBusy(target))
-      return;
+      return false;
     if (body.op === "dialog") body = { ...body, response: dialogResponse(body.response) };
+    const record = nextAnswer(target, body);
+    if (!record) return false;
     const id = this.write(c, body, target.key);
-    if (id === undefined) return;
+    if (id === undefined) return false;
     this.sessions.sent(target, id, c.incarnation, body.op, "", "", c.entry?.pin);
+    record(target.answer);
     // What was answered (T-1219): the line says it, and the card marks the
     // option picked.
     const current = this.currentTicket;
@@ -1069,6 +1072,7 @@ export class Store {
     target.answer.said = answerWords(agent, body);
     if (body.response?.answer === "choice") target.answer.pick = { request: body.request, index: body.response.index };
     this.sync();
+    return true;
   }
 
   // ---- starting an agent (T-498) --------------------------------------------
@@ -1298,6 +1302,10 @@ export class Store {
     const ticket = this.board?.current;
     const agent = ticket?.agent;
     if (!["starting", "working"].includes(agent?.state) || !this.keysReach(ticket)) return;
+    // The conversation line can disappear on loss or refusal. The session
+    // still owns the repeat window, even when no line was drawn.
+    const entry = this.entryFor(ticket);
+    if (entry.stop?.pending || Date.now() < entry.stop?.until) return;
     const host = this.cluster?.size > 1 ? this.keyOf(this.via(ticket.id)) : board;
     let line = board && this.linesOf(ticket).find((l) => l.stop?.session === agent.session);
     const stop = line ? line.stop : { session: agent.session, state: agent.state, since: agent.since, host, pending: 0, sent: false };
@@ -1314,6 +1322,8 @@ export class Store {
       stop.pending = Math.max(0, stop.pending - 1);
       return;
     }
+    stop.until = Date.now() + 500;
+    entry.stop = stop;
     // The screen shows what the keys did on its next read.
     setTimeout(() => this.preview(), 250);
     if (!line && (stop.sent || stop.pending > 0))
@@ -3310,6 +3320,8 @@ export class Store {
   // An unconfirmed Stop on a lost socket may never have reached the pane;
   // one the host answered stays until a board shows the turn over.
   lostStops(host) {
+    for (const entry of this.sessions.entries.values())
+      if (entry.stop && (!host || entry.stop.host === host)) entry.stop.pending = 0;
     for (const tickets of this.lines.values())
       for (const list of tickets.values())
         for (let i = list.length - 1; i >= 0; i--) {
@@ -5040,6 +5052,7 @@ export class Store {
         const key = card.detail_stamp && ticket.detail_stamp
           ? ticketDetailKey(ticket) : original.context.key;
         this.ticketDetail = { board, key, ticket };
+        this.sessions.observe(board, this.currentTicket);
         this.visitHands();
         this.emit();
       }
@@ -5110,6 +5123,7 @@ export class Store {
         this.boards.set(here, this.board);
       }
       this.board.update({ ...reply, tickets: this.edits.wear(here, reply.tickets) }, { at });
+      for (const ticket of this.board.tickets) this.sessions.observe(here, ticket);
       this.noticeHands(here);
       this.notePickups(reply.tickets);
       this.startLanded(reply.tickets);
@@ -5436,6 +5450,7 @@ export class Store {
 
   // ---- composer ------------------------------------------------------------
   editDraft(entry) {
+    entry.sendUntil = undefined;
     if (this.sendGuard?.board === entry.board && this.sendGuard.ticket === entry.ticket) this.sendGuard = undefined;
     const masked = editPrompt(entry);
     if (entry.receipt?.edited) this.retire(entry.receipt.mailed);
@@ -5523,14 +5538,19 @@ export class Store {
     this.sync();
   }
   guardSend(entry, began) {
+    // The store also sees keyboard submits and restored drafts. Only the
+    // pointer guard uses the press timestamp and covers a move onto Stop.
+    entry.sendUntil = Date.now() + 500;
     if (began !== undefined) this.sendGuard = { board: entry.board, ticket: entry.ticket, until: began + 500 };
   }
-  submitPrompt(began) {
+  submitPrompt(began, { resume = false } = {}) {
     const entry = this.entry;
     if (entry) entry.why = false;
     const agent = this.board?.current?.agent;
     // A picture still being read would be left out of the words (T-1219).
     if (!entry || entry.sending || entry.reading > 0 || maskedBy(entry)) return;
+    // The separate Resume button is a new action, even just after a refusal.
+    if (resume ? !this.stopped(this.board?.current) : Date.now() < entry.sendUntil) return;
     // Over an empty, a parked or a stopped seat a blank field is a plain
     // start, wake or resume (T-1208, the person's decision): the ticket's
     // own title and description are the first turn. Everywhere else a
@@ -5627,7 +5647,7 @@ export class Store {
       // A reviewed retry after loss now has its own live receipt.
       entry.inheritedFrom = undefined;
       entry.receipt.composer = true;
-      this.guardSend(entry, began);
+      if (!uploads.length) this.guardSend(entry, began);
       // The pick is the ticket's now; the next board says so.
       entry.tier = undefined;
     } else return this.refuse(entry, "Delivery unknown. Check the agent before sending again.");
@@ -5655,7 +5675,7 @@ export class Store {
   }
   mailPrompt(entry) {
     const ticket = this.board?.current;
-    if (maskedBy(entry) || !this.mailsPrompt(ticket) || this.letterOf(ticket)) return;
+    if (Date.now() < entry.sendUntil || maskedBy(entry) || !this.mailsPrompt(ticket) || this.letterOf(ticket)) return;
     if (entry.pictures.length) {
       this.refuse(entry, entry.pictures.some(p => p.name) ? "Files need your terminal online." : "Pictures need your terminal online.");
       return;
@@ -5691,7 +5711,7 @@ export class Store {
     if (this.boardReads.has(this.active?.pin.board)) return;
     const text = entry.draft;
     // The card can lose its agent while the away sheet is open (T-1667).
-    if (maskedBy(entry) || !text.trim() || !ticket?.agent || this.letterOf(ticket)) return;
+    if (Date.now() < entry.sendUntil || maskedBy(entry) || !text.trim() || !ticket?.agent || this.letterOf(ticket)) return;
     const bytes = new TextEncoder().encode(text).length;
     if (bytes > MAIL_PROMPT_MAX_BYTES) {
       this.refuse(entry, tooLongToWait(bytes - MAIL_PROMPT_MAX_BYTES));
@@ -5747,6 +5767,7 @@ export class Store {
       return;
     }
     const item = this.promptMail.add(board, { ticket: ticket.id, key: ticket.key, session, provider, text }, envelope);
+    this.guardSend(entry);
     item.operation = operation;
     // Until deposit, an untouched local take-back can still retry the
     // live request. Typing into the cleared composer starts a new one.

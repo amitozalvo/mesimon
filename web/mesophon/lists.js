@@ -9,7 +9,7 @@ import { Shin } from "./shin.js";
 import { CodeBox, DIALOG_OMITTED, RequestFields, TrustAccept, answerable, optionButton, requestFields } from "./dialogs.js";
 import { startWaiting } from "./starts.js";
 import { copyText } from "./markdown.js";
-import { answerBusy, receiptTick } from "./sessions.js";
+import { answerBusy, permissionClosed, receiptTick } from "./sessions.js";
 import { RECENT_MS, omittedWords, needsYou } from "./board.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -284,7 +284,7 @@ function NeedCard({ store, ticket, board, live }) {
   const wakeOnly = ticket.crown_wake_notice && !ticket.hand && agent.state !== "needs attention";
   const send = (body) => store.sendInteraction({ ...body, ticket: ticket.id, session }, entry);
   const question = answerable(dialog) ? dialog.questions[0] : undefined;
-  const expired = permission && Date.now() >= permission.expires_at;
+  const closed = permission && (Date.now() >= permission.expires_at || permissionClosed(entry, permission.request));
   const tick = receiptTick(entry?.latest?.status);
   // A permission is approved on its card only when the card shows all of it
   // (T-1219): the command and at most its description. One with more fields
@@ -324,10 +324,10 @@ function NeedCard({ store, ticket, board, live }) {
       ? !wakeOnly && html`<p class="need-note"><${Icon} name="moon" size=${14} /><span>Answer this when your terminal is back.</span></p>`
       : permission
         ? html`<div class="need-actions" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
-            <button data-press="deny" type="button" class="btn" disabled=${off || expired}
+            <button data-press="deny" type="button" class="btn" disabled=${off || closed}
               onClick=${() => send({ op: "permission", request: permission.request, decision: "deny" })}>Deny</button>
             ${whole
-              ? html`<button data-press="allow" type="button" class="btn btn-attn" disabled=${off || expired}
+              ? html`<button data-press="allow" type="button" class="btn btn-attn" disabled=${off || closed}
                   onClick=${() => send({ op: "permission", request: permission.request, decision: "allow" })}>Approve once</button>`
               : html`<button data-press="review" type="button" class="btn btn-attn need-review" onClick=${() => store.select(ticket.id)}>Review to approve</button>`}
           </div>`

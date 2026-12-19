@@ -4,7 +4,7 @@ import { html, useEffect, useLayoutEffect, useRef, useState } from "./html.js";
 import { Icon } from "./icons.js";
 import { Markdown } from "./markdown.js";
 import { harnessName } from "./queue.js";
-import { answerBusy } from "./sessions.js";
+import { answerBusy, permissionClosed } from "./sessions.js";
 import { ANSWER_MAX_BYTES, ByteCount, answerLines, noteLimit, LineField, oneLine, overBytes } from "./fields.js";
 
 export const DIALOG_OMITTED = "This dialog is too large to show here. Use the ticket’s Terminal tab to answer.";
@@ -159,6 +159,7 @@ export function Attention({ store, ticket, entry, live }) {
   if (trust) return html`<${TrustCard} ticket=${ticket} trust=${trust} off=${off} send=${send} />`;
   if (permission) {
     const expired = Date.now() >= permission.expires_at;
+    const closed = off || expired || permissionClosed(entry, permission.request);
     return html`<section id="attention" class="attention" aria-label="Agent needs your answer" data-acts-on=${JSON.stringify(["permission", ticket.id, permission.request])}>
       <h3 class="attention-head"><${Icon} name="shield" size=${18} cls="attn-ink" /><span>Permission · ${permission.tool}</span>
         <${TimeLeft} at=${permission.expires_at} /></h3>
@@ -167,14 +168,13 @@ export function Attention({ store, ticket, entry, live }) {
         ? "This request expired here: answer it at your terminal."
         : "Here or at the terminal, whichever answers first wins."}</p>
       <div class="attention-actions">
-        <button data-press="deny" type="button" class="btn" disabled=${off || expired}
+        <button data-press="deny" type="button" class="btn" disabled=${closed}
           onClick=${() => send({ op: "permission", request: permission.request, decision: "deny" })}>Deny</button>
-        <button id="deny-why" type="button" class="link-press" disabled=${off || expired}
+        <button id="deny-why" type="button" class="link-press" disabled=${closed}
           onClick=${() => {
-            send({ op: "permission", request: permission.request, decision: "deny" });
-            store.sayWhy();
+            if (send({ op: "permission", request: permission.request, decision: "deny" })) store.sayWhy();
           }}>Deny and say why</button>
-        <button data-press="allow" type="button" class="btn btn-attn" disabled=${off || expired}
+        <button data-press="allow" type="button" class="btn btn-attn" disabled=${closed}
           onClick=${() => send({ op: "permission", request: permission.request, decision: "allow" })}>Approve once</button>
       </div>
     </section>`;

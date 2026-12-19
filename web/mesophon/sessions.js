@@ -15,6 +15,41 @@ export const answerBusy = (entry) =>
   !!entry?.answer?.waiting ||
   (!!entry?.receipt?.waiting && entry.receipt.status === "awaiting_delivery");
 
+// An omitted detail or a cached board says nothing about a replacement.
+// Trust uses the dialog wire. Permissions close independently, for both choices.
+function observeRequests(entry, agent) {
+  if (!entry) return;
+  const dialog = agent?.dialog?.request ?? agent?.trust?.request;
+  const permission = agent?.permission?.request;
+  if (dialog && entry.dialogAnswers && entry.dialogAnswers.request !== dialog) entry.dialogAnswers = undefined;
+  if (permission && entry.permissionAnswers && entry.permissionAnswers.request !== permission) entry.permissionAnswers = undefined;
+}
+
+export const permissionClosed = (entry, request) =>
+  !!request && entry?.permissionAnswers?.request === request && entry.permissionAnswers.confirmed.size > 0;
+
+// Compare the same normalized response that will go on the wire. Remember
+// each choice, so a different answer never reopens a confirmed one.
+export function nextAnswer(entry, body) {
+  const { op, request, decision, response } = body;
+  if (!request) return;
+  const slot = op === "permission" ? "permissionAnswers" : "dialogAnswers";
+  const choice = decision ?? JSON.stringify(response);
+  const answers = entry[slot]?.request === request ? entry[slot] :
+    { request, confirmed: new Set(), recent: new Map() };
+  if (op === "permission" && permissionClosed(entry, request)) return;
+  const now = Date.now();
+  for (const [key, stamp] of answers.recent)
+    if (stamp.until <= now) answers.recent.delete(key);
+  if (answers.confirmed.has(choice) || answers.recent.has(choice)) return;
+  return receipt => {
+    entry[slot] = answers;
+    answers.recent.set(choice, { incarnation: receipt.incarnation, until: now + 500 });
+    receipt.answers = answers;
+    receipt.choice = choice;
+  };
+}
+
 // A receipt's ticks: a clock while it is on its way, one when it went in and
 // nothing confirmed it, two when the far side said it arrived. A dialog's
 // keys are `input_sent` until the agent's own hook says `answered` (T-567).
@@ -125,19 +160,24 @@ export function dropPictures(entry) {
   if (entry) entry.pictures = [];
 }
 
+const sessionKey = (board, ticket) => JSON.stringify([board, ticket.id, ticket.agent?.session || null]);
+
 export class Sessions {
   constructor() {
     this.entries = new Map();
     this.targets = new Map();
   }
+  // A live replacement counts even when its card is off screen. Don't
+  // create draft entries for unseen tickets or change the active session.
+  observe(board, ticket) {
+    const agent = ticket?.agent;
+    if (agent?.dialog || agent?.trust || agent?.permission)
+      observeRequests(this.entries.get(sessionKey(board, ticket)), agent);
+  }
   get(board, ticket) {
     if (!ticket) return undefined;
     const target = JSON.stringify([board, ticket.id]);
-    const key = JSON.stringify([
-      board,
-      ticket.id,
-      ticket.agent?.session || null,
-    ]);
+    const key = sessionKey(board, ticket);
     if (!this.entries.has(key)) {
       const previous = this.entries.get(this.targets.get(target));
       const mask = maskedBy(previous);
@@ -193,7 +233,10 @@ export class Sessions {
   // Every receipt on its way, or with `incarnation` only those sent to that
   // connection (T-1618: one of a board's computers went away).
   lost(incarnation) {
-    for (const entry of this.entries.values())
+    for (const entry of this.entries.values()) {
+      for (const answers of [entry.dialogAnswers, entry.permissionAnswers])
+        for (const [choice, stamp] of answers?.recent || [])
+          if (!incarnation || stamp.incarnation === incarnation) answers.recent.delete(choice);
       for (const receipt of [entry.answer, entry.receipt])
         if (receipt?.waiting && (!incarnation || receipt.incarnation === incarnation)) {
           receipt.waiting = false;
@@ -207,6 +250,7 @@ export class Sessions {
           entry.delivery =
             "Delivery unknown. Check the agent before sending again.";
         }
+    }
   }
   retain(entry, text, session = entry.session) {
     if (!text) return;
@@ -233,8 +277,10 @@ export class Sessions {
       from: chat?.end ?? 0,
       wireText: wireText.replaceAll("\r\n", "\n").trim(),
     };
-    // An earlier prompt still on its way keeps its ghost (T-1476).
     const before = entry[slotOf(op)];
+    // A retry after loss can beat the original choice's status reply.
+    if (before?.answers && before.unresolved) (entry.earlierAnswers ||= []).push(before);
+    // An earlier prompt still on its way keeps its ghost (T-1476).
     if (slotOf(op) === "receipt" && ghostly(before) && !before.landed) (entry.ghosts ||= []).push(before);
     entry[slotOf(op)] = entry.latest = receipt;
     entry.delivery = "Sending…";
@@ -243,12 +289,18 @@ export class Sessions {
   // receipt that is not the latest changes quietly: the line keeps saying
   // what was sent last.
   reply(entry, reply, id = entry?.latest?.id, incarnation, pin) {
-    const receipt = [entry?.receipt, entry?.answer, ...(entry?.ghosts || [])].find(
+    const receipt = [entry?.receipt, entry?.answer, ...(entry?.earlierAnswers || []), ...(entry?.ghosts || [])].find(
       r => r && r.id === id && (incarnation === undefined || r.incarnation === incarnation) &&
         (!pin || !r.host || (r.host === pin.board && r.grant === pin.grant)),
     );
     if (!receipt || receipt.taken) return false;
     const status = reply.result === "rejected" ? "rejected" : reply.status;
+    if (receipt.answers && status === (receipt.op === "permission" ? "decision_sent" : "answered"))
+      receipt.answers.confirmed.add(receipt.choice);
+    if (receipt.answers && receipt !== entry.answer) {
+      if (status !== "awaiting_delivery") entry.earlierAnswers = entry.earlierAnswers.filter(r => r !== receipt);
+      return true;
+    }
     const prompt = receipt.op === "prompt" || receipt.op === "send_now";
     // A submitted prompt has just one remaining delivery transition: its
     // own confirmed drop before its row lands. Status can also miss the

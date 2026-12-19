@@ -65949,3 +65949,20 @@ composer releases the live ID. An untouched local take-back still retries
 the uncertain live send under its original ID.
 
 **T-1950 slice 2 review 2.** A sleeping primary hid a reconnecting peer until its snapshot arrived, leaving stale IDs for the next tap. `receipts()` now checks each connection at peer readiness and retires unlinked peers’ IDs only once the roster is known, preserving them during a board switch.
+
+## Phone answers, Send and Stop (T-1950, slice 3, 2026-12-19)
+
+Remembering only the last choice would allow Yes again after a confirmed No.
+Each session now remembers every confirmed response to the current dialog
+or trust request. A late status can confirm a previous choice without
+replacing the newer receipt. A permission's `decision_sent` closes both
+decisions in Inbox and Chat. Only a denial that went out opens the composer.
+Cached boards and omitted detail can hide a request. Only a different,
+nonempty request on a live board or matching detail clears its confirmations.
+
+An unconfirmed answer can go again at 500 ms, or immediately after loss.
+Send keeps its 500 ms guard through loss, including keyboard and mail, until
+an edit. Applying it to the separate Resume button swallowed a deliberate
+resume after refusal in `sendOnceFlow`. Resume now identifies that action.
+Stop sends one Escape while pending or within 500 ms, even if the conversation
+line disappeared. A later Stop gets a fresh operation.

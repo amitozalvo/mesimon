@@ -156,7 +156,7 @@ function StoppedLine({ store, ticket }) {
     <div class="stopped-actions">
       <button id="resume-agent" data-press="resume" type="button" class=${loggedOut(agent) ? "btn" : "btn btn-pri"}
         disabled=${!store.canResume || waiting || !!entry?.sending || !!maskedBy(entry) || entry?.reading > 0}
-        onClick=${() => (entry?.draft.trim() ? store.submitPrompt() : store.resumeAgent(ticket.id, "", entry?.tier || ""))}><${Icon} name="play" size=${15} /><span>Resume</span></button>
+        onClick=${() => (entry?.draft.trim() ? store.submitPrompt(undefined, { resume: true }) : store.resumeAgent(ticket.id, "", entry?.tier || ""))}><${Icon} name="play" size=${15} /><span>Resume</span></button>
       <button id="fresh-agent" data-press="fresh" type="button" class="btn" disabled=${!store.canStart || waiting}
         onClick=${() => store.openStart(ticket.id)}>Start fresh</button>
     </div>

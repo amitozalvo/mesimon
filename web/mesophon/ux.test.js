@@ -3848,6 +3848,8 @@ async function sendOnceFlow(browser, engine, size, viewport) {
       assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.keys.length, fixture.starts.length,
         fixture.resumes.length, fixture.deposits.length]), [1, 0, 0, 0, 0]);
       if (mode === "drop") {
+        await box.press("Control+Enter");
+        assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.deposits.length]), [1, 0]);
         await box.fill("Fresh away mail");
         await send.click();
         await until(page, () => fixture.deposits.length > 0);
@@ -3858,6 +3860,9 @@ async function sendOnceFlow(browser, engine, size, viewport) {
         await page.waitForTimeout(510);
         await page.locator("#stop").click();
         assert.equal(await page.evaluate(() => fixture.keys[0].key), "escape");
+        await page.locator("#stop").press("Enter");
+        assert.equal(await page.evaluate(() => fixture.keys.length), 1);
+        await page.waitForTimeout(510); // A deliberate second Stop, immediately after keyboard Send.
         await box.fill("By keyboard");
         await box.press("Control+Enter");
         await release("submitted");
@@ -3866,6 +3871,20 @@ async function sendOnceFlow(browser, engine, size, viewport) {
       }
     });
   }
+
+  await check("keyboard drop", async ({ page, box, send }) => {
+    await box.fill("Send once by keyboard");
+    await box.press("Control+Enter");
+    await until(page, () => fixture.prompts.length === 1);
+    await page.evaluate(() => { fixture.refuse = true; fixture.channel().close(); });
+    await until(page, () => document.querySelector("#prompt").value === "Send once by keyboard");
+    await send.click();
+    assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
+    await page.waitForTimeout(510);
+    await box.press("Control+Enter");
+    await until(page, () => fixture.deposits.length === 1);
+    assert.equal(await page.evaluate(() => fixture.deposits[0].text), "Send once by keyboard");
+  });
 
   await check("queue", async ({ page, box, write, release, shot }) => {
     await page.locator("#prompt-mode").selectOption("queue");
@@ -6204,14 +6223,19 @@ async function batchFlow(browser, engineName, size, viewport) {
     assert.equal((await receipt()).ticks, 1);
     assert.equal(await pick("checkbox", "Basil").getAttribute("aria-checked"), "true");
     await page.evaluate(() => { fixture.dialogReply = { result: "delivery", status: "unknown", reason: "answer_differs" }; });
+    await page.waitForTimeout(510);
     await button("Submit answers").click();
     await until(page, () => document.querySelector("#delivery").textContent.includes("Could not answer"));
     assert.match((await receipt()).text, /the terminal's answers differ from yours, so it was not submitted · try again, or answer at your terminal/);
     assert(await button("Submit answers").isEnabled());
     await page.evaluate(() => { fixture.dialogReply = { result: "delivery", status: "answered" }; });
+    await page.waitForTimeout(510);
     await button("Submit answers").click();
     await until(page, () => document.querySelector("#delivery").textContent.includes("Answers submitted."));
     assert.equal((await receipt()).ticks, 2);
+    await page.waitForTimeout(510);
+    await button("Submit answers").press("Enter");
+    assert.equal(await page.evaluate(() => fixture.requests.filter(r => r.op === "dialog").length), 3);
     // Words in place of the ticks: the ticks step aside and the words go.
     await page.evaluate(() => { fixture.dialogReply = undefined; });
     await attention.locator('[data-question="1"] input').fill("Pineapple");
@@ -6838,6 +6862,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
     };
     const esc = { ...pane, session: "s1", key: "escape" };
     assert.deepEqual(await heldStop("s1", "Checking"), [esc], "starting to working keeps Stop");
+    await page.waitForTimeout(510);
     assert.deepEqual(await heldStop("s1", "Testing"), [esc, esc], "a new step keeps Stop");
     assert.deepEqual(await heldStop("s2", "Building"), [esc, esc], "a replacement must not inherit Stop");
     if (phone) assert.equal(await page.locator("#prompt").inputValue(), "Keep");
@@ -8138,7 +8163,7 @@ async function tapWalk(browser, engine, size, viewport) {
     fixture.permission = (id, review) => ({
       id, key: "T-" + id, title: "Ticket " + id, column: "IN PROGRESS",
       agent: { session: "s-" + id, provider: "claude", state: "needs attention", promptable: true,
-        permission: { request: "req-" + id, tool: "Bash", input: { command: "echo OK", ...(review && { foo: "bar" }) },
+        permission: { request: fixture.walk + "-" + id, tool: "Bash", input: { command: "echo OK", ...(review && { foo: "bar" }) },
           expires_at: Date.now() + 600000 } },
     });
     fixture.crash = id => ({
@@ -8188,12 +8213,13 @@ async function tapWalk(browser, engine, size, viewport) {
     try {
       if (phone && await page.locator("#back").isVisible()) await page.locator("#back").click();
       if (await page.locator("#shell").getAttribute("data-mode") !== "agents") await pressMode(page, "agents");
-      await page.evaluate(() => {
+      await page.evaluate(name => {
+        fixture.walk = name; // A fresh request per walk, stable across its snapshots.
         fixture.holdResume = false;
         fixture.requests.length = fixture.resumes.length = 0;
         fixture.tickets = [];
         fixture.update();
-      });
+      }, name);
       await page.waitForTimeout(510);
       await fn();
     } catch (e) {
@@ -8226,6 +8252,58 @@ async function tapWalk(browser, engine, size, viewport) {
         await page.locator("#find-sent").click();
         assert.equal(await page.locator("#shell").getAttribute("data-mode"), "sent");
       }
+    });
+    await check("Inbox approval closes Chat", async () => {
+      await show("P");
+      await allow("P").click();
+      await page.waitForTimeout(570);
+      assert(await allow("P").isDisabled());
+      assert(await row("P").getByText("Deny", { exact: true }).isDisabled());
+      await row("P").locator(".need-open").press("Enter");
+      const why = page.locator("#deny-why");
+      await why.waitFor();
+      assert.equal(await page.locator("#attention .attention-actions button:disabled").count(), 3);
+      await why.evaluate(button => button.click());
+      assert.deepEqual(await writes(), [["P","allow"]]);
+      assert.notEqual(await page.locator("#prompt").getAttribute("placeholder"), "Say what to do differently…");
+      assert.equal(await page.evaluate(() => document.activeElement?.id === "prompt"), false);
+      await page.evaluate(() => {
+        fixture.tickets[0].agent.permission.request = "another";
+        fixture.update();
+      });
+      await why.click();
+      assert.deepEqual(await writes(), [["P","allow"],["P","deny"]]);
+      await until(page, () => document.activeElement?.id === "prompt");
+    });
+    await check("confirmed choices and reconnect retry", async () => {
+      await page.evaluate(() => {
+        const t = fixture.permission("Q");
+        delete t.agent.permission;
+        t.agent.dialog = { request:"yes-no", kind:"questions", questions:[{question:"Pick?", options:[{label:"Yes"},{label:"No"}]}] };
+        fixture.dialogReply = { result:"delivery", status:"answered" };
+        fixture.tickets = [t];
+        fixture.update();
+      });
+      const yes = row("Q").getByRole("button", { name:"Yes" });
+      await yes.click();
+      await page.waitForTimeout(570);
+      await row("Q").getByRole("button", { name:"No" }).click();
+      await page.waitForTimeout(570);
+      await yes.press("Enter");
+      assert.deepEqual(await writes(), [["Q",0],["Q",1]]);
+      await page.evaluate(() => {
+        fixture.tickets[0].agent.dialog.request = "again";
+        fixture.dialogReply = { result:"delivery", status:"input_sent" };
+        fixture.update();
+      });
+      await frame();
+      await yes.click();
+      await until(page, () => document.querySelector(".need-delivery")?.textContent.includes("not confirmed"));
+      await page.evaluate(() => fixture.channel().close());
+      await until(page, () => fixture.store.live);
+      await yes.press("Enter");
+      assert.deepEqual(await writes(), [["Q",0],["Q",1],["Q",0],["Q",0]]);
+      await page.evaluate(() => fixture.dialogReply = undefined);
     });
     await check("stable press during a late removal", async () => {
       await show("GH");
@@ -10026,8 +10104,14 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert.equal((await receiptLine()).ticks, 0);
     assert(await attention("Blue").isEnabled());
     await page.evaluate(() => { fixture.dialogReply = { result: "delivery", status: "answered" }; });
+    const blues = () => page.evaluate(() => fixture.requests.filter(r => r.op === "dialog" &&
+      r.request === "question-1" && r.response.index === 0).length);
+    await attention("Blue").click();
+    assert.equal(await blues(), 1, "under 500 ms, keep the failed receipt");
+    await page.waitForTimeout(510);
     await attention("Blue").click();
     await until(page, () => document.querySelector("#delivery").textContent.includes("Answered “Blue”."));
+    assert.equal(await blues(), 2);
     assert.equal((await receiptLine()).ticks, 2);
     await page.evaluate(() => { fixture.dialogReply = undefined; });
     await page.locator("#attention input").fill("Purple");
@@ -10086,6 +10170,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     await page.evaluate(() => {
       fixture.tickets[0].agent.dialog = undefined;
       fixture.tickets[0].agent.trust = { request: "trust-1", folder: "/Users/me/code/app" };
+      fixture.dialogReply = { result: "delivery", status: "answered" };
       fixture.update();
     });
     await until(page, () => document.querySelector("#attention").textContent.includes("Trust this folder"));
@@ -10096,7 +10181,15 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert.deepEqual(
       await page.evaluate(() => { const r = fixture.requests.filter((r) => r.op === "dialog").at(-1); return [r.request, r.response]; }),
       ["trust-1", { answer: "accept" }]);
+    await page.waitForTimeout(510);
+    await attention("Yes, I trust this folder").click();
+    assert.equal(await page.evaluate(() => fixture.requests.filter(r => r.request === "trust-1").length), 1);
+    await page.evaluate(() => { fixture.tickets[0].agent.trust.request = "trust-2"; fixture.update(); });
+    await until(page, () => document.querySelector("#attention").dataset.actsOn.includes("trust-2"));
+    await attention("Yes, I trust this folder").press("Enter");
+    assert.deepEqual(await lastReview(), ["trust-2", { answer: "accept" }]);
     await page.evaluate(() => {
+      fixture.dialogReply = undefined;
       fixture.tickets[0].agent.trust = undefined;
       fixture.tickets[0].agent.startup_notice = "agy asks you to sign in ∙ open its pane";
       fixture.update();
