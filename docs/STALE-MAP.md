@@ -65947,3 +65947,5 @@ the result. Reusing its ID for a fresh steer then conflicts with the queued
 body. Deposit, dismissal of an unknown letter or typing into the cleared
 composer releases the live ID. An untouched local take-back still retries
 the uncertain live send under its original ID.
+
+**T-1950 slice 2 review 2.** A sleeping primary hid a reconnecting peer until its snapshot arrived, leaving stale IDs for the next tap. `receipts()` now checks each connection at peer readiness and retires unlinked peers’ IDs only once the roster is known, preserving them during a board switch.

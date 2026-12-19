@@ -1014,7 +1014,6 @@ export class Store {
     }
     // A ticket sent before a drop or a reload: ask what became of it, once.
     // A restarted host kept no receipt, so its answer is unknown.
-    if (!c?.online) return;
     // Each asked of the computer it went to (T-1618), once that one is awake.
     const follow = (items, context, settle) => {
       for (const item of items) {
@@ -1042,7 +1041,7 @@ export class Store {
       if (write.board !== board) continue;
       const { host, operation, command } = write;
       const at = this.cluster.host(host)?.conn || (host === board ? this.base : undefined);
-      if (this.goneHost(host) || (at?.online && (at.incarnation !== write.incarnation ||
+      if (this.goneHost(host) || (!at && this.peersKnown(board)) || (at?.online && (at.incarnation !== write.incarnation ||
           (at.entry?.pin ?? this.pinOf(host))?.grant !== write.grant))) {
         this.operations.delete(slot);
         continue;

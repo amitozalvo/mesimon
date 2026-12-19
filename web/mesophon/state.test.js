@@ -9799,6 +9799,96 @@ test("lost write: an asleep peer keeps its Tell until it reconnects or is remove
   assert.equal(store.operations.size, 0);
 });
 
+function lostPeerTell(t) {
+  const { store, base, b } = seat(t);
+  base.stop();
+  const tap = () => {
+    store.tellAgent("u2", "n");
+    const request = b.pending.get(b.next - 1);
+    assert.equal(request.body.op, "tell_agent");
+    assert.ok(request.operation);
+    return request.operation;
+  };
+  const first = tap();
+  const command = b.next - 1;
+  b.pending.clear();
+  b.stop();
+  store.receipts();
+  assert.equal(store.operations.size, 1, "an asleep Studio keeps its unanswered Tell");
+  return { store, b, first, command, tap };
+}
+
+for (const restart of [false, true]) {
+  test(`lost peer write: with the primary asleep, Studio ${restart ? "restarts" : "reconnects"} before the next tap`, t => {
+    const { store, b, first, command, tap } = lostPeerTell(t);
+    const key = HEX("c");
+    if (restart) b.incarnation = "restarted-studio";
+    b.online = true;
+    store.onPeerReady(key);
+    store.onReply(boardOf([card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+      undefined, undefined, key);
+    assert.equal(store.live, true);
+    const polls = [...b.pending].filter(([, p]) => p.body.op === "status");
+    assert.equal(polls.length, restart ? 0 : 1);
+    if (!restart) {
+      const [[id, poll]] = polls;
+      assert.equal(poll.body.command, command);
+      assert.equal(store.operations.size, 1, "keep the ID until Studio answers");
+      b.pending.delete(id);
+      store.onReply({ result: "delivery", status: "submitted" }, poll, id, key);
+    }
+    assert.equal(store.operations.size, 0);
+    assert.notEqual(tap(), first);
+  });
+}
+
+test("lost peer write: forgetting Studio while the primary sleeps retires its Tell", t => {
+  const { store } = lostPeerTell(t);
+  store.forgetPeer(HEX("c"));
+  store.receipts();
+  assert.equal(store.operations.size, 0);
+});
+
+test("lost peer write: a known roster can unlink Studio without revoking it", async t => {
+  const { store, b } = seat(t);
+  await settled();
+  store.tellAgent("u2", "n");
+  b.pending.clear();
+  b.stop();
+  store.receipts();
+  assert.equal(store.operations.size, 1, "still listed but asleep");
+  store.onReply(boardOf([], { team_board: HEX("7"), host_device: HEX("a") }));
+  assert.equal(store.peersKnown(), true);
+  assert.equal(store.cluster.host(HEX("c")), undefined);
+  assert.equal(store.goneHost(HEX("c")), false);
+  store.receipts();
+  assert.equal(store.operations.size, 0);
+});
+
+test("lost peer write: switching back keeps Studio's Tell while readPeers is pending", async t => {
+  const { store, entry } = seat(t);
+  await settled();
+  store.tellAgent("u2", "n");
+  const [write] = store.operations.values();
+  t.mock.method(store, "detail", () => {});
+  store.storage.readBoard = async () => undefined;
+  store.identity.boards.push({ pin: { board: "other" }, title: "Other" });
+  store.switchBoard("other");
+  store.receipts();
+  const gate = Promise.withResolvers();
+  store.storage.readPeers = () => gate.promise;
+  store.switchBoard(entry.pin.board);
+  assert.equal(store.peersKnown(), false);
+  assert.equal(store.cluster.host(HEX("c")), undefined);
+  store.receipts();
+  assert.deepEqual([...store.operations.values()], [write]);
+  gate.resolve({ peers: [studioKept] });
+  await settled();
+  assert.ok(store.cluster.host(HEX("c")));
+  store.receipts();
+  assert.deepEqual([...store.operations.values()], [write]);
+});
+
 for (const event of ["deposited", "dismissed", "edited", "local take-back"]) {
   test(`lost write: steer to mail, ${event}, then continue live`, t => {
     const { store, base, last, entry, lost, target } = phoneWrites(t);
