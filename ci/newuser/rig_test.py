@@ -324,5 +324,229 @@ class SignIn(unittest.TestCase):
         self.assertEqual(second["leaks_left"], 0)
 
 
+FAKE2 = {   # the same account later, its access token rotated
+    "claude": {**FAKE["claude"], "accessToken": "sk-ant-oat01-SECONDACCESSsecondaccess0000"},
+    "codex": FAKE["codex"],
+}
+EMAIL = "owner@example.invalid"           # the Claude account's email (its profile)
+CODEX_EMAIL = "walker-owner@example.invalid"
+
+
+class Hold(SignIn):
+    """The security review's points (2026-12-20): each test fails with its fix reverted."""
+
+    def setUp(self):
+        super().setUp()
+        (self.tmp / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": EMAIL}}))
+        self.run.state.update({"size": [60, 6], "env": {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}})
+        self.run.save()
+
+    def secrets(self):
+        token = FAKE["claude"]["accessToken"]
+        return [EMAIL, CODEX_EMAIL, token, token[:rig.FRAGMENT], FAKE["codex"]["tokens"]["access_token"]]
+
+    def assert_clean(self, *blobs):
+        for blob in blobs:
+            text = blob if isinstance(blob, str) else blob.decode(errors="replace")
+            for s in self.secrets():
+                self.assertNotIn(s, text)
+
+    def run_dir_bytes(self):
+        return b"".join(f.read_bytes() for f in self.run.dir.rglob("*") if f.is_file() and not f.is_symlink())
+
+    # 1. redacted before capture ------------------------------------------------
+    def test_a_screen_is_redacted_before_anything_is_written_or_drawn(self):
+        rig.signin(self.run)
+        token = FAKE["claude"]["accessToken"]
+        rows = [
+            f" Logged in as \x1b[1mowner@exa\x1b[0mmple.invalid",      # colour codes inside the email
+            " token " + token[:20],                                     # a token wrapped over two rows
+            token[20:] + " end",
+            " cut short: " + token[:18] + "…",                          # truncated on screen
+            " codex: " + CODEX_EMAIL,
+            "",
+        ]
+        self.run.capture = lambda colour=False: "\n".join(rows if colour else [rig.ESC.sub("", r) for r in rows])
+        self.run.pane = lambda fmt: "0 0 0"
+        drawn = []
+        real = rig.render_png
+
+        def spy(lines, *a, **kw):
+            drawn.append("".join(rig.ansi_to_html(lines)))
+            return real(lines, *a, **kw)
+        rig.render_png = spy
+        try:
+            text, rec = self.run.screen(quiet=0.0, timeout=1.0)
+        finally:
+            rig.render_png = real
+        self.assertIn("<account email>", text)
+        self.assertEqual(len(drawn), 1)
+        self.assert_clean(text, drawn[0], self.run_dir_bytes())      # .txt .ansi run.jsonl screen.html
+        self.assertEqual(len(text.splitlines()[0]), len(rig.ESC.sub("", rows[0])))  # geometry kept
+        if rec["png"]:
+            self.assertTrue((self.run.dir / rec["png"]).exists())
+            import html as h
+            page = h.unescape(re.sub(r"<[^>]+>", "", (self.run.dir / ".chrome" / "screen.html").read_text()))
+            self.assertIn("<account email>", page)                     # the PNG's own page, as drawn
+            self.assert_clean(page)
+
+    def test_shell_output_and_notes_are_redacted(self):
+        rig.signin(self.run)
+        secret_file = self.home / "found.txt"
+        secret_file.write_text(f"email {EMAIL}\ntoken {FAKE['claude']['accessToken']}\n")
+        out, code = self.run.shell(f"cat {secret_file}", timeout=30)
+        self.assertEqual(code, 0)
+        self.run.log({"cmd": "note", "text": f"I saw {EMAIL} and {FAKE['codex']['tokens']['access_token']}"})
+        self.assertIn("<account email>", out)
+        self.assert_clean(out, self.run_dir_bytes())
+
+    # 2. every copied value is tracked ------------------------------------------
+    def test_a_repeated_signin_is_still_caught_at_stop(self):
+        rig.signin(self.run)
+        rig.person_signins = lambda: FAKE2
+        rig.signin(self.run)                     # a second signin, after the token rotated
+        stray = self.home / "old.log"
+        stray.write_text("first copy " + FAKE["claude"]["accessToken"])
+        report = rig.scrub(self.run, signins=FAKE2)
+        self.assertFalse(stray.exists())
+        self.assertIn(str(stray), report["scrubbed"])
+        self.assertEqual(report["leaks_left"], 0)
+        self.assertFalse((self.home / rig.INVENTORY).exists())
+
+    def test_a_signin_interrupted_partway_is_still_caught_at_stop(self):
+        real = rig.write_private
+
+        def dies_at_codex(run, path, data):
+            if str(path).endswith(rig.CODEX_FILE):
+                raise KeyboardInterrupt
+            return real(run, path, data)
+        rig.write_private = dies_at_codex
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                rig.signin(self.run)
+        finally:
+            rig.write_private = real
+        self.assertTrue((self.home / rig.CLAUDE_FILE).exists())
+        stray = self.home / "half.log"
+        stray.write_text("codex " + FAKE["codex"]["tokens"]["access_token"])
+        report = rig.scrub(self.run, signins={})     # the person signed out meanwhile
+        self.assertFalse((self.home / rig.CLAUDE_FILE).exists())
+        self.assertFalse(stray.exists())
+        self.assertEqual(report["leaks_left"], 0)
+
+    # 3. the container is confirmed gone ----------------------------------------
+    def linux_run(self):
+        self.run.state.update({"variant": "linux", "container": "mesimon-newuser-test", "id": "test"})
+        self.run.save()
+        rig.add_to_inventory(self.run, [("token", FAKE["claude"]["accessToken"])],
+                             ["/home/stranger/.claude/.credentials.json"])
+
+    def runner(self, rm_works):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            done = lambda code, out="", err="": subprocess.CompletedProcess(cmd, code, out, err)
+            if cmd[:3] == ["docker", "inspect", "-f"] and "Labels" in cmd[3]:
+                return done(0, "test\n") if not calls_removed(calls) else done(1, "", "Error: No such object")
+            if cmd[:2] == ["docker", "rm"]:
+                return done(0) if rm_works else done(1, "", "Error response from daemon: device busy")
+            if cmd[:3] == ["docker", "inspect", "-f"]:
+                return done(1, "", "Error: No such object: x") if rm_works else done(0, "abc\n")
+            return done(1)                        # tmux: no server
+        calls_removed = lambda calls: False
+        return run, calls
+
+    def test_a_failed_docker_rm_is_reported_incomplete_and_keeps_the_retry(self):
+        self.linux_run()
+        runner, calls = self.runner(rm_works=False)
+        report = rig.stop_run(self.run, runner=runner, signins={})
+        self.assertIn(["docker", "rm", "-f", "mesimon-newuser-test"], calls)
+        self.assertFalse(report["container_gone"])
+        self.assertIn("cleanup_incomplete", report)
+        self.assertNotIn("removed_with_container", report["signin"])
+        self.assertEqual(report["signin"]["still_in_container"], ["/home/stranger/.claude/.credentials.json"])
+        self.assertTrue((self.home / rig.INVENTORY).exists())        # what a retry needs
+        self.assertEqual(rig.Run(self.run.dir).state["container"], "mesimon-newuser-test")
+        # The retry, with docker working again, finishes it.
+        runner, _ = self.runner(rm_works=True)
+        report = rig.stop_run(self.run, runner=runner, signins={})
+        self.assertTrue(report["container_gone"])
+        self.assertNotIn("cleanup_incomplete", report)
+        self.assertEqual(report["signin"]["removed_with_container"], ["/home/stranger/.claude/.credentials.json"])
+        self.assertFalse((self.home / rig.INVENTORY).exists())
+
+    # 4. containment ------------------------------------------------------------
+    def test_nothing_outside_the_run_is_written_or_deleted_even_through_a_link(self):
+        outside = Path(tempfile.mkdtemp(prefix="nu-outside-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        victim = outside / "victim.json"
+        victim.write_text("keep me " + FAKE["claude"]["accessToken"])
+        (outside / "codex").mkdir()
+        (self.home / ".codex").symlink_to(outside / "codex")            # a write through a linked folder
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "linked.log").symlink_to(victim)        # a scan through a linked file
+        rec = rig.signin(self.run)
+        self.assertEqual(rec["refused"], [str(self.home / rig.CODEX_FILE)])
+        self.assertFalse((outside / "codex" / "auth.json").exists())
+        self.run.state["signin"]["files"].append(str(victim))           # a listed path outside
+        self.run.save()
+        rig.add_to_inventory(self.run, [], [str(victim), str(self.home / ".claude" / ".." / ".." / ".." /
+                                                              outside.name / "victim.json")])
+        report = rig.scrub(self.run, signins=FAKE)
+        self.assertEqual(victim.read_text(), "keep me " + FAKE["claude"]["accessToken"])
+        self.assertIn(str(victim), report["refused"])
+        self.assertTrue((outside / "codex").is_dir())
+        with self.assertRaises(rig.Refused):
+            rig.write_private(self.run, self.home / ".claude" / "linked.log", {"x": 1})
+        self.assertEqual(victim.read_text(), "keep me " + FAKE["claude"]["accessToken"])
+
+    # 5. atomic run state --------------------------------------------------------
+    def test_the_run_state_is_never_seen_half_written(self):
+        import threading
+        self.run.state["blob"] = "x" * (4 << 20)
+        self.run.save()
+        done, bad = threading.Event(), []
+
+        def writer():
+            for i in range(25):
+                self.run.state["n"] = i
+                self.run.save()
+            done.set()
+        th = threading.Thread(target=writer)
+        th.start()
+        while not done.is_set():
+            try:
+                json.loads(self.run.state_file.read_text())
+            except ValueError:
+                bad.append(1)
+        th.join()
+        self.assertEqual(bad, [])
+
+    # 6. the scan's limits -------------------------------------------------------
+    def test_a_large_file_and_the_email_are_not_skipped(self):
+        rig.signin(self.run)
+        big = self.home / "big.bin"
+        with open(big, "wb") as f:
+            f.truncate(rig.BIG_FILE + (1 << 20))
+            f.seek(rig.BIG_FILE + 100)
+            f.write(EMAIL.encode())
+        notes = self.home / "notes.txt"
+        notes.write_text(f"mail me at {EMAIL}\n")
+        real = rig.redact_file
+        rig.redact_file = lambda run, f, emails: False             # the email left where it is
+        try:
+            kept = rig.scrub(self.run, signins=FAKE, keep_inventory=True)
+        finally:
+            rig.redact_file = real
+        self.assertEqual(kept["leaks_left"], 1)                    # the scan sees the email
+        self.assertIn(str(big), kept["deleted_large"])
+        self.assertFalse(big.exists())
+        report = rig.scrub(self.run, signins=FAKE)
+        self.assertIn(str(notes), report["redacted"])
+        self.assertEqual(notes.read_text(), "mail me at <account email>\n")
+        self.assertEqual(report["leaks_left"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

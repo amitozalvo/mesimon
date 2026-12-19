@@ -71,7 +71,9 @@ score it: the ticket page shows that session as `FAILED`, and `enter` resumes it
 session asks for a second `enter` to acknowledge its cleanup). The agent's own first-run
 screens after that (theme, trust) are part of the walk again. If `signin` says there is no
 sign-in for a tool on this machine, stop there with `rig fail --kind stuck`. Never look for,
-read or copy credentials yourself; `rig stop` deletes the copies.
+read or copy credentials yourself; `rig stop` deletes the copies. From `signin` on, the rig
+masks the owner's account email and tokens in everything it shows and saves: `<account email>`,
+`<redacted>` or `###` on a screen is the rig's mask, not mesimon's text, so do not score it.
 
 ## Scoring, in run.jsonl
 

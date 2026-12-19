@@ -389,7 +389,12 @@ class Run:
         return run
 
     def save(self):
-        self.state_file.write_text(json.dumps(self.state, indent=2) + "\n")
+        # Atomic: a kill mid-write must not lose what stop needs.
+        atomic_write(self.state_file, json.dumps(self.state, indent=2) + "\n", 0o644)
+
+    def redactor(self):
+        """Every value signin copied this run, from the inventory in its HOME."""
+        return Redactor(load_inventory(self)["values"]) if self.state.get("home") else Redactor([])
 
     @property
     def home(self):
@@ -405,7 +410,7 @@ class Run:
         return self.state["step"]
 
     def log(self, record):
-        record = {"step": self.next_step(), "time": now_iso(), **record}
+        record = {"step": self.next_step(), "time": now_iso(), **self.redactor().obj(record)}
         with open(self.dir / "run.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         return record
@@ -446,13 +451,14 @@ class Run:
 
     def screen(self, quiet=1.0, timeout=30.0, until=None, label="screen"):
         cols, rows = self.state["size"]
-        text, settled = wait_stable(self.capture, quiet=quiet, timeout=timeout,
+        _, settled = wait_stable(self.capture, quiet=quiet, timeout=timeout,
                                    until=re.compile(until) if until else None)
         ansi = self.capture(colour=True)
         cur = self.pane("#{cursor_x} #{cursor_y} #{cursor_flag}").split()
         cursor = (int(cur[0]), int(cur[1])) if len(cur) == 3 and cur[2] == "1" else None
-        text_lines = (text.split("\n") + [""] * rows)[:rows]
-        ansi_lines = (ansi.split("\n") + [""] * rows)[:rows]
+        # Redacted before anything is printed or written: the text, the ANSI,
+        # the HTML and so the PNG all come from the masked cells.
+        ansi_lines, text_lines = self.redactor().rows((ansi.split("\n") + [""] * rows)[:rows])
         step = self.state.get("step", 0) + 1
         files = self.shot(step, label, text_lines, ansi_lines, cursor)
         rec = self.log({"cmd": "screen", "settled": settled, "until": until, **files})
@@ -516,12 +522,13 @@ class Run:
             self.save()
         out = re.sub(r"^__RIG_CWD=.*\n?", "", out, flags=re.M)
         prompt = "stranger$ " if self.linux else "% "
-        lines = [prompt + command] + out.rstrip("\n").split("\n")
+        # Shell output may carry its own SGR; the PNG reads it and drops other
+        # escapes. Redacted before it is printed, written or drawn.
+        ansi_lines, text_lines = self.redactor().rows([prompt + command] + out.rstrip("\n").split("\n"))
         step = self.state.get("step", 0) + 1
-        # Shell output may carry its own SGR; the PNG reads it and drops other escapes.
-        files = self.shot(step, "shell", [ESC.sub("", l) for l in lines], lines)
+        files = self.shot(step, "shell", text_lines, ansi_lines)
         self.log({"cmd": "shell", "command": command, "exit": code, "cwd": self.state.get("cwd"), **files})
-        return out, code
+        return "\n".join(text_lines[1:]), code
 
 
 # --- start ----------------------------------------------------------------------
@@ -715,13 +722,27 @@ def make_repo(run, variant):
 # met and scored a login screen (the person's choice, 2026-12-19), and deleted
 # by stop. Only what an agent needs to work: no refresh token, so the copy can
 # never refresh and so never rotate (and invalidate) the person's own sign-in;
-# an expired copy shows the login screen again. Nothing here prints, logs or
-# saves a secret: records name files and counts, never values.
+# an expired copy shows the login screen again.
+#
+# Every value copied (the tokens and the account email) is listed, before any
+# copy is written, in an inventory inside the throwaway HOME. From then on
+# every screen, shell output and run.jsonl record is redacted against the whole
+# inventory before it is printed or written, so a PNG never holds one; stop
+# scans the run against it and deletes it last. Every write or delete here is
+# checked to stay inside the run directory or the throwaway HOME.
 
 CLAUDE_SERVICE = "Claude Code-credentials"
 CLAUDE_FILE = ".claude/.credentials.json"   # Claude Code's store where it has no keychain
 CODEX_FILE = ".codex/auth.json"
+INVENTORY = ".rig-signin/inventory.json"
 MIN_TOKEN = 16
+FRAGMENT = 16             # any 16 characters of a copied value are redacted on a screen
+BIG_FILE = 64 << 20       # scanned in chunks; deleted, and said, if it holds a value
+MARKS = {"token": "<redacted>", "email": "<account email>"}
+
+
+class Refused(Exception):
+    """A write or delete that would leave the run directory and the throwaway HOME."""
 
 
 def person_home():
@@ -758,25 +779,28 @@ def person_signins():
 
 
 def secret_strings(signins):
-    """Every token-like value in the sign-ins: what must never be found in a run."""
+    """Every token in the sign-ins, refresh tokens included: never to be found in a run."""
     out = set()
-
-    def walk(v):
-        if isinstance(v, dict):
-            for x in v.values():
-                walk(x)
-        elif isinstance(v, list):
-            for x in v:
-                walk(x)
-        elif isinstance(v, str) and len(v) >= MIN_TOKEN and not re.fullmatch(r"[0-9a-f-]{36}", v):
-            out.add(v)
     for key, value in signins.items():
         if key == "claude":
-            walk({k: value.get(k) for k in ("accessToken", "refreshToken")})
+            vals = [value.get("accessToken"), value.get("refreshToken")]
         elif key == "codex":
-            walk({"tokens": {k: value.get("tokens", {}).get(k) for k in ("access_token", "refresh_token", "id_token")},
-                  "key": value.get("OPENAI_API_KEY")})
+            t = value.get("tokens") or {}
+            vals = [t.get("access_token"), t.get("refresh_token"), t.get("id_token"), value.get("OPENAI_API_KEY")]
+        else:
+            vals = []
+        out |= {v for v in vals if isinstance(v, str) and len(v) >= MIN_TOKEN}
     return out
+
+
+def copied_tokens(tool, data):
+    """The token values a copy written for `tool` holds."""
+    if tool == "claude":
+        vals = [data["claudeAiOauth"].get("accessToken")]
+    else:
+        t = data.get("tokens") or {}
+        vals = [t.get("access_token"), t.get("id_token"), data.get("OPENAI_API_KEY")]
+    return [v for v in vals if isinstance(v, str) and len(v) >= MIN_TOKEN]
 
 
 def claude_copy(oauth):
@@ -790,38 +814,239 @@ def codex_copy(auth):
     return copy
 
 
-def write_private(path, data):
+def account_emails(files):
+    for f in files:
+        try:
+            email = json.loads(Path(f).read_text()).get("oauthAccount", {}).get("emailAddress")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(email, str) and "@" in email:
+            yield email
+
+
+def codex_emails(signins):
+    """The email inside Codex's id token (a JWT), read in memory."""
+    import base64
+    token = signins.get("codex", {}).get("tokens", {}).get("id_token") or ""
+    try:
+        part = token.split(".")[1]
+        email = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("email")
+    except (IndexError, ValueError, AttributeError):
+        return set()
+    return {email} if isinstance(email, str) and "@" in email else set()
+
+
+# --- containment and atomic writes ---------------------------------------------
+
+def roots(run):
+    return [run.dir.resolve(), Path(run.home).resolve()]
+
+
+def inside(run, real):
+    return any(real == r or r in real.parents for r in roots(run))
+
+
+def check_write(run, path):
+    """A path a write may use: resolved inside the run, and no symlink on the way."""
+    path = Path(path)
+    if not inside(run, path.resolve()):
+        raise Refused(str(path))
+    tops = roots(run)
+    for part in [path, *path.parents]:          # from the file up to the run's root
+        if part.is_symlink():
+            if part != path and part.resolve() in tops:
+                break                           # a link to the root itself (run/home)
+            raise Refused(str(path))
+        if part.resolve() in tops:
+            break
+    return path
+
+
+def check_delete(run, path):
+    """A path a delete may remove: the entry itself (a link, never its target) inside the run."""
+    path = Path(path)
+    if not inside(run, path.parent.resolve() / path.name):
+        raise Refused(str(path))
+    return path
+
+
+def atomic_write(path, data, mode=0o600):
+    """Write a temp file beside `path`, then rename it into place: never half a file."""
+    path = Path(path)
+    tmp = path.parent / f".{path.name}.{os.getpid()}.{secrets.token_hex(3)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data if isinstance(data, bytes) else data.encode())
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_private(run, path, data):
+    """A secret file, 0600 in a 0700 folder, inside the run only."""
+    path = check_write(run, path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    check_write(run, path)
     os.chmod(path.parent, 0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f)
-    os.chmod(path, 0o600)
+    atomic_write(path, json.dumps(data), 0o600)
+
+
+def safe_unlink(run, path, report):
+    """Delete inside the run, or record the refusal. True when the entry is gone."""
+    path = Path(path)
+    try:
+        check_delete(run, path)
+    except Refused:
+        if path.exists() or path.is_symlink():
+            report.setdefault("refused", []).append(str(path))
+        return False
+    if path.is_file() or path.is_symlink():
+        path.unlink()
+        return True
+    return False
+
+
+# --- the inventory and the redactor ---------------------------------------------
+
+def load_inventory(run):
+    f = Path(run.home) / INVENTORY
+    try:
+        inv = json.loads(f.read_text())
+    except (OSError, ValueError):
+        inv = {}
+    return {"values": [v for v in inv.get("values", []) if isinstance(v, dict) and v.get("value")],
+            "files": list(inv.get("files", []))}
+
+
+def add_to_inventory(run, values, files):
+    """Add (kind, value) pairs and file paths; written before the copies they list."""
+    inv = load_inventory(run)
+    have = {(v["kind"], v["value"]) for v in inv["values"]}
+    inv["values"] += [{"kind": k, "value": v} for k, v in values if (k, v) not in have]
+    inv["files"] = sorted(set(inv["files"]) | set(files))
+    write_private(run, Path(run.home) / INVENTORY, inv)
+
+
+class Redactor:
+    """Masks every copied value, whole or any FRAGMENT characters of it."""
+
+    def __init__(self, values):
+        pieces = {}
+        for item in values:
+            kind, v = item["kind"], item["value"]
+            if len(v) <= FRAGMENT:
+                pieces.setdefault(v, kind)
+            else:
+                for i in range(len(v) - FRAGMENT + 1):
+                    pieces.setdefault(v[i:i + FRAGMENT], kind)
+        self.pieces = pieces
+
+    def spans(self, text):
+        """Merged (start, end, kind) runs of text covered by a piece."""
+        if not self.pieces or not text:
+            return []
+        kind_at = [None] * len(text)
+        for piece, kind in self.pieces.items():
+            i = text.find(piece)
+            while i >= 0:
+                for j in range(i, i + len(piece)):
+                    if kind_at[j] != "email":
+                        kind_at[j] = kind
+                i = text.find(piece, i + 1)
+        spans, start = [], None
+        for i, k in enumerate(kind_at + [None]):
+            if k and start is None:
+                start, kinds = i, {k}
+            elif k:
+                kinds.add(k)
+            elif start is not None:
+                spans.append((start, i, "email" if "email" in kinds else "token"))
+                start = None
+        return spans
+
+    def text(self, s):
+        out, last = [], 0
+        for a, b, kind in self.spans(s):
+            out += [s[last:a], MARKS[kind]]
+            last = b
+        return "".join(out + [s[last:]])
+
+    def obj(self, value):
+        if isinstance(value, str):
+            return self.text(value)
+        if isinstance(value, list):
+            return [self.obj(v) for v in value]
+        if isinstance(value, dict):
+            return {k: self.obj(v) for k, v in value.items()}
+        return value
+
+    def rows(self, rows):
+        """Mask rows of terminal text (SGR kept) cell for cell, the rows read as one stream,
+        so a value wrapped across rows or broken by colour codes is still found.
+        Returns (masked rows with their escapes, masked plain rows)."""
+        positions, stream = [], []
+        for r, row in enumerate(rows):
+            pos = 0
+            for m in list(ESC.finditer(row)) + [None]:
+                end = m.start() if m else len(row)
+                for k in range(pos, end):
+                    positions.append((r, k))
+                    stream.append(row[k])
+                if m:
+                    pos = m.end()
+        cells = [list(row) for row in rows]
+        for a, b, kind in self.spans("".join(stream)):
+            n, mark = b - a, MARKS[kind]
+            fill = (mark + "#" * n)[:n] if n >= len(mark) else "#" * n
+            for j, ch in enumerate(fill):
+                r, k = positions[a + j]
+                cells[r][k] = ch
+        masked = ["".join(c) for c in cells]
+        return masked, [ESC.sub("", m) for m in masked]
 
 
 def signin(run, signins=None):
     """Copy the sign-ins the stranger's agent CLIs need; return a record without secrets."""
     signins = person_signins() if signins is None else signins
     tools = set(run.state.get("tools") or ()) | ({"claude"} if run.linux else set())
-    copied, missing, files = [], [], []
+    plan, missing = [], []
     for tool, rel, make in (("claude", CLAUDE_FILE, claude_copy), ("codex", CODEX_FILE, codex_copy)):
         if tool not in tools:
             continue
         if tool not in signins:
             missing.append(tool)
             continue
-        data = make(signins[tool])
+        if run.linux and tool == "codex":
+            continue
+        target = f"/home/stranger/{rel}" if run.linux else str(Path(run.home) / rel)
+        plan.append((tool, target, make(signins[tool])))
+    values = [("token", v) for tool, _, data in plan for v in copied_tokens(tool, data)]
+    if any(t == "claude" for t, _, _ in plan):
+        values += [("email", e) for e in account_emails([person_home() / ".claude.json"])]
+    if any(t == "codex" for t, _, _ in plan):
+        values += [("email", e) for e in codex_emails(signins)]
+    # The inventory first: a signin stopped halfway leaves nothing stop cannot find.
+    add_to_inventory(run, values, [target for _, target, _ in plan])
+    copied, files, refused = [], [], []
+    for tool, target, data in plan:
         if run.linux:
-            if tool == "codex":
-                continue
-            target = f"/home/stranger/{rel}"
             subprocess.run(["docker", "exec", "-i", "-u", "stranger", run.state["container"], "sh", "-c",
                             f"umask 077; mkdir -p \"$(dirname {target})\" && cat > {target}"],
                            input=json.dumps(data), text=True, check=True, capture_output=True)
-            files.append(target)
         else:
-            write_private(Path(run.home) / rel, data)
-            files.append(str(Path(run.home) / rel))
+            try:
+                write_private(run, Path(target), data)
+            except Refused:
+                refused.append(target)
+                continue
+        files.append(target)
         copied.append(tool)
     before = set(run.state.get("signin", {}).get("tools", []))
     run.state["signin"] = {"files": sorted(set(run.state.get("signin", {}).get("files", []) + files)),
@@ -832,7 +1057,9 @@ def signin(run, signins=None):
     # the board offers to resume it. An agent signed in before is never touched.
     restarted = restart_agents(run, [t for t in copied if t not in before])
     record = {"cmd": "signin", "copied": copied, "missing": missing, "files": files,
-              "refresh_tokens": "withheld", "restarted": restarted}
+              "refresh_tokens": "withheld", "restarted": restarted, "inventory_values": len(values)}
+    if refused:
+        record["refused"] = refused
     exp = signins.get("claude", {}).get("expiresAt") if "claude" in copied else None
     if exp:
         record["claude_valid_min"] = int((exp / 1000 - time.time()) // 60)
@@ -857,66 +1084,7 @@ def restart_agents(run, tools):
     return [f"{os.path.basename(command[p].split(' ')[0])} {p}" for p in agents]
 
 
-def scrub(run, signins=None):
-    """Delete the copied sign-ins and any file in the run that holds one of their tokens.
-
-    Runs on every stop, also after a crash, also twice. Reports paths and counts only.
-    """
-    signins = person_signins() if signins is None else signins
-    report = {"removed": [], "scrubbed": [], "scanned_files": 0}
-    home = Path(run.home)
-    for f in [home / CLAUDE_FILE, home / CODEX_FILE] + [Path(f) for f in run.state.get("signin", {}).get("files", [])]:
-        if not run.linux or str(f).startswith(str(home)):
-            if f.is_file() or f.is_symlink():
-                f.unlink()
-                report["removed"].append(str(f))
-    needles = [s.encode() for s in secret_strings(signins)]
-    if needles:
-        for f in run_files(run):
-            report["scanned_files"] += 1
-            if any(n in f.read_bytes() for n in needles):
-                f.unlink()
-                report["scrubbed"].append(str(f))
-    # Not a credential, but the person's identity: Claude Code saves the signed-in
-    # account's profile (email, name, organization) in ~/.claude.json and its
-    # backups, and the email reaches transcripts. The profiles go; the email is
-    # replaced wherever else it is.
-    profiles = [home / ".claude.json", *sorted((home / ".claude" / "backups").glob(".claude.json*"))]
-    emails = set(account_emails(profiles + [person_home() / ".claude.json"])) | codex_emails(signins)
-    report["account_profile_removed"] = []
-    for f in profiles:
-        if f.is_file() and b'"oauthAccount"' in f.read_bytes():
-            f.unlink()
-            report["account_profile_removed"].append(str(f))
-    report["email_redacted"] = redact(run, [e.encode() for e in emails], b"<account email>")
-    report["leaks_left"] = len(leaks(run, needles)) if needles else None
-    report["tokens_checked"] = len(needles)
-    run.state.pop("signin", None)
-    run.save()
-    return report
-
-
-def account_emails(files):
-    for f in files:
-        try:
-            email = json.loads(f.read_text()).get("oauthAccount", {}).get("emailAddress")
-        except (OSError, ValueError, AttributeError):
-            continue
-        if email:
-            yield email
-
-
-def codex_emails(signins):
-    """The email inside Codex's id token (a JWT), read in memory."""
-    import base64
-    token = signins.get("codex", {}).get("tokens", {}).get("id_token") or ""
-    try:
-        part = token.split(".")[1]
-        email = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))).get("email")
-    except (IndexError, ValueError, AttributeError):
-        return set()
-    return {email} if isinstance(email, str) and "@" in email else set()
-
+# --- the stop scan --------------------------------------------------------------
 
 def run_files(run):
     """Every regular file under the run directory and its HOME (links not followed)."""
@@ -924,63 +1092,189 @@ def run_files(run):
         for dirpath, _, filenames in os.walk(root, followlinks=False):
             for name in filenames:
                 f = Path(dirpath) / name
-                if not f.is_symlink() and f.is_file() and f.stat().st_size <= 64 << 20:
+                if not f.is_symlink() and f.is_file():
                     yield f
 
 
-def redact(run, needles, mark):
-    """Replace each needle with mark in the run's files; return the paths changed."""
-    changed = []
+def file_has(path, needles, chunk=8 << 20):
+    """Does the file hold any needle? Read in overlapping chunks, any size."""
     if not needles:
-        return changed
-    needles = sorted(set(needles), key=len, reverse=True)   # a longer one may contain a shorter
+        return False
+    overlap = max(len(n) for n in needles) - 1
+    tail = b""
+    with open(path, "rb") as f:
+        while True:
+            block = f.read(chunk)
+            if not block:
+                return False
+            window = tail + block
+            if any(n in window for n in needles):
+                return True
+            tail = window[-overlap:] if overlap else b""
+
+
+def leaks(run, needles, skip=()):
+    """Files under the run directory or its HOME that still hold a token or the email."""
+    return [str(f) for f in run_files(run) if f.resolve() not in skip and file_has(f, needles)]
+
+
+def redact_file(run, f, emails):
+    data = f.read_bytes()
+    new = data
+    for e in sorted(emails, key=len, reverse=True):     # a longer one may contain a shorter
+        new = new.replace(e, MARKS["email"].encode())
+    if new != data:
+        check_write(run, f)
+        atomic_write(f, new, stat_mode(f))
+        return True
+    return False
+
+
+def stat_mode(f):
+    import stat as st
+    return st.S_IMODE(f.stat().st_mode)
+
+
+def scrub(run, signins=None, keep_inventory=False):
+    """Delete the copied sign-ins and every trace of an inventoried value in the run.
+
+    Runs on every stop, also after a crash, also twice. Reports paths and counts
+    only. The inventory goes last, and only when nothing is left and nothing
+    was refused, so a retry still knows what to look for.
+    """
+    signins = person_signins() if signins is None else signins
+    report = {"removed": [], "scrubbed": [], "redacted": [], "deleted_large": [], "refused": [],
+              "account_profile_removed": [], "scanned_files": 0}
+    inv = load_inventory(run)
+    home = Path(run.home)
+    inventory = (home / INVENTORY).resolve()
+    listed = inv["files"] + run.state.get("signin", {}).get("files", [])
+    for f in [home / CLAUDE_FILE, home / CODEX_FILE] + [Path(x) for x in listed]:
+        if run.linux and not str(f).startswith(str(home)):
+            continue                                   # inside the container: it goes with it
+        if safe_unlink(run, f, report):
+            report["removed"].append(str(f))
+    tokens = {v["value"] for v in inv["values"] if v["kind"] == "token"} | secret_strings(signins)
+    profiles = [home / ".claude.json", *sorted((home / ".claude" / "backups").glob(".claude.json*"))]
+    emails = ({v["value"] for v in inv["values"] if v["kind"] == "email"}
+              | set(account_emails(profiles + [person_home() / ".claude.json"])) | codex_emails(signins))
+    # Not a credential, but the person's identity: Claude Code saves the signed-in
+    # account's profile (email, name, organization) in ~/.claude.json and its backups.
+    for f in profiles:
+        if f.is_file() and not f.is_symlink() and file_has(f, [b'"oauthAccount"']):
+            if safe_unlink(run, f, report):
+                report["account_profile_removed"].append(str(f))
+    tok_n, em_n = [t.encode() for t in tokens], [e.encode() for e in emails]
     for f in run_files(run):
-        data = f.read_bytes()
-        new = data
-        for n in needles:
-            new = new.replace(n, mark)
-        if new != data:
-            f.write_bytes(new)
-            changed.append(str(f))
-    return changed
-
-
-def leaks(run, needles):
-    """Files under the run directory or its HOME that still hold a token."""
-    return [str(f) for f in run_files(run) if any(n in f.read_bytes() for n in needles)]
+        if f.resolve() == inventory:
+            continue
+        report["scanned_files"] += 1
+        try:
+            if f.stat().st_size > BIG_FILE:
+                if file_has(f, tok_n + em_n) and safe_unlink(run, f, report):
+                    report["deleted_large"].append(str(f))
+                continue
+            data = f.read_bytes()
+            if any(n in data for n in tok_n):
+                if safe_unlink(run, f, report):
+                    report["scrubbed"].append(str(f))
+            elif any(e in data for e in em_n) and redact_file(run, f, em_n):
+                report["redacted"].append(str(f))
+        except Refused:
+            report["refused"].append(str(f))
+    left = leaks(run, tok_n + em_n, skip={inventory})
+    report["leaks_left"] = len(left)
+    report["tokens_checked"], report["emails_checked"] = len(tok_n), len(em_n)
+    if not left and not report["refused"] and not keep_inventory:
+        if safe_unlink(run, home / INVENTORY, report):
+            report["inventory_deleted"] = True
+        try:
+            check_delete(run, inventory.parent)
+            inventory.parent.rmdir()
+        except (OSError, Refused):
+            pass
+        run.state.pop("signin", None)
+        run.save()
+    else:
+        report["inventory_kept"] = (home / INVENTORY).exists()
+    return report
 
 
 # --- stop -----------------------------------------------------------------------
 
-def cmd_stop(args):
-    run = Run.find(args.run)
-    report = {"tmux": False, "container": None}
-    if run.linux and run.state.get("container"):
-        name = run.state["container"]
-        label = subprocess.run(["docker", "inspect", "-f", "{{index .Config.Labels \"mesimon-newuser\"}}", name],
-                               capture_output=True, text=True).stdout.strip()
-        if label == run.state["id"]:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-            report["container"] = name
-    # The terminal first: the board client in it would start a new daemon.
-    report["tmux"] = subprocess.run([run.state["tmux"], "-L", run.state["socket"], "kill-server"],
-                                    capture_output=True).returncode == 0
-    report.update(stop_home(run.home))
-    # The copied sign-ins go once nothing of the run can write them back.
-    if run.linux and report["container"]:
-        report["signin"] = {"removed_with_container": run.state.get("signin", {}).get("files", [])}
-        report["signin"].update(scrub(run))
+def container_gone(stderr):
+    return bool(re.search(r"no such (object|container)", stderr or "", re.I))
+
+
+def remove_container(run, runner=subprocess.run):
+    """Remove the run's container and confirm it is gone. Never reports a removal it did not see."""
+    name = run.state["container"]
+    out = {"container": name, "container_gone": False}
+    insp = runner(["docker", "inspect", "-f", "{{index .Config.Labels \"mesimon-newuser\"}}", name],
+                  capture_output=True, text=True)
+    if insp.returncode:
+        if container_gone(insp.stderr):
+            out["container_gone"] = True
+        else:
+            out["error"] = "docker inspect failed: " + (insp.stderr or "").strip()[:200]
+        return out
+    if insp.stdout.strip() != run.state["id"]:
+        out["error"] = "the container's label is not this run's; left alone"
+        return out
+    rm = runner(["docker", "rm", "-f", name], capture_output=True, text=True)
+    check = runner(["docker", "inspect", "-f", "{{.Id}}", name], capture_output=True, text=True)
+    if check.returncode and container_gone(check.stderr):
+        out["container_gone"] = True
     else:
-        report["signin"] = scrub(run)
+        out["error"] = "still there after docker rm -f" + (f": {(rm.stderr or '').strip()[:200]}" if rm.returncode else "")
+    return out
+
+
+def stop_run(run, runner=subprocess.run, signins=None):
+    report = {"tmux": False, "container": None}
+    incomplete = []
+    if run.linux and run.state.get("container"):
+        report.update(remove_container(run, runner))
+        if not report["container_gone"]:
+            incomplete.append(f"container {report['container']}: {report.get('error')}")
+    # The terminal first: the board client in it would start a new daemon.
+    report["tmux"] = runner([run.state["tmux"], "-L", run.state["socket"], "kill-server"],
+                            capture_output=True).returncode == 0
+    report.update(stop_home(run.home))
+    if report["left"]:
+        incomplete.append(f"processes still alive: {report['left']}")
+    # The copied sign-ins go once nothing of the run can write them back; the
+    # inventory stays for a retry while anything is incomplete.
+    in_container = sorted({f for f in load_inventory(run)["files"] + run.state.get("signin", {}).get("files", [])
+                           if f.startswith("/home/stranger/")})
+    report["signin"] = scrub(run, signins, keep_inventory=bool(incomplete))
+    if in_container:
+        report["signin"]["removed_with_container" if report.get("container_gone") else "still_in_container"] = in_container
+    if report["signin"]["leaks_left"] or report["signin"]["refused"]:
+        incomplete.append("sign-in traces left or refused")
     # tmux leaves its socket file behind a killed server.
     sock = Path(f"/private/tmp/tmux-{os.getuid()}") / run.state["socket"]
-    if sock.exists() and subprocess.run([run.state["tmux"], "-S", str(sock), "ls"],
-                                        capture_output=True).returncode:
+    if sock.exists() and runner([run.state["tmux"], "-S", str(sock), "ls"], capture_output=True).returncode:
         sock.unlink()
+    if incomplete:
+        report["cleanup_incomplete"] = incomplete
+        run.state["cleanup_incomplete"] = incomplete
+    else:
+        run.state.pop("cleanup_incomplete", None)
     run.state["stopped"] = now_iso()
     run.save()
     run.log({"cmd": "stop", **report})
+    return report
+
+
+def cmd_stop(args):
+    run = Run.find(args.run)
+    report = stop_run(run)
     print(json.dumps(report))
+    if report.get("cleanup_incomplete"):
+        print("rig: cleanup is INCOMPLETE; fix the cause and run rig stop again", file=sys.stderr)
+        print(f"kept {run.dir}")
+        sys.exit(1)
     print(f"kept {run.dir}")
 
 
