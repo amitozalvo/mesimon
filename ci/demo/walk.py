@@ -41,6 +41,10 @@ def tmux(socket, *args):
                                     *args], text=True, timeout=10)
 
 
+def has(frame, want):
+    return bool(want.search(frame)) if hasattr(want, "search") else want in frame
+
+
 class Page:
     def __init__(self, output, width, height):
         self.output = output
@@ -58,8 +62,8 @@ class Page:
         return self.tmux("capture-pane", "-ep")
 
     def see(self, *words):
-        return wait(self.frame, lambda frame: all(w in SGR.sub("", frame) for w in words),
-                    " and ".join(words))
+        return wait(self.frame, lambda frame: all(has(SGR.sub("", frame), w) for w in words),
+                    " and ".join(str(getattr(w, "pattern", w)) for w in words))
 
     def keep(self, name, *words):
         frame = self.see(*words)
@@ -97,7 +101,7 @@ class Page:
                 break
             return frame
 
-        wait(follow, lambda frame: tip in frame, tip)
+        wait(follow, lambda frame: has(frame, tip), str(getattr(tip, "pattern", tip)))
         return point
 
     def ctrl_click(self, point):
@@ -206,8 +210,10 @@ def forge(output):
     wait(lambda: opened.read_text().splitlines() if opened.exists() else [],
          lambda urls: urls == ["https://github.com/demo/walk/pull/42"], "recorded PR URL")
 
-    point = page.hover("T-2 and", "│ Printer proof")
-    page.keep("4-ticket-tooltip", "│ Printer proof", "Retain proof draft")
+    # The tooltip draws a `! ` hand mark while T-2 has an open hand.
+    tip = re.compile(r"│ (?:! )?Printer proof")
+    point = page.hover("T-2 and", tip)
+    page.keep("4-ticket-tooltip", tip, "Retain proof draft")
     page.ctrl_click(point)
     page.see("TICKET (T-2)", "Check PR #41 with the printer")
     page.keys("Up", "Enter")
