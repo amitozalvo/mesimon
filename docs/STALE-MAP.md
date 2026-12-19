@@ -66278,3 +66278,13 @@ board's Cancel and Resend and the board's own offer are slice 4.
   golden changed. Walk at 120×40 and 80×24 on a scratch board, with 30 lines, a hand, 30 lines
   and a tail: the hand is focused mid-transcript, `]` shows the tail, and the cursor is on the
   session.
+- **Review round 1 (HOLD): an open hand swallowed `]`.** With the choices showing after Enter,
+  `]` went to the sheet, which ignores it. The choices kept focus and the tail stayed off screen.
+  Now `answer_key` handles a plain `]` outside a text field like Esc to the page: it folds the
+  hand with `sheet_back_to_page`, keeping its words, and passes the key on to the page's `]`.
+  A `]` in a note or answer field is still text. The same test gained an open-choices case. It
+  failed before the fix with every field false. `a_bracket_typed_into_an_answer_stays_a_character`
+  now also types into a choice's note. The `}` neighbour again checks that there is room below.
+  After the glide lands it checks the drawn place. Off the hand, the page grows by one row and
+  keeps its bottom edge, so the drawn top offset is the pressed offset minus one; the test
+  compares the bottom edge.

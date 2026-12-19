@@ -1346,7 +1346,14 @@ impl App {
                 self.help = true;
                 return Ok(true);
             }
-            // Every key is the open hand's: nothing reaches the page.
+            // `]` outside a field folds the hand, its words kept, and goes
+            // on to the page's `]`: the latest, leaving the hand (T-1963).
+            if code == KeyCode::Char(']') && mods.is_empty() && !typing {
+                self.sheet_back_to_page();
+                self.ctx_dirty();
+                return Ok(false);
+            }
+            // Every other key is the open hand's: nothing reaches the page.
             self.sheet_key(code, mods)?;
             if let Some((buffer, images)) =
                 self.answers.sheet.as_mut().and_then(Sheet::picture_field)

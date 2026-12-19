@@ -1710,25 +1710,40 @@ fn closing_brace_leaves_a_focused_hand_at_the_bottom() {
 
 /// `]` on a hand leaves it and does what `]` does on the transcript with no
 /// hand (T-1963; T-1919 made it `}`): the latest, with no glide, focus on
-/// the asker, following the next reply. Neighbour: `}` on a hand keeps its
-/// quarter page with the glide, onto the asker.
+/// the asker, following the next reply. The same with the hand's choices
+/// open, outside a field (round 1's blocker: the sheet swallowed it).
+/// Neighbour: `}` on a hand keeps its quarter page with the glide, onto the
+/// asker.
 #[test]
 fn right_bracket_on_a_hand_jumps_to_the_bottom_as_on_the_transcript() {
-    // (at the foot, glides, on the asker, follows the next reply)
-    let land = |hand: bool| {
-        let board = long_board(if hand { "bracket-hand" } else { "bracket-no-hand" }, 0);
+    #[derive(Clone, Copy, Debug)]
+    enum From {
+        Transcript,
+        Hand,
+        Choices,
+    }
+    // (at the foot, glides, on the asker, hand folded, follows the next reply)
+    let land = |from: From| {
+        let board = long_board(&format!("bracket-{from:?}"), 0);
         let rec = board.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();
         let path = std::path::PathBuf::from(rec.transcript_path.clone().unwrap());
         let mut p = Page::new(board, (120, 30));
         p.frame();
-        if hand {
-            assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
-        } else {
-            select_first_session(&mut p.app);
-            p.frame();
-            for _ in 0..4 {
-                p.press(KeyCode::Char('{'));
+        match from {
+            From::Transcript => {
+                select_first_session(&mut p.app);
                 p.frame();
+                for _ in 0..4 {
+                    p.press(KeyCode::Char('{'));
+                    p.frame();
+                }
+            }
+            From::Hand => assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper")),
+            From::Choices => {
+                assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+                p.enter();
+                assert!(p.app.answers.sheet.is_some(), "the choices are open");
+                assert!(p.text().contains("Recycled matte"), "{}", p.text());
             }
         }
         let start = p.app.preview.view.get();
@@ -1739,6 +1754,7 @@ fn right_bracket_on_a_hand_jumps_to_the_bottom_as_on_the_transcript() {
             p.app.rail_row(),
             Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(51)
         );
+        let folded = p.app.answers.sheet.is_none();
         p.frame();
         let v = p.app.preview.view.get();
         let foot = v.offset == v.max;
@@ -1750,19 +1766,39 @@ fn right_bracket_on_a_hand_jumps_to_the_bottom_as_on_the_transcript() {
         let grown = p.app.preview.view.get();
         assert!(grown.max > v.max, "the reply grew the conversation: {v:?} {grown:?}");
         p.untouched();
-        (foot, glides, on_asker, grown.offset == grown.max)
+        (foot, glides, on_asker, folded, grown.offset == grown.max)
     };
-    let transcript = land(false);
-    assert_eq!(transcript, (true, false, true, true), "(foot, glides, on the asker, follows)");
-    assert_eq!(land(true), transcript, "(foot, glides, on the asker, follows)");
+    let transcript = land(From::Transcript);
+    let want = "(foot, glides, on the asker, folded, follows)";
+    assert_eq!(transcript, (true, false, true, true, true), "{want}");
+    assert_eq!(land(From::Hand), transcript, "focused hand: {want}");
+    assert_eq!(land(From::Choices), transcript, "open choices: {want}");
 
     let mut p = Page::new(long_board("brace-hand", 0), (120, 30));
     p.frame();
     let start = p.app.preview.view.get();
     assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+    assert!(start.max - start.offset > start.page / 4, "a quarter page below: {start:?}");
     p.press(KeyCode::Char('}'));
     assert!(p.app.preview.glide.get().is_some(), "`}}` glides");
-    assert_eq!(p.app.preview.view.get().offset, start.offset + (start.page / 4).max(1));
+    let pressed = p.app.preview.view.get().offset;
+    assert_eq!(pressed, start.offset + (start.page / 4).max(1), "a quarter page, not the foot");
+    assert!(matches!(
+        p.app.rail_row(),
+        Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(51)
+    ));
+    // Drawn, the glide lands on the quarter page and stays on the asker.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    p.frame();
+    while p.app.preview.animating() {
+        assert!(std::time::Instant::now() < until, "the glide never landed");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        p.frame();
+    }
+    // Off the hand the page gains a row and keeps its reading edge.
+    let drawn = p.app.preview.view.get();
+    assert_eq!(drawn.offset + drawn.page, pressed + start.page, "`}}`'s place: {drawn:?}");
+    assert!(drawn.offset < drawn.max, "not the foot: {drawn:?}");
     assert!(matches!(
         p.app.rail_row(),
         Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(51)
@@ -1811,6 +1847,17 @@ fn a_bracket_typed_into_an_answer_stays_a_character() {
     p.untouched();
     p.enter();
     p.sent(json!([answer("back", "answer", "Back [cover] {spine}")]));
+
+    // And into a choice's note (T-1963: `]` outside a field leaves the hand).
+    let mut p = Page::new(snapshot(vec![paper()]), (120, 30));
+    p.enter();
+    p.press(KeyCode::Char('n'));
+    p.typed("Matte [cover] {spine}");
+    assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
+    p.enter();
+    p.untouched();
+    p.enter();
+    p.sent(json!([noted("paper", "answer", MATTE, "Matte [cover] {spine}")]));
 }
 
 // ---- clean rows ------------------------------------------------------------
