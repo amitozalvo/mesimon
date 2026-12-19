@@ -161,7 +161,7 @@ function StoppedLine({ store, ticket }) {
   </div>`;
 }
 
-function Output({ store, ticket, entry, live }) {
+function Output({ store, ticket, entry, live, agentRow }) {
   const chat = store.chatShown;
   const ref = useRef();
   const shown = useRef();
@@ -199,7 +199,7 @@ function Output({ store, ticket, entry, live }) {
     ${!chat && attention}
     <div class="output-body">
       ${chat
-        ? html`<${Chat} store=${store} entry=${entry} agent=${ticket?.agent} tail=${attention} />`
+        ? html`<${Chat} store=${store} entry=${entry} agent=${ticket?.agent} tail=${attention} agentRow=${agentRow} />`
         : html`<pre id="preview" ref=${ref} class="screen" style=${{ "--cols": screenCols(entry) }} aria-label="Agent output" tabindex="0"
         onKeyDown=${(e) => {
           if (e.key !== "Enter" || e.repeat || e.isComposing || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -957,7 +957,7 @@ export function Detail({ store, bp }) {
             </div>`}
             ${ticket && !(agent && store.chatShown) && html`<${StartReceipt} item=${start} agent=${agent} />`}
             ${ticket && !agent && html`<${TicketHands} store=${store} ticket=${ticket} />`}
-            <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} />
+            <${Output} store=${store} ticket=${ticket} entry=${entry} live=${live} agentRow=${agentRow} />
             ${!ticket && html`<div class="detail-empty"><${Shin} size="medium" scale=${4} /><p>Pick a ticket to read its agent’s output and send it a prompt.</p></div>`}
           </div>
         </section>

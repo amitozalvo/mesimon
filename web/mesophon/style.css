@@ -7828,8 +7828,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   :root[data-keyboard="up"] #detail:has(.agent-row) { container: chat-page / size; }
   @container chat-page (max-height: 340px) {
     .ticket-tabs { display: none; }
-    /* The same step is already in the row below the hand. */
-    .chat-doing { display: none; }
     #prompt { max-height: 44px; }
     .composer-area { gap: 4px; }
     .composer-area .agent-row { margin-bottom: 0; }

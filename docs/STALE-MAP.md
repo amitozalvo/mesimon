@@ -65797,3 +65797,14 @@ keeps the ellipsis on the left for long Hebrew names. Letting the board button
 grow also made it catch taps at x=235 after the outage chip shrank to Live at
 393 px. The button now shrinks as needed and stops at its chevron. Navigation
 measures the text itself. Forget taps the gap, then the title.
+
+## Phone chat shows the turn once (T-1947, 2026-12-19)
+
+T-1941 hid the transcript's step only with a short keyboard viewport. At full height the
+phone drew it again above the shin. Chat now omits `Doing` whenever the composer has the
+agent row. Desktop and tablet keep the line. The running tool's dot, the held thought and
+the crown's notice are separate transcript content and stay in place.
+
+WebKit stayed 34 px above the end after two copy taps on both the old and new pages.
+The duplicate step used to leave the fold's centre inside Chat there. The press test
+now brings the fold into view before pressing and still checks the same node on release.

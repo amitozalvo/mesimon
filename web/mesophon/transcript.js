@@ -1334,7 +1334,7 @@ function resumeEditor(e) {
 //   an act placed, a page drawn away);
 // - a reader at the end stays at the end.
 // `tail` is drawn after the rows: the dialog waiting on you (T-701).
-export function Chat({ store, entry, agent, tail }) {
+export function Chat({ store, entry, agent, tail, agentRow }) {
   const { doing, hand, provider, live } = agent || {};
   // A turn under way says so from its first moment (T-1476): before the
   // transcript holds a step, the agent is thinking.
@@ -1609,7 +1609,7 @@ export function Chat({ store, entry, agent, tail }) {
       <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
-    ${!away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} given=${runningKey != null} />`}
+    ${!agentRow && !away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} given=${runningKey != null} />`}
     ${thinking != null && html`<${Thinking} text=${thinking} held=${!thought} scope=${key} />`}
     ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
   </div></div>`;
