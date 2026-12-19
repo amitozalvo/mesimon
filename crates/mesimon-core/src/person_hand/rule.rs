@@ -58,6 +58,8 @@ words! {
 
 mod proposal;
 pub use proposal::{dismissible, held_back, Body, Proposal, Said};
+mod read;
+pub use read::{read, sole_open_answer, Desk};
 
 impl Act {
     /// The act a reply's `kind` word names.
@@ -306,6 +308,14 @@ impl Hand {
         match self {
             Hand::Ask(f) => f.lower_refusal(),
             Hand::Change(p) => p.lower_refusal(),
+        }
+    }
+    /// The person's question back went to a conversation the crown has
+    /// since left: only a new question restarts the exchange.
+    pub fn asks_again(&self) -> bool {
+        match self {
+            Hand::Ask(f) => f.asks_again(),
+            Hand::Change(p) => p.asks_again(),
         }
     }
     /// `typed` is the typed-answer page, `decides` the one that also

@@ -206,96 +206,16 @@ impl Daemon {
         }
     }
 
-    /// What the hand rule reads of `h` on `ticket` (T-1952): the one place
-    /// the board's state becomes its facts, an ask's or a proposal's.
+    /// What the hand rule reads of `h` on `ticket` (T-1952): core's one
+    /// gatherer, given what only this daemon knows.
     pub(in crate::server) fn hand_rule(&self, ticket: Ulid, h: &OpenHand) -> rule::Hand {
-        use mesimon_core::person_hand::HandResponse;
-        use rule::{Seat, Sent};
-        let kind = rule::Kind::of(h);
-        let author: Option<Uuid> = h.by.strip_prefix("agent:").and_then(|id| id.parse().ok());
-        let here = author.and_then(|id| self.hand_recipient(id));
-        let seated = self.board.live_agent(ticket).filter(|s| {
-            s.state.is_live()
-                && !s.observe_only()
-                && h.by == mesimon_core::person_hand::author(s.id)
-        });
-        let seat = match (&here, seated) {
-            (None, _) => {
-                // A proposal's answer is typed where its body is: no sibling.
-                let sibling = |id| self.seat_remote_recipient(ticket, id, &h.conversation);
-                if kind.is_some() && author.and_then(sibling).is_some() {
-                    Seat::Sibling
-                } else {
-                    Seat::Away
-                }
-            }
-            (Some(_), None) => Seat::Idle,
-            (Some(_), Some(s)) if s.state.has_pane() => Seat::Pane,
-            (Some(_), Some(_)) => Seat::Parked,
+        let desk = rule::Desk {
+            viewer: self.team_viewer_refusal().is_some(),
+            held: self.holds_hand_ticket(ticket),
+            sibling: self.seat_remote_owner(ticket).is_some(),
+            body: mesimon_core::person_hand::is_change(h).then(|| self.proposal_body(ticket, h).0),
         };
-        let sent = |r: Option<&HandResponse>| match (r.and_then(|r| r.recipient.as_ref()), &here) {
-            (None, _) => Sent::Nowhere,
-            (Some(to), Some(now)) if to == now => Sent::Current,
-            (Some(to), Some(now)) if to.session == now.session => Sent::Moved,
-            (Some(_), _) => Sent::Other,
-        };
-        let undelivered = matches!(
-            h.status,
-            HandStatus::UnsafeInput | HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable
-        );
-        // Whether an undelivered reply covers this hand alone; true with none.
-        let alone = |r: Option<&HandResponse>| {
-            r.filter(|_| undelivered).is_none_or(|r| {
-                self.board
-                    .ticket(ticket)
-                    .is_some_and(|t| hand_replies::sole_open_answer(t, h, r.operation))
-            })
-        };
-        let last = h.responses.last();
-        let conversation = !h.conversation.is_empty();
-        let viewer = self.team_viewer_refusal().is_some();
-        let held = self.holds_hand_ticket(ticket);
-        let same = here.as_ref().is_some_and(|now| now.conversation == h.conversation);
-        let Some(kind) = kind else {
-            let said = rule::Said::of(h);
-            // A question's address is read where a question is the last
-            // word: the one the crown has while the hand waits, else the last.
-            let asked = h.current_response().filter(|_| said == rule::Said::Clarify);
-            return rule::Hand::Change(rule::Proposal {
-                status: h.status.clone(),
-                said,
-                sent: sent(asked),
-                body: self.proposal_body(ticket, h).0,
-                conversation,
-                alone: alone(last.filter(|_| said == rule::Said::Clarify)),
-                viewer,
-                held,
-                crowned: self.board.is_crowned(ticket),
-                seat,
-                agent: seated.is_some(),
-                same,
-            });
-        };
-        let not_sent = |r: &HandResponse| {
-            h.revision == r.revision.saturating_add(2)
-                && h.operations
-                    .iter()
-                    .any(|o| o.operation == r.operation && o.receipt.status == "not_sent")
-        };
-        rule::Hand::Ask(rule::Facts {
-            kind,
-            status: h.status.clone(),
-            last: rule::Last::of(h),
-            sent: sent(last),
-            conversation,
-            declined: h.status == HandStatus::Open && last.is_some_and(not_sent),
-            alone: alone(last),
-            viewer,
-            held,
-            seat,
-            same,
-            crown: mesimon_core::person_hand::crown_recipient(&self.board, ticket, h).is_some(),
-        })
+        rule::read(&self.board, ticket, h, &desk)
     }
 
     pub(in crate::server) fn paired_decision_eligible(&self, ticket: Ulid, h: &OpenHand) -> bool {

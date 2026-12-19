@@ -141,7 +141,7 @@ impl Proposal {
             && self.seated()
     }
 
-    fn asks_again(&self) -> bool {
+    pub(super) fn asks_again(&self) -> bool {
         self.status == HandStatus::Waiting
             && self.said == Said::Clarify
             && matches!(self.sent, Sent::Moved | Sent::Other)

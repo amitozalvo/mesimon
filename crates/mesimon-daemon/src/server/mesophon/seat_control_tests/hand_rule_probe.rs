@@ -284,10 +284,33 @@ impl Probe {
         acts
     }
 
+    /// Slice 4's baseline, gone with the two predicates it names: what the
+    /// board's client asked `OpenHand` (`can_lower_hand`, `clarifiable`) is
+    /// what the rule says of the same hand on the same board.
+    fn board_reads_as_before(&self, hand: &OpenHand, rule: &Hand, held: bool) {
+        let board = &self.b.d.board;
+        let lowers = if hand.ask.is_none() {
+            !matches!(
+                hand.status,
+                mesimon_core::person_hand::HandStatus::Queued
+                    | mesimon_core::person_hand::HandStatus::Sending
+            )
+        } else {
+            held && hand.lower_without_asker(board, self.ticket)
+        };
+        assert_eq!(rule.lower_refusal().is_none(), lowers, "Lower: {rule:?}");
+        assert_eq!(
+            rule.asks_again(),
+            hand.can_ask_again(board, self.ticket),
+            "ask again: {rule:?}"
+        );
+    }
+
     fn probe(&mut self, f: &Facts) -> Outcome {
         let hand = self.lay(f);
         let gathered = self.b.d.hand_rule(self.ticket, &hand);
         assert_eq!(gathered, Hand::Ask(f.clone()), "the board as laid reads as other facts");
+        self.board_reads_as_before(&hand, &gathered, f.held);
         self.check_bed(f.held, f.viewer);
         let tk = self.ticket.to_string();
         let (ticket, paired) = (self.ticket, self.paired.clone());
@@ -607,6 +630,7 @@ impl Probe {
         let hand = self.lay_proposal(p);
         let gathered = self.b.d.hand_rule(self.ticket, &hand);
         assert_eq!(gathered, Hand::Change(p.clone()), "the board as laid reads as other facts");
+        self.board_reads_as_before(&hand, &gathered, p.held);
         self.check_bed(p.held, p.viewer);
         let (ticket, paired, tk) = (self.ticket, self.paired.clone(), self.ticket.to_string());
         let id = hand.id.clone();

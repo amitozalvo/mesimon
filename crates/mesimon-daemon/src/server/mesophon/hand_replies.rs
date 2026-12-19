@@ -27,60 +27,6 @@ impl Write {
     }
 }
 
-// A phone button addresses one hand. Require proof that every other
-// answer was lowered. Missing history alone cannot make a batch safe.
-pub(super) fn sole_open_answer(t: &Ticket, h: &OpenHand, mut op: Uuid) -> bool {
-    if t.open_hands
-        .iter()
-        .any(|other| other.id != h.id && other.responses.iter().any(|r| r.operation == op))
-    {
-        return false;
-    }
-    // Each attempt has one record on its first hand, now possibly closed.
-    for _ in 0..h.responses.len() {
-        let lowered = || {
-            t.closed_hands.iter().filter(|c| {
-                (c.closed_by == "local" || c.closed_by.starts_with("device:"))
-                    && matches!(
-                        c.hand.status,
-                        HandStatus::DeliveryUnknown | HandStatus::AskerUnavailable
-                    )
-                    && c.hand.responses.iter().any(|r| r.operation == op)
-            })
-        };
-        let Some(record) = h
-            .operations
-            .iter()
-            .chain(lowered().flat_map(|c| &c.hand.operations))
-            .find(|r| r.operation == op)
-        else {
-            return false;
-        };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&record.request) else {
-            return false;
-        };
-        match v[0].as_str() {
-            Some("send" | "answer_decision") => {
-                return v.as_array().and_then(|a| a.last()).and_then(|a| a.as_array()).is_some_and(
-                    |a| {
-                        a.iter().any(|input| input["id"] == h.id)
-                            && a.iter().all(|input| {
-                                input["id"] == h.id || lowered().any(|c| input["id"] == c.hand.id)
-                            })
-                    },
-                )
-            }
-            Some("reply_hand") => return v[4]["id"] == h.id,
-            Some("resend") => match v[1].as_str().and_then(|id| id.parse().ok()) {
-                Some(prior) => op = prior,
-                None => return false,
-            },
-            _ => return false,
-        }
-    }
-    false
-}
-
 impl Daemon {
     pub(in crate::server) fn hand_review(
         &self,
