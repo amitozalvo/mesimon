@@ -104,6 +104,11 @@ export const awaitingRows = (entry) => [...(entry?.ghosts || []), entry?.receipt
 // Queued words have their own row until submitted.
 export const ghostsOf = (entry) => awaitingRows(entry).filter(r => r.status !== "queued");
 
+// Receipt comparison only (T-1965). Before the agent sees a prompt, core's
+// sanitize_prompt omits controls except LF and the format characters in
+// text::is_format_hazard, then trims. Spaces and internal breaks still count.
+const absentFromPrompt = /(?!\n)\p{Cc}|[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufe00-\ufe0f\ufeff\u20e3]/gu;
+
 // A live composer send still owns the backing draft until its first edit.
 // Loss restores it immediately. A route change or a landed row alone doesn't.
 export function maskedBy(entry) {
@@ -275,7 +280,7 @@ export class Sessions {
       // held beside a reader scrolled up included (T-1599).
       conversation: chat?.conversation,
       from: chat?.end ?? 0,
-      wireText: wireText.replaceAll("\r\n", "\n").trim(),
+      wireText: wireText.replace(absentFromPrompt, "").trim(),
     };
     const before = entry[slotOf(op)];
     // A retry after loss can beat the original choice's status reply.

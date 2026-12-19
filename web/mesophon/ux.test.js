@@ -3993,6 +3993,23 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
     assert.equal(await rows.count(), 2);
     await shot("matched");
 
+    // A pasted email as sent, then as recorded in Claude's transcript (T-1965).
+    await page.locator("#prompt").fill("Expected?\nBOT\tBOT mentioned you\non the test run\n⚠\uFE0F Automation failed.");
+    await page.locator("#send").click();
+    const paste = chat.locator(".chat-prompt").filter({ hasText: "Automation failed." });
+    await paste.locator(".tick path").nth(1).waitFor();
+    await page.evaluate(() => {
+      fixture.transcript.push(
+        { at: 60, kind: "prompt", text: "Expected?\nBOTBOT mentioned you\non the test run\n⚠ Automation failed." },
+        { at: 70, kind: "tool", text: "Read log.txt" },
+        { at: 80, kind: "tool", text: "Read run.txt" },
+      );
+      fixture.update();
+    });
+    await chat.getByText(/BOTBOT mentioned you/).waitFor();
+    await shot("paste");
+    assert.equal(await paste.count(), 1, "the transcript replaces the acknowledged paste");
+
     // The bridge took this one. Only a later Status answer reports its drop.
     await page.locator("#prompt").fill("Try the other branch");
     await page.locator("#send").click();

@@ -2584,6 +2584,35 @@ test("two identical sends consume distinct rows even across repeat reads", () =>
   assert.deepEqual(ghostsOf(entry), []);
 });
 
+test("two identical pastes each need their own transcript row", () => {
+  const paste = "BOT\tBOT\r\n\r\n⚠\uFE0F Check  this 👩‍💻";
+  const text = "BOTBOT\n\n⚠ Check  this 👩💻";
+  const entry = sentBeforePage(paste, paste);
+  entry.chat.rows.push({ at: 50, kind: "prompt", text });
+  land(entry);
+  entry.chat.rows = structuredClone(entry.chat.rows);
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map(r => [r.id, r.text, r.status]), [[2, paste, "submitted"]]);
+  entry.chat.rows.push({ at: 60, kind: "prompt", text });
+  land(entry);
+  assert.deepEqual(ghostsOf(entry), []);
+});
+
+test("nearby prompts leave an undelivered paste and its tick alone", () => {
+  const sessions = new Sessions();
+  const entry = sessions.get("board", ticket("one", "session"));
+  const paste = "BOT BOT\n⚠\uFE0F Check  this";
+  sessions.sent(entry, 1, "inc", "prompt", paste);
+  entry.chat = { conversation: "c", rows: [
+    { at: 0, kind: "prompt", text: "BOTBOT\n⚠ Check  this" },
+    { at: 10, kind: "prompt", text: "BOT BOT ⚠ Check  this" },
+    { at: 20, kind: "prompt", text: "BOT BOT\n⚠ Check this" },
+    { at: 30, kind: "prompt", text: "BOT BOT\nCheck  this" },
+  ] };
+  land(entry);
+  assert.deepEqual(ghostsOf(entry).map(r => [r.text, r.status]), [[paste, "awaiting_delivery"]]);
+});
+
 test("a wake and the second send on one page consume only the second receipt", () => {
   const entry = sentBeforePage("Hold this", "Read the plan");
   entry.chat.rows.push({ at: 50, kind: "prompt", text: "Worker finished" }, { at: 60, kind: "prompt", text: "Read the plan" });

@@ -66291,3 +66291,15 @@ board's Cancel and Resend and the board's own offer are slice 4.
 The release waited for T-1963 through `3b794c8d`. The first draft said
 `]` worked on an open hand. The same jump works on a folded hand too.
 T-1952’s first three slices changed no behaviour and have no release note.
+## A pasted phone prompt gives way to its transcript row (T-1965, 2026-12-19)
+
+The reported Claude user record kept the line breaks but had neither the tab
+between two words nor the warning sign’s U+FE0F. The host’s `sanitize_prompt`
+already removes both before Claude sees them. On main, replaying that record’s
+shape in `sent-bubbles` left the acknowledged paste below the tool steps.
+
+The phone now compares the words the host passes on, keeping the original
+paste for display and recovery. Folding whitespace would still leave a space
+where the tab disappeared. Ignoring all whitespace would also match different
+words or line breaks. Internal spaces and LF stay exact. T-1703’s byte boundary
+and one row per send still apply, including to repeated identical pastes.
