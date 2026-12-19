@@ -2637,3 +2637,25 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
         }
     }
 }
+
+/// The board's client offers Lower on an ask only where this computer
+/// holds the ticket (T-1952): the same stranded ask keeps its `X` on a
+/// shared board, and loses it once another of the person's computers runs
+/// the ticket, where `X` then sends nothing.
+#[test]
+fn a_stranded_ask_on_another_computers_ticket_offers_no_lower() {
+    let mut old = paper();
+    old["by"] = json!(format!("agent:{}", uuid_n(999)));
+    let mut p = Page::new(snapshot(vec![old]), (80, 24));
+    p.app.team = crate::app::shared_team_fixture();
+    assert!(p.text().contains("X lower hand"), "{}", p.text());
+    p.app.team.board.as_mut().unwrap().remote_runs = vec![mesimon_core::team::TeamRemoteRun {
+        ticket: ulid_n(5).to_string(),
+        device: "5a".repeat(16),
+        host: "Studio".into(),
+        awake: true,
+    }];
+    assert!(!p.text().contains("X lower hand"), "{}", p.text());
+    p.typed("X");
+    p.untouched();
+}

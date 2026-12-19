@@ -63,40 +63,6 @@ impl OpenHand {
         )
     }
 
-    /// Can the person retire this hand because the local asker is unavailable?
-    /// Callers must first rule out a seat on another computer. A parked agent
-    /// can still receive the answer, including a crown after a clear.
-    pub fn lower_without_asker(&self, board: &crate::board::Board, ticket: ulid::Ulid) -> bool {
-        if is_change(self) {
-            // Open proposals have Reject, undelivered questions have Cancel,
-            // and completed proposals have their own receipt controls.
-            return matches!(
-                self.status,
-                HandStatus::Waiting | HandStatus::DeliveryUnknown | HandStatus::UnsafeInput
-            ) && self.responses.last().is_some_and(|r| r.kind == "clarify")
-                && !(board.is_crowned(ticket)
-                    && board.live_agent(ticket).is_some_and(|s| {
-                        is_author(&self.by, s.id) && s.state.is_live() && !s.observe_only()
-                    }));
-        }
-        if self.status == HandStatus::AskerUnavailable {
-            return true;
-        }
-        matches!(
-            self.status,
-            HandStatus::Unset
-                | HandStatus::Open
-                | HandStatus::Waiting
-                | HandStatus::DeliveryUnknown
-                | HandStatus::UnsafeInput
-        ) && !board.live_agent(ticket).is_some_and(|s| {
-            is_author(&self.by, s.id)
-                && s.state.is_live()
-                && !s.observe_only()
-                && s.kind.conversation_key(s).as_deref() == Some(self.conversation.as_str())
-        }) && crown_recipient(board, ticket, self).is_none()
-    }
-
     /// A completed setup receipt the person can retire without interrupting delivery.
     pub fn dismissible_proposal(&self) -> bool {
         is_change(self) && rule::dismissible(&self.status, rule::Said::of(self))
@@ -107,18 +73,6 @@ impl OpenHand {
         (!is_change(self) || r.kind == "clarify")
             && !self.conversation.is_empty()
             && r.recipient.as_ref().is_some_and(|to| to.conversation != self.conversation)
-    }
-
-    /// The last clarification was answered by the person, but its recipient
-    /// has since been cleared. Only a new question can restart that exchange.
-    pub fn can_ask_again(&self, board: &crate::board::Board, ticket: ulid::Ulid) -> bool {
-        self.waiting()
-            && self.current_response().is_some_and(|r| {
-                r.kind == "clarify"
-                    && r.recipient.as_ref().is_some_and(|last| {
-                        crown_recipient(board, ticket, self).is_some_and(|now| now != *last)
-                    })
-            })
     }
 
     /// The last dispatch since this proposal was raised or renewed. An

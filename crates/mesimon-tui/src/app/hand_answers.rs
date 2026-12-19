@@ -7,7 +7,7 @@
 use super::hand_texts::has_detail;
 use super::*;
 use crate::image_paste::{self, DraftImage, Landing};
-use mesimon_core::person_hand::{AnswerInput, HandStatus, OpenHand};
+use mesimon_core::person_hand::{rule, AnswerInput, HandStatus, OpenHand};
 use ulid::Ulid;
 
 /// A note is one line of at most this many bytes, the daemon's cap.
@@ -399,12 +399,32 @@ impl App {
         self.open_hand(id)
     }
 
+    /// What the hand rule reads of `h` (T-1952): core's gatherer over the
+    /// board this client was sent, with what a client knows of its own
+    /// computer. It holds no proposal's body: the daemon's sheet says what
+    /// may be done with one.
+    pub(crate) fn hand_rule(&self, ticket: Ulid, h: &OpenHand) -> rule::Hand {
+        let elsewhere = self.remote_run(ticket).is_some();
+        let desk = rule::Desk {
+            viewer: self.team_viewer(),
+            held: !elsewhere,
+            sibling: elsewhere,
+            body: None,
+        };
+        rule::read(&self.board, ticket, h, &desk)
+    }
+
+    /// `X` lowers a hand of words alone unless its question is on its way,
+    /// and an ask or a proposal's question only where no asker here can
+    /// take an answer: the hand rule's to say.
     pub(super) fn can_lower_hand(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        if h.ask.is_none() {
-            !matches!(h.status, HandStatus::Queued | HandStatus::Sending)
-        } else {
-            self.remote_run(ticket).is_none() && h.lower_without_asker(&self.board, ticket)
-        }
+        self.hand_rule(ticket, h).lower_refusal().is_none()
+    }
+
+    /// The person's question back went to a conversation the crown has
+    /// since left, so only a new question restarts the exchange.
+    fn asks_again(&self, h: &OpenHand) -> bool {
+        self.ticket_page().is_some_and(|t| self.hand_rule(t, h).asks_again())
     }
 
     /// Whether an open hand takes an answer from the person now: an ask
@@ -427,14 +447,12 @@ impl App {
     /// Only an unfolded, current proposal takes the question gesture.
     pub(crate) fn clarifiable(&self, h: &OpenHand) -> bool {
         if mesimon_core::person_hand::is_change(h) {
-            return (h.status == HandStatus::Open
-                || self.ticket_page().is_some_and(|t| h.can_ask_again(&self.board, t)))
+            return (h.status == HandStatus::Open || self.asks_again(h))
                 && self.answers.sheet.as_ref().is_some_and(|s| {
                     s.id == h.id && s.note_edit.is_none() && Self::change_live(s, h)
                 });
         }
-        self.ticket_page().is_some_and(|t| h.can_ask_again(&self.board, t))
-            || Self::answerable(h) && (h.ask.is_some() || !h.conversation.is_empty())
+        self.asks_again(h) || Self::answerable(h) && (h.ask.is_some() || !h.conversation.is_empty())
     }
 
     /// A hand in a state the open hand recovers: delivery unknown, its

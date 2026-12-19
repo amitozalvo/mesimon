@@ -66130,8 +66130,8 @@ refuses all four. Both halves are tests now (core `a_queue_command_on_its_ticket
 daemon `queue_commands_authorize_their_ticket_…`). A new road that brings an agent or a
 teammate to the local chokepoint has to revisit this arm.
 
-**Still to come:** S4, the board and the decision hand for the cells where a surface and
-its writer disagree today (slices 2 and 3 list them below).
+**Still to come:** the second part of S4 (below), then the decision hand for the cells
+where a surface and its writer disagree today (slices 2 and 3 list them below).
 
 ### Slice 2 · the rule, its table, the phone allowlist and the writers
 
@@ -66252,6 +66252,43 @@ board's Cancel and Resend and the board's own offer are slice 4.
   that holds the ticket, the board's writers do not ask.
 - Checked and not a difference: an uncrowned partial offers Reject and never Approve on
   the phone. Undo is admitted at `queued`; only `sending` holds it.
+
+
+### Slice 4, first part · the board's client reads Lower and ask-again from the rule
+
+S4 was larger than one review, so it is cut where the tables are: this part leaves both
+files untouched, the second part adds to them.
+
+`rule::read` (core, `rule/read.rs`) is the fact gatherer, moved out of `Daemon::hand_rule`
+so the daemon and the board's client read a hand's asker by the same code off the same
+`Board`. What a process alone knows goes in as a `Desk`: a viewer, the ticket held here, a
+sibling running it, a proposal's body as read. The daemon passes its own; the client
+(`App::hand_rule`) passes "held unless another of the person's computers runs the ticket"
+and no body, since it holds none and asks the daemon for a proposal's sheet.
+`sole_open_answer` moved with the gatherer. `App::can_lower_hand` is the rule's
+`lower_refusal`, and the ask-again half of `clarifiable` is the rule's `asks_again`.
+`OpenHand::lower_without_asker` and `OpenHand::can_ask_again` are gone.
+
+Proof, in two commits. The baseline moved the gatherer and nothing else, and for that one
+commit the daemon's probe asserted on each of the 212,516 cells that what the client asked
+the two predicates is what the rule says of the same hand on the same board, beside the
+gathered facts equalling the cell and both tables passing unchanged. The second commit moved
+the client and deleted the predicates and that assertion. One daemon test that named
+`can_ask_again` asks the rule the same question.
+
+**Still the client's own, for the second part:** `answerable`, `recovery`, the sheet's rows
+by status, the hints, and a proposal's keys; the Cancel and Resend writers in
+`person_hands/delivery.rs`. They need what the tables do not hold yet: the board's own
+offer as a column probed through `hand_hints`, `open_sheet` and `sheet_rows`, the batch
+writers' admits in `board.admit`, and whether the undelivered answer came from a phone (a
+phone's answer is not resent to a sibling's seat). Those are intended table changes and will
+be named there; the board's offer-against-admit rows come from that column, never from
+reading.
+
+**Not changed, and the person's:** the client offers Lower on an ask by "no other computer
+runs this ticket", the writer admits it by `holds_hand_ticket` (which also reads the seat's
+holder and an overflowing sibling). Each keeps its own reading; the second part's column
+will show whether any cell differs.
 
 ## `]` on a focused hand leaves it at the latest (T-1963, 2026-12-19, "it acts like a } moving a few lines down, i wanted it to act like ], go to the bottom")
 

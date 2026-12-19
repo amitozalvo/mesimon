@@ -1757,7 +1757,7 @@ fn earlier_crown_hand_can_be_asked_again_after_a_second_clear() {
             d.cancel_codex_answer(&b);
             let h = &d.board.ticket(t).unwrap().open_hands[0];
             assert!(h.waiting());
-            assert!(!h.can_ask_again(&d.board, t));
+            assert!(!d.hand_rule(t, h).asks_again());
             input.revision += 1;
             assert!(matches!(
                 d.send_hand_answers(t, Uuid::new_v4(), vec![input]),
