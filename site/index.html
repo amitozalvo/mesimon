@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>mesimon — terminal kanban for Claude Code, Codex and Antigravity CLI agents</title>
-<meta name="description" content="A terminal kanban board that orchestrates Claude Code, Codex and Antigravity CLI agents: one key starts an agent on a ticket in its own git worktree, and a card lights when one needs you.">
+<meta name="description" content="A terminal kanban board that orchestrates Claude Code, Codex and Antigravity CLI agents: one key starts an agent on a ticket, by default in its own git worktree, and a card lights when one needs you.">
 <link rel="canonical" href="https://mesimon.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="mesimon">
@@ -14,7 +14,7 @@
 <meta property="og:image" content="https://mesimon.dev/og.png">
 <meta property="og:image:width" content="1132">
 <meta property="og:image:height" content="590">
-<meta property="og:image:alt" content="The mesimon board in a terminal: TODO, IN PROGRESS, REVIEW and DONE columns with a ticket card in each">
+<meta property="og:image:alt" content="The mesimon board in a terminal: TODO, IN PROGRESS, REVIEW and DONE columns holding six ticket cards">
 <meta name="twitter:card" content="summary_large_image">
 <script type="application/ld+json">
 {
@@ -23,7 +23,7 @@
   "name": "mesimon",
   "alternateName": "משימון",
   "url": "https://mesimon.dev/",
-  "description": "A terminal kanban board that orchestrates coding agents: Claude Code, Codex and Antigravity CLI, one agent per ticket, each in its own git worktree.",
+  "description": "A terminal kanban board that orchestrates coding agents: Claude Code, Codex and Antigravity CLI, one agent per ticket, each by default in its own git worktree.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux",
   "offers": {
@@ -41,7 +41,7 @@
     "https://github.com/amitozalvo/mesimon"
   ],
   "screenshot": "https://mesimon.dev/og.png",
-  "keywords": "kanban for Claude Code, Codex kanban, coding agent orchestrator, orchestrating Claude Code agents, terminal kanban, TUI, git worktrees"
+  "keywords": "kanban for Claude Code, Codex kanban, Antigravity CLI kanban, agy, coding agent orchestrator, orchestrating Claude Code agents, terminal kanban, TUI, git worktrees"
 }
 </script>
 <link rel="icon" href="favicon.png">
@@ -63,69 +63,96 @@
     <path class="sh-light" d="M14 0h1v1h-1z"/>
   </svg>
   <h1>mesimon <span class="he" lang="he">משימון</span></h1>
-  <p class="lede">A terminal kanban board that runs your coding agents.</p>
-  <p>Your agent is the real Claude Code, Codex or Google’s Antigravity CLI (agy), in its own terminal: step into it and you have
-  the same prompt, the same slash commands and the same permission dialogs, and mesimon never
-  sits between you and it.</p>
+  <p class="lede">A kanban board in your terminal that runs your coding agents.</p>
+  <p>Each ticket starts its own Claude Code, Codex or Google’s Antigravity CLI (agy) agent, by
+  default in its own git worktree. The board stays quiet while they work, and a card lights when
+  one needs you.</p>
+  <div class="cmd" id="install"><code>curl -fsSL https://mesimon.dev/install.sh | sh</code><button type="button" class="copy" hidden>Copy</button></div>
+  <p>You need macOS on Apple Silicon or Linux, Git, and Claude Code, Codex or agy, signed in.
+  What your agents use is charged by their makers. mesimon is free and open source; the phone
+  page is optional, at $5 a month per computer. Then run <code>mesimon doctor</code>: it checks
+  your setup and prints fixes, and changes nothing.</p>
+  <p class="fine"><strong>Beta.</strong> A new release lands most weeks.
+  <a href="https://github.com/amitozalvo/mesimon/blob/main/CHANGELOG.md">Recent changes</a>.
+  <a href="#more-install">Homebrew and requirements</a>.</p>
 </header>
 
-<section class="install" aria-labelledby="install">
-  <h2 id="install">Install</h2>
-  <div class="cmd"><code>curl -fsSL https://mesimon.dev/install.sh | sh</code><button type="button" class="copy" hidden>Copy</button></div>
-  <p class="or">Or with Homebrew:</p>
-  <div class="cmd"><code>brew install amitozalvo/tap/mesimon</code><button type="button" class="copy" hidden>Copy</button></div>
-  <p>Then run <code>mesimon doctor</code>. It checks your setup and prints fixes, and changes
-  nothing. You need macOS on Apple Silicon or Linux (x86_64 or aarch64, WSL2 included), git,
-  and Claude Code, Codex or agy, signed in.
-  <a href="https://github.com/amitozalvo/mesimon/blob/main/docs/USING.md#requirements">Requirements in detail</a>.</p>
-</section>
-
 <figure class="demo">
-  <img src="demo.gif" width="1132" height="590" alt="Starting an agent from the board, answering it on its card, and its card moving to REVIEW when it is done">
-  <figcaption>Start an agent with Shift+Enter on the board. When its card lights, answer it on
-  the card, and its card moves to REVIEW when it is done.</figcaption>
+  <img src="demo.gif" width="1132" height="590" alt="Starting an agent from the board, replying to it on its lit card, and the card ticked in REVIEW when the agent is done">
+  <figcaption>Shift+Enter on a card starts an agent on it. Here the agent stops to ask
+  something, and Shift+Enter on its lit card sends it a reply. Its card is ticked in REVIEW when
+  it is done. Recorded with a scripted stand-in agent.</figcaption>
 </figure>
 
+<section aria-labelledby="why">
+  <h2 id="why">Which agent finished, and which needs you?</h2>
+  <p>With several agents in separate terminal tabs, you find out by checking each one. mesimon
+  gives each task a ticket and lights the card of the agent that is waiting on you.</p>
+  <p>Each agent is the real Claude Code, Codex or agy, in its own terminal. <kbd>enter</kbd> on
+  its session row opens that terminal, with the same prompt, the same slash commands and the
+  same permission dialogs.</p>
+</section>
+
 <section aria-labelledby="what">
-  <h2 id="what">A kanban board that orchestrates coding agents</h2>
-  <p>Each ticket on the board can run its own Claude Code, Codex or agy agent, beside the others,
-  from the terminal you already work in.</p>
+  <h2 id="what">What it does</h2>
   <ul>
-    <li><strong>Start an agent on a ticket with one key.</strong> Your ticket's title and
-    description are its first prompt. Choose Claude Code, Codex or agy.</li>
-    <li><strong>Each agent can work in its own worktree</strong>, on its own branch, so several
-    agents can change the same repo at once without touching each other's files.</li>
-    <li><strong>The card lights when the agent needs you.</strong> The board stays quiet while
-    agents work, and a card moves to REVIEW on its own when its agent is done.</li>
-    <li><strong>Review and merge with one key.</strong> <kbd>v</kbd> shows the branch's diff and
-    <kbd>m</kbd> merges it, fast-forward only.</li>
-    <li><strong>Agents keep running when you close the board.</strong> The next time you open it,
-    everything is where you left it. Idle agents can sleep and wake into the same
-    conversation.</li>
+    <li><strong>One key starts an agent on a ticket.</strong> The ticket's title and description
+    are its first prompt. New sessions run Claude Code until you change the default, and a
+    ticket can run Codex or agy.</li>
+    <li><strong>By default, starting a ticket's agent creates a separate worktree and
+    branch</strong>, so several agents change the same repo at once without touching each
+    other's files. A shared checkout is optional.</li>
+    <li><strong>The card lights when an agent needs you.</strong> There is one bright colour on
+    the screen, and it means a session is waiting on you. Open the ticket to answer.</li>
+    <li><strong>Finished work lands by fast-forward.</strong> <kbd>v</kbd> shows a branch's diff
+    and <kbd>m</kbd> merges it into your default branch. Auto merge can do that for you and ask
+    an agent to rebase when its branch falls behind. If your team merges through pull requests
+    on GitHub or GitLab, each card shows its pull requests' state and the forge does the
+    merge.</li>
+    <li><strong>One agent can run the board.</strong> <kbd>ctrl-o</kbd> on a ticket crowns it:
+    its agent can file, tag and start the other tickets, and answer the agents it started. A
+    permission prompt always waits for you, and <kbd>ctrl-o</kbd> takes the crown back.</li>
+    <li><strong>Agents keep running when you close the board.</strong> A background process
+    holds every session. Idle agents can sleep and wake into the same conversation.</li>
+    <li><strong>Every card can show what its agents cost.</strong> <kbd>$</kbd> switches the
+    cards to an estimate at API prices. mesimon shows the number and does not cap it.</li>
   </ul>
+</section>
+
+<section aria-labelledby="crown">
+  <h2 id="crown">One agent can run the board</h2>
+  <p>Press <kbd>ctrl-o</kbd> on a ticket to crown it. Its agent files tickets, tags them, starts
+  agents on them and answers the agents it started. Each thing it does lights the card it
+  touched, so you can watch it work without opening its session. A permission prompt always
+  waits for you, and <kbd>ctrl-o</kbd> takes the crown back.</p>
+  <figure class="demo crown">
+    <img src="crown.gif" width="1132" height="590" alt="Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another" loading="lazy">
+    <figcaption>A ticket filed with its brief is crowned with ctrl-o and started. Its agent
+    files two tickets, tags one and starts an agent on another.</figcaption>
+  </figure>
 </section>
 
 <section class="feature" id="remote" aria-labelledby="remote-title">
   <div>
     <p class="label"><b>Remote Control</b> · $5 a month</p>
     <h2 id="remote-title">Your agents, from your phone</h2>
-    <p class="lead">Approve a permission from the couch. Accept a plan from the train. File the
-    ticket you thought of in the shower. Your agents keep working at your desk, and your phone
-    tells you when one needs you.</p>
+    <p class="lead">Your agents keep working at your desk. When one stops on a permission, a
+    question or a plan, your phone shows it and you answer there.</p>
     <ul>
-      <li><strong>Answer on the card.</strong> A permission, a question or a plan is answered
-      where it appears, and the agent carries on.</li>
+      <li><strong>Answer on the card.</strong> A permission, a single-choice question or a plan
+      is answered where it appears, and the agent carries on. Anything else opens the
+      ticket.</li>
       <li><strong>Read the conversation and write back.</strong> Send a prompt now, or queue it
       for the agent's next turn.</li>
-      <li><strong>File a ticket from anywhere.</strong> It waits until your computer is back,
-      then lands on the board. Move, rename and tag tickets; start an agent on one.</li>
-      <li><strong>Pair by scanning a code.</strong> Add the page to your home screen and it
-      opens like an app. End-to-end encrypted, so the service carries your board and cannot
-      read it.</li>
+      <li><strong>File a ticket from anywhere.</strong> If your computer is away, the ticket
+      waits and lands when it is back. Move, rename and tag tickets; start an agent on one.</li>
+      <li><strong>Pair with a code.</strong> Scan it from the board and tap Connect. Add the
+      page to your home screen and it opens like an app. End-to-end encrypted, so the service
+      carries your board and cannot read it.</li>
     </ul>
   </div>
   <figure class="phone">
-    <img src="remote.png" width="390" height="844" alt="Remote Control on a phone: the Now screen, a permission request on a card with Deny and Approve once under it, and two working agents below" loading="lazy">
+    <img src="remote.png" width="390" height="844" alt="Remote Control on a phone: the Inbox, a permission request on a card with Deny and Approve once under it, and two working agents below" loading="lazy">
   </figure>
 </section>
 
@@ -136,19 +163,21 @@
   </div>
   <div>
     <p id="price-title"><strong>Remote Control</strong> is one subscription per computer.
-    Phones and browsers are free, as many as you like. Cancel any time. Board sharing for
-    teams is coming, on the same subscription.</p>
+    Phones and browsers are free. Cancel any time.</p>
     <div class="ctarow"><a class="buy" href="relay/">Get it for $5 a month</a><a class="buy quiet" href="relay/#setup">How it works</a></div>
   </div>
 </section>
 
 <section aria-labelledby="promises">
   <h2 id="promises">Three promises</h2>
+  <p>These are commitments about what mesimon itself does to your machine and to your
+  conversation. A way to make mesimon break one is a security bug.</p>
   <ol>
     <li><strong>A strict write allowlist.</strong> mesimon writes to a short list of paths, every
-    one named, and nowhere else: never your shell rc, your git config, your agent configuration
-    or your tmux config. The one branch of yours it touches is the one it merges into,
-    fast-forward only.</li>
+    one named, and nowhere else: never your shell rc, your git config, your
+    <code>~/.claude/</code>, <code>~/.codex/</code> or <code>~/.gemini/</code> configuration, or
+    your tmux config. An agy session gets a per-session folder in mesimon's state dir. The one
+    branch of yours it touches is the one it merges into, fast-forward only.</li>
     <li><strong>No config mutation.</strong> <code>mesimon doctor</code> prints fixes for you to
     apply; it never applies one itself.</li>
     <li><strong>Zero prompt injection.</strong> mesimon adds, removes and reorders no token of
@@ -158,6 +187,42 @@
   </ol>
   <p><a href="https://github.com/amitozalvo/mesimon/blob/main/docs/PROMISES.md">The promises in full</a>,
   with every path mesimon writes.</p>
+</section>
+
+<section aria-labelledby="else">
+  <h2 id="else">When you'd want something else</h2>
+  <p class="fine">Checked December 2026, against each project's own page.</p>
+  <ul>
+    <li><strong>You use an agent mesimon does not run.</strong> mesimon runs three: Claude Code,
+    Codex and agy. <a href="https://github.com/asheshgoplani/agent-deck">Agent Deck</a> lists
+    fifteen agent CLIs, those three among them.
+    <a href="https://github.com/smtg-ai/claude-squad">claude-squad</a> also runs Gemini and
+    Aider.</li>
+    <li><strong>You are on an Intel Mac or native Windows.</strong> mesimon ships for Apple
+    Silicon and for Linux. On Windows it runs only inside WSL2.</li>
+    <li><strong>You want to host the phone page yourself.</strong> Remote Control is a hosted
+    page, encrypted end to end, for $5 a month per computer. Agent Deck and
+    <a href="https://github.com/njbrake/agent-of-empires">Agent of Empires</a> serve a web page
+    with a phone layout from your own machine. Agent of Empires can open the tunnel for you,
+    and with Agent Deck you expose and secure it yourself.</li>
+    <li><strong>You only use Claude Code.</strong> Claude Code has its own
+    <a href="https://code.claude.com/docs/en/remote-control">Remote Control</a> for its
+    sessions, on Pro, Max, Ultra, Team and Enterprise plans. It does not work with API keys,
+    and on Team and Enterprise an owner has to switch it on. Its
+    <a href="https://code.claude.com/docs/en/agent-teams">Agent Teams</a> let sessions
+    coordinate inside Claude Code, and are experimental and off by default.</li>
+  </ul>
+  <p><a href="https://github.com/amitozalvo/mesimon#when-youd-want-something-else">The rest of
+  the list</a> is in the README: a Mac app, a lighter terminal app, spending caps, and what beta
+  means here.</p>
+</section>
+
+<section aria-labelledby="more-install">
+  <h2 id="more-install">Other ways to install</h2>
+  <p class="or">With Homebrew, on macOS or Linux:</p>
+  <div class="cmd"><code>brew install amitozalvo/tap/mesimon</code><button type="button" class="copy" hidden>Copy</button></div>
+  <p>Linux builds are for x86_64 and aarch64, and WSL2 counts as Linux.
+  <a href="https://github.com/amitozalvo/mesimon/blob/main/docs/USING.md#requirements">Requirements in detail</a>.</p>
 </section>
 
 <section aria-labelledby="about">
@@ -179,7 +244,6 @@
 
 </main>
 <footer>
-  <p><strong>Beta.</strong> It is used every day, and it still changes under you.</p>
   <p>© 2026 Amit Ozalvo. Apache-2.0.</p>
 </footer>
 </body>

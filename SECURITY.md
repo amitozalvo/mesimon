@@ -19,10 +19,12 @@ You will get an acknowledgement within a week. Fixes ship in the next release an
 
 In scope: the `mesimon` binary and everything it spawns — the daemon, the private tmux server,
 and the `hook`, `gate` and `mcp` subcommands that run inside an agent's turn — plus the
-installer (`install.sh`), the site that serves it (`mesimon.dev`) and the update path.
+installer (`install.sh`), the site that serves it (`mesimon.dev`) and the update path. Also in
+scope: the Remote Control page (`web/mesophon`), its end-to-end encryption, and the hosted
+service at `relay.mesimon.dev`.
 
-Out of scope: the coding agents themselves (Claude Code, Codex) and the tmux mesimon bundles on
-macOS — report those upstream — and anything that requires an already-compromised user account
-on the machine.
+Out of scope: the coding agents themselves (Claude Code, Codex, Antigravity CLI) and tmux,
+which mesimon bundles as `mesimon-tmux` on every platform. Report those upstream. Also out of
+scope: anything that requires an already-compromised user account on the machine.
 
 Only the latest release is supported.

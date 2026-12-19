@@ -21,6 +21,16 @@ For people working on mesimon:
   compatibility manifests compiled into the binary; `mesimon state` reports which one it ran
   against.
 - `release-notes/` — the writing guide for `CHANGELOG.md` entries.
+- [`PLAN-TEMPLATE.md`](PLAN-TEMPLATE.md) — the four sections a ticket's plan fills before work
+  starts.
+- [`WALKS.md`](WALKS.md) — the walk: using a change as a person would before it is delivered.
+- [`phase-1-person-hands.md`](phase-1-person-hands.md),
+  [`phase-2-hand-answers.md`](phase-2-hand-answers.md) — the acceptance contracts the raised-hand
+  work was built against. They record what was agreed then, not today's behaviour.
+- [`launch/github-settings.md`](launch/github-settings.md) — the repository description, topics
+  and preview picture, as text to apply by hand, and the pictures the launch copy still needs.
+- [`../review-artifacts/T-1890/findings.md`](../review-artifacts/T-1890/findings.md) — a phone
+  walk of Remote Control on a slow network, with a status table of what was fixed since.
 
 The pre-code research corpus this directory once held — the numbered planning documents, the
 proposals, the spikes and the agent-state research — is not part of the public repository. The

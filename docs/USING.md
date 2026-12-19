@@ -65,8 +65,8 @@ mesimon` builds it from source (Rust 1.88+).
 ## Updating
 
 **A board tells you.** Every half hour it asks the releases repo whether a newer version is out,
-and when there is one the header says so: `◦ v0.1.0-alpha.5 available (esc)`. Esc opens the menu,
-`Install v0.1.0-alpha.5` downloads it and checks it against the published checksum, and then the
+and when there is one the header says so: `◦ v0.1.0-beta.29 available (esc)`. Esc opens the menu,
+`Install v0.1.0-beta.29` downloads it and checks it against the published checksum, and then the
 offer becomes the one below — nothing restarts until you press `U`.
 
 Nothing about that is automatic except the question. mesimon never installs a version you did not
@@ -100,7 +100,7 @@ computer starts one. A daemon you started by hand with `mesimon daemon` restarts
 
 **Installed with Homebrew?** Then `brew upgrade mesimon` updates it, and mesimon never replaces a
 binary Homebrew installed. The board still says when a newer version is out; its menu row reads
-`Upgrade to v0.1.0-alpha.5 with brew` and copies `brew upgrade mesimon` for you to run.
+`Upgrade to v0.1.0-beta.29 with brew` and copies `brew upgrade mesimon` for you to run.
 `mesimon update` prints the same command instead of downloading. After the upgrade an open board
 offers `U`, as below.
 
@@ -164,9 +164,11 @@ mesimon
 The first time mesimon opens a folder, **Setup** asks one thing, with a practice board under
 the question showing what the answer does: how you work (on your own, where finished work is
 merged into main, with pull requests on GitHub or GitLab, or not sure yet, which starts on your
-own). The rest is set to the recommended choice: mesimon merges for you, an agent brings a pull
-request that fell behind main up to date, the pull request board runs to merged, and each ticket
-gets its own worktree. `s` leaves the question on its default, on your own. `q` or `esc` leaves
+own). The rest is set to the recommended choice. On your own, auto merge starts off: you merge a
+finished branch yourself with `m`, and the header offers auto merge once a finished branch is
+waiting. With pull requests, auto merge stays on, where it only asks an agent to bring a pull
+request that fell behind main up to date; the forge does the merge, and the pull request board
+runs to merged. Either way each ticket gets its own worktree. `s` leaves the question on its default, on your own. `q` or `esc` leaves
 Setup with nothing applied, on the board as it starts, and Setup asks again the next time mesimon
 opens the folder; `ctrl-c` quits. Each of these is a setting afterwards: each column's
 *Workspace*, and *Behaviour › Merge into* and *Auto merge*. Agents get every board tool and the [agent brief](../README.md#three-promises); each
@@ -322,7 +324,7 @@ prompt waits for the composer. Codex records trust in its own settings.
 
 What you step into is the agent itself: Claude Code, Codex or agy exactly as you run it without
 mesimon, with the same prompt, the same slash commands and the same permission dialogs. Type to
-it, answer its questions, interrupt it: mesimon never sits between you and it.
+it, answer its questions, interrupt it.
 
 ![From the board into the agent's own terminal, a message typed to it, and back to the board](../assets/demo/agent.gif)
 

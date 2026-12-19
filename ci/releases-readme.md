@@ -2,17 +2,15 @@
 
 [mesimon.dev](https://mesimon.dev)
 
-Prebuilt binaries for **mesimon**, a terminal kanban board that runs your coding agents. Like
-Kubernetes is to containers, mesimon is to Claude Code and Codex: a kanban for orchestrating
-coding agents, several at once, one per ticket, each on its own branch. This repository carries
-releases only. The source, and the full documentation, are at
+Prebuilt binaries for **mesimon**, a kanban board in your terminal that runs Claude Code, Codex
+and Antigravity CLI (agy) agents, one per ticket, by default each in its own git worktree. This
+repository carries releases only. The source, and the full documentation, are at
 [amitozalvo/mesimon](https://github.com/amitozalvo/mesimon).
 
-Your agent is the real Claude Code or Codex, in its own terminal: step into it and you have the
-same prompt, the same slash commands and the same permission dialogs, and mesimon never sits
-between you and it.
+Each agent is the real Claude Code, Codex or Antigravity CLI (agy), in its own terminal: step
+into it and you have the same prompt, the same slash commands and the same permission dialogs.
 
-**Beta.** It is used every day, and it still changes under you.
+**Beta.** A new release lands most weeks.
 
 ## Install
 
@@ -34,7 +32,7 @@ cd <a git repo> && mesimon
 ```
 
 You need macOS on Apple Silicon or Linux (x86_64 or aarch64, WSL2 included), git, and Claude
-Code or Codex, signed in. mesimon brings its own tmux on every platform. [Requirements in detail](https://github.com/amitozalvo/mesimon/blob/main/docs/USING.md#requirements).
+Code, Codex or agy, signed in. mesimon brings its own tmux on every platform. [Requirements in detail](https://github.com/amitozalvo/mesimon/blob/main/docs/USING.md#requirements).
 
 Re-running the install line is how you update. With Homebrew, `brew upgrade mesimon`.
 

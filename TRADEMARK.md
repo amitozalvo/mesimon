@@ -1,6 +1,6 @@
 # Trademark policy
 
-"mesimon" and the mesimon logo (when one exists) identify this project and its official builds.
+"mesimon" and the mesimon logo identify this project and its official builds.
 The Apache-2.0 license covers the code; it grants no trademark rights (§6).
 
 **Permitted without asking:** referring to the project by name; stating that your software works

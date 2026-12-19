@@ -39,20 +39,21 @@
       plan: tap, and the agent carries on. The card says when the agent took the answer.</li>
       <li><strong>Read the conversation as it happens</strong>, and write back. Send a prompt
       now, or queue it for the agent's next turn.</li>
-      <li><strong>File a ticket from anywhere.</strong> If your computer is asleep, the ticket
-      waits and lands when it is back, exactly once.</li>
+      <li><strong>File a ticket from anywhere.</strong> If your computer is away, the ticket
+      waits and lands when it is back.</li>
       <li><strong>Start an agent</strong> on a ticket, pick its tier, move it, rename it, tag
       it, read and edit its notes.</li>
-      <li><strong>Pair by scanning a code</strong> from the board. Add the page to your home
-      screen and it opens like an app, offline too.</li>
+      <li><strong>Pair with a code</strong> from the board. Add the page to your home screen
+      and it opens like an app. With no signal it shows the board as last seen and holds new
+      tickets until you are back online.</li>
     </ul>
     <p class="fine">End-to-end encrypted: the service carries your board and your agents' words
     in a form it cannot read.</p>
-    <p class="soon"><strong>Coming soon: board sharing.</strong> One board on every teammate's
-    computer, on the same subscription.</p>
+    <p class="soon"><strong>In testing: one board on several of your computers.</strong> It is
+    on in the unstable channel and off in the stable release.</p>
   </div>
   <figure class="phone">
-    <img src="../remote.png" width="390" height="844" alt="Remote Control on a phone: the Now screen, a permission request on a card with Deny and Approve once under it, and two working agents below">
+    <img src="../remote.png" width="390" height="844" alt="Remote Control on a phone: the Inbox, a permission request on a card with Deny and Approve once under it, and two working agents below">
     <img src="../remote-conversation.png" width="390" height="844" alt="A ticket page on the phone: the agent's conversation, its tool calls one per line, and the composer with Queue and Steer" loading="lazy">
   </figure>
 </section>
@@ -74,13 +75,13 @@
       <a class="buy quiet" href="https://buy.polar.sh/polar_cl_Mkn5y15YJFDGwtR1pg6ymegcNvoCpYjRm15Mg2wJQpx">Get it yearly</a>
     </div>
   </div>
-  <p>One subscription covers one computer. <strong>Phones, tablets and browsers are free</strong>,
-  as many as you like. Your license key arrives by email the moment you pay, and you can move it
-  to another computer from your Polar customer portal.</p>
+  <p>One subscription covers one computer. <strong>Phones, tablets and browsers are
+  free.</strong> Your license key arrives by email when you pay, and you can move it to another
+  computer from your Polar customer portal.</p>
 </section>
 
 <section aria-labelledby="setup">
-  <h2 id="setup">Set up in two minutes</h2>
+  <h2 id="setup">Set up in three steps</h2>
   <ol class="steps">
     <li><span>Buy. The license key is in the email Polar sends you, and in your Polar customer
     portal.</span></li>
@@ -88,7 +89,9 @@
     <strong>Sign in</strong>. Paste the key in the <strong>License key</strong> dialog. The relay
     field already reads <code>relay.mesimon.dev:443</code>.</span></li>
     <li><span>Choose <strong>Enable</strong>, then <strong>Pair a browser</strong>, and scan the
-    code with your phone's camera. The page opens paired; add it to your home screen.</span></li>
+    code with your phone's camera. The page opens with the code filled in: tap
+    <strong>Connect</strong>. On iPhone or iPad, add the page to your Home Screen first and pair
+    from there. The Home Screen app keeps its own pairing.</span></li>
   </ol>
 </section>
 
@@ -99,29 +102,44 @@
     <dd>One installed mesimon that signs in. A laptop and a desktop are two. Phones and browsers
     are never counted.</dd>
     <dt>What happens if I stop paying?</dt>
-    <dd>Nothing is lost. Your board stays on your computer as it always was, your phone keeps
-    its live view, and a ticket it files while your computer is away waits until you subscribe
-    again.</dd>
+    <dd>Nothing on your computer is lost. Your board stays there as it always was, and a paired
+    phone keeps its live view. A ticket filed from the phone while your computer is away is
+    refused until you enter a new license key.</dd>
     <dt>Who can read my board?</dt>
     <dd>You, and only you. The board, the notes and your agents' words are encrypted on your
     computer before they leave it; the service routes them and cannot read them. It stores the
     encrypted records, which phones belong to which computer, your display name and public
     keys, and the seat your key holds. A ticket your phone files while your computer is away is
-    deleted after 30 days.</dd>
+    deleted after 30 days. Each paired browser's encrypted copy of the board is deleted after 7
+    days without a refresh.</dd>
     <dt>Does my computer have to stay on?</dt>
     <dd>Yes. Your agents run there; the phone talks to them through the service. mesimon can
-    keep a Mac awake while agents work: <em>Settings › Keep the machine awake</em>.</dd>
+    keep your computer awake. <em>Settings › Behaviour › Keep this machine awake</em> holds it
+    while an agent works and lets go when you close the board. <em>Awake on Remote Control</em>,
+    a separate switch, holds it on AC power for 15 minutes after you use the phone page, with
+    the board closed too.</dd>
     <dt>Which agents does the phone answer?</dt>
-    <dd>Answer permissions, questions and plans for Claude Code and agy from the phone. When agy has
-    several files awaiting review, decide them in its terminal. You can also send Codex prompts
-    and answer its permission requests and questions from the phone.</dd>
+    <dd><strong>Claude Code:</strong> permissions, questions and plans.
+    <strong>agy:</strong> permissions, questions and plans; when it has several files awaiting
+    review, decide them in its terminal. <strong>Codex:</strong> approvals, one single-choice
+    question at a time, and accepting a plan. Typed answers, several questions at once and
+    sending a plan back are done in its terminal. You can send a prompt to any of the
+    three.</dd>
     <dt>Can my team use it?</dt>
-    <dd>Each person pairs their own phone to their own computer today. Sharing one board between
-    teammates' computers is coming, on this same subscription.</dd>
+    <dd>Each person pairs their own phone to their own computer. Linking several of your own
+    computers to one board is in testing in the unstable channel.</dd>
+    <dt>What other phone options are there?</dt>
+    <dd>Claude Code has its own
+    <a href="https://code.claude.com/docs/en/remote-control">Remote Control</a> for Claude Code
+    sessions, on Pro, Max, Ultra, Team and Enterprise plans. It does not work with API keys, and
+    on Team and Enterprise an owner has to switch it on.
+    <a href="https://github.com/asheshgoplani/agent-deck">Agent Deck</a> and
+    <a href="https://github.com/njbrake/agent-of-empires">Agent of Empires</a> serve a phone
+    page from your own machine. This one is hosted and encrypted end to end, and one page
+    answers Claude Code, Codex and agy.</dd>
     <dt>Is this finished?</dt>
-    <dd>Not yet. mesimon is in beta: used every day, and it still changes under you. If something
-    breaks, write to <a href="mailto:support@mesimon.dev">support@mesimon.dev</a> and it is
-    read.</dd>
+    <dd>Not yet. mesimon is in beta and changes most weeks. If something breaks, write to
+    <a href="mailto:support@mesimon.dev">support@mesimon.dev</a>.</dd>
   </dl>
 </section>
 

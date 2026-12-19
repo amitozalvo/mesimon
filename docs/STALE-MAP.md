@@ -67703,3 +67703,55 @@ prototype), folding in T-1905 (`Clarify…` cursor focus):
   - **Refuted.** Keeping a second hand-specific press/radius/receipt guard (`store.handGuard`): against old tip `2c5a2744`, it failed all three cold-review probes — double-pressing `Close` (`120 ms` apart, where `Lower` moved into `Close`'s spot) lowered `h-plain`, an intervening `wheel(0, 1)` or `Shift` `keydown` cleared `handGuard` and let the second press at the `320 px` B8 collision fire `h-step` `Done`, and a delayed receipt collapsing `reviewer` mid-click cancelled a deliberate held desktop `Send` on `lane` — whereas `T-1970`'s shared sit-still seat and `gone` glass-box check at `pointerdown` covers all four cases natively.
   - **Tests & before/after checks (`ux.test.js`):** Restored `revision: h.revision + 1` in `B5a` sibling settlement and direct `.check()` on `h-b1` after `Add a note`'s `500 ms` `gone` box clears; pointed B8 (`393×851` touch, `320×568` touch & mouse), `320×568` B8 with intervening `wheel(0, 1)` (touch & mouse) and `Shift` `keydown` (touch), double-`Close` on folded `Clarify…` `Your draft` preview (`393×851` touch, `320×568` touch & mouse, plus reopen draft check and intentional `Lower` neighbour), and desktop `delayedReceiptSendWalk` (`1440×950`) at the shared guard; adapted `4e59003d`'s `editorScrollWalk` to Slice 5's auto-open phone question card. Verified before (`2c5a2744` sibling guard and `pressAllowed -> true` rule-disabled build, failing red as expected on both Chromium and WebKit) and after (`16/16` cases across Chromium and WebKit green, `46/46` total before/after assertions).
   - **Final checks & reruns named (`7acb52fd`):** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`499/499` green; 1 initial post-rebase run `487/488` on `2cc9ffae` fixed `useHandText` VM slice isolation, 4 subsequent runs `488/488` and `499/499` after rebasing onto `T-2005`). Hand UX flows (`MESOPHON_UX_FLOW=decision,hands,hand-keys,scroll,batch,proposal MESOPHON_UX_ENGINE=chromium,webkit MESOPHON_UX_SIZES=desktop,phone node web/mesophon/ux.test.js`): `22/22` green in `439.2 s` (`run-iZ7UBz`), with every prior diagnostic and edit-driven rerun named (`run-leLdEr` sandbox fast-fail; `run-0bgnnM` 4-cell `decision` + `before-after-guard` runs 1–2 & `diag-two` runs 1–3 fixing `delayedReceiptSendWalk` Inbox scroll/caret, `noteCloseWalk` keyboard-up `.field-bytes` spacing, and `handFadeWalk` `(b)` `Math.ceil` offset; `run-kcX2yO`, `run-BpR58U`, `run-mOhExG`, `run-2qyEJC` + standalone `slice5CardWalk` runs 1–4 fixing `handFadeWalk` `(d)` `.hand-actions-quiet` margin, `393×851` B8 `maxAfter` `205` for `T-1996`'s `28 px` bar, and `510 ms` `gone`-box waits after `Add a note`/`#latest` departures; `run-7cObMQ` catching `4e59003d` `editorScrollWalk`'s pre-Slice-5 `Answer` opener on phone; `run-lLQHkm` confirming phone `hands` & `proposal` and catching `scrollFlow` S4's `4 px` closed-row shrink; `run-OSB99t` confirming phone `scroll,hand-keys` `4/4` before rebasing onto `7acb52fd` and running `run-iZ7UBz` `22/22`; `0` blind retries). Walk frames refreshed in `walk-frames/T-1930/`.
+## The launch copy, rewritten (T-1969, 2026-12-20, story T-1085 item B1)
+
+The README, both site pages and the policy files now say one thing first: a kanban board in
+your terminal that runs Claude Code, Codex and Antigravity CLI (agy) agents, one per ticket. The
+install line, what you need and what costs money are on the first screen. Text only: no product
+change, no new picture.
+
+- **README**: the etymology and the Kubernetes analogy leave the first screen (the name is one
+  `<sub>` line). New: "Which agent finished, and which needs you?", a five-step First run that
+  ends in a merge, and "When you'd want something else", which names Agent Deck, Agent of
+  Empires, claude-squad, Conductor and Claude Code's own Remote Control and Agent Teams, with
+  links and "Checked December 2026". The three promises, the brief block and the install line
+  are byte for byte as before; two sentences above the promises say they are about what mesimon
+  itself does.
+- **Site**: the install line is in the hero with its Copy button; the crown has a section and
+  its clip (`ci/site.sh` now copies `assets/demo/crown.gif`); promise 1 is the README's, word
+  for word; Homebrew moves to "Other ways to install" (`#more-install`). The hero's command
+  keeps `id="install"`.
+- **Remote Control page**: fourteen changes and one new question ("What other phone options
+  are there?"). Pairing says "tap Connect"; a lapsed key refuses a waiting ticket, it does not
+  hold it; the Codex line says what its cards answer.
+- **Policy**: CONTRIBUTING names the font licence and keeps outside pull requests closed;
+  SECURITY adds agy, tmux on every platform, and the Remote Control page and hosted service to
+  scope; TESTING loses "alpha", "single-author" and `pkill`, and sends a broken promise to a
+  private report; TRADEMARK loses "(when one exists)".
+- **Also**: `docs/USING.md`'s Setup paragraph, its update example and one clause;
+  `ci/releases-readme.md` (agy, the beta line); CHANGELOG beta.25's linking bullet starts "With
+  `MESIMON_TEAMS=1`:"; `docs/README.md` lists the planning notes;
+  `review-artifacts/T-1890/findings.md` opens with a status table; `docs/launch/github-settings.md`
+  holds the repository description, topics, the preview picture's spec and the pictures still
+  to record.
+
+Refuted, and why:
+
+- **"The README's `m` twice is stale; Setup merges for you."** The first proposal said so from
+  `docs/USING.md:157` and the REVIEW column's defaults. On your own, Setup turns auto merge off
+  (`mesimon-tui/src/app.rs`, "On your own, auto merge starts off", T-1126), so `m`, `m` is
+  right and USING was the stale text. Corrected by the cross-family stress-test.
+- **"mesimon never sits between you and it."** Cut from the README, the site, USING and the
+  releases README: on Claude Code 2.1.287 and later the Claude mod carries prompts.
+- **"As many as you like" (phones and browsers) and "exactly once" (a waiting ticket).** Cut:
+  this repository states no device limit and no absence of one, and the page can refuse a
+  waiting ticket for four reasons. The 30-day deletion stays and the 7-day one joins it, both
+  from `docs/REMOTE-CONTROL.md`.
+- **"Coming soon: board sharing … on the same subscription."** Replaced with what the code
+  does: on in Unstable, off in Stable (`core/src/team.rs`). No price is promised for it.
+- **"Used every day"** and anything about who maintains mesimon: out. The copyright line stays.
+- **New pictures.** `assets/demo/agent-page.gif` and `merge.png` do not exist, so the README
+  keeps `agent.gif` with a caption saying how it was recorded and Merging has no picture. Both
+  pages keep `og.png` at 1132×590.
+- **Not changed**: `AGENTS.md`'s "Paid relay internals and weaknesses" (a contract line, left
+  for its own decision) and `docs/REMOTE-CONTROL.md` (compiled into help; its own pass).

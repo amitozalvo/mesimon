@@ -4,6 +4,35 @@
 
 # On a slow phone, Remote Control shows your words twice and can send them twice
 
+> **Status on 2026-12-20.** This is a record of a walk on v0.1.0-beta.28, kept as evidence. It is
+> not a list of today's defects. The text below the line is as written on 2026-12-17; the table
+> here says what `docs/STALE-MAP.md` and `CHANGELOG.md` record as changed since. Every fix named
+> is in the source at v0.1.0-beta.29 (2026-12-19). No row was walked again for this table.
+>
+> | Finding | Status | Record |
+> |---|---|---|
+> | B1 · new words joined onto the sent ones | Fixed | T-1933: Send clears the field from the tap. `CHANGELOG.md`, beta.29: "Send clears the phone's message field immediately." |
+> | L1 · words in the box and the chat at once | Fixed | T-1933, the same change. No new timing was measured. |
+> | B8 · "Stopping the turn…" never resolves | Fixed | T-1903, which names B8: cleared at 2.57 s on a live walk. |
+> | N2 · one tool call drawn twice | Fixed | T-1904, which names N2. Not walked live again. |
+> | N3 · raw tool names in tool rows | Fixed | T-1926, which names N3. |
+> | I3 · tool summary order and case drift | Fixed | T-1926, which names I3. |
+> | L4 · a fixed 3 s pause before each retry | Fixed | T-1902: the first retry is immediate; after a 10 s cut the board was back 0.7 to 0.9 s after the link. |
+> | U2 · square blue tap highlight on Android | Fixed | T-1925. |
+> | B3 · back from the background at "Pair again" | Partly | T-1902: a frame that fails now reconnects and no longer sends the page to pairing. The frame that caused this walk's case is still unknown. |
+> | B7 · stale control sockets after a stall | Partly | T-1902: a retry timer that replaced a live socket without closing it is cancelled. The record does not name this finding, and the socket count was not compared with this walk's. |
+> | B6 · "[200~" after a Stop | Not reproduced | The live pass below: it was the stand-in agent's. |
+> | B2, B4, B5 | No record of a fix | T-1950 gave every phone write an operation ID that the computer checks, which bears on B2's second copy; no record says B2 is closed. |
+> | L2, L3, L5 | No record of a fix | |
+> | I1, I2, I4, I5, I6, I7, I8 | No record of a fix | |
+> | U1, U3, U4, U5, U6, U7, U8 | No record of a fix | |
+> | N1, N4, N5, N6, N7, N8 | No record of a fix | T-1945 words a used or expired pairing code plainly, which is close to N8; it tested a reused code, not a link from before a restart. |
+>
+> "No record of a fix" means the repository does not say. Later work redrew most of these screens,
+> so a row may no longer apply as written.
+
+---
+
 I walked Remote Control as a phone user: Android Chrome and iPhone Safari screens, touch, a real relay and daemon, over a shaped network (none, good 4G, poor 3G, a 10 s dropout, 30 s in the background). Your report reproduces on every send. Worse: two roads send the same words twice, typing right after Send glues your new words onto the old ones, and once in three tries coming back from the background threw the phone out to “Pair again”.
 
 Phase 1 of this ticket: evidence only, nothing changed in the page or daemon. The first walk used the sandbox’s scripted stand-in agents. The live pass (2026-12-17, real Claude Code agents on a throwaway board) re-checked 7 phase-1 rows (4 confirmed, 2 changed, 1 not reproduced) and added 8 new findings. Misses and what was not walked are at the end of each pass.

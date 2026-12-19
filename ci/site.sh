@@ -6,7 +6,7 @@
 # install.sh. So https://mesimon.dev/install.sh is the released installer byte
 # for byte, and this script never publishes install.sh — ci/release.sh does,
 # after each release, so the installer never runs ahead of the binaries it
-# names. The page's source is site/; the fonts, the demo GIF and the icon are
+# names. The page's source is site/; the fonts, the demo GIFs and the icon are
 # copied in from where the repo already keeps them.
 #
 # Usage:  ci/site.sh                     build dist/site and check it
@@ -46,6 +46,7 @@ for p in $pages; do
 done
 cp site/style.css site/site.js site/CNAME site/.nojekyll site/robots.txt site/sitemap.xml "$out/"
 cp assets/demo.gif "$out/demo.gif"
+cp assets/demo/crown.gif "$out/crown.gif"
 cp assets/demo/remote.png assets/demo/remote-conversation.png "$out/"
 cp assets/mascot/resting.png "$out/favicon.png"
 cp site/og.png "$out/og.png"

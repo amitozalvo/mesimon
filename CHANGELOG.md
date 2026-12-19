@@ -225,9 +225,9 @@ release's notes cover every unstable build before it, and a stable build's
 
 ### Linked computers and Remote Control
 
-- Link up to three of your computers from **Sharing › Link my computer** or
-  with `mesimon link`. Compare the six characters on both screens before
-  confirming. Linked boards share column settings, tags, attachments,
+- With `MESIMON_TEAMS=1`: link up to three of your computers from
+  **Sharing › Link my computer** or with `mesimon link`. Compare the six
+  characters on both screens before confirming. Linked boards share column settings, tags, attachments,
   playbooks, hands and session holders. A provisional offline ticket key
   still finds its ticket after the board assigns its number.
 - A paired phone shows a linked board once and routes a ticket to the

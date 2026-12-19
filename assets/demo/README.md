@@ -20,7 +20,7 @@ assets/demo/record.sh prs          # prs.mp4 and prs.gif, about 60 seconds, not 
 This needs [VHS](https://github.com/charmbracelet/vhs) (`brew install vhs`), python3 and tmux.
 The argument names a tape in this directory; the tape's `Output` line says where its GIF goes.
 
-The two Remote Control pictures, `remote.png` (the Now screen with a permission on its card)
+The two Remote Control pictures, `remote.png` (the Inbox with a permission on its card)
 and `remote-conversation.png` (a ticket page with the agent's conversation), are not tapes:
 they are the real Remote Control page, driven on its own UX-test fixture with a seeded board,
 no relay and no key. From `web/mesophon`, after `npm ci`:
