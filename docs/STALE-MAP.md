@@ -67109,3 +67109,15 @@ Tests that replace a killed agent must dismiss the exited row first.
 The archive tests' `quiet()` helper leaves that row behind too, and
 restoring a ticket brings it back. The phone test checks that Start fresh
 queues a new launch tied to the stopped agent's ID through provisioning.
+## A held ticket says when it is out of an active merge train (T-1993, 2026-12-20)
+
+T-227's persisted hold survives switching the merge train off. Showing
+`auto-merge ∙ off` for the hold alone made it impossible to tell whether
+the board had a train. The card and ticket page now follow the daemon's
+armed state, as the board header does, and the ticket's current column.
+`TrainReach::Off` hides the row. Rebase-only columns still show it because
+the hold also stops rebase asks (`train::lane`, `train_could_take`).
+
+The hold still clears with `t`. A merged branch still says
+`next commits ∙ held` even with the train off (T-1577). Mesophon draws
+neither row.

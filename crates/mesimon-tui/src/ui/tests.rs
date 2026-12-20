@@ -4,7 +4,7 @@
 
 use mesimon_core::board::{
     Board, Column, ColumnWidth, ExitReason, FailReason, Reason, SessionKind, SessionRecord,
-    SessionState, StopReason, Ticket,
+    SessionState, StopReason, Ticket, TrainReach,
 };
 use mesimon_core::keymap::HeaderChip;
 use ratatui::backend::TestBackend;
@@ -6683,15 +6683,12 @@ fn the_board_merges_the_selected_card_in_the_same_dialog() {
     assert!(app.merge_note.is_empty(), "the identity line is the ticket page's");
 }
 
-/// A worktree ticket the train can reach offers `t merge by hand` in the
-/// footer (T-227); taken off the train it wears no owed mark, its row reads
-/// `auto-merge ∙ off`, the hint flips to `t auto-merge`, and the ticket page
-/// says the same beside the branch — with the row's full words, which the
-/// card cannot fit.
-#[test]
-fn golden_train_manual_120() {
+fn train_manual_app(reach: TrainReach) -> App {
     let mut app = app_graphite(fixture(false));
+    app.board_mut().column_mut("review").unwrap().settings.train = reach;
     app.automation.merge_train = true;
+    app.cursor_col = 2;
+    app.cursor_row = Some(0);
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
@@ -6707,6 +6704,17 @@ fn golden_train_manual_120() {
         path: Some("/wt/T-5-grapheme-truncation".into()),
         repos: vec![],
     }];
+    app
+}
+
+/// A worktree ticket the train can reach offers `t merge by hand` in the
+/// footer (T-227); taken off the train it wears no owed mark, its row reads
+/// `auto-merge ∙ off`, the hint flips to `t auto-merge`, and the ticket page
+/// says the same beside the branch — with the row's full words, which the
+/// card cannot fit.
+#[test]
+fn train_manual_in_reach_shows_the_hold() {
+    let mut app = train_manual_app(TrainReach::Merge);
     let candidate = mesimon_core::command::Pending {
         ticket: ulid_n(5),
         action: mesimon_core::command::PendingAction::Merge,
@@ -6727,8 +6735,6 @@ fn golden_train_manual_120() {
         boards: false,
     };
     app.pending = vec![candidate.clone()];
-    app.cursor_col = 2;
-    app.cursor_row = Some(0);
     let lines = render(&app, 120, 30);
     // The board's footer leaves `t` to `?` (T-1132); the key still works.
     assert!(!lines.last().is_some_and(|l| l.contains("t merge by hand")), "{:?}", lines.last());
@@ -6770,18 +6776,53 @@ fn golden_train_manual_120() {
         ),
         Some(("t", "auto-merge"))
     );
-    golden("train_manual_120x30", &lines);
     app.screen = crate::app::Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("∙ auto-merge ∙ off")), "{}", lines.join("\n"));
-    golden("ticket_train_manual_120x30", &lines);
-    // The train switched off altogether: the mark stays (it is the
-    // ticket's), and so does the key that clears it.
+}
+
+fn held_without_train(reach: TrainReach) -> App {
+    let mut app = train_manual_app(reach);
+    app.board_mut().ticket_mut(ulid_n(5)).unwrap().manual_merge = true;
     app.automation.merge_train = false;
     app.seed_pref(|p| p.merge_train = false);
+    app
+}
+
+#[test]
+fn train_manual_off_hides_the_row_but_keeps_the_key() {
+    let mut app = held_without_train(TrainReach::Merge);
     let lines = render(&app, 120, 30);
-    assert!(lines.iter().any(|l| l.contains("∙ auto-merge ∙ off")), "{}", lines.join("\n"));
+    assert!(!lines.iter().any(|l| l.contains("auto-merge ∙ off")), "{}", lines.join("\n"));
+    app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx: 0 };
+    let lines = render(&app, 120, 30);
+    assert!(!lines.iter().any(|l| l.contains("auto-merge ∙ off")), "{}", lines.join("\n"));
     assert!(lines.last().is_some_and(|l| l.contains("t auto-merge")), "{:?}", lines.last());
+}
+
+#[test]
+fn golden_train_manual_120() {
+    let mut app = train_manual_app(TrainReach::Off);
+    let ticket = ulid_n(5);
+    app.board_mut().ticket_mut(ticket).unwrap().manual_merge = true;
+    // The train is armed, but this column is outside its reach.
+    for (screen, name) in [
+        (Screen::Board, "train_manual_120x30"),
+        (Screen::Ticket { ticket, rail_idx: 0 }, "ticket_train_manual_120x30"),
+    ] {
+        app.screen = screen;
+        let lines = render(&app, 120, 30);
+        assert!(!lines.iter().any(|l| l.contains("auto-merge ∙ off")), "{}", lines.join("\n"));
+        golden(name, &lines);
+    }
+    // Rebase asks still reach the ticket and the hold stops them.
+    app.board_mut().column_mut("review").unwrap().settings.train = TrainReach::Rebase;
+    assert_eq!(app.pending_row(ticket).as_deref(), Some("auto-merge ∙ off"));
+}
+
+#[test]
+fn golden_train_manual_merged_120() {
+    let mut app = held_without_train(TrainReach::Off);
     // Merged (T-956): the branch is in, so nothing is owed to the train. Still
     // held (T-1577), the row names what the hold is for now, the commits to
     // come, and `t` hands them back.

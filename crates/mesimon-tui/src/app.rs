@@ -10782,11 +10782,9 @@ impl App {
     /// The owed row's words (2026-09-04): what mesimon will do to this card
     /// next and what it waits on — `queued ∙ after T-12`, `auto-merge ∙
     /// after T-3 +1`, `auto-merge ∙ blocked`. Names the first ticket still
-    /// working and counts the rest, so the row stays one row. A ticket taken off the train (T-227)
-    /// owes nothing and wears no mark, but the row still says so —
-    /// `auto-merge ∙ off` — because the door `t` closed is the same door it
-    /// reopens, and a closed door with no sign is a ticket that silently
-    /// never merges.
+    /// working and counts the rest, so the row stays one row. A ticket taken
+    /// off the train (T-227) says `auto-merge ∙ off` only where the armed
+    /// train reaches its column.
     pub(crate) fn pending_row(&self, ticket: ulid::Ulid) -> Option<String> {
         self.owed_words(ticket, false, false, true)
     }
@@ -10963,14 +10961,16 @@ impl App {
             // merged glyph already says it. Held, its row names what the
             // hold is for now, the commits to come (T-1577), in the train's
             // words: on a pull-request board the forge lands them.
-            if !self.board.ticket(ticket).is_some_and(|t| t.manual_merge) {
-                return None;
+            let held = self.board.ticket(ticket).filter(|t| t.manual_merge)?;
+            let wt = self.wt_item(ticket).filter(|w| w.status == "attached")?;
+            if wt.merged {
+                return Some("next commits ∙ held".to_string());
             }
-            return match self.wt_item(ticket).filter(|w| w.status == "attached") {
-                Some(w) if w.merged => Some("next commits ∙ held".to_string()),
-                Some(_) => Some("auto-merge ∙ off".to_string()),
-                None => None,
-            };
+            // Like the header, follow the daemon's armed state. A hold
+            // stops rebase asks too, so only Off is beyond the train.
+            let reach = self.board.column(&held.column)?.settings.train;
+            return (self.automation.merge_train && reach != mesimon_core::board::TrainReach::Off)
+                .then(|| "auto-merge ∙ off".to_string());
         };
         let own = self.board.ticket(ticket).map(|t| t.short_key.as_str()).unwrap_or("");
         let others = p.waits_on.iter().any(|k| k != own);
