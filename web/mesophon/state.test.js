@@ -9,7 +9,7 @@ import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, nowWords, lastSentence, turnRows, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
+import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, nowWords, lastSentence, turnRows, turnWords, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
@@ -2338,17 +2338,6 @@ test("a thought is never a row, and the newest one of the turn is its thinking (
   // A conversation without thoughts is handed back as it is.
   assert.equal(splitThoughts(replied.slice(0, 1)).rows.length, 1);
 });
-test("only the running turn's own thought is its thinking (T-1601)", () => {
-  const thought = { kind: "thought", text: "Reading.", ms: 10_000 };
-  assert.equal(thoughtOfTurn(thought, 10_500, false), thought, "dated the same second, before the turn: agy's whole seconds");
-  assert.equal(thoughtOfTurn(thought, 11_000, false), thought);
-  assert.equal(thoughtOfTurn(thought, 11_001, false), null, "an earlier turn's");
-  assert.equal(thoughtOfTurn(thought, 20_000, false), null);
-  assert.equal(thoughtOfTurn(thought, 10_000, true), null, "the person's next words are on their way");
-  assert.equal(thoughtOfTurn({ ...thought, ms: undefined }, 20_000, false)?.text, "Reading.", "an undated thought is current");
-  assert.equal(thoughtOfTurn(thought, undefined, false), thought);
-  assert.equal(thoughtOfTurn(null, 1, false), null);
-});
 test("a message's last sentence says what comes next (T-1996)", () => {
   assert.equal(lastSentence("The walk stops at the first words it meets. Checking the server next."), "Checking the server next.");
   assert.equal(lastSentence("Read history.rs first, then control_words."), "Read history.rs first, then control_words.", "a dot inside a word ends nothing");
@@ -2367,7 +2356,7 @@ test("a running turn is on the words it writes, its call, or the words it wrote 
   assert.equal(nowWords(working, [prompt], false), null);
   assert.equal(nowWords({ state: "working", since: 1000 }, [], false), null);
   // A note between steps, the newest thing in the file: its last sentence.
-  assert.deepEqual(nowWords(working, [prompt, note], false), { words: "Now the server.", thought: undefined });
+  assert.deepEqual(nowWords(working, [prompt, note], false), { words: "Now the server." });
   assert.deepEqual(nowWords({ ...working, doing: undefined }, [prompt, note], false)?.words, "Now the server.", "no step at all");
   // A call running is the step, whatever was said before it.
   assert.deepEqual(nowWords({ ...working, doing: "Read a.rs" }, [prompt, note], false), { step: "Read a.rs" });
@@ -2391,13 +2380,61 @@ test("a running turn is on the words it writes, its call, or the words it wrote 
   assert.equal(nowWords({ ...working, provider: "agy", since: 2900 }, [prompt, note], false)?.words, "Now the server.", "within agy's second");
   assert.equal(nowWords({ ...working, provider: "agy", since: 3001 }, [prompt, note], false), null, "past agy's second");
   assert.equal(nowWords(working, [prompt, note], true), null, "a ghost: the next turn has begun");
-  // An agy thought, newest: said, and named so its block gives way.
+  // An agy thought, newest: said where the turn's words are, never twice.
   const thought = { at: 4, kind: "thought", text: "Checking Tip prefix bytes.", ms: 5000 };
-  assert.deepEqual(nowWords(working, [prompt, thought], false), { words: "Checking Tip prefix bytes.", thought });
+  assert.deepEqual(nowWords(working, [prompt, thought], false), { words: "Checking Tip prefix bytes." });
   // agy writes the thought and its call in one step: the call is the step.
   assert.deepEqual(nowWords({ ...working, doing: "run_command cargo test" }, [prompt, thought, tool], false), { step: "run_command cargo test" });
   // Words that are only a code fence say nothing.
   assert.equal(nowWords(working, [prompt, { ...note, text: "```" }], false), null);
+  // A floor: rows held when this turn was seen to begin were an earlier
+  // turn's, however agy's second allows; one dated at or after the start
+  // is this turn's all the same.
+  const agy = { ...working, provider: "agy", since: 2350 };
+  const old = { at: 4, kind: "thought", text: "Looking at previous work.", ms: 2000 };
+  assert.equal(nowWords(agy, [prompt, old], false)?.words, "Looking at previous work.", "agy's second alone admits it");
+  assert.equal(nowWords(agy, [prompt, old], false, 4), null, "held when the turn began");
+  assert.equal(nowWords(agy, [prompt, old, { ...old, at: 5, text: "New lead.", ms: 1400 }], false, 4)?.words, "New lead.", "past the floor");
+  assert.equal(nowWords(agy, [prompt, { ...old, ms: 2400 }], false, 4)?.words, "Looking at previous work.", "dated after the start");
+  assert.equal(nowWords(agy, [prompt, { ...old, ms: undefined }], false, 4), null, "undated, at the floor");
+});
+test("the bar and the live line read one turn, marked where it began (T-1996)", () => {
+  // The review's input: an agy thought dated 2000, idle at 2200, working at
+  // 2350 with no new transcript. The thought was the earlier turn's.
+  const conversation = "c";
+  const thought = { at: 80, kind: "thought", text: "Looking at previous work.", ms: 2000 };
+  const entry = { chat: { conversation, rows: [{ at: 0, kind: "prompt", text: "go", ms: 1000 }, thought] }, chatAt: 10 };
+  const store = { live: true, liveAt: 5 };
+  const agent = (state, since, doing) => ({ session: "s", provider: "agy", state, since, doing });
+  assert.equal(turnWords(store, entry, agent("working", 1000, "thinking"))?.words, "Looking at previous work.", "its own turn");
+  assert.equal(turnWords(store, entry, agent("idle", 2200)), null, "no turn, no words");
+  assert.equal(turnWords(store, entry, agent("working", 2350, "thinking")), null, "the next turn: Thinking…");
+  assert.deepEqual(turnWords(store, entry, agent("working", 2350, "Read fresh.rs")), { step: "Read fresh.rs" });
+  assert.equal(turnWords(store, entry, agent("working", 2350, "thinking")), null, "and back: still not this turn's");
+  // The turn's own words, once they land past the mark.
+  entry.chat = { ...entry.chat, rows: [...entry.chat.rows, { at: 90, kind: "thought", text: "Fresh lead.", ms: 2400 }] };
+  assert.equal(turnWords(store, entry, agent("working", 2350, "thinking"))?.words, "Fresh lead.");
+  // A new turn seen without a rest between, by its start alone.
+  assert.equal(turnWords(store, entry, agent("working", 2600, "thinking")), null, "the earlier turn's newest");
+  // Seen first mid-turn (a page opened, the board read): nothing was held
+  // before it, so its rows are its own by their dates.
+  const fresh = { chat: { conversation, rows: [thought] }, chatAt: 10 };
+  assert.equal(turnWords(store, fresh, agent("working", 2350, "thinking"))?.words, "Looking at previous work.");
+  // Another session's mark says nothing of this one.
+  const other = { ...agent("working", 2350, "thinking"), session: "t" };
+  assert.equal(turnWords(store, fresh, other)?.words, "Looking at previous work.");
+  // The same rows, the bar and the live line alike: one reading, any order.
+  const twice = { chat: { conversation, rows: [thought] }, chatAt: 10 };
+  turnWords(store, twice, agent("idle", 2200));
+  const a = turnWords(store, twice, agent("working", 2350, "thinking"));
+  const b = turnWords(store, twice, agent("working", 2350, "thinking"));
+  assert.deepEqual([a, b], [null, null]);
+  // Nothing read yet, before and across a turn's start: Thinking….
+  const unread = {};
+  assert.equal(turnWords(store, unread, agent("idle", 1)), null);
+  assert.equal(turnWords(store, unread, agent("working", 2, "thinking")), null);
+  // The connection down: nothing said, nothing marked.
+  assert.equal(turnWords({ live: false }, twice, agent("working", 2350, "thinking")), null);
 });
 test("a turn's words come from the newest tail read on this connection (T-1996)", () => {
   const page = { conversation: "c", rows: [{ at: 1, kind: "reply", text: "Earlier this turn." }] };
@@ -2412,6 +2449,16 @@ test("a turn's words come from the newest tail read on this connection (T-1996)"
   assert.equal(nowWords({ state: "working", doing: "thinking" }, turnRows({ chat: page, chatAt: 4 }, 5), false), null, "Thinking… meanwhile");
   assert.equal(turnRows({ chat: page, chatAt: 4 }, undefined), page.rows, "never dropped");
   assert.equal(turnRows(undefined, 5), null);
+  // The review's reconnect: the newest thought read before the drop, the
+  // turn still running when the connection comes back. Neither surface
+  // says it until the tail asked again lands, and then it says the tail's.
+  const before = { conversation: "c", rows: [{ at: 1, kind: "thought", text: "Getting ready. Checking stale files." }] };
+  const entry = { chat: before, chatAt: 4 };
+  const agent = { session: "s", provider: "agy", state: "working", doing: "thinking", since: 1 };
+  assert.equal(turnWords({ live: true, liveAt: 5 }, entry, agent), null, "Thinking… until the tail lands");
+  entry.chat = { conversation: "c", rows: [...before.rows, { at: 2, kind: "reply", text: "Already finished." }] };
+  entry.chatAt = 6;
+  assert.equal(turnWords({ live: true, liveAt: 5 }, entry, agent)?.words, "Already finished.");
 });
 test("new rows come in a line a step and never take longer than twelve steps (T-1601)", () => {
   assert.equal(arrivalPlan(0, 0, 400), null, "nothing came");

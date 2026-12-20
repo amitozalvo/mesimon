@@ -8,10 +8,10 @@ import { Shin, animOf } from "./shin.js";
 import { Attention, cardAnswers } from "./dialogs.js";
 import { CrownMark, StartButton, StartReceipt, Tags, WorktreeMark, agoWords, crownTouch, exitWords, loggedOut, stateAge, stoppedWhen } from "./lists.js";
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
-import { draftPictures, ghostsOf, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
+import { draftPictures, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
-import { TicketHands, Chat, nowWords, turnRows } from "./transcript.js";
+import { TicketHands, Chat, turnWords } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
@@ -364,7 +364,10 @@ function AgentRow({ store, ticket, entry, running }) {
     (state === "idle" && store.handStops.some(h => !h.closed_by)));
   const anim = waiting ? "needs" : state === "working" && doing === "thinking" ? "thinking" : animOf(agent);
   const turn = live && !waiting && state === "working";
-  const now = turn ? nowWords(agent, turnRows(entry, store.liveAt), ghostsOf(entry).length > 0) : null;
+  // The same reading as the live line's (T-1996), made on every draw so the
+  // turn's start is marked even while the bar says something else.
+  const said = turnWords(store, entry, agent);
+  const now = turn ? said : null;
   const words = waiting ? "Waiting for you"
     : state === "working" ? (now?.words ?? (anim === "thinking" ? "Thinking…" : doing))
     : state === "exited" ? "Stopped"

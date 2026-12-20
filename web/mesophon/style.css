@@ -3050,32 +3050,6 @@ select {
   font-size: 1rem;
   line-height: 1.55;
 }
-/* What the agent is thinking (T-1536, T-1601): one block at the foot under
-   the step it is on, quieter and smaller than a reply, two lines at most and
-   always two lines' room, so new words never move the rows above. Its colour
-   is the resting ink, solid; the crest only where motion is welcome. Its
-   words are the `<p>`'s own text, clamped (WebKit clamps nothing else). */
-.chat-thought-live {
-  display: grid;
-  max-width: 62ch;
-  margin-top: -6px;
-  color: var(--ink3);
-  font-size: 0.875rem;
-  line-height: 1.45;
-}
-.chat-thought-live > p,
-.chat-thought-live::after {
-  grid-area: 1 / 1;
-  min-width: 0;
-  height: 2.9em;
-  margin: 0;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-}
 /* Words that change in place (T-1601): the old words, out of the text,
    in the same cell as the new ones. */
 .chat-doing .swap {
@@ -3093,8 +3067,7 @@ select {
   gap: 7px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .swap[data-was]::after,
-  .chat-thought-live[data-was]::after {
+  .swap[data-was]::after {
     content: attr(data-was);
     content: attr(data-was) / "";
     pointer-events: none;
@@ -3108,26 +3081,12 @@ select {
   .swapped > .swap-now {
     animation: swap-in 0.28s ease-out;
   }
-  .chat-thought-live:not(.chat-thought-held) > p {
-    background: linear-gradient(90deg, var(--ink3) 0%, var(--ink3) 40%, var(--ink) 50%, var(--ink3) 60%, var(--ink3) 100%);
-    background-size: 250% 100%;
-    -webkit-background-clip: text;
-    background-clip: text;
-    -webkit-text-fill-color: transparent;
-    animation: thought-crest 4s linear infinite;
-  }
-  .chat-thought-live.swapped:not(.chat-thought-held) > p {
-    animation: thought-crest 4s linear infinite, swap-in 0.28s ease-out;
-  }
-  .chat-thought-live.swapped.chat-thought-held > p {
-    animation: swap-in 0.28s ease-out;
-  }
 }
 /* What a running turn is on (T-1996): the phone's bar above the field and
-   the live line's words, on the step's one line, its dot beside them, the
-   thought's crest crossing them in the resting ink they already wear; still
-   where motion is not welcome. Across a turn's end the line keeps its place
-   unseen, and a thought the line or the bar says keeps its block's room. */
+   the live line's words, on the step's one line, its dot beside them, a
+   crest crossing them in the resting ink they already wear; still where
+   motion is not welcome. With no turn running the line keeps its place,
+   unseen and still, so no change of activity moves the rows above. */
 .chat-doing-said .swap {
   flex: 1;
 }
@@ -3137,9 +3096,11 @@ select {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.chat-doing-held,
-.chat-thought-said {
+.chat-doing-held {
   visibility: hidden;
+}
+.chat-doing.chat-doing-held .dot {
+  animation: none;
 }
 @media (prefers-reduced-motion: no-preference) {
   .agent-activity-live,
@@ -7980,17 +7941,17 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     flex: none;
     align-items: center;
     gap: 9px;
-    min-height: 28px;
+    /* One height at rest and running (T-1996): a turn starting or ending
+       never moves the conversation above. */
+    min-height: 48px;
+    padding-block: 2px;
     padding-inline-start: 8px;
-    margin-bottom: -4px;
+    margin-bottom: -2px;
     font-size: 0.875rem;
     color: var(--ink2);
   }
   .agent-row.running {
-    min-height: 48px;
-    padding-block: 2px;
     padding-inline: 14px 2px;
-    margin-bottom: -2px;
     border-radius: var(--r-pill);
     background: var(--s1);
     font-size: 0.9375rem;
@@ -8023,6 +7984,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
      inside the field, keeping the hand's question and Answer in view. */
   :root[data-keyboard="up"] .agent-row:not(.running) {
     min-height: 20px;
+    padding-block: 0;
     line-height: 20px;
   }
   :root[data-keyboard="up"] #detail:has(.agent-row) { container: chat-page / size; }
@@ -8031,7 +7993,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     #prompt { max-height: 44px; }
     .composer-area { gap: 4px; }
     .composer-area .agent-row { margin-bottom: 0; }
-    .agent-row.running { min-height: 44px; padding-block: 0; }
+    .agent-row { min-height: 44px; padding-block: 0; }
   }
 }
 
