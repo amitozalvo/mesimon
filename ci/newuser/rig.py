@@ -1114,10 +1114,21 @@ def restart_agents(run, tools):
     if not tools:
         return []
     if run.linux:
-        for tool in tools:
-            subprocess.run(["docker", "exec", run.state["container"], "pkill", "-TERM", "-u", "stranger", "-x", tool],
-                           capture_output=True)
-        return [f"{t} (in the container)" for t in tools]
+        # Both enumeration and signaling are confined to this run's user in
+        # its container. Match the exact executable name, then signal its PID.
+        script = r"""
+ps -u stranger -o pid=,comm= | while read -r pid name; do
+    for tool do
+        if [ "${name##*/}" = "$tool" ] && kill -TERM "$pid" 2>/dev/null; then
+            printf '%s %s (in the container)\n' "$tool" "$pid"
+        fi
+    done
+done
+"""
+        out = subprocess.run(["docker", "exec", "-u", "stranger", run.state["container"],
+                              "sh", "-c", script, "restart-agents", *tools],
+                             capture_output=True, text=True)
+        return out.stdout.splitlines()
     rows = ps_table()
     command = {pid: cmd for pid, _, cmd, _ in rows}
     agents = [p for p in pids_with_home(rows, run.home)

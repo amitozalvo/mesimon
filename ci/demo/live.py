@@ -361,7 +361,6 @@ class Watch:
                         got[name] = found
                         self.say(f"         {name}: hand from its own raise_hand call: "
                                  f"{found['hand']['reason']}")
-            self.board.remember()
             if len(got) == len(names):
                 return got
             time.sleep(1)
@@ -692,56 +691,3 @@ def check(board, w, names, say):
         now = [key(h) for h in hands_of(board, n)[0]]
         judge(all(i in now for i in before[n]), f"{n}'s hand(s) untouched by {first}'s")
     return passed, failed
-
-
-def process_table():
-    """`{pid: (ppid, pgid, command)}` for every process `ps` lists."""
-    out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,command="], capture_output=True,
-                         text=True)
-    rows = {}
-    for line in out.stdout.splitlines():
-        parts = line.split(None, 3)
-        if len(parts) >= 3 and all(p.isdigit() for p in parts[:3]):
-            rows[int(parts[0])] = (int(parts[1]), int(parts[2]),
-                                   parts[3] if len(parts) == 4 else "")
-    return rows
-
-
-def process_states():
-    """`{pid: stat}` for every process `ps` lists (`Z…` is a zombie)."""
-    out = subprocess.run(["ps", "-axo", "pid=,stat="], capture_output=True, text=True)
-    rows = {}
-    for line in out.stdout.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[0].isdigit():
-            rows[int(parts[0])] = parts[1]
-    return rows
-
-
-def owned(rows, roots, groups=(), me=None):
-    """The processes the board owns in `rows` (`process_table`'s shape):
-    every descendant of `roots` (its daemon and its tmux server), and every
-    process in a process group one of them leads or ever held (`groups`,
-    remembered while the board ran), which keeps an agy helper that outlived
-    its pane. Never `me`, what started it, or its process group. Returns
-    `(pids, groups)`."""
-    me = os.getpid() if me is None else me
-    mine, pid = set(), me
-    while pid and pid not in mine:
-        mine.add(pid)
-        pid = rows.get(pid, (0, 0, ""))[0]
-    my_group = rows.get(me, (0, 0, ""))[1]
-    children = {}
-    for p, (pp, _, _) in rows.items():
-        children.setdefault(pp, []).append(p)
-    seen, todo = set(), [r for r in roots if r in rows]
-    while todo:
-        p = todo.pop()
-        if p in seen or p in mine:
-            continue
-        seen.add(p)
-        todo.extend(children.get(p, []))
-    held = set(groups) | {rows[p][1] for p in seen}
-    held -= {0, 1, my_group}
-    pids = seen | {p for p, (_, g, _) in rows.items() if g in held}
-    return {p for p in pids if p not in mine}, held

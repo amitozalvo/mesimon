@@ -78,6 +78,7 @@ from typing import NamedTuple
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "rig"))
 import person_hands
+from test_guard import process_table, same_process
 from topology import AGENTLESS_CHECKS, summary_rows, validate_case  # noqa: E402
 from wire import Subscription, Wire, WireError, board_paths, feed_all, file_prompt, read_feed, ulid  # noqa: E402
 
@@ -1496,32 +1497,50 @@ def gitdir_of(worktree):
     return line[len("gitdir: "):] if line.startswith("gitdir: ") else None
 
 
-def pids_of(pattern):
-    out = subprocess.run(["pgrep", "-f", "--", pattern], capture_output=True, text=True)
-    return [int(p) for p in out.stdout.split()]
+def stop_pids(owned, what):
+    if not owned:
+        return True
 
+    def running():
+        table = process_table()
+        return [pid for pid, before in owned.items() if same_process(before, table.get(pid))]
 
-def stop_pids(pids, what):
-    for pid in pids:
+    for pid in running():
         try:
             os.kill(pid, signal.SIGTERM)
         except ProcessLookupError:
             pass
-    deadline = time.time() + 10
-    while pids and time.time() < deadline:
-        pids = [p for p in pids if _alive(p)]
+    deadline = time.monotonic() + 10
+    pids = running()
+    while pids and time.monotonic() < deadline:
         time.sleep(0.1)
+        pids = running()
     if pids:
         say(f"    {what} still running after SIGTERM: {pids}")
     return not pids
 
 
-def _alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
+def stop_dead_board(repo, parent, paths):
+    table = process_table()
+    suffix = " daemon --repo " + parent
+    daemons = {pid: row for pid, row in table.items() if row[3].endswith(suffix)
+               and os.path.basename(row[3].removesuffix(suffix)) == "mesimon"}
+    if not stop_pids(daemons, "its daemon"):
         return False
+    if not os.path.exists(paths.tmux_sock):
+        return True
+    sibling = os.path.join(repo, "target/debug/mesimon-tmux")
+    tmux = os.environ.get("MESIMON_TMUX_BIN") or (sibling if os.path.exists(sibling) else "tmux")
+    out = subprocess.run([tmux, "-S", paths.tmux_sock, "display-message", "-p", "#{pid}"],
+                         capture_output=True, text=True, timeout=5)
+    if "no server running on " in out.stderr or "(Connection refused)" in out.stderr:
+        return True
+    if out.returncode != 0 or not out.stdout.strip().isdigit():
+        say(f"    could not identify the server at {paths.tmux_sock}")
+        return False
+    pid = int(out.stdout)
+    identity = process_table().get(pid)
+    return not identity or stop_pids({pid: identity}, "its tmux server")
 
 
 def dead_boards(repo):
@@ -1573,8 +1592,8 @@ def sweep(repo, dry):
         if dry:
             continue
         paths = board_paths(parent)
-        stop_pids(pids_of(f"daemon --repo {parent.replace('.', '[.]')}$"), "its daemon")
-        stop_pids(pids_of(f"-S {paths.tmux_sock.replace('.', '[.]')} "), "its tmux server")
+        if not stop_dead_board(repo, parent, paths):
+            continue
         for w in mine:
             subprocess.run(["git", "-C", repo, "worktree", "remove", "-f", "-f", w],
                            capture_output=True)

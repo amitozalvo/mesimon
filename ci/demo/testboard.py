@@ -7,6 +7,7 @@ of a roadmap before approving it.
     ci/demo/testboard <scenario> --check [--bin B]   no terminal: play, assert, print, clean up
     ci/demo/testboard <scenario> [--bin B] --hold    print JSON; hold until stdin EOF or signal
     ci/demo/testboard <scenario> [--bin B] --exec command [args ...]   run in the board's repo
+    ci/demo/testboard --cleanup RUN_DIR             recover a kept or abandoned run
     ci/demo/testboard --list                         the scenarios under ci/demo/scenarios/
 
 The headless modes print one JSON object to stdout when the board is ready.
@@ -64,10 +65,11 @@ directory's, never the person's. The agents are `scripted_agent.py`
 launched in Claude Code's place (`MESIMON_CLAUDE_BIN`, the e2e harness's
 seam, on the hook set's road: `MESIMON_CLAUDE_ROAD=hooks`); Codex is disabled. The offline agy scenario uses the e2e pane fixture.
 
-Leaving the board, or a headless run ending, shuts this board's daemon down over
-its own `orch.sock`, kills its tmux server by its own socket, and removes
-the board's runtime directory and the temp directory. Nothing is stopped by
-a process name.
+An independent supervisor records the board's processes in `owner.json` and
+cleans up on exit or launcher crash. If the supervisor is lost too, run
+`ci/demo/testboard --cleanup RUN_DIR` with the reported testboard directory.
+Stop only processes you started, by PID. Never use `pkill` or `killall` by
+pattern. macOS `pkill` treats arguments after the first pattern as more patterns.
 """
 
 import argparse
@@ -82,7 +84,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 
 try:
@@ -95,6 +96,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "rig"))
 from wire import BoardPaths, Wire, WireError  # noqa: E402
 sys.path.insert(0, HERE)
 import live  # noqa: E402
+import ownership  # noqa: E402
 
 SCENARIOS = os.path.join(HERE, "scenarios")
 AGENT = os.path.join(HERE, "scripted_agent.py")
@@ -416,14 +418,14 @@ class TestBoard:
     def __init__(self, sc, binary):
         self.sc = sc
         self.bin = os.path.abspath(binary)
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="mesimon-testboard-"))
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix=ownership.PREFIX))
         self.home = os.path.join(self.tmp, "home")
         self.repo = os.path.join(self.tmp, "repo")
         self.paths = None
         self.pid = None
         self.proc = None    # the daemon as this launcher started it, to reap
         self.driver = None  # the --exec child, to reap
-        self.driver_sock = None
+        self.guard = None
         self.interrupted = []  # signals that arrived during the cleanup
         self.keys = {}      # scenario name -> short key
         self.ids = {}       # scenario name -> ticket id
@@ -434,7 +436,6 @@ class TestBoard:
         self.report = say
         self.gate_passed = False
         self.live = sc.get("live")
-        self.groups = set()  # process groups the board's processes held
         self.send_briefs = True  # a live seat's brief goes in once it is warm
         self.agy = None     # (agy's path, the model's label) on a live board
 
@@ -443,34 +444,40 @@ class TestBoard:
     def tmux(self):
         return tmux_bin(self.bin, (self.env or {}).get("PATH"))
 
-    def roots(self):
-        """The board's daemon, tmux servers and wrapped command."""
-        roots = [p.pid for p in (self.proc, self.driver) if p is not None and p.poll() is None]
-        if self.pid and self.pid not in roots:
-            roots.append(self.pid)
-        sockets = (self.paths.tmux_sock, self.driver_sock) if self.paths else ()
-        for sock in sockets:
-            if not sock or not os.path.exists(sock):
-                continue
-            try:
-                out = subprocess.run([self.tmux(), "-S", sock,
-                                      "display-message", "-p", "#{pid}"],
-                                     capture_output=True, text=True, timeout=5)
-            except subprocess.TimeoutExpired:
-                continue
-            if out.stdout.strip().isdigit():
-                roots.append(int(out.stdout.strip()))
-        return roots
+    def await_owner(self):
+        if (not select.select([self.guard.stdout], [], [], 10)[0]
+                or self.guard.stdout.readline() != "ready\n"):
+            raise RuntimeError(f"testboard supervisor failed; run directory: {self.tmp}")
 
-    def remember(self):
-        """What the board owns now (`live.owned`); its process groups are
-        kept, so a helper that outlives its pane is still the board's."""
-        roots = self.roots()
-        table = live.process_table()
-        pids, self.groups = live.owned(table, roots, self.groups)
-        return {p: table[p][2] for p in pids}
+    def start_owner(self):
+        with finish_starting():
+            self.guard = subprocess.Popen(
+                [sys.executable, "-B", ownership.__file__, self.tmp, str(os.getpid()), self.tmux()],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, start_new_session=True)
+            self.await_owner()
+
+    def spawn_owned(self, command, *, private=True, **kwargs):
+        """Register the child before it can run the command."""
+        read, write = os.pipe()
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-B", ownership.__file__, "exec", str(read), *command],
+                pass_fds=(read,), start_new_session=private, cwd=self.repo, **kwargs)
+            try:
+                print(proc.pid, int(private), file=self.guard.stdin, flush=True)
+                self.await_owner()
+                os.write(write, b"1")
+            except BaseException:
+                # The gate is still closed. Reap the waiting child ourselves.
+                reap(proc)
+                raise
+            return proc
+        finally:
+            os.close(read)
+            os.close(write)
 
     def lay(self):
+        self.start_owner()
         if self.live:
             self.agy = live.preflight(self.live["model"])
         os.makedirs(self.home)
@@ -585,10 +592,9 @@ class TestBoard:
 
     def start_daemon(self):
         with open(self.paths.daemon_log, "ab") as log, finish_starting():
-            self.proc = subprocess.Popen([self.bin, "daemon", "--repo", self.repo],
-                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                         env=self.env, start_new_session=True, cwd=self.repo)
-            self.groups.add(self.proc.pid)
+            self.proc = self.spawn_owned([self.bin, "daemon", "--repo", self.repo],
+                                         stdin=subprocess.DEVNULL, stdout=log,
+                                         stderr=log, env=self.env)
 
     def seed_histories(self, histories, costs):
         now = time.time_ns() // 1_000_000
@@ -681,58 +687,37 @@ class TestBoard:
         say(f"  board: {self.repo}")
         say("  quitting the board (Esc, then Quit mesimon) stops it and removes everything")
         old = signal.signal(signal.SIGINT, signal.SIG_IGN)
-        # While the board is open, what it owns is remembered every few
-        # seconds (`remember`), so its cleanup knows a pane's helpers.
-        done = threading.Event()
-
-        def watch():
-            while not done.wait(5):
-                try:
-                    self.remember()
-                except OSError:
-                    pass
-
-        watcher = threading.Thread(target=watch, daemon=True)
-        watcher.start()
         try:
-            subprocess.run([self.bin], cwd=self.repo, env=self.client_env())
+            with finish_starting():
+                self.driver = self.spawn_owned([self.bin], private=False, env=self.client_env())
+            self.driver.wait()
         finally:
-            done.set()
-            watcher.join(timeout=10)
             signal.signal(signal.SIGINT, old)
 
     def headless(self, command):
         # Keep the driver socket on the same short path as the board's sockets.
-        self.driver_sock = os.path.join(self.paths.rt_dir, "driver.sock")
+        driver_sock = os.path.join(self.paths.rt_dir, "driver.sock")
         env = dict(self.client_env(), REPO=self.repo, MESIMON_BIN=self.bin, TMPDIR=self.tmp,
                    TESTBOARD_TMP=self.tmp, TESTBOARD_RUNTIME_DIR=self.paths.rt_dir,
                    TESTBOARD_STATE_DIR=self.paths.state_dir,
                    TESTBOARD_ORCH_SOCK=self.paths.orch_sock,
                    TESTBOARD_HOOK_SOCK=os.path.join(self.paths.rt_dir, "hook.sock"),
                    TESTBOARD_TMUX_SOCK=self.paths.tmux_sock,
-                   TESTBOARD_DRIVER_TMUX_SOCK=self.driver_sock, TESTBOARD_TMUX_BIN=self.tmux(),
+                   TESTBOARD_DRIVER_TMUX_SOCK=driver_sock, TESTBOARD_TMUX_BIN=self.tmux(),
+                   TESTBOARD_OWNER=str(Path(self.tmp, ownership.MANIFEST)),
                    TESTBOARD_DAEMON_PID=str(self.pid or self.proc.pid))
         print(json.dumps(env), flush=True)
         if command is None:
             if sys.stdin is None:
                 return 0
             fd = sys.stdin.fileno()
-            while True:
-                readable, _, _ = select.select([fd], [], [], 5)
-                if readable and not os.read(fd, 4096):
-                    return 0
-                self.remember()
+            while os.read(fd, 4096):
+                pass
+            return 0
         with finish_starting():
-            self.driver = subprocess.Popen(command, env=env, cwd=self.repo,
-                                           start_new_session=True)
-            self.groups.add(self.driver.pid)
-        while True:
-            try:
-                code = self.driver.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.remember()
-            else:
-                return code if code >= 0 else 128 - code
+            self.driver = self.spawn_owned(command, env=env)
+        code = self.driver.wait()
+        return code if code >= 0 else 128 - code
 
     # ---- check
 
@@ -805,69 +790,32 @@ class TestBoard:
 
     # ---- clean up
 
-    def clean(self):
-        """This board's daemon by its own socket, its tmux by its own
-        socket, then whatever else the board owned, then its runtime
-        directory and the temp directory. Every step runs whatever the one
-        before it did, and a Ctrl+C, a closed terminal or a TERM that comes
-        meanwhile is held until the end (`interrupted`). Returns what is
-        left, by name: empty only when it is all gone."""
+    def clean(self, *, keep=False):
         self.interrupted = []
         with on_signals(lambda sig, _: self.interrupted.append(sig)):
-            return self._clean()
-
-    def _clean(self):
-        problems = []
-
-        def step(what, act):
             try:
-                act()
-            except Exception as e:  # noqa: BLE001 -- named, and the next step still runs
-                problems.append(f"{what}: {type(e).__name__}: {e}")
-
-        owned = {}
-        if self.paths:
-            step("reading what the board owns", lambda: owned.update(self.remember()))
-            if self.driver is not None:
-                step("stopping the wrapped command", lambda: reap(self.driver))
-            if self.driver_sock:
-                step("stopping the driver's tmux server",
-                     lambda: self._stop_tmux(self.driver_sock))
-            # Include helpers that started as the driver was being stopped.
-            if self.driver is not None or self.driver_sock:
-                step("reading what the board still owns", lambda: owned.update(self.remember()))
-            step("asking the daemon to stop", self._stop_daemon)
-            step("waiting for the daemon", self._reap_daemon)
-            step("stopping the tmux server", lambda: self._stop_tmux(self.paths.tmux_sock))
-        # Whatever the board owned that outlived its daemon and tmux (an
-        # agy helper), by the process and command it had: never another
-        # process that happens to name the board's path.
-        step("stopping what the board owned", lambda: stop_owned(owned))
-        if self.paths:
-            step("removing the runtime directory",
-                 lambda: shutil.rmtree(self.paths.rt_dir, ignore_errors=True))
-        step("removing the temp directory", lambda: shutil.rmtree(self.tmp, ignore_errors=True))
-        # What is left, by evidence rather than by what was asked.
-        try:
-            left = survivors(owned)
-        except Exception as e:  # noqa: BLE001
-            left = []
-            problems.append(f"reading what is left: {type(e).__name__}: {e}")
-        for pid, command in left:
-            problems.append(f"still running: pid {pid} {command[:120]}")
-        for sock in (self.paths.tmux_sock, self.driver_sock) if self.paths else ():
-            if sock and os.path.lexists(sock):
-                problems.append(f"tmux socket still there: {sock}")
-        for what, path in ((("runtime directory", self.paths.rt_dir),) if self.paths else ()) \
-                + (("temp directory", self.tmp),):
-            if os.path.lexists(path):
-                problems.append(f"{what} not removed: {path}")
-        return problems
-
-    def _stop_tmux(self, sock):
-        if os.path.exists(sock):
-            subprocess.run([self.tmux(), "-S", sock, "kill-server"], capture_output=True,
-                           timeout=10)
+                if self.guard is None:
+                    shutil.rmtree(self.tmp)
+                else:
+                    if keep and self.guard.poll() is None:
+                        print("keep", file=self.guard.stdin, flush=True)
+                    try:
+                        self.guard.stdin.close()
+                    except BrokenPipeError:
+                        pass  # The supervisor already exited.
+                    try:
+                        if self.guard.wait(timeout=30):
+                            return [f"supervisor failed; run ci/demo/testboard --cleanup {self.tmp}"]
+                    finally:
+                        self.guard.stdout.close()
+            except (OSError, subprocess.SubprocessError) as exc:
+                return [str(exc), f"run ci/demo/testboard --cleanup {self.tmp}"]
+            finally:
+                if not keep:
+                    for child in (self.driver, self.proc):
+                        if child is not None:
+                            reap(child)
+        return []
 
     def _stop_daemon(self):
         try:
@@ -886,13 +834,6 @@ class TestBoard:
         wait for it used to run its whole bound before anything else."""
         if self.proc is not None:
             reap(self.proc, grace=10)
-        if not self.pid or (self.proc and self.pid == self.proc.pid):
-            return
-        deadline = time.monotonic() + 10
-        while not gone(self.pid) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        if not gone(self.pid):
-            signal_quietly(self.pid, signal.SIGTERM)
 
 
 def reap(proc, grace=0):
@@ -912,55 +853,6 @@ def reap(proc, grace=0):
     raise RuntimeError(f"pid {proc.pid} did not exit after SIGKILL")
 
 
-def signal_quietly(pid, sig):
-    """`os.kill`, where a process that already exited is no error."""
-    try:
-        os.kill(pid, sig)
-    except ProcessLookupError:
-        pass
-
-
-def gone(pid, states=None):
-    """Whether `pid` has exited: no such process, or a zombie (exited and
-    not yet reaped by its parent)."""
-    if not alive(pid):
-        return True
-    states = live.process_states() if states is None else states
-    return states.get(pid, "Z").startswith("Z")
-
-
-def survivors(owned):
-    """The processes of `owned` (`{pid: command}`) still running as the
-    same command: a reused pid running something else is not the board's."""
-    table, states = live.process_table(), live.process_states()
-    return [(p, c) for p, c in owned.items()
-            if p in table and table[p][2] == c and not states.get(p, "Z").startswith("Z")]
-
-
-def stop_owned(owned):
-    """TERM, then KILL, what the board owned and still runs."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        pids = [p for p, _ in survivors(owned)]
-        for pid in pids:
-            signal_quietly(pid, sig)
-        deadline = time.time() + 5
-        while pids and time.time() < deadline:
-            time.sleep(0.1)
-            pids = [p for p, _ in survivors(owned)]
-        if not pids:
-            return
-
-
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-
-
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="ci/demo/testboard", description=__doc__.split("\n\n")[0])
     ap.add_argument("scenario", nargs="?")
@@ -974,7 +866,22 @@ def main(argv=None):
     ap.add_argument("--no-briefs", action="store_true",
                     help="live: start and warm the seats but send no brief (no model call)")
     ap.add_argument("--list", action="store_true", help="list the scenarios")
+    mode.add_argument("--cleanup", metavar="RUN_DIR",
+                      help="stop only processes owned by a kept or abandoned run (owner.json)")
     a = ap.parse_args(argv)
+    if a.cleanup:
+        if a.scenario or a.keep or a.list:
+            ap.error("--cleanup takes only the testboard run directory")
+        try:
+            ownership.recover(a.cleanup)
+        except FileNotFoundError as exc:
+            if Path(a.cleanup).exists():
+                ownership.supervise_error(a.cleanup, exc)
+                return 1
+        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            ownership.supervise_error(a.cleanup, exc)
+            return 1
+        return 0
     if a.command == []:
         ap.error("--exec requires a command")
     headless = a.hold or a.command is not None
@@ -1014,6 +921,7 @@ def main(argv=None):
             board.send_briefs = not a.no_briefs
             board.report = report
             report(f"▶ {sc.get('title', a.scenario)} on {binary}")
+            report(f"  run directory: {board.tmp}")
             board.lay()
             report("  " + ", ".join(f"{n} is {k}" for n, k in board.keys.items())
                    + f"; board {board.paths.proj16}")
@@ -1031,7 +939,13 @@ def main(argv=None):
             cleaning = True
             if board is not None:
                 if a.keep:
-                    report(f"  kept: {board.tmp} (daemon pid {board.pid})")
+                    problems = board.clean(keep=True)
+                    if problems:
+                        report("  " + "\n  ".join(problems))
+                        code = code or 1
+                    else:
+                        report(f"  kept: {board.tmp} (daemon pid {board.pid}); "
+                               f"run ci/demo/testboard --cleanup {board.tmp}")
                 else:
                     cleanup_code = dispose(board, report)
                     code = code or cleanup_code

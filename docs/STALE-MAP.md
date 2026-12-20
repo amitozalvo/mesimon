@@ -67013,3 +67013,25 @@ writer for four seconds on slow tmux (T-857). Four crown tests timed out
 waiting for the title and plan approval received a bare Enter. Reverting
 item 9 restores T-570's early title typing. Item 8 and T-1985 stay in place.
 Any new wait must take all tmux reads through the pane sampler.
+## A testboard owns its cleanup after the launcher dies (T-1989, 2026-12-20)
+
+The scripted background turn emits a task in hook data. Neither the stub, the scenarios
+nor `walk.py` starts `sleep 900`. T-1313 recorded that command in a real Claude background
+turn. The launcher and PID of the specific sleeps from the cleanup incident were unavailable.
+A held-board regression reproduces the leak with a job in a private tmux pane. The job
+ignores HUP, has its own process group and is reparented when the pane exits. On main it
+survived teardown. Remembering process groups in five-second launcher polls missed the
+job's group, and SIGKILL lost the whole in-memory record.
+
+The testboard supervisor uses the e2e harness's control-pipe and `owner.json` pattern. It
+records each private launch session before releasing the child, learns the private tmux
+servers and panes, and follows recorded sessions across reparenting. It rechecks PID
+identity before signaling. EOF triggers cleanup even after launcher SIGKILL.
+`ci/demo/testboard --cleanup RUN_DIR` recovers the record if the supervisor was killed too.
+The existing new-user and Claude rig cleanup paths signal individual PIDs. A neighbour
+running the same `sleep 900` command survives.
+
+The testboard suite passed 51 tests, including EOF, signals, launcher and driver crashes,
+and manual recovery. The new-user and Claude rig suites passed 45 and 107 tests. The held
+`walk-background` smoke rendered the TUI and then stopped by launcher PID. All six recorded
+processes exited and both disposable directories were removed.

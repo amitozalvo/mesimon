@@ -66,6 +66,11 @@ tears everything down. Start the client with `tmux -S "$TESTBOARD_DRIVER_TMUX_SO
 -d -x 80 -y 24 "$MESIMON_BIN"`, send keys with `send-keys`, read with `capture-pane -ep`. Use
 `--hold` instead when the driver is external (stdin kept open; EOF disposes). Scenarios:
 `ci/demo/testboard --list`; the `hands-that-stay*` and `answerable-asks` ones cover hands.
+If an aborted run leaves a board behind, run `ci/demo/testboard --cleanup RUN_DIR` with the
+run directory printed by the launcher. Stop only processes you started, by PID. Never use
+`pkill` or `killall` by pattern. macOS `pkill` treats arguments after the first pattern as
+additional patterns.
+
 The offline agy scenario starts the same pane fixture as the provider e2es. Its first prompt
 starts a turn, writes the persisted thought and puts the clipped copy above the live tools.
 

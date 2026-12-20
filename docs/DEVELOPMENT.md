@@ -470,8 +470,16 @@ object as its subprocess environment and `REPO` as its working directory. `--exe
 command and arguments after the testboard options. It prints the same JSON first, runs the
 command with that environment in `REPO`, and returns the command's exit status after cleanup.
 Launcher diagnostics go to stderr. Use the advertised driver socket for a separate TUI tmux
-server so it is disposed of along with the board's daemon, sockets, runtime and temp directories
-on EOF, command exit, Ctrl+C, HUP, or TERM.
+server so it is disposed of with the board. The supervisor records the daemon, wrapped command,
+tmux servers, and their processes in `owner.json` (also available as `TESTBOARD_OWNER`).
+It tracks private sessions across reparenting and stops the recorded processes on EOF, command
+exit, Ctrl+C, HUP, TERM, or launcher crash before removing the board's runtime and temp directories.
+An external `--hold` driver owns the processes it starts outside the board's private tmux.
+
+If the supervisor is lost too, run `ci/demo/testboard --cleanup RUN_DIR` with the launcher's
+reported run directory. The same command disposes of a board left with `--keep`.
+Stop only processes you started, by PID. Never use `pkill` or `killall` by pattern.
+macOS `pkill` treats arguments after the first pattern as additional patterns.
 
 ```sh
 ci/demo/testboard hands-that-stay --bin /absolute/path/to/mesimon --exec /bin/sh -eu -c '

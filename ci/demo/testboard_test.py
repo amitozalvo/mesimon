@@ -10,10 +10,12 @@ import os
 from pathlib import Path
 import select
 import shutil
+import shlex
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +23,22 @@ sys.path.insert(0, HERE)
 import scripted_agent  # noqa: E402
 import testboard  # noqa: E402
 import live  # noqa: E402
+from ownership import Owner, process_table  # noqa: E402
+from test_guard import descendants  # noqa: E402
+
+
+def running(pid):
+    row = process_table().get(pid)
+    return row is not None and "Z" not in row[1]
+
+
+def wait_for(check, seconds=8):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if result := check():
+            return result
+        time.sleep(0.05)
+    raise AssertionError(f"condition not reached in {seconds}s")
 
 
 def scenario(**over):
@@ -101,17 +119,13 @@ class Scenario(unittest.TestCase):
             pass
 
         seen = {}
-        real_popen = testboard.subprocess.Popen
 
-        def popen(argv, **kw):
-            if "daemon" not in argv:
-                return real_popen(argv, **kw)  # the board's own git
-            seen["daemon"] = kw["env"]
-            raise Stop
-
-        def run(argv, **kw):
-            seen["client"] = kw.get("env")
-            return mock.Mock(returncode=0, stdout="", stderr="")
+        def spawn(argv, **kw):
+            who = "daemon" if "daemon" in argv else "client"
+            seen[who] = kw["env"]
+            if who == "daemon":
+                raise Stop
+            return mock.Mock()
 
         for name in ("hands-that-stay", "hands-that-stay-live"):
             sc = testboard.load_scenario(testboard.scenario_path(name))
@@ -120,16 +134,15 @@ class Scenario(unittest.TestCase):
             env = {"MESIMON_NOTIFY": "osc", "MESIMON_SOUND": "afplay"}
             try:
                 with mock.patch.dict(os.environ, env), \
-                        mock.patch.object(testboard.subprocess, "Popen", popen), \
+                        mock.patch.object(board, "start_owner"), \
+                        mock.patch.object(board, "spawn_owned", spawn), \
                         mock.patch.object(live, "preflight",
                                           lambda model: ("agy", "Hydrogen (Medium)")):
                     with self.assertRaises(Stop):
                         board.lay()
-                    with mock.patch.object(testboard.subprocess, "run", run), \
-                            mock.patch.object(testboard, "say", lambda *a: None):
+                    with mock.patch.object(testboard, "say", lambda *a: None):
                         board.open()
             finally:
-                import shutil
                 shutil.rmtree(board.tmp, ignore_errors=True)
             for who in ("daemon", "client"):
                 self.assertEqual(seen[who]["MESIMON_NOTIFY"], "off", f"{name} {who}")
@@ -474,53 +487,6 @@ class Live(unittest.TestCase):
         self.assertIn("A: CSV export for the accountant", str(stop.exception))
         self.assertIn("box holding", str(stop.exception))
 
-    def test_the_board_owns_its_trees_and_groups_and_never_a_reader_of_its_path(self):
-        tmp = "/tmp/mesimon-testboard-x"
-        rows = {
-            5: (1, 5, "-zsh"),                          # the person's shell
-            10: (5, 10, "python3 testboard.py"),        # the launcher
-            100: (1, 100, "mesimon daemon --repo " + tmp + "/repo"),
-            101: (100, 101, "agy --add-dir " + tmp + "/home/x"),
-            102: (101, 101, "node lsp"),
-            200: (1, 101, "agy helper"),                # outlived its pane
-            300: (50, 300, "less " + tmp + "/repo/report.py"),  # another terminal
-            401: (1, 400, "agy worker"),                # a group seen earlier
-            11: (10, 10, "mesimon"),                    # the TUI, the launcher's
-        }
-        pids, groups = live.owned(rows, [100], {400}, me=10)
-        self.assertEqual(pids, {100, 101, 102, 200, 401})
-        self.assertEqual(groups, {100, 101, 400})
-        self.assertNotIn(300, live.owned(rows, [100], me=10)[0])
-
-    def test_ownership_holds_for_real_processes(self):
-        import subprocess
-        import tempfile
-        import time
-        tmp = tempfile.mkdtemp(prefix="testboard-owned-")
-        sleeper = [sys.executable, "-c", "import time; time.sleep(30)", tmp]
-        root = subprocess.Popen([sys.executable, "-c",
-                                 "import subprocess,sys,time;"
-                                 f"subprocess.Popen({sleeper!r}); time.sleep(30)", tmp],
-                                start_new_session=True)
-        reader = subprocess.Popen(sleeper, start_new_session=True)
-        try:
-            pids = set()
-            for _ in range(100):
-                pids, _ = live.owned(live.process_table(), [root.pid])
-                if len(pids) >= 2:
-                    break
-                time.sleep(0.05)
-            self.assertIn(root.pid, pids)
-            self.assertEqual(len(pids), 2, "the root and the child it started")
-            self.assertNotIn(reader.pid, pids, "a process naming the path is not the board's")
-            self.assertNotIn(os.getpid(), pids)
-        finally:
-            for p in (root, reader):
-                p.kill()
-                p.wait()
-            subprocess.run(["pkill", "-f", tmp])
-            os.rmdir(tmp)
-
     def test_a_check_with_no_hand_left_to_lower_is_incomplete(self):
         hand = {"id": "H1", "by": "agent:a", "reason": "Which columns?"}
 
@@ -733,9 +699,6 @@ class Live(unittest.TestCase):
                 return {"open_hands": [{"id": "H1", "reason": "Which columns?"}]} \
                     if name == "A" else {}
 
-            def remember(self):
-                pass
-
         class Wire:
             def board(self):
                 seat = {"argv": ["agy", "--model", "m-medium"],
@@ -765,101 +728,44 @@ class Live(unittest.TestCase):
 
 
 class Cleanup(unittest.TestCase):
-    """`TestBoard.clean` on a board with no daemon or tmux of its own: the
-    daemon a launcher started and that already exited, interrupts, races
-    and what is left (T-1479: `q` left a board behind)."""
+    def test_terminal_session_is_spared_after_launcher_death(self):
+        from unittest import mock
+        import ownership
 
-    def board(self):
-        import types
-        sc = testboard.load_scenario(testboard.scenario_path("hands-that-stay"))
-        b = testboard.TestBoard(sc, sys.executable)
-        rt = os.path.join(b.tmp, "rt")
-        os.makedirs(rt)
-        b.paths = types.SimpleNamespace(proj16="0" * 16, rt_dir=rt,
-                                        tmux_sock=os.path.join(rt, "tmux.sock"),
-                                        orch_sock=os.path.join(rt, "orch.sock"))
-        self.addCleanup(lambda: __import__("shutil").rmtree(b.tmp, ignore_errors=True))
-        return b
+        def row(parent, cmd, born="start"):
+            return parent, "S", born, cmd
 
-    def exited_child(self):
-        """A child that has exited and that nothing reaped: a zombie."""
-        import subprocess
-        import time
-        proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        deadline = time.time() + 5
-        while live.process_states().get(proc.pid, "Z")[0] != "Z" and time.time() < deadline:
-            time.sleep(0.05)
-        self.addCleanup(proc.wait)
-        return proc
-
-    def test_a_daemon_that_already_exited_is_reaped_not_waited_out(self):
-        import time
-        b = self.board()
-        proc = self.exited_child()
-        b.proc, b.pid = proc, proc.pid
-        started = time.time()
-        problems = b.clean()
-        # The old wait took kill(pid, 0) on the zombie for a live daemon and
-        # ran its whole ten seconds, silent, before stopping tmux.
-        self.assertLess(time.time() - started, 4)
-        self.assertEqual(problems, [])
-        self.assertFalse(os.path.exists(b.tmp))
-        self.assertIsNotNone(proc.returncode, "the daemon child was reaped")
+        # The TUI shared the caller's session and has been reparented.
+        table = {20: row(1, "caller"), 21: row(20, "neighbour"), 31: row(1, "TUI"),
+                 40: row(1, "pane helper")}
+        sessions = {20: 20, 21: 20, 31: 20, 40: 40}
+        owner = Owner(Path("/tmp/mesimon-testboard-example"))
+        owner.launcher = (30, row(20, "launcher"))
+        owner.launcher_session = 20
+        owner.processes = {31: table[31], 40: row(1, "old helper", born="previous start")}
+        with mock.patch.object(ownership, "process_table", return_value=table), \
+                mock.patch.object(ownership, "session_of", sessions.get), \
+                mock.patch.object(owner, "tmux_roots", return_value=set()), \
+                mock.patch.object(owner, "persist"):
+            owner.capture()
+        self.assertEqual(owner.processes, {31: table[31]})
+        self.assertEqual(owner.sessions, {})
 
     def test_an_interrupt_during_cleanup_is_held_until_everything_is_gone(self):
-        import signal
-        b = self.board()
-        b.proc = self.exited_child()
-        b.pid = b.proc.pid
+        from unittest import mock
+        b = testboard.TestBoard(scenario(), sys.executable)
+        self.addCleanup(shutil.rmtree, b.tmp, ignore_errors=True)
 
-        def wire(**_):
-            # Ctrl+C, as the person pressed it while the board was going.
+        def remove(root):
             os.kill(os.getpid(), signal.SIGINT)
-            raise OSError("no daemon on the socket")
+            rmtree(root)
 
-        b.wire = wire
-        problems = b.clean()
-        self.assertEqual(problems, [])
-        self.assertFalse(os.path.exists(b.tmp), "the cleanup finished")
+        rmtree = shutil.rmtree
+        with mock.patch.object(testboard.shutil, "rmtree", remove):
+            self.assertEqual(b.clean(), [])
+        self.assertFalse(os.path.exists(b.tmp))
         self.assertEqual(b.interrupted, [signal.SIGINT])
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
-
-    def test_a_daemon_pid_that_is_already_gone_is_no_error(self):
-        import subprocess
-        import time
-        from unittest import mock
-        b = self.board()
-        proc = subprocess.Popen([sys.executable, "-c", "pass"])
-        proc.wait()
-        b.pid = proc.pid  # not the launcher's child any more: reaped, gone
-        started = time.time()
-        # `alive` said yes a moment before the process went.
-        with mock.patch.object(testboard, "alive", lambda pid: True):
-            problems = b.clean()
-        self.assertLess(time.time() - started, 4)
-        self.assertEqual(problems, [])
-        self.assertFalse(os.path.exists(b.tmp))
-
-    def test_only_what_the_board_owned_and_still_runs_as_itself_is_stopped(self):
-        import subprocess
-        mine = subprocess.Popen(["sleep", "30"])
-        other = subprocess.Popen(["sleep", "31"])
-        self.addCleanup(lambda: (other.kill(), other.wait()))
-        table = live.process_table()
-        owned = {mine.pid: table[mine.pid][2], other.pid: "agy --a-command-it-no-longer-runs"}
-        testboard.stop_owned(owned)
-        mine.wait(timeout=10)
-        self.assertIsNotNone(mine.returncode)
-        self.assertIsNone(other.poll(), "a pid running another command is not the board's")
-        self.assertEqual(testboard.survivors(owned), [])
-
-    def test_what_is_left_is_named_not_reported_as_cleaned(self):
-        from unittest import mock
-        b = self.board()
-        with mock.patch.object(testboard.shutil, "rmtree", lambda *a, **k: None):
-            problems = b.clean()
-        self.assertTrue(any("temp directory not removed" in p for p in problems), problems)
-        self.assertTrue(any("runtime directory not removed" in p for p in problems), problems)
 
 
 class Headless(unittest.TestCase):
@@ -922,9 +828,11 @@ class Headless(unittest.TestCase):
         return [int(env["TESTBOARD_DAEMON_PID"]),
                 int(self.tmux(env, "TESTBOARD_TMUX_SOCK", "display-message", "-p", "#{pid}"))]
 
-    def assert_clean(self, env, pids):
-        self.assertFalse(testboard.alive(int(env["TESTBOARD_DAEMON_PID"])), "daemon was not reaped")
-        self.assertEqual([pid for pid in pids if not testboard.gone(pid)], [])
+    def assert_clean(self, env, pids, *, crashed=False):
+        table = process_table()
+        if not crashed:
+            self.assertNotIn(int(env["TESTBOARD_DAEMON_PID"]), table, "daemon was not reaped")
+        self.assertEqual([pid for pid in pids if pid in table and "Z" not in table[pid][1]], [])
         for key in ("TESTBOARD_ORCH_SOCK", "TESTBOARD_HOOK_SOCK", "TESTBOARD_TMUX_SOCK",
                     "TESTBOARD_DRIVER_TMUX_SOCK", "TESTBOARD_RUNTIME_DIR", "TESTBOARD_TMP"):
             self.assertFalse(os.path.lexists(env[key]), env[key])
@@ -944,6 +852,123 @@ class Headless(unittest.TestCase):
                 self.assertEqual(proc.returncode, 130 if sig else 0, err)
                 self.assertEqual(out, "")
                 self.assert_clean(env, pids)
+
+    def orphan_from_pane(self, env):
+        # A shell job in a separate process group, still in the pane's
+        # session. Ignore HUP to model a helper that outlives its pane.
+        root = Path(env["TESTBOARD_TMP"])
+        pane_pid = root / "pane.pid"
+        helper_pid = root / "helper.pid"
+        release = root / "release"
+        script = """
+import os, pathlib, signal, subprocess, sys, time
+pane_pid, helper_pid, release = map(pathlib.Path, sys.argv[1:])
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+pane_pid.write_text(str(os.getpid()))
+while not release.exists():
+    time.sleep(0.02)
+child = subprocess.Popen(["sleep", "900"], process_group=0, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+helper_pid.write_text(str(child.pid))
+"""
+        socket = "TESTBOARD_DRIVER_TMUX_SOCK"
+        self.tmux(env, socket, "-f", "/dev/null", "new-session", "-d",
+                  shlex.join([sys.executable, "-B", "-c", script,
+                              str(pane_pid), str(helper_pid), str(release)]))
+        try:
+            pane = wait_for(lambda: pane_pid.read_text() if pane_pid.exists() else "")
+            # On the old launcher this file is absent. The regression still
+            # runs there and fails on the surviving process, below.
+            owner = Path(root, "owner.json")
+            if owner.exists():
+                wait_for(lambda: pane in json.loads(owner.read_text())["sessions"])
+        finally:
+            release.touch()
+        pid = int(wait_for(lambda: helper_pid.read_text() if helper_pid.exists() else ""))
+        self.addCleanup(self.stop_fixture_pid, pid, process_table().get(pid))
+        wait_for(lambda: not running(int(pane)))
+        self.assertTrue(running(pid), "the helper must have survived its pane")
+        return pid
+
+    @staticmethod
+    def stop_fixture_pid(pid, before):
+        from test_guard import same_process
+        if before and same_process(before, process_table().get(pid)):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def test_hold_cleans_every_process_including_an_orphaned_pane_job(self):
+        proc, env = self.start("--hold")
+        roots = self.ready(env)
+        pids = set(descendants(process_table(), roots))
+        pids.add(self.orphan_from_pane(env))
+        _, err = proc.communicate(timeout=40)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assert_clean(env, pids)
+
+    def test_hold_cleanup_spares_an_unrelated_matching_command(self):
+        proc, env = self.start("--hold")
+        other = subprocess.Popen(["sleep", "900"], start_new_session=True)
+        self.addCleanup(lambda: (other.kill(), other.wait()))
+        pid = self.orphan_from_pane(env)
+        table = process_table()
+        self.assertEqual(table[pid][3], table[other.pid][3])
+        _, err = proc.communicate(timeout=40)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assert_clean(env, [pid])
+        self.assertIsNone(other.poll())
+
+    def test_guard_cleans_after_launcher_sigkill_in_both_headless_modes(self):
+        for mode in (("--hold",), ("--exec", "sleep", "900")):
+            with self.subTest(mode=mode):
+                proc, env = self.start(*mode)
+                pids = self.ready(env)
+                owner = Path(env["TESTBOARD_OWNER"])
+                state = wait_for(lambda: json.loads(owner.read_text()))
+                pids.append(state["supervisor"])
+                if mode[0] == "--exec":
+                    driver = wait_for(lambda: next((int(pid) for pid, row in
+                        json.loads(owner.read_text())["processes"].items() if row[3] == "sleep 900"), None))
+                    pids.append(driver)
+                pids.append(self.orphan_from_pane(env))
+                proc.kill()
+                proc.communicate(timeout=40)
+                wait_for(lambda: not owner.exists())
+                self.assertEqual(proc.returncode, -signal.SIGKILL)
+                wait_for(lambda: not running(state["supervisor"]))
+                self.assert_clean(env, pids, crashed=True)
+
+    def test_cleanup_recovers_record_after_both_launcher_and_supervisor_die(self):
+        proc, env = self.start("--hold")
+        pids = self.ready(env)
+        pids.append(self.orphan_from_pane(env))
+        owner = Path(env["TESTBOARD_OWNER"])
+        state = wait_for(lambda: (data if str(pids[-1]) in
+                                  (data := json.loads(owner.read_text()))["processes"] else None))
+        # Kill only this run's supervisor and launcher. The owner file must
+        # survive them both, including the already reparented pane job.
+        supervisor = state["supervisor"]
+        os.kill(supervisor, signal.SIGKILL)
+        proc.kill()
+        proc.communicate(timeout=40)
+        result = subprocess.run([str(Path(HERE, "testboard")), "--cleanup", env["TESTBOARD_TMP"]],
+                                capture_output=True, text=True, timeout=40)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_clean(env, pids, crashed=True)
+
+    def test_exec_cleans_after_the_wrapped_driver_crashes(self):
+        script = 'sleep 900 </dev/null >/dev/null 2>&1 & echo "$!"; echo "$$"; read -r line'
+        proc, env = self.start("--exec", "/bin/sh", "-c", script)
+        pids = self.ready(env)
+        child, driver = (int(proc.stdout.readline()) for _ in range(2))
+        pids.extend((child, driver))
+        self.assertTrue(running(child))
+        os.kill(driver, signal.SIGKILL)
+        _, err = proc.communicate(timeout=40)
+        self.assertEqual(proc.returncode, 128 + signal.SIGKILL, err)
+        self.assert_clean(env, pids)
 
     def test_exec_uses_the_board_and_cleans_driver_tmux_and_children(self):
         script = """
@@ -966,7 +991,7 @@ class Headless(unittest.TestCase):
                 self.assertRegex(proc.stdout.readline(), r"^T-\d+\n$")
                 pids.extend(int(proc.stdout.readline()) for _ in range(3))
                 self.assertTrue(Path(env["TESTBOARD_DRIVER_TMUX_SOCK"]).is_socket())
-                self.assertTrue(all(not testboard.gone(pid) for pid in pids))
+                self.assertTrue(all(running(pid) for pid in pids))
                 if sig:
                     proc.send_signal(sig)
                     proc.wait(timeout=40)
