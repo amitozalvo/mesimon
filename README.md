@@ -48,24 +48,32 @@ dialogs.
 ## What it does
 
 - **One key starts an agent on a ticket.** The ticket's title and description are its first
-  prompt. New sessions run Claude Code until you change the default, and a ticket can run Codex
-  or agy.
+  prompt, and the agent is Claude Code, Codex or agy.
 - **By default, starting a ticket's agent creates a separate worktree and branch**, so several
-  agents change the same repo at once without touching each other's files. A shared checkout is
-  optional.
+  agents change the same repo at once without touching each other's files.
 - **The card lights when an agent needs you.** There is one bright colour on the screen, and it
-  means a session is waiting on you. Open the ticket to answer.
-- **Finished work lands by fast-forward.** `v` shows a branch's diff and `m` merges it into your
-  default branch. Auto merge can do that for you and ask an agent to rebase when its branch
-  falls behind. If your team merges through pull requests on GitHub or GitLab, each card shows
-  its pull requests' state and the forge does the merge.
+  means a session is waiting on you.
+- **Cost per ticket, on its card.** `$` switches every card from its age to what its agents
+  cost: an estimate at API prices, for today, this week, this month or all time. mesimon shows
+  the number and does not cap it.
+- **Pull requests and MRs on GitHub and GitLab.** Set a board to merge through them and each
+  card shows its pull requests, or its MRs on GitLab, with their pipeline state, and the forge
+  does the merge. mesimon reads the forge through the `gh` or `glab` you are signed in to.
+  Otherwise `m` fast-forwards a finished branch into your default branch, and auto merge can do
+  it for you.
+- **Several repositories in one ticket.** Run mesimon in a folder that holds several git
+  repositories and a ticket gets a worktree in each of them, all on the ticket's branch. `m`
+  merges each one.
 - **One agent can run the board.** `ctrl-o` on a ticket crowns it: its agent can file, tag and
   start the other tickets, and answer the agents it started. A permission prompt always waits
   for you, and `ctrl-o` takes the crown back.
-- **Agents keep running when you close the board.** A background process holds every session.
-  Idle agents can sleep and wake into the same conversation.
-- **Every card can show what its agents cost.** `$` switches the cards to an estimate at API
-  prices. mesimon shows the number and does not cap it.
+- **Tiers set the model and effort for each ticket.** A tier names an agent, a model and an
+  effort, with your own words on when to use it. `ctrl-r` picks a ticket's tier before its agent
+  starts, and the crown can pick one for each ticket it files or starts, by what you wrote.
+- **Boards talk to each other.** Link two boards on the same computer and the crown of one can
+  ask the crown of the other. No board is linked until you link it.
+- **Agents keep running when you close the board.** A background process holds every session,
+  and idle agents can sleep and wake into the same conversation.
 - **Answer your agents from your phone.** Remote Control pairs a phone to your board. It is
   optional and costs $5 a month per computer. [What it does](https://mesimon.dev/relay/).
 

@@ -67876,3 +67876,37 @@ agent".
   waits on the stand-in's pane.
 - **Still showing the old name:** `assets/demo/ticket-page.gif` (in `docs/USING.md`) has
   `demo stand-in` on its session row. It was not asked for and was not re-recorded.
+
+## "What it does" leads with cost, PRs and MRs, several repositories, tiers and linked boards (T-1969, 2026-12-20)
+
+The person on the README: "the readme focuses on non important stuff imo. missing very
+beneficial features such as per ticket cost, MRs, multi repo, multi board communications,
+tiers".
+
+- **`README.md` and `site/index.html`, What it does:** ten items (eleven in the README, which
+  keeps the phone line). New or raised: cost per ticket on its card; pull requests and MRs on
+  GitHub and GitLab; several repositories in one ticket; tiers; boards that talk to each
+  other. Kept: one key starts an agent, the worktree, the lit card, the crown, agents outlive
+  the board.
+- **Each was checked as ungated on main.** The one channel gate in the code is
+  `team::enabled()` (board sharing and computer linking, `core/src/team.rs`); none of the five
+  crosses it. Cost: `docs/USING.md`, Your plan's quota. PRs and MRs: `docs/USING.md`, Pull
+  requests (`gh` for github.com, `glab` for a GitLab host). Several repositories: one worktree
+  per repository nested one level under the board's root, all on the ticket's branch
+  (`daemon/src/worktree.rs` `Binding::repos`, `mesimon doctor`'s `workspace` line,
+  `tests/git/workspace_e2e.rs`). Tiers: `core/src/tier.rs` (provider, model, effort,
+  description), `^r`, and the crown's pick in `docs/USING.md`. Boards: **Settings › Crown ›
+  Reaches boards** (`avail: always`), `ask_board`, same machine only.
+- **"Boards talk to each other", not "linked boards" alone,** and the sentence says "on the
+  same computer": the changelog also says "linked board" for a board shared between computers,
+  which is behind the Teams gate.
+- **Folded or dropped:** "Finished work lands by fast-forward" is now the last sentence of the
+  pull-request item; "New sessions run Claude Code until you change the default", "A shared
+  checkout is optional" and "Open the ticket to answer" are gone from the list (First run says
+  the first and third).
+- **Not in `docs/USING.md`:** a board over several repositories has no section of its own
+  there; it is described in `mesimon doctor` and the changelog. Not written here.
+- **`assets/demo/ticket-page.gif`** (the Using guide's clip) re-recorded with the stand-in
+  drawn as Claude Code: 1132×590, 11.9 s, 271 KB. Its session row reads `✳ claude`, and the
+  page is today's (conversation, sessions, notes). This closes "Still showing the old name" in
+  the block above.
