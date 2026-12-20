@@ -67429,5 +67429,5 @@ first run. Web only: no cargo, no post-merge suite, no rig run.
   --test state.test.js assets.test.js` 485; chat, sent-bubbles, scroll, arrive and one-call on
   both engines at three sizes: 30/30 (the first run's two desktop scroll reds were the new check
   clamping a reader as the live reply left the foot; the check was split, and desktop then passed
-  8/8). The Codex change touches no post-merge suite file. The full matrix was not rerun in this
-  round.
+  8/8); then the full `ux.test.js` matrix, 190/190 on both engines at three sizes, no reruns.
+  The Codex change touches no post-merge suite file.
