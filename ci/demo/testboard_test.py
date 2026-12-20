@@ -751,6 +751,60 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(owner.processes, {31: table[31]})
         self.assertEqual(owner.sessions, {})
 
+    def test_reused_session_id_is_spared_when_its_leader_is_gone(self):
+        from unittest import mock
+        import ownership
+
+        table = {7001: (1, "S", "new birth", "unrelated daemon"),
+                 7002: (7001, "S", "new birth", "its worker")}
+        sessions = {7001: 4110, 7002: 4110}
+        owner = Owner(Path("/tmp/mesimon-testboard-example"))
+        owner.launcher = (30, None)
+        owner.launcher_session = 20
+        owner.processes = {7001: (1, "S", "old birth", "pane job")}
+        owner.sessions = {4110: "old birth"}
+        with mock.patch.object(ownership, "process_table", return_value=table), \
+                mock.patch.object(ownership, "session_of", sessions.get), \
+                mock.patch.object(owner, "tmux_roots", return_value=set()), \
+                mock.patch.object(owner, "persist"):
+            owner.capture()
+        self.assertEqual(owner.processes, {})
+        self.assertEqual(owner.sessions, {})
+
+    def test_launcher_children_need_an_owned_root(self):
+        from unittest import mock
+        import ownership
+
+        table = {30: (20, "S", "start", "testboard"),
+                 31: (30, "S", "start", "command started before exec"),
+                 32: (30, "S", "start", "registered driver")}
+        sessions = {30: 20, 31: 20, 32: 32}
+        owner = Owner(Path("/tmp/mesimon-testboard-example"))
+        owner.launcher = (30, table[30])
+        owner.launcher_session = 20
+        with mock.patch.object(ownership, "process_table", return_value=table), \
+                mock.patch.object(ownership, "session_of", sessions.get), \
+                mock.patch.object(owner, "tmux_roots", return_value=set()), \
+                mock.patch.object(owner, "persist"):
+            owner.capture(registered=(32, True))
+        self.assertEqual(owner.processes, {32: table[32]})
+
+    def test_supervisor_samples_again_after_ps_timeout(self):
+        from unittest import mock
+        import ownership
+
+        owner = mock.Mock()
+        owner.capture.side_effect = [subprocess.TimeoutExpired("ps", 3), None]
+        with mock.patch.object(ownership, "locked_owner", return_value=(mock.MagicMock(), owner)), \
+                mock.patch.object(ownership.os, "umask"), \
+                mock.patch.object(ownership.select, "select",
+                                  side_effect=[([], [], []), ([], [], []), ([sys.stdin], [], [])]), \
+                mock.patch.object(ownership.sys.stdin, "readline", return_value=""), \
+                mock.patch("builtins.print"):
+            ownership.supervise("/tmp/mesimon-testboard-example", 30, "tmux")
+        self.assertEqual(owner.capture.call_count, 2)
+        owner.cleanup.assert_called_once_with()
+
     def test_an_interrupt_during_cleanup_is_held_until_everything_is_gone(self):
         from unittest import mock
         b = testboard.TestBoard(scenario(), sys.executable)
@@ -853,6 +907,14 @@ class Headless(unittest.TestCase):
                 self.assertEqual(out, "")
                 self.assert_clean(env, pids)
 
+    @staticmethod
+    def wait_for_recorded(owner, pid):
+        def recorded():
+            data = json.loads(owner.read_text())
+            return data if str(pid) in data["processes"] else None
+
+        return wait_for(recorded)
+
     def orphan_from_pane(self, env):
         # A shell job in a separate process group, still in the pane's
         # session. Ignore HUP to model a helper that outlives its pane.
@@ -865,11 +927,11 @@ import os, pathlib, signal, subprocess, sys, time
 pane_pid, helper_pid, release = map(pathlib.Path, sys.argv[1:])
 signal.signal(signal.SIGHUP, signal.SIG_IGN)
 pane_pid.write_text(str(os.getpid()))
-while not release.exists():
-    time.sleep(0.02)
 child = subprocess.Popen(["sleep", "900"], process_group=0, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 helper_pid.write_text(str(child.pid))
+while not release.exists():
+    time.sleep(0.02)
 """
         socket = "TESTBOARD_DRIVER_TMUX_SOCK"
         self.tmux(env, socket, "-f", "/dev/null", "new-session", "-d",
@@ -877,15 +939,15 @@ helper_pid.write_text(str(child.pid))
                               str(pane_pid), str(helper_pid), str(release)]))
         try:
             pane = wait_for(lambda: pane_pid.read_text() if pane_pid.exists() else "")
+            pid = int(wait_for(lambda: helper_pid.read_text() if helper_pid.exists() else ""))
+            self.addCleanup(self.stop_fixture_pid, pid, process_table().get(pid))
             # On the old launcher this file is absent. The regression still
             # runs there and fails on the surviving process, below.
             owner = Path(root, "owner.json")
             if owner.exists():
-                wait_for(lambda: pane in json.loads(owner.read_text())["sessions"])
+                self.wait_for_recorded(owner, pid)
         finally:
             release.touch()
-        pid = int(wait_for(lambda: helper_pid.read_text() if helper_pid.exists() else ""))
-        self.addCleanup(self.stop_fixture_pid, pid, process_table().get(pid))
         wait_for(lambda: not running(int(pane)))
         self.assertTrue(running(pid), "the helper must have survived its pane")
         return pid
@@ -945,8 +1007,7 @@ helper_pid.write_text(str(child.pid))
         pids = self.ready(env)
         pids.append(self.orphan_from_pane(env))
         owner = Path(env["TESTBOARD_OWNER"])
-        state = wait_for(lambda: (data if str(pids[-1]) in
-                                  (data := json.loads(owner.read_text()))["processes"] else None))
+        state = self.wait_for_recorded(owner, pids[-1])
         # Kill only this run's supervisor and launcher. The owner file must
         # survive them both, including the already reparented pane job.
         supervisor = state["supervisor"]
@@ -963,7 +1024,9 @@ helper_pid.write_text(str(child.pid))
         proc, env = self.start("--exec", "/bin/sh", "-c", script)
         pids = self.ready(env)
         child, driver = (int(proc.stdout.readline()) for _ in range(2))
+        self.addCleanup(self.stop_fixture_pid, child, process_table().get(child))
         pids.extend((child, driver))
+        self.wait_for_recorded(Path(env["TESTBOARD_OWNER"]), child)
         self.assertTrue(running(child))
         os.kill(driver, signal.SIGKILL)
         _, err = proc.communicate(timeout=40)
@@ -990,6 +1053,7 @@ helper_pid.write_text(str(child.pid))
                 pids = self.ready(env)
                 self.assertRegex(proc.stdout.readline(), r"^T-\d+\n$")
                 pids.extend(int(proc.stdout.readline()) for _ in range(3))
+                self.wait_for_recorded(Path(env["TESTBOARD_OWNER"]), pids[-2])
                 self.assertTrue(Path(env["TESTBOARD_DRIVER_TMUX_SOCK"]).is_socket())
                 self.assertTrue(all(running(pid) for pid in pids))
                 if sig:

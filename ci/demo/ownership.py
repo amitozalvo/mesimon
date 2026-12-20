@@ -115,10 +115,9 @@ class Owner:
         table = process_table()
         # Trust a known PID across exec while its birth time agrees. Check
         # both birth and the latest command just before signaling it.
-        roots.update(pid for pid, old in self.processes.items()
-                     if pid in table and table[pid][2] == old[2])
-        if self.launcher_alive(table):
-            roots.add(self.launcher[0])
+        known = {pid for pid, old in self.processes.items()
+                 if pid in table and table[pid][2] == old[2]}
+        roots.update(known)
         # Omit the supervisor and its children, the launcher itself, and
         # their ancestors. The launcher may share a session with the caller.
         supervisor = os.getpid()
@@ -135,8 +134,12 @@ class Owner:
                 sid = session_of(pid)
                 if sid not in shared:
                     sessions[pid] = sid
+        # A leaderless session can reuse an old ID. Require a living
+        # recorded member with the same birth time to carry it forward,
+        # including on the first sample after recovery.
+        anchored = {sessions[pid] for pid in known & sessions.keys()}
         trusted = {sid: birth for sid, birth in self.sessions.items()
-                   if sid not in table or table[sid][2] == birth}
+                   if sid in anchored and (sid not in table or table[sid][2] == birth)}
         if registered is not None:
             # The child is waiting at its exec gate while we record it.
             pid, private = registered
@@ -149,7 +152,7 @@ class Owner:
             if sid in owned:
                 trusted[sid] = table[sid][2]
         # A separate process group in a pane's session can survive both the
-        # pane and its tmux server. Keep the session while it has members.
+        # pane and its tmux server. Keep the session while it has known members.
         owned.update(pid for pid, sid in sessions.items() if sid in trusted)
         owned = set(descendants(table, owned)) - excluded
         self.sessions = {sid: trusted[sid] for sid in {sessions[p] for p in owned & sessions.keys()}
@@ -229,7 +232,12 @@ def supervise(root, parent, tmux):
                     owner.capture(registered=tuple(map(int, request.split())))
                     print("ready", flush=True)
                 else:
-                    owner.capture()
+                    try:
+                        owner.capture()
+                    except (OSError, subprocess.SubprocessError):
+                        # Keep the last record and retry on the next sample.
+                        # Registration and final cleanup require a fresh sample.
+                        pass
         except BrokenPipeError:
             pass
         owner.cleanup()

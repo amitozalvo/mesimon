@@ -1531,8 +1531,12 @@ def stop_dead_board(repo, parent, paths):
         return True
     sibling = os.path.join(repo, "target/debug/mesimon-tmux")
     tmux = os.environ.get("MESIMON_TMUX_BIN") or (sibling if os.path.exists(sibling) else "tmux")
-    out = subprocess.run([tmux, "-S", paths.tmux_sock, "display-message", "-p", "#{pid}"],
-                         capture_output=True, text=True, timeout=5)
+    try:
+        out = subprocess.run([tmux, "-S", paths.tmux_sock, "display-message", "-p", "#{pid}"],
+                             capture_output=True, text=True, timeout=5)
+    except subprocess.TimeoutExpired:
+        say(f"    timed out querying the server at {paths.tmux_sock}")
+        return False
     if "no server running on " in out.stderr or "(Connection refused)" in out.stderr:
         return True
     if out.returncode != 0 or not out.stdout.strip().isdigit():

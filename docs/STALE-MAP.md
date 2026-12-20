@@ -67035,3 +67035,17 @@ The testboard suite passed 51 tests, including EOF, signals, launcher and driver
 and manual recovery. The new-user and Claude rig suites passed 45 and 107 tests. The held
 `walk-background` smoke rendered the TUI and then stopped by launcher PID. All six recorded
 processes exited and both disposable directories were removed.
+
+### Cold review requires a live member of a recorded testboard session (T-1989)
+
+A reused session number with no surviving leader caused the old capture to claim an unrelated
+daemon and its worker. Both live cleanup and recovery now require a recorded process with a
+matching birth time still in that session. An owned helper must be observed before the last
+verified member exits for cleanup to follow it. The orphan fixtures now establish that
+ownership before orphaning the helper, and the held-run regression still fails on main.
+
+The launcher itself is excluded from discovery roots so a shell child that predates
+`exec testboard` survives. Periodic process enumeration failures leave the supervisor
+running, and final cleanup still requires a fresh capture. The rig sweep names and skips a
+tmux server that times out. The stale-session, pre-exec child and timeout regressions failed
+before the fixes. All 54 testboard tests, including manual recovery, and 153 rig tests passed.

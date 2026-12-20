@@ -474,6 +474,7 @@ server so it is disposed of with the board. The supervisor records the daemon, w
 tmux servers, and their processes in `owner.json` (also available as `TESTBOARD_OWNER`).
 It tracks private sessions across reparenting and stops the recorded processes on EOF, command
 exit, Ctrl+C, HUP, TERM, or launcher crash before removing the board's runtime and temp directories.
+Continued session ownership requires a live recorded member with the same birth time.
 An external `--hold` driver owns the processes it starts outside the board's private tmux.
 
 If the supervisor is lost too, run `ci/demo/testboard --cleanup RUN_DIR` with the launcher's

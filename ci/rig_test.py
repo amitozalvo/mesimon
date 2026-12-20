@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import time
 import types
@@ -18,6 +19,17 @@ rig = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rig)
 
 RULE = "─" * 40
+
+
+class SweepTests(unittest.TestCase):
+    def test_a_timed_out_tmux_server_is_named_and_skipped(self):
+        paths = types.SimpleNamespace(tmux_sock="/tmp/example/tmux.sock")
+        with (patch.object(rig, "process_table", return_value={}),
+              patch.object(rig.os.path, "exists", side_effect=lambda path: path == paths.tmux_sock),
+              patch.object(rig.subprocess, "run", side_effect=subprocess.TimeoutExpired("tmux", 5)),
+              patch.object(rig, "say") as say):
+            self.assertFalse(rig.stop_dead_board("/repo", "/gone", paths))
+        self.assertIn(paths.tmux_sock, say.call_args.args[0])
 
 
 class ComposerTests(unittest.TestCase):
