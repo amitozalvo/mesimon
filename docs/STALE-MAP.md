@@ -67431,3 +67431,56 @@ first run. Web only: no cargo, no post-merge suite, no rig run.
   clamping a reader as the live reply left the foot; the check was split, and desktop then passed
   8/8); then the full `ux.test.js` matrix, 190/190 on both engines at three sizes, no reruns.
   The Codex change touches no post-merge suite file.
+
+### T-1996 redesign (second cold read `HOLD`, 2026-12-20; the crown chose a redesign of the room the bar and the thought take)
+
+- **The thought block is gone.** An agy thought is said where every provider's words are: the
+  phone's bar, or the wide page's live line (`Doing`), as its last sentence, with the crest. The
+  block's two-line room was the source of every jump the reviews measured: hidden while said, it
+  opened a 47 px gap at the first thought; dropped, it closed one at the handoff; held across a
+  turn's end by a 2.5 s timer, it covered the next turn. **Refuted:** "a said thought keeps the
+  block's room unseen" (round 1's fold-in) and the `THOUGHT_HOLD_MS` hold (T-1601's, kept by the
+  fold-in for geometry). A conversation of thoughts alone so far is still not "Nothing said yet".
+- **One room in every state.** The live line is drawn whenever the page has no bar (or the
+  phone's field is hidden): with a turn running it says the words, the step or Thinking…; with no
+  turn or no connection it keeps its line, empty and still (`.chat-doing-held`, a no-break space,
+  `aria-hidden`). The phone's bar (`.agent-row`) is 48 px at rest as well as running (it was
+  28 px at rest, so a turn's start or end moved a follower's rows by 20 px). Left as they were:
+  with the keyboard up the resting row is still 20 px (T-1890's space at 320×280), and while the
+  connection is down the conversation still adds its "As of" edge at the foot (T-698).
+- **One fresh source.** `turnWords(store, entry, agent)` is the bar's and the live line's one
+  reading: `nowWords` over `turnRows` (the newest tail, nothing read before a reconnect). It marks
+  where each turn was seen to begin (`entry.turnMark`): when a turn starts after another state or
+  turn was seen on the same session, the newest row then held is its `floor`, and a row at or
+  below it is an earlier turn's unless dated at or after `since`. That closes round 2's input (a
+  thought dated 2000, idle at 2200, working at 2350): agy's one-second slack alone admitted it.
+  Seen first mid-turn (a page opened), there is no floor and dates decide, as before.
+- **Codex: a running call keeps its label.** `codex/observation.rs`: `item/agentMessage/delta`,
+  `item/plan/delta` and `turn/plan/updated` set "replying"/"planning" only while no call is in
+  `items`; beside a running call they change nothing, so the preview keeps the call's activity and
+  step through the message's deltas and its completion (the completion's `settled` is false while
+  a call runs). The runtime test `a_running_call_keeps_its_label_through_an_overlapping_message`
+  checks the preview itself, the review's input step by step, then the no-call path settling to
+  thinking. Fails before (the preview went `Tool("replying")`), passes after.
+- **Tests.** `ux.test.js` `activity` flow: one follower, row tops, box, end distance and the bar
+  measured before the first thought and compared after each handoff (first thought, thought to
+  call, call to thought with a too-long last sentence, turn end, a new turn 150 ms later, the
+  earlier turn's thought inside agy's second, a reconnect over a held tail), plus the line's
+  one-line height and dot, nothing shimmering at idle and no CSP report. Against the old tip's
+  web files (`da1e2e6e`) it fails at every review input in all six cells (Chromium and WebKit at
+  phone, tablet and desktop) except the long line, which that tip had fixed; against `6f75d25d`
+  the long line fails too (25.8 px against 18.19). The arrive flow's block checks became "a
+  thought is never a row nor a block"; the theme sweep's thinking-block ink probe went with it.
+  `state.test.js`: `turnWords` (the review inputs, a mark seen without rest, a first sight
+  mid-turn, another session, nothing read, the connection down) and the `nowWords` floor.
+- **Geometry the change cost.** Two walks were sized to the old 28 px resting row and now
+  overflow by its 22 px: the decision walks' `fitHandViewport` and the tap walk's 320×568 Send
+  cases (their Send point fell under Jump's strip). Both keep their old conversation height
+  (`+22`); they test hands and press guards, not room. On a 320×568 phone at rest the
+  conversation is 22 px shorter than before: the price of no movement when a turn starts or ends.
+- **Checks.** `cargo ut` 5,584 passed (7 binaries); no e2e reaches the Codex delta path
+  (`codex_startup_recovery_e2e` covers startup alone). `node --test state.test.js
+  assets.test.js` 485. Full `ux.test.js` matrix on the tip rebased onto T-1997 (`ef4733f1`):
+  tablet and desktop 126/126 on both engines in the first run; both phone cells stopped at the
+  tap walk's Send cases (the 22 px above), and after that fix the phone matrix passed 82/82, so
+  208/208, no reruns of a passing case. Walk frames on the rebased tip: `walk-frames/T-1996/`.
