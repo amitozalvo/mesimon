@@ -782,22 +782,20 @@ fn a_silent_mod_relaunch_records_the_title_it_types() {
     let Some(mut r) = Relaunch::boot("mod-relaunch-title", "silent seat", "1500", false) else {
         return;
     };
-    r.first("");
+    r.first("silent seat ");
     r.paint(false);
     r.relaunched();
     let rec = r.c.record(r.sid);
-    // T-1986 reverses T-570 even on a replacement pane.
-    assert_eq!(rec.typed_title, None, "no prefill until paint");
+    assert_eq!(rec.typed_title.as_deref(), Some("silent seat"), "the new pane's prefill");
     r.start();
     r.prompt("mesimon-probe-961r the words");
     std::thread::sleep(Duration::from_millis(500));
     assert!(r.file("got.txt").is_empty(), "nothing typed before the box: {:?}", r.file("got.txt"));
     r.paint(true);
-    r.first("");
+    r.first("silent seat ");
     wait_until(Duration::from_secs(10), "the words after the title", || {
         r.file("got.txt").contains("mesimon-probe-961r")
     });
-    assert_eq!(r.c.record(r.sid).typed_title.as_deref(), Some("silent seat"));
     assert_eq!(r.file("got.txt"), "silent seat mesimon-probe-961r the words\n", "once");
     let _ = r.c.request(Command::KillSession { id: r.sid });
 }
@@ -812,12 +810,12 @@ fn a_carried_relaunch_entry_takes_the_new_pane_s_prefill() {
     let Some(mut r) = Relaunch::boot("mod-relaunch-carried", "carried seat", "4000", true) else {
         return;
     };
-    // The first pane: only the person's draft typed before its box,
+    // The first pane: the title and a person's draft typed before its box,
     // the words parked, then held for the draft once the box draws.
     r.keys(&["-l", "draft-b"]);
     r.prompt("mesimon-probe-961s the words");
     r.paint(true);
-    r.first("draft-b");
+    r.first("carried seat draft-b");
     r.paint(false);
     r.relaunched();
     let rec = r.c.record(r.sid);

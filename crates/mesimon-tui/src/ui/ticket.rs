@@ -1780,10 +1780,7 @@ fn draw_preview(
         // between the conversation and the first pane row.
         word = Some("PREVIEW");
         lines.push(Line::default());
-        lines.push(
-            prefill_message(rec)
-                .map_or_else(Line::default, |m| Line::styled(format!("   {m}"), theme.dim2())),
-        );
+        lines.push(Line::default());
         let closed = !asking_here(app, rec.ticket);
         let shot = if !closed && rec.kind == SessionKind::Agy && !rec.on_trust_dialog() {
             app.live
@@ -2697,12 +2694,7 @@ fn quiet_session(
 ) -> Vec<Line<'static>> {
     let theme = &app.theme;
     let w = area.width as usize;
-    let (headline, mut clauses) = quiet_words(rec);
-    if let Some(message) = prefill_message(rec) {
-        if !clauses.iter().any(|c| c == message) {
-            clauses.push(message.into());
-        }
-    }
+    let (headline, clauses) = quiet_words(rec);
     let mut text: Vec<Line<'static>> = Vec::new();
     let compacting = glyphs::is_compacting(rec);
     if *glyphs::display_state(rec) == SessionState::Running || compacting {
@@ -2887,37 +2879,12 @@ pub(super) fn quiet_words(rec: &mesimon_core::board::SessionRecord) -> (String, 
     }
 }
 
-fn prefill_message(rec: &mesimon_core::board::SessionRecord) -> Option<&'static str> {
-    use mesimon_core::board::ClaudePrefill;
-    // A submitted start that timed out before paint uses the existing
-    // unsent receipt. Do not claim its lead is already in the box.
-    if rec.kind == SessionKind::Claude
-        && rec.typed_title.is_none()
-        && rec.claude_prefill.is_none()
-        && !rec.pending_submit
-        && rec.unsent_words().is_some_and(|u| u.brief)
-        && matches!(
-            rec.state,
-            SessionState::Spawning | SessionState::Idle { stop_reason: StopReason::Unknown }
-        )
-    {
-        return Some("title not inserted ∙ brief unsent");
-    }
-    Some(match rec.claude_prefill.as_ref()? {
-        ClaudePrefill::Waiting { .. } => "the title goes into its box once Claude Code draws it",
-        ClaudePrefill::Failed => "title not inserted ∙ edit it in Claude Code",
-        ClaudePrefill::Draft => "title skipped ∙ the box held a draft",
-    })
-}
-
 /// What is in a not-yet-prompted claude's input box, and whose Enter it is
 /// waiting on. `pending_submit` is mesimon's own owed keypress (T-224's
 /// retry clock); without it the first turn is the user's to start, which is
 /// README promise 3 seen from the inside.
 fn box_clause(rec: &mesimon_core::board::SessionRecord) -> String {
-    if let Some(message) = prefill_message(rec) {
-        message.into()
-    } else if rec.pending_submit {
+    if rec.pending_submit {
         "the ticket title is in its box ∙ mesimon presses enter when it is ready".into()
     } else {
         "the ticket title is in its box, unsent".into()
@@ -3110,11 +3077,8 @@ fn launch_rows(
     let starting = format!("starting {agent}");
     let started = format!("{agent} starts");
     lines.push(row(&l.agent, &starting, &started, ""));
-    // A fresh wake has an editable title too. A resume only lists owed words.
-    if let Some(message) = record.and_then(prefill_message) {
-        // The complete wait message is wider than the timed step column.
-        lines.push(Line::styled(format!("   · {message}"), theme.dim3()));
-    } else if l.sends || !waking {
+    // A wake types no title: its row is there only for words it owes.
+    if l.sends || !waking {
         let words = if l.sends { "your words go when it is ready" } else { "title typed, unsent" };
         lines.push(row(&Step::Todo, words, words, ""));
     }
@@ -6210,12 +6174,6 @@ fn draw_rail(
                     Line::from(vec![Span::styled(text, theme.dim2()), Span::raw(" ".repeat(pad))])
                         .style(row_style),
                 );
-            }
-        }
-        // A narrow page has no preview zone to carry the launch list.
-        if f.area().width < TWO_ZONE_MIN_W {
-            if let Some(message) = prefill_message(s) {
-                lines.push(Line::styled(format!("    {message}"), theme.dim2()).style(row_style));
             }
         }
         owners.push((at, lines.len(), sessions_start + i));

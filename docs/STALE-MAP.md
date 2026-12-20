@@ -67004,3 +67004,12 @@ the writer. The sample alone now holds delivery. Only an empty sample or
 an exact title eligible for adoption warrants a live check. A draft that
 arrives after an empty sample still blocks the key. Removing the live
 empty-box check failed both the plain and submitted regression tests.
+
+## Reverted the Claude title wait (T-1986, item 9, 2026-12-20)
+
+Six post-merge failures reproduced alone at `bafd0483` and passed at both
+earlier batch commits. A plain start with an empty box still blocked the
+writer for four seconds on slow tmux (T-857). Four crown tests timed out
+waiting for the title and plan approval received a bare Enter. Reverting
+item 9 restores T-570's early title typing. Item 8 and T-1985 stay in place.
+Any new wait must take all tmux reads through the pane sampler.

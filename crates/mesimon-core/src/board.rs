@@ -457,9 +457,7 @@ pub struct SessionRecord {
     /// an adopted pane, which is never young; nothing else stamps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launched_at: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claude_prefill: Option<ClaudePrefill>,
-    /// The title typed into the current pane after its box drew (T-1986): a
+    /// The title typed into the current pane before its box drew (T-961): a
     /// start's prefill or a fresh wake's retype, exactly as typed; `None`
     /// when the launch typed nothing (a resume). Renewed with `launched_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -820,20 +818,6 @@ pub struct Said {
     pub at_ms: u64,
 }
 
-/// Claude's editable lead, pending separately from an owed submission.
-/// Only the current pane can receive it. A timeout leaves the title on the ticket.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ClaudePrefill {
-    Waiting {
-        title: String,
-        since: u64,
-        #[serde(skip)]
-        local: bool,
-    },
-    Failed,
-    Draft,
-}
-
 /// What a launch road meant to submit and did not (T-570). The ticket's
 /// brief is read again at resend time, the way the first paste read it
 /// (T-117), so only the person's own words are kept.
@@ -997,7 +981,6 @@ impl SessionRecord {
             pane_key: None,
             launched_at: None,
             typed_title: None,
-            claude_prefill: None,
             mode: None,
             road: crate::road::Road::Hooks,
             native: false,
@@ -1104,9 +1087,6 @@ impl SessionRecord {
     /// departure, a park, a death or a supervisor's loss as much as the
     /// machine's, goes through here.
     pub fn set_state(&mut self, state: SessionState) {
-        if !state.has_pane() || state == SessionState::Running || state.turn_completed() {
-            self.claude_prefill = None;
-        }
         if self.kind.is_agent() && self.state != state && state.turn_completed() {
             self.completion_seq = self.completion_seq.wrapping_add(1);
         }

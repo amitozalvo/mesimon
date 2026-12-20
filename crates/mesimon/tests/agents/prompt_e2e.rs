@@ -915,18 +915,8 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
         read()
     };
 
-    // A plain fresh wake on either road gets the editable title only
-    // after the first empty box. No Enter belongs to this launch.
-    fresh_pane(&mut c);
-    assert!(record(&mut c, sid).typed_title.is_none());
-    draw();
-    first("");
-    wait_until(Duration::from_secs(15), "fresh wake's editable title", || {
-        pane(sid).contains("❯ early seat")
-    });
-    assert!(read().is_empty());
-
-    // T-1986 reverses T-570: both the title and the words wait for paint.
+    // A fresh wake: the title is typed again before any box, then the words
+    // wait, typed nowhere, and go after the title once the box draws.
     fresh_pane(&mut c);
     assert!(matches!(prompt(&mut c, "mesimon-probe-961a the words"), Response::Ok));
     std::thread::sleep(Duration::from_secs(2));
@@ -934,17 +924,8 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
         // The mod's `submit` takes them (T-575): no box is read, nothing
         // waits. (The stand-in engine types a submit into its own pane.)
         assert_eq!(waits(), 0, "the submit road never waits on the box");
-        assert!(record(&mut c, sid).claude_prefill.is_none());
         draw();
         assert!(line("mesimon-probe-961a").contains("mesimon-probe-961a the words\n"), "once");
-        // With history this same route resumes. No prefill may be registered
-        // or typed, even into an empty composer.
-        std::fs::write(&transcript, "{}\n").unwrap();
-        fresh_pane(&mut c);
-        draw();
-        first("");
-        let resumed = record(&mut c, sid);
-        assert!(resumed.claude_prefill.is_none() && resumed.typed_title.is_none());
         assert!(matches!(c.request(Command::Shutdown), Response::Ok));
         return;
     }
@@ -954,14 +935,14 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
     assert!(rec.pending_submit, "the seat reads as sending");
     assert!(rec.unsent.is_none(), "not given up: {:?}", rec.unsent);
     draw();
-    first("");
+    first("early seat ");
     let text = line("mesimon-probe-961a");
     assert_eq!(text, "early seat mesimon-probe-961a the words\n", "after the title, once");
     ack(&mut c, 1);
 
     // A command needs a box read empty at the request: refused before the
-    // title shows, nothing parked. A rename after the wake reserved the title
-    // keeps the original title ahead of the words.
+    // title shows, nothing parked. A rename after the wake typed the title
+    // changes nothing typed: the old title is still the board's.
     fresh_pane(&mut c);
     match prompt(&mut c, "/compact") {
         Response::Err { message } => assert!(message.contains("not drawn yet"), "{message}"),
@@ -972,7 +953,7 @@ fn a_person_s_prompt_waits_for_a_box_not_yet_drawn() {
     assert!(matches!(prompt(&mut c, "mesimon-probe-961b the words"), Response::Ok));
     waited(2);
     draw();
-    first("");
+    first("early seat ");
     let text = line("mesimon-probe-961b");
     assert_eq!(text, "early seat mesimon-probe-961b the words\n", "after the typed title");
     assert!(!text.contains("/compact"), "the command never went: {text:?}");

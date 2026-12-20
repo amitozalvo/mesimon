@@ -499,14 +499,6 @@ pub fn holds_only_as(shape: Shape, screen: &InputScreen, words: &str) -> bool {
     })
 }
 
-/// A partial echo can delay a paste, never authorize one.
-pub(crate) fn painting_title(screen: &InputScreen, title: &str) -> bool {
-    held_as(CLAUDE, screen).is_some_and(|held| {
-        let want = squeeze(title);
-        !held.is_empty() && held != want && want.starts_with(&held)
-    })
-}
-
 /// Whether the composer's text begins with `words` (T-1588): the board's
 /// paste still in agy's box, alone or with a person's lines after it.
 /// Whitespace is ignored as in [`holds_only_as`].
@@ -683,9 +675,6 @@ mod tests {
     fn the_box_holds_only_the_typed_title() {
         let title = screen(&composer("held seat", &[]), Some((11, 5)));
         assert!(holds_only(&title, "held seat "));
-        assert!(painting_title(&title, "held seat longer title"));
-        assert!(!painting_title(&title, "held seat"));
-        assert!(!painting_title(&title, "different"));
         // A long title typed at spawn, wrapped by 2.1.310 on 60 columns.
         let long = "Measure: a launch's parked words are pasted into a composer that holds a \
                     person's typed draft, and one Enter sends both";
