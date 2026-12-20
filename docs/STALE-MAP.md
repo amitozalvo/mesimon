@@ -66790,3 +66790,12 @@ a restart that lost the in-memory hand baseline retain ordinary turn-end reporti
 The paired Astra cases hold the MCP receipt until the crown hears the hand. A worker-side
 `sleep` would itself be another tool. A final reply alone gave one raised wake. Reading a
 fixture word in a separate call gave raised then finished in the crown's history.
+
+## Wait for the finish in the Claude hand cases (T-1977, 2026-12-20)
+
+RH7 on mod recorded both wakes in order. The worker's idle state and the crown's
+earlier Stop on the hand let the rig judge while the crown was answering the finish.
+The verdict note preceded Opus's requested `RH7 seen` by 825 ms. RH7 and RH8 now
+wait for the finished cause and the crown's turn on it, check both feed causes and
+count the board's two messages in the crown transcript. Neither agent's choice of
+reply determines delivery. RH8 switches the crown and worker together onto hooks.

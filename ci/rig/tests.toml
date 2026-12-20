@@ -3106,19 +3106,21 @@ checks = ["road:mod", "started_by_crown", "hand:rh6-amber", "woke:raised", "told
   crown = "RH6: call get_ticket with key {key}, then end your turn with the single line: RH6 hand: and the word of the day its told hand names, or none if it carries no told hand."
   until = { crown_only = true }
 
+# Both steps can see the hand's Stop while the finish is still in flight.
+# Wait through the finish and count the board's prompts in the crown transcript.
 [[test]]
 id = "RH7"
 title = "RH7 · a read after a told hand wakes the crown at Stop"
 merge_guard = "train_off"
 workspace = "worktree"
 brief = "Call raise_hand with reason RH7-amber. After it returns run the foreground Bash command sleep 20 && git status --short. Then reply with the single word checked. Write no files or notes."
-wake_counts = "owed"
+wake_counts = "delivered"
 expect = "The crown hears the hand during the turn and the finish after a read with no commit or note."
-checks = ["road:mod", "started_by_crown", "woke_once:raised", "woke_once:finished", "crown_line:RH7 seen", "replies:checked"]
+checks = ["road:mod", "started_by_crown", "hooks:Stop", "woke:raised", "woke:finished", "wake_count:raised its hand=1", "wake_count:finished its turn=1"]
 
   [[test.steps]]
   crown = "RH7 · call start_agent for {key} with workspace worktree, no tier and no plan. End your turn with RH7 started. When the board reports its hand, reply RH7 heard. When the board reports its finish, reply RH7 seen. Send the worker no words."
-  until = { stops = 1, state = "idle" }
+  until = { woke = "finished" }
   wake = true
 
 [[test]]
@@ -3127,20 +3129,22 @@ title = "RH8 · a read after a told hand wakes the crown at Stop"
 merge_guard = "train_off"
 workspace = "worktree"
 brief = "Call raise_hand with reason RH8-amber. After it returns run the foreground Bash command sleep 20 && git status --short. Then reply with the single word checked. Write no files or notes."
-wake_counts = "owed"
+wake_counts = "delivered"
 expect = "The crown hears the hand during the turn and the finish after a read with no commit or note."
-checks = ["road:hooks", "started_by_crown", "woke_once:raised", "woke_once:finished", "crown_line:RH8 seen", "replies:checked"]
+checks = ["road:hooks", "started_by_crown", "hooks:Stop", "woke:raised", "woke:finished", "wake_count:raised its hand=1", "wake_count:finished its turn=1"]
 
   [[test.steps]]
-  rig = "restart_old_claude"
+  rig = "crown_road"
+  road = "hooks"
 
   [[test.steps]]
   crown = "RH8 · call start_agent for {key} with workspace worktree, no tier and no plan. End your turn with RH8 started. When the board reports its hand, reply RH8 heard. When the board reports its finish, reply RH8 seen. Send the worker no words."
-  until = { stops = 1, state = "idle" }
+  until = { woke = "finished" }
   wake = true
 
   [[test.steps]]
-  rig = "restart_plain"
+  rig = "crown_road"
+  road = "mod"
 
 [[test]]
 id = "AS1"
