@@ -66756,7 +66756,9 @@ each found a control the exemption lists had missed.
   took 627 s) against the supervisor's 20-minute default. `ux-matrix.mjs` now bounds a direct
   run at 40 minutes. Part of that is the helper's own trial press and two frames at every
   press, which a later change could trim.
-- **Known flake, not from this change.** WebKit `ticket` under six-cell load times out waiting
-  for the one `local` Sent item after its reload (`count("local", 1)`). It failed once in four
-  such runs at T-1939's tip and three times in four with this change (the suite is slower
-  under the same load); alone it passed six times in six. T-1939's Walk names the same step.
+- **The WebKit `ticket` flake, fixed in the suite (2026-12-20).** After a reload the mode
+  buttons are drawn before the board is back, and `setMode` does nothing without a board, so
+  `pressMode`'s press was lost and `count("local", 1)` timed out. Under six-cell load it failed
+  once in four runs at T-1939's tip and three in four with this change (a slower suite under
+  the same load). `pressMode` now waits for the board, read from the Board button's count
+  (`fixture.store` exists only in the tap walk's pages): four green of four under that load.

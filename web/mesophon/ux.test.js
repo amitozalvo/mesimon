@@ -847,6 +847,10 @@ function noisePng(width, height) {
 // has no way in on a narrow screen (T-1208), so the suite reaches it through
 // the sidebar's button, which such a screen does not draw.
 async function pressMode(page, name) {
+  // The mode buttons are drawn before the board is back, and a press then
+  // does nothing (`setMode` needs a board): after a reload, wait for it. The
+  // Board button's count is drawn only once there is one.
+  await until(page, () => !!document.querySelector('.side-nav button[data-mode="board"] .count'));
   const press = page.locator(`button[data-mode="${name}"]`).locator("visible=true");
   if (await press.count()) return press.click();
   await page.evaluate((name) => document.querySelector(`.side-nav button[data-mode="${name}"]`).click(), name);
