@@ -681,13 +681,12 @@ def costs(repo):
             path = os.path.join(tickets, folder, "ticket.toml")
             with open(path) as f:
                 ticket = f.read()
-            if f'id = "{ids[title]}"' in ticket:
+            # An old ticket in DONE with no agent awake is one the board
+            # offers to archive, in the top row the take reads the period
+            # from: the two in DONE keep the age they were filed with.
+            if f'id = "{ids[title]}"' in ticket and 'column = "DONE"' not in ticket:
                 ticket = re.sub(r'(?m)^created_at = .*$', f'created_at = "@{made - 1800}"', ticket)
-                # A card long in DONE is one the board offers to archive,
-                # in the top row the take reads the period from: those two
-                # came to DONE just now.
-                if 'column = "DONE"' not in ticket:
-                    ticket = re.sub(r'(?m)^entered_at = .*$', f'entered_at = "@{came}"', ticket)
+                ticket = re.sub(r'(?m)^entered_at = .*$', f'entered_at = "@{came}"', ticket)
                 with open(path, "w") as f:
                     f.write(ticket)
     with open(os.path.join(state, "costs.json"), "w") as f:
