@@ -16672,9 +16672,10 @@ async function pinnedBurstWalk(context, size) {
 }
 
 // These two walks need exactly the old conversation height: the last
-// control fits but lies in the Jump strip. The resting shin adds 28 + 6,
-// the compact header and tab padding take 64 + 6 in place of 88.
-const fitHandViewport = { width: 390, height: 844 + 28 + 6 + 64 + 6 - 88 };
+// control fits but lies in the Jump strip. The resting shin's row adds
+// 48 + 8 (one height at rest and running, T-1996), the compact header and
+// tab padding take 64 + 6 in place of 88.
+const fitHandViewport = { width: 390, height: 844 + 48 + 8 + 64 + 6 - 88 };
 
 // The fade is what is below (T-1888 review): the keyboard closed under a
 // reader at the top of a conversation that now fits leaves nothing below,
@@ -18503,7 +18504,7 @@ async function crownHandsWalk(context, size) {
       const hands = fixture.tickets[0].person_hands;
       const drawn = [...document.querySelectorAll("#chat [data-hand]")].map((el) => el.dataset.hand);
       return { closed: drawn.filter((id) => hands.find((h) => h.id === id)?.closed_by).length, open: drawn.length,
-        rows: document.querySelectorAll("#chat .chat-row:not(.chat-hand)").length };
+        rows: document.querySelectorAll("#chat .chat-row:not(.chat-hand, .chat-doing)").length };
     });
     assert.equal(reading.closed, 0, "no closed hands stacked while the conversation is read");
     assert.equal(reading.rows, 0, "no rows held yet");
