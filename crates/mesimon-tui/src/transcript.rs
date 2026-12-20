@@ -403,8 +403,9 @@ pub(crate) fn person_hands_of(
                 .flatten(),
         )
         .collect();
-    // Raise order, so a closed row keeps its place.
-    sort_raise_order(&mut out, &t.open_hands);
+    // Raise order (`person_hand::raise_order`), so a closed row keeps its
+    // place.
+    out.sort_by(|(a, _), (b, _)| raise_order(a).cmp(&raise_order(b)));
     let (hands, askers) = out.into_iter().unzip();
     BoardHands { hands, askers, delivered: delivered_to(board, ticket, session) }
 }
@@ -427,37 +428,6 @@ pub(crate) fn ask_words(h: &mesimon_core::person_hand::OpenHand) -> String {
 
 pub(crate) fn raise_order(h: &PersonHand) -> (u64, bool, &str) {
     mesimon_core::person_hand::raise_order(h.ms, &h.id)
-}
-
-/// `rows` in raise order (`person_hand::raise_order`), except that open
-/// hands raised in the same millisecond keep the board's own order among
-/// themselves (T-1992). A renewed hand keeps the id of its first raise, so
-/// among tied clocks only `open`, which the daemon appends to, says which
-/// came last. Each other row keeps its place.
-fn sort_raise_order<A>(
-    rows: &mut Vec<(PersonHand, A)>,
-    open: &[mesimon_core::person_hand::OpenHand],
-) {
-    rows.sort_by(|(a, _), (b, _)| raise_order(a).cmp(&raise_order(b)));
-    let writer = |h: &PersonHand| open.iter().position(|o| o.id == h.id);
-    let tie = |h: &PersonHand| (h.ms, h.id.starts_with("legacy"));
-    // Which row each place takes: its own, but for tied open hands.
-    let mut order: Vec<usize> = (0..rows.len()).collect();
-    let mut start = 0;
-    while start < rows.len() {
-        let key = tie(&rows[start].0);
-        let end = start + rows[start..].iter().take_while(|(h, _)| tie(h) == key).count();
-        let slots: Vec<usize> = (start..end).filter(|&i| writer(&rows[i].0).is_some()).collect();
-        let mut by_writer = slots.clone();
-        by_writer.sort_by_key(|&i| writer(&rows[i].0));
-        for (&slot, from) in slots.iter().zip(by_writer) {
-            order[slot] = from;
-        }
-        start = end;
-    }
-    let mut taken: Vec<Option<(PersonHand, A)>> =
-        std::mem::take(rows).into_iter().map(Some).collect();
-    *rows = order.into_iter().filter_map(|i| taken[i].take()).collect();
 }
 
 /// The agent's word for a session's kind, as a message head names it.
@@ -787,7 +757,7 @@ pub(crate) fn unheld_hands(board: &mesimon_core::board::Board, ticket: ulid::Uli
             PersonHand::occurrences(&c.hand, Some(clause)).into_iter().map(move |o| (o, asker))
         }))
         .collect();
-    sort_raise_order(&mut out, &t.open_hands);
+    out.sort_by(|(a, _), (b, _)| raise_order(a).cmp(&raise_order(b)));
     let (hands, askers) = out.into_iter().unzip();
     BoardHands { hands, askers, delivered: Vec::new() }
 }

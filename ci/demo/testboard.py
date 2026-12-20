@@ -51,15 +51,11 @@ A scenario is one TOML file:
         until = "<ticket>:<mark>"         wait for a mark reached since the last type
                                           (`turn-ended`, `prompt-N`, `steps-done` come free)
         type = "…", into = "<ticket>"     keys typed into its pane, then Enter
-        clarify = "<ticket>", text = "…", hand = N
-                                          the person's question back on its Nth open
-                                          hand (0 first), as the ticket page sends it
         settle = <seconds>
         expect = "<words>", ticket, hands = N, reasons = [ … ] and/or kinds = [ … ]
                                           the open hands in its ticket.toml; kinds
                                           are their asks' kinds in raise order
-                                          (`plain` for a hand of words alone);
-                                          ordered = true holds reasons to that order
+                                          (`plain` for a hand of words alone)
 
 Everything lives in one new directory under the system temp directory: the
 repository (so the board, its daemon and its tmux are its own), and a
@@ -89,7 +85,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 
 try:
     import tomllib
@@ -116,7 +111,7 @@ KEEP_ENV = ("USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "CO
 STEP_KEYS = ("call", "wait", "say", "reply", "user_message", "turn")
 # Mesimon's banner and sound ladders' own off (`mesimon-tui/src/notify.rs`).
 QUIET = {"MESIMON_NOTIFY": "off", "MESIMON_SOUND": "off"}
-CHECK_KEYS = ("until", "expect", "type", "clarify", "settle")
+CHECK_KEYS = ("until", "expect", "type", "settle")
 
 
 def say(text="", *, file=None):
@@ -258,8 +253,6 @@ def validate(sc):
                 raise ScenarioError(f"expect needs hands, reasons or kinds: {c}")
         if "type" in c and c.get("into") not in names:
             raise ScenarioError(f"type names no ticket to type into: {c}")
-        if "clarify" in c and (c["clarify"] not in names or not c.get("text")):
-            raise ScenarioError(f"clarify needs a ticket and its text: {c}")
     return sc
 
 
@@ -380,9 +373,7 @@ def judge(c, reasons, kinds=()):
     ok = True
     if "hands" in c:
         ok = ok and len(reasons) == int(c["hands"])
-    if "reasons" in c and c.get("ordered"):
-        ok = ok and list(reasons) == list(c["reasons"])
-    elif "reasons" in c:
+    if "reasons" in c:
         ok = ok and sorted(reasons) == sorted(c["reasons"])
     if "kinds" in c:
         ok = ok and list(kinds) == list(c["kinds"])
@@ -785,17 +776,6 @@ class TestBoard:
                 typed_ms = int(time.time() * 1000)
                 self.type_into(c["into"], c["type"])
                 say(f"  {at()}  ·     typed into {c['into']}'s pane: {c['type']}")
-            elif "clarify" in c:
-                # Marks count from here: the agent's next turn is the answer's.
-                typed_ms = int(time.time() * 1000)
-                name = c["clarify"]
-                hand = (self.ticket_file(name).get("open_hands") or [])[int(c.get("hand", 0))]
-                with self.wire() as w:
-                    w.request({"cmd": "send_hand_answers", "ticket": self.ids[name],
-                               "operation": str(uuid.uuid4()),
-                               "answers": [{"id": hand["id"], "revision": hand.get("revision", 0),
-                                            "kind": "clarify", "text": c["text"]}]})
-                say(f"  {at()}  ·     asked {name}'s agent about {hand['reason']!r}: {c['text']}")
             elif "expect" in c:
                 f = self.ticket_file(c["ticket"])
                 ok, found = judge(c, open_hands(f), open_kinds(f))

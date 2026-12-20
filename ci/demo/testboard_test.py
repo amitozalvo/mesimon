@@ -193,8 +193,6 @@ class Scenario(unittest.TestCase):
             "an unknown ticket": scenario(check=[{"until": "C:up"}]),
             "an expect with nothing": scenario(check=[{"expect": "x", "ticket": "A"}]),
             "typing into nobody": scenario(check=[{"type": "hi"}]),
-            "asking nobody": scenario(check=[{"clarify": "Z", "text": "why?"}]),
-            "asking without words": scenario(check=[{"clarify": "A"}]),
         }
         for what, sc in bad.items():
             with self.assertRaises(testboard.ScenarioError, msg=what):
@@ -248,8 +246,6 @@ class Hands(unittest.TestCase):
         self.assertEqual(testboard.judge({"hands": 3}, ["a"]), (False, "1 open: a"))
         self.assertTrue(testboard.judge({"reasons": ["b", "a"]}, ["a", "b"])[0])
         self.assertFalse(testboard.judge({"reasons": ["a", "a"]}, ["a"])[0])
-        self.assertTrue(testboard.judge({"reasons": ["a", "b"], "ordered": True}, ["a", "b"])[0])
-        self.assertFalse(testboard.judge({"reasons": ["b", "a"], "ordered": True}, ["a", "b"])[0])
 
 
 class Hooks(unittest.TestCase):
