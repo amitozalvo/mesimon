@@ -1002,10 +1002,15 @@ impl Ledger {
                 }
                 // Text deltas are not authoritative final messages or plans.
                 // Activity is intentionally descriptive, never model text.
-                "item/agentMessage/delta" => update.activity = Some("replying".into()),
-                "item/plan/delta" | "turn/plan/updated" => {
+                // A call still running keeps its label (T-1996): words
+                // written beside it do not say what the turn waits on.
+                "item/agentMessage/delta" if self.items.is_empty() => {
+                    update.activity = Some("replying".into());
+                }
+                "item/plan/delta" | "turn/plan/updated" if self.items.is_empty() => {
                     update.activity = Some("planning".into());
                 }
+                "item/agentMessage/delta" | "item/plan/delta" | "turn/plan/updated" => {}
                 "error" if params["willRetry"].as_bool() == Some(true) => {
                     update.activity = Some("retrying".into());
                 }
@@ -2613,10 +2618,19 @@ mod tests {
         // A command still running: the message does not settle it.
         let command = json!({"id":"c1","type":"commandExecution","status":"inProgress","command":"cargo test"});
         ledger.observe(7, &frame("item/started", json!({"turnId":"turn-1","item":command})));
+        let delta = ledger.observe(
+            7,
+            &frame(
+                "item/agentMessage/delta",
+                json!({"turnId":"turn-1","itemId":"m2","delta":"While"}),
+            ),
+        );
+        assert_eq!(delta.activity, None, "a running call keeps its label through a delta");
         let message = json!({"id":"m2","type":"agentMessage","text":"While it runs."});
         let beside =
             ledger.observe(7, &frame("item/completed", json!({"turnId":"turn-1","item":message})));
         assert!(!beside.settled);
+        assert_eq!(beside.activity, None);
     }
 
     /// T-1467: an item's kind of step rides with its activity, read from

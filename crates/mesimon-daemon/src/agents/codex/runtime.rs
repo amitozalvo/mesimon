@@ -2184,6 +2184,53 @@ pub(crate) mod tests {
         observer.incoming(&config(), json!({"method":method,"params":params})).unwrap();
     }
 
+    /// T-1996, the review's input: a message written while a command runs
+    /// leaves the command's label on the preview, through the message's
+    /// deltas and its completion; once nothing runs, a completed message
+    /// settles to thinking, its words the newest thing.
+    #[test]
+    fn a_running_call_keeps_its_label_through_an_overlapping_message() {
+        let mut observer = selected();
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"turn-1"}}));
+        let command = json!({"id":"c1","type":"commandExecution","status":"inProgress","command":"cargo test"});
+        event(&mut observer, "main", "item/started", json!({"turnId":"turn-1","item":command}));
+        let running = observer.preview.clone();
+        assert!(
+            matches!(&running.activity, Some(AgentActivity::Tool(label)) if label != "replying"),
+            "{running:?}"
+        );
+        assert!(running.step.is_some(), "{running:?}");
+        event(
+            &mut observer,
+            "main",
+            "item/agentMessage/delta",
+            json!({"turnId":"turn-1","itemId":"m2","delta":"While"}),
+        );
+        assert_eq!(observer.preview.activity, running.activity, "the delta keeps the call");
+        assert_eq!(observer.preview.step, running.step);
+        let message = json!({"id":"m2","type":"agentMessage","text":"While it runs."});
+        event(&mut observer, "main", "item/completed", json!({"turnId":"turn-1","item":message}));
+        assert_eq!(observer.preview.activity, running.activity, "the completion keeps the call");
+        assert_eq!(observer.preview.step, running.step);
+        assert_eq!(observer.preview.text.as_deref(), Some("While it runs."));
+        // The call ends; a message written with nothing running is the
+        // newest thing once it completes.
+        let done = json!({"id":"c1","type":"commandExecution","status":"completed","command":"cargo test"});
+        event(&mut observer, "main", "item/completed", json!({"turnId":"turn-1","item":done}));
+        event(
+            &mut observer,
+            "main",
+            "item/agentMessage/delta",
+            json!({"turnId":"turn-1","itemId":"m3","delta":"Tests"}),
+        );
+        assert_eq!(observer.preview.activity, Some(AgentActivity::Tool("replying".into())));
+        let message = json!({"id":"m3","type":"agentMessage","text":"Tests pass."});
+        event(&mut observer, "main", "item/completed", json!({"turnId":"turn-1","item":message}));
+        assert_eq!(observer.preview.activity, Some(AgentActivity::Thinking));
+        assert_eq!(observer.preview.step, None);
+        assert_eq!(observer.preview.text.as_deref(), Some("Tests pass."));
+    }
+
     // One poll gap across a real hand receipt. The daemon sees neither
     // tool start until the terminal snapshot arrives.
     pub(crate) fn hand_snapshot(session: uuid::Uuid, work: bool, raise: impl FnOnce()) -> Snapshot {
