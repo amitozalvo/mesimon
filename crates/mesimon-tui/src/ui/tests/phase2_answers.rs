@@ -1991,28 +1991,44 @@ fn agy_prompt(step: usize, ms: u64, words: &str) -> Value {
 /// conversation as far as `flushed` says: the renewal's own call landed in
 /// the file, or not yet.
 pub(super) fn renewed_board(flushed: bool) -> Board {
+    renewal_board(flushed, RENEWED, None)
+}
+
+/// `renewed_board`, renewed with `words`; with `run_at`, the print-run ask
+/// was raised then, its call in the conversation before the renewal's.
+/// The hands in the board's order: the renewal is the latest raise.
+fn renewal_board(flushed: bool, words: &str, run_at: Option<u64>) -> Board {
+    let renewed = words;
     use mesimon_core::crownact::words_key;
     let words = format!(
         "decision hand paper · revision 2\n> {PAPER}\n\nThe person asks:\n{ASKED}\n\n{}",
         mesimon_core::person_hand::CLARIFY_TAIL
     );
     let mut lines = vec![agy_call(0, T1, PAPER), agy_prompt(1, T_ASKED, &words)];
+    if let Some(at) = run_at {
+        lines.push(agy_call(lines.len(), at, RUN));
+    }
     if flushed {
-        lines.push(agy_call(2, T2, RENEWED));
+        lines.push(agy_call(lines.len(), T2, renewed));
     }
     let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
-    let path = write_transcript(&format!("renewed-{flushed}"), &jsonl);
+    let name = format!("renewed-{flushed}-{}-{}", renewed.len(), run_at.unwrap_or(0));
+    let path = write_transcript(&name, &jsonl);
     let mut old = paper();
     old.as_object_mut().unwrap().remove("status");
     let mut h = paper();
     h["at_ms"] = json!(T2);
-    h["reason"] = json!(RENEWED);
+    h["reason"] = json!(renewed);
     h["revision"] = json!(3);
     h["history"] = json!([old]);
     h["responses"] = json!([{"kind":"clarify","text":ASKED,"revision":1,"operation":uuid_n(9),
         "position":0,"queued_ms":T_ASKED - 2000,"recipient":{"session":uuid_n(51),"conversation":"cat-51"},
         "wire_key":words_key(&words).to_string(),"sent_ms":T_ASKED - 1000}]);
-    let mut b = snapshot(vec![h, run()]);
+    let mut run = run();
+    if let Some(at) = run_at {
+        run["at_ms"] = json!(at);
+    }
+    let mut b = snapshot(vec![run, h]);
     let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
     rec.transcript_path = Some(path.display().to_string());
     b
@@ -2680,27 +2696,62 @@ fn a_stranded_ask_offers_no_lower_on_a_ticket_its_daemon_does_not_hold() {
 
 /// A hand renewed while its page is open (T-1992) is the latest raise: it
 /// moves to the foot of NEEDS YOU, over the sessions, and to the bottom of
-/// the transcript, below a hand raised after its first occurrence.
+/// the transcript, below a hand raised after its first occurrence. Renewed
+/// in new words or its own: the raise time says it, not the words.
 #[test]
 fn a_hand_renewed_while_its_page_is_open_moves_to_the_foot_of_needs_you_and_the_transcript() {
-    for flushed in [false, true] {
-        let after = renewed_board(flushed);
+    for (flushed, words) in [(false, RENEWED), (true, RENEWED), (false, PAPER), (true, PAPER)] {
+        let after = renewal_board(flushed, words, None);
         let mut before = snapshot(vec![paper(), run()]);
         let path =
             after.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap().transcript_path.clone();
         before.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path = path;
         let mut p = Page::new(before, (120, 30));
-        let ids = |p: &Page| -> Vec<String> {
-            p.app.visit_hands(ulid_n(5)).into_iter().map(|h| h.id).collect()
-        };
-        assert_eq!(ids(&p), ["paper", "run"], "flushed {flushed}");
+        let at = format!("flushed {flushed}, {words}");
+        assert_eq!(visit_ids(&p), ["paper", "run"], "{at}");
         p.refresh(after);
-        assert_eq!(ids(&p), ["run", "paper"], "the renewal is the latest: flushed {flushed}");
+        assert_eq!(visit_ids(&p), ["run", "paper"], "the renewal is the latest: {at}");
         // The cursor that was on it goes with it.
-        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"), "flushed {flushed}");
+        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"), "{at}");
+        select_first_session(&mut p.app);
+        let rows = zone(&p);
+        let latest = rows.iter().rposition(|r| r.contains(words)).unwrap();
+        assert!(row_of(&rows, RUN) < latest, "{at}: {rows:#?}");
+    }
+}
+
+fn visit_ids(p: &Page) -> Vec<String> {
+    p.app.visit_hands(ulid_n(5)).into_iter().map(|h| h.id).collect()
+}
+
+/// A renewal in the same millisecond as another hand's raise (T-1992): the
+/// renewed hand keeps its first raise's id, which sorts before the other's,
+/// and still comes after it, as the board appended it, in NEEDS YOU and in
+/// the conversation, its call paired in that order. On a page opened after
+/// the renewal and on one open through it.
+#[test]
+fn a_renewal_in_the_same_millisecond_as_a_raise_comes_after_it() {
+    for (flushed, open_through) in [(false, false), (true, false), (false, true), (true, true)] {
+        let after = renewal_board(flushed, RENEWED, Some(T2));
+        let at = format!("flushed {flushed}, open through {open_through}");
+        let mut p = if open_through {
+            let mut before = snapshot(vec![paper(), run()]);
+            before.ticket_mut(ulid_n(5)).unwrap().open_hands[1].at_ms = T2;
+            let path = after.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap();
+            let path = path.transcript_path.clone();
+            before.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path = path;
+            let mut p = Page::new(before, (120, 30));
+            p.refresh(after);
+            p
+        } else {
+            Page::new(after, (120, 30))
+        };
+        assert_eq!(visit_ids(&p), ["run", "paper"], "{at}");
         select_first_session(&mut p.app);
         let rows = zone(&p);
         let (run_at, latest) = (row_of(&rows, RUN), row_of(&rows, RENEWED));
-        assert!(run_at < latest, "flushed {flushed}: {rows:#?}");
+        assert!(run_at < latest, "{at}: {rows:#?}");
+        // The first raise still leads to the latest.
+        assert!(row_of(&rows, PAPER) < run_at, "{at}: {rows:#?}");
     }
 }

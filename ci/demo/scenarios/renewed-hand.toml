@@ -43,6 +43,9 @@ steps = [
     { turn = "end" },
 ]
 
+# What --check does, in order, and what must hold in the ticket files: both
+# hands open in raise order, then each delivery hand asked about and renewed,
+# the renewal after the pickup hand.
 [[check]]
 until = "Open:asked"
 
@@ -55,6 +58,7 @@ settle = 1
 [[check]]
 expect = "the delivery hand, then the pickup hand"
 ticket = "Open"
+ordered = true
 reasons = [
     "Ship the winter order to the shop or the warehouse?",
     "Is Friday's pickup still on?",
@@ -64,8 +68,48 @@ kinds = ["plain", "plain"]
 [[check]]
 expect = "the delivery hand, then the pickup hand"
 ticket = "Closed"
+ordered = true
 reasons = [
     "Ship the spring order to the shop or the warehouse?",
     "Is Monday's pickup still on?",
+]
+kinds = ["plain", "plain"]
+
+[[check]]
+clarify = "Open"
+hand = 0
+text = "Does the warehouse take boxes?"
+
+[[check]]
+until = "Open:renewed"
+
+[[check]]
+clarify = "Closed"
+hand = 0
+text = "Does the warehouse take boxes?"
+
+[[check]]
+until = "Closed:renewed"
+
+[[check]]
+settle = 1
+
+[[check]]
+expect = "the pickup hand, then the renewed delivery hand"
+ticket = "Open"
+ordered = true
+reasons = [
+    "Is Friday's pickup still on?",
+    "Ship to the shop in boxes, or to the warehouse on one pallet?",
+]
+kinds = ["plain", "plain"]
+
+[[check]]
+expect = "the pickup hand, then the renewed delivery hand"
+ticket = "Closed"
+ordered = true
+reasons = [
+    "Is Monday's pickup still on?",
+    "Spring order: boxes to the shop, or one pallet to the warehouse?",
 ]
 kinds = ["plain", "plain"]

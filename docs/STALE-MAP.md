@@ -67174,3 +67174,20 @@ raised after its first occurrence, whether or not its call has landed in the fil
 against the owner's own crown conversation (T-1788's renewal pairs with its second `raise_hand`
 call). Test: `phase2_answers::a_hand_renewed_while_its_page_is_open_moves_to_the_foot_of_needs_you_and_the_transcript`
 (red before the fix at the NEEDS YOU order). `cargo ut` green.
+
+**Review round (HOLD, a tie in the conversation).** The transcript's hands sorted by
+`person_hand::raise_order` (time, legacy flag, id), and a renewed hand keeps its first raise's id.
+So a renewal in the same millisecond as another hand's raise sorted, and paired with the
+calls, before that hand. **Changed:** `transcript::sort_raise_order` keeps that order but puts tied
+open hands back in the board's own order (`open_hands`, which the daemon appends to). Every other
+row keeps its place, so the order stays total. Both the held conversation (`person_hands_of`) and
+the unheld path (`unheld_hands`) use it. Test: `a_renewal_in_the_same_millisecond_as_a_raise_comes_after_it`,
+with a fresh page and a page open through the renewal, flushed or not. It fails with the old sort
+on the conversation order. The open-page test also renews with the same words (the raise time
+moves the row, not the words), and `renewed_board` gives the hands in the daemon's order.
+`renewed-hand.toml`'s `--check` now asks each delivery hand about itself through testboard's new
+`clarify` check, which sends what the page sends. It waits for the renewal, then holds the order
+with `expect … ordered = true` (`judge` used to compare reasons sorted).
+**Open, not fixed here:** the phone sorts hands on its own and has the same tie
+(`server/mesophon/decisions.rs:381–384`, `server/mesophon.rs:10428–10433`,
+`web/mesophon/transcript.js:371`).
