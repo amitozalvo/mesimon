@@ -561,6 +561,7 @@ impl Daemon {
             Response::Spawned { fresh, .. } => {
                 match owed {
                     Some(mut owed) => {
+                        self.cancel_claude_prefill(id);
                         // Words the rescue pasted into the old pane are the
                         // new pane's to receive: by paste on the hook set
                         // alone, down the native mod's `submit` (its own
@@ -591,10 +592,9 @@ impl Daemon {
                             rec.pending_submit = pending_submit;
                         }
                     }
-                    // A composed spawn types nothing; a plain one typed the
-                    // title for the person to edit, and a fresh pane gets it
-                    // again (typed, never submitted).
-                    None if fresh && !conversed => self.type_title(id, ticket),
+                    // Only a fresh, unconversed plain relaunch retains
+                    // the replacement pane's pending editable title.
+                    None if !fresh || conversed => self.cancel_claude_prefill(id),
                     None => {}
                 }
                 self.feed.board_outcome(

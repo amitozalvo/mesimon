@@ -113,7 +113,10 @@ impl App {
         let from_seat = self.launches.seats.borrow_mut().remove(&ticket);
         let fresh = from_seat
             || rec.is_none()
-            || rec.is_some_and(|r| r.typed_title.is_some() && r.transcript_path.is_none());
+            || rec.is_some_and(|r| {
+                (r.typed_title.is_some() || r.claude_prefill.is_some())
+                    && r.transcript_path.is_none()
+            });
         let woke = rec.is_some_and(|r| r.transcript_path.is_some());
         let s = seen.entry(ticket).or_insert(Seen { fresh, woke, ..Seen::default() });
         if s.ended.is_some() {

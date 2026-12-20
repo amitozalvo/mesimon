@@ -66976,3 +66976,23 @@ upload rings in `.composer-pics` (`Idle`, `Queue`), and hit it again on retry.
   `MESOPHON_UX_FLOW=kept,mail-prompt,cluster,tier,notes,ticket,forget,chat` on Chromium and
   WebKit across phone and desktop (`32/32`, fixture audit clean). Walk frames in
   `review-artifacts/T-1980/` and the ticket's Walk note.
+## Claude waits for its prompt box before typing a title (T-1986, item 9, 2026-12-20)
+
+T-1978 choice 6 reverses T-570's deliberate early typing on **all** editable
+Claude starts. The short title could echo over welcome or sign-in even when
+the brief and Enter waited. A fast first paint hid the race. The process
+tests now require an empty first frame on plain starts, fresh wakes and
+silent-mod relaunches, unless the person put a draft there.
+
+The pane owns a pending title separately from Codex's ready check. The
+daemon handles it before the owed prompt. It waits through trust and setup,
+checks the sampled box and checks again at the key. A plain title stays
+editable without Enter. A draft retires that prefill. On hooks a draft
+holds both the title and the owed words, and a partial title never permits
+a paste. T-588's separate typed lead and pasted brief survive. Native mod
+submits, exact resumes and external sessions get no editable prefill.
+
+A handover can adopt an already echoed title. A replacement pane or another
+send cancels stale work. A missing box leaves the title on the ticket and
+a visible failure after the composer wait. Submitted words keep the unsent
+receipt and resend key. Live DR1 and EP1 passed with the original prompts.

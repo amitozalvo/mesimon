@@ -343,8 +343,14 @@ fn repository_delivery(frame: &str, bridge: &str) {
         assert_eq!(aside(&h), format!("{full}\n"));
         assert!(input.is_empty(), "mod also pasted: {input:?}");
     } else {
-        let expected = if test_road() == "mod" { full } else { format!("\n\n{REPO_BRIEF}") };
-        assert_eq!(input, format!("\x1b[200~{expected}\x1b[201~\n"));
+        // T-1986 reverses T-570. Hooks now types the lead after trust
+        // and before the separate brief. A silent mod pastes both together.
+        let expected = if test_road() == "mod" {
+            format!("\x1b[200~{full}\x1b[201~\n")
+        } else {
+            format!("{REPO_TITLE} \x1b[200~\n\n{REPO_BRIEF}\x1b[201~\n")
+        };
+        assert_eq!(input, expected);
         assert!(aside(&h).is_empty());
     }
     assert_eq!(keys(&h), "Down\nEnter\n");

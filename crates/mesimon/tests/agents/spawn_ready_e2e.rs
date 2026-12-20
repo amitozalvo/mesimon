@@ -12,10 +12,10 @@
 //! so a brief inside `\e[200~ … \e[201~` went in after the composer, and one
 //! outside them beat it.
 //!
-//! These are the paste road's own mechanics, so every daemon here runs on
+//! The brief tests exercise the paste road, so those daemons run on
 //! the hook set (`HOOKS`) under both passes: on the mod road a Claude
 //! launch's words go down its mod as a `submit` and no composer is read
-//! (T-575), which `mod_turns_e2e` holds.
+//! (T-575), which `mod_turns_e2e` holds. Plain starts exercise both roads.
 
 // Integration-test crate: `allow-unwrap-in-tests` only reaches items marked
 // #[test], not the helpers beside them, so the D26 exemption is stated here.
@@ -175,7 +175,14 @@ fn the_brief_waits_for_the_composer_and_arrives_whole() {
     // A cadence past the edge is when the brief used to go. Nothing may.
     std::thread::sleep(Duration::from_millis(1500));
     assert!(!h.dir.join("painted").exists(), "the stub is still starting");
-    assert!(!got(&h).contains("mesimon-ready"), "nothing is read before raw mode");
+    // T-1986 reverses T-570: no cooked title echo over the welcome screen.
+    let pane = tmux(&h.paths.tmux_sock())
+        .args(["capture-pane", "-p", "-t", &c.record(sid).sid16()])
+        .output()
+        .unwrap();
+    assert!(pane.status.success());
+    assert!(!String::from_utf8_lossy(&pane.stdout).contains("ready me"));
+    assert!(got(&h).is_empty());
 
     let deadline = Instant::now() + Duration::from_secs(15);
     let text = loop {
@@ -186,6 +193,7 @@ fn the_brief_waits_for_the_composer_and_arrives_whole() {
         assert!(Instant::now() < deadline, "the brief never arrived after the composer: {text:?}");
         std::thread::sleep(Duration::from_millis(100));
     };
+    assert!(text.starts_with("ready me "), "{text:?}");
     assert_eq!(pastes(&text), vec![format!("\n\n{BRIEF}")], "one paste, whole: {text:?}");
     assert_eq!(text.matches("mesimon-ready-12").count(), 1, "nothing typed outside it: {text:?}");
     assert!(c.record(sid).ticket_read, "the brief went in");
@@ -225,7 +233,7 @@ fn a_composer_that_never_paints_is_a_failed_start() {
         1,
         "the card and the chip say so"
     );
-    assert!(!got(&h).contains("mesimon-ready"), "nothing was pasted: {:?}", got(&h));
+    assert!(got(&h).is_empty(), "no title or brief before paint: {:?}", got(&h));
     match c.send(Principal::Agent { session: sid }, Command::AgentGetTicket { full: false }) {
         Response::AgentTicket { ticket: view } => {
             assert_eq!(view.state.map(|s| s.state).as_deref(), Some("unsent"));
@@ -473,4 +481,119 @@ fn a_recovery_pastes_into_an_empty_box_with_no_clear() {
     assert!(!text.contains('\x03'), "no Ctrl+C into an empty box: {text:?}");
     assert_eq!(pastes(&text)[0], format!("recover me\n\n{BRIEF}"), "title and brief: {text:?}");
     let _ = c.request(Command::KillSession { id: sid });
+}
+
+/// T-1986 reverses T-570 for both plain Claude roads, independent of SessionStart.
+#[test]
+fn editable_title_waits_through_sign_in_and_never_submits() {
+    let login = BOX_STUB.replace(
+        "fd = sys.stdin.fileno()",
+        "fd = sys.stdin.fileno()\nprint('Select login method\\n❯ 1. Claude account', flush=True)",
+    );
+    let Some(h) = Harness::boot_bare("editable", Some(&login), &[]) else { return };
+    let hold = h.dir.join("nopaint");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = h.client("editable");
+    let ticket = c.create_ticket("editable title");
+    let id = c.spawn_claude(ticket);
+    let sid = c.record(id).sid16();
+    let pane = || {
+        let out =
+            tmux(&h.paths.tmux_sock()).args(["capture-pane", "-p", "-t", &sid]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    wait_until(Duration::from_secs(10), "login menu", || pane().contains("Select login method"));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!pane().contains("editable title"));
+    assert!(c.record(id).typed_title.is_none());
+    std::fs::remove_file(hold).unwrap();
+    wait_until(Duration::from_secs(10), "title after first paint", || {
+        c.record(id).typed_title.as_deref() == Some("editable title")
+            && pane().contains("❯ editable title")
+    });
+    assert_eq!(std::fs::read_to_string(h.dir.join("first.txt")).unwrap(), "");
+    assert_eq!(pane().matches("editable title").count(), 1);
+    assert!(!h.dir.join("got.txt").exists());
+}
+
+#[test]
+fn plain_prefill_timeout_retains_title_without_enter_or_late_typing() {
+    let Some(h) =
+        Harness::boot_bare("no-box", Some(BOX_STUB), &[("MESIMON_COMPOSER_WAIT_MS", "2000")])
+    else {
+        return;
+    };
+    let hold = h.dir.join("nopaint");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = h.client("no-box");
+    let ticket = c.create_ticket("still here");
+    let id = c.spawn_claude(ticket);
+    wait_until(Duration::from_secs(10), "visible title failure", || {
+        matches!(c.record(id).claude_prefill, Some(mesimon_core::board::ClaudePrefill::Failed))
+    });
+    assert_eq!(c.board().ticket(ticket).unwrap().title, "still here");
+    std::fs::remove_file(hold).unwrap();
+    wait_composer(&h, id);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(c.record(id).typed_title.is_none());
+    assert!(!h.dir.join("got.txt").exists());
+}
+
+#[test]
+fn a_handover_adopts_an_echoed_title_without_a_second_copy() {
+    let Some(h) = Harness::boot_bare("adopt-title", Some(BOX_STUB), &[]) else { return };
+    let hold = h.dir.join("nopaint");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = h.client("before");
+    let ticket = c.create_ticket("already echoed");
+    let id = c.spawn_claude(ticket);
+    let sid = c.record(id).sid16();
+    assert!(c.record(id).claude_prefill.is_some());
+    // The saved snapshot still owes the keys, but they reached this pane.
+    h.restart_after(|| {
+        std::fs::remove_file(hold).unwrap();
+        wait_composer(&h, id);
+        assert!(tmux(&h.paths.tmux_sock())
+            .args(["send-keys", "-t", &sid, "-l", "already echoed "])
+            .status()
+            .unwrap()
+            .success());
+    });
+    let mut c = h.client("after");
+    wait_until(Duration::from_secs(12), "adopted title", || {
+        c.record(id).typed_title.as_deref() == Some("already echoed")
+    });
+    let pane =
+        tmux(&h.paths.tmux_sock()).args(["capture-pane", "-p", "-t", &sid]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&pane.stdout).matches("already echoed").count(), 1);
+    assert!(!h.dir.join("got.txt").exists());
+}
+
+#[test]
+fn a_plain_start_never_claims_an_identical_draft_or_reinserts_it_after_deletion() {
+    let Some(h) = Harness::boot_bare("own-draft", Some(BOX_STUB), &[]) else { return };
+    let hold = h.dir.join("nopaint");
+    std::fs::write(&hold, "").unwrap();
+    let mut c = h.client("draft");
+    let ticket = c.create_ticket("mine");
+    let id = c.spawn_claude(ticket);
+    let sid = c.record(id).sid16();
+    let keys = |args: &[&str]| {
+        assert!(tmux(&h.paths.tmux_sock())
+            .args(["send-keys", "-t", &sid])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    keys(&["-l", "mine"]);
+    std::fs::remove_file(hold).unwrap();
+    wait_until(Duration::from_secs(10), "draft preserved", || {
+        matches!(c.record(id).claude_prefill, Some(mesimon_core::board::ClaudePrefill::Draft))
+    });
+    assert_eq!(std::fs::read_to_string(h.dir.join("first.txt")).unwrap(), "mine");
+    keys(&["BSpace", "BSpace", "BSpace", "BSpace"]);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(c.record(id).typed_title.is_none());
+    assert!(!h.dir.join("got.txt").exists());
 }

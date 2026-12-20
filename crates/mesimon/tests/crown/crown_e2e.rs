@@ -13197,13 +13197,12 @@ fn refused_crown_wake(name: &str, restart: bool) {
     let kw1 = c.key_of(w1);
     let sa = c.spawn_claude(a);
     up(sa);
-    // The plain start typed the title into the crown's box (T-961). This
-    // stub's box is its tty's echo, so the title shows there only when the
-    // stub painted before the keys came: a fast exec (Linux) shows it, and
-    // the wake is rightly held behind it; a slow one (macOS) paints over
-    // the echo, and the wake went onto a title nobody saw (T-1019). The
-    // title is sent first, so the box is empty for the wake on either.
+    // T-1986: the first empty frame precedes the title. Submit it only
+    // after delivery so the crown wake still gets an empty box.
     wait_composer(&h, sa);
+    wait_until(std::time::Duration::from_secs(10), "the editable title", || {
+        c.record(sa).typed_title.as_deref() == Some("coordinate")
+    });
     let crown = c.board().sessions.iter().find(|s| s.id == sa).unwrap().sid16();
     assert!(tmux(&h.paths.tmux_sock())
         .args(["send-keys", "-t", &crown, "Enter"])

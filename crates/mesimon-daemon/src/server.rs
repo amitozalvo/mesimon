@@ -16,9 +16,9 @@ use mesimon_core::adopt::pasted_content;
 use mesimon_core::attention::{self, Change, EndKind, Machine, Signal, StartSource};
 use mesimon_core::board::{
     agent_fail_word, agent_reason_word, agent_state_word, foreground_of, sanitize_tag,
-    AgentProvider, AgentTools, Archived, Board, Confidence, ExitReason, MergeInto, PickedUp,
-    Provenance, Reason, SessionKind, SessionRecord, SessionState, StopReason, Tag, TagRef, Ticket,
-    UnknownReason, WorkspaceStrategy, PICKED_AT_DESK, PICKED_BY_AGENT,
+    AgentProvider, AgentTools, Archived, Board, ClaudePrefill, Confidence, ExitReason, MergeInto,
+    PickedUp, Provenance, Reason, SessionKind, SessionRecord, SessionState, StopReason, Tag,
+    TagRef, Ticket, UnknownReason, WorkspaceStrategy, PICKED_AT_DESK, PICKED_BY_AGENT,
 };
 use mesimon_core::command::{
     AgentAutomoveView, AgentBackgroundView, AgentBoardView, AgentContextView, AgentCostView,
@@ -121,6 +121,7 @@ mod bash_mode;
 mod bridge;
 #[cfg(test)]
 mod brief_owed;
+mod claude_prefill;
 mod codex_input;
 mod codex_retry;
 #[cfg(test)]
@@ -5204,7 +5205,7 @@ impl Daemon {
                 if env.principal.is_human() {
                     self.person_woke(Some(id), &resp);
                 }
-                self.retype_title(&resp);
+                self.retype_agy_title(&resp);
                 self.persist_and_notify();
                 resp
             }
@@ -5228,7 +5229,7 @@ impl Daemon {
             Command::WakeSession { id } => {
                 let resp = self.wake_session(id);
                 self.person_woke(Some(id), &resp);
-                self.retype_title(&resp);
+                self.retype_agy_title(&resp);
                 self.persist_and_notify();
                 resp
             }
@@ -5395,6 +5396,7 @@ impl Daemon {
             self.want_owed_screens(now);
             self.want_agy_panes(now);
             changed |= self.surface_pending_crown_review(now);
+            changed |= stage!(self, "prefill_claude_titles", self.prefill_claude_titles(now));
             changed |= stage!(self, "settle_owed", self.settle_owed(now));
             changed |= stage!(self, "prefill_agy_titles", self.prefill_agy_titles(now));
             changed |= stage!(self, "settle_crown_asks", self.settle_crown_asks());
@@ -6931,7 +6933,8 @@ impl Daemon {
                     s.sid16(),
                     s.on_trust_dialog(),
                     s.on_repository_trust(),
-                    s.on_agy_sign_in(),
+                    s.on_agy_sign_in()
+                        || (s.claude_prefill.is_some() && claude_prefill::on_setup(s)),
                     s.cwd.clone(),
                     s.kind,
                     s.ticket,
@@ -8462,6 +8465,7 @@ impl Daemon {
         }
         self.owed.insert(id, owed);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            rec.claude_prefill = None;
             rec.pending_submit = true;
             rec.codex_slash_entered = false;
             rec.codex_submit_sent = false;
@@ -8601,6 +8605,8 @@ impl Daemon {
             return false;
         }
         let ticket = rec.ticket;
+        // Recovery already includes the title in its paste (T-722).
+        self.cancel_claude_prefill(id);
         let parked = Parked { text: unsent.text, brief: true, title: true };
         let mut owed = Owed::launch(ticket, parked, Ack::PROMPT);
         owed.mod_road = self.on_mod_road(id);
@@ -8732,6 +8738,7 @@ impl Daemon {
             self.persist_and_notify();
             return Response::Ok;
         }
+        self.cancel_claude_prefill(id);
         let mut owed = Owed::launch(ticket, parked, Ack::PROMPT);
         owed.next_press = Some(now);
         owed.ready_by = Some(now + composer_wait_ms());
@@ -8852,6 +8859,7 @@ impl Daemon {
         // read.
         let read = words.brief && self.description_body(ticket).is_some();
         let key = ack.board_authored.then(|| mesimon_core::text::fnv1a(text.bytes()));
+        self.cancel_claude_prefill(id);
         let frame = self.mod_enqueue(id, ModCommand::Submit { text });
         // A crown wake parked on a launch goes down as this frame (T-936):
         // from here it is that frame's to settle, by seat and pane.
@@ -8901,6 +8909,7 @@ impl Daemon {
         if text.is_empty() {
             return false;
         }
+        self.cancel_claude_prefill(id);
         let frame = self.mod_enqueue(id, ModCommand::Fill { text });
         let mut owed = Owed::submitted(ticket, words, frame, ack, now_ms());
         owed.fill = Some(key);
@@ -9614,6 +9623,9 @@ impl Daemon {
     fn drop_owed(&mut self, id: uuid::Uuid) -> Option<Owed> {
         let owed = self.owed.remove(&id);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            if owed.is_some() {
+                rec.claude_prefill = None;
+            }
             rec.pending_submit = false;
             rec.codex_slash_entered = false;
             if owed.is_some() && rec.unsent.is_none() && !rec.agy_starting() {
@@ -9710,6 +9722,7 @@ impl Daemon {
         board_prompt: bool,
         codex_submit_unconfirmed: bool,
     ) -> bool {
+        self.cancel_claude_prefill(id);
         let ahead_of_steer =
             self.owed.get(&id).is_some_and(|o| o.steer.is_some() && o.sent_at.is_none());
         // A mod frame no bridge was handed (T-1679, Astra round 9 H4a): its
@@ -10067,8 +10080,7 @@ impl Daemon {
         }
     }
 
-    /// A plain agy start's title into its box (T-1233), the prefill a Claude
-    /// start types at its spawn: agy is typed nothing before its box is
+    /// A plain agy start's title into its box (T-1233). Nothing before its box is
     /// drawn, so the title waits for a sample that shows the box empty, and
     /// goes in then with no Enter, as the person's to edit. A box holding
     /// words is a person's, and the title is dropped; so is one that never
@@ -10438,7 +10450,7 @@ impl Daemon {
             // A folder trust decision or agy's sign-in can take arbitrarily
             // long. Keep the launch parked until the composer is visible.
             if crate::agents::pastes(rec.kind)
-                && (rec.on_trust_dialog() || rec.on_agy_sign_in())
+                && (rec.on_trust_dialog() || rec.on_agy_sign_in() || claude_prefill::on_setup(rec))
                 && self.owed.get(&id).is_some_and(|o| o.parked.is_some())
             {
                 if let Some(owed) = self.owed.get_mut(&id) {
@@ -10448,6 +10460,9 @@ impl Daemon {
                         owed.bridge_by = Some(now + mod_bridge_wait_ms());
                     }
                 }
+                continue;
+            }
+            if self.claude_title_pending(id) {
                 continue;
             }
             // A pane that died, or one showing a startup modal, is not a pane
@@ -10555,6 +10570,12 @@ impl Daemon {
                     .as_deref()
                     .zip(screen)
                     .is_some_and(|(t, s)| crate::agents::box_holds_only(kind, s, t));
+                let painting = kind == SessionKind::Claude
+                    && !ours
+                    && composer == Composer::Holding
+                    && typed.as_deref().zip(screen).is_some_and(|(t, s)| {
+                        crate::agents::claude::composer::painting_title(s, t)
+                    });
                 // A crown wake parked on this launch (T-936) is never pasted
                 // from here: this screen may be older than a person's draft.
                 // Once the pane draws a box, the wake goes back to owed, and
@@ -10590,7 +10611,11 @@ impl Daemon {
                 // it at the next Enter, and a person at the pane owns the
                 // box (T-958). They wait with no key, inside the wait.
                 let draft = composer == Composer::Holding && !ours && !as_is && !clear;
-                if composer == Composer::Absent && ready_by > now {
+                // Ink can paint a typed title over multiple frames. A prefix
+                // never grants permission to paste or clear a person's draft.
+                if (composer == Composer::Absent || (painting && draft && !owed.clear_first))
+                    && ready_by > now
+                {
                     owed.next_press = Some(now + SUBMIT_RETRY_MS);
                     continue;
                 }
@@ -19359,6 +19384,9 @@ impl Daemon {
                 .map(|s| crate::agents::read_box(kind, &s));
             match read {
                 Some(Composer::Holding) => {
+                    if self.retire_plain_title_for_draft(id) {
+                        self.persist_and_notify();
+                    }
                     return Err(format!(
                         "the prompt box holds text ∙ {what} runs only from an empty box"
                     ));
@@ -19366,7 +19394,7 @@ impl Daemon {
                 Some(Composer::Empty) => {}
                 // Refused before any key, as for a person at the pane: a
                 // queue road keeps the ask this send took (T-961 round 3).
-                _ if self.young_seat(id) => {
+                _ if self.young_seat(id) || self.claude_title_pending(id) => {
                     self.refuse_before_keys(id, ticket, BOX_NOT_DRAWN);
                     return Err(format!("{BOX_NOT_DRAWN} ∙ {what} runs only from an empty box"));
                 }
@@ -19435,6 +19463,11 @@ impl Daemon {
                 .then(|| self.backend.capture_input_screen(&sid).ok())
                 .flatten();
             let read = screen.as_ref().map(|s| crate::agents::read_box(kind, s));
+            // A prompt can beat the sampler even after the box has drawn.
+            // Keep the pending title ahead of those words on the same road.
+            if !command && clients != PaneClients::Here && self.claude_title_pending(id) {
+                return self.park_until_composer(id, ticket, text, ack);
+            }
             if young && !command && !matches!(read, Some(Composer::Empty | Composer::Holding)) {
                 return self.park_until_composer(id, ticket, text, ack);
             }
@@ -19476,6 +19509,7 @@ impl Daemon {
                 }
             }
         }
+        self.cancel_claude_prefill(id);
         self.supersede_claude_command(id);
         // agy's send-now is its own key (`road::AGY_SEND_NOW_KEY`, T-1233).
         let agy = kind == SessionKind::Agy;
@@ -19550,6 +19584,7 @@ impl Daemon {
             rec.board_prompts.clear();
             rec.codex_board_submit = false;
             rec.typed_title = None;
+            rec.claude_prefill = None;
         }
     }
 
@@ -19582,7 +19617,7 @@ impl Daemon {
         let mut owed = Owed::launch(ticket, words, ack);
         owed.next_press = Some(now);
         owed.ready_by = Some(now + composer_wait_ms());
-        // The title this pane was typed before any box (a start's, a fresh
+        // The title already delivered to this pane (a start's, a fresh
         // wake's, T-603): a box holding exactly that is the board's, and
         // the words go after it, as the composed spawn's brief does (T-987).
         // A resume typed none, and a rename since changes nothing typed.
@@ -23043,49 +23078,18 @@ impl Daemon {
         self.wake_with(ticket, Parked { text, brief: false, title: false }, plan, ack)
     }
 
-    /// A person's plain wake that came up fresh (T-603): the conversation
-    /// never took a prompt, so there was none to resume, and the new pane's
-    /// composer is empty where the plain start's held the title. The title
-    /// is typed again, never submitted, as the start typed it and as the
-    /// hook-set relaunch does (`relaunch_on_hooks`). A wake that carries
-    /// words owes them and types nothing.
-    fn retype_title(&mut self, resp: &Response) {
+    /// agy's fresh wake retains its own prefill road (T-1233).
+    fn retype_agy_title(&mut self, resp: &Response) {
         let Response::Spawned { id, fresh: true } = resp else { return };
         if self.owed.contains_key(id) {
             return;
         }
-        let Some(rec) =
-            self.board.sessions.iter().find(|s| s.id == *id && crate::agents::pastes(s.kind))
-        else {
+        let Some(rec) = self.board.session(*id).filter(|s| s.kind == SessionKind::Agy) else {
             return;
         };
-        let (id, ticket, kind) = (rec.id, rec.ticket, rec.kind);
-        // An agy pane is typed nothing before its box draws (T-1233).
-        if kind == SessionKind::Agy {
-            let title = self.board.ticket(ticket).map(|t| t.title.trim().to_string());
-            if let Some(title) = title.filter(|t| !t.is_empty()) {
-                self.agy_prefills.insert(id, (title, now_ms()));
-            }
-            return;
-        }
-        self.type_title(id, ticket);
-    }
-
-    /// The ticket's title typed into session `id`'s box, never submitted,
-    /// for the person to edit (T-603, T-961). Never one beginning with `!`
-    /// (T-876): the box would run it, and the start that typed it was
-    /// refused for the same.
-    fn type_title(&mut self, id: uuid::Uuid, ticket: ulid::Ulid) {
-        let title = self
-            .board
-            .ticket(ticket)
-            .map(|t| t.title.trim().to_string())
-            .filter(|t| !t.is_empty() && !mesimon_core::board::shell_title(t));
-        let sid16 = self.board.session(id).map(|s| s.sid16());
-        if let (Some(title), Some(sid16)) = (title, sid16) {
-            if self.backend.send_text(&sid16, &format!("{title} ")).is_ok() {
-                self.title_typed(id, &title);
-            }
+        let title = self.board.ticket(rec.ticket).map(|t| t.title.trim().to_string());
+        if let Some(title) = title.filter(|t| !t.is_empty()) {
+            self.agy_prefills.insert(*id, (title, now_ms()));
         }
     }
 
@@ -24642,59 +24646,54 @@ impl Daemon {
                 .map(|t| t.title.trim().to_string())
                 .filter(|t| !t.is_empty())
             {
-                if kind == SessionKind::Codex
-                    || by_mod
-                    || agy
-                    || self.backend.send_text(&rec.sid16(), &format!("{title} ")).is_ok()
-                {
-                    // This pane's box will hold the title (T-961).
-                    if kind == SessionKind::Claude && !by_mod {
-                        rec.typed_title = Some(title.clone());
+                // T-1986 reverses T-570's early title. Keep the lead typed
+                // separately from the pasted brief on hooks (T-588).
+                if kind == SessionKind::Claude && !by_mod {
+                    rec.claude_prefill = Some(ClaudePrefill::Waiting {
+                        title: title.clone(),
+                        since: launched,
+                        local: true,
+                    });
+                }
+                rec.pending_submit = submit_prompt;
+                // And when mesimon is the one pressing Enter, the whole
+                // brief goes with it (T-224, 2026-09-05): the ticket's
+                // description — the user's own words, written for this
+                // ticket — is parked to be PASTED under the title on the
+                // first tick after `SessionStart`, the way a wake-and-ask
+                // delivers its words (never typed ahead: canonical-mode
+                // input keeps 1 KiB). Agents skipped `get_ticket` however
+                // CLAUDE.md asked; a prompt cannot be skipped. The plain
+                // Enter road stays title-only — the user is about to edit
+                // the box, and a 32 KiB description is not editable there.
+                // Parked EMPTY and read at paste time (T-117): a
+                // description written between the spawn and
+                // `SessionStart` is the brief too.
+                if submit_prompt {
+                    // `prompt` is the ask a Shift+Enter carried into an
+                    // empty seat (T-294) — parked BESIDE the brief, not
+                    // instead of it: the agent gets the ticket's own
+                    // words and then the user's. Empty is the ordinary
+                    // composed spawn, whose prompt is the title and the
+                    // description.
+                    let text = prompt.unwrap_or_default();
+                    let mut owed = Owed::launch(
+                        ticket,
+                        Parked { text, brief: true, title: by_mod || agy },
+                        Ack::PROMPT,
+                    );
+                    owed.mod_road = by_mod;
+                    // agy says nothing a launch's words could wait on:
+                    // its `SessionStart` fires at the first prompt
+                    // (1.5.8). They are armed at once, and its box's
+                    // read and the composer's wait gate the paste.
+                    if agy {
+                        owed.next_press = Some(now_ms() + SUBMIT_RETRY_MS);
+                        owed.ready_by = Some(now_ms() + composer_wait_ms());
                     }
-                    rec.pending_submit = submit_prompt;
-                    // And when mesimon is the one pressing Enter, the whole
-                    // brief goes with it (T-224, 2026-09-05): the ticket's
-                    // description — the user's own words, written for this
-                    // ticket — is parked to be PASTED under the title on the
-                    // first tick after `SessionStart`, the way a wake-and-ask
-                    // delivers its words (never typed ahead: canonical-mode
-                    // input keeps 1 KiB). Agents skipped `get_ticket` however
-                    // CLAUDE.md asked; a prompt cannot be skipped. The plain
-                    // Enter road stays title-only — the user is about to edit
-                    // the box, and a 32 KiB description is not editable there.
-                    // Parked EMPTY and read at paste time (T-117): a
-                    // description written between the spawn and
-                    // `SessionStart` is the brief too.
-                    if submit_prompt {
-                        // `prompt` is the ask a Shift+Enter carried into an
-                        // empty seat (T-294) — parked BESIDE the brief, not
-                        // instead of it: the agent gets the ticket's own
-                        // words and then the user's. Empty is the ordinary
-                        // composed spawn, whose prompt is the title and the
-                        // description.
-                        let text = prompt.unwrap_or_default();
-                        let mut owed = Owed::launch(
-                            ticket,
-                            Parked { text, brief: true, title: by_mod || agy },
-                            Ack::PROMPT,
-                        );
-                        owed.mod_road = by_mod;
-                        // The title in the box is the board's own (T-987).
-                        if kind == SessionKind::Claude && !by_mod {
-                            owed.typed = Some(title.to_string());
-                        }
-                        // agy says nothing a launch's words could wait on:
-                        // its `SessionStart` fires at the first prompt
-                        // (1.5.8). They are armed at once, and its box's
-                        // read and the composer's wait gate the paste.
-                        if agy {
-                            owed.next_press = Some(now_ms() + SUBMIT_RETRY_MS);
-                            owed.ready_by = Some(now_ms() + composer_wait_ms());
-                        }
-                        self.owed.insert(id, owed);
-                    } else if agy {
-                        self.agy_prefills.insert(id, (title.clone(), now_ms()));
-                    }
+                    self.owed.insert(id, owed);
+                } else if agy {
+                    self.agy_prefills.insert(id, (title.clone(), now_ms()));
                 }
             }
         }
@@ -27625,6 +27624,11 @@ impl Daemon {
         }
         let fresh_conversation = fresh.is_some() || startup_retry;
         if fresh_conversation {
+            // All local fresh panes, including deferred resumes and takeovers.
+            // park() replaces this when the wake carries its own words.
+            if rec.kind == SessionKind::Claude && rec.provenance == Provenance::Spawned {
+                self.wait_for_claude_title(id, ticket, now);
+            }
             // The wake has already replaced the old identity before any provider hook arrives.
             self.crown_rules.fresh(id);
         }

@@ -5772,6 +5772,10 @@ fn ticket_unsent_spells_resend_consistently_before_the_first_chord() {
             let rows = render(&app, width, height);
             let text = rows.join("\n");
             assert!(text.contains(&format!("brief not sent ∙ {key} resend")), "{text}");
+            assert!(
+                !text.contains("title is in its box") && !text.contains("title typed"),
+                "{text}"
+            );
             assert!(rows.last().unwrap().contains(&format!("{key} resend")), "{text}");
             assert!(!text.contains(wrong), "{text}");
         }
@@ -9532,6 +9536,45 @@ fn golden_ticket_starting_120() {
         "whose Enter it waits on: {lines:?}"
     );
     golden("ticket_starting_120x30", &lines);
+}
+
+#[test]
+fn claude_title_wait_and_failure_replace_success_at_both_widths() {
+    use mesimon_core::board::ClaudePrefill;
+    for pending_submit in [false, true] {
+        for state in
+            [SessionState::Spawning, SessionState::Idle { stop_reason: StopReason::Unknown }]
+        {
+            let mut b = fixture(false);
+            b.sessions.retain(|s| s.ticket != ulid_n(1));
+            let mut rec = session_record(11, ulid_n(1), SessionKind::Claude, state);
+            rec.pending_submit = pending_submit;
+            rec.claude_prefill =
+                Some(ClaudePrefill::Waiting { title: "editable".into(), since: 1, local: false });
+            b.sessions.push(rec);
+            let mut app = app_graphite(b);
+            app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+            for (w, h) in [(80, 24), (120, 30)] {
+                let frame = render(&app, w, h).join("\n");
+                assert!(
+                    frame.contains("the title goes into its box once Claude Code draws it"),
+                    "{frame}"
+                );
+                assert!(!frame.contains("title typed") && !frame.contains("title is in its box"));
+            }
+            if !pending_submit {
+                app.board_mut().sessions.last_mut().unwrap().claude_prefill =
+                    Some(ClaudePrefill::Failed);
+                for (w, h) in [(80, 24), (120, 30)] {
+                    let frame = render(&app, w, h).join("\n");
+                    assert!(
+                        frame.contains("title not inserted ∙ edit it in Claude Code"),
+                        "{frame}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Why there is nothing to read, per state — read as words, without a frame.
