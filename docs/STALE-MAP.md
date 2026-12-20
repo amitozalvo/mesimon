@@ -67160,3 +67160,17 @@ Refuted: B (muted tinted chips) was the proposal's pick and is not built; the pe
 first build keyed the fallback to whole surfaces (hover, selection, Sent) and claimed `--s2` failed;
 the cold review measured all 150 pairs and showed only `--s3` does, so it greyed passing tints (BUG
 on a selected Graphite Board card, 5.06:1) and left a selected Sent card at 3.85:1.
+## A renewed hand moves to the foot of NEEDS YOU (T-1992, 2026-12-20)
+
+The owner saw a hand that was renewed (raised again after their question back, T-1633) keep its old
+row on an open ticket page. The board already makes a renewal the latest raise
+(`PersonHands::renew`: a new `at_ms`, moved to the end of `open_hands`). The page's NEEDS YOU list
+is frozen per visit (`App::visit_hands`) and matched rows by id alone, so it kept the first raise's
+place. **Changed:** `VisitHand` carries `at_ms`, and a row whose hand's raise time moved leaves its
+place for the end, over the sessions, like a new raise. The cursor follows it by id
+(`follow_rail_key`). Rewording without a renewal still keeps the row's place.
+**Transcript checked, not changed:** with the page open, the renewal is already drawn below a hand
+raised after its first occurrence, whether or not its call has landed in the file. That was traced
+against the owner's own crown conversation (T-1788's renewal pairs with its second `raise_hand`
+call). Test: `phase2_answers::a_hand_renewed_while_its_page_is_open_moves_to_the_foot_of_needs_you_and_the_transcript`
+(red before the fix at the NEEDS YOU order). `cargo ut` green.

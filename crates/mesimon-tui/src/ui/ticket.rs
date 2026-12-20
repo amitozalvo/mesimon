@@ -1450,6 +1450,7 @@ fn draw_full_hand(f: &mut Frame, app: &App, ticket: &mesimon_core::board::Ticket
         id: id.clone(),
         by: s.seen.by.clone(),
         reason: s.seen.reason.clone(),
+        at_ms: s.seen.at_ms,
     };
     super::chrome::draw_header(f, Rect { height: 1, ..area }, app, Some(&ticket.title));
     let body = Rect {

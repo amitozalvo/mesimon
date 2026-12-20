@@ -1903,6 +1903,8 @@ pub struct VisitHand {
     pub id: String,
     pub by: String,
     pub reason: String,
+    /// Its raise time, which a renewal moves on (T-1992).
+    pub at_ms: u64,
 }
 
 /// Where a link in a note goes (T-256), resolved against the live board
@@ -22374,6 +22376,7 @@ impl App {
                         id: h.id.clone(),
                         by: h.by.clone(),
                         reason: h.reason.clone(),
+                        at_ms: h.at_ms,
                     })
                     .collect()
             })
@@ -22388,14 +22391,20 @@ impl App {
             Some((t, rows)) if *t == ticket => {
                 let mut fresh = Vec::new();
                 for h in open {
-                    match rows.iter_mut().find(|r| r.id == h.id) {
+                    match rows.iter().position(|r| r.id == h.id) {
+                        // Renewed by its asker (T-1992): the latest raise,
+                        // so it leaves its row for the end, as a new one.
+                        Some(i) if rows[i].at_ms != h.at_ms => {
+                            rows.remove(i);
+                            fresh.push(h);
+                        }
                         // Reworded by its asker: the row reads the new words.
-                        Some(row) => row.reason = h.reason,
+                        Some(i) => rows[i].reason = h.reason,
                         None => fresh.push(h),
                     }
                 }
-                // A raise since the page opened goes at the end, over the
-                // sessions; the rows above keep their places.
+                // A raise or a renewal since the page opened goes at the
+                // end, over the sessions; the rows above keep their places.
                 rows.extend(fresh);
                 rows.clone()
             }

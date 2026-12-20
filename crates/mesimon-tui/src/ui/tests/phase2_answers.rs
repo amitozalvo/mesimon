@@ -2677,3 +2677,30 @@ fn a_stranded_ask_offers_no_lower_on_a_ticket_its_daemon_does_not_hold() {
     p.typed("X");
     p.untouched();
 }
+
+/// A hand renewed while its page is open (T-1992) is the latest raise: it
+/// moves to the foot of NEEDS YOU, over the sessions, and to the bottom of
+/// the transcript, below a hand raised after its first occurrence.
+#[test]
+fn a_hand_renewed_while_its_page_is_open_moves_to_the_foot_of_needs_you_and_the_transcript() {
+    for flushed in [false, true] {
+        let after = renewed_board(flushed);
+        let mut before = snapshot(vec![paper(), run()]);
+        let path =
+            after.sessions.iter().find(|s| s.id == uuid_n(51)).unwrap().transcript_path.clone();
+        before.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().transcript_path = path;
+        let mut p = Page::new(before, (120, 30));
+        let ids = |p: &Page| -> Vec<String> {
+            p.app.visit_hands(ulid_n(5)).into_iter().map(|h| h.id).collect()
+        };
+        assert_eq!(ids(&p), ["paper", "run"], "flushed {flushed}");
+        p.refresh(after);
+        assert_eq!(ids(&p), ["run", "paper"], "the renewal is the latest: flushed {flushed}");
+        // The cursor that was on it goes with it.
+        assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"), "flushed {flushed}");
+        select_first_session(&mut p.app);
+        let rows = zone(&p);
+        let (run_at, latest) = (row_of(&rows, RUN), row_of(&rows, RENEWED));
+        assert!(run_at < latest, "flushed {flushed}: {rows:#?}");
+    }
+}
