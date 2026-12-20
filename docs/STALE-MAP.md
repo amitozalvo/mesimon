@@ -66879,6 +66879,7 @@ for an idle transition in the TUI misses completions. The session's defaulted
 `completion_seq` advances on entering EndTurn, Background or Monitoring. Each fresh wake
 remembers the session, its previous sequence and the exact receipt including any ask and
 tier. A later completion clears only that receipt. The merge reply keeps its own line.
+
 ## Codex first run and the new-ticket agent pick (T-1985, 2026-12-20)
 
 **Trust.** The person's `w trust folder and hooks` replaces the proposed pane cue.
@@ -66916,3 +66917,9 @@ the direct and chained key sequences against the captured menu.
 The draft selector alone missed two narrower places. ASK wraps the delivery
 toggle, tier and missing-agent mark as whole words. The expanded editor counts
 tags and unsaved text too and uses its spare header row when the mark overflows.
+
+**Failed Codex trust retry (T-1985, N1).** The card uses a newline to wrap
+the retry. A single ticket-page span dropped it and drew `acceptw`, which
+separate substring checks missed. `owed_words` now joins the words with
+` ∙ ` when `split` is false. The rendering test checks the complete page row
+and the two adjacent card rows at 80×24 and 120×30.

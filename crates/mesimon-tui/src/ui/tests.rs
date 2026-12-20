@@ -5882,11 +5882,23 @@ fn failed_codex_press_says_so_beside_the_retry() {
     rec.kind = SessionKind::Codex;
     rec.codex_trust_ready = true;
     rec.detail = Some(mesimon_daemon::trust_dialog::NOT_ACCEPTED.into());
-    for (w, h) in [(120, 30), (80, 24)] {
-        let card = render(&app, w, h).join("\n");
+    for (w, h) in [(80, 24), (120, 30)] {
+        app.screen = crate::app::Screen::Board;
+        let card = render(&app, w, h);
         assert!(
-            card.contains("could not accept") && card.contains("w trust folder and hooks"),
-            "{card}"
+            card.windows(2).any(|rows| {
+                rows[0].contains("could not accept") && rows[1].contains("w trust folder and hooks")
+            }),
+            "{w}×{h}\n{}",
+            card.join("\n")
+        );
+
+        app.screen = crate::app::Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+        let page = render(&app, w, h);
+        assert!(
+            page.iter().any(|row| row.trim() == "could not accept ∙ w trust folder and hooks"),
+            "{w}×{h}\n{}",
+            page.join("\n")
         );
     }
 }

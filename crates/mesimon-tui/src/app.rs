@@ -10944,7 +10944,7 @@ impl App {
             return Some("review in agy's pane".into());
         }
         if let Some(row) = self.trust_row(ticket) {
-            return Some(row.into());
+            return Some(if split { row.into() } else { row.replace('\n', " ∙ ") });
         }
         // The first prompt never went (T-570): nothing else waits on this
         // seat until it does, and the resend key rides under the words.
