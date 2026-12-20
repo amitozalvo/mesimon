@@ -6643,18 +6643,24 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await letter.waitFor({ state: "hidden" });
     await page.locator("#prompt").fill("");
 
-    // 3. Out of reach (relay down):
+    // 3. Out of reach (relay down after picking while terminal was away):
+    // once the relay itself is unreachable, new picks are no longer offered,
+    // the held draft shows that the relay is unreachable, and Send keeps words
+    // and picture together in the box until live again.
+    await page.locator("#prompt").fill("Relay down");
+    await page.locator("#attach").click();
+    await page.locator("#prompt-picture").setInputFiles({ name: "relay.png", mimeType: "image/png", buffer: png });
+    await page.locator(".composer-pics .note-pic").first().waitFor();
     await page.evaluate(() => {
       fixture.refuse = true;
       fixture.relayDown = true;
       for (const socket of fixture.sockets) socket.close();
     });
     await until(page, () => document.querySelector("#shell").dataset.link === "relay");
-    await page.locator("#prompt").fill("Relay down");
+    assert.equal(await page.locator("#away-what").textContent(), "Pictures need a connection · relay unreachable");
     await page.locator("#attach").click();
-    await page.locator("#prompt-picture").setInputFiles({ name: "relay.png", mimeType: "image/png", buffer: png });
-    await page.locator(".composer-pics .note-pic").first().waitFor();
-    assert.equal(await page.locator("#away-what").textContent(), "Pictures wait here · waiting for WSL");
+    assert.equal(await page.locator("#prompt-picture").count(), 0, "no picture offer when relay is unreachable");
+    await page.locator("#attach").click();
     await page.waitForTimeout(510);
     await page.locator("#send").click();
     await until(page, () => /Not sent: the relay is out of reach\. Pictures go up only while WSL is live; send again when WSL is back, or remove them to queue the words now\./.test(document.querySelector("#chat")?.textContent || ""));
@@ -6678,8 +6684,8 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
 
     // 4. First-use away confirmation opened on one session, then reconnected
     // live on a capable computer showing another session's pictured draft:
-    // invalidated cleanly, never misdiagnosed as needing a newer mesimon or U,
-    // and sends live on a fresh press.
+    // refused cleanly without sealing or misdiagnosing capable live WSL as
+    // needing a newer mesimon or U, and sends live on a fresh press.
     await page.evaluate(() => {
       fixture.tickets[0].agent.session = "session-0-s2";
       fixture.update();
@@ -6714,7 +6720,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(510);
     await page.locator("#away-send").click();
     await sheet.waitFor({ state: "hidden" });
-    await until(page, () => /Not sent: this ticket’s session changed\. Review your draft and send again\./.test(document.querySelector("#chat")?.textContent || ""));
+    await until(page, () => /Not sent: WSL is live now\. Send again\./.test(document.querySelector("#chat")?.textContent || ""));
     assert(!/newer mesimon|press U/i.test(await page.locator("#chat").textContent()));
     assert.equal(await page.evaluate(() => fixture.deposits.length), depositsBeforeConfirm);
     assert.equal(await page.locator("#prompt").inputValue(), "On s2 [Image #1]");
@@ -8279,6 +8285,33 @@ async function keptFlow(browser, engineName, size, viewport) {
     assert.equal(await page.evaluate(() => fixture.sockets.length), 0);
     await page.locator("#cancel-pair").click();
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    // On the offline kept page (T-1980 review blocker 2), prompt pictures and
+    // files are neither offered nor accepted, and say honestly that the phone
+    // is offline rather than promising to hold a picture across the reload.
+    await page.locator('.ticket[data-id="ticket-0"]').locator("visible=true").first().click();
+    await page.locator("#prompt").waitFor({ state: "visible" });
+    await page.locator("#attach").click();
+    assert(await page.locator("#attach-menu").isVisible());
+    assert.equal(await page.locator("#prompt-camera, #prompt-picture, #prompt-file").count(), 0, "kept page offers no prompt attachments");
+    await page.locator("#attach").click();
+    await page.locator("#prompt").fill("See");
+    const keptPng = noisePng(48, 36);
+    await page.evaluate((bytes) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "offline.png", { type: "image/png" }));
+      document.querySelector("#prompt").dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+    }, [...keptPng]);
+    await until(page, () => /Pictures need a connection \(you’re offline\)\. Try again when you’re back online\./.test(
+      (document.querySelector("#delivery")?.textContent || "") + (document.querySelector("#chat")?.textContent || ""),
+    ));
+    assert.equal(await page.locator("#prompt").inputValue(), "See");
+    assert.equal(await page.locator(".composer-pics").count(), 0);
+    assert.equal(await page.locator("#away-what").count(), 0, "never promises Pictures wait here on the kept page");
+    if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
+    if (size === "desktop" && (await page.locator(".detail-scrim").count())) {
+      await page.locator(".detail-scrim").click({ position: { x: 10, y: 10 } });
+      await page.waitForTimeout(510);
+    }
     await page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /stays in this browser/);

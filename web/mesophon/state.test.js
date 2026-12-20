@@ -11338,7 +11338,7 @@ test("T-1980 (4): a live computer lacking the feature gets update/U advice with 
   store.entry.draft = "Plain words while away";
   store.entry.sendUntil = undefined;
   store.submitPrompt();
-  assert.equal(store.awayAsk?.session, "s1");
+  assert.deepEqual(store.awayAsk, { ticket: "u1" });
 
   base.online = true;
   base.features = ["start", "keys", "transcript", "preview", "create", "notes", "pictures", "ask_pictures", "ask_files", "mailbox", "mail_prompts", "filed_pictures"];
@@ -11346,18 +11346,91 @@ test("T-1980 (4): a live computer lacking the feature gets update/U advice with 
   store.onReply(boardOf([card("u1", working("s2"))], { host_name: "WSL" }));
   store.sync();
   store.confirmAway();
-  assert.equal(s2Entry.delivery, "Not sent: this ticket’s session changed. Review your draft and send again.");
+  assert.equal(s2Entry.delivery, "Not sent: WSL is live now. Send again.");
   assert(!/newer mesimon|press U/i.test(s2Entry.delivery));
   assert.deepEqual(mail.filter((f) => f.kind === "deposit"), []);
   assert.equal(s2Entry.draft, "Look [Image #1]");
   assert.equal(s2Entry.pictures.length, 1);
 });
 
-test("T-1980 (5): Astra's round-2 sequences hold — reload after a changed peer Ready and Forget then re-pair deposit nothing and keep the draft", async (t) => {
+test("T-1980 (5): mail deposits match main across paired reconnect while a peer leads, and Astra's round-2 reload and Forget/re-pair sequences hold", async (t) => {
+  // Cold review blocker 1a: MacBook has mailbox + mail_prompts; Studio has neither
+  // and reports u2/s2. Drop MacBook so Studio leads, reconnect MacBook with its
+  // original features through its snapshot, drop Studio alone, submit on u2:
+  // matches main (retains words, zero deposits).
+  const fwd = clusterStore(t, { mailPrompts: true });
+  fwd.base.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts"];
+  fwd.store.onReady(fwd.entry);
+  fwd.store.onReply(boardOf([card("u1", working("s1")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+  const fb = fwd.peers.get(HEX("c"));
+  fb.online = true;
+  fb.features = ["start", "keys", "transcript", "preview"];
+  fwd.store.onPeerReady(HEX("c"));
+  fwd.store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+
+  fwd.base.online = false;
+  fwd.base.features = [];
+  fwd.store.onBaseLost();
+  assert.equal(fwd.store.connection, fb);
+
+  fwd.base.online = true;
+  fwd.base.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts"];
+  fwd.store.onReady(fwd.entry);
+  fwd.store.onReply(boardOf([card("u1", working("s1")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+
+  fb.online = false;
+  fb.features = [];
+  fwd.store.onPeerLost(HEX("c"));
+  fwd.store.board.selected = "u2";
+  fwd.store.sync();
+  fwd.store.entry.draft = "for Studio";
+  fwd.store.submitPrompt();
+  assert.deepEqual(fwd.mail.filter((f) => f.kind === "deposit"), []);
+  assert.equal(fwd.store.entry.draft, "for Studio");
+
+  // Cold review blocker 1b (reverse feature split): MacBook lacks mail, Studio has
+  // mailbox + mail_prompts. Drop MacBook so Studio leads, reconnect MacBook through
+  // snapshot, drop Studio alone, submit on u2: matches main (1 deposit to Studio).
+  const rev = clusterStore(t, { mailPrompts: false });
+  rev.entry.collects = false;
+  rev.entry.mailPrompts = false;
+  rev.base.features = ["start", "keys", "transcript", "preview"];
+  rev.store.onReady(rev.entry);
+  rev.store.onReply(boardOf([card("u1", working("s1")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+  const rb = rev.peers.get(HEX("c"));
+  rb.online = true;
+  rb.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts"];
+  rev.store.onPeerReady(HEX("c"));
+  rev.store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+  rev.base.online = false;
+  rev.base.features = [];
+  rev.store.onBaseLost();
+  rev.base.online = true;
+  rev.base.features = ["start", "keys", "transcript", "preview"];
+  rev.store.onReady(rev.entry);
+  rev.store.onReply(boardOf([card("u1", working("s1")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+  rb.online = false;
+  rb.features = [];
+  rev.store.onPeerLost(HEX("c"));
+  rev.store.board.selected = "u2";
+  rev.store.sync();
+  rev.store.entry.draft = "for Studio";
+  rev.store.submitPrompt();
+  const revDeposits = rev.mail.filter((f) => f.kind === "deposit");
+  assert.equal(revDeposits.length, 1);
+  assert.equal(revDeposits[0].board, HEX("c"));
+  assert.equal(rev.store.entry.draft, "");
+
   // Sequence 5a (Astra round-2 blocker 1): real attachMergedPeerStorage + mergePeerRecords.
   // MacBook has no mail; Studio advertises mailbox, mail_prompts and both ask flags
   // and returns u2/s2, then reconnects with those flags absent and drops after Ready
-  // before its next snapshot. Reload asleep and submit "hi" on u2.
+  // before its next snapshot. Reload immediately asleep and submit "hi" on u2.
   const ctx = clusterStore(t, { mailPrompts: false });
   ctx.entry.collects = false;
   ctx.entry.mailPrompts = false;
@@ -11376,7 +11449,7 @@ test("T-1980 (5): Astra's round-2 sequences hold — reload after a changed peer
     undefined, undefined, HEX("c"));
   await flushMicrotasks();
 
-  // Studio reconnects WITHOUT mail or ask flags, then drops before snapshot.
+  // Studio reconnects WITHOUT mail or ask flags, then drops immediately before snapshot.
   b.online = false;
   b.features = [];
   ctx.store.onPeerLost(HEX("c"));
@@ -11387,22 +11460,6 @@ test("T-1980 (5): Astra's round-2 sequences hold — reload after a changed peer
   b.features = [];
   ctx.store.onPeerLost(HEX("c"));
   await flushMicrotasks();
-
-  // Also verify MacBook reconnecting while Studio is lead never copies Studio's mail flags onto MacBook.
-  b.online = true;
-  b.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts"];
-  ctx.store.onPeerReady(HEX("c"));
-  ctx.store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
-    undefined, undefined, HEX("c"));
-  ctx.base.online = false;
-  ctx.base.features = [];
-  ctx.store.onBaseLost();
-  assert.equal(ctx.store.connection, b);
-  ctx.base.online = true;
-  ctx.base.features = ["start", "keys", "transcript", "preview"];
-  ctx.store.onReady(ctx.entry);
-  assert.equal(ctx.entry.collects, false);
-  assert.equal(ctx.entry.mailPrompts, false);
 
   // Reload into a fresh Store with both computers asleep, reading merged peer storage.
   const reloaded = clusterStore(t, {
@@ -11560,4 +11617,116 @@ test("T-1980 (6): two uploads in flight settle cleanly on disconnect without str
   await flushMicrotasks();
   assert.equal(studioDone.length, 2);
   assert.equal(multi.store.askings.size, 0);
+});
+
+test("T-1980 (7): kept/offline phone neither offers nor accepts prompt pictures, and pictured note saves check and diagnose their own pinned words.conn", async (t) => {
+  mockImageDecode(t);
+
+  // 1. Offline kept page, browser offline, and relay unreachable neither offer
+  // nor accept prompt pictures/files, and say honestly that the phone is offline.
+  for (const mode of ["kept", "nonet", "relay"]) {
+    const { store, base, e } = liveBox(t);
+    base.online = false;
+    base.features = [];
+    store.onLost();
+    if (mode === "kept") store.kept = true;
+    else if (mode === "nonet") store.online = false;
+    else {
+      store.down = true;
+      base.sure = true;
+      base.relayReached = false;
+    }
+    assert.equal(store.phoneOffline, true, mode);
+    assert.equal(store.offersAskPictures, false, mode);
+    assert.equal(store.offersAskFiles, false, mode);
+    assert.equal(store.offersNotePictures, false, mode);
+
+    e.draft = "See";
+    await store.addPromptPictures([{ name: "p.png" }]);
+    assert.equal(e.draft, "See", mode);
+    assert.equal(e.pictures.length, 0, mode);
+    assert.match(e.delivery, mode === "relay"
+      ? /^Pictures need a connection \(the relay is out of reach\)\. Try again when you’re back online\.$/
+      : /^Pictures need a connection \(you’re offline\)\. Try again when you’re back online\.$/);
+
+    await store.addPromptFiles([{ name: "f.txt", size: 1, arrayBuffer: async () => new Uint8Array([1]).buffer }]);
+    assert.equal(e.draft, "See", mode);
+    assert.equal(e.pictures.length, 0, mode);
+    assert.match(e.delivery, mode === "relay"
+      ? /^Files need a connection \(the relay is out of reach\)\. Try again when you’re back online\.$/
+      : /^Files need a connection \(you’re offline\)\. Try again when you’re back online\.$/);
+  }
+
+  // 2. Pictured note checks and diagnoses its own pinned `words.conn` (Astra blocker 3):
+  // Give MacBook notes without pictures. Sleep MacBook, start saving "Note [Image #1]"
+  // on live Studio (with notes + pictures), hold Studio's upload reply, reconnect
+  // MacBook through its snapshot so MacBook leads again, then answer Studio's upload.
+  const { store, base, b, entry } = twoAwake(t);
+  entry.notes = true;
+  base.features = ["start", "keys", "transcript", "preview", "notes"];
+  b.features = ["start", "keys", "transcript", "preview", "notes", "pictures"];
+  b.answersUploads = false;
+
+  base.online = false;
+  base.features = [];
+  store.onBaseLost();
+  assert.equal(store.connection, b, "Studio leads while MacBook sleeps");
+
+  store.editNote("u2", undefined);
+  store.noteDraft.text = "Note";
+  await store.addPictures([{ name: "studio-note.png" }]);
+  assert.equal(store.noteDraft.text, "Note [Image #1]");
+  const saving = store.saveNote();
+  await flushMicrotasks();
+  const uploadEntries = () => [...b.pending.entries()].filter(([, p]) => p.body?.op === "upload");
+  assert.equal(uploadEntries().length, 1, "Studio holds the upload request");
+
+  // Reconnect MacBook WITHOUT pictures through its snapshot so MacBook leads again.
+  base.online = true;
+  base.features = ["start", "keys", "transcript", "preview", "notes"];
+  store.onReady(entry);
+  store.onReply(boardOf([card("u1", working("s1")), card("u3", working("s3")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+  assert.equal(store.connection, base, "MacBook leads again");
+  assert.equal(store.canAddPictures, false, "current lead MacBook lacks pictures");
+
+  // Answer Studio's upload: Studio stays live and capable, so write_note leaves on Studio!
+  for (const [id, pending] of uploadEntries()) {
+    b.pending.delete(id);
+    store.onReply({ result: "uploaded", upload: "studio-note-pic" }, pending, id, HEX("c"));
+  }
+  await saving;
+  await flushMicrotasks();
+  assert.equal(store.noteDraft, undefined, "note saved cleanly without blaming MacBook");
+  const written = b.sent.find((r) => r.op === "write_note");
+  assert.deepEqual(written?.uploads, ["studio-note-pic"]);
+  assert.match(written?.text || "", /^Note \[Image #1\]\(mesimon-attachment:studio-note-pic\)$/);
+  assert.equal(base.sent.some((r) => r.op === "upload" || r.op === "write_note"), false);
+
+  // Negative checks on pinned `words.conn`: even when MacBook leads WITH pictures,
+  // a write pinned to Studio checks and names Studio (or "your computer" if unnamed),
+  // never MacBook.
+  base.features = ["start", "keys", "transcript", "preview", "notes", "pictures"];
+  b.features = ["start", "keys", "transcript", "preview", "notes"];
+  assert.equal(store.canAddPictures, true, "lead MacBook has pictures");
+  assert.equal(
+    store.sendNote("ctl-a", { ticket: "u2", text: "Note", uploads: ["u1"], conn: b }),
+    "Not saved: pictures need a newer mesimon on Studio. Update mesimon there, or press U on its board if you already updated, then save again.",
+  );
+
+  // If Studio has no display name, fallback never borrows MacBook's hostName.
+  store.cluster.host(HEX("c")).name = "";
+  store.peerLists.set("ctl-a", [{ ...studio, name: "" }]);
+  assert.equal(
+    store.sendNote("ctl-a", { ticket: "u2", text: "Note", uploads: ["u1"], conn: b }),
+    "Not saved: pictures need a newer mesimon on your computer. Update mesimon there, or press U on its board if you already updated, then save again.",
+  );
+
+  // If pinned Studio dropped while MacBook stays live lead, diagnosis names Studio.
+  store.cluster.host(HEX("c")).name = "Studio";
+  b.online = false;
+  assert.equal(
+    store.sendNote("ctl-a", { ticket: "u2", text: "Note", uploads: ["u1"], conn: b }),
+    "Not saved: Studio is out of reach. Pictures go up only while Studio is live; save again when Studio is back.",
+  );
 });

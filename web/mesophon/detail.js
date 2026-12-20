@@ -557,7 +557,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
             store.setDraft(e.currentTarget.value);
           }}
           onClick=${mark} onKeyUp=${mark} onSelect=${mark}
-          onPaste=${(e) => pastePictures(e, pictures, (files, at) => store.addPromptPictures(files, at), caret)}
+          onPaste=${(e) => pastePictures(e, pictures || (!!entry && !fieldOff && store.phoneOffline), (files, at) => store.addPromptPictures(files, at), caret)}
           onKeyDown=${(e) => {
             mark(e);
             if (enterSends(e)) {

@@ -3429,8 +3429,17 @@ export class Store {
   }
   // Whether a picture can go into a note now (T-629): it goes up over the
   // live channel, never through the mailbox, to a host that takes it.
+  canAddPicturesOn(conn = this.connection) {
+    return this.notesHere && this.boardAllows("notes") && this.live && !!conn?.online &&
+      (this.collects || !!conn.features?.includes("notes")) && !!conn.features?.includes("pictures");
+  }
   get canAddPictures() {
-    return this.canWriteNotes && this.live && !!this.connection?.features?.includes("pictures");
+    return this.canAddPicturesOn(this.connection);
+  }
+  // True when the phone itself has no relay reach (kept offline copy, browser
+  // offline, or relay unreachable): picks are neither offered nor accepted.
+  get phoneOffline() {
+    return this.kept || !this.online || this.link === "relay";
   }
   // The connection a prompt or start on `ticket` and its uploads go over.
   promptConnection(ticket = this.board?.current) {
@@ -3440,53 +3449,80 @@ export class Store {
     const conn = this.promptConnection(ticket);
     return this.hostLive(ticket) && !this.board?.cached && !!conn?.online;
   }
-  computerName(ticket = this.board?.current) {
+  computerName(ticket = this.board?.current, pinnedConn = undefined) {
+    if (pinnedConn) {
+      const key = !pinnedConn.nowhere && this.keyOf(pinnedConn);
+      const named = (key && this.cluster?.host(key)?.name) ||
+        (key && this.peerLists.get(this.active?.pin?.board)?.find((p) => p.pin?.board === key)?.name) ||
+        ((!key || key === this.active?.pin?.board) ? this.active?.hostName : "");
+      return typeof named === "string" && named.trim() && !["Computer", "Another computer"].includes(named.trim())
+        ? named.trim()
+        : "";
+    }
     const route = ticket && this.routeOf(ticket.id, ticket);
     const conn = ticket ? this.promptConnection(ticket) : this.connection;
     const key = conn && !conn.nowhere && this.keyOf(conn);
     const named = route
       ? route.name || (route.key && this.cluster?.host(route.key)?.name)
-      : (key && this.cluster?.host(key)?.name) || this.active?.hostName;
+      : (key && this.cluster?.host(key)?.name) ||
+        ((!key || key === this.active?.pin?.board) ? this.active?.hostName : "");
     return typeof named === "string" && named.trim() && !["Computer", "Another computer"].includes(named.trim())
       ? named.trim()
       : "";
   }
   attachmentWaitStatus(ticket = this.board?.current, items = draftPictures(this.entry)) {
     if (!items?.length || this.targetLive(ticket)) return "";
+    if (this.kept || !this.online) return `${attachmentKind(items)} need a connection · you’re offline`;
+    if (this.link === "relay") return `${attachmentKind(items)} need a connection · relay unreachable`;
     const where = this.computerName(ticket) || "your terminal";
     return `${attachmentKind(items)} wait here · waiting for ${where}`;
   }
-  // Why pictures or files cannot be sent right now, and what to do.
-  attachmentRefusal(what, { ticket = this.board?.current, feature, onSend = false, mails = false, verb = "Not sent", action = "send" } = {}) {
+  // Why pictures or files cannot be added or sent right now, and what to do.
+  attachmentRefusal(what, { ticket = this.board?.current, conn: pinnedConn, feature, onSend = false, mails = false, verb = "Not sent", action = "send" } = {}) {
     const Action = action[0].toUpperCase() + action.slice(1);
     const queue = action === "save" ? "save" : "queue";
-    const away = ticket ? this.holderAway(ticket) : undefined;
-    if (away)
-      return onSend
-        ? `${verb}: ${hostState(away)}. ${what} go up only while it is live; ${action} again once this page can reach it.`
-        : `${hostState(away)}. ${what} go up only while it is live; try again once this page can reach it.`;
-    const asleep = ticket ? this.ownerAsleep(ticket) : undefined;
-    if (asleep) {
-      if (!onSend)
-        return `${hostState(asleep)}. ${what} go up only while it is live; try again when ${asleep.name} is back.`;
+    if (this.kept || !this.online) {
+      if (!onSend) return `${what} need a connection (you’re offline). Try again when you’re back online.`;
+      const target = this.computerName(ticket, pinnedConn) || "your terminal";
       const next = mails
-        ? `${action} again when ${asleep.name} is back, or remove them to ${queue} the words now.`
-        : `${action} again when ${asleep.name} is back.`;
-      return `${verb}: ${hostState(asleep)}. ${what} go up only while it is live; ${next}`;
+        ? `${action} again when you’re back online, or remove them to ${queue} the words now.`
+        : `${action} again when you’re back online.`;
+      return `${verb}: you’re offline. ${what} go up only while ${target} is live; ${next}`;
     }
-    const conn = ticket ? this.promptConnection(ticket) : this.connection;
+    if (!pinnedConn) {
+      const away = ticket ? this.holderAway(ticket) : undefined;
+      if (away)
+        return onSend
+          ? `${verb}: ${hostState(away)}. ${what} go up only while it is live; ${action} again once this page can reach it.`
+          : `${hostState(away)}. ${what} go up only while it is live; try again once this page can reach it.`;
+      const asleep = ticket ? this.ownerAsleep(ticket) : undefined;
+      if (asleep) {
+        if (!onSend)
+          return `${hostState(asleep)}. ${what} go up only while it is live; try again when ${asleep.name} is back.`;
+        const next = mails
+          ? `${action} again when ${asleep.name} is back, or remove them to ${queue} the words now.`
+          : `${action} again when ${asleep.name} is back.`;
+        return `${verb}: ${hostState(asleep)}. ${what} go up only while it is live; ${next}`;
+      }
+    }
+    const conn = pinnedConn || (ticket ? this.promptConnection(ticket) : this.connection);
     if (!this.live || !conn?.online) {
-      const target = this.computerName(ticket) || "your terminal";
-      const connecting = this.link === "connecting" && !this.terminalAway;
-      const why = this.link === "nonet"
-        ? "you’re offline"
-        : this.link === "relay"
-          ? "the relay is out of reach"
-          : connecting
-            ? `still connecting to ${target}`
-            : `${target} is out of reach`;
-      const when = connecting ? "once it connects" : `when ${target} is back`;
-      if (!onSend) return `${what} need ${target} live (${why}). Try again ${when}.`;
+      const target = this.computerName(ticket, pinnedConn) || "your terminal";
+      const connecting = !pinnedConn && this.link === "connecting" && !this.terminalAway;
+      const why = this.link === "relay"
+        ? "the relay is out of reach"
+        : connecting
+          ? `still connecting to ${target}`
+          : `${target} is out of reach`;
+      const when = this.link === "relay"
+        ? `when ${target} is back`
+        : connecting
+          ? "once it connects"
+          : `when ${target} is back`;
+      if (!onSend)
+        return this.link === "relay"
+          ? `${what} need a connection (the relay is out of reach). Try again when you’re back online.`
+          : `${what} need ${target} live (${why}). Try again ${when}.`;
       const next = mails ? `${action} again ${when}, or remove them to ${queue} the words now.` : `${action} again ${when}.`;
       return `${verb}: ${why}. ${what} go up only while ${target} is live; ${next}`;
     }
@@ -3498,12 +3534,12 @@ export class Store {
           ? ["ask_files"]
           : ["ask_pictures", "ask_files"];
     if (needed.every((f) => conn.features?.includes(f))) {
-      const target = this.computerName(ticket) || "your terminal";
+      const target = this.computerName(ticket, pinnedConn) || "your terminal";
       return onSend
         ? `${verb}: ${target} is live now. ${Action} again.`
         : `${target[0].toUpperCase() + target.slice(1)} is live now. Try again.`;
     }
-    const where = this.computerName(ticket) || "your computer";
+    const where = this.computerName(ticket, pinnedConn) || "your computer";
     return onSend
       ? `${verb}: ${what.toLowerCase()} need a newer mesimon on ${where}. Update mesimon there, or press U on its board if you already updated, then ${action} again.`
       : `${what} need a newer mesimon on ${where}. Update mesimon there, or press U on its board if you already updated, then try again.`;
@@ -3516,30 +3552,34 @@ export class Store {
     return this.hostLive(ticket) && !!conn?.online && !!conn.features?.includes("ask_pictures");
   }
   // Whether a picture can be picked into the words (T-1382, T-1980): offered
-  // whenever the target is not live (capability unknown across camera or
-  // reconnect drops) or its live features include `ask_pictures`. Capability
-  // is enforced at Send against the live target's own features.
+  // while the phone is online with the relay whenever the target is not live
+  // (capability unknown across camera or reconnect drops) or its live features
+  // include `ask_pictures`. Never offered on the offline kept page.
   get offersAskPictures() {
+    if (this.phoneOffline) return false;
     const ticket = this.board?.current;
     const conn = this.promptConnection(ticket);
     return !this.hostLive(ticket) || !conn?.online || !!conn.features?.includes("ask_pictures");
   }
   get offersAskFiles() {
+    if (this.phoneOffline) return false;
     const ticket = this.board?.current;
     const conn = this.promptConnection(ticket);
     return !this.hostLive(ticket) || !conn?.online || !!conn.features?.includes("ask_files");
   }
   // The same for a note's pictures: wherever its words can be saved while
-  // away, or when the live host takes pictures.
+  // away online, or when the live host takes pictures.
   get offersNotePictures() {
-    return this.canWriteNotes && (!this.live || !!this.connection?.features?.includes("pictures"));
+    return !this.phoneOffline && this.canWriteNotes && (!this.live || !!this.connection?.features?.includes("pictures"));
   }
   // Pictures picked or pasted into the composer (T-853, T-1980), named in
-  // the draft as a note's are; never refused on unknown or missing capability
-  // at pick time so a photo returning across a drop is kept in the draft.
+  // the draft as a note's are; refused when the phone itself is offline or on
+  // the kept page, and kept in the draft when the phone is online with the
+  // target computer not live.
   async addPromptPictures(files, at) {
     const entry = this.entry;
     if (!entry || !files.length || entry.sending) return;
+    if (this.phoneOffline) return this.refuse(entry, this.attachmentRefusal("Pictures"));
     if (this.editDraft(entry)) at = 0;
     const placed = await this.readPictures(entry, "draft", files, at, () => this.entry === entry);
     // A picture this browser cannot read is said where the words' news is.
@@ -3554,6 +3594,7 @@ export class Store {
   async addPromptFiles(files, at) {
     const entry = this.entry;
     if (!entry || !files.length) return;
+    if (this.phoneOffline) return this.refuse(entry, this.attachmentRefusal("Files"));
     if (this.board?.current?.file_tools_off) return this.refuse(entry, "Board tools are off for this ticket.");
     if (entry.sending) return;
     if (this.editDraft(entry)) at = 0;
@@ -3787,6 +3828,11 @@ export class Store {
   async addPictures(files, at) {
     const draft = this.noteDraft;
     if (!draft || !files.length) return;
+    if (this.phoneOffline) {
+      draft.error = this.attachmentRefusal("Pictures", { ticket: null, feature: "pictures" });
+      this.emit();
+      return;
+    }
     return this.readPictures(draft, "text", files, at, () => this.noteDraft === draft);
   }
   // The same for a new ticket's details (T-670).
@@ -3914,11 +3960,10 @@ export class Store {
   }
   // The pictures the words name go up one by one, then the note that
   // links them, in one write the host keeps whole or not at all.
-  async savePictured(draft, pictures) {
+  async savePictured(draft, pictures, conn = this.connection) {
     const words = draft.text;
     const current = () => this.noteDraft === draft;
     // The pieces and the note go to one computer (T-1618).
-    const conn = this.connection;
     const ids = await this.sendPictures(draft, pictures, draft.ticket, current, conn);
     if (!ids || !current()) return;
     const text = linked(words, ids);
@@ -3953,10 +3998,11 @@ export class Store {
     const held = new Map(draft.pictures.map((p) => [p.n, p]));
     const pictures = deleting ? [] : unlinked(text).filter((n) => held.has(n)).map((n) => held.get(n));
     if (pictures.length) {
-      if (!this.canAddPictures)
-        return fail(this.attachmentRefusal("Pictures", { ticket: null, feature: "pictures", onSend: true, mails: this.collects, verb: "Not saved", action: "save" }));
+      const conn = this.connection;
+      if (!this.canAddPicturesOn(conn))
+        return fail(this.attachmentRefusal("Pictures", { ticket: null, conn, feature: "pictures", onSend: true, mails: this.collects, verb: "Not saved", action: "save" }));
       draft.error = "";
-      return this.savePictured(draft, pictures);
+      return this.savePictured(draft, pictures, conn);
     }
     this.finishSave(draft, text);
   }
@@ -3986,8 +4032,9 @@ export class Store {
   // Sealed for the mailbox, or over the live channel: an error, or nothing.
   sendNote(board, words) {
     const uploads = words.uploads || [];
-    if (uploads.length && !this.canAddPictures)
-      return this.attachmentRefusal("Pictures", { ticket: null, feature: "pictures", onSend: true, mails: this.collects, verb: "Not saved", action: "save" });
+    const c = words.conn || this.connection;
+    if (uploads.length && !this.canAddPicturesOn(c))
+      return this.attachmentRefusal("Pictures", { ticket: null, conn: c, feature: "pictures", onSend: true, mails: this.collects, verb: "Not saved", action: "save" });
     if (this.collects && !uploads.length) {
       const lead = this.mailLead;
       let envelope;
@@ -4005,7 +4052,6 @@ export class Store {
       else this.say("Saved in this browser. It goes out when you’re back online.", "clock");
       return "";
     }
-    const c = words.conn || this.connection;
     const item = this.noteMail.add(board, words);
     const id = this.write(c,
       { op: "write_note", ticket: words.ticket, note: words.note, text: words.text, rev: words.rev,
@@ -5093,7 +5139,7 @@ export class Store {
     this.returnBoard = undefined;
     if (this.cluster.primary !== chosen.pin.board) this.openCluster(chosen);
     // What the host said about itself, kept for when it is away (T-497).
-    const features = (this.base || this.connection).features;
+    const features = this.connection.features;
     const said = Object.entries(KEPT_FEATURES).map(([key, feature]) => [key, !!features?.includes(feature)]);
     if (said.some(([key, on]) => !!chosen[key] !== on)) {
       for (const [key, on] of said) chosen[key] = on;
@@ -5807,12 +5853,7 @@ export class Store {
     }
     // The first one says where the words go, and when, before they go.
     if (!awayExplained()) {
-      this.awayAsk = {
-        board: entry.board,
-        ticket: ticket.id,
-        session: ticket.agent?.session,
-        draft: entry.draft,
-      };
+      this.awayAsk = { ticket: ticket.id };
       this.emit();
       return;
     }
@@ -5823,16 +5864,7 @@ export class Store {
     this.awayAsk = undefined;
     remember(AWAY_EXPLAINED, "1");
     const ticket = this.board?.current;
-    const entry = this.entry;
-    if (ask && ticket?.id === ask.ticket && entry && (!ask.board || entry.board === ask.board)) {
-      if (ask.session !== undefined && ticket.agent?.session !== ask.session)
-        this.refuse(entry, "Not sent: this ticket’s session changed. Review your draft and send again.");
-      else if ((ask.draft !== undefined && entry.draft !== ask.draft) || entry.pictures.length > 0)
-        this.refuse(entry, "Not sent: your draft changed. Review it and send again.");
-      else if (this.hostLive(ticket))
-        this.refuse(entry, "Not sent: your terminal is live now. Send again to deliver it live.");
-      else this.sealPrompt(entry, ticket);
-    }
+    if (ask && ticket?.id === ask.ticket && this.entry) this.sealPrompt(this.entry, ticket);
     this.sync();
   }
   closeAway() {

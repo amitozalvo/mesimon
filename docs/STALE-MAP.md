@@ -66923,6 +66923,7 @@ the retry. A single ticket-page span dropped it and drew `acceptw`, which
 separate substring checks missed. `owed_words` now joins the words with
 ` ∙ ` when `split` is false. The rendering test checks the complete page row
 and the two adjacent card rows at 80×24 and 120×30.
+
 ## Phone pictures across a dropped socket, away host or older daemon (T-1980, 2026-12-20)
 
 A phone user on Windows/WSL saw two `"Pictures need a compatible terminal."` lines (16:07 and
@@ -66939,12 +66940,11 @@ upload rings in `.composer-pics` (`Idle`, `Queue`), and hit it again on retry.
   unanswered `upload` request. The single frame cannot by itself establish a persistent upload
   stall, Windows standby (though WSL lacks Remote Control keep-awake in `caffeine.rs`), or the
   user's retry history. Also found: `offersAsk*`/`canAsk*` read `this.connection` (board lead)
-  instead of `promptConnection(ticket)` (`targetOf`); `onReady` read `this.connection.features`
-  rather than `this.base.features` (borrowing an awake peer lead's flags during primary reconnect
-  before snapshot); `Store.asking` was a single slot that stranded an earlier ticket's upload at
-  `"Sending…"` if a second upload began before disconnect; `confirmAway` checked only ticket ID
-  across session/draft/live changes; and `#delivery` drew a prior receipt's `✓✓` tick beside a
-  refusal.
+  instead of `promptConnection(ticket)` (`targetOf`); `sendNote` checked `this.connection` instead
+  of its pinned `words.conn`; `Store.asking` was a single slot that stranded an earlier ticket's
+  upload at `"Sending…"` if a second upload began before disconnect; `sealPrompt` did not guard
+  `entry.pictures.length` across `confirmAway` session changes; and `#delivery` drew a prior
+  receipt's `✓✓` tick beside a refusal.
 - **Refuted.** An un-restarted pre-T-853 (`< v0.1.0-beta.8`) daemon as sole explanation of the
   screenshot (`detail.js` hides `#prompt-camera`/`#prompt-picture` and `pastePictures` while
   `!offersAskPictures`, whereas the screenshot also holds two pictures in `.composer-pics`). A
@@ -66952,28 +66952,27 @@ upload rings in `.composer-pics` (`Idle`, `Queue`), and hit it again on retry.
   `<input type="file">` from `CONTROLS` and `#attach` matches `VIEW` (`[aria-expanded]`).
   Picture placeholders mailed to the relay (`mailPrompt` already refused when
   `entry.pictures.length > 0`). WSL altering `Reply::Ready.features` or `attachments.rs`.
-  Caching or persisting per-computer `Ready` flags (two cold-review rounds): copying a peer's
-  `Ready` onto `this.active` enabled away-mail to a sleeping holder that never advertised mail
-  and flipped attachment offers across a holder-only drop; persisting per-peer `Ready` flags in
-  `peers:<board>` or in-memory maps revived disclaimed mail flags across reload (`mergePeerRecords`
-  tie-break or negative `Ready` before snapshot) and across Forget + re-pair after an empty peer
-  roster.
-- **Changed (relay-only).** Narrow design with zero cached or persisted capability flags
-  (`KEPT_FEATURES` unchanged, no per-computer `Ready` map, mail and mailbox routing gates
-  unchanged from `main`, with `onReady` reading `this.base.features`). A pick is never refused on
-  unknown or non-live capability: `offersAskPictures`, `offersAskFiles` and `offersNotePictures`
-  stay open whenever the target isn't live, `addPromptPictures`/`addPromptFiles`/`addPictures`
-  keep every pick in the draft, and `#away-what` shows `attachmentWaitStatus`
-  (`"<Pictures|Files|Attachments> wait here · waiting for <computer>"`). Capability is checked
-  only at Send against the live target's own current `conn.features` (`promptConnection(ticket)`):
-  `attachmentRefusal` gives `"update mesimon on <computer>, or press U"` advice only when the live
-  target genuinely lacks the required feature (prompts, `saveNote`/`sendNote`, and `sendTicket`),
-  and keeps words and pictures together in the box with the real connection or holder cause
-  otherwise, without wearing a prior receipt's delivery tick. First-use `awayAsk` confirmations
-  record `{ board, ticket, session, draft }` and ask for a fresh Send on session, draft or
-  live-state changes, and `Store.askings` is a `Set` so disconnect, peer loss, board switch,
-  revocation and Forget settle every in-flight upload on the affected connection.
-- **Checks.** `node --test state.test.js assets.test.js` (`481/481`, all 6 T-1980 cases verified
-  failing on `main`); `MESOPHON_UX_FLOW=mail-prompt,cluster,tier,notes,ticket,forget,chat` on
-  Chromium and WebKit across phone and desktop (`28/28` + `4/4` `tier` refresh, fixture audit
-  clean). Walk frames in `review-artifacts/T-1980/` and the ticket's Walk note.
+  Caching or persisting per-computer `Ready` flags, or switching `KEPT_FEATURES` in `onReady`
+  from `this.connection` to `this.base` (cold review): shifted away-mail decisions relative to
+  `main`. Offering prompt picks on the offline kept page (`this.kept`, `!this.online`, or
+  `link === "relay"`): promised to hold pictures that `watchForRelay()`'s `location.reload()`
+  discards when the relay returns.
+- **Changed (relay-only).** Narrow design with zero cached or persisted capability flags and zero
+  changes to mail or `KEPT_FEATURES` decisions (`onReady`, `collects`, `mailsPrompt`,
+  `confirmAway` and `mailPrompt`'s gates match `main`). While the phone itself is online with the
+  relay (`!phoneOffline`) and the target computer is not live, `offersAskPictures`,
+  `offersAskFiles` and `offersNotePictures` stay open, picks stay in the draft, and `#away-what`
+  shows `attachmentWaitStatus` (`"<Pictures|Files|Attachments> wait here · waiting for
+  <computer>"`); when `phoneOffline` (`this.kept`, `!this.online`, or `link === "relay"`), prompt
+  picks are neither offered nor accepted and refuse honestly that the phone is offline. Capability
+  is checked at Send against the live target's own current `conn.features`
+  (`promptConnection(ticket)` for prompts, and pinned `words.conn` via `canAddPicturesOn` for
+  pictured notes): `attachmentRefusal` gives `"update mesimon on <computer>, or press U"` advice
+  only when that target is live and lacks the feature, and keeps words and pictures together in
+  the box with the real connection or holder cause otherwise, without wearing a prior receipt's
+  delivery tick. `Store.askings` is a `Set` so disconnect, peer loss, board switch, revocation
+  and Forget settle every in-flight upload on the affected connection.
+- **Checks.** `node --test state.test.js assets.test.js` (`482/482`);
+  `MESOPHON_UX_FLOW=kept,mail-prompt,cluster,tier,notes,ticket,forget,chat` on Chromium and
+  WebKit across phone and desktop (`32/32`, fixture audit clean). Walk frames in
+  `review-artifacts/T-1980/` and the ticket's Walk note.
