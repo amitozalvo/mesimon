@@ -5056,6 +5056,86 @@ async function chatFlow(browser, engineName, size, viewport) {
   }
 }
 
+// The computer goes away while the phone still has a scrollable transcript.
+async function chatEdgeFlow(browser, engine, size, viewport) {
+  const context = await browser.newContext({ viewport, hasTouch: size === "phone", colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    fixture.features.push("transcript");
+    fixture.tickets[0].agent.state = "idle";
+    fixture.transcript = Array.from({ length: 8 }, (_, i) => ({
+      at: i * 10, kind: "reply", text: `Reply ${i}. ${"The trail follows the river past the old bridge. ".repeat(16)}`,
+    }));
+  });
+  const page = await context.newPage();
+  const chat = page.locator("#chat"), jump = page.locator("#latest");
+  const faded = () => chat.evaluate(n => {
+    const style = getComputedStyle(n);
+    return (style.maskImage || style.webkitMaskImage || "none") !== "none";
+  });
+  const shot = name => page.screenshot({ path: path.join(output, `${size}-chat-edge-${name}.png`), animations: "disabled" });
+  const scroll = async gap => {
+    await chat.evaluate((n, gap) => { n.scrollTop = n.scrollHeight - n.clientHeight - gap; }, gap);
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const left = await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop);
+    assert(Math.abs(left - gap) <= 1, `wanted ${gap}px below, got ${left}`);
+  };
+  try {
+    await page.goto(origin);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').click();
+    await chat.getByText(/^Reply 7/).waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await scroll(300);
+    assert(await jump.isVisible(), "online reader above the end");
+    // Sample the actual join under Jump. The mask can be correct even
+    // when something painted outside it leaves a line above the composer.
+    for (const colorScheme of ["dark", "light"]) {
+      await page.emulateMedia({ colorScheme });
+      assert(await faded(), `${colorScheme} transcript still fades`);
+      await shot(colorScheme);
+      const pill = await jump.boundingBox();
+      const footer = await page.locator(".composer-area").boundingBox();
+      const clip = { x: Math.round(pill.x + pill.width / 2) - 20, y: Math.round(footer.y) - 2, width: 40, height: 4 };
+      const contrast = pngContrast(await page.screenshot({ clip }));
+      assert(contrast < 1.02, `${colorScheme} fade meets composer without a seam (${contrast}:1)`);
+    }
+    await scroll(0);
+    assert(await jump.isHidden(), "online reader at the end");
+    await page.evaluate(() => {
+      fixture.refuse = true;
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await scroll(300);
+    await shot("offline-up");
+    assert(await jump.isVisible(), "offline reader above the end");
+    await scroll(0);
+    await shot("offline-end");
+    assert(await jump.isHidden(), "offline reader at the end");
+    assert(!(await faded()), "offline last line is readable");
+    await page.locator("#tab-details").click();
+    await chat.waitFor({ state: "hidden" });
+    await page.locator("#tab-chat").click();
+    await chat.waitFor();
+    assert(await jump.isHidden(), "reopened at the end");
+    await page.evaluate(() => {
+      fixture.incarnation = "restarted";
+      fixture.refuse = false;
+      window.dispatchEvent(new Event("online"));
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "live");
+    await scroll(300);
+    await jump.click();
+    await until(page, () => document.querySelector("#latest").hidden);
+    assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop <= 1), "Jump reached the end");
+    await shot("reconnected");
+  } finally {
+    await context.close();
+  }
+}
+
 // The reader's place in the conversation (T-1599): one owner keeps the rows
 // a reader scrolled up is reading where they are through a connection
 // check, rows folded or placed above them, a burst past one page, the
@@ -18918,6 +18998,7 @@ async function decisionFlow(browser, engine, size, viewport) {
 }
 
 const flows = {
+  "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,

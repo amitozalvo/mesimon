@@ -2951,6 +2951,11 @@ select {
    the pane shows through on every theme. Both follow what is below
    (`data-more`, `markMore` in transcript.js), not only the store's word on
    following: nothing below, nothing shown. */
+/* The pane clips at the composer. Keep Jump's shadow within the 12px
+   below it so the shadow fades out with the conversation. */
+.chat + #latest {
+  box-shadow: 0 2px 6px rgb(0 0 0 / 20%);
+}
 .output-body:has(> .chat:not([data-more="true"])) > #latest {
   display: none;
 }

@@ -3010,7 +3010,7 @@ test("markMore separates the pill's rectangle from the full-width 72 px fade ban
       },
       querySelectorAll: () => controls.map((r) => ({ getBoundingClientRect: () => r })),
     };
-    markMore(node, { chatPendingTail: pending, chatFollowing: false }, true);
+    markMore(node, { chatPendingTail: pending, chatFollowing: false }, "live");
     return dataset;
   };
   assert.equal(FADE_PX, 72);

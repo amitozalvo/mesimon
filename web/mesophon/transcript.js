@@ -1246,10 +1246,13 @@ function noteRoom(el) {
 // Jump), or, while the connection is checked, the live rows a reader kept
 // scrolled up will have again (T-1599, S1). A hand pinned at the end, or a
 // conversation that fits once the keyboard is down, has nothing below.
-export function markMore(node, entry, live) {
+export function markMore(node, entry, phase) {
   if (!node?.getClientRects().length || !entry) return;
+  // A connection check can briefly remove live rows and clamp the reader
+  // to the end. Offline, the store still remembers that reader for the
+  // return to live, but the saved place says nothing about overflow now.
   const metrics = { ...chatBox(node), pending: !!entry.chatPendingTail,
-    awayReader: (!live || !!entry.chatAway) && entry.chatFollowing === false };
+    awayReader: phase === "checking" && entry.chatFollowing === false };
   const more = String(chatGeometry(metrics).more);
   if (node.dataset.more !== more) node.dataset.more = more;
   // A page waiting behind Jump (T-1599's held tail) keeps the pill: it is
@@ -1440,7 +1443,7 @@ export class ChatViewport {
     this.commit();
     if (entry.handPin) entry.handPin.top = entry.chatScroll;
     if (save) entry.chatPlace = this.place(entry.handPin);
-    markMore(node, entry, store.live);
+    markMore(node, entry, store.phase);
   }
 
   observe(composer, setHidden) {
@@ -1614,7 +1617,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
         const owner = viewport.current;
         if (!owner) return;
         owner.reconcile(owner.sample());
-        markMore(owner.node, entry, store.live);
+        markMore(owner.node, entry, store.phase);
       }}><div class="chat-rows">
     ${chat?.floor != null && html`<p class="chat-edge" aria-live="polite">${away ? "Earlier parts need your terminal" : entry.chatOlder ? "Reading earlier…" : "Scroll up for earlier"}</p>`}
     ${chat && chat.floor == null && held.length > 0 && html`<p class="chat-edge">Start of the conversation</p>`}

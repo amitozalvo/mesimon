@@ -67259,3 +67259,23 @@ still answered, not lowered.
 - T-1479 tests lower through `lower_from_sheet`: Enter, arrows to the row, Enter.
 - Goldens: 10 frames lost the old page hint, `answer_asker_unavailable_120x30` gained its Lower
   row, and three sheet frames lost the row's `X` badge. Each was inspected.
+
+## Phone chat fade and Jump to latest offline (T-1997, 2026-12-20)
+
+The transcript mask already faded to transparent and the idle row shared
+the pane's background. Jump's shadow extended past the pane and was
+clipped at the composer. On a dark phone the pixel under Jump went from
+RGB (13,14,16) to (19,20,23) across that edge. A smaller shadow on the
+chat button fits in the 12 px gap. The terminal preview keeps its shadow.
+
+Offline, scrolling back down left zero pixels below the reader. The
+connection chip hadn't fooled the measurement. `markMore` treated every
+offline reader whose place the store remembered as having more to read.
+Only the brief `checking` phase needs that exception, when live rows can
+disappear under a reader (T-1599 S1). Keep Jump for a waiting page even
+if the drawn page fits. The store's anchors and following rules stay put.
+
+`ux.test.js`'s `chat-edge` failed first on the visible button at zero
+and on the screenshot pixels across the join. It checks both appearances,
+scrolls up and back online and offline, reopens Chat and jumps after
+reconnecting.
