@@ -2482,6 +2482,7 @@ impl Daemon {
             }
             api::Request::Park { ticket, session } => self.control_park(&by, &ticket, &session),
             api::Request::Crown { ticket, on } => self.control_crown(&by, &ticket, on),
+            api::Request::Restart { install } => self.control_restart(&by, install),
             api::Request::Notes { ticket } => self.control_notes(&by, &ticket),
             api::Request::Note { ticket, note } => self.control_note(&by, &ticket, &note),
             api::Request::WriteNote { ticket, note, text, rev, uploads } => {
@@ -6345,6 +6346,105 @@ impl Daemon {
         Reply::Edited { ticket: id.to_string() }
     }
 
+    /// The board's `U` from a paired device (T-1994), with `install` its
+    /// update offer first. What can fail (the download, the proof that the
+    /// binary runs) is a worker's; the stop is the writer's, once a board
+    /// attached here has had its moment to read `restarting`. A second press
+    /// while one is under way is the same restart.
+    fn control_restart(&mut self, by: &Principal, install: Option<String>) -> Reply {
+        let reject = |message: &str| Reply::Rejected { message: message.into() };
+        if let Decision::Deny { reason } = authorize(by, &Action::RestartHost, &Resource::Board) {
+            return reject(&reason);
+        }
+        if !crate::hostupdate::restartable(self.detached) {
+            return reject("this mesimon was started by hand, so it restarts there");
+        }
+        if self.host_restart.busy() {
+            return Reply::delivery("restarting");
+        }
+        let Some(exe) = self.own_exe.clone() else {
+            return reject("this mesimon cannot find its own file");
+        };
+        if let Some(tag) = &install {
+            match self.host_restart.offer() {
+                Some(o) if o.brew => {
+                    return reject("Homebrew installed this mesimon ∙ brew upgrade mesimon installs it");
+                }
+                Some(o) if o.tag == *tag => {}
+                Some(o) => return reject(&format!("the offer is now {} ∙ nothing installed", o.tag)),
+                None => return reject("the offer changed ∙ nothing installed"),
+            }
+        }
+        use crate::hostupdate::Stage;
+        self.host_restart.failed = None;
+        self.host_restart.working =
+            Some(if install.is_some() { Stage::Installing } else { Stage::Restarting });
+        self.journal.line(&match &install {
+            Some(tag) => format!("installing {tag} to restart on, as a paired device asked"),
+            None => "restarting, as a paired device asked".to_string(),
+        });
+        self.feed.board(by.actor(), "mesophon_restart", None);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let outcome = crate::hostupdate::prepare(&exe, install.as_deref());
+            let _ = tx.send(Msg::HostRestartReady(outcome));
+        });
+        self.broadcast();
+        Reply::delivery("restarting")
+    }
+
+    /// The worker's word on a restart (T-1994): proven, the boards attached
+    /// here are told and the stop is due; refused, nothing stops and the
+    /// phone says why.
+    pub(super) fn host_restart_ready(&mut self, outcome: Result<(), String>) {
+        self.host_restart.working = None;
+        match outcome {
+            Ok(()) => {
+                self.host_restart.due = Some(Instant::now() + crate::hostupdate::BOARDS_TOLD);
+            }
+            Err(why) => {
+                self.journal.line(&format!("restart refused: {why}"));
+                self.host_restart.failed = Some(mesimon_core::text::scrub_text(&why));
+            }
+        }
+        self.broadcast();
+    }
+
+    /// The restart's stop, once its boards had their moment; and a stop the
+    /// session save deferred is no restart, said so on the phone.
+    pub(super) fn host_restart_tick(&mut self) {
+        let r = &mut self.host_restart;
+        if r.respawn && !self.shutting_down {
+            r.respawn = false;
+            r.failed = Some("mesimon could not save its sessions, so it kept running".into());
+            self.broadcast();
+            return;
+        }
+        if r.due.is_some_and(|at| Instant::now() >= at) && !self.shutting_down {
+            r.due = None;
+            r.respawn = true;
+            self.begin_shutdown("restart asked from a paired device");
+        }
+    }
+
+    /// This computer's own mesimon as a paired browser's Settings shows it
+    /// (T-1994): the stamp `list_board`'s `daemon` compares (T-941), the
+    /// release the board's check last heard, and a restart under way.
+    fn control_host_update(&self) -> api::HostUpdate {
+        let now = self.own_exe.as_deref().and_then(crate::exe_stamp_at);
+        let offer = self.host_restart.offer();
+        api::HostUpdate {
+            build: Self::build(),
+            rebuilt: mesimon_core::command::BinaryStamp::compare(self.exe_stamp, now)
+                == mesimon_core::command::BinaryStamp::Differs,
+            brew: offer.as_ref().is_some_and(|o| o.brew),
+            release: offer.map(|o| o.tag),
+            restartable: crate::hostupdate::restartable(self.detached),
+            stage: self.host_restart.stage().map(|s| s.word().to_string()),
+            failed: self.host_restart.failed.clone(),
+        }
+    }
+
     /// A ticket's workspace as the phone's board reads it (T-642): the TUI
     /// card's mark and whether Shift+Tab would take a change, none on a
     /// board with no repository here.
@@ -7220,6 +7320,7 @@ impl Daemon {
             host_device: None,
             host_name: None,
             revoked_hosts: Default::default(),
+            host_update: (live && person).then(|| self.control_host_update()),
         };
         self.control_seat_project(&mut reply, seat);
         // A transcript no live agent reads any more leaves the cache.
@@ -14142,6 +14243,7 @@ mod tests {
                 host_device: None,
                 host_name: None,
                 revoked_hosts: Default::default(),
+                host_update: None,
             };
             let answer = measure(&reply).unwrap();
             assert!(answer <= 48 * 1024, "the board answer: {answer} bytes");
@@ -17605,6 +17707,89 @@ mod board_fit_tests {
         let frame_bytes = measure(&frame).unwrap();
         assert!(frame_bytes < control::MAX_BYTES);
         eprintln!("near cap: live {live_bytes} B, shelf plaintext {plain_bytes} B, envelope {shelf_bytes} B, frame {frame_bytes} B");
+    }
+}
+
+/// T-1994: the board's `U` from the person's paired device.
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    fn script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    }
+
+    fn ready(rx: &std::sync::mpsc::Receiver<Msg>) -> Result<(), String> {
+        let until = Instant::now() + Duration::from_secs(10);
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            if let Ok(Msg::HostRestartReady(outcome)) = rx.recv_timeout(left) {
+                return outcome;
+            }
+        }
+        panic!("the restart's worker never answered")
+    }
+
+    #[test]
+    fn a_phone_restarts_only_a_daemon_mesimon_started_onto_a_binary_that_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let phone = Principal::Paired { device: "d".into(), grant: "g".into() };
+        let rejected = |reply: Reply| match reply {
+            Reply::Rejected { message } => message,
+            other => panic!("not refused: {other:?}"),
+        };
+
+        // A person's foreground daemon is never stopped under them.
+        d.detached = false;
+        let message = rejected(d.control_restart(&phone, None));
+        assert!(message.contains("started by hand"), "{message}");
+        assert!(!d.control_host_update().restartable);
+        d.detached = true;
+
+        // Nobody but the person restarts it, though an agent works here.
+        let agent = Principal::Agent { session: d.board.sessions[0].id };
+        let message = rejected(d.control_restart(&agent, None));
+        assert!(message.contains("the person's"), "{message}");
+        let message = rejected(d.control_restart(&phone, None));
+        assert_eq!(message, "this mesimon cannot find its own file");
+        d.own_exe = Some(script(dir.path(), "broken", "exit 3"));
+        // No release is offered here, so none is installed.
+        let message = rejected(d.control_restart(&phone, Some("v9.9.9".into())));
+        assert_eq!(message, "the offer changed ∙ nothing installed");
+        assert!(!d.host_restart.busy());
+
+        // A binary that will not start stops nothing, and the phone says so.
+        assert!(matches!(d.control_restart(&phone, None), Reply::Delivery { ref status, .. } if status == "restarting"));
+        assert_eq!(d.control_host_update().stage.as_deref(), Some("restarting"));
+        d.host_restart_ready(ready(&rx));
+        let view = d.control_host_update();
+        assert_eq!(view.failed.as_deref(), Some("the new mesimon would not start"));
+        assert!(view.stage.is_none() && !d.host_restart.busy() && !d.shutting_down);
+
+        // One that runs: the boards are told, then the daemon stops to
+        // restart, and a second press is the same restart.
+        d.own_exe = Some(script(dir.path(), "mesimon", "echo mesimon 9.9.9"));
+        assert!(matches!(d.control_restart(&phone, None), Reply::Delivery { .. }));
+        assert!(d.control_host_update().failed.is_none(), "a new press clears the last refusal");
+        d.host_restart_ready(ready(&rx));
+        assert!(d.host_restart.due.is_some() && !d.shutting_down);
+        let Response::Board { restarting, .. } = d.snapshot() else { panic!("snapshot") };
+        assert!(restarting, "a board attached here reads the restart");
+        assert!(matches!(d.control_restart(&phone, None), Reply::Delivery { .. }));
+        d.host_restart.due = Some(Instant::now());
+        d.host_restart_tick();
+        assert!(d.shutting_down && d.host_restart.respawn);
+        assert_eq!(d.control_host_update().stage.as_deref(), Some("restarting"));
+
+        // A stop the session save deferred is no restart.
+        d.shutting_down = false;
+        d.host_restart_tick();
+        assert!(!d.host_restart.respawn);
+        assert!(d.control_host_update().failed.unwrap().contains("kept running"));
     }
 }
 

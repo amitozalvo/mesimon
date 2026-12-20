@@ -274,6 +274,54 @@ function Build({ store }) {
     <span class="set-value">${buildWords(store.build)}</span></div>`;
 }
 
+// The computer's own mesimon (T-1994), beside this page's version: what it
+// runs, and from here the board's `U` onto a newer file at its path, or its
+// update offer, installed and restarted onto. A first press asks, a second
+// sends. Only a live board says any of it; an older terminal says nothing.
+function Terminal({ store }) {
+  const host = store.live ? store.board?.hostUpdate : undefined;
+  if (!host) return null;
+  const icon = (name = "terminal", cls = "") => html`<span class="set-icon"><${Icon} name=${name} size=${16} cls=${cls} /></span>`;
+  const running = `Running ${host.build}`;
+  if (host.stage || (store.restartAsked && !store.restartAsked.taken))
+    return html`<div id="terminal-build" class="set-row" role="status">${icon("spinner", "spin")}
+      <span class="set-label">${host.stage === "installing" ? `Installing ${host.release || "the new version"}…` : "Restarting your terminal…"}<small>Agents keep running</small></span></div>`;
+  const armed = store.restartArmed;
+  const ask = (kind, words, yes) => html`<div id=${`terminal-${kind}`} class="set-row set-ask">${icon()}
+    <span class="set-label">${words}<small>Agents keep running. Boards open there reload.</small></span>
+    <button id=${`terminal-${kind}-yes`} type="button" class="btn btn-quiet" onClick=${() => store.restartHost(kind)}>${yes}</button>
+    <button id=${`terminal-${kind}-keep`} type="button" class="btn btn-quiet" onClick=${() => store.armRestart(undefined)}>Keep</button></div>`;
+  const rows = [];
+  // The newer file at its path: a rebuild, an install, a brew upgrade.
+  if (host.rebuilt && host.restartable)
+    rows.push(armed === "restart"
+      ? ask("restart", "Restart mesimon on your computer?", "Restart")
+      : html`<button id="terminal-restart" type="button" class="set-row" onClick=${() => store.armRestart("restart")}>${icon()}
+          <span class="set-label">A new mesimon is on your computer<small>${running}</small></span>
+          <span class="set-value">Restart</span></button>`);
+  else
+    rows.push(html`<div id="terminal-build" class="set-row">${icon()}
+      <span class="set-label">Your terminal${host.rebuilt
+        ? html`<small>A new mesimon is on it · U on its board restarts on it</small>`
+        : host.failed && html`<small>${`Not restarted: ${host.failed}`}</small>`}</span>
+      <span class="set-value">${host.build}</span></div>`);
+  // A newer release, published: installed from here unless brew owns it.
+  if (host.release) {
+    if (host.brew || !host.restartable)
+      rows.push(html`<div id="terminal-release" class="set-row">${icon("download")}
+        <span class="set-label">${`${host.release} is out`}<small>${host.brew
+          ? "brew upgrade mesimon on your computer installs it"
+          : "Install it from the board on your computer"}</small></span></div>`);
+    else
+      rows.push(armed === "install"
+        ? ask("install", `Install ${host.release} and restart?`, "Install")
+        : html`<button id="terminal-release" type="button" class="set-row" onClick=${() => store.armRestart("install")}>${icon("download")}
+            <span class="set-label">${`${host.release} is out`}<small>${running}</small></span>
+            <span class="set-value">Install</span></button>`);
+  }
+  return rows;
+}
+
 // The page's theme (T-1208): following the terminal's by default, or one
 // of the terminal's own themes, or the device's appearance. Each tile is
 // drawn in its own theme's colours.
@@ -387,6 +435,7 @@ function Settings({ store, bp }) {
           <h3 class="set-head">About</h3>
           <div class="set-list">
             <${Build} store=${store} />
+            <${Terminal} store=${store} />
             <a id="release-notes" class="set-row" href="https://github.com/amitozalvo/mesimon/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">
               <span class="set-icon"><${Icon} name="file" size=${16} /></span>
               <span class="set-label">Release notes</span>

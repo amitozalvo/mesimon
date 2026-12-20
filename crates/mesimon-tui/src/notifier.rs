@@ -658,6 +658,7 @@ mod tests {
                 links: Vec::new(),
                 board_touches: Vec::new(),
                 crown_docs: Vec::new(),
+                restarting: false,
             })
         }
 

@@ -11730,3 +11730,49 @@ test("T-1980 (7): kept/offline phone neither offers nor accepts prompt pictures,
     "Not saved: Studio is out of reach. Pictures go up only while Studio is live; save again when Studio is back.",
   );
 });
+
+test("Settings names the computer's own mesimon live alone, and what a restart became (T-1994)", (t) => {
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  const board = new BoardState();
+  const host = { build: "0.1.0-beta.31", rebuilt: true, release: "v0.1.0-beta.32", restartable: true, stray: "x" };
+  board.update({ title: "Board", columns: ["TODO"], tickets: [], host_update: host });
+  assert.deepEqual(board.hostUpdate, {
+    build: "0.1.0-beta.31", rebuilt: true, release: "v0.1.0-beta.32", brew: false, restartable: true, stage: "", failed: "",
+  });
+  // A live answer that leaves it out keeps it; a remembered board never offers a restart.
+  board.update({ title: "Board", columns: ["TODO"], tickets: [] });
+  assert.equal(board.hostUpdate.build, "0.1.0-beta.31");
+  const remembered = new BoardState();
+  remembered.update(board.snapshot(), { cached: true });
+  assert.equal(remembered.hostUpdate, undefined);
+  board.update({ title: "Board", columns: ["TODO"], tickets: [], host_update: { build: 31 } });
+  assert.equal(board.hostUpdate.build, "0.1.0-beta.31", "a build that is no word is no answer");
+
+  const store = new Store(null);
+  const said = [];
+  store.say = (text) => said.push(text);
+  store.board = board;
+  // An old refusal still on screen is not this press's.
+  store.restartAsked = { from: "0.1.0-beta.31", taken: false };
+  board.hostUpdate = { ...board.hostUpdate, failed: "the new mesimon would not start" };
+  store.noticeRestart();
+  assert.deepEqual(said, []);
+  store.restartAsked.taken = true;
+  store.noticeRestart();
+  assert.deepEqual(said, ["Not restarted: the new mesimon would not start"]);
+  assert.equal(store.restartAsked, undefined);
+  // Taken, under way, then a live board with nothing under way: the next daemon's.
+  store.restartAsked = { from: "0.1.0-beta.31", taken: true };
+  board.hostUpdate = { ...board.hostUpdate, failed: "", stage: "restarting" };
+  store.noticeRestart();
+  assert.equal(said.length, 1);
+  board.hostUpdate = { ...board.hostUpdate, stage: "", build: "0.1.0-beta.31", rebuilt: false };
+  store.noticeRestart();
+  assert.deepEqual(said.slice(1), ["Your terminal runs 0.1.0-beta.31"]);
+  assert.equal(store.restartAsked, undefined);
+});

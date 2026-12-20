@@ -152,6 +152,8 @@ pub use release::channel_command;
 pub use release::doctor_line as update_check_status;
 /// `mesimon update` — the same checker and installer, asked from a shell.
 pub use release::update_command;
+/// The release check, as `mesimon daemon` hands it to its daemon (T-1994).
+pub use release::{host_install, host_offer};
 
 pub fn run(repo_root: &Path) -> Result<()> {
     // The two slots are loaded HERE and never in `App::new`, so no test app

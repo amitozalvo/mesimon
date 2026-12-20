@@ -19,6 +19,7 @@ mod inactivity_park_e2e;
 mod m1_e2e;
 mod m3_e2e;
 mod mesophon_multihost_e2e;
+mod mesophon_restart_e2e;
 mod pane_tail_e2e;
 mod pickup_e2e;
 mod relay_sign_in_e2e;

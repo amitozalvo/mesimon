@@ -58,6 +58,22 @@ const CONTENT_ONLY_REFUSES = ["start", "resume", "keys", "workspace", "crown", "
 // The page shows a stopped agent in the same seat as a running one.
 const asAgent = (t) => t.stopped && !t.agent ? { ...t, agent: t.stopped } : t;
 
+// The computer's own mesimon as its board says it (T-1994): the build it
+// runs, a newer file at its path, a release it offers, and a restart under
+// way or refused. Anything else in the answer is left out.
+export const hostUpdateOf = (h) =>
+  h && typeof h === "object" && typeof h.build === "string"
+    ? {
+        build: h.build,
+        rebuilt: h.rebuilt === true,
+        release: typeof h.release === "string" ? h.release : "",
+        brew: h.brew === true,
+        restartable: h.restartable === true,
+        stage: typeof h.stage === "string" ? h.stage : "",
+        failed: typeof h.failed === "string" ? h.failed : "",
+      }
+    : undefined;
+
 export class BoardState {
   constructor(selected) {
     this.selected = selected;
@@ -134,6 +150,9 @@ export class BoardState {
       hasCrownDocs: typeof reply.has_crown_docs === "boolean" ? reply.has_crown_docs : null,
       readOnly: reply.read_only === true,
       contentOnly: reply.content_only === true,
+      // The computer's own mesimon (T-1994), live alone: a remembered board
+      // offers no restart. A live answer without it keeps what was said.
+      hostUpdate: cached ? undefined : hostUpdateOf(reply.host_update) || this.hostUpdate,
       cached,
       shelved,
       receivedAt: at,

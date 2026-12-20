@@ -912,6 +912,43 @@ pub fn update_command(check_only: bool) -> i32 {
     }
 }
 
+/// The offer as the daemon tells the person's paired device of it (T-1994):
+/// what this machine's board would offer now, read off the shared stamp the
+/// board's check writes. No request: the board's own clock asks.
+pub fn host_offer() -> Option<mesimon_daemon::hostupdate::Offer> {
+    if why_off().is_some() {
+        return None;
+    }
+    let brew = by_homebrew();
+    let channel = effective_channel(crate::prefs::load_home().prefs.release_channel(), brew);
+    let tag = read_stamp(&stamp_path()?, channel)?.latest?;
+    admits(&tag, channel).then_some(mesimon_daemon::hostupdate::Offer { tag, brew })
+}
+
+/// Take the offer for the person's paired device (T-1994): `mesimon
+/// update`'s road, the channel recorded and asked once more, staged in a
+/// private dir of the uid's own, the same fetch, checksum, `--version` gate
+/// and atomic swap. It restarts nothing; the daemon that asked does.
+pub fn host_install(tag: &str) -> Result<(), String> {
+    if let Some(why) = why_off() {
+        return Err(why.into());
+    }
+    if by_homebrew() {
+        return Err("Homebrew installed this mesimon ∙ brew upgrade mesimon installs it".into());
+    }
+    let channel = crate::prefs::follow_release_channel_home()?;
+    if !admits(tag, channel) {
+        return Err("the offer changed ∙ nothing installed".into());
+    }
+    let exe = mesimon_core::exe::current_exe().map_err(|e| e.to_string())?;
+    let root = mesimon_daemon::paths::runtime_root();
+    mesimon_daemon::paths::own_private_dir(&root).map_err(|e| format!("{e:#}"))?;
+    let stage_dir = root.join(format!("update-{}", std::process::id()));
+    let landed = install(tag, &exe, &stage_dir);
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    landed
+}
+
 /// `mesimon channel [stable|unstable]` (T-946): with a word, the choice is
 /// saved through the preference file's own writer (`install.sh --channel`
 /// calls this); with none, nothing changes. Either way it says what the

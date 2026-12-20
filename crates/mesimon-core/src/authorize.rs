@@ -123,6 +123,12 @@ pub enum Action {
     /// is one), teammate, peer or rule of the daemon applies one, so a
     /// proposal never changes the board but by a person's own decision.
     ApplySetup,
+    /// Restart mesimon on this computer, or install the release its board
+    /// offers and restart onto it (T-1994): the board's `U` and its update
+    /// offer, from the owner's paired device. The person's alone, at the
+    /// keyboard or on that device: no agent (the crown is one), teammate,
+    /// peer or rule of the daemon restarts the board or replaces its binary.
+    RestartHost,
 }
 
 /// What it is being attempted on.
@@ -204,6 +210,15 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
             }
             _ => deny(
                 "applying a proposed setup change is the person's, at this machine or on their \
+                 paired device",
+            ),
+        };
+    }
+    if *action == Action::RestartHost {
+        return match (principal, resource) {
+            (Principal::Local | Principal::Paired { .. }, Resource::Board) => Decision::Allow,
+            _ => deny(
+                "restarting or updating mesimon is the person's, at this machine or on their \
                  paired device",
             ),
         };
@@ -437,6 +452,28 @@ mod tests {
             Principal::Peer { board: "b".into() },
             Principal::Remote { member: "m".into() },
             Principal::Paired { device: "device".into(), grant: "grant".into() },
+        ] {
+            assert!(authorize(&p, &action, &Resource::Board).denied(), "{p:?}");
+        }
+    }
+
+    /// T-1994: restarting the board, or installing a release onto it, is
+    /// the person's, at the keyboard or on their paired device, and on the
+    /// board as a whole: no agent, rule, teammate or peer reaches it.
+    #[test]
+    fn restarting_mesimon_is_the_persons_alone() {
+        let action = Action::RestartHost;
+        let paired = Principal::Paired { device: "device".into(), grant: "grant".into() };
+        for p in [&Principal::Local, &paired] {
+            assert_eq!(authorize(p, &action, &Resource::Board), Decision::Allow, "{p:?}");
+        }
+        let ticket = Resource::Ticket { id: ulid::Ulid::nil() };
+        assert!(authorize(&paired, &action, &ticket).denied(), "the board, never one ticket");
+        for p in [
+            Principal::Agent { session: uuid::Uuid::nil() },
+            Principal::Automation { rule: "x".into() },
+            Principal::Peer { board: "b".into() },
+            Principal::Remote { member: "m".into() },
         ] {
             assert!(authorize(&p, &action, &Resource::Board).denied(), "{p:?}");
         }

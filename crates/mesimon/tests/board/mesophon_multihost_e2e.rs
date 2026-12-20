@@ -29,13 +29,13 @@ impl WireRead for WsSocket {
 
 /// The phone: one key pair and one relay registration, a live channel to
 /// one computer at a time.
-struct Phone {
-    keys: DeviceKeys,
+pub(crate) struct Phone {
+    pub(crate) keys: DeviceKeys,
     credential: Option<Credential>,
 }
 
 /// A live channel to one computer.
-struct Link {
+pub(crate) struct Link {
     sock: WsSocket,
     channel: Channel,
     incarnation: String,
@@ -46,7 +46,7 @@ struct Link {
 }
 
 impl Phone {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { keys: DeviceKeys::generate(), credential: None }
     }
 
@@ -66,7 +66,7 @@ impl Phone {
     }
 
     /// The one QR: the invite code `mac` shows.
-    fn pair(&mut self, mac: &mut Mac, http_port: u16) -> Link {
+    pub(crate) fn pair(&mut self, mac: &mut Mac, http_port: u16) -> Link {
         let Response::Mesophon { info } =
             mac.client.request(Command::Mesophon { action: LocalAction::Pair })
         else {
@@ -146,7 +146,7 @@ impl Phone {
 }
 
 impl Link {
-    fn call(&mut self, keys: &DeviceKeys, request: api::Request) -> Reply {
+    pub(crate) fn call(&mut self, keys: &DeviceKeys, request: api::Request) -> Reply {
         let id = self.next;
         self.next += 1;
         let cmd =
@@ -173,7 +173,7 @@ impl Link {
     }
 }
 
-fn enable(mac: &mut Mac) {
+pub(crate) fn enable(mac: &mut Mac) {
     let enabled = mac.client.request(Command::Mesophon { action: LocalAction::Enable });
     assert!(matches!(enabled, Response::Mesophon { .. }), "enable: {enabled:?}");
     let deadline = std::time::Instant::now() + LONG;

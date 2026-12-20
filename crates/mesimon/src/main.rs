@@ -179,6 +179,12 @@ fn run_daemon_command(args: DaemonArgs) -> Result<()> {
         DaemonArgs::Run(repo) => {
             let repo = repo_or_current_dir(repo)?;
             mesimon_daemon::install_sigterm_handler();
+            // The board's release check, for a restart a paired device asks
+            // to install a release first (T-1994).
+            mesimon_daemon::hostupdate::set_releases(mesimon_daemon::hostupdate::Releases {
+                offer: mesimon_tui::host_offer,
+                install: mesimon_tui::host_install,
+            });
             mesimon_daemon::run_foreground(&repo)
         }
         DaemonArgs::Stop(repo) => {

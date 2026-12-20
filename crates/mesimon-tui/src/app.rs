@@ -5520,7 +5520,16 @@ impl App {
             board_cost,
             prs,
             forge,
+            restarting,
         } = snap;
+        // The daemon is stopping to restart on the new binary, as the person
+        // asked from their phone (T-1994): this board follows it onto the
+        // same file by its own `U` road, and asks nothing of the daemon, which
+        // is already stopping and starts its successor itself.
+        if restarting && !self.pending_reexec {
+            self.pending_reexec = true;
+            self.status = "restarting on the new mesimon, as your phone asked".into();
+        }
         // This board's own changes the snapshot was asked too early to show
         // (T-910, T-911): laid over it, as the daemon will have them, so a
         // card is not drawn home or untagged in between and no key reads
@@ -23231,6 +23240,9 @@ struct Snapshot {
     prs: Vec<mesimon_core::command::PrItem>,
     forge: mesimon_core::command::ForgeStatus,
     agy_models: mesimon_core::command::AgyModelsStatus,
+    /// The daemon stops to restart, as the person asked from their paired
+    /// device (T-1994): this board takes its own `U` road.
+    restarting: bool,
 }
 
 impl Snapshot {
@@ -23268,6 +23280,7 @@ impl Snapshot {
                 links,
                 board_touches,
                 crown_docs,
+                restarting,
             } => Some(Self {
                 board,
                 archived,
@@ -23300,6 +23313,7 @@ impl Snapshot {
                 board_cost,
                 prs,
                 forge,
+                restarting,
             }),
             _ => None,
         }
@@ -24211,6 +24225,7 @@ pub(crate) mod test_support {
                         links: self.links.clone(),
                         board_touches: self.board_touches.clone(),
                         crown_docs: self.crown_docs.clone(),
+                        restarting: false,
                     }
                 }),
                 // The column lifecycle (T-117), as the daemon does it — the
@@ -26947,6 +26962,7 @@ mod tests {
             links: Vec::new(),
             board_touches: Vec::new(),
             crown_docs: Vec::new(),
+            restarting: false,
         };
         tx.send(Ok(stale)).unwrap();
         app.pump().unwrap();
@@ -27091,6 +27107,41 @@ mod tests {
         press(&mut app, 'U');
         assert!(shutdown.get());
         assert!(app.pending_reexec);
+    }
+
+    /// T-1994: a daemon stopping to restart, as the person asked from their
+    /// phone, takes the board along by its own `U` road, and the board asks
+    /// no second stop of a daemon already stopping.
+    #[test]
+    fn a_restart_asked_from_the_phone_reloads_the_board_without_a_second_stop() {
+        struct Stopping(std::rc::Rc<std::cell::Cell<bool>>);
+        impl Transport for Stopping {
+            fn request(&mut self, command: Command) -> Result<Response> {
+                if matches!(command, Command::Shutdown) {
+                    self.0.set(true);
+                }
+                Ok(Response::Ok)
+            }
+            fn poll_event(&mut self) -> bool {
+                false
+            }
+            fn healthy(&mut self) -> bool {
+                true
+            }
+            fn daemon_upgrade_needed(&self) -> bool {
+                false
+            }
+        }
+        let shutdown = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut app =
+            App::new(Box::new(Stopping(shutdown.clone())), PathBuf::from("/nonexistent"), theme())
+                .unwrap();
+        app.absorb(Snapshot::default());
+        assert!(!app.pending_reexec, "an ordinary snapshot restarts nothing");
+        app.absorb(Snapshot { restarting: true, ..Snapshot::default() });
+        assert!(app.pending_reexec);
+        assert!(app.status.contains("as your phone asked"), "{}", app.status);
+        assert!(!shutdown.get(), "the daemon is already stopping");
     }
 
     /// The External drawer's resume arms on the same typed reply (T-687):

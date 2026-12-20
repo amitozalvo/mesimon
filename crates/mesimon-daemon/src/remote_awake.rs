@@ -91,6 +91,7 @@ pub fn is_interactive_request(req: &Request, prev_foreground: Option<Option<&str
         | Request::Archive { .. }
         | Request::Park { .. }
         | Request::Crown { .. }
+        | Request::Restart { .. }
         | Request::WriteNote { .. }
         | Request::Upload { .. }
         | Request::TellAgent { .. }

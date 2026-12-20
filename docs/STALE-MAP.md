@@ -67279,3 +67279,50 @@ if the drawn page fits. The store's anchors and following rules stay put.
 and on the screenshot pixels across the join. It checks both appearances,
 scrolls up and back online and offline, reopens Chat and jumps after
 reconnecting.
+## Restart or install mesimon from Remote Control's Settings (T-1994, 2026-12-20)
+
+**The person's ask** (phone, "Update board from remote control · Propose where"), a proposal
+artifact, and two decisions: the row lives **under About**, beside the page's own version, and it
+does **both**: the board's `U` onto a newer file at the daemon's path, and the release offer,
+installed and restarted onto. The pill hint the proposal offered was not chosen, so it was not built.
+
+**What changed.**
+- `Reply::Board.host_update` (`HostUpdate`, paired principal and live boards only): the running
+  build, `rebuilt` (T-941's stamp compare, `differs`), `release` and `brew` (the board's release
+  check, read off `update-check.json` for the effective channel, kept 30 s), `restartable`, and a
+  restart's `stage` (`installing`, `restarting`) or `failed` words. Absent from an older host.
+- `Request::Restart { install }` under the new `Action::RestartHost`: `Local` or `Paired` on the
+  board, denied to agents (the crown), teammates, peers and rules. Refused unless the daemon is
+  `restartable`: `MESIMON_DETACHED`, with no `MESIMON_NO_DAEMON_RESTART` or `MESIMON_DAEMON_EXE`,
+  the same rule as the TUI's `build_skew`. An install must name the tag the offer names now and
+  never one Homebrew owns.
+- A worker installs (`mesimon_tui::host_install`: `mesimon update`'s road, channel recorded and
+  asked again, private stage dir) and then runs `<own exe> --version`. Only a binary that runs is
+  restarted onto: from a phone there is no way back from one that does not start. The `mesimon`
+  binary hands the release check to `mesimon daemon` (`hostupdate::set_releases`), since the
+  daemon crate cannot name the TUI's; a daemon given none (in-process e2e) installs nothing.
+- Proven, the daemon sets `Snapshot.restarting`, broadcasts, and 800 ms later takes the ordinary
+  `begin_shutdown`. At the end of `server::run`, after the sockets go, it drops itself and the
+  lock and `spawn_detached`s its successor, so the successor is no flock loser. A board attached to
+  it reads `restarting` and takes its own `U` road with no second `Shutdown`. A board that misses
+  it finds the successor on reconnect. A stop the session save defers is no restart, and the phone
+  says so.
+- Mesophon: the *Your terminal* row under About (`shell.js` `Terminal`): the build, a
+  *Restart* row when the file changed, and an *Install* row for a release (brew, or a daemon
+  started by hand, gets words instead). A first press asks, as forgetting a board does, and the
+  second sends. While it works the row reads *Installing…* or *Restarting your terminal…*, then
+  a toast gives the next build or the refusal.
+- `docs/USING.md` (Updating) and `docs/PROMISES.md` (where an update offer may be taken).
+
+**Refused.** A new TUI `Event` for the reload: `subscriber` writes a fixed `BoardChanged`, and an
+older board fails to parse an unknown event. The snapshot field rides the existing push and an
+older board ignores it. Copying the install into the daemon crate: the hand-in keeps one copy and
+its tests. An in-page modal for the confirmation: the second press is the page's existing pattern.
+
+**Tests.** `authorize::restarting_mesimon_is_the_persons_alone`,
+`mesophon::the_host_update_and_its_restart_speak_few_words`, `hostupdate::tests` (a binary that
+does not run, the stages), `server::mesophon::restart_tests` (who is refused, the proof, the
+stop, a deferred stop), the TUI's `a_restart_asked_from_the_phone_reloads_the_board_without_a_second_stop`,
+Mesophon's state test and the `restart` UX flow, and `board` `mesophon_restart_e2e` (a paired
+phone over the fake relay restarts a real detached daemon, which leaves a successor). The
+install itself is `release.rs`'s, with its existing tests. No e2e downloads a release.

@@ -372,6 +372,7 @@ function fixture() {
         ...(this.omitted ? { omitted: this.omitted } : {}),
         ...(this.closedColumns ? { closed_columns: this.closedColumns } : {}),
         ...(typeof this.hasCrownDocs === "boolean" ? { has_crown_docs: this.hasCrownDocs } : {}),
+        ...(this.hostUpdate ? { host_update: this.hostUpdate } : {}),
         ...(this.readOnly ? { read_only: true } : {}),
         ...(this.contentOnly ? { content_only: true } : {}),
         default_column: "TODO",
@@ -647,6 +648,18 @@ function fixture() {
               answer({ result: "delivery", status: "starting" });
               state.begin(request.ticket, id);
             }
+          }
+          // The board's `U` from the phone (T-1994): taken, restarting, then
+          // the next daemon's board names the build it runs.
+          if (request.op === "restart") {
+            (state.restarts ||= []).push(request);
+            answer({ result: "delivery", status: "restarting" });
+            state.hostUpdate = { ...state.hostUpdate, stage: "restarting" };
+            state.update();
+            setTimeout(() => {
+              state.hostUpdate = { build: "0.1.0-beta.32", restartable: true };
+              state.update();
+            }, 400);
           }
           if (request.op === "keys") {
             state.keys.push(request);
@@ -3915,6 +3928,63 @@ async function archiveFlow(browser, engineName, size, viewport) {
 // moved to another ticket with the one it leaves named, given back by the
 // toast's Undo, taken off, refused in the host's words, and an older host
 // offers nothing.
+// The computer's own mesimon from Settings (T-1994): the board's `U` onto a
+// newer file at its path, beside its update offer, asked by a first press and
+// sent by the second, then the build the next daemon runs.
+async function restartFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    window.fixture.hostUpdate = { build: "0.1.0-beta.31", rebuilt: true, release: "v0.1.0-beta.32", restartable: true };
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const shot = (name) => page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
+  const restarts = () => page.evaluate(() => fixture.restarts || []);
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
+    if (size === "desktop") await dismissBoardBackdrop(page);
+    await page.locator("#settings-mode:visible, #settings:visible").first().click();
+    const row = page.locator("#terminal-restart");
+    await row.scrollIntoViewIfNeeded();
+    assert.match(await row.textContent(), /A new mesimon is on your computer.*Running 0\.1\.0-beta\.31.*Restart/);
+    assert.match(await page.locator("#terminal-release").textContent(), /v0\.1\.0-beta\.32 is out.*Install/);
+    await page.mouse.move(0, 0);
+    await shot("restart-offered");
+    // The first press asks; Keep takes it back; nothing is sent.
+    await row.click();
+    await page.locator("#terminal-restart-yes").waitFor();
+    assert.match(await page.locator("#terminal-restart").textContent(), /Restart mesimon on your computer\?/);
+    await shot("restart-asked");
+    await page.locator("#terminal-restart-keep").click();
+    await page.locator("button#terminal-restart").waitFor();
+    assert.deepEqual(await restarts(), [], "a first press only asks");
+    // Asked again and sent: the row restarts, then names the next build.
+    await page.locator("button#terminal-restart").click();
+    await page.locator("#terminal-restart-yes").click();
+    await until(page, () => document.querySelector("#toast")?.textContent.includes("Your terminal runs 0.1.0-beta.32"));
+    assert.deepEqual(await restarts(), [{ op: "restart" }]);
+    await until(page, () => document.querySelector("#terminal-build .set-value")?.textContent.trim() === "0.1.0-beta.32");
+    assert.equal(await page.locator("#terminal-release").count(), 0, "the next daemon offers nothing more");
+    await page.mouse.move(0, 0);
+    await shot("restart-done");
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-restart-failure.png`) }).catch(() => {});
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 async function crownFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
@@ -19001,7 +19071,7 @@ const flows = {
   "chat-edge": chatEdgeFlow,
   decision: decisionFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
-  edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
+  edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow, restart: restartFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, "one-call": oneCallFlow,
 };

@@ -422,6 +422,16 @@ pub enum Request {
         ticket: String,
         on: bool,
     },
+    /// Restart mesimon on this computer (T-1994), the board's `U` from a
+    /// phone: onto the file at its own path, or with `install` first onto
+    /// that release, the one `host_update.release` offers, fetched and
+    /// checked as the board's own install is. Refused where a person started
+    /// the daemon by hand. Answered `delivery` `restarting`; what became of
+    /// it is the next board's `host_update`.
+    Restart {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        install: Option<String>,
+    },
     /// A ticket's notes (T-532): every note's row, the description first,
     /// and the description's body, which the ticket page shows.
     Notes {
@@ -755,6 +765,7 @@ impl Request {
             | Workspace { .. }
             | Archive { .. }
             | Crown { .. }
+            | Restart { .. }
             | Park { .. }
             | Start { .. }
             | Resume { .. }
@@ -1711,6 +1722,35 @@ pub fn is_hand_reason(rows: &[TranscriptRow], i: usize) -> bool {
         && is_raise_hand(step_tool(&step.text))
 }
 
+/// The computer's own mesimon as a paired browser's Settings shows it
+/// (T-1994): the build its daemon runs, what a `Restart` would run instead,
+/// and a restart under way or refused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostUpdate {
+    /// The running daemon's version.
+    pub build: String,
+    /// The file at the daemon's own path changed since it started (a
+    /// rebuild, an install, a brew upgrade): a restart runs it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rebuilt: bool,
+    /// A newer published release this computer's board offers, its tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<String>,
+    /// Homebrew installed this mesimon, so `brew upgrade mesimon` installs
+    /// the release and a `Restart` never does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub brew: bool,
+    /// The daemon takes a `Restart`: mesimon started it, not a person.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub restartable: bool,
+    /// What a `Restart` is doing: `installing` or `restarting`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// Why the last `Restart` restarted nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
 /// One of the person's other computers in a board's seat (T-1612), as the
 /// board reply lists it for a start to name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1828,6 +1868,11 @@ pub enum Reply {
         /// revoked at once. Beside `team_board`; absent where none is.
         #[serde(default, skip_serializing_if = "<[String]>::is_empty")]
         revoked_hosts: Box<[String]>,
+        /// This computer's own mesimon (T-1994), for a paired browser alone:
+        /// what runs, and what a `Restart` would run. Absent otherwise, and
+        /// from an older host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_update: Option<HostUpdate>,
     },
     TicketDetail {
         ticket: Box<Ticket>,
@@ -2365,6 +2410,45 @@ mod tests {
         assert_eq!(serde_json::to_value(&unknown).unwrap(), serde_json::json!({"reason":"killed"}));
     }
 
+    /// T-1994: the computer's own mesimon rides the board reply in a few
+    /// words, a restart names a release only when it installs one, and an
+    /// older host's board and an older page's restart still parse.
+    #[test]
+    fn the_host_update_and_its_restart_speak_few_words() {
+        let fresh = HostUpdate { build: "0.1.0-beta.31".into(), ..HostUpdate::default() };
+        assert_eq!(serde_json::to_value(&fresh).unwrap(), serde_json::json!({"build":"0.1.0-beta.31"}));
+        let offered = HostUpdate {
+            build: "0.1.0-beta.31".into(),
+            rebuilt: true,
+            release: Some("v0.1.0-beta.32".into()),
+            restartable: true,
+            stage: Some("installing".into()),
+            ..HostUpdate::default()
+        };
+        let json = serde_json::to_value(&offered).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"build":"0.1.0-beta.31","rebuilt":true,"release":"v0.1.0-beta.32",
+                "restartable":true,"stage":"installing"})
+        );
+        assert_eq!(serde_json::from_value::<HostUpdate>(json).unwrap(), offered);
+        let Reply::Board { host_update, .. } = serde_json::from_value(
+            serde_json::json!({"result":"board","title":"b","columns":[],"tickets":[]}),
+        )
+        .unwrap() else {
+            panic!("board")
+        };
+        assert!(host_update.is_none(), "an older host says nothing of its build");
+        let plain: Request = serde_json::from_value(serde_json::json!({"op":"restart"})).unwrap();
+        assert!(matches!(plain, Request::Restart { install: None }));
+        assert!(plain.is_write());
+        assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!({"op":"restart"}));
+        let install: Request =
+            serde_json::from_value(serde_json::json!({"op":"restart","install":"v0.1.0-beta.32"}))
+                .unwrap();
+        assert!(matches!(install, Request::Restart { install: Some(t) } if t == "v0.1.0-beta.32"));
+    }
+
     /// The sheet's facts ride the board reply beside what an older browser
     /// already reads, and a board without them still parses.
     #[test]
@@ -2389,6 +2473,7 @@ mod tests {
             host_device: None,
             host_name: None,
             revoked_hosts: Default::default(),
+            host_update: None,
         };
         let json = serde_json::to_value(&bare).unwrap();
         assert_eq!(

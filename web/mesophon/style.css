@@ -1570,6 +1570,16 @@ select {
   min-height: 44px;
   flex-shrink: 0;
 }
+/* The computer's restart asked once more (T-1994): its two answers. */
+.set-ask {
+  gap: 4px;
+  padding-right: 4px;
+  background: var(--s2);
+}
+.set-ask .btn {
+  min-height: 44px;
+  flex-shrink: 0;
+}
 .hops {
   margin: 0;
   padding: 0 6px;

@@ -87,6 +87,14 @@ restarts nothing: an open board offers `U`. `mesimon update --check` only asks.
 - Development builds never check. Only the binary `ci/release.sh` cuts is stamped to, so a
   `cargo build` board makes no request and can never have its binary replaced by a download.
 
+**Or from your phone.** Remote Control's Settings shows *Your terminal* under About, beside the
+page's own version. When a newer binary is on the computer (a rebuild, an install, a brew
+upgrade), its row offers *Restart*; when the board heard of a newer release, a second row offers
+*Install*, which downloads it and checks it as the menu's row does. Each asks once more before it
+sends. Either restarts the board as `U` does: your agents keep running, and a board open on the
+computer reloads by itself. mesimon first checks that the new binary starts, and restarts nothing
+if it does not. A daemon you started by hand with `mesimon daemon` restarts only there.
+
 **Installed with Homebrew?** Then `brew upgrade mesimon` updates it, and mesimon never replaces a
 binary Homebrew installed. The board still says when a newer version is out; its menu row reads
 `Upgrade to v0.1.0-alpha.5 with brew` and copies `brew upgrade mesimon` for you to run.

@@ -674,6 +674,10 @@ enum Msg {
     CodexOrphansChecked(Vec<(uuid::Uuid, Option<u64>, std::result::Result<(), String>)>),
     /// The wheel.
     Tick,
+    /// A restart a person asked for from their paired device (T-1994): the
+    /// release installed, if one was named, and the binary proven to run, or
+    /// why not.
+    HostRestartReady(Result<(), String>),
     /// A provisioning thread finished (M4): the binding, or the failing
     /// stage, and how long it took — the number the journal keeps (T-368).
     Provisioned(
@@ -852,6 +856,8 @@ pub struct Daemon {
     /// Set only when `spawn_detached` started us. A human's foreground
     /// `mesimon daemon --repo` is never restarted under them.
     detached: bool,
+    /// A restart the person asked for from their paired device (T-1994).
+    host_restart: crate::hostupdate::Restart,
     /// A state file we could not read (or that a newer mesimon wrote) is
     /// still on disk. Writing over it would destroy the only copy, so these
     /// bar the corresponding save. Enforced at the `persist_*` chokepoints.
@@ -2206,6 +2212,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::StatusWritten(..) => "status written".into(),
             Msg::SessionsSaved(_) => "sessions saved".into(),
             Msg::Tick => "tick".into(),
+            Msg::HostRestartReady(_) => "restart prepared".into(),
             Msg::ModHook(f) => format!("mod frame {}", f.event).into(),
             Msg::RoadProbed(_) => "claude road probed".into(),
             Msg::CodexSnapshots(_) => "Codex observations".into(),
@@ -2294,6 +2301,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.begin_shutdown("SIGTERM");
             }
             Msg::Tick => d.on_tick(),
+            Msg::HostRestartReady(outcome) => d.host_restart_ready(outcome),
             Msg::Hook { frame, agy_automatic } => d.on_observed_hook(frame, agy_automatic),
             Msg::ModHook(frame) => d.on_mod_hook(frame),
             Msg::RoadProbed(probe) => d.on_road_probed(probe),
@@ -2528,7 +2536,19 @@ pub fn run(paths: Paths) -> Result<()> {
     let _ = std::fs::remove_file(d.paths.orch_sock());
     let _ = std::fs::remove_file(d.paths.hook_sock());
     let took = d.stop_started.map_or(0, |t| t.elapsed().as_millis());
-    d.journal.line(&format!("stopped ∙ shutdown took {took} ms"));
+    let respawn = d.host_restart.respawn.then(|| d.paths.repo_root.clone());
+    if respawn.is_some() {
+        d.journal.line(&format!("stopped to restart ∙ shutdown took {took} ms"));
+    } else {
+        d.journal.line(&format!("stopped ∙ shutdown took {took} ms"));
+    }
+    // The successor (T-1994) starts once nothing of this daemon holds the
+    // lock or a socket, or it would lose the flock and exit at once.
+    if let Some(root) = respawn {
+        drop(d);
+        drop(lock);
+        crate::hostupdate::respawn(&root);
+    }
     cost_flush
 }
 
@@ -2692,6 +2712,7 @@ impl Daemon {
             own_exe,
             started_at,
             detached: std::env::var_os("MESIMON_DETACHED").is_some(),
+            host_restart: Default::default(),
             columns_barred,
             sessions_barred,
             worktrees_barred,
@@ -5350,6 +5371,7 @@ impl Daemon {
         self.ticks += 1;
         self.team_tick();
         self.control_tick();
+        self.host_restart_tick();
         // Every stage is timed and the slowest remembered (`stage!`).
         if self.ticks.is_multiple_of(4) {
             stage!(self, "expire_grace", self.expire_grace());
@@ -16701,6 +16723,7 @@ impl Daemon {
             links: self.links_view(),
             board_touches: self.recent_board_touches(),
             crown_docs: self.crown_docs.metas(),
+            restarting: self.host_restart.due.is_some() || self.host_restart.respawn,
             machine_tiers: self.machine_tiers.value.clone(),
             usage: self.usage.view(),
             prs,

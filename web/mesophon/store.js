@@ -49,6 +49,8 @@ function operationFor(holder, signature) {
   }
   return holder.operation;
 }
+// How long a restart's press waits for its terminal's answer (T-1994).
+const RESTART_ANSWER_MS = 30000;
 const innerOperation = ["answer_decision", "answer_hand", "reply_hand", "apply_proposal", "reject_proposal", "undo_proposal"];
 const decided = (reply, body) => reply.result === "hand_decision" &&
   reply.hand === (body.hand ?? body.input?.id) && reply.operation === body.operation;
@@ -720,6 +722,7 @@ export class Store {
     if (this.settingsOpen === open) return;
     this.settingsOpen = open;
     this.settingsPage = "";
+    this.restartArmed = undefined;
     this.sheetOpen = false;
     this.boardMenuOpen = false;
     this.emit();
@@ -5266,6 +5269,7 @@ export class Store {
       }
       this.board.update({ ...reply, tickets: this.edits.wear(here, reply.tickets) }, { at });
       for (const ticket of this.board.tickets) this.sessions.observe(here, ticket);
+      this.noticeRestart();
       this.noticeHands(here);
       this.notePickups(reply.tickets);
       this.startLanded(reply.tickets);
@@ -6154,6 +6158,60 @@ export class Store {
       const build = JSON.parse(localStorage.getItem(BUILD_KEPT) || "null");
       if (typeof build?.sha === "string") this.build = { ...build, kept: true };
     } catch {}
+  }
+  // The computer's own mesimon from here (T-1994): the board's `U`
+  // ("restart") or its update offer ("install"), from a row under About.
+  // The first press asks, the second sends, as forgetting a board does.
+  armRestart(kind) {
+    this.restartArmed = kind;
+    this.emit();
+  }
+  restartHost(kind) {
+    const host = this.board?.hostUpdate;
+    this.restartArmed = undefined;
+    if (!host || !this.live || this.restartAsked) return this.emit();
+    const install = kind === "install" && host.release;
+    const body = { op: "restart", ...(install ? { install: host.release } : {}) };
+    const asked = (this.restartAsked = { from: host.build, taken: false });
+    const sent = this.write(this.connection, body, (reply) => {
+      if (this.restartAsked !== asked) return;
+      if (reply.result === "rejected") {
+        this.restartAsked = undefined;
+        this.say(`Not restarted: ${reply.message}`);
+      } else if (reply.result === "delivery") asked.taken = true;
+      this.emit();
+    }, {});
+    if (sent === undefined) {
+      this.restartAsked = undefined;
+      this.say("Not sent: your terminal is out of reach.");
+    }
+    // A press its terminal never answered is no restart under way.
+    else
+      setTimeout(() => {
+        if (this.restartAsked !== asked || asked.taken) return;
+        this.restartAsked = undefined;
+        this.say("No answer from your terminal: nothing restarted");
+        this.emit();
+      }, RESTART_ANSWER_MS);
+    this.emit();
+  }
+  // What became of the restart this page asked for, said once: a refusal
+  // in the board's words, or the build the next daemon runs. Once the old
+  // one took the press, a live board with nothing under way and nothing
+  // refused is the next one's.
+  noticeRestart() {
+    const asked = this.restartAsked;
+    const host = this.board?.hostUpdate;
+    if (!asked || !host) return;
+    // A refusal counts once the press was taken: one still on screen from
+    // before it is the last restart's.
+    if (host.failed && asked.taken) {
+      this.restartAsked = undefined;
+      this.say(`Not restarted: ${host.failed}`);
+    } else if (!host.stage && (asked.taken || host.build !== asked.from)) {
+      this.restartAsked = undefined;
+      this.say(`Your terminal runs ${host.build}`, "two");
+    }
   }
   // The newer build, loaded on the person's press in Settings.
   loadNewer() {

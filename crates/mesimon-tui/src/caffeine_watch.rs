@@ -357,6 +357,7 @@ mod tests {
             automation: Default::default(),
             links: Vec::new(),
             crown_docs: Vec::new(),
+            restarting: false,
             board_touches: Vec::new(),
             claude_md: Default::default(),
             claude_default_mode: None,

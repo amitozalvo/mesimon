@@ -21,6 +21,7 @@ pub mod git;
 pub mod gitstatus;
 pub mod hook_settings;
 pub mod ingest;
+pub mod hostupdate;
 pub mod journal;
 pub mod modroad;
 pub mod movegate;

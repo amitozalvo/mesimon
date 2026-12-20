@@ -24,8 +24,8 @@ Two more, each only when you ask for it:
   in the push / pull view (`v` on the board, then `tab`). That fetch never
   writes `FETCH_HEAD`, never runs `gc`, and never touches your branches.
 - **mesimon's own binary**, and the `mesimon-tmux` beside it where one exists, if you take an
-  update offer. The download is checked against its published checksum first and refused
-  without one.
+  update offer, on the board, from a shell or from your paired phone. The download is checked
+  against its published checksum first and refused without one.
 
 Never your shell rc, your git config, your `~/.claude/`, `~/.codex/` or `~/.gemini/`
 configuration, or your tmux config. An agy session gets a per-session folder in mesimon's state

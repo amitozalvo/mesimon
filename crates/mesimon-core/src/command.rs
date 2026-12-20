@@ -2716,6 +2716,12 @@ pub enum Response {
         /// board, T-1515). Absent from an older daemon parses as none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         crown_docs: Vec<CrownDocMeta>,
+        /// This daemon is stopping to restart on the binary at its path, as
+        /// a person asked from their paired device (T-1994): a board on it
+        /// takes its own `U` road, without asking the daemon to stop again.
+        /// Absent from an older daemon parses as false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        restarting: bool,
     },
     /// SpawnSession on a worktree ticket that is not provisioned yet: the
     /// worktree is being created off-thread; a BoardChanged follows when the
