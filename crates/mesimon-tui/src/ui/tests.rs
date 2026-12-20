@@ -6821,6 +6821,38 @@ fn golden_train_manual_120() {
 }
 
 #[test]
+fn train_manual_hold_shows_when_the_turn_delivers_into_reach() {
+    let mut app = train_manual_app(TrainReach::Merge);
+    let ticket = ulid_n(5);
+    let board = app.board_mut();
+    let held = board.ticket_mut(ticket).unwrap();
+    held.manual_merge = true;
+    held.column = "in progress".into();
+    held.order = "0".into();
+    board.column_mut("in progress").unwrap().settings.on_done = Some("review".into());
+    app.cursor_col = 1;
+
+    for (state, visible) in [
+        (SessionState::Running, true),
+        (SessionState::Idle { stop_reason: StopReason::EndTurn }, false),
+        (SessionState::Sleeping, false),
+    ] {
+        let sessions = &mut app.board_mut().sessions;
+        sessions.iter_mut().find(|s| s.ticket == ticket).unwrap().state = state.clone();
+        for screen in [Screen::Board, Screen::Ticket { ticket, rail_idx: 0 }] {
+            app.screen = screen;
+            let lines = render(&app, 120, 30);
+            assert_eq!(
+                lines.iter().any(|l| l.contains("auto-merge ∙ off")),
+                visible,
+                "{state:?}\n{}",
+                lines.join("\n")
+            );
+        }
+    }
+}
+
+#[test]
 fn golden_train_manual_merged_120() {
     let mut app = held_without_train(TrainReach::Off);
     // Merged (T-956): the branch is in, so nothing is owed to the train. Still

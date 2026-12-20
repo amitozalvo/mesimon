@@ -10784,7 +10784,7 @@ impl App {
     /// after T-3 +1`, `auto-merge ∙ blocked`. Names the first ticket still
     /// working and counts the rest, so the row stays one row. A ticket taken
     /// off the train (T-227) says `auto-merge ∙ off` only where the armed
-    /// train reaches its column.
+    /// train reaches it now or when its turn ends.
     pub(crate) fn pending_row(&self, ticket: ulid::Ulid) -> Option<String> {
         self.owed_words(ticket, false, false, true)
     }
@@ -10966,11 +10966,20 @@ impl App {
             if wt.merged {
                 return Some("next commits ∙ held".to_string());
             }
-            // Like the header, follow the daemon's armed state. A hold
-            // stops rebase asks too, so only Off is beyond the train.
-            let reach = self.board.column(&held.column)?.settings.train;
-            return (self.automation.merge_train && reach != mesimon_core::board::TrainReach::Off)
-                .then(|| "auto-merge ∙ off".to_string());
+            if !self.automation.merge_train {
+                return None;
+            }
+            // A hold stops rebase asks too. Outside the train's reach,
+            // also check where the agent's turn ends, as train::plan does.
+            use mesimon_core::board::TrainReach;
+            let mut reach = self.board.column(&held.column)?.settings.train;
+            if reach == TrainReach::Off {
+                let agent = self.board.live_agent(ticket)?;
+                let dest =
+                    mesimon_core::automove::delivers_in(&self.board, &held.column, &agent.state);
+                reach = self.board.column(dest)?.settings.train;
+            }
+            return (reach != TrainReach::Off).then(|| "auto-merge ∙ off".to_string());
         };
         let own = self.board.ticket(ticket).map(|t| t.short_key.as_str()).unwrap_or("");
         let others = p.waits_on.iter().any(|k| k != own);

@@ -67114,9 +67114,14 @@ queues a new launch tied to the stopped agent's ID through provisioning.
 T-227's persisted hold survives switching the merge train off. Showing
 `auto-merge ∙ off` for the hold alone made it impossible to tell whether
 the board had a train. The card and ticket page now follow the daemon's
-armed state, as the board header does, and the ticket's current column.
-`TrainReach::Off` hides the row. Rebase-only columns still show it because
-the hold also stops rebase asks (`train::lane`, `train_could_take`).
+armed state, as the board header does. Rebase-only columns still show
+the row because the hold also stops rebase asks.
+
+Checking only the current column hid a hold during a turn that would
+deliver from IN PROGRESS (off) to REVIEW (auto-merge). When the current
+column is out of reach, the row also checks where the turn ends through
+`automove::delivers_in`, as the train does. An idle or sleeping agent
+has no such move coming.
 
 The hold still clears with `t`. A merged branch still says
 `next commits ∙ held` even with the train off (T-1577). Mesophon draws
