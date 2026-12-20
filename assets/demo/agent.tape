@@ -34,10 +34,10 @@ Show
 Sleep 2s
 
 # Enter on a working agent's card steps into the agent itself, full
-# screen: claude at work, or the stand-in under the rule that says what
-# it is.
+# screen: claude at work, or the stand-in, which draws its pane the same
+# way.
 Enter
-Wait+Screen@10s /esc to interrupt|stand-in/
+Wait+Screen@10s /esc to interrupt/
 Sleep 1s
 
 # Typed the ordinary way. A busy claude queues it and takes it up at its

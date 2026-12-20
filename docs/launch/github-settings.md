@@ -61,7 +61,8 @@ both agents on it are the same kind.
 The ticket page clip, `assets/demo/crown-page.gif`, was recorded on 2026-12-20 too: the crown's
 own page, with a question under NEEDS YOU, two agents the crown started waking it in turn (the
 corner's count, the bolt to the mascot, the crown's short turn), and the question answered by
-picking a choice. The README's tour shows it under **The ticket page**, and
+picking a choice. The crown works in the repository's own checkout, with no branch of its own,
+and its workers in worktrees. The README's tour shows it under **The ticket page**, and
 `assets/demo/agent.gif` moved to its own item, **The agent's own terminal**.
 
 | # | Picture | Used in | What it must show | In its place today |

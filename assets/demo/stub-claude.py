@@ -6,7 +6,9 @@ exactly the argv it gives claude (`--settings`, `--mcp-config`,
 `--session-id`, ...) and pastes the prompt into its pane the same way. It
 answers through the same two roads a real session does: the hook commands
 named in its settings file, and the `mesimon mcp` tool shim named in its MCP
-config. Nothing on the board is faked -- only the model is.
+config. Nothing on the board is faked -- only the model is. Its pane is
+drawn the way Claude Code draws its own (`Pane`), since the ticket page
+shows an agent's screen as the agent drew it.
 
 What it does is keyed off the ticket title in its first prompt (seed.py):
 the demo ticket works, raises its hand with a question, takes the answer,
@@ -29,6 +31,7 @@ import signal
 import subprocess
 import sys
 import termios
+import textwrap
 import time
 import traceback
 import tty
@@ -81,17 +84,41 @@ TRANSCRIPT = os.path.join(HOME, "projects", SLUG, f"{SESSION}.jsonl")
 ESCAPE = re.compile(rb"\x1b(\[[0-9;:?<>=]*[@-~]|[^\[])")
 
 
+# Claude Code's inks, as its pane holds them (read off a session's own
+# screen with `tmux capture-pane -e`, 2026-12-20).
+GREY = "\x1b[38;5;248m"
+RULE_INK = "\x1b[38;5;244m"
+WHITE = "\x1b[38;5;231m"
+GREEN = "\x1b[38;5;114m"
+INK = "\x1b[39m"
+# The row of a prompt the person sent: its words on a lighter ground.
+SENT = "\x1b[48;5;237m"
+# claude's mark on macOS. The ticket page knows a row it already shows in the
+# conversation by it, and leaves that row out of the agent's screen.
+BULLET = "⏺"
+SPINNER = "✢✳✶✻✽"
+VERBS = ["Cultivating", "Pondering", "Brewing", "Simmering", "Percolating"]
+
+
+def wrapped(words, cols, lead, rest="  "):
+    """`words` as Claude Code lays text out: wrapped to the pane, `lead`
+    before the first row and two cells before every other."""
+    rows = []
+    for line in words.split("\n"):
+        rows += textwrap.wrap(line, max(cols - 2, 8)) or [""]
+    return [(lead if n == 0 else rest) + row for n, row in enumerate(rows)]
+
+
 class Pane:
-    """The pane as a terminal agent keeps it: output scrolls, and under it a
-    prompt line takes what is typed or pasted. Enter submits a non-empty
-    prompt. The line over the box says what this is, so a recording that
-    steps into the pane never passes the stub off as claude.
+    """The pane as Claude Code keeps it: the conversation scrolls, and at
+    its foot sit the status row of a running turn, the composer (a rule, the
+    `❯` row, a rule) and the footer's mode row. Typed or pasted words go
+    onto the `❯` row, and Enter submits a non-empty prompt.
 
-    The box is drawn the way the daemon reads Claude Code's composer
-    (daemon/src/agents/claude/composer.rs): a rule, the `❯ ` row, a rule. A
-    launch's words go only into a composer it has seen (T-570, T-987)."""
-
-    RULE = " demo stand-in for claude · scripted, no model "
+    The box is the one the daemon reads (daemon/src/agents/claude/
+    composer.rs): a launch's words go only into a composer it has seen
+    (T-570, T-987). The ticket page shows these rows as they are drawn
+    here, so they are drawn as claude draws them, inks included."""
 
     def __init__(self):
         # TCSANOW, not setraw's default flush: the daemon types the title
@@ -101,8 +128,13 @@ class Pane:
         self.write("\x1b[H\x1b[2J\x1b[?2004h")
         self.buf = b""
         self.line = b""
-        self.drawn = False
-        # A resize (the board attaching at its own size) redraws the prompt
+        # Rows of the foot above the cursor's, or None before it is drawn.
+        self.above = None
+        # When the running turn began, or None between turns.
+        self.busy = None
+        self.verb = VERBS[0]
+        self.turns = 0
+        # A resize (the board attaching at its own size) redraws the foot
         # at the new width; the handler only wakes `wait`, which draws.
         self.winch, w = os.pipe()
         os.set_blocking(self.winch, False)
@@ -116,29 +148,58 @@ class Pane:
         sys.stdout.write(s)
         sys.stdout.flush()
 
-    def prompt(self):
-        cols = os.get_terminal_size(1).columns
-        label = ("──" + self.RULE).ljust(cols - 1, "─")[: cols - 1]
-        rule = "─" * (cols - 1)
-        typed = self.line.decode(errors="replace").replace("\n", " ")
-        return (f"\x1b[2m{label}\r\n{rule}\x1b[0m\r\n"
-                f"\x1b[1m❯\x1b[0m {typed[: cols - 3]}\r\n\x1b[2m{rule}\x1b[0m")
+    @staticmethod
+    def cols():
+        return os.get_terminal_size(1).columns
+
+    def turn(self, running):
+        """A turn begins or ends: the status row comes and goes with it."""
+        if running and self.busy is None:
+            self.busy = time.monotonic()
+            self.verb = VERBS[self.turns % len(VERBS)]
+            self.turns += 1
+        elif not running:
+            self.busy = None
+        self.redraw()
+
+    def foot(self):
+        """The foot's rows, and the typed words' width on the `❯` row."""
+        cols = self.cols()
+        rows = [""]
+        if self.busy is not None:
+            spent = time.monotonic() - self.busy
+            glyph = SPINNER[int(spent * 4) % len(SPINNER)]
+            # The count shows once a second has gone, as claude's does.
+            count = f" {GREY}({int(spent)}s · ↓ {int(spent * 64)} tokens)" if spent >= 1 else ""
+            rows += [f"\x1b[38;5;174m{glyph} \x1b[38;5;216m{self.verb}…\x1b[38;5;180m{count}{INK}",
+                     ""]
+        rule = f"{RULE_INK}{'─' * cols}{INK}"
+        typed = self.line.decode(errors="replace").replace("\n", " ")[: cols - 3]
+        mode = f"  \x1b[38;5;220m⏵⏵ auto mode on{INK} {GREY}(shift+tab to cycle)"
+        if self.busy is not None:
+            mode += " · esc to interrupt"
+        rows += [rule, f"{GREY}❯\xa0{INK}{typed}", rule, mode + INK]
+        return rows, len(typed)
 
     def erase(self):
-        """Take the box off the screen, cursor at its first row; its four
-        rows are the last ones written."""
-        if self.drawn:
-            self.write("\r\x1b[3A\x1b[J")
+        """Take the foot off the screen, cursor at its first row. The
+        cursor rests on the `❯` row, as claude's does."""
+        if self.above is not None:
+            self.write(f"\r\x1b[{self.above}A\x1b[J")
+
+    def draw(self):
+        rows, typed = self.foot()
+        self.write("\r\n".join(rows) + f"\x1b[2A\r\x1b[{2 + typed}C")
+        self.above = len(rows) - 3
 
     def say(self, text=""):
         self.erase()
-        self.write(text.replace("\n", "\r\n") + "\r\n" + self.prompt())
-        self.drawn = True
+        self.write(text.replace("\n", "\r\n") + "\r\n")
+        self.draw()
 
     def redraw(self):
         self.erase()
-        self.write(self.prompt())
-        self.drawn = True
+        self.draw()
 
     def wait(self, seconds=None):
         """Take keys for `seconds`, or until a prompt is submitted with no
@@ -151,7 +212,11 @@ class Pane:
             left = None if deadline is None else deadline - time.monotonic()
             if left is not None and left <= 0:
                 return None
-            ready, _, _ = select.select([0, self.winch], [], [], left)
+            # The status row's glyph and seconds move while a turn runs.
+            tick = left if self.busy is None else min(0.25, left or 0.25)
+            ready, _, _ = select.select([0, self.winch], [], [], tick)
+            if not ready and self.busy is not None:
+                self.redraw()
             if self.winch in ready:
                 while True:
                     try:
@@ -213,6 +278,8 @@ def say(text=""):
 
 def hook(event, reason=None, **body):
     """Run the observer entry the settings file names for `event`."""
+    if event == "Stop":
+        PANE.turn(False)
     for entry in SETTINGS["hooks"].get(event, []):
         h = entry["hooks"][0]
         if h["args"][0] != "hook":
@@ -262,7 +329,8 @@ def tool(name, description, until=None, result="ok", **tool_input):
     use_id = f"toolu_{uuid.uuid4().hex[:24]}"
     record("assistant", [{"type": "tool_use", "id": use_id, "name": name,
                           "input": {"description": description, **tool_input}}])
-    say(f"  \x1b[1m{name}\x1b[0m  {description}")
+    shown, summary = tool_rows(name, description, result, tool_input)
+    say("\n" + "\n".join(wrapped(shown, PANE.cols(), f"{GREEN}{BULLET}{INK} ")))
     if until is None:
         asked = PANE.wait(1.2)
     else:
@@ -272,19 +340,76 @@ def tool(name, description, until=None, result="ok", **tool_input):
             asked = PANE.wait(0.25)
     record("user", [{"type": "tool_result", "tool_use_id": use_id, "content": result}])
     hook("PostToolUse", tool_name=name, tool_input=tool_input, tool_use_id=use_id)
+    say(f"  {GREY}⎿ \xa0{summary}{INK}")
     return asked
+
+
+# What a step scripted with no input of its own reads, edits or runs: the
+# pane shows a call by its input, as claude does, not by its description.
+STEP_INPUT = {
+    "Read server.py": {"file_path": "server.py"},
+    "Read store.py": {"file_path": "store.py"},
+    "Read the code": {"file_path": "store.py"},
+    "Read the open tickets": {"file_path": "docs/roadmap.md"},
+    "Check the release checklist": {"file_path": "docs/release.md"},
+    "Add the limiter": {"file_path": "limiter.py"},
+    "Tune the burst": {"file_path": "limiter.py"},
+    "Log each 429": {"file_path": "server.py"},
+    "Add last_clicked": {"file_path": "store.py"},
+    "Add the sweep": {"file_path": "store.py"},
+    "Make the change": {"file_path": "store.py"},
+    "Cover --json in the tests": {"file_path": "test_stats.py"},
+    "Cover a chosen slug in the tests": {"file_path": "test_store.py"},
+    "Run the tests": {"command": "python3 -m pytest -q"},
+    "Run the stats tests": {"command": "python3 -m pytest -q"},
+}
+
+
+def tool_rows(name, description, result, tool_input):
+    """A tool call's head row and its result row, as claude words them:
+    `Read(store.py)` over `Read 31 lines`, an edit as `Update(…)`, a shell
+    line as `Bash(…)` over the first line it printed."""
+    tool_input = tool_input or STEP_INPUT.get(description, {})
+    path = tool_input.get("file_path")
+    file = os.path.relpath(os.path.join(CWD, path), CWD) if path else None
+    bold = lambda word: f"\x1b[1m{word}\x1b[22m"
+    if name == "Read" and file:
+        try:
+            with open(os.path.join(CWD, path)) as f:
+                lines = sum(1 for _ in f)
+        except OSError:
+            lines = 31
+        return f"{bold('Read')}({file})", f"Read {lines} lines"
+    if name in ("Edit", "Write") and file:
+        return f"{bold('Update')}({file})", f"Updated {file} with 6 additions and 1 removal"
+    if name == "Grep":
+        return f"{bold('Search')}(pattern: \"{tool_input.get('pattern', '')}\")", "Found 1 file"
+    command = tool_input.get("command", description)
+    if result.strip() not in ("", "ok"):
+        said = result.strip().splitlines()[0]
+    elif "pytest" in command:
+        said = "7 passed in 0.31s"
+    elif command.startswith("git commit"):
+        said = "1 file changed, 6 insertions(+), 1 deletion(-)"
+    else:
+        said = "(No output)"
+    return f"{bold(name)}({command})", said
 
 
 def text(words, last=False):
     extra = {"stop_reason": "end_turn"} if last else {}
     record("assistant", [{"type": "text", "text": words}], **extra)
-    say(f"  {words}")
+    say("\n" + "\n".join(wrapped(words, PANE.cols(), f"{WHITE}{BULLET} {INK}")))
 
 
 def submitted(words):
     record("user", words)
     hook("UserPromptSubmit", prompt=words)
-    say(f"\x1b[1m>\x1b[0m {words.splitlines()[0]}")
+    cols = PANE.cols()
+    rows = [f"{SENT}{GREY}{row[:2]}{WHITE}{row[2:].ljust(cols - 2)}\x1b[0m"
+            for row in wrapped(words, cols, "❯ ")]
+    say("\n" + "\n".join(rows))
+    PANE.turn(True)
 
 
 class Board:
@@ -661,13 +786,13 @@ def release(first):
     for title in (HEALTH, CHANGES):
         crown_tool(board, "start_agent", f"Start an agent on {keys[title]} ({title})",
                    key=keys[title], seen=seen(board, keys[title]), workspace="worktree")
-    text(f"Started {keys[HEALTH]} and {keys[CHANGES]}. One thing is yours: "
-         f"{RELEASE_ASK[0].lower()}{RELEASE_ASK[1:]}", last=True)
     crown_tool(board, "raise_hand", "Ask the person about the tag", reason=RELEASE_ASK,
                ask={"kind": "decision",
                     "why": "Both branches are small and tested. A tag starts the release build.",
                     "options": ["Tag it once both are merged", "Wait for me"],
                     "recommend": "Tag it once both are merged"})
+    text(f"Started {keys[HEALTH]} and {keys[CHANGES]}. One thing is yours: "
+         f"{RELEASE_ASK[0].lower()}{RELEASE_ASK[1:]}", last=True)
     hook("Stop", stop_hook_active=False)
     heard(board, {
         "person chose": ("Will do: 1.0 gets its tag once both branches are merged.", None),
@@ -777,10 +902,19 @@ def crown_tool(board, tool, doing, /, **arguments):
     use_id = f"toolu_{uuid.uuid4().hex[:24]}"
     record("assistant", [{"type": "tool_use", "id": use_id, "name": f"mcp__mesimon__{tool}",
                           "input": arguments}])
-    say(f"  \x1b[1m{tool}\x1b[0m  {doing}")
+    said = ", ".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in arguments.items())
+    head = f"\x1b[1mmesimon - {tool} (MCP)\x1b[22m({said})"
+    say("\n" + "\n".join(wrapped(head, PANE.cols(), f"{GREEN}{BULLET}{INK} ")[:3]))
     answer = board.call(tool, **arguments)
     record("user", [{"type": "tool_result", "tool_use_id": use_id,
                      "content": json.dumps(answer)}])
+    # The answer as claude shows a tool's: its first rows, and how many more.
+    told = (answer if isinstance(answer, str) else json.dumps(answer, indent=2)).splitlines()
+    rows = [f"  {GREY}⎿ \xa0{told[0][: PANE.cols() - 8]}"]
+    rows += [f"     {row[: PANE.cols() - 8]}" for row in told[1:3]]
+    if len(told) > 3:
+        rows.append(f"     … +{len(told) - 3} lines")
+    say("\n".join(rows) + INK)
     PANE.wait(1.2)
     return answer
 
@@ -870,10 +1004,10 @@ def write_json_flag(expired):
 
 def main():
     global PANE
-    # A pane title, as claude sets one: the board's startup probe reads a
-    # titleless pane that stays quiet as a stuck startup dialog. The board
-    # shows it as the session's name, so it says what this is.
-    sys.stdout.write("\x1b]0;demo stand-in\x07")
+    # A pane title, the one claude sets: the board's startup probe reads a
+    # titleless pane that stays quiet as a stuck startup dialog, and the
+    # board shows the title as the session's name.
+    sys.stdout.write("\x1b]0;✳ Claude Code\x07")
     # Raw before SessionStart: the daemon pastes the prompt on that edge,
     # and a pane still in cooked mode would echo it onto the screen.
     PANE = Pane()

@@ -184,7 +184,8 @@ PR_URL = "https://github.com/demo/shortlink/pull/{}"
 # crown-page.tape: the crown's own ticket page. The crown ("Release 1.0")
 # is crowned and started before the take: its first turn starts a worker on
 # each of the two tickets left for 1.0 and raises a hand for the person, a
-# decision with two choices, so its card is lit when the take opens. The
+# decision with two choices, so its card is lit when the take opens. It
+# works in the shared checkout (`IN_CHECKOUT`), with no branch of its own. The
 # workers work during the take (stub-claude.py, `go`), and each one's
 # finished turn wakes the crown while its page is open.
 PAGE_CROWN = "Release 1.0"
@@ -210,6 +211,10 @@ BOARDS = {"demo": DEMO_BOARD, "agent": TICKETS, "search": SEARCH,
           "prs": PRS_BOARD, "crown-page": CROWN_PAGE_BOARD}
 # The ticket whose agent is already at work, where it is not BUSY.
 AT_WORK = {"reddit": CROWN, "prs": PRS_CROWN, "crown-page": PAGE_CROWN}
+# The crown-page take's crown coordinates from the repository's own
+# checkout, on `main`, as a crown does; its workers get worktrees.
+SHARED = "shared_checkout"
+IN_CHECKOUT = {("crown-page", PAGE_CROWN)}
 # The takes whose crown is crowned before the take, and the two tickets its
 # first turn starts a worker on.
 CROWNED = {"prs": ("Rate limiting", "Fix slash 404"),
@@ -290,7 +295,7 @@ def board(repo, tape="demo", start=True):
         # Only TODO takes a new ticket (T-764); a card further on is filed
         # there and moved.
         made = w.ask({"cmd": "create_ticket", "column": "TODO", "title": title,
-                      "workspace": "worktree"})
+                      "workspace": SHARED if (tape, title) in IN_CHECKOUT else "worktree"})
         ids[title] = made["id"]
         # An agent may not undo a move made in the last minute
         # (daemon/src/movegate.rs): an IN PROGRESS card comes by way of

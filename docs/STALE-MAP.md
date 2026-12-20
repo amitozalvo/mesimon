@@ -67843,3 +67843,36 @@ the native claude code / codex / agy..."
 - Left as it is: the page's live screen shows the stand-in's own line, `demo stand-in for
   claude · scripted, no model`, at the foot of the conversation. It is what the scripted agent
   draws so that no take passes it off as claude.
+
+## The crown-page clip: a crown on the shared checkout, and a stand-in drawn as Claude Code (T-1969, 2026-12-20)
+
+The person on the first take: "that crown is in a worktree. not good", and on the stand-in's
+own line: "remove the line … try to mimick exactly how it would look with a real claude code
+agent".
+
+- **`assets/demo/crown-page.gif`** re-recorded (1188×590, 22.9 s, 666 KB). The crown's ticket
+  is seeded with `workspace: shared_checkout` (`seed.py`, `IN_CHECKOUT`); its two workers keep
+  their worktrees. The page's header has no branch line and the crown's card no worktree mark.
+- **The stand-in draws its pane as Claude Code does** (`stub-claude.py`, `Pane`). Title
+  `✳ Claude Code`; a sent prompt on a grey row; `⏺` before a message, and before a tool call
+  worded by its input (`Read(store.py)`, `Update(…)`, `Bash(…)`) with a `⎿` result row; a
+  status row while a turn runs (glyph, verb, seconds, tokens); the composer between two dim
+  rules; `⏵⏵ auto mode on (shift+tab to cycle)` under it, with `· esc to interrupt` while
+  busy. Inks and spacing were read off a Claude Code session's pane with `tmux capture-pane
+  -e`. The `demo stand-in for claude · scripted, no model` line and the `demo stand-in` pane
+  title are gone. This supersedes "Left as it is" in the block above.
+- **`⏺`, not `●`.** With `●` the page's live window repeated the crown's last message under
+  the conversation: the page drops a pane row it already shows only when it knows the row as
+  claude's (`said.holds`), and it knows it by claude's own mark.
+- **Recordings only.** No product file changed; what the product shows about a session is
+  untouched. `agent.gif` stays real Claude Code and was not re-shot: a clip of the agent's own
+  terminal is not recorded on the stand-in. `agent.tape`'s wait lost its `|stand-in` half,
+  since both now show `esc to interrupt`.
+- **Refuted:** a turn-duration row after a turn (`✻ Worked for 12s`) was left out. Claude Code
+  shows it only after longer turns, and the takes' turns are a second or two.
+- Run with the changed stand-in: the crown-page take (the committed clip), the hero take and
+  the `agent` tape as rehearsals (both record; their committed clips are the earlier takes).
+  The `crown`, `prs`, `search`, `ticket-page` and `reddit` tapes were not run again; none
+  waits on the stand-in's pane.
+- **Still showing the old name:** `assets/demo/ticket-page.gif` (in `docs/USING.md`) has
+  `demo stand-in` on its session row. It was not asked for and was not re-recorded.

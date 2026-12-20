@@ -92,8 +92,12 @@ What each file does:
   and a `raise_hand` with a decision's choices in the crown-page clip). It writes
   a transcript, and the ticket page's preview reads it. Its pane has a prompt line that takes
   typed text, drawn the way the daemon reads Claude Code's composer (a rule, `❯ `, a rule),
-  since a launch's words go only into a composer the daemon has seen; a line over it says it
-  is a stand-in. A pasted line break stays one in the prompt, as in claude's composer: the
+  since a launch's words go only into a composer the daemon has seen. The rest of the pane
+  is drawn as Claude Code draws its own, read off a session's screen (2026-12-20): the pane
+  title, the grey row of a prompt you sent, `⏺` before a message and before a tool call with
+  its `⎿` result under it, the status row of a running turn, and the mode row under the
+  box. The ticket page shows an agent's screen as the agent drew it, so a take's page looks
+  as it does with claude. A pasted line break stays one in the prompt, as in claude's composer: the
   board knows a hand's answer arrived by reading its lines back from the transcript.
   Only the model is scripted, and what it
   does is keyed off its ticket's title. A crown that has ended its turn takes each wake the
@@ -163,7 +167,8 @@ What each file does:
 
 ## The agent clip is the real claude
 
-`agent.gif` shows real Claude Code. The other clips keep the stand-in, because they depend
+`agent.gif` shows real Claude Code: a clip of an agent's own terminal is not recorded on the
+stand-in, however its pane is drawn. The other clips keep the stand-in, because they depend
 on its timing: the demo's raised hand, the crown's tool calls, the note on the ticket page, the
 crown page's wakes, the
 Reddit clips' beats and the forge's clock.
