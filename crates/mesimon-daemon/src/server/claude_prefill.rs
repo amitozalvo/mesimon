@@ -99,7 +99,12 @@ impl Daemon {
         let mut why = BOX_NOT_READY;
         let mut failed = false;
         if status != Composer::Absent && now <= deadline {
-            if owed.is_some() && self.clients_at_pane(&sid) == PaneClients::Here {
+            // T-857: a sampled draft needs no live tmux reads. Only an
+            // exact title after handover could be ours to adopt.
+            let can_adopt = !local && sample.is_some_and(|s| composer::holds_only(s, &title));
+            if status == Composer::Holding && !can_adopt {
+                why = COMPOSER_NOT_OURS;
+            } else if owed.is_some() && self.clients_at_pane(&sid) == PaneClients::Here {
                 why = A_PERSON_ATTACHED;
             } else if let Ok(screen) = self.backend.capture_input_screen(&sid) {
                 let current = composer::read(&screen);
@@ -123,11 +128,11 @@ impl Daemon {
                     }
                     failed = true;
                 } else if current == Composer::Holding {
-                    if owed.is_none() {
-                        return self.retire_plain_title_for_draft(id);
-                    }
                     why = COMPOSER_NOT_OURS;
                 }
+            }
+            if why == COMPOSER_NOT_OURS && owed.is_none() {
+                return self.retire_plain_title_for_draft(id);
             }
         }
         if !failed && now < deadline {
@@ -158,6 +163,110 @@ impl Daemon {
 mod tests {
     use super::*;
     use crate::server::queued_person_push_tests::{daemon, worker_ticket};
+    use mesimon_backend_tmux::InputScreen;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    fn composer_screen(text: &str) -> InputScreen {
+        let rule = "─".repeat(20);
+        InputScreen {
+            lines: vec![rule.clone(), format!("❯ {text}"), rule],
+            cursor: Some((2 + text.len(), 1)),
+        }
+    }
+
+    // As in own_pane_tests, only the child sees this tmux. Record every
+    // fork and control the live box independently of the sampler.
+    fn with_pane(test: impl FnOnce(&Path)) {
+        const PROBE: &str = "MESIMON_TEST_CLAUDE_PREFILL_DIR";
+        if let Some(dir) = std::env::var_os(PROBE) {
+            return test(Path::new(&dir));
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let tmux = dir.path().join("tmux");
+        fs::write(
+            &tmux,
+            r#"#!/bin/sh
+cd "${0%/*}" || exit 1
+printf '%s\n' "$*" >> calls
+case " $* " in
+  *" capture-pane "*) cat live ;;
+esac
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&tmux, fs::Permissions::from_mode(0o700)).unwrap();
+        let result = std::process::Command::new(mesimon_core::exe::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+            .env(PROBE, dir.path())
+            .env("MESIMON_TMUX_BIN", tmux)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+        assert!(dir.path().join("calls").exists(), "the child did not run the probe");
+    }
+
+    fn live(dir: &Path, text: &str) {
+        let screen = composer_screen(text);
+        let (x, y) = screen.cursor.unwrap();
+        fs::write(dir.join("live"), format!("{}\n1|{x}|{y}|0|0\n", screen.lines.join("\n")))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_draft_arriving_after_the_empty_sample_retires_a_plain_title_without_keys() {
+        with_pane(|dir| {
+            let (mut d, sid, _rx) = daemon(dir);
+            let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+            d.board.tickets.push(worker_ticket(ticket, "TODO", "a"));
+            let now = now_ms();
+            d.wait_for_claude_title(id, ticket, now);
+            d.screens.insert(sid, (now, composer_screen("")));
+            live(dir, "my draft");
+            assert!(d.prefill_claude_titles(now));
+            let calls = fs::read_to_string(dir.join("calls")).unwrap();
+            assert!(calls.contains("capture-pane") && !calls.contains("send-keys"), "{calls}");
+            assert!(matches!(d.board.sessions[0].claude_prefill, Some(ClaudePrefill::Draft)));
+            assert!(d.board.sessions[0].typed_title.is_none());
+        });
+    }
+
+    #[test]
+    fn a_sampled_draft_holds_owed_words_without_forks_then_an_empty_box_gets_one_title() {
+        with_pane(|dir| {
+            let (mut d, sid, _rx) = daemon(dir);
+            let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+            d.board.tickets.push(worker_ticket(ticket, "TODO", "a"));
+            let now = now_ms();
+            d.wait_for_claude_title(id, ticket, now);
+            let words = Parked { text: "first ask".into(), brief: true, title: false };
+            d.owed.insert(id, Owed::launch(ticket, words, Ack::PROMPT));
+            d.board.sessions[0].pending_submit = true;
+            let calls = dir.join("calls");
+            fs::write(&calls, "").unwrap();
+            live(dir, "my draft");
+            d.screens.insert(sid.clone(), (now, composer_screen("my draft")));
+            for tick in 0..4 {
+                assert!(!d.prefill_claude_titles(now + tick * 250));
+            }
+            assert_eq!(fs::read_to_string(&calls).unwrap(), "");
+            assert!(d.owed[&id].held && d.claude_title_pending(id));
+
+            d.screens.insert(sid, (now + 1000, composer_screen("")));
+            assert!(!d.prefill_claude_titles(now + 1000));
+            assert!(d.owed[&id].typed.is_none() && d.claude_title_pending(id));
+            assert!(!fs::read_to_string(&calls).unwrap().contains("send-keys"));
+
+            live(dir, "");
+            assert!(d.prefill_claude_titles(now + 1250));
+            assert!(!d.prefill_claude_titles(now + 1500));
+            let log = fs::read_to_string(calls).unwrap();
+            assert_eq!(log.matches("send-keys").count(), 1, "{log}");
+            assert!(log.contains("-l -- worker \n"), "{log}");
+            assert_eq!(d.owed[&id].typed.as_deref(), Some("worker"));
+        });
+    }
 
     #[test]
     fn setup_spends_neither_wait_and_an_absent_box_afterwards_keeps_the_words() {

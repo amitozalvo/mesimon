@@ -66996,3 +66996,11 @@ A handover can adopt an already echoed title. A replacement pane or another
 send cancels stale work. A missing box leaves the title on the ticket and
 a visible failure after the composer wait. Submitted words keep the unsent
 receipt and resend key. Live DR1 and EP1 passed with the original prompts.
+
+### A held Claude draft needs no live polling (T-1986 review, T-857)
+
+Four ticks over a sampled draft with words owed made eight tmux calls on
+the writer. The sample alone now holds delivery. Only an empty sample or
+an exact title eligible for adoption warrants a live check. A draft that
+arrives after an empty sample still blocks the key. Removing the live
+empty-box check failed both the plain and submitted regression tests.
