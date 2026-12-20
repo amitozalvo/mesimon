@@ -1,9 +1,8 @@
-# The README demo: start an agent from the board, watch it work, answer it
-# on its card when the card lights, and move the card to DONE by hand when
-# its turn is over, all on the board. The board has no REVIEW column
-# (seed.py, `three_columns`): the card moves twice, once when its agent
-# starts and once under the person's `L`. Run through record.sh, never
-# alone: it builds the sandbox this tape expects in DEMO_* and MESIMON_*.
+# The README's first clip: start an agent from a card, answer the hand it
+# raises on its ticket's page, and merge its branch. The card moves by the
+# columns' own rules: to IN PROGRESS when its agent starts, to REVIEW when
+# its turn ends. Run through record.sh, never alone: it builds the sandbox
+# this tape expects in DEMO_* and MESIMON_*.
 #
 # Alt+Enter below is Shift+Enter: kitty-term.py delivers it as the kitty
 # report a real terminal sends (see that file for why).
@@ -30,32 +29,43 @@ Wait+Screen@20s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Rate/
 Show
 
 # The board, one agent already at work.
-Sleep 2.5s
+Sleep 2s
 
 # Shift+Enter on the first ticket: start an agent and ask it. A blank
 # Enter sends the ticket's own title and description.
 Alt+Enter
+Sleep 1.2s
+Enter
+
+# It works: the card moves to IN PROGRESS and spins. Then its agent raises
+# its hand and ends its turn: the card lights, in REVIEW.
+Wait+Screen@30s /Include expired links/
+Sleep 2s
+
+# Enter on the lit card is its page. Up to the hand under NEEDS YOU: Enter
+# lists its choices, and Enter sends the recommended one.
+Enter
+Sleep 1.5s
+Type "k"
+Sleep 1s
+Enter
 Sleep 1.5s
 Enter
+Wait+Screen@20s /answered/
+Sleep 1.2s
 
-# It works: the card moves to IN PROGRESS and spins, until the agent
-# raises its hand. The card lights with the question and stays where it is.
-Wait+Screen@30s /Include expired links/
-Sleep 3s
-
-# The cursor came with the card. The peek under its title shows the
-# agent's question; Shift+Enter answers it there, without leaving the board.
-Alt+Enter
-Sleep 0.6s
-Type "Yes, include them"
-Sleep 0.6s
-Enter
-
-# Done: the card ticks, still in IN PROGRESS.
+# Back on the board the agent is at work again, then done: its card ticks.
+Escape
 Wait+Screen@30s /✓ Stats as JSON/
-Sleep 3s
+Sleep 1.5s
 
-# The person moves it to DONE: `L` carries the card one column right.
-Type "L"
-Wait+Screen@10s /DONE +3/
-Sleep 4s
+# `m` opens the merge dialog and `m` merges: the branch is fast-forwarded
+# into main and the card moves to DONE.
+Type "m"
+Sleep 1.5s
+Type "m"
+Wait+Screen@15s /DONE +2/
+Sleep 1.5s
+# The dialog offers to tell the agent it landed; Esc leaves the board.
+Escape
+Sleep 3s

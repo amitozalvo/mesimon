@@ -1,7 +1,10 @@
-# The crown clip, the README's first: file a ticket in TODO with its brief,
-# crown it with ^o, start its agent with Shift+Enter, and watch that agent
-# run the board -- file two tickets, tag one, start an agent on another.
-# Run through record.sh, never alone:
+# The crown clip, on the board: a ticket that waits in TODO with its brief
+# is crowned with ^o and started with Shift+Enter, and its agent runs the
+# board: it starts an agent on each of two tickets, a bolt to each card, and
+# raises its hand for the person, so its own card lights. The crown's ticket
+# is on the shared checkout (seed.py, `IN_CHECKOUT`); its workers get
+# worktrees. crown-page.tape is the same board a moment later, on the
+# crown's ticket page. Run through record.sh, never alone:
 #
 #   assets/demo/record.sh crown
 #
@@ -28,41 +31,25 @@ Set Theme { "name": "graphite", "background": "#131417", "foreground": "#E9E7E1"
 Hide
 Type 'cd "$DEMO_REPO" && clear && exec python3 "$DEMO_TERM" "$DEMO_MESIMON"'
 Enter
-# The board is up once the agent seed.py started is spinning.
-Wait+Screen@20s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Rate/
+# The board is up once the crown's ticket is drawn, first in TODO.
+Wait+Screen@20s /Release 1\.0/
 Show
 
-# The board: three tickets in TODO, one agent at work.
+# The board: four tickets in TODO, nothing started.
 Sleep 2s
 
-# `o` writes a new ticket; `tab` opens the editor for its brief, and `^s`
-# files the ticket in TODO.
-Type "o"
-Sleep 0.6s
-Type "Plan 1.0"
-Sleep 0.6s
-Tab
-Sleep 0.6s
-Type@35ms "File what 1.0 is missing, then start the next feature."
-Sleep 1s
-Ctrl+S
-Sleep 1.5s
-
-# ^o crowns it before its agent starts.
+# ^o crowns the ticket before its agent starts.
 Ctrl+O
-Sleep 2s
+Sleep 1.8s
 
 # Shift+Enter starts its agent; a blank Enter sends the title and brief.
 Alt+Enter
-Sleep 1s
+Sleep 1.2s
 Enter
 
-# The crowned agent runs the board: two tickets filed, one tagged, and an
-# agent started on another, whose card spins.
-Wait+Screen@30s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Expire old/
-Sleep 1s
-
-# Its turn ends: its card goes to REVIEW and says what it did.
-Wait+Screen@20s /Filed T-/
-Wait+Screen@20s /REVIEW +2/
+# The crowned agent runs the board: an agent on each of two tickets, whose
+# cards spin, and one question for the person, which lights its own card.
+Wait+Screen@30s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Health/
+Wait+Screen@30s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Release notes/
+Wait+Screen@30s /Tag 1\.0 once/
 Sleep 4.5s

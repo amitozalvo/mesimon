@@ -67921,3 +67921,75 @@ recorder could not hide it without sending a frame claude never sends, so nothin
 recorded until T-1983 changed the card. Same tape, seed and stand-in, on a binary built at
 this branch rebased onto that fix: 1132×590, 28.5 s, 221 KB. The IN PROGRESS column was cut
 out of every distinct frame (284) and read: no `task` in any.
+
+## The README is picture-led highlights, with ten pictures recorded on the board as installed (T-1969, 2026-12-20)
+
+The person approved the proposal page ("Approve, cut the crown clip in two"). This replaces
+the README shape of the T-1969 blocks above: "Which agent finished…", the "What it does" list,
+"More on installing", "First run", "Tour" and "Learn more" are gone.
+
+**What changed.**
+
+- **`README.md`**: tagline "Kanban for coding agents, in your terminal.", one line under it,
+  the hero clip, the install line, one small line of requirements and a link row. Then eight
+  `##` highlights, each a paragraph and its picture with no caption: what needs you, the
+  crown (two clips), cost, pull requests, the agent's own terminal, the phone (two stills),
+  columns and rules, tiers. Then Quick start (four steps), Three promises (main's text, word
+  for word, with no lead-in sentence) and License. 147 lines, about 1,250 words with the alt
+  text. The long first-run walk is `docs/USING.md`'s "The first run, step by step".
+- **`site/index.html`** follows the same order with the same sentences. Its promises are
+  main's site text, word for word. The price block and the Remote Control bullets left the
+  home page; the phone section keeps the two buttons to `relay/`.
+- **Two sections wait for their pictures** and are out of the README and the site: several
+  repositories in one ticket, and boards that ask each other. Each is a clause in Quick
+  start's last paragraph until its picture exists.
+- **Ten pictures**, every one on the four-column board, with `enter` on a card opening its
+  ticket page and each crown on the shared checkout: `demo.gif` (28.2 s), `needs-you.gif`
+  (22.7 s), `crown.gif` (13.2 s), `crown-page.gif` (19.9 s), `cost.gif` (16.1 s),
+  `pull-requests.gif` (22.0 s), `agent.gif` (12.8 s), `columns.gif` (18.8 s), `tiers.png`
+  and the two phone stills. `search.gif` and `ticket-page.gif` (the Using guide's) were
+  recorded again on the same rig. `assets/demo/README.md` says what each tape and rig file
+  does now.
+- **`seed.py`'s `demo` board has the four columns Setup leaves** (`three_columns` is gone).
+  `ci/sandbox.sh` seeds the same board through `seed.board`, so the sandbox's stand-in board
+  has REVIEW now, and its stand-in raises a decision with two choices.
+- **Checked beside the ten:** `prs` (the long Reddit take) records. `reddit` does not: it got
+  two fixes here (the declined playbook pref, a hand receipt with no id when a crown's worker
+  raises it) and then stops at its last beat, where the crown's `sleep_agent` is refused with
+  "agent still awake — waiting for turn-end child processes". That is the board's turn-end
+  hold, newer than the tape, and is left for its own ticket; the clip is not in the repo.
+
+**Refuted on a real run.**
+
+- **"The first `k` from the session reaches the first hand."** It reaches the hand nearest
+  the session, which is the newest. The needs-you stand-in therefore raises its question
+  first and its decision second, so the take answers the decision first.
+- **"`O` adds a column at the end."** It adds it after the cursor's column, and the new
+  column's settings open by themselves. On REVIEW's heading QA lands between REVIEW and
+  DONE, and at 120 cells DONE folds to a one-cell spine.
+- **"The column settings fit 30 rows."** They do not: the list scrolls with the cursor. With
+  the cursor on "Turn end or plan" (eleven `j` from the top in IN PROGRESS, which has no
+  Workspace row) everything from Collapsed to Agent behaviour is on screen, and one `enter`
+  steps REVIEW to QA.
+- **"`^o` then Shift+Enter starts a crown on a clean machine."** The first crown is offered a
+  starter playbook, in a dialog that takes the keys. The crown take's prefs carry
+  `crown_offer: false`.
+- **"The daemon reads a cost ledger written beside it."** It holds the ledger in memory and
+  writes its own. `record.sh` stops the daemon, `seed.py costs` writes `costs.json` and the
+  tickets' ages, and the daemon starts again.
+- **"The phone still script works."** On main its press on the card opened nothing and the
+  script shot the Inbox twice, silently (`.catch(() => {})`): the UX fixture answers for its
+  first ticket, and the conversation's ticket was second. It is first now, each press is
+  repeated until its screen is up, and the conversation still carries a raised hand with two
+  choices.
+- **"VHS's terminal has a size when the board starts."** Twice it had none and the board
+  refused to draw ("needs 60x20; this terminal is 0x0"). `kitty-term.py` waits for a size.
+
+**Not done.**
+
+- **`agent.gif` is a stand-in take.** `assets/demo/README.md` says the agent clip is the real
+  claude, recorded with `MESIMON_DEMO_KEY_FILE`; this machine has no key file. The take here
+  shows the default path (card, ticket page, session, terminal, back to the page) that the
+  old real take did not. Recording it again with a key is one command.
+- **The two held sections' pictures**: a workspace of two repositories for the first, two
+  daemons at once for the second. Neither has rig support.

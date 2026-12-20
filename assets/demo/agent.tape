@@ -1,10 +1,11 @@
-# The tour's first clip: from a working agent's card on the board, step into
-# the agent's own terminal, type to it the ordinary way, and step back to the
-# board. Run through record.sh (`record.sh agent`), never alone: it builds
-# the sandbox this tape expects in DEMO_* and MESIMON_*. Same terminal as
-# demo.tape: theme, size and font. The take in the README is the real
-# claude (record.sh with a key file), so every wait on the agent is for
-# the shape of its screen, never its words; each also matches the stand-in.
+# The agent clip: from a working agent's card, Enter opens its ticket page
+# and Enter on its session steps into the agent's own terminal, full screen;
+# a line is typed to it the ordinary way, and ^] steps back to the page
+# while it works on. Run through record.sh (`record.sh agent`), never
+# alone: it builds the sandbox this tape expects in DEMO_* and MESIMON_*.
+# The take in the README is the real claude (record.sh with a key file), so
+# every wait on the agent is for the shape of its screen, never its words;
+# each also matches the stand-in.
 
 Output agent.gif
 
@@ -31,14 +32,19 @@ Sleep 0.5s
 Show
 
 # The board, one agent at work.
+Sleep 1.8s
+
+# Enter on the card is its ticket page, the cursor on the agent's session.
+Enter
+Wait+Screen@10s /SESSIONS/
 Sleep 2s
 
-# Enter on a working agent's card steps into the agent itself, full
-# screen: claude at work, or the stand-in, which draws its pane the same
-# way.
+# Enter on the session steps into the agent itself, full screen: claude at
+# work, or the stand-in, which draws its pane the same way. The bottom row
+# names where you are and the way back.
 Enter
-Wait+Screen@10s /esc to interrupt/
-Sleep 1s
+Wait+Screen@10s /\^\] back/
+Sleep 1.2s
 
 # Typed the ordinary way. A busy claude queues it and takes it up at its
 # next step, however long the step it is on runs, so the wait is cut: the
@@ -52,7 +58,7 @@ Wait+Screen@120s /(?s)Also log each 429.*⏺|with the client/
 Show
 Sleep 2.5s
 
-# Step back to the board, the card still spinning.
+# ^] steps back to the ticket page, the agent still at work.
 Ctrl+]
-Wait+Screen@5s /BOARD/
-Sleep 2.5s
+Wait+Screen@5s /SESSIONS/
+Sleep 2.8s

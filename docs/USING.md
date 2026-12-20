@@ -5,6 +5,7 @@ The [README](../README.md) gets you to a first agent. This page is the rest.
 - [Requirements](#requirements)
 - [Installing](#installing)
 - [Updating](#updating)
+- [The first run, step by step](#the-first-run-step-by-step)
 - [On the board](#on-the-board)
 - [Descriptions, notes and links](#descriptions-notes-and-links)
 - [Keyboard layouts and terminals](#keyboard-layouts-and-terminals)
@@ -153,6 +154,37 @@ curl -fsSL https://mesimon.dev/install.sh | sh -s -- --channel unstable
   marker the releases repository keeps.
 - A copy of `install.sh` saved before 2026-10-22 picks the newest release by listing order and
   would install an unstable build. The script served at mesimon.dev does not.
+
+## The first run, step by step
+
+1. `cd` into a git repository that has at least one commit, and run `mesimon`.
+2. The first time, Setup asks one question: how you work. Press `enter` for working on your
+   own, then `enter` again to open the board. On your own, you merge finished work yourself.
+3. Press `o` and type a task as the title, for example *Add a --version flag and commit it*.
+   The line under the title reads `⎇ worktree`: starting the agent will create a worktree and
+   branch for this ticket. The agent is Claude Code unless you changed the default. If you have
+   more than one tier, `ctrl-r` steps through them.
+4. Press `shift+enter`. The ticket is saved, an agent starts on it, and its card spins while it
+   works. The first time Claude Code or Codex works in a folder it asks whether to trust it.
+   The card then reads `TRUST`: press `w` on the card to confirm.
+5. When the agent is done, its card moves to REVIEW. Press `space` on it to read what the agent
+   said and `v` to see its diff. Close the diff, press `m` to open the merge dialog and `m`
+   again to merge. The branch is fast-forwarded into your default branch and the card moves to
+   DONE.
+
+If a card lights before then, its agent is waiting on you. Press `enter` to open its ticket
+page. A request the agent raised to you is under **NEEDS YOU**: answer it there. A permission
+prompt, a question or a plan is the agent's own dialog: press `enter` on the agent to step into
+its terminal and answer it, and `ctrl-]` to come back.
+
+In some terminals `shift+enter` arrives as plain `enter`. Step 4 then saves the ticket without
+starting an agent. Press `space` to open its page and `enter` on `+ agent session`. The agent
+starts with the title waiting in its input box, unsent: step into it and send it.
+[Keyboard layouts and terminals](#keyboard-layouts-and-terminals) says how to fix
+the key.
+
+`?` lists every key on the screen you are on. Closing the board does not stop your agents:
+[Stopping everything](#stopping-everything) says how to.
 
 ## On the board
 
@@ -326,7 +358,7 @@ What you step into is the agent itself: Claude Code, Codex or agy exactly as you
 mesimon, with the same prompt, the same slash commands and the same permission dialogs. Type to
 it, answer its questions, interrupt it.
 
-![From the board into the agent's own terminal, a message typed to it, and back to the board](../assets/demo/agent.gif)
+![From a card to its ticket page, then into the agent's own terminal at full screen. A line is typed to it there and it answers. Then back to the ticket page, the agent still working](../assets/demo/agent.gif)
 
 <sub>With Enter on a card set to agent, `enter` steps into the agent's terminal and `ctrl-]`
 returns to the board while it keeps working.</sub>
@@ -599,7 +631,7 @@ that says what the file is for: `n` opens its starter in the editor (`ctrl-s` sa
 leaves nothing behind), and `enter` adds it as shown where the page has room to show it
 (elsewhere, `enter` opens the editor too).
 
-![Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another](../assets/demo/crown.gif)
+![A ticket is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question](../assets/demo/crown.gif)
 
 <sub>A ticket filed with its brief is crowned with `ctrl-o` and started. Its agent files two
 tickets, tags one and starts an agent on another; the filed, tagged and started cards light as

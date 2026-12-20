@@ -1,21 +1,21 @@
-# The crown's ticket page: a crowned ticket's card is lit with the one
-# decision its agent left the person, Enter opens its page, the two workers
-# the crown started finish one after the other and each wakes the crown
-# (the page's corner counts the news, a bolt lands on the shin, the crown
-# answers in a short turn), and the person answers the hand from NEEDS YOU.
-# Run through record.sh (`record.sh crown-page`), never alone: seed.py has
-# crowned and started "Release 1.0", whose first turn started both workers
-# and raised the hand; the workers start their work as the take opens
-# (stub-claude.py, `go`).
+# The crown clip, on the crown's ticket page: its card is lit with the one
+# decision it left the person, and Enter opens its page. A worker it started
+# finishes, which wakes the crown: the page's corner counts the news and a
+# bolt runs from it down to the shin. The crown says what it heard and sends
+# that worker a follow-up: the shin winds up and a bolt leaves it for the
+# crown's newest row. Then the person answers the crown's hand from NEEDS
+# YOU. Run through record.sh (`record.sh crown-page`), never alone: seed.py
+# has crowned and started "Release 1.0", whose first turn started both
+# workers and raised the hand; the workers start their work as the take
+# opens (stub-claude.py, `go`).
 
 Output crown-page.gif
 
 Set Shell "bash"
 Set FontFamily "JetBrains Mono,JetBrainsMono Nerd Font Mono,Menlo,monospace"
 Set FontSize 14
-# 126 x 30 cells: a page of 121 columns or more has the wider rail and the
-# larger shin, which is the one the bolt lands on here. The other clips
-# are 120 wide.
+# 126 x 30 cells: a ticket page of 121 columns or more has the wider rail
+# and the larger shin. The clips that stay on the board are 120 wide.
 Set Width 1188
 Set Height 590
 Set Padding 12
@@ -37,17 +37,17 @@ Sleep 0.5s
 Show
 
 # The board: two workers at work, and the crown's card lit with its question.
-Sleep 2s
+Sleep 1.8s
 
 # Enter on the card is its page: the conversation, NEEDS YOU with the
 # crown's hand, its session and notes, and the shin wearing the crown.
 Enter
 
 # The first worker finishes. The corner counts its news, the bolt lands on
-# the shin and the crown says what it heard. Then the second.
-Wait+Screen@30s /One worker is still out/
-Wait+Screen@30s /Both wait in REVIEW/
-Sleep 1.8s
+# the shin, and the crown says what it heard and asks the worker for a
+# test: the bolt that leaves the shin is that ask on its way.
+Wait+Screen@30s /Asked it for a 503 test/
+Sleep 2.5s
 
 # Up to the hand under NEEDS YOU: it opens in the conversation with its
 # reason. Enter lists its choices, and Enter sends the recommended one.

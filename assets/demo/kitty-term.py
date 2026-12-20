@@ -24,8 +24,10 @@ import pty
 import re
 import select
 import signal
+import struct
 import sys
 import termios
+import time
 import tty
 
 QUERY = b"\x1b[?u"
@@ -56,6 +58,13 @@ def main():
     argv = sys.argv[1:]
     if not argv:
         sys.exit(__doc__)
+    # VHS's terminal can still be 0 x 0 as its shell runs this line, and a
+    # board started on a terminal of no size exits at once: wait for a size.
+    for _ in range(40):
+        rows, cols = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, b"\0" * 8))[:2]
+        if rows and cols:
+            break
+        time.sleep(0.05)
     pid, fd = pty.fork()
     if pid == 0:
         os.execvp(argv[0], argv)

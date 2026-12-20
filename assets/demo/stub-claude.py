@@ -50,6 +50,14 @@ RELEASE = "Release 1.0"
 RELEASE_ASK = "Tag 1.0 once both are merged?"
 HEALTH = "Health check"
 CHANGES = "Release notes"
+NEEDS = "Export as CSV"
+NEEDS_DELIMITER = "Comma or semicolon between the fields?"
+NEEDS_NAME = "What should the downloaded file be called?"
+# The take record.sh is running (its tape's name), where a script's timing
+# differs between two takes that share it.
+TAPE = os.environ.get("DEMO_TAPE", "")
+# The README's pull-request take: the long one's board in a third of the time.
+SHORT = TAPE == "pull-requests"
 
 # The note the ticket-page take opens: markdown, one link into the repo and
 # one out of it, so `^k` has both kinds to list.
@@ -451,13 +459,17 @@ class Board:
         self.shim.wait(timeout=5)
 
 
-def raise_hand(reason):
-    """Raise this session's hand, and return the hand's id."""
+def raise_hand(reason, ask=None):
+    """Raise this session's hand, and return the hand's id. With `ask`, the
+    hand says what kind of answer it wants (a decision's choices, a
+    question's written words), and the person answers it under NEEDS YOU."""
     board = Board()
-    receipt = board.call("raise_hand", reason=reason)
+    receipt = board.call("raise_hand", reason=reason, **({"ask": ask} if ask else {}))
     board.close()
     if isinstance(receipt, dict):
-        return receipt["id"]
+        # A hand a crown's worker raises goes to the crown, and its receipt
+        # names no hand of the person's.
+        return receipt.get("id")
     return re.search(r"[0-9A-HJKMNP-TV-Z]{26}", receipt).group(0)
 
 
@@ -502,13 +514,25 @@ def demo(first):
     paced(SLUGS, "IN PROGRESS", [("Edit", "Cover --json in the tests"),
                                  ("Bash", "Run the stats tests")])
     text(f"--json works. {QUESTION} They are hidden from the table today.", last=True)
-    hand = raise_hand(QUESTION)
+    # The README's take raises a decision, which the person answers on the
+    # ticket page by picking a choice; the reddit take a hand of words alone.
+    ask = None if os.environ.get("DEMO_PACED") else {
+        "kind": "decision",
+        "why": "The table hides them today. A script may want every link.",
+        "options": ["Include them, marked expired", "Leave them out"],
+        "recommend": "Include them, marked expired"}
+    hand = raise_hand(QUESTION, ask)
     hook("Stop", stop_hook_active=False)
 
-    # The person answers with a prompt from the card (Shift+Enter), which
-    # picks no hand: the question is settled, so this session withdraws it.
-    submitted(PANE.wait())
-    lower_hand(hand)
+    # A choice picked under NEEDS YOU answers its hand. A prompt from the
+    # card (Shift+Enter, the reddit take) picks no hand: the question is
+    # settled, so this session withdraws it.
+    answer = PANE.wait()
+    submitted(answer)
+    if "The person chose" in answer:
+        text("Including them, each marked expired.")
+    else:
+        lower_hand(hand)
     tool("Edit", "Add an expired field", file_path=os.path.join(CWD, "stats.py"))
     write_json_flag(expired=True)
     tool("Bash", "Run the stats tests", command="python3 -m pytest -q")
@@ -729,7 +753,9 @@ def limiter(first):
     """The pull-request clip's clean worker: works, opens its PR, stops."""
     submitted(first)
     text("Adding a token bucket per client IP in front of /shorten.")
-    go(1.5)
+    # In the short take this one opens its pull request second, so its
+    # pipeline is the one still running when the take ends.
+    go(3 if SHORT else 1.5)
     tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
     tool("Edit", "Add the limiter", file_path=os.path.join(CWD, "limiter.py"))
     with open(os.path.join(CWD, "limiter.py"), "w") as f:
@@ -747,14 +773,16 @@ def slash(first):
     crown sends it back, it fixes and pushes."""
     submitted(first)
     text("A trailing slash falls through to 404. Normalising the path first.")
-    go(4)
+    go(0.5 if SHORT else 4)
     tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
-    tool("Grep", "Find where a slug resolves", pattern="def resolve")
+    if not SHORT:
+        tool("Grep", "Find where a slug resolves", pattern="def resolve")
     tool("Edit", "Strip the trailing slash", file_path=os.path.join(CWD, "store.py"))
     with open(os.path.join(CWD, "store.py"), "a") as f:
         f.write("\n\ndef normalise(path):\n    return path.rstrip('/') or '/'\n")
-    tool("Bash", "Run the tests", command="python3 -m pytest -q")
-    tool("Edit", "Add a test for /abc/", file_path=os.path.join(CWD, "test_store.py"))
+    if not SHORT:
+        tool("Bash", "Run the tests", command="python3 -m pytest -q")
+        tool("Edit", "Add a test for /abc/", file_path=os.path.join(CWD, "test_store.py"))
     url = opens_pr("Redirect /abc/ like /abc", "Strip the trailing slash before resolving.",
                    fails="tests")
     text(f"Opened #{url.rsplit('/', 1)[-1]}: /abc/ resolves like /abc.", last=True)
@@ -794,11 +822,22 @@ def release(first):
     text(f"Started {keys[HEALTH]} and {keys[CHANGES]}. One thing is yours: "
          f"{RELEASE_ASK[0].lower()}{RELEASE_ASK[1:]}", last=True)
     hook("Stop", stop_hook_active=False)
-    heard(board, {
+
+    def follow_up(key):
+        # The crown's words to a worker it started: on the crown's page the
+        # bolt leaves the shin as they reach the worker's pane. Once only:
+        # the worker's next finished turn is plain news.
+        crown_tool(board, "ask_agent", f"Ask {key} for a test",
+                   key=key, seen=seen(board, key),
+                   text="Add a test for the 503 path before this merges.")
+        says[HEALTH] = ("{key} added the test. It waits in REVIEW.", None)
+
+    says = {
         "person chose": ("Will do: 1.0 gets its tag once both branches are merged.", None),
-        HEALTH: ("{key} is done: /healthz answers 200. One worker is still out.", None),
+        HEALTH: ("{key} is done: /healthz answers 200. Asked it for a 503 test.", follow_up),
         CHANGES: ("{key} is done too. Both wait in REVIEW.", None),
-    }, {keys[HEALTH], keys[CHANGES]})
+    }
+    heard(board, says, {keys[HEALTH], keys[CHANGES]})
 
 
 def health(first):
@@ -806,7 +845,9 @@ def health(first):
     commits and stops, which wakes the crown that started it."""
     submitted(first)
     text("Adding GET /healthz: 200 while the store is reachable.")
-    go(2)
+    # In the crown clip the workers only start: the take ends on the crown's
+    # raised hand, before either has news for it.
+    go(60 if TAPE == "crown" else 2)
     tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
     tool("Edit", "Add /healthz", file_path=os.path.join(CWD, "health.py"))
     with open(os.path.join(CWD, "health.py"), "w") as f:
@@ -819,13 +860,24 @@ def health(first):
          "Committed on this ticket's branch.", last=True)
     hook("Stop", stop_hook_active=False)
 
+    # The crown's follow-up, typed into this pane by the board.
+    submitted(PANE.wait())
+    tool("Edit", "Cover the 503 path", file_path=os.path.join(CWD, "test_health.py"))
+    tool("Bash", "Run the tests", command="python3 -m pytest -q")
+    subprocess.run(["git", "commit", "-qam", "Test /healthz when the store is down"], cwd=CWD,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    text("Added: a test that /healthz answers 503 when the store cannot open.", last=True)
+    hook("Stop", stop_hook_active=False)
+
 
 def changes(first):
     """The crown-page clip's second worker: the same, a few steps longer, so
     the crown is woken twice, one worker at a time."""
     submitted(first)
     text("Reading what landed since 0.9.")
-    go(2)
+    # The slower of the two: still out when either crown take ends, so a
+    # take shows one worker's news and not two at once.
+    go(25)
     tool("Bash", "List the commits since 0.9", command="git log --oneline v0.9..")
     tool("Read", "Read CHANGELOG.md", file_path=os.path.join(CWD, "CHANGELOG.md"))
     tool("Read", "Read stats.py", file_path=os.path.join(CWD, "stats.py"))
@@ -841,6 +893,74 @@ def changes(first):
     text("Done: the 1.0 section is in CHANGELOG.md, with the upgrade note. Committed on "
          "this ticket's branch.", last=True)
     hook("Stop", stop_hook_active=False)
+
+
+def needs(first):
+    """The needs-you clip's agent: works once the take has begun, then asks
+    the person two things, each a hand of its own on its ticket's page: a
+    decision with two choices and a question that takes written words. Each
+    answer the board types into this pane is a short turn; after the second
+    it finishes the work."""
+    submitted(first)
+    text("Writing every link and its clicks out as CSV.")
+    go(1)
+    tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
+    tool("Edit", "Add the export", file_path=os.path.join(CWD, "export.py"))
+    with open(os.path.join(CWD, "export.py"), "w") as f:
+        f.write(EXPORT_PY)
+    text("The export works. Two things are yours before I finish it.", last=True)
+    # The question first: NEEDS YOU lists hands in the order they were
+    # raised, and the first step up from the session lands on the last one,
+    # so the take answers the decision, then one more step up, the question.
+    raise_hand(NEEDS_NAME, {
+        "kind": "question",
+        "why": "It is the name the browser saves the download under."})
+    raise_hand(NEEDS_DELIMITER, {
+        "kind": "decision",
+        "why": "A spreadsheet set to a comma decimal reads a comma file as one column.",
+        "options": ["Comma", "Semicolon"], "recommend": "Comma"})
+    hook("Stop", stop_hook_active=False)
+
+    # One answer a prompt, or both in one when the second lands while the
+    # first is still on its way in.
+    answered = 0
+    while answered < 2:
+        words = PANE.wait()
+        submitted(words)
+        answered += len(re.findall(r"The person (?:chose|answers)", words)) or 1
+        PANE.wait(0.6)
+        if answered < 2:
+            text("Commas between the fields, then.", last=True)
+            hook("Stop", stop_hook_active=False)
+    text("Naming the download as you said, and finishing the export.")
+    tool("Edit", "Name the download", file_path=os.path.join(CWD, "export.py"))
+    tool("Bash", "Run the tests", command="python3 -m pytest -q")
+    tool("Edit", "Document the export", file_path=os.path.join(CWD, "README.md"))
+    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
+    subprocess.run(["git", "commit", "-qm", "Export every link as CSV"], cwd=CWD,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    tool("Bash", "Commit", command="git commit -am 'Export every link as CSV'")
+    text("Done: GET /export.csv sends every link with its clicks, comma separated. "
+         "Committed on this ticket's branch.", last=True)
+    hook("Stop", stop_hook_active=False)
+
+
+EXPORT_PY = '''"""Every link with its clicks, as CSV."""
+
+import csv
+import io
+
+from store import links
+
+
+def export(delimiter=","):
+    out = io.StringIO()
+    rows = csv.writer(out, delimiter=delimiter)
+    rows.writerow(["slug", "clicks", "target"])
+    for link in links():
+        rows.writerow([link.slug, link.clicks, link.target])
+    return out.getvalue()
+'''
 
 
 HEALTH_PY = '''"""GET /healthz: 200 while the store opens."""
@@ -951,6 +1071,32 @@ def busy(first):
                 asked = None
 
 
+def ruled(first):
+    """The columns clip's agent: at work while the person gives the board a
+    column and sets where a finished turn goes, and done a moment after that
+    rule names another column than REVIEW. It asks the board for the rule
+    between steps, as it would read its ticket; nothing is typed to it."""
+    submitted(first)
+    words, steps = WORK[LIMITER]
+    text(words)
+    board = Board()
+    rule = lambda: (board.call("get_ticket").get("automove") or {}).get("on_done")
+    set_ = lambda: rule() not in (None, "REVIEW")
+    n = 0
+    while not set_():
+        tool(*steps[n % len(steps)], until=set_)
+        n += 1
+    board.close()
+    PANE.wait(1.2)
+    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
+    subprocess.run(["git", "commit", "-qm", "Rate limit /shorten per client IP",
+                    "--allow-empty"], cwd=CWD,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    text("Done: a token bucket per client IP, 20 a minute, 429 past that. Committed on "
+         "this ticket's branch.", last=True)
+    hook("Stop", stop_hook_active=False)
+
+
 STATS = '''"""`shortlink stats`: click counts per link, as a table or as JSON."""
 
 import json
@@ -1016,12 +1162,12 @@ def main():
     try:
         flows = {DEMO: demo, CROWN: crown, NOTED: noted, SLUGS: slugs,
                  SPRINT: sprint, LIMITER: limiter, SLASH: slash,
-                 RELEASE: release, HEALTH: health, CHANGES: changes}
+                 RELEASE: release, HEALTH: health, CHANGES: changes, NEEDS: needs}
         flow = next((f for title, f in flows.items() if first.startswith(title)), None)
         # "Rate limiting" is the busy agent of the other clips; it opens a
         # pull request only where there is a forge to open it on.
         if flow is limiter and not os.environ.get("MSMN_FORGE"):
-            flow = None
+            flow = ruled if TAPE == "columns" else None
         (flow or busy)(first)
     except Exception:
         # The pane stays up with the reason, for the person re-recording.

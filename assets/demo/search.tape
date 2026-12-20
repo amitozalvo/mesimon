@@ -1,4 +1,4 @@
-# A README tour clip: `/` finds a ticket the screen does not show. Run
+# The search clip, shown in docs/USING.md: `/` finds a ticket the screen does not show. Run
 # through `record.sh search`, never alone: it builds the sandbox this tape
 # expects in DEMO_* and MESIMON_*, and seeds the board seed.py calls SEARCH.
 

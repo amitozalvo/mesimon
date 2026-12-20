@@ -6,6 +6,10 @@ Usage: seed.py board <repo> [tape]   create the tape's tickets (demo's by
                                      agent on one of them
        seed.py prs <repo>            print where each ticket and its pull
                                      requests stand (a failed prs take)
+       seed.py costs <repo>          write the cost take's ledger, with the
+                                     daemon down
+       seed.py start <repo> <tape>   start the tape's agents on a board laid
+                                     earlier
        seed.py stop <repo>           shut the demo daemon down
 
 Speaks the wire protocol the TUI speaks: newline-delimited JSON
@@ -15,7 +19,9 @@ Speaks the wire protocol the TUI speaks: newline-delimited JSON
 import hashlib
 import json
 import os
+import random
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -42,12 +48,22 @@ TICKETS = [
     ("DONE", "Set up CI", None, "Run the tests on every push."),
 ]
 
-# demo.tape: a board with no REVIEW column (`three_columns`), so the card
-# the take works stays in IN PROGRESS from its agent's first step to its
-# last, and the person moves it to DONE by hand. The bug that waited in
-# REVIEW on the other boards is done here.
-DEMO_BOARD = [
-    (c if c != "REVIEW" else "DONE", t, g, d) for c, t, g, d in TICKETS
+# needs-you.tape: one ordinary ticket whose agent is at work when the take
+# opens, beside the busy one. It raises two hands for the person, a
+# decision and a question, and its card lights (stub-claude.py, `needs`).
+NEEDS = "Export as CSV"
+NEEDS_BOARD = [
+    ("TODO", "Expire old links", "FEATURE",
+     "A link nobody clicked for 30 days should 404 and free its slug."),
+    ("TODO", "Document config", None,
+     "Every key in shortlink.toml, its default, and an example."),
+    ("IN PROGRESS", NEEDS, "FEATURE",
+     "Every link with its clicks, as CSV, for the spreadsheet people."),
+    ("IN PROGRESS", BUSY, "FEATURE",
+     "At most 20 new links a minute per client IP; answer 429 past that."),
+    ("REVIEW", "Fix slash 404", "BUG",
+     "GET /abc/ should redirect like GET /abc."),
+    ("DONE", "Set up CI", None, "Run the tests on every push."),
 ]
 
 # search.tape: a TODO column longer than the screen, so the ticket the tape
@@ -77,25 +93,8 @@ SEARCH = [
     ("DONE", "Set up CI", None, "Run the tests on every push."),
 ]
 
-# crown.tape: the crown's ticket is not on this board. The take files it
-# in TODO with its brief, crowns it with ^o and starts it, and
-# stub-claude.py runs the board from it ("Plan 1.0"). One agent is at work
-# on "Rate limiting" when the take opens; every other card waits in TODO
-# (T-1134: nothing sits in IN PROGRESS with nobody on it).
+# The reddit take's crown ("Plan 1.0", REDDIT_BOARD below).
 CROWN = "Plan 1.0"
-CROWN_BOARD = [
-    ("TODO", "Expire old links", "FEATURE",
-     "A link nobody clicked for 30 days should 404 and free its slug."),
-    ("TODO", "Custom slugs", "FEATURE",
-     "Let a user pick the slug instead of getting a random one."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
-    ("IN PROGRESS", BUSY, "FEATURE",
-     "At most 20 new links a minute per client IP; answer 429 past that."),
-    ("REVIEW", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
-    ("DONE", "Set up CI", None, "Run the tests on every push."),
-]
 
 # reddit.tape: the crown board with the demo ticket in TODO. The person
 # starts DEMO from its card (Shift+Enter), crowns the idle agent and tells
@@ -180,6 +179,13 @@ PRS = {
                       deploy={"staging": 2, "production": 5}),
 }
 PR_URL = "https://github.com/demo/shortlink/pull/{}"
+# pull-requests.tape, the README's take of the same board in a third of the
+# time: Admin login's pipeline passes 3 s in, a teammate merges it 3 s
+# later, and it is on staging and in production 3 s and 6 s after that.
+PRS_SHORT = {"Admin login": dict(run_s=5, merge_after=3,
+                                 deploy={"staging": 3, "production": 6})}
+# The takes on that board, and on the stand-in forge.
+FORGE = {"prs", "pull-requests"}
 
 # crown-page.tape: the crown's own ticket page. The crown ("Release 1.0")
 # is crowned and started before the take: its first turn starts a worker on
@@ -205,19 +211,90 @@ CROWN_PAGE_BOARD = [
     ("DONE", "Set up CI", None, "Run the tests on every push."),
 ]
 
-# agent.tape steps into BUSY's agent, so it needs no board of its own.
-BOARDS = {"demo": DEMO_BOARD, "agent": TICKETS, "search": SEARCH,
+# crown.tape: the crown-page board a moment earlier. "Release 1.0" waits in
+# TODO with its brief, first on the board so the cursor starts on it, and no
+# agent is at work. The take crowns it with ^o and starts it; its first turn
+# starts a worker on each of two tickets and raises its hand for the person.
+CROWN_BOARD = [
+    ("TODO", t, g, d) if t == PAGE_CROWN else (c, t, g, d)
+    for c, t, g, d in sorted(CROWN_PAGE_BOARD, key=lambda row: row[1] != PAGE_CROWN)
+]
+
+# cost.tape: the same project some days in, so every card that was worked
+# has a cost. COSTS says what each ticket's agents used, as (hours ago,
+# model, input, cache read, output) rows; `costs` writes them into the
+# daemon's ledger. "Rate limiting" is the large one, and the one at work.
+COST_BOARD = [
+    ("TODO", "Custom slugs", "FEATURE",
+     "Let a user pick the slug instead of getting a random one."),
+    ("TODO", "Document config", None,
+     "Every key in shortlink.toml, its default, and an example."),
+    ("IN PROGRESS", BUSY, "FEATURE",
+     "At most 20 new links a minute per client IP; answer 429 past that."),
+    ("REVIEW", "Expire old links", "FEATURE",
+     "A link nobody clicked for 30 days should 404 and free its slug."),
+    ("REVIEW", "Fix slash 404", "BUG",
+     "GET /abc/ should redirect like GET /abc."),
+    ("DONE", DEMO, "FEATURE",
+     "Print the stats table as JSON when --json is passed, one object per link."),
+    ("DONE", "Set up CI", None, "Run the tests on every push."),
+]
+
+
+def cost_rows():
+    """Each costed ticket's hours. The large ticket was worked most days of
+    the last three weeks and most hours of today, so its chart has bars by
+    the hour, the day and the week; the others a day or two each."""
+    roll = random.Random(1969)
+    opus, sonnet, haiku = "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"
+    big = []
+    for day in range(0, 19):
+        if day in (5, 6, 12, 13):
+            continue
+        for hour in range(0, 11) if day == 0 else roll.sample(range(8, 20), roll.randint(2, 6)):
+            ago = hour if day == 0 else day * 24 + hour
+            size = roll.uniform(0.3, 1.0) * (1.6 if day == 0 and hour in (2, 3, 7) else 1.0)
+            big.append((ago, opus, int(90_000 * size), int(2_400_000 * size), int(38_000 * size)))
+    small = lambda days, model, size: [
+        (d * 24 + h, model, int(60_000 * size), int(900_000 * size), int(22_000 * size))
+        for d in days for h in (3, 4, 6)]
+    return {
+        BUSY: big,
+        "Expire old links": small((1, 2, 3), sonnet, 1.5),
+        "Fix slash 404": small((1,), sonnet, 0.7),
+        DEMO: small((4, 7), sonnet, 1.1),
+        "Set up CI": small((15,), haiku, 2.0),
+    }
+
+
+# tiers.tape: the three tiers a person saved, each an agent, a model, an
+# effort and their own words on when to use it.
+TIERS = [
+    ("quick", "claude_code", "claude-haiku-5-5", "low", "docs, renames and one-file fixes"),
+    ("build", "claude_code", "claude-sonnet-5-5", "medium", "features and bug fixes with tests"),
+    ("deep", "codex", "gpt-6.3-astra", "high", "refactors across modules, and anything in the store"),
+]
+
+# agent.tape steps into BUSY's agent, so it needs no board of its own; nor
+# do columns.tape, which gives that board a column, and tiers.tape.
+BOARDS = {"demo": TICKETS, "agent": TICKETS, "search": SEARCH,
           "crown": CROWN_BOARD, "ticket-page": PAGE_BOARD, "reddit": REDDIT_BOARD,
-          "prs": PRS_BOARD, "crown-page": CROWN_PAGE_BOARD}
-# The ticket whose agent is already at work, where it is not BUSY.
-AT_WORK = {"reddit": CROWN, "prs": PRS_CROWN, "crown-page": PAGE_CROWN}
-# The crown-page take's crown coordinates from the repository's own
-# checkout, on `main`, as a crown does; its workers get worktrees.
+          "prs": PRS_BOARD, "pull-requests": PRS_BOARD, "crown-page": CROWN_PAGE_BOARD, "needs-you": NEEDS_BOARD,
+          "cost": COST_BOARD, "columns": TICKETS, "tiers": TICKETS}
+# The tickets whose agents are already at work, where it is not BUSY alone:
+# none on the crown take's board, whose first agent the take starts.
+AT_WORK = {"reddit": (CROWN,), "prs": (PRS_CROWN,), "pull-requests": (PRS_CROWN,),
+           "crown-page": (PAGE_CROWN,),
+           "needs-you": (NEEDS, BUSY), "crown": ()}
+# A crown coordinates from the repository's own checkout, on `main`; its
+# workers get worktrees.
 SHARED = "shared_checkout"
-IN_CHECKOUT = {("crown-page", PAGE_CROWN)}
+IN_CHECKOUT = {("crown-page", PAGE_CROWN), ("crown", PAGE_CROWN), ("prs", PRS_CROWN),
+               ("pull-requests", PRS_CROWN)}
 # The takes whose crown is crowned before the take, and the two tickets its
 # first turn starts a worker on.
 CROWNED = {"prs": ("Rate limiting", "Fix slash 404"),
+           "pull-requests": ("Rate limiting", "Fix slash 404"),
            "crown-page": ("Health check", "Release notes")}
 
 # With the real claude (record.sh with a key file), BUSY's agent works on
@@ -276,14 +353,17 @@ def board(repo, tape="demo", start=True):
     # A new board opens on Setup (T-816); the person on the tape has been
     # through it, with its answers for one person on one repository, or for
     # a team that merges through pull requests.
-    prs = tape == "prs"
+    prs = tape in FORGE
     w.ask({"cmd": "apply_setup", "template": "kanban", "noun": "PR",
            "merge_into": "pull_requests" if prs else "main",
            "workspace": "worktree", "agent_tools": "full"})
     if prs:
         columns(w)
-    if tape == "demo":
-        three_columns(w)
+    if tape == "tiers":
+        for name, provider, model, effort, words in TIERS:
+            w.ask({"cmd": "save_tier", "scope": "machine",
+                   "tier": {"id": ulid(), "name": name, "provider": provider,
+                            "model": model, "effort": effort, "description": words}})
     if tape == "reddit":
         # DONE reclaims nothing: a person's worker stays in its worktree
         # after the merge, and the card would say the worktree is kept.
@@ -301,7 +381,7 @@ def board(repo, tape="demo", start=True):
         # (daemon/src/movegate.rs): an IN PROGRESS card comes by way of
         # REVIEW, so no crown's move of it reverses the seed's. No take's
         # crown moves one since T-1134; the detour stays harmless.
-        if column == "IN PROGRESS" and tape != "demo":
+        if column == "IN PROGRESS":
             w.ask({"cmd": "move_ticket", "id": made["id"], "column": "REVIEW"})
         if column != "TODO":
             w.ask({"cmd": "move_ticket", "id": made["id"], "column": column})
@@ -315,24 +395,39 @@ def board(repo, tape="demo", start=True):
             w.ask({"cmd": "write_note", "ticket": made["id"], "note": None,
                    "text": f"## Summary\n{PR_URL.format(PRS[title]['number'])}\n"})
     if prs:
-        forge(repo, tickets)
+        forge(repo, tickets, PRS_SHORT if tape == "pull-requests" else {})
     # The first-run offer to write an agent brief would sit in the header.
     w.ask({"cmd": "ignore_brief_offer"})
     # The first step into an agent practises the way back first; the person
     # on the tape has done that once already (agent.tape steps in).
     w.ask({"cmd": "gate_passed"})
     # ci/sandbox.sh with the real claude starts none: an agent spends usage.
-    if not start:
+    # The cost take's ledger is written with the daemon down (record.sh),
+    # and its agent started once the daemon is back (`start`).
+    if tape == "cost":
+        with open(ledger_ids(), "w") as f:
+            json.dump(ids, f)
+    if not start or tape == "cost":
         return
-    # One agent already at work, so the board opens with a spinner on it.
-    at_work = ids[AT_WORK.get(tape, BUSY)]
+    started(w, repo, tape, ids, key_file)
+
+
+def started(w, repo, tape, ids, key_file=None):
+    """Start the agents that are at work when the recording opens, so the
+    board opens with a spinner on each, and wait out what a take needs done
+    before it begins."""
+    working = [ids[title] for title in AT_WORK.get(tape, (BUSY,))]
+    if not working:
+        return
+    at_work = working[0]
     # The pull-request take's crown was crowned before the take, as the
     # person's ^o does; its first turn runs the board.
     if tape in CROWNED:
         w.ask({"cmd": "crown_ticket", "id": at_work})
     tree = sign_in(w, repo, key_file, at_work) if key_file else None
-    w.ask({"cmd": "spawn_session", "ticket": at_work, "kind": "claude",
-           "submit_prompt": True, "plan": False})
+    for ticket in working:
+        w.ask({"cmd": "spawn_session", "ticket": ticket, "kind": "claude",
+               "submit_prompt": True, "plan": False})
     if tree:
         at_work_started(w, repo, at_work, tree)
     if tape == "ticket-page":
@@ -367,24 +462,6 @@ def columns(w):
         w.ask({"cmd": "set_column_settings", "name": name, "settings": s})
 
 
-def three_columns(w):
-    """The demo's board: TODO, IN PROGRESS and DONE. A turn's end moves
-    nothing out of IN PROGRESS, so a card stays put while its agent asks and
-    carries on. DONE takes a card a person moves there before its branch is
-    merged, and reclaims nothing, so the card keeps its agent's last words
-    and not an eviction line. Each is a setting of the column, as Settings
-    offers it."""
-    settings = column_settings(w)
-    for name, change in [
-        ("IN PROGRESS", {"on_done": None}),
-        ("DONE", {"requires_merge": False, "reclaim": False, "free_worktree": False}),
-    ]:
-        s = {**settings[name], **change}
-        s = {k: v for k, v in s.items() if v is not None}
-        w.ask({"cmd": "set_column_settings", "name": name, "settings": s})
-    w.ask({"cmd": "delete_column", "name": "REVIEW"})
-
-
 def column_settings(w):
     """Each column's settings, which sit beside its name and order in the
     snapshot, whole: set_column_settings takes the whole struct."""
@@ -392,14 +469,16 @@ def column_settings(w):
             for c in w.ask({"cmd": "snapshot"})["board"]["columns"]}
 
 
-def forge(repo, tickets):
+def forge(repo, tickets, clocks):
     """Seed the stand-in forge (forge.py, on PATH as `gh`) with the pull
-    requests the cards carry, each at its own point in time."""
+    requests the cards carry, each at its own point in time; `clocks` is
+    what a take runs faster than PRS says."""
     spec = {"repo": repo, "prs": []}
     for _, title, _, _ in tickets:
         if title in PRS:
             slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-            spec["prs"].append({**PRS[title], "title": title, "branch": f"feature/{slug}"})
+            spec["prs"].append({**PRS[title], **clocks.get(title, {}),
+                                "title": title, "branch": f"feature/{slug}"})
     subprocess.run(["gh", "__seed"], input=json.dumps(spec), text=True, check=True)
 
 
@@ -565,6 +644,64 @@ def prs(repo):
               f"merged={p.get('merged_oid', '')[:7]} reviewed={p.get('reviewed', False)}")
 
 
+def ulid():
+    """A ULID string, as a tier a person makes carries for its id."""
+    alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+    n = (int(time.time() * 1000) << 80) | secrets.randbits(80)
+    return "".join(alphabet[(n >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def ledger_ids():
+    """Where `board` leaves the cost take's ticket ids for `costs`, which
+    runs with no daemon to ask."""
+    return os.path.join(os.environ["HOME"], "cost-ids.json")
+
+
+def costs(repo):
+    """Write the cost take's ledger (`costs.json` in the daemon's state
+    dir), keyed by the ids the board gave its tickets. The daemon is down:
+    it holds the ledger in memory while it runs. Hours count back from now,
+    so the chart's today is the day of the take."""
+    state = os.path.join(os.environ["HOME"], ".local/state/mesimon", proj16(repo))
+    with open(ledger_ids()) as f:
+        ids = json.load(f)
+    tickets = os.path.join(repo, ".mesimon", "board", "tickets")
+    now = int(time.time()) // 3600
+    ledger = {"schema_version": 1, "tickets": {}}
+    for title, rows in cost_rows().items():
+        hours = {}
+        for ago, model, used, read, out in rows:
+            hours.setdefault(str(now - ago), {})[model] = {"in": used, "rd": read, "out": out}
+        ledger["tickets"][ids[title]] = {"hours": hours, "conversations": {}}
+        # A ticket is as old as its first costed hour, and came to its
+        # column at its last: the board the take opens is some weeks in.
+        made, came = (int(time.time()) - 3600 * max(r[0] for r in rows),
+                      int(time.time()) - 3600 * min(r[0] for r in rows))
+        for folder in os.listdir(tickets):
+            path = os.path.join(tickets, folder, "ticket.toml")
+            with open(path) as f:
+                ticket = f.read()
+            if f'id = "{ids[title]}"' in ticket:
+                ticket = re.sub(r'(?m)^created_at = .*$', f'created_at = "@{made - 1800}"', ticket)
+                # A card long in DONE is one the board offers to archive,
+                # in the top row the take reads the period from: those two
+                # came to DONE just now.
+                if 'column = "DONE"' not in ticket:
+                    ticket = re.sub(r'(?m)^entered_at = .*$', f'entered_at = "@{came}"', ticket)
+                with open(path, "w") as f:
+                    f.write(ticket)
+    with open(os.path.join(state, "costs.json"), "w") as f:
+        json.dump(ledger, f)
+
+
+def start(repo, tape):
+    """Start a take's agents on a board laid earlier (the cost take, whose
+    daemon was restarted over its ledger)."""
+    w = Wire(repo)
+    ids = {t["title"]: t["id"] for t in w.ask({"cmd": "snapshot"})["board"]["tickets"]}
+    started(w, repo, tape, ids)
+
+
 def stop(repo):
     try:
         Wire(repo, wait=0).ask({"cmd": "shutdown"})
@@ -580,6 +717,10 @@ if __name__ == "__main__":
         board(*args[1:])
     elif args[:1] == ["prs"] and len(args) == 2:
         prs(args[1])
+    elif args[:1] == ["costs"] and len(args) == 2:
+        costs(args[1])
+    elif args[:1] == ["start"] and len(args) == 3:
+        start(*args[1:])
     elif args[:1] == ["stop"] and len(args) == 2:
         stop(args[1])
     else:

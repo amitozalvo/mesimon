@@ -186,7 +186,7 @@ def create(st, args, now):
     tip = git(".", "rev-parse", "HEAD")
     number = max([p["number"] for p in st.prs], default=0) + 1
     st.prs.append({"number": number, "title": title, "branch": branch, "tip": tip,
-                   "pushed": now, "run_s": 7, "fails": os.environ.get("MSMN_FORGE_FAILS") or None,
+                   "pushed": now, "run_s": int(os.environ.get("MSMN_FORGE_RUN_S", 7)), "fails": os.environ.get("MSMN_FORGE_FAILS") or None,
                    "review": "APPROVED", "merge_after": 6,
                    "deploy": {"staging": 5, "production": 11}})
     st.dirty = True

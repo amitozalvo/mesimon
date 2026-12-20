@@ -46,7 +46,9 @@ for p in $pages; do
 done
 cp site/style.css site/site.js site/CNAME site/.nojekyll site/robots.txt site/sitemap.xml "$out/"
 cp assets/demo.gif "$out/demo.gif"
-cp assets/demo/crown.gif "$out/crown.gif"
+for f in crown.gif crown-page.gif needs-you.gif cost.gif pull-requests.gif agent.gif columns.gif tiers.png; do
+  cp "assets/demo/$f" "$out/$f"
+done
 cp assets/demo/remote.png assets/demo/remote-conversation.png "$out/"
 cp assets/mascot/resting.png "$out/favicon.png"
 cp site/og.png "$out/og.png"

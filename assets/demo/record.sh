@@ -32,6 +32,10 @@ MESIMON=${MESIMON:-$ROOT/target/release/mesimon}
 [ -x "$MESIMON" ] || { echo "record: no $MESIMON; cargo build --release -p mesimon" >&2; exit 1; }
 command -v vhs >/dev/null || { echo "record: vhs missing; brew install vhs" >&2; exit 1; }
 TAPE=${1:-demo}
+# The two takes of a board that merges through pull requests: the long one
+# for a Reddit post and the README's short one, on the same stand-in forge.
+FORGE=
+case $TAPE in prs | pull-requests) FORGE=1 ;; esac
 [ -f "$HERE/$TAPE.tape" ] || { echo "record: no tape $HERE/$TAPE.tape" >&2; exit 1; }
 
 KEY_FILE=${MESIMON_DEMO_KEY_FILE:-}
@@ -113,23 +117,26 @@ mkdir -p "$HOME/.local/state/mesimon" \
   && echo "skipped board demo" >"$HOME/.local/state/mesimon/welcomed"
 # The merge train (on by default) would land a finished branch before the
 # take's `m` does; the takes show the person merging. The Reddit clips
-# (reddit.tape, prs.tape) keep the train, since the first one's ending is
-# the train's own merge and the second's board merges on its forge, and
-# show every card's latest reply (the `P` peek), so a feed viewer can read
-# what each agent is doing. The demo, agent and crown takes never open a
-# ticket page (T-1134): the cursor card's reply (the `p` peek) says on the
-# board what its agent asked or did. The agent take uses agent mode to
-# step directly from a card into the agent's terminal.
+# (reddit.tape, prs.tape) and the README's pull-request take keep the
+# train, since the first one's ending is the train's own merge and a
+# pull-request board merges on its forge, and show every card's latest
+# reply (the `P` peek), so a viewer can read what each agent is doing. The
+# demo, agent and crown takes start on the board: the cursor card's reply
+# (the `p` peek) says there what its agent asked or did. Every take keeps
+# the default Enter, which opens a card's ticket page. A take that crowns
+# a ticket with ^o says the starter playbook was declined (`crown_offer`):
+# the first crown on a machine is offered one, in a dialog that takes the
+# take's next keys.
 case $TAPE in
-    reddit | prs) echo '{"schema_version":1,"peek":"all"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    agent) echo '{"schema_version":1,"merge_train":false,"peek":"cursor","enter_opens_ticket_page":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    demo | crown) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    reddit | prs | pull-requests) echo '{"schema_version":1,"peek":"all","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    demo | agent) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    crown) echo '{"schema_version":1,"merge_train":false,"peek":"cursor","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
     *) echo '{"schema_version":1,"merge_train":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
 esac
 # The reddit clip's workers raise their hands one at a time (stub-claude.py,
 # `paced`): a feed viewer follows one beat at a time.
 [ "$TAPE" = reddit ] && export DEMO_PACED=1 || true
-if [ "$TAPE" = prs ]; then
+if [ -n "$FORGE" ]; then
     # A github.com remote names the forge; forge.py answers for it as `gh`,
     # first on PATH for the daemon and, through the sandbox's login shell,
     # for every agent pane. Nothing is fetched (the fetch setting is off).
@@ -143,6 +150,8 @@ if [ "$TAPE" = prs ]; then
     export MESIMON_FORGE_EVERY_MS=2000
     export MESIMON_FORGE_BUSY_MS=1500
     export MESIMON_FORGE_BURST_MS=1000
+    # The short take's pull requests run a 4 s pipeline, not 7 s.
+    [ "$TAPE" = pull-requests ] && export MSMN_FORGE_RUN_S=4 || true
 fi
 if [ -n "$KEY_FILE" ]; then
     # A pane's environment is what `$SHELL -l` exports (the daemon asks it,
@@ -177,14 +186,8 @@ else
 fi
 export MESIMON_NO_UPDATE_CHECK=1
 # The worktree flags (`1 to merge`) refresh every 2 s, not every 10 s, so the
-# take does not sit on a finished agent waiting for the merge offer. The
-# demo merges nothing (T-1134), so there they wait out the take: the header's
-# auto-merge offer would otherwise show for its finished branch.
-if [ "$TAPE" = demo ]; then
-    export MESIMON_WT_REFRESH_TICKS=100000
-else
-    export MESIMON_WT_REFRESH_TICKS=8
-fi
+# take does not sit on a finished agent waiting for the merge offer.
+export MESIMON_WT_REFRESH_TICKS=8
 # A link a take opens goes nowhere: the board says `opening …` and no
 # browser starts on the machine doing the recording.
 export MESIMON_OPEN=true
@@ -204,9 +207,10 @@ export DEMO_WAKES=$SANDBOX/wakes.log
 # above already wrote claude's sign-in and PATH there (T-1134: a `>` here
 # erased them, and the daemon never found claude to probe).
 {
-    echo "export DEMO_GO='$DEMO_GO' DEMO_WAKES='$DEMO_WAKES'"
+    echo "export DEMO_GO='$DEMO_GO' DEMO_WAKES='$DEMO_WAKES' DEMO_TAPE='$TAPE'"
     [ -n "${DEMO_PACED:-}" ] && echo "export DEMO_PACED=1"
     [ -n "${MSMN_FORGE:-}" ] && echo "export PATH='$SANDBOX/bin':\"\$PATH\" MSMN_FORGE='$MSMN_FORGE'"
+    [ -n "${MSMN_FORGE_RUN_S:-}" ] && echo "export MSMN_FORGE_RUN_S=$MSMN_FORGE_RUN_S"
     true
 } >>"$HOME/.profile"
 
@@ -218,6 +222,17 @@ DEMO_KEY_FILE=$KEY_FILE python3 -B "$HERE/seed.py" board "$REPO" "$TAPE" || {
     find "$HOME/.local/state/mesimon" -name daemon.log -exec tail -40 {} \; >&2 || true
     exit 1
 }
+if [ "$TAPE" = cost ]; then
+    # The daemon holds its cost ledger in memory: the take's costs are
+    # written with it down, keyed by the ids the board just gave its
+    # tickets, and a new daemon reads them as it starts.
+    python3 -B "$HERE/seed.py" stop "$REPO"
+    wait "$DAEMON" 2>/dev/null || true
+    python3 -B "$HERE/seed.py" costs "$REPO"
+    "$MESIMON" daemon --repo "$REPO" >>"$SANDBOX/daemon.out" 2>&1 &
+    DAEMON=$!
+    python3 -B "$HERE/seed.py" start "$REPO" "$TAPE"
+fi
 
 cd "$HERE"
 if ! vhs "$TAPE.tape"; then
@@ -230,7 +245,7 @@ if ! vhs "$TAPE.tape"; then
         done
     fi
     [ -f "$DEMO_WAKES" ] && { echo "--- wakes the crown heard ---" >&2; cat "$DEMO_WAKES" >&2; }
-    if [ "$TAPE" = prs ]; then
+    if [ -n "$FORGE" ]; then
         echo "--- the board's pull requests ---" >&2
         python3 -B "$HERE/seed.py" prs "$REPO" >&2 || true
         echo "--- the forge's state ---" >&2; cat "$MSMN_FORGE/state.json" >&2 || true
