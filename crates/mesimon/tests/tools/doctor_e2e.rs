@@ -79,6 +79,117 @@ fn doctor_reports_the_agent_screen_from_older_preferences() {
 }
 
 #[test]
+fn doctor_recaps_only_selected_findings_and_uses_saved_sign_out_without_probing() {
+    let root = scratch("sign-in");
+    let home = root.join("home");
+    let repo = root.join("repo");
+    init_repo(&repo, "README.md", "doctor fixture\n");
+    let usage = home.join(".local/state/mesimon/usage.json");
+    std::fs::create_dir_all(usage.parent().unwrap()).unwrap();
+    let claude = home.join("claude");
+    let codex = home.join("codex");
+    let calls = root.join("calls");
+    for bin in [&claude, &codex] {
+        std::fs::write(
+            bin,
+            r#"#!/bin/sh
+echo "${0##*/} $*" >> "$HOME/../calls"
+[ "$#" = 1 ] && [ "$1" = --version ] || exit 1
+cat "$0.version"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::fs::write(claude.with_extension("version"), "2.1.353 (Claude Code)").unwrap();
+    let version = codex.with_extension("version");
+    std::fs::write(&version, "codex-cli 0.177.3 (build 4)").unwrap();
+    let env = [("MESIMON_CLAUDE_BIN", claude.as_path()), ("MESIMON_CODEX_BIN", codex.as_path())];
+    let run = |args: &[&str]| {
+        let before = (tree_entries(&home), tree_entries(&repo), std::fs::read(&usage).ok());
+        std::fs::write(&calls, "").unwrap();
+        let result = run_mesimon(&repo, &home, &env, args);
+        let called = std::fs::read_to_string(&calls).unwrap();
+        if args.contains(&"agents") || !called.is_empty() {
+            assert_eq!(called, "claude --version\ncodex --version\n");
+        }
+        assert_eq!(before, (tree_entries(&home), tree_entries(&repo), std::fs::read(&usage).ok()));
+        result
+    };
+    let (code, out) = run(&["doctor", "agents"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("~/claude ∙ sign-in not checked"), "{out}");
+    assert!(out.contains("~/codex ∙ sign-in not checked"));
+    assert!(out.contains("run claude, then /login"));
+    assert!(out.contains("run codex login"));
+    assert!(out.contains("mesimon state compatibility codex 0.153.4"));
+    let recap = "0 failures, 2 warnings:\n  WARN  codex evidence   measured on 0.153.4; 0.177.3 not yet measured\n  WARN  agy";
+    assert!(out.contains(recap), "{out}");
+    assert!(!out.contains(home.to_str().unwrap()));
+
+    let mut snapshot = serde_json::json!({
+        "schema_version": 1,
+        "claude": {"problem": {"kind": "signed_out"}, "tried_at_ms": 10},
+        "codex": {"reading": {"read_at_ms": 20}, "tried_at_ms": 20}
+    });
+    std::fs::write(&usage, snapshot.to_string()).unwrap();
+    std::fs::write(&version, "  \n").unwrap();
+    let (code, out) = run(&["doctor", "agents", "--verbose"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out.matches("sign-in not checked").count(), 1, "{out}");
+    assert!(out.contains("codex ∙ sign-in not checked"));
+    assert_eq!(out.matches("run claude, then /login").count(), 1);
+    assert_eq!(
+        out.matches("WARN  claude sign-in   last usage check reported signed out").count(),
+        2
+    );
+    assert_eq!(
+        out.matches("WARN  codex version    executable did not report a version").count(),
+        2
+    );
+    assert_eq!(out.matches("installed version untested").count(), 2);
+    assert!(out.ends_with("  advice for each is in its section above\n"));
+
+    std::fs::write(&version, "codex-cli").unwrap();
+    let (_, out) = run(&["doctor", "agents"]);
+    assert_eq!(out.matches("installed version untested").count(), 2);
+    assert!(!out.contains("codex-cli not yet measured"));
+    let (code, out) = run(&["doctor", "environment"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!out.contains("claude sign-in"));
+    assert_eq!(run(&["doctor", "unknown-section"]).0, 2);
+
+    // The cache outlives an uninstall. Only the missing executable is actionable.
+    let missing = home.join("missing");
+    let (code, out) =
+        run_mesimon(&repo, &home, &[("MESIMON_CLAUDE_BIN", &missing)], &["doctor", "agents"]);
+    assert_eq!(code, 1, "{out}");
+    assert_eq!(out.matches("FAIL  claude           ~/missing not found").count(), 2, "{out}");
+    assert!(!out.contains(home.to_str().unwrap()));
+    assert!(!out.contains("claude sign-in"));
+    assert!(!out.contains("run claude, then /login"));
+
+    snapshot["claude"] = serde_json::json!({"reading": {"read_at_ms": 30}, "tried_at_ms": 30});
+    snapshot["codex"] = serde_json::json!({"problem": {"kind": "signed_out"}, "tried_at_ms": 40});
+    std::fs::write(&usage, snapshot.to_string()).unwrap();
+    let (_, out) = run(&["doctor", "agents"]);
+    assert!(out.contains("~/claude ∙ sign-in not checked"));
+    assert!(!out.contains("claude sign-in"));
+    assert!(!out.contains("~/codex ∙ sign-in not checked"));
+    assert_eq!(out.matches("WARN  codex sign-in").count(), 2);
+    assert_eq!(out.matches("run codex login").count(), 1);
+
+    snapshot["schema_version"] = serde_json::json!(999);
+    for unusable in [snapshot.to_string(), "{".to_string()] {
+        std::fs::write(&usage, unusable).unwrap();
+        let (_, out) = run(&["doctor", "agents"]);
+        assert_eq!(out.matches("sign-in not checked").count(), 2);
+        assert!(!out.contains("reported signed out"));
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything() {
     let root = scratch("agy");
     let home = root.join("home");

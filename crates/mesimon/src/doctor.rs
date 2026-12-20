@@ -24,6 +24,7 @@ use std::process::Command;
 
 use anyhow::Result;
 use mesimon_core::board::AgentProvider;
+use mesimon_core::usage::{Problem, Usage};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Level {
@@ -56,6 +57,11 @@ fn rec(level: Level, label: &str, value: impl Into<String>) -> Record {
 }
 
 impl Record {
+    fn line(&self) -> String {
+        let value = mesimon_core::text::scrub_text(&self.value.replace('\n', " "));
+        format!("  {:<6}{:<16} {value}\n", self.level.marker(), self.label)
+    }
+
     fn advice(mut self, a: impl Into<String>) -> Self {
         self.advice = Some(a.into());
         self
@@ -95,7 +101,7 @@ fn render(sections: &[Section], verbose: bool) -> String {
             if r.level == Level::Note && !verbose {
                 continue;
             }
-            out.push_str(&format!("  {:<6}{:<17}{}\n", r.level.marker(), r.label, r.value));
+            out.push_str(&r.line());
             if let Some(a) = &r.advice {
                 for (i, line) in wrap(a, 58).into_iter().enumerate() {
                     let tag = if i == 0 { "ADVICE" } else { "      " };
@@ -112,7 +118,19 @@ fn render(sections: &[Section], verbose: bool) -> String {
     }
     let fails: usize = sections.iter().map(|s| count(s, Level::Fail)).sum();
     let warns: usize = sections.iter().map(|s| count(s, Level::Warn)).sum();
-    out.push_str(&format!("{fails} failures, {warns} warnings.\n"));
+    let plural = |n| if n == 1 { "" } else { "s" };
+    out.push_str(&format!("{fails} failure{}, {warns} warning{}", plural(fails), plural(warns)));
+    if fails + warns == 0 {
+        out.push_str(".\n");
+    } else {
+        out.push_str(":\n");
+        for level in [Level::Fail, Level::Warn] {
+            for r in sections.iter().flat_map(|s| &s.records).filter(|r| r.level == level) {
+                out.push_str(&r.line());
+            }
+        }
+        out.push_str("  advice for each is in its section above\n");
+    }
     if !verbose {
         out.push_str("  mesimon doctor <section>   re-run one section\n");
         out.push_str("  mesimon doctor --verbose   every note, unredacted paths\n");
@@ -186,7 +204,7 @@ fn tool_version(bin: &str, args: &[&str]) -> Option<String> {
         return None;
     }
     let text = String::from_utf8_lossy(&out.stdout);
-    Some(text.lines().next().unwrap_or_default().trim().to_string())
+    text.lines().next().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned)
 }
 
 fn which(bin: &str) -> Option<String> {
@@ -578,12 +596,36 @@ fn is_wsl() -> bool {
             .is_ok_and(|v| v.to_ascii_lowercase().contains("microsoft"))
 }
 
+fn codex_evidence(version: Option<&str>) -> Record {
+    let tested = crate::state::CODEX_TESTED_VERSION;
+    let installed = version.and_then(|line| {
+        line.split_whitespace()
+            .map(|word| word.trim_matches(|c: char| c.is_ascii_punctuation()))
+            .find(|word| word.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    let (level, value) = match installed {
+        Some(v) if v == tested => {
+            (Level::Ok, format!("measured on {tested}; installed version matches"))
+        }
+        Some(v) => (Level::Warn, format!("measured on {tested}; {v} not yet measured")),
+        None => {
+            (Level::Warn, format!("runtime paths measured on {tested}; installed version untested"))
+        }
+    };
+    rec(level, "codex evidence", value).advice(format!(
+        "Measured on {tested}: starting, resume, sleep and wake, hooks, questions and plans.\n\
+         mesimon state compatibility codex {tested} lists each; a newer Codex may change any. \
+         A version match is not proof that every workflow was tested."
+    ))
+}
+
 fn provider_installation(
     provider: AgentProvider,
     selected: AgentProvider,
     binary: &str,
     path: Option<&str>,
     version: Option<&str>,
+    usage: &Usage,
     verbose: bool,
 ) -> Vec<Record> {
     let label = mesimon_core::tier::builtin_id(provider);
@@ -592,7 +634,39 @@ fn provider_installation(
             format!("{} not found; {}", redact(binary, verbose), if provider == selected { "selected for new sessions" } else { "optional provider unavailable" }))
             .advice(format!("Install {} or select the installed provider under Settings > Agents. Existing sessions retain their original provider.", provider.label()))];
     };
-    let mut records = vec![rec(Level::Ok, label, redact(path, verbose))];
+    let path = redact(path, verbose);
+    // A usage result belongs to the machine's last attempt. It cannot establish
+    // the current sign-in, even when the last reading succeeded.
+    let login = match provider {
+        AgentProvider::ClaudeCode => Some((&usage.claude, "run claude, then /login")),
+        AgentProvider::Codex => Some((&usage.codex, "run codex login")),
+        AgentProvider::Agy => None, // Its live login screen is checked separately.
+    };
+    let mut records = Vec::new();
+    if let Some((account, step)) = login {
+        let advice = format!(
+            "{} asks you to sign in when its first agent starts. To do it first: {step}.",
+            provider.label()
+        );
+        if account.problem == Some(Problem::SignedOut) {
+            records.push(rec(Level::Ok, label, path));
+            records.push(
+                rec(
+                    Level::Warn,
+                    &format!("{label} sign-in"),
+                    "last usage check reported signed out",
+                )
+                .advice(advice),
+            );
+        } else {
+            records.push(
+                rec(Level::Ok, label, format!("{path} ∙ sign-in not checked")).advice(advice),
+            );
+        }
+    } else {
+        records.push(rec(Level::Ok, label, path));
+    }
+    let version = version.filter(|v| !v.trim().is_empty());
     records.push(match version {
         Some(version) => rec(Level::Ok, &format!("{label} version"), version),
         None => {
@@ -601,13 +675,7 @@ fn provider_installation(
         }
     });
     if provider == AgentProvider::Codex {
-        let measured = version.is_some_and(|version| {
-            version.split_whitespace().last() == Some(crate::state::CODEX_TESTED_VERSION)
-        });
-        records.push(rec(if measured { Level::Ok } else { Level::Warn }, "codex evidence",
-            format!("runtime paths measured on {}; {}", crate::state::CODEX_TESTED_VERSION,
-                if measured { "installed version matches" } else { "installed version untested" }))
-            .advice("Run mesimon state compatibility codex <version> for measured scope. Version matching alone is not proof of the complete workflow acceptance matrix."));
+        records.push(codex_evidence(version));
         records.push(rec(Level::Note, "codex trust", "native /hooks review controls generated hooks")
             .advice("Review new or changed hook definitions in native Codex. Doctor does not trust hooks, alter approval/sandbox policy, sign in, or submit a model turn."));
     }
@@ -658,6 +726,7 @@ fn agents(repo: &Path, verbose: bool) -> Section {
     if let Some(line) = tiers_line(&book) {
         records.push(rec(Level::Note, "tiers", line));
     }
+    let usage = mesimon_daemon::usage::read_shared();
     for provider in [AgentProvider::ClaudeCode, AgentProvider::Codex, AgentProvider::Agy] {
         let binary = mesimon_daemon::agents::cli_bin(provider);
         let path = which(&binary);
@@ -677,6 +746,7 @@ fn agents(repo: &Path, verbose: bool) -> Section {
             &binary,
             path.as_deref(),
             version.as_deref(),
+            &usage,
             verbose,
         ));
     }
@@ -2095,6 +2165,7 @@ mod tests {
             "codex",
             None,
             None,
+            &Usage::default(),
             false,
         );
         assert!(selected[0].level == Level::Fail);
@@ -2104,6 +2175,7 @@ mod tests {
             "claude",
             None,
             None,
+            &Usage::default(),
             false,
         );
         assert!(other[0].level == Level::Warn);
@@ -2115,10 +2187,85 @@ mod tests {
             "agy",
             Some("/fixture/agy"),
             Some("1.5.9"),
+            &Usage::default(),
             false,
         );
         let labels: Vec<&str> = agy.iter().map(|r| r.label.as_str()).collect();
         assert_eq!(labels, ["agy", "agy version"]);
+    }
+
+    #[test]
+    fn sign_in_warning_needs_an_installed_provider_and_its_own_signed_out_result() {
+        use mesimon_core::usage::Reading;
+        let claude = |usage: &Usage, path: Option<&str>| {
+            provider_installation(
+                AgentProvider::ClaudeCode,
+                AgentProvider::Codex,
+                "claude",
+                path,
+                Some("2.1.353"),
+                usage,
+                false,
+            )
+        };
+        let mut usage = Usage::default();
+        usage.codex.failed(Problem::SignedOut, 1);
+        let unchecked = |usage: &Usage| {
+            let rows = claude(usage, Some("/bin/claude"));
+            assert_eq!(rows[0].value, "/bin/claude ∙ sign-in not checked");
+            assert!(rows[0].advice.as_ref().unwrap().contains("run claude, then /login"));
+            assert!(rows.iter().all(|r| r.level == Level::Ok));
+        };
+        unchecked(&usage);
+        for problem in [
+            Problem::Missing,
+            Problem::NoPlan,
+            Problem::Unsupported,
+            Problem::Failed("login".into()),
+        ] {
+            usage.claude.failed(problem, 2);
+            unchecked(&usage);
+        }
+        usage.claude.failed(Problem::SignedOut, 3);
+        let missing = claude(&usage, None);
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].value.contains("not found"));
+        let rows = claude(&usage, Some("/bin/claude"));
+        assert_eq!(rows[0].value, "/bin/claude");
+        assert!(rows[0].advice.is_none());
+        assert_eq!(rows[1].label, "claude sign-in");
+        assert!(rows[1].level == Level::Warn);
+        assert!(rows[1].advice.as_ref().unwrap().contains("run claude, then /login"));
+        usage.claude.read(Reading { read_at_ms: 4, ..Default::default() });
+        unchecked(&usage);
+    }
+
+    #[test]
+    fn codex_evidence_uses_the_version_before_build_details_or_keeps_it_unknown() {
+        let other = codex_evidence(Some("codex-cli 0.177.3 (build 4)"));
+        assert!(other.level == Level::Warn);
+        assert_eq!(other.value, "measured on 0.153.4; 0.177.3 not yet measured");
+        let advice = other.advice.unwrap();
+        assert!(advice.contains("starting, resume, sleep and wake, hooks, questions and plans"));
+        assert!(advice.contains("mesimon state compatibility codex 0.153.4"));
+        assert!(codex_evidence(Some("codex-cli (0.153.4), build 4")).level == Level::Ok);
+        for version in [None, Some("   "), Some("codex-cli")] {
+            let rows = provider_installation(
+                AgentProvider::Codex,
+                AgentProvider::Codex,
+                "codex",
+                Some("/bin/codex"),
+                version,
+                &Usage::default(),
+                false,
+            );
+            let evidence = rows.iter().find(|r| r.label == "codex evidence").unwrap();
+            assert!(evidence.level == Level::Warn);
+            assert!(evidence.value.ends_with("installed version untested"));
+            if version.is_none_or(|v| v.trim().is_empty()) {
+                assert!(rows.iter().any(|r| r.label == "codex version" && r.level == Level::Warn));
+            }
+        }
     }
 
     #[test]
@@ -2129,6 +2276,7 @@ mod tests {
             "codex",
             Some("/fixture/codex"),
             Some("codex-cli 0.153.4"),
+            &Usage::default(),
             false,
         );
         let evidence = measured.iter().find(|r| r.label == "codex evidence").unwrap();
@@ -2140,6 +2288,7 @@ mod tests {
             "codex",
             Some("/fixture/codex"),
             Some("codex-cli 9.0.0"),
+            &Usage::default(),
             false,
         );
         assert!(unknown.iter().any(|r| r.label == "codex evidence" && r.level == Level::Warn));
@@ -2258,6 +2407,57 @@ mod tests {
         assert!(!s.contains("PATH=\"~"), "a tilde in double quotes does not expand:\n{s}");
         assert!(redact(&format!("{home}/x"), false).starts_with('~'));
         assert!(redact(&format!("{home}/x"), true).starts_with(&home), "verbose keeps it");
+    }
+
+    #[test]
+    fn recap_replays_each_finding_once_in_severity_then_section_order() {
+        let sections = [
+            Section {
+                name: "first",
+                records: vec![
+                    rec(Level::Warn, "repeated", "first\nwarning").advice("fix it here"),
+                    rec(Level::Ok, "healthy", "fine"),
+                    rec(Level::Fail, "12345678901234567", "broken"),
+                ],
+            },
+            Section {
+                name: "second",
+                records: vec![
+                    rec(Level::Note, "extra", "detail"),
+                    rec(Level::Warn, "repeated", "second warning"),
+                    rec(Level::Fail, "crown proposes setup", "also broken"),
+                ],
+            },
+        ];
+        for verbose in [false, true] {
+            let report = render(&sections, verbose);
+            let (body, recap) = report.split_once("2 failures, 2 warnings:\n").unwrap();
+            let expected = [
+                "  FAIL  12345678901234567 broken",
+                "  FAIL  crown proposes setup also broken",
+                "  WARN  repeated         first warning",
+                "  WARN  repeated         second warning",
+            ];
+            for line in expected {
+                assert!(body.contains(line));
+            }
+            let (rows, hints) =
+                recap.split_once("  advice for each is in its section above\n").unwrap();
+            assert!(rows.lines().eq(expected), "{rows}");
+            assert_eq!(report.matches("fix it here").count(), 1);
+            assert_eq!(hints.is_empty(), verbose);
+        }
+        assert_eq!(rec(Level::Ok, "1234567890123456", "value").line().find("value"), Some(25));
+    }
+
+    #[test]
+    fn recap_handles_clean_and_singular_totals() {
+        let mut s = Section { name: "only", records: Vec::new() };
+        assert!(render(std::slice::from_ref(&s), true).ends_with("0 failures, 0 warnings.\n"));
+        s.records.push(rec(Level::Warn, "optional", "absent"));
+        assert!(render(std::slice::from_ref(&s), true).contains("0 failures, 1 warning:\n"));
+        s.records.push(rec(Level::Fail, "required", "absent"));
+        assert!(render(&[s], true).contains("1 failure, 1 warning:\n"));
     }
 
     /// Notes are behind --verbose; warnings and failures never are.

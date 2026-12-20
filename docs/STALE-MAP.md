@@ -66814,3 +66814,22 @@ The rendering test reproduced the flash and covers both kinds of zero, one hook
 and one background task. The ticket page already omits the row (T-1896). Remote
 Control's `control_agent` reads the underlying Running state as `working` during
 the hold and sends no task row. Neither needs a change.
+## Doctor recaps failures and says what it knows about sign-in (T-1981, 2026-12-20)
+
+All four new-user walks lost the findings above the final screen of advice.
+Doctor now repeats the selected sections' FAIL rows, then WARN rows, with the
+same redaction and a pointer back to the advice. Repeating the advice too would
+bury the findings again. A 16-cell label field and a space keep short rows
+aligned and separate long labels from their values.
+
+Codex evidence names the paths measured on 0.153.4 and queries that version.
+Querying the newer installed version returned no observations. A build suffix
+can end in a number, so the first digit-leading token identifies the version.
+Blank output or no such token cannot establish a match.
+
+Finding Claude or Codex proves only installation. Doctor gives the login step
+and says sign-in is unchecked unless the last shared usage check reported
+`SignedOut`. That warning belongs only to an installed provider and describes
+the past check. A missing file proves nothing, and a saved credential could be
+stale. Doctor reads no credentials and runs no new probes. agy still relies on
+the board seeing its login screen.
