@@ -598,7 +598,10 @@ impl App {
     fn clarify_row(&self, h: &OpenHand) -> Option<Row> {
         self.clarifiable(h).then(|| {
             let who = self.asker_word(h);
-            let key = if self.shift_enter_native() { "shift+enter" } else { "alt+enter" };
+            // sheet_ctx builds these rows while constructing the full context.
+            // Use just the terminal flag here to avoid re-entering it.
+            let ctx = Ctx { shift_enter_native: self.shift_enter_native(), ..Default::default() };
+            let key = ctx.spell("shift+enter");
             Row::new("Clarify…", Act::Clarify)
                 .detail(format!("ask {who} a question first"))
                 .key(key)

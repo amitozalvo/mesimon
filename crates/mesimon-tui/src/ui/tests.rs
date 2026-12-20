@@ -5757,6 +5757,26 @@ fn golden_unsent_open_120() {
     golden("board_unsent_open_120x30", &lines);
 }
 
+#[test]
+fn ticket_unsent_spells_resend_consistently_before_the_first_chord() {
+    for (rich, key, wrong) in
+        [(false, "alt+enter", "shift+enter"), (true, "shift+enter", "alt+enter")]
+    {
+        let mut app = unsent_app();
+        app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
+        app.rich_keys = rich;
+        app.apple_terminal = false;
+        app.legacy_shift_enter = false;
+        for (width, height) in [(80, 24), (120, 30), (160, 48)] {
+            let rows = render(&app, width, height);
+            let text = rows.join("\n");
+            assert!(text.contains(&format!("brief not sent ∙ {key} resend")), "{text}");
+            assert!(rows.last().unwrap().contains(&format!("{key} resend")), "{text}");
+            assert!(!text.contains(wrong), "{text}");
+        }
+    }
+}
+
 /// The ticket page says the same on its owed row, the key beside it.
 #[test]
 fn golden_ticket_unsent_120() {
@@ -15776,7 +15796,12 @@ fn golden_setup_ready_narrow() {
 /// The board with the tour open from the menu, on lesson `n`, its playback
 /// stepped `beats` keys in.
 fn touring(n: usize) -> App {
+    touring_with_keys(n, false)
+}
+
+fn touring_with_keys(n: usize, rich: bool) -> App {
     let mut app = app_graphite(fixture(false));
+    app.rich_keys = rich;
     app.handle_key(KeyCode::Esc, KeyModifiers::NONE).expect("menu");
     let row = mesimon_core::keymap::menu_items(&app.ctx())
         .iter()
@@ -15791,6 +15816,19 @@ fn touring(n: usize) -> App {
         press(&mut app, 'j');
     }
     app
+}
+
+#[test]
+fn quick_start_lesson_names_the_terminals_start_key() {
+    let idx = crate::tour::LESSONS.iter().position(|l| l.title == "Quick start").unwrap();
+    for (rich, key, wrong) in
+        [(false, "alt+enter", "shift+enter"), (true, "shift+enter", "alt+enter")]
+    {
+        let app = touring_with_keys(idx, rich);
+        let text = render(&app, 140, 40).join("\n");
+        assert!(text.contains(&format!("then {key} to file")), "{text}");
+        assert!(!text.contains(wrong), "{text}");
+    }
 }
 
 #[test]

@@ -66856,3 +66856,11 @@ footer m stays out (T-1132). Sending the merged message is optional and can star
 turn. Esc skips it. The shared worktree refusal can mean a shell, reaper or pending start
 or resume, so it says “still in use”. At 80 columns the resting message hint shortens to
 keep that reason whole. No sleep key guarantees reclamation (T-1040).
+
+### Resend and Quick start on the same terminal (T-1982, 2026-12-20)
+
+An eligible binding still carries its raw key. On a legacy terminal the unsent brief
+showed Shift+Enter while its footer said Alt+Enter. The ticket now spells the key
+before drawing or measuring it. Quick start and its practice board share the terminal's
+key settings across lesson resets. The daemon cannot see those settings, so a tier
+change on a seated ticket points to the ask field.

@@ -656,7 +656,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         // the row is the ask they act on.
         let ctx = app.frame_ctx();
         for b in super::ask_keys(app, &ctx).into_iter().filter(|_| keys) {
-            spans.push(Span::styled(format!(" ∙ {} {}", b.show, (b.hint)(&ctx)), d2));
+            spans.push(Span::styled(format!(" ∙ {} {}", ctx.spell(b.show), (b.hint)(&ctx)), d2));
         }
         if in_subtitle {
             let room = usize::from(area.width).saturating_sub(super::spans_width(&spans));
@@ -3298,7 +3298,7 @@ fn queued_box(
     let ctx = app.frame_ctx();
     let keys: String = super::ask_keys(app, &ctx)
         .iter()
-        .map(|b| format!(" ∙ {} {}", b.show, (b.hint)(&ctx)))
+        .map(|b| format!(" ∙ {} {}", ctx.spell(b.show), (b.hint)(&ctx)))
         .collect();
     out.push(said_rule(app, lead, width, &format!("{row}{keys}"), ink));
     Some(out)
@@ -6014,7 +6014,7 @@ fn draw_rail(
         let mut rows: Vec<Vec<&keymap::Binding>> = Vec::new();
         let mut used = 0usize;
         for b in bound {
-            let need = b.show.width() + 1 + (b.hint)(&ctx).width();
+            let need = ctx.spell(b.show).width() + 1 + (b.hint)(&ctx).width();
             let add = if used == 0 { need } else { need + 3 };
             match rows.last_mut() {
                 Some(row) if used + add <= budget => {

@@ -12868,7 +12868,9 @@ mod tests {
         assert_eq!(resolve(Scope::MergeChord, Key::Esc, &open), Some(Verb::Cancel));
         assert_eq!(resolve(Scope::MergeChord, Key::Char('q'), &open), Some(Verb::Cancel));
         assert_eq!(hint_for(Scope::MergeChord, Verb::Cancel, &open), Some(("esc", "cancel")));
-        let told = Ctx { merge_confirm: "tell the agent", ..Default::default() };
+        let first = Ctx { merge_confirm: "send it", ..Default::default() };
+        assert_eq!(hint_for(Scope::MergeChord, Verb::Cancel, &first), Some(("esc", "skip")));
+        let told = Ctx { merge_confirm: "tell it again", ..Default::default() };
         assert_eq!(hint_for(Scope::MergeChord, Verb::Cancel, &told), Some(("esc", "not now")));
         for k in [Key::Char('j'), Key::Char('?'), Key::Enter, Key::Char('d')] {
             assert_eq!(resolve(Scope::MergeChord, k, &open), None, "{k:?} is a barrier");

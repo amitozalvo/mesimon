@@ -138,8 +138,9 @@ fn draw_lesson(f: &mut Frame, app: &App, tour: &Tour, area: Rect) {
     ));
     f.render_widget(Paragraph::new(head), Rect { y, height: 1, ..area });
     y += 2;
-    let about = Paragraph::new(Span::styled(lesson.about, theme.dim1())).wrap(Wrap { trim: true });
-    let about_h = (wrapped_rows(lesson.about, w) as u16).min(5);
+    let words = lesson.about.replace("{start}", app.frame_ctx().spell("shift+enter"));
+    let about_h = (wrapped_rows(&words, w) as u16).min(5);
+    let about = Paragraph::new(Span::styled(words, theme.dim1())).wrap(Wrap { trim: true });
     f.render_widget(about, Rect { y, height: about_h, ..area });
     y += about_h + 1;
 

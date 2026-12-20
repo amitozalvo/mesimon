@@ -397,7 +397,7 @@ pub(crate) static LESSONS: &[Lesson] = &[
     Lesson {
         group: "Agents",
         title: "Quick start",
-        about: "Press o, type the title, then shift+enter to file the ticket and start its \
+        about: "Press o, type the title, then {start} to file the ticket and start its \
                 agent. To file first, press enter to save, then space to open the ticket page \
                 and enter on + agent session to start its agent.",
         seed: board,

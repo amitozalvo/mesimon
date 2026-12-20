@@ -132,11 +132,14 @@ impl Tour {
         (self.lesson().seed)(&mut world);
         world.changed = false;
         *self.world.borrow_mut() = world;
-        *self.sandbox = App::practice(
+        let mut sandbox = App::practice(
             Box::new(Toy(self.world.clone())),
             self.theme.variant(self.theme.flavor),
             &self.prefs,
         )?;
+        sandbox.rich_keys = self.sandbox.rich_keys;
+        sandbox.apple_terminal = self.sandbox.apple_terminal;
+        *self.sandbox = sandbox;
         Ok(())
     }
 

@@ -4131,7 +4131,10 @@ impl App {
     /// Open the guided tour (T-763) on its first lesson, or say why not.
     fn open_tour(&mut self) {
         match crate::tour::Tour::new(&self.theme, self.prefs.clone(), 0) {
-            Ok(t) => {
+            Ok(mut t) => {
+                // The lesson and the practice board share a terminal.
+                t.sandbox.rich_keys = self.rich_keys;
+                t.sandbox.apple_terminal = self.apple_terminal;
                 self.tour = Some(Box::new(t));
                 self.mode = Mode::Tour;
             }
@@ -19362,8 +19365,9 @@ impl App {
                     // A corpse whose conversation survives (T-1119): a start
                     // here would seat a second claude beside it unasked.
                     self.status = format!(
-                        "{} exited ∙ shift+enter on the card resumes it",
-                        keymap::AGENT_WORD
+                        "{} exited ∙ {} on the card resumes it",
+                        keymap::AGENT_WORD,
+                        self.ctx().spell("shift+enter")
                     );
                 } else {
                     self.status = format!("{} is asleep ∙ c wakes it", keymap::AGENT_WORD);
@@ -24435,7 +24439,7 @@ pub(crate) mod test_support {
                         if self.board.agent_or_corpse(id).is_some() {
                             return Ok(Response::Err {
                                 message: format!(
-                                    "{} already has an agent — switch its tier from shift+enter",
+                                    "{} already has an agent — switch its tier in the ask field",
                                     t.short_key
                                 ),
                             });

@@ -230,7 +230,7 @@ impl Daemon {
             if has_seat || active_start {
                 return Response::Err {
                     message: format!(
-                        "{} already has an {} — switch its tier from shift+enter",
+                        "{} already has an {} — switch its tier in the ask field",
                         t.short_key,
                         mesimon_core::keymap::AGENT_WORD
                     ),

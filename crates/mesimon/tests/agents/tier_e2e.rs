@@ -186,7 +186,7 @@ fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
             tier: Some("01QUICK".into()),
             only_if_empty: true,
         }),
-        "already has an agent",
+        "already has an agent — switch its tier in the ask field",
     );
     assert!(matches!(
         c.request(Command::SetTicketTier {
