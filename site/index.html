@@ -166,7 +166,7 @@
 <section aria-labelledby="promises">
   <h2 id="promises">Three promises</h2>
   <p>These are commitments about what mesimon itself does to your machine and to your
-  conversation. A way to make mesimon break one is a security bug.</p>
+  conversation.</p>
   <ol>
     <li><strong>A strict write allowlist.</strong> mesimon writes to a short list of paths, every
     one named, and nowhere else: never your shell rc, your git config, your
@@ -184,39 +184,11 @@
   with every path mesimon writes.</p>
 </section>
 
-<section aria-labelledby="else">
-  <h2 id="else">When you'd want something else</h2>
-  <p class="fine">Checked December 2026, against each project's own page.</p>
-  <ul>
-    <li><strong>You use an agent mesimon does not run.</strong> mesimon runs three: Claude Code,
-    Codex and agy. <a href="https://github.com/asheshgoplani/agent-deck">Agent Deck</a> lists
-    fifteen agent CLIs, those three among them.
-    <a href="https://github.com/smtg-ai/claude-squad">claude-squad</a> also runs Gemini and
-    Aider.</li>
-    <li><strong>You are on an Intel Mac or native Windows.</strong> mesimon ships for Apple
-    Silicon and for Linux. On Windows it runs only inside WSL2.</li>
-    <li><strong>You want to host the phone page yourself.</strong> Remote Control is a hosted
-    page, encrypted end to end, for $5 a month per computer. Agent Deck and
-    <a href="https://github.com/njbrake/agent-of-empires">Agent of Empires</a> serve a web page
-    with a phone layout from your own machine. Agent of Empires can open the tunnel for you,
-    and with Agent Deck you expose and secure it yourself.</li>
-    <li><strong>You only use Claude Code.</strong> Claude Code has its own
-    <a href="https://code.claude.com/docs/en/remote-control">Remote Control</a> for its
-    sessions, on Pro, Max, Ultra, Team and Enterprise plans. It does not work with API keys,
-    and on Team and Enterprise an owner has to switch it on. Its
-    <a href="https://code.claude.com/docs/en/agent-teams">Agent Teams</a> let sessions
-    coordinate inside Claude Code, and are experimental and off by default.</li>
-  </ul>
-  <p><a href="https://github.com/amitozalvo/mesimon#when-youd-want-something-else">The rest of
-  the list</a> is in the README: a Mac app, a lighter terminal app, spending caps, and what beta
-  means here.</p>
-</section>
-
 <section aria-labelledby="more-install">
   <h2 id="more-install">Other ways to install</h2>
   <p class="or">With Homebrew, on macOS or Linux:</p>
   <div class="cmd"><code>brew install amitozalvo/tap/mesimon</code><button type="button" class="copy" hidden>Copy</button></div>
-  <p>Linux builds are for x86_64 and aarch64, and WSL2 counts as Linux.
+  <p>Linux builds are for x86_64 and aarch64. On Windows, use WSL2.
   <a href="https://github.com/amitozalvo/mesimon/blob/main/docs/USING.md#requirements">Requirements in detail</a>.</p>
 </section>
 

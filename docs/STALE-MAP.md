@@ -67783,3 +67783,28 @@ it's done."
 - Left as they are: the lowered hand's dimmed line stays on the board's hint row to the end of
   the clip (the product's), the working card under the lit one moves a row as the peek grows,
   and `site/og.png` still shows a board with REVIEW.
+
+## No "When you'd want something else", on any page (T-1969, 2026-12-20)
+
+The person, before merge: "remove 'When you'd want something else' section. the readme should be
+about mesimon, not to draw people out of it." The first block above records the section as
+written; it never reached main.
+
+- **Gone**: the README section (eight bullets), the home page's section (`#else`, four bullets)
+  with its "The rest of the list" link, and the Remote Control page's question "What other phone
+  options are there?". No public page names another tool or links to one now. Do not bring a
+  comparison back without the person's ask.
+- **Its facts that stay**, each already in the requirements or the feature list: the three agents
+  (first sentence, "You need"), Apple Silicon and Linux ("You need"), no spending cap ("mesimon
+  shows the number and does not cap it"), a beta that changes most weeks. The requirements now
+  name Windows ("On Windows, use WSL2"), in the README and under "Other ways to install", since
+  the cut bullet was the only place the word stood.
+- **Dropped with it**: "A release that changes a state-file format says so and keeps the old
+  file" is in no public page now.
+- **Also the person's, same pass**: "A way to make mesimon break one is a security bug" is cut
+  from the README's and the home page's promises lead-in. It stays in `SECURITY.md` and
+  `docs/PROMISES.md`, the policy pages.
+- **Also the person's, same pass**: the README tour's Remote Control paragraph is one line and
+  the picture: "Pair your phone from `esc` › Remote Control: what it does and how to set it up".
+  What the phone does and its price are no longer repeated there; the price stands twice higher
+  up in the README, and the home page keeps its wording.

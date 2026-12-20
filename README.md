@@ -22,7 +22,7 @@ curl -fsSL https://mesimon.dev/install.sh | sh
 
 You need:
 
-- macOS on Apple Silicon, or Linux (x86_64 or aarch64, WSL2 included).
+- macOS on Apple Silicon, or Linux (x86_64 or aarch64). On Windows, use WSL2.
 - Git.
 - Claude Code, Codex or agy, installed and signed in. One is enough. What your agents use is
   charged by their makers, as it is without mesimon.
@@ -133,9 +133,7 @@ row reads `∙ merge train` and finished branches are merged for you. In pull re
 reads `∙ pull requests`, and each card shows its pull requests with their pipeline state.
 [More on pull requests](docs/USING.md#pull-requests).
 
-**Remote Control.** Pair your phone from `esc` › Remote Control. A card lights on the phone when
-an agent needs you. Tap to approve, deny, pick an answer or accept a plan, and file a ticket
-from the **+** button. It is optional and costs $5 a month per computer:
+**Remote Control.** Pair your phone from `esc` › Remote Control:
 [what it does and how to set it up](https://mesimon.dev/relay/).
 
 <img src="assets/demo/remote.png" width="330" alt="Remote Control on a phone: the Inbox, a permission request on a card with Deny and Approve once under it, and two working agents below">
@@ -143,7 +141,6 @@ from the **+** button. It is optional and costs $5 a month per computer:
 ## Three promises
 
 These are commitments about what mesimon itself does to your machine and to your conversation.
-A way to make mesimon break one is a security bug.
 
 1. **A strict write allowlist.** mesimon writes to a short list of paths, every one named, and
    nowhere else: never your shell rc, your git config, your `~/.claude/`, `~/.codex/` or
@@ -170,36 +167,6 @@ session of its own, never this one.
 
 [The promises in full](docs/PROMISES.md), with every path mesimon writes. If you find mesimon
 breaking one, [report it](SECURITY.md).
-
-## When you'd want something else
-
-Checked December 2026, against each project's own page.
-
-- **You use an agent mesimon does not run.** mesimon runs three: Claude Code, Codex and agy.
-  [Agent Deck](https://github.com/asheshgoplani/agent-deck) lists fifteen agent CLIs, those
-  three among them. [claude-squad](https://github.com/smtg-ai/claude-squad) also runs Gemini and
-  Aider.
-- **You are on an Intel Mac or native Windows.** mesimon ships for Apple Silicon and for Linux.
-  On Windows it runs only inside WSL2.
-- **You want to host the phone page yourself.** Remote Control is a hosted page, encrypted end
-  to end, for $5 a month per computer. Agent Deck and
-  [Agent of Empires](https://github.com/njbrake/agent-of-empires) serve a web page with a phone
-  layout from your own machine. Agent of Empires can open the tunnel for you, and with Agent
-  Deck you expose and secure it yourself.
-- **You only use Claude Code.** Claude Code has its own
-  [Remote Control](https://code.claude.com/docs/en/remote-control) for its sessions, on Pro,
-  Max, Ultra, Team and Enterprise plans. It does not work with API keys, and on Team and
-  Enterprise an owner has to switch it on. Its
-  [Agent Teams](https://code.claude.com/docs/en/agent-teams) let sessions coordinate inside
-  Claude Code, and are experimental and off by default.
-- **You want a Mac app, not a terminal.** [Conductor](https://conductor.build) runs Claude Code,
-  Codex and Cursor agents in parallel workspaces in a Mac app, with an iOS app beside it.
-- **You want a lighter terminal app.** claude-squad manages sessions in separate worktrees,
-  shows each one's diff, and commits and pushes its branch.
-- **You need a spending cap.** mesimon shows what each ticket's agents cost and does not stop an
-  agent at a budget.
-- **You need software that will not change under you.** mesimon is a beta and changes most
-  weeks. A release that changes a state-file format says so and keeps the old file.
 
 ## Learn more
 
