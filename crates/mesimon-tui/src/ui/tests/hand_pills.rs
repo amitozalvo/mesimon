@@ -36,8 +36,11 @@ fn a_retained_lowered_ask_has_no_jump_to_bottom_target() {
     assert_ask_controls(true);
 }
 
+/// A plain hand's heading offers no `X` at either size, and the page's `X`
+/// lowers nothing (T-1962): `X` is a decided proposal's alone, the hand is
+/// lowered from its sheet.
 #[test]
-fn the_inline_lower_hint_tracks_the_actionable_heading_at_both_sizes() {
+fn a_plain_hands_heading_offers_no_x_at_both_sizes() {
     for (w, h) in SIZES {
         let mut app = review::csv_ticket();
         app.seed_pref(|p| p.mouse = false);
@@ -45,24 +48,12 @@ fn the_inline_lower_hint_tracks_the_actionable_heading_at_both_sizes() {
             key(&mut app, KeyCode::Tab);
         }
         select_open_hand(&mut app, "h2");
+        let frame = render(&app, w, h);
         let lines = preview(&cells(&app, w, h));
-        let (hx, hy) = spot_of(&lines, "› ! agy raised a hand");
-        let (x, y) = spot_of(&lines, "X dismiss");
-        assert!(y == hy && x > hx || y == hy + 1, "hint at its heading: {lines:#?}");
-        assert_eq!(lines.join("\n").matches("X dismiss").count(), 1);
-        assert!(!lines.join("\n").contains("(click)"));
-        // `X` takes the row away and the hint goes with the cursor to the
-        // next hand's heading (T-1962).
+        spot_of(&lines, "› ! agy raised a hand");
+        assert!(!lines.join("\n").contains("X dismiss"), "{lines:#?}");
+        assert!(frame.last().unwrap().contains("enter answer"), "{frame:#?}");
         key(&mut app, KeyCode::Char('X'));
-        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
-        assert_eq!(app.selected_hand(ulid_n(5)), Some("h3"));
-        let next = preview(&cells(&app, w, h));
-        let (hx, hy) = spot_of(&next, "› ! agy raised a hand");
-        let (x, y) = spot_of(&next, "X dismiss");
-        assert!(y == hy && x > hx || y == hy + 1, "hint at the next heading: {next:#?}");
-        assert_eq!(next.join("\n").matches("X dismiss").count(), 1);
-        select_first_session(&mut app);
-        let ordinary = render(&app, w, h).join("\n");
-        assert!(!ordinary.contains("X dismiss"), "{ordinary}");
+        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
     }
 }

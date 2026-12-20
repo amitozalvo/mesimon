@@ -3831,8 +3831,8 @@ fn conversation_body(
             lit.as_ref().filter(|l| hand.is_some_and(|h| h.id == l.id && h.ms == l.at_ms));
         if let Some(l) = lit_here {
             rows.push(answers::lit_head(app, l, width + GUTTER.len()));
-        } else if hand.is_some_and(|h| picked.as_deref() == Some(h.id.as_str())) {
-            rows.push(picked_row(theme, lower_hint(theme, head)));
+        } else if let Some(h) = hand.filter(|h| picked.as_deref() == Some(h.id.as_str())) {
+            rows.push(picked_row(theme, dismiss_hint(app, rec.ticket, &h.id, head)));
         } else {
             rows.push(guttered(head));
         }
@@ -4147,10 +4147,14 @@ pub(super) fn dismiss_key(theme: &crate::theme::Theme) -> [Span<'static>; 2] {
     ]
 }
 
-/// The selected open hand's head with the key that dismisses it (phase 1,
-/// T-1962), after its time: `X dismiss`, inside the head's own row, ahead
-/// of the steps that sit at its right.
-fn lower_hint(theme: &crate::theme::Theme, head: Line<'static>) -> Line<'static> {
+/// The selected hand's head with the key that dismisses it, where `X`
+/// does (a decided proposal, T-1962), after its time: `X dismiss`, inside
+/// the head's own row, ahead of the steps that sit at its right.
+fn dismiss_hint(app: &App, ticket: ulid::Ulid, id: &str, head: Line<'static>) -> Line<'static> {
+    let theme = &app.theme;
+    if !app.ticket_hand(ticket, id).is_some_and(|h| app.x_dismisses(ticket, h)) {
+        return head;
+    }
     let [key, word] = dismiss_key(theme);
     let hint = [Span::raw("  "), key, word];
     let need = 2 + "X dismiss".width();
@@ -4658,7 +4662,7 @@ fn hand_rows(
             if let Some(l) = lit {
                 rows.push(answers::lit_head(app, l, width + GUTTER.len()));
             } else if selected {
-                rows.push(picked_row(theme, lower_hint(theme, head)));
+                rows.push(picked_row(theme, dismiss_hint(app, ticket, &h.id, head)));
             } else {
                 rows.push(guttered(head));
             }

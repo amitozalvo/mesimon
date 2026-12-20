@@ -64,11 +64,13 @@ pub(crate) enum HandShown {
     Drawn(Option<(ulid::Ulid, String)>),
 }
 
-pub(crate) static LOWER_HAND: keymap::Binding = keymap::Binding {
+/// `X` on the ticket page: only a decided proposal's (T-1962). Any other
+/// hand is answered from its own sheet.
+pub(crate) static DISMISS_PROPOSAL: keymap::Binding = keymap::Binding {
     keys: &[Key::Char('X')],
     verb: Verb::Help,
     show: "X",
-    hint: |_| "dismiss hand",
+    hint: |_| "dismiss",
     avail: |_| true,
     class: keymap::Class::Plain,
     group: keymap::Group::Ticket,
@@ -76,8 +78,7 @@ pub(crate) static LOWER_HAND: keymap::Binding = keymap::Binding {
     prio: 1,
 };
 static DISMISS_APPLIED: keymap::Binding =
-    keymap::Binding { hint: |_| "dismiss (ends undo)", ..LOWER_HAND };
-static DISMISS_PROPOSAL: keymap::Binding = keymap::Binding { hint: |_| "dismiss", ..LOWER_HAND };
+    keymap::Binding { hint: |_| "dismiss (ends undo)", ..DISMISS_PROPOSAL };
 /// A typed ask's keys on the ticket page (T-1607), page-local as `X` is.
 pub(crate) static ANSWER_ASK: keymap::Binding = keymap::Binding {
     keys: &[Key::Enter],
@@ -90,6 +91,10 @@ pub(crate) static ANSWER_ASK: keymap::Binding = keymap::Binding {
     mutates: true,
     prio: 1,
 };
+
+/// Enter on a hand that only lowers (T-1962): its sheet holds that alone.
+pub(crate) static LOWER_ASK: keymap::Binding =
+    keymap::Binding { hint: |_| "lower hand", ..ANSWER_ASK };
 
 /// A crown's setup proposal's key on the ticket page (T-1573 S3): Enter
 /// reviews it, it never answers it.
@@ -11390,8 +11395,8 @@ impl App {
         }
     }
 
-    /// The page's hand key for the footer (phase 1): `X` while the cursor
-    /// is on an open hand's row and the last frame drew it marked.
+    /// The page's hand keys for the footer (phase 1): Enter on a hand that
+    /// takes an answer, and `X` on a decided proposal (T-1962).
     pub(crate) fn hand_hints(&self) -> Vec<&'static keymap::Binding> {
         let Screen::Ticket { ticket, .. } = self.screen else { return Vec::new() };
         // Only where `on_scoped_key` takes it: a chord or a dialog over the
@@ -11416,22 +11421,18 @@ impl App {
             }
             if proposals::live(h) {
                 keys.push(&REVIEW_CHANGE);
-                if self.can_lower_hand(ticket, h) && self.hand_visible(ticket) {
-                    keys.push(&LOWER_HAND);
-                }
                 return keys;
             }
         }
-        // A hand of words alone that cannot be asked about is lowered, `X`
-        // says so: Enter would open nothing more.
-        if (Self::answerable(h) || Self::recovery(h)) && (h.ask.is_some() || self.clarifiable(h)) {
+        // Any other hand is answered from the sheet Enter opens, a hand of
+        // words alone by lowering it there (T-1962: no `X` on the page).
+        if Self::answerable(h) || Self::recovery(h) {
             keys.push(&ANSWER_ASK);
+        } else if self.can_lower_hand(ticket, h) {
+            keys.push(&LOWER_ASK);
         }
         if self.clarifiable(h) {
             keys.push(&CLARIFY_ASK);
-        }
-        if self.can_lower_hand(ticket, h) && self.hand_visible(ticket) {
-            keys.push(&LOWER_HAND);
         }
         keys
     }
@@ -11460,19 +11461,6 @@ impl App {
             return None;
         }
         self.rail_hand().map(|(row, _)| row.id)
-    }
-
-    /// `X` on a ticket page (phase 1): the person lowers the selected hand,
-    /// by its id, and dismisses its row at once (T-1962).
-    fn lower_selected_hand(&mut self, ticket: ulid::Ulid) -> Result<()> {
-        let Some(h) = self.lit_ask() else { return Ok(()) };
-        if !self.can_lower_hand(ticket, h) {
-            return Ok(());
-        }
-        let id = h.id.clone();
-        self.acknowledge(background::Ack::lower(ticket, h))?;
-        self.drop_hand_row(ticket, &id);
-        Ok(())
     }
 
     /// Take hand `id`'s NEEDS YOU row off this visit's list (T-1962). The
@@ -12472,6 +12460,7 @@ impl App {
             answer_links: false,
             hand_focused: false,
             change_enter: "",
+            change_lowers: false,
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
@@ -13166,16 +13155,6 @@ impl App {
         // A terminal adoption is confirmed by the next Enter (T-366).
         if !matches!(key, Key::Enter) {
             self.adopt_armed = None;
-        }
-        // The page's hands for the person (phase 1): `;` picks the next,
-        // `X` lowers the picked one. Neither key is the ticket scope's.
-        if scope == Scope::Ticket {
-            if let Screen::Ticket { ticket, .. } = self.screen {
-                // Only a hand the page is showing as selected (phase 1).
-                if key == Key::Char('X') && self.hand_visible(ticket) {
-                    return self.lower_selected_hand(ticket);
-                }
-            }
         }
         let Some(verb) = keymap::resolve(scope, key, &ctx) else {
             // Unbound here, or bound but unavailable. Inside a chord tail that
@@ -25984,6 +25963,8 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        // From its sheet: the page's `X` is a decided proposal's (T-1962).
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Board));
@@ -39844,6 +39825,8 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
+        // From its sheet: the page's `X` is a decided proposal's (T-1962).
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
         assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "lowered by its id");

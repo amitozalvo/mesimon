@@ -142,9 +142,7 @@ fn offer(f: &Facts) -> Acts {
     assert_eq!(gathered, Hand::Ask(f.clone()), "the board as laid reads as other facts");
     let mut acts = Acts::NONE;
     for hint in p.app.hand_hints() {
-        if std::ptr::eq(hint, &crate::app::LOWER_HAND) {
-            acts = acts.with(Act::Lower);
-        } else if (hint.hint)(&p.app.ctx()) == "ask agent" {
+        if (hint.hint)(&p.app.ctx()) == "ask agent" {
             acts = acts.with(Act::Clarify);
         }
     }

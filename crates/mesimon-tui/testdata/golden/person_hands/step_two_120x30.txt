@@ -11,7 +11,7 @@
    • Header sample 25: invoice, date, net, tax.                                            SESSIONS                  1
    • Header sample 26: invoice, date, net, tax.
                                                                                           ✓ ᐱ agy                  >1y
- › ! agy raised a hand  >1y  X dismiss
+ › ! agy raised a hand  >1y
    Step 2: Confirm integer cents or two-place decimals?
 
    agy  >1y
@@ -27,4 +27,4 @@
    • Invoice 1009: unit price 9.85, net 39.40, tax 6.70.                                    █▀▀▀█▀▀█▀▀▀█
    • Invoice 1010: unit price 9.85, net 39.40, tax 6.70.                                    ▀▀▀▀▀▀▀▀▀▀▀▀
 
- X dismiss hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                   esc board ∙ ? keys
+ enter answer ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                     esc board ∙ ? keys

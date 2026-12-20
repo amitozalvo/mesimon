@@ -425,23 +425,14 @@ impl App {
         self.hand_rule(ticket, h).lower_refusal(rule::Caller::Board).is_none()
     }
 
-    /// Whether `X` acts on the page's selected hand `h` (T-1962): what the
-    /// footer's `hand_hints` offers, before the frame shows it, so the
-    /// hand's own head can say so.
+    /// Whether `X` dismisses the page's selected hand `h` (T-1962): only a
+    /// decided proposal, as the footer's `hand_hints` offers it, before the
+    /// frame shows it, so the hand's own head can say so.
     pub(crate) fn x_dismisses(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        if self.selected_hand(ticket) != Some(h.id.as_str()) {
-            return false;
-        }
-        if !mesimon_core::person_hand::is_change(h) {
-            return self.can_lower_hand(ticket, h);
-        }
-        if self.proposal_elsewhere(&h.id) {
-            return false;
-        }
-        if h.dismissible_proposal() {
-            return self.proposal_body(ticket, &h.id).is_some();
-        }
-        super::proposals::live(h) && self.can_lower_hand(ticket, h)
+        self.selected_hand(ticket) == Some(h.id.as_str())
+            && h.dismissible_proposal()
+            && !self.proposal_elsewhere(&h.id)
+            && self.proposal_body(ticket, &h.id).is_some()
     }
 
     /// The person's question back went to a conversation the crown has
@@ -569,29 +560,38 @@ impl App {
                 Row::new("Close", Act::Close).key("esc"),
             ];
         }
+        // A stranded hand is lowered from its sheet, the page's `X` being a
+        // decided proposal's alone (T-1962).
+        let lower = self
+            .can_lower_hand(s.ticket, h)
+            .then(|| Row::new("Lower the hand", Act::Lower).key("X"));
         match rule::recovery_row(&h.status) {
             Some(rule::Act::Resend) => {
                 let label = if s.armed { "Resend: enter again sends" } else { "Resend" };
-                return vec![
-                    Row::new(label, Act::Resend).detail(format!("it may reach {who} twice")),
-                    Row::new("Close", Act::Close).key("esc"),
-                ];
+                let mut rows =
+                    vec![Row::new(label, Act::Resend).detail(format!("it may reach {who} twice"))];
+                rows.extend(lower);
+                rows.push(Row::new("Close", Act::Close).key("esc"));
+                return rows;
             }
             Some(_) => {
-                return vec![
-                    Row::new("Cancel the undelivered answer", Act::CancelUndelivered),
-                    Row::new("Close", Act::Close).key("esc"),
-                ]
+                let mut rows =
+                    vec![Row::new("Cancel the undelivered answer", Act::CancelUndelivered)];
+                rows.extend(lower);
+                rows.push(Row::new("Close", Act::Close).key("esc"));
+                return rows;
             }
             None if h.status == HandStatus::Stale => {
-                return vec![Row::new("Close", Act::Close).key("esc")]
+                let mut rows: Vec<Row> = lower.into_iter().collect();
+                rows.push(Row::new("Close", Act::Close).key("esc"));
+                return rows;
             }
             None => {}
         }
         let Some(spec) = &h.ask else {
             // A hand of words alone (T-1633): lowered, or asked about.
             if !Self::answerable(h) {
-                return Vec::new();
+                return lower.into_iter().collect();
             }
             let mut rows = vec![Row::new("Lower the hand", Act::Lower).key("X")];
             rows.extend(self.clarify_row(h));
@@ -599,13 +599,18 @@ impl App {
         };
         match s.step {
             Step::Choose => {
-                let mut rows = self.choice_rows(spec, who);
+                // An ask no one here can take an answer to only lowers; one
+                // answered in its field, the field a row away (T-1962).
+                let mut rows = Vec::new();
                 if Self::answerable(h) {
+                    rows = if Self::field_first(h) {
+                        vec![self.reply_row(who)]
+                    } else {
+                        self.choice_rows(spec, who)
+                    };
                     rows.extend(self.clarify_row(h));
                 }
-                if self.can_lower_hand(s.ticket, h) {
-                    rows.push(Row::new("Lower the hand", Act::Lower).key("X"));
-                }
+                rows.extend(lower);
                 rows
             }
             Step::Write | Step::Clarify(_) => Vec::new(),
@@ -627,6 +632,21 @@ impl App {
         })
     }
 
+    /// The row that opens the answer's field.
+    fn reply_row(&self, who: &str) -> Row {
+        Row::new("Reply…", Act::Reply).detail(format!("write {who} an answer"))
+    }
+
+    /// Whether an ask is answered in its field from its first step: a
+    /// question, or words held as unsafe. A stranded one opens on its rows
+    /// instead, where it is lowered (T-1962).
+    fn field_first(h: &OpenHand) -> bool {
+        h.ask.as_ref().is_some_and(|spec| {
+            h.status == HandStatus::UnsafeInput
+                || (spec.kind == "question" && h.status == HandStatus::Open)
+        })
+    }
+
     /// An ask's own rows on its first step: a decision's choices, a
     /// notice's `Got it`, a step's `I’ve done it`.
     fn choice_rows(&self, spec: &mesimon_core::person_hand::AskSpec, who: &str) -> Vec<Row> {
@@ -645,10 +665,7 @@ impl App {
                 })
                 .collect(),
             "notice" => vec![Row::new("Got it", Act::GotIt)],
-            "step" => vec![
-                Row::new(DONE_WORDS, Act::Done),
-                Row::new("Reply…", Act::Reply).detail(format!("write {who} an answer")),
-            ],
+            "step" => vec![Row::new(DONE_WORDS, Act::Done), self.reply_row(who)],
             _ => Vec::new(),
         }
     }
@@ -729,7 +746,7 @@ impl App {
         };
         let rows = self.sheet_rows(s, h);
         c.answer_notes = Self::note_row(s, h, &rows);
-        c.answer_on_reply = Self::writing_step_reply(s, h)
+        c.answer_on_reply = self.writing_step_reply(s, h)
             || s.cursor_row(&rows).is_some_and(|r| r.act == Act::Reply);
         c.answer_on_clarify = s.cursor_row(&rows).is_some_and(|r| r.act == Act::Clarify);
         c.answer_clarifiable = live && self.clarifiable(h);
@@ -831,14 +848,11 @@ impl App {
             self.let_go_link();
         }
         let now = (self.now)();
-        let first = match &h.ask {
-            Some(spec)
-                if h.status == HandStatus::UnsafeInput
-                    || (spec.kind == "question" && h.status == HandStatus::Open) =>
-            {
-                Step::Write
-            }
-            _ => Step::Choose,
+        // A stranded one opens on its rows, where it is lowered (T-1962).
+        let first = if Self::field_first(h) && !self.can_lower_hand(ticket, h) {
+            Step::Write
+        } else {
+            Step::Choose
         };
         let mut s = Sheet::new(ticket, h, first, now);
         if let Some(d) = self.take_draft(ticket, &h.id) {
@@ -1070,7 +1084,7 @@ impl App {
 
     /// Acts on one row, unless `key` (None for a click) is a repeat of the
     /// key that opened the hand, come on its heels (T-1633).
-    fn act_row(&mut self, act: Act, key: Option<KeyCode>) -> Result<()> {
+    pub(super) fn act_row(&mut self, act: Act, key: Option<KeyCode>) -> Result<()> {
         let sends = matches!(act, Act::Choose(_) | Act::GotIt | Act::Done | Act::Lower);
         let held =
             key.is_some_and(|k| self.sheet_hand().is_some_and(|(s, _)| self.held_too_soon(s, k)));
@@ -1156,19 +1170,21 @@ impl App {
         Ok(())
     }
 
-    fn writing_step_reply(s: &Sheet, h: &OpenHand) -> bool {
+    /// Whether the field was opened from the hand's rows, so Esc goes back
+    /// to them: a step's reply, or a stranded ask's (T-1962).
+    fn writing_step_reply(&self, s: &Sheet, h: &OpenHand) -> bool {
         s.step == Step::Write
             && s.closed.is_none()
             && s.revision == h.revision
-            && h.status == HandStatus::Open
-            && h.ask.as_ref().is_some_and(|a| a.kind == "step")
+            && ((h.status == HandStatus::Open && h.ask.as_ref().is_some_and(|a| a.kind == "step"))
+                || (Self::field_first(h) && self.can_lower_hand(s.ticket, h)))
     }
 
     /// Esc in the open hand: back to exactly where the person came from
     /// (T-1633). The note's field to the choices, the question back to
     /// where it was opened, the choices or the field to the page.
     pub(super) fn sheet_back(&mut self) {
-        let step_reply = self.sheet_hand().is_some_and(|(s, h)| Self::writing_step_reply(s, h));
+        let step_reply = self.sheet_hand().is_some_and(|(s, h)| self.writing_step_reply(s, h));
         self.answers.error.clear();
         let Some(sh) = self.answers.sheet.as_mut() else { return };
         if sh.note_edit.take().is_some() {
@@ -1451,7 +1467,8 @@ impl App {
     /// the person or holding their words, never another computer's
     /// proposal (N9), nor a plain hand the page does not show.
     fn opens_in_place(&self, ticket: Ulid, h: &OpenHand) -> bool {
-        Self::opens(h)
+        // A stranded hand opens to be lowered there (T-1962).
+        (Self::opens(h) || self.can_lower_hand(ticket, h))
             && !self.proposal_elsewhere(&h.id)
             && !(h.ask.is_none() && !self.hand_visible(ticket))
     }

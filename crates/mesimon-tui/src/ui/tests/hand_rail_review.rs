@@ -55,8 +55,8 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
         selected.join("\n")
     );
     let marked = marked_rail_reason(&shown);
-    let offered = selected.last().unwrap().contains("X dismiss hand");
-    key(&mut app, KeyCode::Char('X'));
+    let offered = selected.last().unwrap().contains("enter answer");
+    lower_from_sheet(&mut app);
     assert_eq!(
         (
             marked.as_deref().is_some_and(|s| s.starts_with("Does anyone")),

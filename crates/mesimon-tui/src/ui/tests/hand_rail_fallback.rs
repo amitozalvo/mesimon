@@ -31,7 +31,7 @@ fn a_hand_with_no_record_of_its_asker_shows_alone_and_borrows_no_history() {
         for other in ["accent", "release", "width proof", "width sample"] {
             assert!(!text.contains(other), "{other} in\n{page}");
         }
-        key(&mut app, KeyCode::Char('X'));
+        lower_from_sheet(&mut app);
         assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"], "{page}");
     }
 }

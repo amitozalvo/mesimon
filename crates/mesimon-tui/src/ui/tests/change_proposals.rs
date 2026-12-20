@@ -611,7 +611,13 @@ fn a_cleared_proposal_can_be_asked_again_and_a_lost_one_lowered() {
         }
         page.refresh(with_hands(b, vec![h]));
         if lost {
-            assert!(page.text().contains("X dismiss hand"), "{}", page.text());
+            // Lowered from its sheet (T-1962): the page's `X` is a decided
+            // proposal's alone.
+            assert!(!page.text().contains("X dismiss"), "{}", page.text());
+            page.typed("X");
+            assert!(sent_of(&page, "lower_hand_by_id").is_empty());
+            page.enter();
+            assert!(footer(&page).contains("X lower hand"), "{}", page.text());
             page.typed("X");
             assert_eq!(sent_of(&page, "lower_hand_by_id")[0]["revision"], 1);
         } else {

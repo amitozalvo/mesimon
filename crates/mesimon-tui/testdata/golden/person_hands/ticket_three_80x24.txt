@@ -14,11 +14,11 @@
 
   PREVIEW
 
- › ! claude raised a hand  >1y  X dismiss
+ › ! claude raised a hand  >1y
    Which width?
 
 
 
 
 
- X dismiss hand ∙ jk select row ∙ r rename ∙ d delete        esc board ∙ ? keys
+ enter answer ∙ jk select row ∙ r rename ∙ d delete          esc board ∙ ? keys

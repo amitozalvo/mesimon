@@ -10,7 +10,7 @@
    ¡ claude raised a hand  >1y ∙ withdrawn by claude >1y
    Which width?                                                                           ✓ ✻ claude               >1y
 
- › ! claude raised a hand  >1y  X dismiss
+ › ! claude raised a hand  >1y
    Ship the change?
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- X dismiss hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                   esc board ∙ ? keys
+ enter answer ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                     esc board ∙ ? keys

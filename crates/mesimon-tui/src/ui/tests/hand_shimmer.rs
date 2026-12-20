@@ -133,7 +133,7 @@ fn only_the_selected_heading_letters_may_change() {
     let rest = cells(&app, 120, 55);
     let footer = lines_of(&rest).pop().unwrap();
     assert!(
-        footer.contains("X dismiss hand")
+        footer.contains("enter answer")
             && !footer.contains("enter open")
             && !footer.contains("c copy")
     );
@@ -142,7 +142,7 @@ fn only_the_selected_heading_letters_may_change() {
     let rows = preview(&rest);
     let mark = spot_of(&rows, "› ! agy raised a hand");
     assert_eq!(rest[(mark.0 + 2, mark.1)].fg, app.theme.attn);
-    assert!(rows[mark.1 as usize].contains("X dismiss"));
+    assert!(!rows[mark.1 as usize].contains("X dismiss"));
     let other = word_cells(&rest, "Which columns")[0];
     assert!(rest[other].modifier.contains(Modifier::DIM));
     for ms in (0..=3200).step_by(100) {

@@ -1,6 +1,7 @@
-//! The page's invariant for hands (the crown's ruling on the last read):
-//! `X` never lowers a hand the page is not showing as selected. Driven at
-//! the key handler across the read's three sequences and their mixes.
+//! The page's invariant for hands (the crown's ruling on the last read,
+//! narrowed by T-1962): the page's `X` lowers no hand at all, a decided
+//! proposal's being the only one it dismisses. Driven at the key handler
+//! across the read's three sequences and their mixes.
 use super::*;
 
 fn closed_ids(app: &App, ticket: ulid::Ulid) -> Vec<String> {
@@ -8,39 +9,28 @@ fn closed_ids(app: &App, ticket: ulid::Ulid) -> Vec<String> {
 }
 
 /// Press each key; render where `|` says (a frame the person sees), not
-/// between keys a fast hand types in one batch. Every lower `X` sends must
-/// be the hand the last drawn frame marked, words and all.
+/// between keys a fast hand types in one batch. No key lowers a hand, `X`
+/// on a selected hand row included, and no frame offers `X` (T-1962).
+/// Returns how many `X` presses landed on a selected hand row.
 fn drive(mut app: App, size: (u16, u16), script: &str) -> usize {
     let ticket = ulid_n(5);
     let mut frame = cells(&app, size.0, size.1);
-    let mut lowered = 0;
+    let mut on_a_hand = 0;
     for key in script.chars() {
         if key == '|' {
             frame = cells(&app, size.0, size.1);
+            assert!(!lines_of(&frame).join("\n").contains("X dismiss"), "{script:?}: X offered");
             continue;
+        }
+        if key == 'X' && app.selected_hand(ticket).is_some() {
+            on_a_hand += 1;
         }
         let before = closed_ids(&app, ticket);
         press(&mut app, key);
         let after = closed_ids(&app, ticket);
-        if after.len() > before.len() {
-            assert_eq!(key, 'X', "only X lowers");
-            let id = after.last().unwrap();
-            let reason =
-                app.board.ticket(ticket).unwrap().closed_hands.last().unwrap().hand.reason.clone();
-            let shown = marked_rail_reason(&frame);
-            assert!(
-                shown.as_deref().is_some_and(|w| !w.is_empty() && reason.starts_with(w)),
-                "{script:?}: X lowered {id} ({reason:?}) while the frame marked {shown:?}\n{}",
-                lines_of(&frame).join("\n")
-            );
-            assert!(
-                lines_of(&frame).last().unwrap().contains("X dismiss hand"),
-                "X acted unoffered"
-            );
-            lowered += 1;
-        }
+        assert_eq!(after, before, "{script:?}: {key:?} lowered a hand");
     }
-    lowered
+    on_a_hand
 }
 
 fn opened(b: Board) -> App {
@@ -108,7 +98,7 @@ const SCRIPTS: [&str; 6] = [
 ];
 
 #[test]
-fn x_only_lowers_the_hand_the_drawn_frame_marks() {
+fn x_on_the_page_lowers_no_hand() {
     let mut lowered = 0;
     for script in SCRIPTS {
         // Two conversations, one of them a corpse on the rail.
@@ -122,11 +112,11 @@ fn x_only_lowers_the_hand_the_drawn_frame_marks() {
         // The narrow page.
         lowered += drive(opened(nine()), (80, 24), script);
     }
-    assert!(lowered > 20, "the scripts lowered only {lowered} hands");
+    assert!(lowered > 20, "the scripts pressed X on only {lowered} hands");
 }
 
 #[test]
-fn x_in_a_long_conversation_lowers_only_a_marked_hand() {
+fn x_in_a_long_conversation_lowers_no_hand() {
     let mut b = board(2, false);
     let mut rows = Vec::new();
     for (id, minute, reason) in [("one", "00", "Keep the accent?"), ("two", "01", "Which width?")] {
@@ -157,7 +147,7 @@ fn x_in_a_long_conversation_lowers_only_a_marked_hand() {
         lowered += drive(app, (120, 30), script);
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
-    assert!(lowered >= 6, "the scripts lowered only {lowered} hands");
+    assert!(lowered >= 6, "the scripts pressed X on only {lowered} hands");
 }
 
 #[test]
@@ -166,7 +156,8 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     select_hand_from_top(&mut app, 0);
     let page = render(&app, 120, 30);
     let footer = page.last().unwrap().clone();
-    assert!(!footer.contains("next hand") && footer.contains("X dismiss hand"), "{footer}");
+    assert!(!footer.contains("next hand") && footer.contains("enter answer"), "{footer}");
+    assert!(!footer.contains("X dismiss"), "{footer}");
     let cursor = app.screen.clone();
     let selected = app.selected_hand(ulid_n(5)).unwrap().to_owned();
     press(&mut app, ';');
@@ -175,7 +166,8 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     press(&mut app, '?');
     let sheet = render(&app, 120, 30);
     let body = sheet[..sheet.len() - 1].join("\n");
-    assert!(!body.contains("next hand") && body.contains("dismiss hand"), "{body}");
+    assert!(!body.contains("next hand") && body.contains("answer"), "{body}");
+    assert!(!body.contains("dismiss"), "{body}");
 }
 
 #[test]
@@ -219,7 +211,7 @@ fn semicolon_leaves_the_cursor_and_arrows_select_the_other_ask() {
     select_hand_from_top(&mut app, 0);
     assert_eq!(app.selected_hand(ticket), Some("h2"));
     let frame = render(&app, 120, 30);
-    assert!(frame.last().unwrap().contains("X dismiss hand"));
+    assert!(frame.last().unwrap().contains("enter answer"));
 }
 
 /// T-1650: a long-lived session's hands of days ago, each closed long before
@@ -283,7 +275,7 @@ fn an_earlier_rounds_closed_hands_do_not_fill_the_preview() {
     app = opened(b);
     select_hand_from_top(&mut app, 0);
     assert_eq!(app.selected_hand(ticket), Some("h1"));
-    press(&mut app, 'X');
+    lower_from_sheet(&mut app);
     assert!(closed_ids(&app, ticket).contains(&"h1".to_string()));
     check(&app, 120, 50, &["Keep the accent?", "Which width?"]);
 }

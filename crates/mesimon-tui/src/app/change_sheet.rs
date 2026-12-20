@@ -405,6 +405,10 @@ impl App {
             }
             KeyCode::Enter if mods.is_empty() => self.change_enter(&s, &h)?,
             KeyCode::Char('n') if mods.is_empty() => self.change_note_edit(),
+            // One its crown left is lowered from here (T-1962).
+            KeyCode::Char('X') if plain && self.can_lower_hand(s.ticket, &h) => {
+                self.act_row(super::hand_answers::Act::Lower, Some(code))?
+            }
             _ => {}
         }
         self.ctx_dirty();
@@ -440,6 +444,7 @@ impl App {
     /// The footer's keys for the open proposal.
     pub(crate) fn change_ctx(&self, s: &Sheet, h: &OpenHand, c: &mut Ctx) {
         c.change_enter = self.change_enter_word(s);
+        c.change_lowers = self.can_lower_hand(s.ticket, h);
         c.answer_notes = s.note_edit.is_none() && Self::change_notes_here(s);
         c.answer_clarifiable = self.clarifiable(h);
         c.answer_choices = 0;

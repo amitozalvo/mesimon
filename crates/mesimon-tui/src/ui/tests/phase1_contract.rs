@@ -229,7 +229,7 @@ fn lower_names_the_selected_id_even_when_two_askers_used_the_same_words() {
         select_hand_from_top(&mut app, steps);
         render(&app, 120, 30);
         assert!(!sent.borrow().iter().any(|s| s.starts_with("LowerHand")));
-        press(&mut app, 'X');
+        lower_from_sheet(&mut app);
         let log = sent.borrow();
         let lowers: Vec<_> = log.iter().filter(|s| s.starts_with("LowerHand")).collect();
         assert_eq!(lowers.len(), 1, "{log:?}");
@@ -476,4 +476,11 @@ fn a_rail_step_lets_the_hands_pick_go() {
             std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
         }
     }
+}
+
+/// The person lowers the selected hand from its sheet (T-1962): Enter opens
+/// it, its `X` lowers it. The page's own `X` is a decided proposal's.
+fn lower_from_sheet(app: &mut App) {
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    app.handle_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
 }

@@ -4,7 +4,7 @@
 
   PREVIEW                                                                                  NEEDS YOU                 1
 
- › ! agy raised a hand  >1y  X dismiss                                                     ! Which paper for the wint~
+ › ! agy raised a hand  >1y                                                                ! Which paper for the wint~
    Which paper for the winter catalogue?
                                                                                            SESSIONS                  1
 
@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter answer ∙ shift+enter ask agent ∙ X dismiss hand ∙ jk select row ∙ r rename ∙ d delete         esc board ∙ ? keys
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename ∙ d delete ∙ n describe             esc board ∙ ? keys

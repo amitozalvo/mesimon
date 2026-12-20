@@ -57,18 +57,18 @@ fn cycling_to_a_different_asker_shows_their_conversation() {
 }
 
 #[test]
-/// `X` dismisses the row at once (T-1962): the cursor lands on the next
-/// hand, and the page shows that hand's asker's conversation.
-fn dismissing_the_selected_hand_moves_to_the_next_askers_conversation() {
+fn lowering_the_selected_hand_keeps_its_askers_conversation() {
     let mut app = page(two_conversations());
     select_open_hand(&mut app, "h1");
     render(&app, 120, 30);
-    press(&mut app, 'X');
+    lower_from_sheet(&mut app);
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2"]);
-    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
     let preview = wide_preview(&app, 30).join("\n");
-    assert!(preview.contains("Which width?"), "{preview}");
-    assert!(!preview.contains("Keep the accent?"), "{preview}");
+    assert!(
+        preview.contains("lowered by you") && preview.contains("Keep the accent?"),
+        "{preview}"
+    );
+    assert!(!preview.contains("Which width?"), "{preview}");
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_ticket_without_a_session_still_shows_the_hand_its_lower_key_targets() {
     let mut app = page(b);
     select_hand_from_top(&mut app, 0);
     let frame = render(&app, 120, 30).join("\n");
-    assert!(frame.contains("X dismiss hand"));
+    assert!(frame.contains("enter answer") && !frame.contains("X dismiss"), "{frame}");
     assert!(frame.contains("Keep the accent?"), "{frame}");
 }
 

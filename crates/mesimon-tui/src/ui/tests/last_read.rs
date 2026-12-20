@@ -17,8 +17,8 @@ fn after_switching_sessions_x_lowers_a_visibly_selected_hand() {
     assert_eq!(marked_rail_reason(&cells(&app, 120, 30)).as_deref(), Some("Which width?"));
     press(&mut app, 'k');
     let before_x = cells(&app, 120, 30);
-    assert!(lines_of(&before_x).last().unwrap().contains("X dismiss hand"));
-    press(&mut app, 'X');
+    assert!(lines_of(&before_x).last().unwrap().contains("enter answer"));
+    lower_from_sheet(&mut app);
     let closed = &app.board.ticket(ticket).unwrap().closed_hands;
     assert_eq!(closed.len(), 1);
     assert_eq!(marked_rail_reason(&before_x).as_deref(), Some("Keep the accent?"));
@@ -97,7 +97,7 @@ fn an_empty_session_rail_shows_the_open_hand_after_earlier_closures() {
     press(&mut app, ' ');
     select_hand_from_top(&mut app, 0);
     let shown = cells(&app, 120, 24);
-    assert!(lines_of(&shown).last().unwrap().contains("X dismiss hand"));
+    assert!(lines_of(&shown).last().unwrap().contains("enter answer"));
     assert!(wide_preview(&app, 24).join("\n").contains("Release the remaining illustration?"));
     assert!(marked_rail_reason(&shown).unwrap().starts_with("Release the remaining"));
 }

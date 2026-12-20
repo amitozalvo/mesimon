@@ -12,7 +12,7 @@
 
   PREVIEW
 
- › ! agy raised a hand  >1y  X dismiss
+ › ! agy raised a hand  >1y
    Which paper for the winter catalogue?
 
 
@@ -21,4 +21,4 @@
 
 
 
- enter answer ∙ shift+enter ask agent ∙ X dismiss hand       esc board ∙ ? keys
+ enter answer ∙ shift+enter ask agent ∙ jk select row        esc board ∙ ? keys

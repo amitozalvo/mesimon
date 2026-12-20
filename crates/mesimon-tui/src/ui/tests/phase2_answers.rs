@@ -1073,7 +1073,11 @@ fn the_footer_names_each_state_and_shift_enter_where_it_is_spelled() {
 fn a_hand_of_words_alone_is_lowered_or_asked_about_and_nothing_else() {
     let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
     let footer = p.lines().last().unwrap().clone();
-    assert!(footer.contains("X dismiss") && footer.contains("shift+enter ask agent"), "{footer}");
+    assert!(
+        footer.contains("enter answer") && footer.contains("shift+enter ask agent"),
+        "{footer}"
+    );
+    assert!(!footer.contains("X dismiss"), "{footer}");
     assert!(!p.text().contains("session"), "no session to open: {}", p.text());
     p.enter();
     let text = p.text();
@@ -2615,12 +2619,15 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
         old["ask"]["kind"] = json!(kind);
         old["by"] = json!(format!("agent:{}", uuid_n(999)));
         let mut p = Page::new(snapshot(vec![old.clone()]), (80, 24));
-        assert!(p.text().contains("X dismiss hand"), "{}", p.text());
+        // Lowered from its sheet (T-1962): the page's `X` lowers nothing.
+        assert!(!p.text().contains("X dismiss"), "{}", p.text());
+        p.typed("X");
+        p.untouched();
+        p.enter();
+        assert!(p.text().contains("Lower the hand"), "{kind}: {}", p.text());
         if kind == "question" {
-            p.enter();
-            p.typed("X");
-            p.untouched();
-            p.press(KeyCode::Esc);
+            // Its field a row away, so the sheet opens on its rows.
+            assert!(p.text().contains("Reply…"), "{}", p.text());
         }
         p.typed("X");
         assert_eq!(p.writes(), std::slice::from_ref(&expected), "{kind}");
@@ -2639,23 +2646,26 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
 }
 
 /// The board's client offers Lower on an ask only where this computer
-/// holds the ticket (T-1952): the same stranded ask keeps its `X` on a
-/// shared board, and loses it once another of the person's computers runs
-/// the ticket, where `X` then sends nothing.
+/// holds the ticket (T-1952): the same stranded ask keeps its sheet's Lower
+/// on a shared board, and loses it once another of the person's computers
+/// runs the ticket, where `X` then sends nothing.
 #[test]
 fn a_stranded_ask_on_another_computers_ticket_offers_no_lower() {
     let mut old = paper();
     old["by"] = json!(format!("agent:{}", uuid_n(999)));
     let mut p = Page::new(snapshot(vec![old]), (80, 24));
     p.app.team = crate::app::shared_team_fixture();
-    assert!(p.text().contains("X dismiss hand"), "{}", p.text());
+    p.enter();
+    assert!(p.text().contains("Lower the hand"), "{}", p.text());
+    p.press(KeyCode::Esc);
     p.app.team.board.as_mut().unwrap().remote_runs = vec![mesimon_core::team::TeamRemoteRun {
         ticket: ulid_n(5).to_string(),
         device: "5a".repeat(16),
         host: "Studio".into(),
         awake: true,
     }];
-    assert!(!p.text().contains("X dismiss hand"), "{}", p.text());
+    p.enter();
+    assert!(!p.text().contains("Lower the hand"), "{}", p.text());
     p.typed("X");
     p.untouched();
 }
@@ -2671,9 +2681,12 @@ fn a_stranded_ask_offers_no_lower_on_a_ticket_its_daemon_does_not_hold() {
     p.app.team = crate::app::shared_team_fixture();
     // Another ticket's hand held elsewhere says nothing of this one.
     p.app.team.board.as_mut().unwrap().hands_elsewhere = vec![ulid_n(6).to_string()];
-    assert!(p.text().contains("X dismiss hand"), "{}", p.text());
+    p.enter();
+    assert!(p.text().contains("Lower the hand"), "{}", p.text());
+    p.press(KeyCode::Esc);
     p.app.team.board.as_mut().unwrap().hands_elsewhere = vec![ulid_n(5).to_string()];
-    assert!(!p.text().contains("X dismiss hand"), "{}", p.text());
+    p.enter();
+    assert!(!p.text().contains("Lower the hand"), "{}", p.text());
     p.typed("X");
     p.untouched();
 }

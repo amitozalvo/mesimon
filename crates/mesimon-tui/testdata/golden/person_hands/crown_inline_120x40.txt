@@ -14,7 +14,7 @@
      Applied 4 of 4.                                                                       SESSIONS                  2
      applied: CROWN WORK agy_mode auto
                                                                                           ✓ ᐱ agy                  >1y
- ▎ ! agy raised a hand  >1y ∙ 2 choices                        enter answer ∙ X dismiss   ✓ ᐱ agy                  >1y
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                                    enter answer   ✓ ᐱ agy                  >1y
  ▎ Crown ask 3: decision                                                                      enter resumes
  ▎ The pointer plan.
 
@@ -37,4 +37,4 @@
    • Accent sample 07                                                                       █▀▀▀█▀▀█▀▀▀█
    • Accent sample 08                                                                       ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter answer ∙ alt+enter ask agent ∙ X dismiss hand ∙ jk select row ∙ r rename ∙ d delete           esc board ∙ ? keys
+ enter answer ∙ alt+enter ask agent ∙ jk select row ∙ r rename ∙ d delete ∙ n describe               esc board ∙ ? keys
