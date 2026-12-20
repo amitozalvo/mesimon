@@ -66689,3 +66689,74 @@ Slice 2 of the Remote Control redesign (T-1890, `redesign-v2b` point 3 on the In
   and live-mounted `.need-more`, reduced-motion + normal-motion fade checks, and 15-theme contrast
   sweeps, with `webkit phone terminal` passing on solo rerun after 6-cell resize contention), plus
   `phone-inbox-393x851-mid-fade.png` and `phone-inbox-393x851-full.png`.
+
+## Phone and board presses: one sit-still rule (T-1970, 2026-12-20)
+
+T-1939's tap guard is rebuilt on one rule, by the person's decision after five review rounds
+each found a control the exemption lists had missed.
+
+- **The rule (`guardPresses` in `web/mesophon/app.js`, `sameSeat` and `pressAllowed` in
+  `viewport.js`).** A press acts only if the control under the finger is the same control, in
+  the same place and in sight, as it was 500 ms earlier, or is unchanged since the page's first
+  draw. The page keeps one record per control: its seat (action key, size, place on the glass
+  and in its scrolled content), since when, the part of its box in sight cut into at most nine
+  parts, and what the browser's own hit test found over each part. A control waits again when
+  its key, size or place changes, when a part of it is uncovered, or when anything found over
+  it left its own seat; for 500 ms the page also remembers the boxes that left the glass, and
+  refuses a press inside one unless the departed control was part of, around or still under the
+  pressed one. Nothing knows why a control changed. T-1900's rule is kept: a press starts and
+  ends on the same control. The first draw is the first screen past starting and loading: the
+  remembered board or the live one, whichever is drawn first, or the pairing page.
+- **What it replaced.** `prevListKey` and the first-mount bookkeeping, the empty-frame case,
+  `LOCAL_SWITCH`, `ACTION_CONTROLS`, `MOVE_CONTROLS`, `OVERLAYS`, `NEED_FG`, `ENTRANCE_ANIMS`,
+  `editedScopes`/`markEdited` (typing no longer releases a submit), and `controlMoved`. Against
+  T-1939's tip the product diff is 254 lines in, 242 out; against main the branch is net 295.
+- **Named exemptions.** `VIEW` in `app.js`: `[role=tab]`, the mode bar's buttons, `.column-tab`,
+  `summary` and `[aria-expanded]`. Each only shows or hides something on this page. A tab's
+  width follows live counts, and a fold in a conversation that is being written moves with
+  every line, so under the rule it could never be pressed (the `one-call` and `arrive` flows
+  failed exactly so before the exemption). Checkboxes and radios are **not** exempt: the
+  notepad's and the details pane's write. Also outside the rule, as before: a click with no
+  pointer press (keyboard, screen reader, script), and the person's own scroll, which a control
+  rides in its content (a scroller whose range changed with its offset is a jump, and makes
+  its controls wait).
+- **What a person now sees that they did not.** Every waiting button dims and fades in
+  (`.btn`, `.option`, `.send`, `#deny-why`, `.chat-hand-lower`); cards and rows wait without
+  dimming, as in the approved Walk. The composer's Send and Stop, the terminal's Send, a sheet's
+  buttons, a toast's action, Back and cards now wait when they appear or move, which they did
+  not under T-1939. A button stays dim while its sheet or toast is still moving and its 500 ms
+  begins when it comes to rest, so with motion on a sheet's buttons act about 0.8 s after it
+  opens. Send dims for half a second when the note field grows a line or its meaning changes
+  (the terminal's Send between "Enter alone" and "the line"). What a leaving toast or pill
+  uncovers waits.
+- **Refuted.** Tracking covers as records of their own with a `:modal` viewport case (the
+  chains are long on a desktop detail over a board, and a cover's own leaving box refused
+  floating controls that were never under it): each control keeps what was found over it
+  instead. Judging a cover by its box on the glass (a cover inside a scrolled card rides the
+  scroll with it; the first tap after a scroll was refused): a cover is judged by its own seat.
+  `window.addEventListener("load", …, true)` for late pictures: a `load` never reaches the
+  window, so the listener sits on the document. Counting a sheet's 500 ms from its appearance
+  (`ENTRANCE_ANIMS`): a special case the rule does not need. Exempting the "Jump to latest"
+  pill or copy controls: the pill waits like any control that appears, and a step's argument is
+  a span, not a control. Re-measuring at the release: a blur between down and up moves Send,
+  and T-1900 already ties the release to the press. A first draw taken at `store.boot`'s end
+  (the remembered board is drawn after it; the live board 45 ms later then counted as first
+  draw, round 5's first input).
+- **Tests.** `state.test.js` runs the guard itself on a fake page (seats, parts, covers, the
+  first draw, scroll and jump, the card stretched over its button). `ux.test.js`'s tap walk
+  holds every input of the five reviews with a neighbour on Chromium and WebKit at 393×851
+  touch, and each fails on its own assertion with `pressAllowed` made to return true. In the
+  suite a locator's `click`, `tap` and `check` wait as a person does; coordinate presses and
+  `clickNow()` do not (`web/mesophon/CLAUDE.md`). The state count is 475, not T-1939's 481: the
+  replaced mechanism's five test blocks gave way to seven of the rule.
+- **Cost.** A look takes about 1 ms on a phone layout and 3 ms on a desktop one with 110
+  controls (measured in both engines), once per changed frame and at each press. The suite
+  pays more: its presses now wait as a person must, so `decision`, `empty-boot` and `ticket` on
+  six cells took 404 s against 197 s before, and the full matrix 18 and 19.7 minutes (T-1939's
+  took 627 s) against the supervisor's 20-minute default. `ux-matrix.mjs` now bounds a direct
+  run at 40 minutes. Part of that is the helper's own trial press and two frames at every
+  press, which a later change could trim.
+- **Known flake, not from this change.** WebKit `ticket` under six-cell load times out waiting
+  for the one `local` Sent item after its reload (`count("local", 1)`). It failed once in four
+  such runs at T-1939's tip and three times in four with this change (the suite is slower
+  under the same load); alone it passed six times in six. T-1939's Walk names the same step.

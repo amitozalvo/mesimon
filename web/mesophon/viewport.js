@@ -174,24 +174,31 @@ export function enterSends(event, win = window) {
   return !!win.matchMedia?.("(pointer: fine)").matches;
 }
 
+// The sit-still rule (T-1970). A press acts only on a control that is the same
+// control, in the same place and in sight, as it was TAP_WAIT_MS earlier.
 export const TAP_WAIT_MS = 500;
+// A card's press feedback scales it by 1.5%, which moves its buttons up to 3 px.
+const SEAT_SLACK = 4;
 
-const boxMoved = (a, b) =>
-  Math.abs(a.cx - b.cx) > 1.5 || Math.abs(a.cy - b.cy) > 1.5 ||
-  Math.abs(a.w - b.w) > 1.5 || Math.abs(a.h - b.h) > 1.5;
-
-// Whether a control appeared or moved since the previous layout pass.
-// Pure container scrolling shifts screen coordinates and scroll offsets in
-// opposite directions while leaving content coordinates and scroll bounds still.
-export function controlMoved(prev, curr) {
-  if (!prev || prev.key !== curr.key || curr.uncovered) return true;
-  if (curr.clamped) return boxMoved(prev.screen, curr.screen);
-  return boxMoved(prev.content, curr.content);
+// A seat is where a control sits: its key, its centre on the glass (cx, cy),
+// its layout size (w, h), the scroll offsets above it summed (sx, sy), and
+// whether a scroller above it jumped (its offset and its range changed
+// together: a clamp or an anchor, never the person's own scroll). It kept its
+// seat if it is the same on the glass or, with no jump, in the content it
+// scrolls with. Returns the seat to compare the next look against, which
+// stays the first one's so that small steps cannot add up to a move.
+export function sameSeat(was, is) {
+  if (was.key !== is.key || Math.abs(was.w - is.w) > 1.5 || Math.abs(was.h - is.h) > 1.5) return undefined;
+  const near = (dx, dy) => Math.abs(dx) <= SEAT_SLACK && Math.abs(dy) <= SEAT_SLACK;
+  if (near(is.cx - was.cx, is.cy - was.cy)) return { ...was, sx: is.sx, sy: is.sy };
+  const cx = was.cx + was.sx - is.sx, cy = was.cy + was.sy - is.sy;
+  return !is.jumped && near(is.cx - cx, is.cy - cy) ? { ...was, cx, cy, sx: is.sx, sy: is.sy } : undefined;
 }
 
-// A control ignores pointer activations for 500 ms after it appeared or moved.
-// Typing into an editor releases only that editor's own submit control.
-export function pressAllowed(state, at) {
-  if (!state || at < state.at || at - state.at >= TAP_WAIT_MS) return true;
-  return !!(state.edited && state.edited === state.submitFor);
+// `since` is when the control last took its seat (-Infinity at the page's
+// first draw). `gone` lists what left the glass lately: the box another
+// control or a cover had in sight until `at`, when it moved, changed or went.
+export function pressAllowed(since, gone, point, at) {
+  if (at - since < TAP_WAIT_MS) return false;
+  return !gone.some((g) => at - g.at < TAP_WAIT_MS && g.l <= point.x && point.x < g.r && g.t <= point.y && point.y < g.b);
 }

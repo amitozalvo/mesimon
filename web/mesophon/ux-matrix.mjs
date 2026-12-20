@@ -41,7 +41,9 @@ export async function runMatrix(root, engineNames, bySize) {
   if (!process.env.MESIMON_TEST_RUN) {
     // Keep the longstanding direct node invocation bounded too. Forward a
     // targeted TERM/INT to the supervisor so it can clean up its descendants.
-    const deadline = Number(process.env.MESOPHON_UX_JOBS) === 1 ? ["--timeout", "3600"] : [];
+    // Presses wait out the sit-still rule as a person does (T-1970): the six
+    // cells side by side took 18 to 20 minutes, the supervisor's own default.
+    const deadline = ["--timeout", Number(process.env.MESOPHON_UX_JOBS) === 1 ? "3600" : "2400"];
     const child = spawn("python3", [
       "-B", path.resolve(root, "../../ci/test-run.py"), ...deadline, "--", process.execPath, suite,
     ], { stdio: "inherit" });

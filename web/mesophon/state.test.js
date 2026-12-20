@@ -15,7 +15,7 @@ import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
 import { Connection } from "./connection.js";
 import { Mailbox } from "./mailbox.js";
-import { chatGeometry, chatScrollStep, controlMoved, enterSends, FADE_PX, keyboardUp, pressAllowed, TAP_WAIT_MS, viewportVars } from "./viewport.js";
+import { chatGeometry, chatScrollStep, enterSends, FADE_PX, keyboardUp, pressAllowed, sameSeat, TAP_WAIT_MS, viewportVars } from "./viewport.js";
 const ticket = (id, session) => ({
   id,
   key: id,
@@ -9634,96 +9634,89 @@ test("Stopping the turn… clears once the turn ends or the Escape never lands (
   assert.deepEqual(texts(), []);
 });
 
-// All times are ms. Controls ignore pointer activations for 500 ms after
-// appearing or moving in layout, independent of where the two taps landed.
-const metricAt = (key, left = 100, top = 200, w = 80, h = 44, sx = 0, sy = 0, extra = {}) => ({
-  key,
-  screen: { cx: left + w / 2, cy: top + h / 2, w, h },
-  content: { cx: left + w / 2 + sx, cy: top + h / 2 + sy, w, h },
-  clamped: false,
-  uncovered: false,
-  ...extra,
+// The sit-still rule (T-1970). All times are ms. A seat is a control's key,
+// centre on the glass, layout size and the scroll offsets above it.
+const seatAt = (key, left = 100, top = 200, w = 80, h = 44, sx = 0, sy = 0, jumped = false) =>
+  ({ key, cx: left + w / 2, cy: top + h / 2, w, h, sx, sy, jumped });
+
+test("a control keeps its seat only with the same key, size and place", () => {
+  const yes = seatAt("Yes", 73, 200, 40, 44);
+  assert.ok(sameSeat(yes, seatAt("Yes", 73, 200, 40, 44)));
+  assert.equal(sameSeat(yes, seatAt("No", 73, 200, 40, 44)), undefined, "another control in the same box");
+  assert.equal(sameSeat(yes, seatAt("Yes", 73, 122, 40, 44)), undefined, "shifted up by a reflow");
+  assert.equal(sameSeat(yes, seatAt("Yes", 73, 200, 56, 44)), undefined, "a new width");
+  assert.equal(sameSeat(yes, seatAt("Yes", 73, 200, 40, 60)), undefined, "a new height");
+  // A card's press feedback (scale 0.985) moves its buttons up to 3 px.
+  assert.ok(sameSeat(yes, seatAt("Yes", 76, 203, 40, 44)));
+  assert.equal(sameSeat(yes, seatAt("Yes", 78, 200, 40, 44)), undefined, "5 px is a move");
+  // Small steps are measured from the first seat, so they add up to a move.
+  let seat = yes;
+  for (const left of [75, 77]) seat = sameSeat(seat, seatAt("Yes", left, 200, 40, 44));
+  assert.ok(seat, "4 px in two steps");
+  assert.equal(sameSeat(seat, seatAt("Yes", 79, 200, 40, 44)), undefined, "6 px in three steps");
 });
 
-for (const [from, to] of [
-  ["ticket/A/allow", "ticket/B/allow"], ["ticket/A/review", "chat/A/allow"],
-  ["stopped/A/s1/resume", "stopped/A/s2/resume"], ["ticket/A/open", "ticket/B/open"],
-  ["hand/H/close", "hand/H/lower"], ["hand/H/open", "hand/H/send"], ["hand/H/send", "hand/J/done"],
-  ["proposal/apply-arm", "proposal/apply-confirm"], ["proposal/undo-ask", "proposal/undo-confirm"],
-  ["ticket/A/archive-ask", "ticket/A/archive-confirm"],
-]) test(`tap replacement 500 ms boundary: ${from} → ${to}`, () => {
-  const prev = metricAt(from);
-  const next = metricAt(to, 142, 220);
+test("the person's own scroll carries a control; a jump of its scroller does not", () => {
+  const before = seatAt("B", 100, 450, 80, 44, 0, 0);
+  // Scrolled by 200 px: 200 px higher on the glass, the same place in its content.
+  const scrolled = sameSeat(before, seatAt("B", 100, 250, 80, 44, 0, 200));
+  assert.ok(scrolled, "a pure scroll keeps the seat");
+  assert.ok(sameSeat(scrolled, seatAt("B", 100, 250, 80, 44, 0, 200)), "and the seat follows it");
+  // The list shrank and clamped its offset: the same place in the content, 180 px lower on the glass.
+  assert.equal(sameSeat(scrolled, seatAt("B", 100, 430, 80, 44, 0, 20, true)), undefined, "a clamp moved it under the finger");
+  // The browser anchored the scroll: the offset jumped and the glass stayed.
+  assert.ok(sameSeat(scrolled, seatAt("B", 100, 250, 80, 44, 0, 320, true)), "an anchored scroll left it in place");
+  // A control stuck to its scroller's edge stays on the glass while the content moves.
+  assert.ok(sameSeat(before, seatAt("B", 100, 450, 80, 44, 0, 600)), "a sticky control");
+  // The keyboard pushing the page moves both.
+  assert.equal(sameSeat(seatAt("back", 16, 20, 44, 44), seatAt("back", 16, 320, 44, 44)), undefined);
+});
+
+test("a press acts 500 ms after the control sat down and after anything left its spot", () => {
   assert.equal(TAP_WAIT_MS, 500);
-  assert.equal(controlMoved(undefined, next), true, "newly mounted action triggers wait");
-  assert.equal(controlMoved(prev, next), true, "action key replacement triggers wait regardless of position");
-  const state = { at: 1000 };
-  assert.equal(pressAllowed(state, 1000), false);
-  assert.equal(pressAllowed(state, 1120), false);
-  assert.equal(pressAllowed(state, 1499), false, "499 ms is refused");
-  assert.equal(pressAllowed(state, 1500), true, "500 ms is accepted");
-  assert.equal(pressAllowed(state, 999), true, "cannot cancel a press already down before the move");
+  const point = { x: 120, y: 220 };
+  assert.equal(pressAllowed(1000, [], point, 1000), false);
+  assert.equal(pressAllowed(1000, [], point, 1120), false);
+  assert.equal(pressAllowed(1000, [], point, 1499), false, "499 ms is refused");
+  assert.equal(pressAllowed(1000, [], point, 1500), true, "500 ms is accepted");
+  assert.equal(pressAllowed(-Infinity, [], point, 0), true, "the page's first draw is pressed at once");
+  const left = { l: 100, t: 200, r: 180, b: 244, at: 2000 };
+  assert.equal(pressAllowed(-Infinity, [left], point, 2499), false, "what left this spot 499 ms ago uncovered it");
+  assert.equal(pressAllowed(-Infinity, [left], point, 2500), true);
+  assert.equal(pressAllowed(-Infinity, [left], { x: 181, y: 220 }, 2100), true, "a press beside the box that left");
+  assert.equal(pressAllowed(-Infinity, [left], { x: 120, y: 244 }, 2100), true, "a box ends at its bottom edge");
 });
 
-test("a stationary neighbour stays clickable while a shifted or resized control waits 500 ms", () => {
-  const yes = metricAt("Yes", 73, 200, 40, 44);
-  assert.equal(controlMoved(yes, metricAt("Yes", 73, 200, 40, 44)), false);
-  // :active scale(0.97) keeps centre and offsetWidth/offsetHeight still.
-  assert.equal(controlMoved(yes, metricAt("Yes", 73.5, 200.5, 40, 44)), false);
-  assert.equal(controlMoved(yes, metricAt("Yes", 73, 122, 40, 44)), true, "shifted up after reflow");
-  assert.equal(controlMoved(yes, metricAt("Yes", 73, 200, 56, 44)), true, "layout width change");
-});
-
-test("pure container scroll does not trigger a wait; clamped scroll, root shift and uncovering do", () => {
-  const before = metricAt("B", 100, 450, 80, 44, 0, 0);
-  // Pure scroll by +200 px: screen y drops by 200 while scrollTop rises by 200 -> content unchanged.
-  const scrolled = metricAt("B", 100, 250, 80, 44, 0, 200);
-  assert.equal(controlMoved(before, scrolled), false, "pure scroll leaves control ready");
-  // Collapse at end of scroller clamps scrollTop while shrinking scrollHeight -> screen jumped +180 px.
-  const clamped = metricAt("B", 100, 430, 80, 44, 0, 20, { clamped: true });
-  assert.equal(controlMoved(scrolled, clamped), true, "clamped scroll shifts screen target");
-  // iOS keyboard / body offset shifts both screen and content coordinates.
-  const keyboardMoved = metricAt("back", 16, 320, 44, 44);
-  assert.equal(controlMoved(metricAt("back", 16, 20, 44, 44), keyboardMoved), true);
-  // Overlay closing uncovers a stationary control.
-  const uncovered = metricAt("allow", 100, 200, 80, 44, 0, 0, { uncovered: true });
-  assert.equal(controlMoved(metricAt("allow", 100, 200, 80, 44), uncovered), true);
-});
-
-test("typing releases only the submission for the edited field", () => {
-  assert.equal(pressAllowed({ at: 1000, edited: 7, submitFor: 7 }, 1050), true);
-  assert.equal(pressAllowed({ at: 1000, edited: 7, submitFor: 8 }, 1050), false);
-  assert.equal(pressAllowed({ at: 1000, edited: 7 }, 1050), false);
-});
-
+// The guard itself, on a page of boxes. `nodes` is in paint order, the last
+// on top; a node is hit through `hit`, its box unless a pseudo-element
+// stretches it. Time moves only by `advance`.
 function makeGuardHarness() {
-  let now = 0;
-  const listeners = new Map(), timers = [];
-  let timerId = 0, observerCb;
-  const body = { parentElement: null, closest: () => null, getBoundingClientRect: () => ({ left: 0, top: 0, right: 393, bottom: 851 }) };
-  const docEl = { parentElement: null, closest: () => null };
-  body.parentElement = docEl;
-  const nodes = [];
-  let hit = null;
+  let now = 0, timerId = 0, observerCb;
+  const listeners = new Map(), timers = [], nodes = [];
+  const inside = (r, x, y) => r.left <= x && x < r.right && r.top <= y && y < r.bottom;
+  const under = (x, y) => nodes.filter((n) => !n.hidden && inside(n.hit || n.rect, x, y)).reverse();
+  const body = { parentElement: null, contains: () => true, closest: () => null };
+  const docEl = { offsetWidth: 393 };
   const doc = {
     body,
     documentElement: docEl,
-    querySelectorAll: (sel) => nodes.filter((n) => n._matches(sel)),
-    elementFromPoint: () => hit,
+    querySelectorAll: () => nodes.filter((n) => n.control),
+    elementFromPoint: (x, y) => under(x, y)[0] || null,
+    elementsFromPoint: under,
+    addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) || []), fn]),
   };
   const win = {
     innerWidth: 393,
     innerHeight: 851,
     document: doc,
     performance: { now: () => now },
-    getComputedStyle: (el) => ({ visibility: el._hidden ? "hidden" : "visible", overflow: el._overflow || "visible" }),
-    addEventListener: (type, fn) => {
-      if (!listeners.has(type)) listeners.set(type, []);
-      listeners.get(type).push(fn);
-    },
-    requestAnimationFrame: (fn) => { const id = ++timerId; timers.push({ id, at: now + 16, fn }); return id; },
+    getComputedStyle: (el, pseudo) => pseudo
+      ? { position: el.stretched ? "absolute" : "static", content: el.stretched ? '""' : "none" }
+      : { visibility: el.hidden ? "hidden" : "visible", position: "static", overflowX: el.overflow || "visible", overflowY: el.overflow || "visible" },
+    addEventListener: (type, fn) => listeners.set(type, [...(listeners.get(type) || []), fn]),
+    requestAnimationFrame: (fn) => { timers.push({ id: ++timerId, at: now + 16, fn }); return timerId; },
     cancelAnimationFrame: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
-    setTimeout: (fn, ms) => { const id = ++timerId; timers.push({ id, at: now + ms, fn }); return id; },
+    setTimeout: (fn, ms) => { timers.push({ id: ++timerId, at: now + ms, fn }); return timerId; },
     clearTimeout: (id) => { const i = timers.findIndex((t) => t.id === id); if (i >= 0) timers.splice(i, 1); },
   };
   class FakeMO {
@@ -9731,253 +9724,304 @@ function makeGuardHarness() {
     observe() {}
   }
   const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
-  const bootGuard = runInNewContext(
+  const firstDraw = runInNewContext(
     app.slice(app.indexOf("const CONTROLS ="), app.indexOf("\ntry {\n  await init();")) + "\n(() => guardPresses(window))",
-    { window: win, document: doc, store: { active: { pin: { board: "b1" } } }, MutationObserver: FakeMO, controlMoved, pressAllowed, TAP_WAIT_MS },
+    { window: win, document: doc, store: { active: { pin: { board: "b1" } } }, MutationObserver: FakeMO, pressAllowed, sameSeat, TAP_WAIT_MS },
   )();
   const advance = (to) => {
-    now = to;
     for (;;) {
       timers.sort((a, b) => a.at - b.at);
-      if (!timers.length || timers[0].at > now) break;
+      if (!timers.length || timers[0].at > to) break;
+      now = Math.max(now, timers[0].at);
       timers.shift().fn();
     }
+    now = to;
   };
-  const mutate = () => observerCb?.([{ type: "childList" }]);
-  const tapAt = (target, detail = 1) => {
-    hit = target;
+  // A box on the page. `control` is false for plain content and covers;
+  // `tab` is a control that only switches the view (app.js, `VIEW`).
+  const el = ({ id = "", press = "", actsOn, rect, parent = body, control = true, tab = false, ...extra }) => {
+    const attrs = new Map();
+    const node = {
+      id, control, tab, rect, parentElement: parent, offsetParent: parent, scrollLeft: 0, scrollTop: 0,
+      dataset: { ...(press && { press }), ...(actsOn && { actsOn }) },
+      get isConnected() { return nodes.includes(node); },
+      get offsetWidth() { return node.rect.right - node.rect.left; },
+      get offsetHeight() { return node.rect.bottom - node.rect.top; },
+      get scrollWidth() { return node.rect.right - node.rect.left; },
+      get clientWidth() { return node.rect.right - node.rect.left; },
+      get clientHeight() { return node.rect.bottom - node.rect.top; },
+      scrollHeight: 0,
+      hasAttribute: (k) => attrs.has(k),
+      setAttribute: (k, v) => attrs.set(k, v),
+      removeAttribute: (k) => attrs.delete(k),
+      getBoundingClientRect: () => node.rect,
+      contains: (other) => { for (let cur = other; cur; cur = cur.parentElement) if (cur === node) return true; return false; },
+      matches: (sel) => (sel.startsWith("button,") ? node.control : sel.startsWith("[role=tab]") ? node.tab : false),
+      closest(sel) {
+        const want = sel === "[data-acts-on]" ? (n) => n.dataset?.actsOn : sel.startsWith("button,") ? (n) => n.control : () => false;
+        for (let cur = node; cur; cur = cur.parentElement) if (want(cur)) return cur;
+        return null;
+      },
+      ...extra,
+    };
+    nodes.push(node);
+    return node;
+  };
+  const drop = (...gone) => { for (const node of gone) nodes.splice(nodes.indexOf(node), 1); };
+  // The page changed now; the guard looks at the next frame.
+  const mutate = () => observerCb([{ type: "childList" }]);
+  // A tap at a point, on whatever is on top there. Returns the control that
+  // acted, or null. `detail` 0 is the keyboard's click on `on`.
+  const tap = (x, y, { detail = 1, on } = {}) => {
+    const target = on || doc.elementFromPoint(x, y);
     let cancelled = false;
-    if (detail) {
-      for (const fn of listeners.get("pointerdown") || [])
-        fn({ isPrimary: true, pointerType: "touch", width: 20, height: 20, clientX: 120, clientY: 220, timeStamp: now, target });
-      for (const fn of listeners.get("pointerup") || [])
-        fn({ isPrimary: true, pointerType: "touch", clientX: 120, clientY: 220, timeStamp: now, target });
-    }
-    for (const fn of listeners.get("click") || []) {
-      fn({
-        detail, target, clientX: 120, clientY: 220, timeStamp: now,
-        preventDefault() { cancelled = true; },
-        stopImmediatePropagation() { cancelled = true; },
-      });
-    }
-    return !cancelled;
+    const event = { isPrimary: true, pointerType: "touch", width: 0, height: 0, clientX: x, clientY: y, timeStamp: now, target, detail,
+      preventDefault() { cancelled = true; }, stopImmediatePropagation() { cancelled = true; } };
+    if (detail) for (const type of ["pointerdown", "pointerup"]) for (const fn of listeners.get(type) || []) fn(event);
+    for (const fn of listeners.get("click") || []) fn(event);
+    return cancelled ? null : target?.closest("button,") || null;
   };
-  return { win, doc, body, nodes, bootGuard, advance, mutate, tapAt, setNow: (t) => { now = t; }, listeners };
+  const at = (node) => [(node.rect.left + node.rect.right) / 2, (node.rect.top + node.rect.bottom) / 2];
+  return { body, nodes, el, drop, mutate, tap, at, advance, firstDraw, win };
 }
+const seatBox = (left, top, w, h) => ({ left, top, right: left + w, bottom: top + h });
 
-function fakeEl({ id = "", cls = "", tag = "BUTTON", press = "", ticketId, actsOn, rect, parent, tags = [] }) {
-  const classes = new Set(cls.split(/\s+/).filter(Boolean));
-  const attrs = new Map();
-  let box = rect;
-  const hasAncestor = (pred) => {
-    for (let cur = el; cur; cur = cur.parentElement) if (pred(cur)) return true;
-    return false;
-  };
-  const el = {
-    id,
-    tagName: tag,
-    parentElement: parent || null,
-    dataset: { ...(press && { press }), ...(ticketId && { id: ticketId }), ...(actsOn && { actsOn }) },
-    classList: { contains: (c) => classes.has(c) },
-    hasAttribute: (k) => attrs.has(k),
-    setAttribute: (k, v) => attrs.set(k, v),
-    removeAttribute: (k) => attrs.delete(k),
-    get offsetWidth() { return box.right - box.left; },
-    get offsetHeight() { return box.bottom - box.top; },
-    getBoundingClientRect: () => ({ width: box.right - box.left, height: box.bottom - box.top, ...box }),
-    setRect: (next) => { box = next; },
-    contains: (other) => other === el || (other?.parentElement ? el.contains(other.parentElement) : false),
-    querySelectorAll: () => [],
-    _matches(sel) {
-      const inNot = (token) => sel.includes(":not(") && sel.slice(sel.indexOf(":not(")).includes(token);
-      const inPropSheet = hasAncestor((c) => c.id === "proposal-sheet");
-      const inSentItem = hasAncestor((c) => c.classList?.contains("sent-item"));
-      const localExempt =
-        (classes.has("option-pick") && inNot(".option-pick")) ||
-        (classes.has("stuck-dismiss") && inNot(".stuck-dismiss")) ||
-        (classes.has("stuck-copy") && inNot(".stuck-copy")) ||
-        (press === "edit" && inSentItem && inNot('.sent-item [data-press="edit"]')) ||
-        (id === "edit-note" && !inPropSheet && inNot("#edit-note")) ||
-        ((id === "add-note" || classes.has("notes-add")) && (inNot("#add-note") || inNot(".notes-add"))) ||
-        (id === "pair" && inNot("#pair")) ||
-        (id === "new-ticket" && inNot("#new-ticket")) ||
-        (classes.has("start-agent") && inNot(".start-agent")) ||
-        (classes.has("proposal-toggle") && inPropSheet && inNot(".proposal-toggle")) ||
-        (classes.has("proposal-line-show") && inPropSheet && inNot(".proposal-line-show")) ||
-        (press === "apply-arm" && inPropSheet && sel.includes("#proposal-sheet") &&
-          sel.slice(sel.indexOf("#proposal-sheet")).includes('[data-press="apply-arm"]'));
-      const isActionBase =
-        (sel.includes(".btn") && classes.has("btn")) ||
-        (sel.includes(".chat-hand-lower") && classes.has("chat-hand-lower")) ||
-        (sel.includes("#deny-why") && id === "deny-why") ||
-        (sel.includes(".option") && classes.has("option"));
-      if (isActionBase && !localExempt) return true;
-      if (sel.includes(".ticket") && classes.has("ticket")) return true;
-      if (sel.includes(".need-open") && classes.has("need-open")) return true;
-      if (sel.includes(".need-more") && classes.has("need-more")) return true;
-      if (sel.includes("#back") && id === "back") return true;
-      if (sel === ".need-rich > .need-open") return classes.has("need-open") && parent?.classList?.contains("need-rich");
-      if (sel.includes("dialog[open]") && tag === "DIALOG" && el.open) return true;
-      if (sel.includes('button[type="submit"]') && tags.includes("submit")) return true;
-      if (sel.includes('[data-press="apply-arm"]') && !sel.includes(":not(") && press === "apply-arm") return true;
-      if (sel.startsWith("button,") && tag === "BUTTON") return true;
-      return tags.some((t) => sel.includes(t));
-    },
-    matches(sel) { return el._matches(sel); },
-    closest(sel) {
-      for (let cur = el; cur; cur = cur.parentElement) {
-        if (sel === "[data-acts-on]" && cur.dataset?.actsOn) return cur;
-        if (sel === "#tickets" && cur.id === "tickets") return cur;
-        if (sel === "#proposal-sheet" && cur.id === "proposal-sheet") return cur;
-        if (sel === ".sent-item" && cur.classList?.contains("sent-item")) return cur;
-        if (sel === "dialog[open]" && cur.tagName === "DIALOG" && cur.open) return true && cur;
-        if (sel === ".need-rich" && cur.classList?.contains("need-rich")) return cur;
-        if (sel === ".ticket.card, .need-rich" && ((cur.classList?.contains("ticket") && cur.classList?.contains("card")) || cur.classList?.contains("need-rich"))) return cur;
-        if (sel.includes("form") && cur.tagName === "FORM") return cur;
-        if (cur._matches?.(sel)) return cur;
-      }
-      return null;
-    },
-  };
-  return el;
-}
-
-test("fake-clock guard pins 499 ms refused / 500 ms accepted, data-wait fade, keyboard bypass, tabs and first list mount", () => {
+test("the first draw is pressed at once; what appears, is replaced or moves waits 500 ms and wears data-wait", () => {
   const h = makeGuardHarness();
-  const tickets = fakeEl({ id: "tickets", tag: "DIV", rect: { left: 0, top: 64, right: 393, bottom: 800 }, parent: h.body });
-  const tab = fakeEl({ id: "board-mode", cls: "mode", rect: { left: 100, top: 805, right: 180, bottom: 849 }, parent: h.body });
-  h.nodes.push(tab);
-  h.bootGuard();
-
-  // First list mount in #tickets is immediate (no fade, tappable at 0 ms), including .need-more.
+  const tabBar = h.el({ id: "board-mode", tab: true, rect: seatBox(100, 805, 80, 44) });
+  // The cached Inbox: a stuck ticket's Dismiss.
+  const dismiss = h.el({ press: "dismiss", actsOn: '["sent","s1"]', rect: seatBox(289, 231, 74, 44) });
+  const keep = h.el({ press: "copy", actsOn: '["sent","s2"]', rect: seatBox(20, 600, 90, 44) });
+  h.firstDraw();
   h.advance(100);
-  const firstCard = fakeEl({ cls: "ticket card", press: "open", ticketId: "A", actsOn: '["ticket","A"]', rect: { left: 16, top: 80, right: 377, bottom: 160 }, parent: tickets });
-  const firstAllow = fakeEl({ cls: "btn btn-attn", press: "allow", actsOn: '["permission","A","p1"]', rect: { left: 200, top: 170, right: 340, bottom: 214 }, parent: tickets });
-  const firstMore = fakeEl({ cls: "need-more", press: "more", actsOn: '["permission","A","p1"]', rect: { left: 74, top: 220, right: 320, bottom: 264 }, parent: tickets });
-  h.nodes.push(firstCard, firstAllow, firstMore);
-  h.mutate();
-  h.advance(116);
-  assert.equal(firstAllow.hasAttribute("data-wait"), false, "first list mount does not dim");
-  assert.equal(h.tapAt(firstCard), true, "first list mount card opens immediately");
-  assert.equal(h.tapAt(firstAllow), true, "first list mount action button works immediately");
-  assert.equal(h.tapAt(firstMore), true, "first list mount .need-more opens immediately");
+  assert.equal(dismiss.hasAttribute("data-wait"), false, "the first draw does not dim");
+  assert.equal(h.tap(...h.at(keep)), keep, "the first draw is pressed at once");
 
-  // An empty-Inbox frame ("Nothing needs you" for 90 ms) keeps first-mount history so Z gets the 500 ms wait and fade.
-  h.setNow(200);
-  h.nodes.splice(h.nodes.indexOf(firstCard), 3);
-  h.mutate();
-  h.advance(216);
-  h.setNow(290);
-  const zCard = fakeEl({ cls: "ticket need-open", press: "open", ticketId: "Z", actsOn: '["ticket","Z"]', rect: { left: 16, top: 80, right: 377, bottom: 160 }, parent: tickets });
-  const zAllow = fakeEl({ cls: "btn btn-attn", press: "allow", actsOn: '["permission","Z","pZ"]', rect: { left: 200, top: 170, right: 340, bottom: 214 }, parent: tickets });
-  h.nodes.push(zCard, zAllow);
-  h.mutate();
-  h.advance(306);
-  assert.equal(zAllow.hasAttribute("data-wait"), true, "Z arriving after empty Inbox wears data-wait");
-  h.setNow(400);
-  assert.equal(h.tapAt(zAllow), false, "Z refused 110 ms after appearing across empty Inbox");
-  h.advance(789);
-  assert.equal(h.tapAt(zAllow), false, "Z refused at 499 ms");
-  h.advance(790);
-  assert.equal(zAllow.hasAttribute("data-wait"), false, "Z data-wait clears at 500 ms");
-  assert.equal(h.tapAt(zAllow), true, "neighbour: tap on Z after wait approves Z");
-
-  // Opening Chat mounts Approve once at t = 1000: wears data-wait, refuses 499 ms, accepts 500 ms, accepts keyboard immediately.
-  h.setNow(1000);
-  const chatApprove = fakeEl({ cls: "btn btn-attn", press: "allow", actsOn: '["permission","B","p2"]', rect: { left: 180, top: 395, right: 360, bottom: 439 }, parent: h.body });
-  const radioPick = fakeEl({ cls: "option option-pick", press: "pick:0:1", rect: { left: 20, top: 200, right: 360, bottom: 252 }, parent: h.body });
-  h.nodes.push(chatApprove, radioPick);
+  // The live board arrives 45 ms after a tap on Dismiss and puts a request's Approve in its place.
+  h.advance(1000);
+  h.drop(dismiss);
+  const approve = h.el({ press: "allow", actsOn: '["permission","A","r1"]', rect: seatBox(153, 231, 206, 44) });
   h.mutate();
   h.advance(1016);
-  assert.equal(chatApprove.hasAttribute("data-wait"), true, "newly appeared Approve wears data-wait");
-  assert.equal(h.tapAt(radioPick), true, "local form option-pick stays immediate");
-  assert.equal(h.tapAt(tab), true, "mode tab stays immediate");
-  h.setNow(1120);
-  assert.equal(h.tapAt(chatApprove), false, "120 ms repeat tap refused");
-  assert.equal(h.tapAt(chatApprove, 0), true, "keyboard Space/Enter (detail 0) works during wait");
+  assert.equal(approve.hasAttribute("data-wait"), true, "what the live board brought wears data-wait");
+  h.advance(1045);
+  assert.equal(h.tap(326, 253), null, "the repeat 45 ms later does not approve");
+  assert.equal(h.tap(326, 253, { detail: 0, on: approve }), approve, "the keyboard's Enter is not a press");
+  assert.equal(h.tap(...h.at(keep)), keep, "a neighbour that sat still acts");
   h.advance(1499);
-  assert.equal(chatApprove.hasAttribute("data-wait"), true, "still fading at 499 ms");
-  assert.equal(h.tapAt(chatApprove), false, "499 ms pointer tap refused");
+  assert.equal(approve.hasAttribute("data-wait"), true, "still waiting at 499 ms");
+  assert.equal(h.tap(326, 253), null, "499 ms is refused");
   h.advance(1500);
-  assert.equal(chatApprove.hasAttribute("data-wait"), false, "data-wait cleared at 500 ms");
-  assert.equal(h.tapAt(chatApprove), true, "500 ms pointer tap accepted");
+  assert.equal(approve.hasAttribute("data-wait"), false, "data-wait clears at 500 ms");
+  assert.equal(h.tap(326, 253), approve, "500 ms is accepted");
 
-  // Modal dialog closing at t = 2000 uncovers #back: #back refuses 2499 ms and accepts 2500 ms.
-  const back = fakeEl({ id: "back", cls: "icon-btn", rect: { left: 12, top: 12, right: 56, bottom: 56 }, parent: h.body });
-  const dialog = fakeEl({ id: "proposal-sheet", tag: "DIALOG", rect: { left: 0, top: 0, right: 393, bottom: 851 }, parent: h.body });
-  dialog.open = true;
-  h.nodes.push(back, dialog);
-  h.setNow(1600);
+  // The same node, reused for the next request (the key changed, the box did not).
+  h.advance(2000);
+  approve.dataset.actsOn = '["permission","Z","r2"]';
   h.mutate();
-  h.advance(1616);
-  h.setNow(2000);
-  dialog.open = false;
-  h.mutate();
-  h.advance(2016);
-  h.setNow(2499);
-  assert.equal(h.tapAt(back), false, "uncovered Back refused at 499 ms");
-  h.setNow(2500);
-  assert.equal(h.tapAt(back), true, "uncovered Back accepted at 500 ms");
+  h.advance(2120);
+  assert.equal(h.tap(326, 253), null, "a repeat Approve does not approve the next request");
+  h.advance(2500);
+  assert.equal(h.tap(326, 253), approve);
 
-  // Round-4 audit: the six mutating/network controls wait 500 ms with data-wait, while local sheet openers / copy stay immediate.
-  const sentWrap = fakeEl({ cls: "sent-item", tag: "ARTICLE", actsOn: '["sent","s2"]', rect: { left: 16, top: 300, right: 377, bottom: 420 }, parent: h.body });
-  const propSheet = fakeEl({ id: "proposal-sheet", tag: "DIALOG", actsOn: '["proposal","A","hp1",1]', rect: { left: 0, top: 0, right: 393, bottom: 851 }, parent: h.body });
-  propSheet.open = true;
-  const guardedSix = [
-    ["stuck-dismiss", fakeEl({ cls: "btn btn-quiet stuck-dismiss", press: "dismiss", actsOn: '["sent","s1"]', rect: { left: 280, top: 230, right: 360, bottom: 274 }, parent: tickets })],
-    ["sent-edit", fakeEl({ cls: "btn btn-quiet", press: "edit", rect: { left: 280, top: 360, right: 360, bottom: 404 }, parent: sentWrap })],
-    ["edit-note", fakeEl({ id: "edit-note", cls: "btn", rect: { left: 20, top: 740, right: 100, bottom: 784 }, parent: h.body })],
-    ["pair", fakeEl({ id: "pair", cls: "btn btn-pri", tags: ["submit"], rect: { left: 20, top: 500, right: 373, bottom: 544 }, parent: h.body })],
-    ["proposal-toggle", fakeEl({ cls: "btn btn-quiet proposal-toggle", press: "skip", rect: { left: 300, top: 180, right: 365, bottom: 224 }, parent: propSheet })],
-    ["apply-arm", fakeEl({ cls: "btn btn-pri", press: "apply-arm", rect: { left: 20, top: 760, right: 220, bottom: 804 }, parent: propSheet })],
-  ];
-  const exemptLocal = [
-    ["stuck-copy", fakeEl({ cls: "btn btn-quiet stuck-copy", press: "copy", actsOn: '["sent","s1"]', rect: { left: 180, top: 230, right: 272, bottom: 274 }, parent: tickets })],
-    ["start-agent", fakeEl({ cls: "btn start-agent", rect: { left: 20, top: 620, right: 160, bottom: 664 }, parent: h.body })],
-    ["new-ticket", fakeEl({ id: "new-ticket", cls: "btn btn-pri new-ticket", rect: { left: 250, top: 16, right: 373, bottom: 60 }, parent: h.body })],
-    ["add-note", fakeEl({ id: "add-note", cls: "btn btn-quiet notes-add", rect: { left: 110, top: 740, right: 190, bottom: 784 }, parent: h.body })],
-    ["proposal-line-show", fakeEl({ cls: "btn btn-quiet proposal-line-show", press: "line:0", rect: { left: 300, top: 240, right: 365, bottom: 284 }, parent: propSheet })],
-  ];
-  h.setNow(3000);
-  h.nodes.push(propSheet, ...guardedSix.map(([, n]) => n), ...exemptLocal.map(([, n]) => n));
+  // An empty frame between two lists changes nothing: what arrives has just arrived.
+  h.advance(3000);
+  h.drop(approve);
   h.mutate();
-  h.advance(3016);
-  for (const [label, node] of exemptLocal) {
-    assert.equal(node.hasAttribute("data-wait"), false, `${label} stays exempt from data-wait`);
-    assert.equal(h.tapAt(node), true, `${label} acts immediately as a local switch`);
-  }
-  for (const [label, node] of guardedSix) {
-    assert.equal(node.hasAttribute("data-wait"), true, `${label} wears data-wait on appear`);
-    assert.equal(h.tapAt(node), false, `${label} refuses tap at 16 ms`);
-  }
-  h.advance(3499);
-  for (const [label, node] of guardedSix) {
-    assert.equal(h.tapAt(node), false, `${label} refuses tap at 499 ms`);
-  }
-  h.advance(3500);
-  for (const [label, node] of guardedSix) {
-    assert.equal(node.hasAttribute("data-wait"), false, `${label} clears data-wait at 500 ms`);
-    assert.equal(h.tapAt(node), true, `${label} acts normally at 500 ms`);
-  }
+  h.advance(3090);
+  const next = h.el({ press: "allow", actsOn: '["permission","AZ","r3"]', rect: seatBox(153, 231, 206, 44) });
+  h.mutate();
+  h.advance(3120);
+  assert.equal(h.tap(326, 253), null, "a repeat across a 90 ms empty frame does not approve");
+  h.advance(3589);
+  assert.equal(h.tap(326, 253), null);
+  h.advance(3590);
+  assert.equal(h.tap(326, 253), next);
 
-  // WebKit :active scale(0.985) on an ancestor .ticket.card shifts an edge button's raw rect by ~1.95 px
-  // without moving it in unscaled layout: tapping .stuck-dismiss inside .ticket.card.stuck stays immediate.
-  const stuckCard = fakeEl({ cls: "ticket card stuck", tag: "ARTICLE", actsOn: '["sent","s9"]', rect: { left: 16, top: 200, right: 377, bottom: 380 }, parent: tickets });
-  const edgeDismiss = fakeEl({ cls: "btn btn-quiet stuck-dismiss", press: "dismiss", rect: { left: 289.42, top: 330.9, right: 363, bottom: 374.9 }, parent: stuckCard });
-  h.setNow(4000);
-  h.nodes.push(stuckCard, edgeDismiss);
+  // A control that moved waits; a tab that moved does not.
+  h.advance(4000);
+  keep.rect = seatBox(20, 520, 90, 44);
+  tabBar.rect = seatBox(140, 805, 80, 44);
+  h.mutate();
+  h.advance(4130);
+  assert.equal(keep.hasAttribute("data-wait"), true);
+  assert.equal(h.tap(...h.at(keep)), null, "moved 80 px up 130 ms ago");
+  assert.equal(tabBar.hasAttribute("data-wait"), false, "a tab does not dim");
+  assert.equal(h.tap(...h.at(tabBar)), tabBar, "a tab only switches the view");
+  // It moved again before it was ready: the wait and the fade start over.
+  h.advance(4300);
+  keep.rect = seatBox(20, 440, 90, 44);
   h.mutate();
   h.advance(4500);
-  // Simulate WebKit :active scale(0.985) around stuckCard centre (196.5, 290) while offsetWidth/offsetHeight stay 361x180 and 74x44.
-  Object.defineProperty(stuckCard, "offsetWidth", { value: 361 });
-  Object.defineProperty(stuckCard, "offsetHeight", { value: 180 });
-  Object.defineProperty(edgeDismiss, "offsetWidth", { value: 74 });
-  Object.defineProperty(edgeDismiss, "offsetHeight", { value: 44 });
-  stuckCard.setRect({ left: 196.5 - 180.5 * 0.985, top: 290 - 90 * 0.985, right: 196.5 + 180.5 * 0.985, bottom: 290 + 90 * 0.985 });
-  edgeDismiss.setRect({ left: 324.26435 - 37 * 0.985, top: 351.9565 - 22 * 0.985, right: 324.26435 + 37 * 0.985, bottom: 351.9565 + 22 * 0.985 });
-  h.setNow(4600);
-  assert.equal(h.tapAt(edgeDismiss), true, "ancestor :active scale(0.985) does not falsely trigger move wait");
-  assert.equal(edgeDismiss.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(...h.at(keep)), null, "500 ms after the first move, 200 ms after the second");
+  assert.equal(keep.hasAttribute("data-wait"), true);
+  h.advance(4800);
+  assert.equal(keep.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(...h.at(keep)), keep);
+
+  // A move nothing reported (a picture loaded) is found at the press, and counts from it.
+  h.advance(6000);
+  keep.rect = seatBox(20, 300, 90, 44);
+  assert.equal(h.tap(...h.at(keep)), null);
+  h.advance(6500);
+  assert.equal(h.tap(...h.at(keep)), keep);
+});
+
+test("what a departed control or cover uncovers waits 500 ms; what sat under a still control does not hold it", () => {
+  const h = makeGuardHarness();
+  const back = h.el({ id: "back", rect: seatBox(12, 12, 44, 44) });
+  // A card the whole of which opens the ticket, with a small button and Approve on it.
+  const card = h.el({ press: "open", actsOn: '["ticket","A"]', rect: seatBox(16, 100, 361, 300) });
+  const more = h.el({ press: "more", actsOn: '["permission","A","r1"]', rect: seatBox(130, 180, 50, 40) });
+  const approve = h.el({ press: "allow", actsOn: '["permission","A","r1"]', rect: seatBox(153, 331, 206, 44) });
+  h.firstDraw();
+
+  // The small button leaves; the card under it did not change.
+  h.advance(1000);
+  h.drop(more);
+  h.mutate();
+  h.advance(1120);
+  assert.equal(h.tap(155, 200), null, "the repeat on its spot does not open the ticket");
+  assert.equal(h.tap(60, 120), card, "the card opens from a spot nothing left");
+  h.advance(1499);
+  assert.equal(h.tap(155, 200), null);
+  h.advance(1500);
+  assert.equal(h.tap(155, 200), card, "a deliberate tap opens it");
+
+  // Approve is answered and leaves: a third of the card is uncovered, and the card waits.
+  h.advance(2000);
+  h.drop(approve);
+  h.mutate();
+  h.advance(2016);
+  assert.equal(card.hasAttribute("data-wait"), true);
+  h.advance(2120);
+  assert.equal(h.tap(256, 353), null, "the repeat on Approve's spot does not open the ticket");
+  assert.equal(h.tap(60, 120), null, "the card waits as one control");
+  h.advance(2500);
+  assert.equal(h.tap(256, 353), card);
+
+  // The card grows under a button that stays: the button is the same, in the same place, in sight.
+  const deny = h.el({ press: "deny", actsOn: '["permission","A","r2"]', rect: seatBox(74, 120, 70, 44) });
+  h.mutate();
+  h.advance(3000);
+  card.rect = seatBox(16, 100, 361, 380);
+  h.mutate();
+  h.advance(3100);
+  assert.equal(h.tap(...h.at(deny)), deny, "Deny acts at once");
+  assert.equal(h.tap(60, 300), null, "the card that changed waits");
+  h.advance(3500);
+  assert.equal(h.tap(60, 300), card);
+
+  // A sheet opens over the page and closes: everything it covered waits.
+  h.advance(4000);
+  const sheet = h.el({ control: false, rect: seatBox(0, 0, 393, 851) });
+  const done = h.el({ id: "done", parent: sheet, rect: seatBox(300, 20, 70, 44) });
+  h.mutate();
+  h.advance(5000);
+  assert.equal(h.tap(...h.at(done)), done, "the sheet's own button, once it sat");
+  h.drop(sheet, done);
+  h.mutate();
+  h.advance(5016);
+  assert.equal(back.hasAttribute("data-wait"), true, "what the sheet uncovered wears data-wait");
+  h.advance(5499);
+  assert.equal(h.tap(...h.at(back)), null, "Back, uncovered 499 ms ago");
+  assert.equal(h.tap(60, 300), null);
+  h.advance(5500);
+  assert.equal(h.tap(...h.at(back)), back);
+
+  // A cover that stays in the page but stops covering (it went see-through).
+  const toast = h.el({ control: false, rect: seatBox(0, 0, 393, 70) });
+  h.mutate();
+  h.advance(7000);
+  toast.hidden = true;
+  h.mutate();
+  h.advance(7100);
+  assert.equal(h.tap(...h.at(back)), null);
+  h.advance(7500);
+  assert.equal(h.tap(...h.at(back)), back);
+});
+
+test("a control rides the person's scroll and slides from under a cover that stays; a clamp makes it wait", () => {
+  const h = makeGuardHarness();
+  const header = h.el({ control: false, rect: seatBox(0, 0, 393, 100) });
+  const list = h.el({ control: false, rect: seatBox(0, 64, 393, 736), overflow: "auto", scrollHeight: 1400 });
+  const card = h.el({ press: "open", actsOn: '["ticket","A"]', parent: list, rect: seatBox(16, 400, 361, 80) });
+  const below = h.el({ press: "open", actsOn: '["ticket","B"]', parent: list, rect: seatBox(16, 700, 361, 80) });
+  h.nodes.push(h.nodes.splice(h.nodes.indexOf(header), 1)[0]);
+  h.firstDraw();
+  const scroll = (by) => {
+    list.scrollTop += by;
+    for (const node of [card, below]) node.rect = seatBox(16, node.rect.top - by, 361, 80);
+  };
+
+  h.advance(1000);
+  scroll(300);
+  assert.equal(h.tap(...h.at(card)), card, "pressed at once after a scroll with no look between");
+  scroll(60);
+  h.mutate();
+  h.advance(1100);
+  assert.equal(card.hasAttribute("data-wait"), false);
+  assert.equal(h.tap(196, 110), card, "and after one the guard looked at");
+  // Its top under the header, then scrolled out from under it: the header stayed.
+  h.advance(2000);
+  h.mutate();
+  h.advance(2100);
+  scroll(-40);
+  h.mutate();
+  h.advance(2200);
+  assert.equal(h.tap(196, 90), null, "the header is not the card");
+  assert.equal(h.tap(196, 130), card, "what the person's scroll bared is pressed at once");
+
+  // The list shrinks and clamps its offset: B slides under the finger.
+  h.advance(3000);
+  list.scrollHeight = 1280;
+  list.scrollTop -= 120;
+  for (const node of [card, below]) node.rect = seatBox(16, node.rect.top + 120, 361, 80);
+  h.mutate();
+  h.advance(3130);
+  assert.equal(h.tap(...h.at(below)), null, "a clamped list moved it");
+  h.advance(3500);
+  assert.equal(h.tap(...h.at(below)), below);
+});
+
+test("an Inbox card is pressed through the card its open button is stretched over (T-1939)", () => {
+  const h = makeGuardHarness();
+  const article = h.el({ control: false, rect: seatBox(22, 100, 349, 310) });
+  const open = h.el({ press: "open", actsOn: '["ticket","t5"]', parent: article, rect: seatBox(22, 100, 349, 44), hit: article.rect, stretched: true });
+  const showLess = h.el({ press: "code-more:command", actsOn: '["permission","t5","r1"]', parent: article, rect: seatBox(74, 285, 86, 44) });
+  const deny = h.el({ press: "deny", actsOn: '["permission","t5","r1"]', parent: article, rect: seatBox(74, 331, 71, 44) });
+  h.firstDraw();
+  assert.equal(h.tap(196, 250), open, "the card's body opens it");
+
+  // Show less collapses the command: the card ends 78 px higher, Deny lands where Show less was.
+  h.advance(1000);
+  assert.equal(h.tap(...h.at(showLess)), showLess);
+  article.rect = open.hit = seatBox(22, 100, 349, 232);
+  showLess.rect = seatBox(74, 207, 86, 44);
+  deny.rect = seatBox(74, 253, 71, 44);
+  h.mutate();
+  h.advance(1016);
+  assert.equal(deny.hasAttribute("data-wait"), true);
+  assert.equal(open.hasAttribute("data-wait"), true, "the card that shrank waits with its buttons");
+  h.advance(1130);
+  assert.equal(h.tap(117, 307), null, "the repeat lands on the card and does not open Chat");
+  assert.equal(h.tap(...h.at(deny)), null, "nor deny on the Deny that moved");
+  h.advance(1499);
+  assert.equal(h.tap(117, 307), null);
+  h.advance(1500);
+  assert.equal(h.tap(196, 150), open, "a deliberate tap opens it");
+  assert.equal(h.tap(...h.at(deny)), deny);
+
+  // The card's press feedback scales it by 1.5% about its centre: its edge button shifts 2.6 px and still acts.
+  h.advance(3000);
+  const s = 0.985, cx = 196.5, cy = 216, scaled = (r) => ({ left: cx + (r.left - cx) * s, right: cx + (r.right - cx) * s, top: cy + (r.top - cy) * s, bottom: cy + (r.bottom - cy) * s });
+  const size = { offsetWidth: { value: 71 }, offsetHeight: { value: 44 } };
+  Object.defineProperties(deny, size);
+  deny.rect = scaled(deny.rect);
+  h.mutate();
+  h.advance(3050);
+  assert.equal(h.tap(...h.at(deny)), deny, "press feedback is not a move");
+  assert.equal(deny.hasAttribute("data-wait"), false);
 });
 
 // Phone write identity (T-1950). Exercise the real store entry points and
@@ -10971,84 +11015,4 @@ test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several, >12
     inboxHandKind({ person_hands: [{ id: "h1", kind: "plain", setup: true, waits: true }] }),
     { text: "Setup change", many: false },
   );
-});
-
-test("Phone Inbox rich cards measure .need-rich and guard Open and Deny for 500 ms after Show less, including when clipped (T-1939)", () => {
-  const h = makeGuardHarness();
-  const tickets = fakeEl({ id: "tickets", tag: "DIV", rect: { left: 0, top: 64, right: 393, bottom: 800 }, parent: h.body });
-  tickets._overflow = "auto";
-  tickets.scrollLeft = 0; tickets.scrollTop = 270; tickets.scrollWidth = 393; tickets.scrollHeight = 1400; tickets.clientWidth = 393; tickets.clientHeight = 736;
-  const richCard = fakeEl({ cls: "need need-rich", tag: "ARTICLE", actsOn: '["ticket","t5"]', rect: { left: 22, top: -146, right: 371, bottom: 164.34 }, parent: tickets });
-  const richOpen = fakeEl({ cls: "ticket need-open", press: "open", ticketId: "t5", rect: { left: 22, top: -146, right: 371, bottom: -102 }, parent: richCard });
-  const showLess = fakeEl({ cls: "code-more", press: "code-more:command", rect: { left: 74, top: 39.34, right: 160.47, bottom: 83.34 }, parent: richCard });
-  const deny = fakeEl({ cls: "btn", press: "deny", actsOn: '["permission","t5","r1"]', rect: { left: 74, top: 85.34, right: 144.84, bottom: 129.34 }, parent: richCard });
-  richCard.querySelectorAll = () => [showLess, deny];
-  h.nodes.push(richOpen, showLess, deny);
-  h.bootGuard();
-
-  // Collapse partly-clipped Show less at scrollTop 270 (t = 1000): both Open and shifted Deny wait 500 ms.
-  h.setNow(1000);
-  richCard.setRect({ left: 22, top: -146, right: 371, bottom: 86.8 });
-  showLess.setRect({ left: 74, top: -38.2, right: 240, bottom: 5.8 });
-  deny.setRect({ left: 74, top: 7.8, right: 144.84, bottom: 51.8 });
-  h.mutate();
-  h.advance(1016);
-  assert.equal(deny.hasAttribute("data-wait"), true, "shifted Deny fades in");
-  assert.equal(richOpen.hasAttribute("data-wait"), false, "card Open does not dim");
-  h.setNow(1130);
-  assert.equal(h.tapAt(richOpen), false, "clipped Show less repeat onto Open refused at 130 ms");
-  assert.equal(h.tapAt(deny), false, "Show less repeat onto shifted Deny refused at 130 ms");
-  h.advance(1499);
-  assert.equal(h.tapAt(richOpen), false, "Open refused at 499 ms");
-  assert.equal(h.tapAt(deny), false, "shifted Deny refused at 499 ms");
-  h.advance(1500);
-  assert.equal(deny.hasAttribute("data-wait"), false, "Deny fade completes at 500 ms");
-  assert.equal(h.tapAt(richOpen), true, "deliberate tap on Open at 500 ms works");
-  assert.equal(h.tapAt(deny), true, "deliberate tap on Deny at 500 ms works");
-
-  // A plain .ticket.card growing downward in place stays immediately tappable, while a shifted card below waits 500 ms.
-  const topPlain = fakeEl({ cls: "ticket card", press: "open", ticketId: "t6", rect: { left: 22, top: 200, right: 371, bottom: 280 }, parent: tickets });
-  const belowPlain = fakeEl({ cls: "ticket card", press: "open", ticketId: "t7", rect: { left: 22, top: 290, right: 371, bottom: 370 }, parent: tickets });
-  h.nodes.push(topPlain, belowPlain);
-  h.setNow(2000);
-  h.mutate();
-  h.advance(2016);
-  h.setNow(2600);
-  topPlain.setRect({ left: 22, top: 200, right: 371, bottom: 302 });
-  belowPlain.setRect({ left: 22, top: 312, right: 371, bottom: 392 });
-  h.mutate();
-  h.advance(2616);
-  h.setNow(2700);
-  assert.equal(h.tapAt(topPlain), true, "plain card growing downward at same top-left opens immediately");
-  assert.equal(h.tapAt(belowPlain), false, "plain card shifted down by card growth above waits 500 ms");
-  h.setNow(3099);
-  assert.equal(h.tapAt(belowPlain), false, "shifted plain card refused at 499 ms");
-  h.setNow(3100);
-  assert.equal(h.tapAt(belowPlain), true, "shifted plain card accepted at 500 ms");
-
-  // .need-more ("N more fields") newly mounted into a live list counts as appeared and waits 500 ms,
-  // stays immediate thereafter when unmoved, and waits 500 ms again after moving under Show less.
-  const moreCard = fakeEl({ cls: "need need-rich", tag: "ARTICLE", actsOn: '["ticket","t8"]', rect: { left: 22, top: 108, right: 371, bottom: 454 }, parent: tickets });
-  const moreBtn = fakeEl({ cls: "need-more", press: "more", actsOn: '["permission","t8","r8"]', rect: { left: 74, top: 353.34, right: 349, bottom: 397.34 }, parent: moreCard });
-  h.nodes.push(moreBtn);
-  h.setNow(3200);
-  h.mutate();
-  h.advance(3216);
-  assert.equal(moreBtn.hasAttribute("data-wait"), false, ".need-more does not dim on mount");
-  assert.equal(h.tapAt(moreBtn), false, "live-mounted .need-more refused at 16 ms");
-  h.setNow(3699);
-  assert.equal(h.tapAt(moreBtn), false, "live-mounted .need-more refused at 499 ms");
-  h.setNow(3700);
-  assert.equal(h.tapAt(moreBtn), true, "neighbour: live-mounted .need-more opens at 500 ms and stays immediate while unmoved");
-  h.setNow(3800);
-  moreCard.setRect({ left: 22, top: 108, right: 371, bottom: 376.5 });
-  moreBtn.setRect({ left: 74, top: 275.8, right: 349, bottom: 319.8 });
-  h.mutate();
-  h.advance(3816);
-  h.setNow(3930);
-  assert.equal(h.tapAt(moreBtn), false, "shifted .need-more after Show less refused at 130 ms");
-  h.setNow(4299);
-  assert.equal(h.tapAt(moreBtn), false, "shifted .need-more refused at 499 ms");
-  h.setNow(4300);
-  assert.equal(h.tapAt(moreBtn), true, "shifted .need-more accepted at 500 ms");
 });

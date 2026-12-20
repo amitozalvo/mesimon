@@ -51,6 +51,15 @@ Filters accept comma-separated names. After a web change, run the full
 Both direct and npm invocations use `ci/test-run.py` for the disk reserve,
 deadline and child cleanup. Every selected engine/viewport gets its own server
 and `test-results/run-*/<engine>/<size>/`. Set `MESOPHON_UX_JOBS=1` for serial timing.
+A control acts only once it has sat still for 500 ms (`guardPresses`, T-1970), so
+in the suite a locator's `click`, `tap` and `check` wait as a person does: until
+the control can be pressed, then until it has dropped `data-wait`. A press by
+coordinates (`touchscreen.tap`, `mouse.click`) and `locator.clickNow()` do not
+wait: use them to show a refusal, and give a deliberate raw press its own 510 ms.
+The waiting about doubled the suite: the full matrix takes 18 to 20 minutes, so a
+direct `node ux.test.js` is bounded at 40; under your own `ci/test-run.py` pass
+`--timeout 2400`.
+`MESOPHON_UX_CHECK=<regex>` runs only the matching checks of navigation's tap walk.
 The first selected navigation case sweeps all fifteen themes. Every navigation
 case does so when `style.css` or `themes.js` differs from the branch point with
 main, or when explicitly requested with `MESOPHON_UX_THEMES=all`.

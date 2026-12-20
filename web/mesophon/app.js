@@ -6,7 +6,7 @@ import { Store } from "./store.js";
 import { html, render } from "./html.js";
 import { App } from "./shell.js";
 import { paintBar } from "./themes.js";
-import { controlMoved, followViewport, pressAllowed, TAP_WAIT_MS } from "./viewport.js";
+import { followViewport, pressAllowed, sameSeat, TAP_WAIT_MS } from "./viewport.js";
 
 const store = new Store(Browser);
 try {
@@ -36,9 +36,15 @@ followViewport();
 matchMedia("(max-width: 700px)").addEventListener("change", (e) => { if (e.matches) store.clearHiddenSearch(); });
 // Let CSS :active feedback paint under a touch on iOS Safari (T-1925).
 document.addEventListener("touchstart", () => {}, { passive: true });
-// A control acts only on a press that began on it (T-1900), and ignores taps
-// for 500 ms after it appears or moves (T-1939): below.
-const markBooted = guardPresses(window);
+// A control acts only on a press that began on it (T-1900), once it has sat
+// still for 500 ms (T-1970): below. The page's first draw is its first screen
+// past starting and loading: a board, remembered or live, or the pairing page.
+const firstDraw = guardPresses(window);
+const undrawn = store.subscribe(() => {
+  if (store.screen === "boot" || (store.screen === "shell" && !store.board)) return;
+  undrawn();
+  requestAnimationFrame(firstDraw);
+});
 store.resumeVisible = (ticket, started) => {
   const button = document.querySelector(`#tickets .ticket[data-id="${CSS.escape(ticket)}"]`);
   const card = button?.closest(".stopped") || (started && button);
@@ -115,36 +121,28 @@ navigator.serviceWorker?.register("./sw.js").catch(() => {});
 // (e.g. one of several Copy buttons) is local to its node. Never use
 // changing words or counts to decide what a press meant.
 //
+// And a press begins only on a control that sat still (T-1970): the same
+// control, in the same place and in sight, as it was 500 ms earlier, or
+// unchanged since the page's first draw. One record per control says when
+// it last took its seat (`sameSeat`); `gone` keeps for 500 ms the boxes
+// that left the glass, so what they uncover waits too. Nothing here knows
+// why a control changed: it appeared, moved, was replaced, or came with a
+// cached board's live one. A waiting control wears `data-wait`.
+//
 // Not covered, on purpose: a click with no pointer press (Enter, Space, a
 // screen reader's activate, a script's `click()`), which the browser aims
 // at the control itself; anything that acts on other events than click;
-// tabs, local form toggles and the first list mount. Action buttons
-// ignore pointer taps and fade in for 500 ms after appearing or moving;
-// cards, .need-more and Back ignore pointer taps for 500 ms after moving or
-// uncovering (and .need-more when newly mounted into a live list).
+// the person's own scroll, which a control rides in its content; and VIEW:
+// tabs and disclosures, which only show or hide something on this page. A
+// tab's width follows live counts, and a fold in a conversation that is
+// being written moves with every line.
 const CONTROLS = [
   "button", "a[href]", "summary", "select",
   "input:is([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=image])",
   ":is([role=button], [role=link], [role=tab], [role=radio], [role=checkbox], [role=switch], [role=option], [role=menuitem])",
 ].join(", ");
 const SCOPE = "[data-acts-on]";
-const LOCAL_SWITCH = [
-  ".option-pick",
-  '.chat-hand-lower:is(.chat-hand-see, [data-press="open"], [data-press="report"])',
-  '.hand-editor :is([data-press="clarify"], [data-press="reply"], [data-press="close"], [data-press="back"], [data-press="reopen"]), .decision-close',
-  ".hand-link .btn, .attach-item, #rename-cancel, .stuck-copy, #find-sent, #new-ticket, .start-agent, #add-note, .notes-add, .note-pic-add, .side-board-no",
-  ':is([data-press="archive-ask"], [data-press="archive-cancel"], [data-press="delete-ask"], [data-press="undo-ask"], [data-press="undo-cancel"])',
-  '#proposal-sheet :is(.proposal-line-show, [data-press="clarify"], [data-press="clarify-back"], [data-press="edit-note"], [data-press="disarm"], [data-press="diff"], [data-press="apply-note"], [data-press="reject-note"])',
-  '#settings-back, #card-done, #needs-close, #cancel-pair, dialog.compose .compose-head .btn-quiet:not([type="submit"]):not(#settings-done)',
-].join(", ");
-const ACTION_CONTROLS = `:is(.btn, .option, #deny-why, #keys-send, .chat-hand-lower):not(${LOCAL_SWITCH})`;
-const MOVE_CONTROLS = '.ticket, .need-open, .need-more, #back, .hand-editor [data-press="reply"], [data-press="archive-ask"]';
-const GUARDED_CONTROLS = `${ACTION_CONTROLS}, ${MOVE_CONTROLS}`;
-const SUBMIT_CONTROLS = 'button[type="submit"],[data-press="submit"],[data-press="send-words"],[data-press="send"],[data-press="send-question"],[data-press="approve"],[data-press="apply"],[data-press="apply-arm"],[data-press="apply-confirm"],[data-press="reject"],[data-press="reject-proposal"]';
-const OVERLAYS = "dialog[open], .toast-body, #sidebar.open, .scrim, #needs-sheet, #latest, #attach-menu, " +
-  '#board-list, .detail-scrim, #shell[data-mode="board"][data-detail="true"] #detail';
-const NEED_FG = ":is(.need-body, .need-actions) :is(button, a, input, textarea, select, pre, code, .need-code)";
-const ENTRANCE_ANIMS = new Set(["sheet", "rise", "drop", "swap-in"]);
+const VIEW = "[role=tab], #modes .mode[data-mode], .column-tab, summary, [aria-expanded]";
 
 function controlOf(el) {
   if (!el?.closest) return null;
@@ -161,253 +159,261 @@ function nodeId(node) {
   return ids.get(node);
 }
 
-function scopeKeyOf(node) {
+function pressKey(node) {
   const scope = [store.active?.pin.board];
   for (let s = node.closest(SCOPE); s; s = s.parentElement?.closest(SCOPE)) {
     scope.push(s.dataset.actsOn);
     if (s.dataset.session) scope.push(s.dataset.session);
   }
-  return JSON.stringify(scope);
+  return JSON.stringify([scope, node.dataset.press || node.id || node.dataset.mode || nodeId(node)]);
 }
 
-function pressKey(node) {
-  return JSON.stringify([scopeKeyOf(node), node.dataset.press || node.id || node.dataset.mode || nodeId(node)]);
-}
-
-function boxOf(node) {
-  const label = node.closest("label");
-  return label?.control === node ? label : node.matches?.(".need-rich > .need-open") ? node.parentElement : node;
-}
-
-function overlapArea(a, b) {
-  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-  return w > 0 && h > 0 ? w * h : 0;
-}
-
-function editorNodeOf(node) {
-  return node.closest(".hand-editor, .proposal-clarify, .proposal-actions, #attention, form");
-}
+const meet = (a, b) => {
+  const l = Math.max(a.l, b.l), t = Math.max(a.t, b.t), r = Math.min(a.r, b.r), bottom = Math.min(a.b, b.b);
+  return r > l && bottom > t ? { l, t, r, b: bottom } : undefined;
+};
 
 function guardPresses(win) {
-  const doc = win.document;
-  const states = new WeakMap(), scrollerPrev = new WeakMap(), editedScopes = new Set();
-  let prevByKey = new Map(), tracked = new Set();
-  let booted = false, prevListKey = "", raf = 0, dirtyAt, press = null;
+  const doc = win.document, clock = () => win.performance.now();
+  // Every control: its seat, since when, the part of its box in sight
+  // (`box`), that box cut into parts with who owns each (`parts`), and what
+  // was found over it (`covers`).
+  const recs = new Map(), ranges = new WeakMap(), waiting = new Set();
+  let gone = [], drawn = false, raf = 0, sweeper = 0, idle = 0, dirtyAt, press = null;
+  let ox = 0, oy = 0;
 
-  const clearWait = (node, st) => {
-    if (st?.timer) win.clearTimeout(st.timer);
-    if (node.hasAttribute?.("data-wait")) node.removeAttribute("data-wait");
-  };
-  const syncNow = () => {
-    if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
-    const mutated = dirtyAt !== undefined;
-    const stamp = dirtyAt ?? win.performance.now();
-    dirtyAt = undefined;
-    syncLayout(stamp, null, mutated);
-  };
+  // The box a control is pressed through: its label's, or the positioned
+  // parent a pseudo-element stretches it over (the Inbox card's open button).
+  function pressBox(node, style) {
+    const label = node.closest("label");
+    if (label?.control === node) return label;
+    if (style.position !== "static" || !node.offsetParent) return node;
+    const after = win.getComputedStyle(node, "::after");
+    return after.position === "absolute" && after.content !== "none" ? node.offsetParent : node;
+  }
 
-  function syncLayout(stamp = win.performance.now(), settledRoot = null, mutated = true) {
-    const entering = [];
-    for (const anim of doc.getAnimations?.() || []) {
-      if (ENTRANCE_ANIMS.has(anim.animationName) && anim.playState === "running" && anim.effect?.target) {
-        entering.push(anim.effect.target);
+  function sweep() {
+    win.clearTimeout(sweeper);
+    let next = Infinity;
+    for (const node of waiting) {
+      const left = (recs.get(node)?.since ?? -Infinity) + TAP_WAIT_MS - clock();
+      if (left > 0) next = Math.min(next, left);
+      else {
+        node.removeAttribute("data-wait");
+        waiting.delete(node);
       }
     }
-    const scrollerCache = new Map(), nextScrollers = [];
-    function scrollerInfo(el) {
-      if (!el || el === doc.body || el === doc.documentElement) return { sx: 0, sy: 0, clamped: false };
-      if (scrollerCache.has(el)) return scrollerCache.get(el);
-      let { sx, sy, clamped } = scrollerInfo(el.parentElement);
-      const st = win.getComputedStyle(el);
-      if (/(auto|scroll)/.test(`${st.overflow || ""}${st.overflowX || ""}${st.overflowY || ""}`)) {
-        const cur = { x: el.scrollLeft, y: el.scrollTop, w: el.scrollWidth, h: el.scrollHeight, cw: el.clientWidth, ch: el.clientHeight };
-        const old = scrollerPrev.get(el);
-        if (old && (old.x !== cur.x || old.y !== cur.y) && (old.w !== cur.w || old.h !== cur.h || old.cw !== cur.cw || old.ch !== cur.ch)) clamped = true;
-        sx += cur.x; sy += cur.y;
-        nextScrollers.push([el, cur]);
-      }
-      const res = { sx, sy, clamped };
-      scrollerCache.set(el, res);
-      return res;
-    }
+    if (waiting.size) sweeper = win.setTimeout(sweep, Math.ceil(next));
+  }
 
-    const layers = [], layerSet = new Set();
-    for (const layer of doc.querySelectorAll(OVERLAYS)) {
-      const lbox = layer.getBoundingClientRect();
-      if (lbox.width <= 0 || lbox.height <= 0) continue;
-      layers.push([layer, lbox]);
-      layerSet.add(layer);
+  function look(stamp = clock()) {
+    ox = win.visualViewport?.offsetLeft || 0;
+    oy = win.visualViewport?.offsetTop || 0;
+    const glass = (r) => ({ l: r.left - ox, t: r.top - oy, r: r.right - ox, b: r.bottom - oy });
+    const view = { l: 0, t: 0, r: win.innerWidth, b: win.innerHeight };
+    // What an element's ancestors do to it: their scroll offsets summed,
+    // whether one jumped, and the box they clip it to.
+    const memo = new Map();
+    const around = (el) => {
+      if (!el || el === doc.body || el === doc.documentElement) return { sx: 0, sy: 0, jumped: false, clip: view };
+      let info = memo.get(el);
+      if (info) return info;
+      info = around(el.parentElement);
+      const style = win.getComputedStyle(el);
+      if (style.overflowX !== "visible" || style.overflowY !== "visible") {
+        const now = [el.scrollLeft, el.scrollTop, el.scrollWidth, el.scrollHeight, el.clientWidth, el.clientHeight];
+        const old = ranges.get(el);
+        const jumped = !!old && (old[0] !== now[0] || old[1] !== now[1]) && old.some((v, i) => i > 1 && v !== now[i]);
+        ranges.set(el, now);
+        info = {
+          sx: info.sx + now[0], sy: info.sy + now[1], jumped: info.jumped || jumped,
+          clip: info.clip && meet(info.clip, glass(el.getBoundingClientRect())),
+        };
+      }
+      memo.set(el, info);
+      return info;
+    };
+    // Where an element sits now: its seat (`sameSeat`) and its box in sight.
+    const sits = new Map();
+    const sit = (el, key, shown = true) => {
+      if (sits.has(el)) return sits.get(el);
+      const r = shown ? el.getBoundingClientRect() : { left: 0, top: 0, right: 0, bottom: 0 };
+      const whole = glass(r), up = shown ? around(el.parentElement) : { sx: 0, sy: 0, jumped: false };
+      const seat = {
+        key, cx: (whole.l + whole.r) / 2, cy: (whole.t + whole.b) / 2,
+        w: shown ? el.offsetWidth || whole.r - whole.l : 0, h: shown ? el.offsetHeight || whole.b - whole.t : 0,
+        sx: up.sx, sy: up.sy, jumped: up.jumped,
+      };
+      const here = { seat, box: seat.w && seat.h && up.clip ? meet(up.clip, whole) : undefined };
+      sits.set(el, here);
+      return here;
+    };
+    const same = (a, b) => !!a && !!b && ["l", "t", "r", "b"].every((k) => Math.abs(a[k] - b[k]) <= 1.5);
+    const fresh = new Set();
+    const reseat = (node, rec) => {
+      rec.since = drawn ? stamp : -Infinity;
+      if (drawn) fresh.add(node);
+    };
+    const leave = (node, rec) => {
+      if (drawn) for (const part of rec.parts) if (part.mine) gone.push({ ...part, node, at: stamp });
+    };
+    const found = new Set(doc.querySelectorAll(CONTROLS));
+    for (const [node, rec] of recs) if (!found.has(node)) {
+      leave(node, rec);
+      recs.delete(node);
     }
-
-    const visible = [];
-    let hasList = false;
-    for (const node of doc.querySelectorAll(GUARDED_CONTROLS)) {
-      const box = boxOf(node), r = box.getBoundingClientRect();
-      if (r.width <= 0 || r.height <= 0 || win.getComputedStyle(node).visibility !== "visible") {
-        clearWait(node, states.get(node));
-        states.delete(node);
-        continue;
+    for (const node of found) {
+      const style = win.getComputedStyle(node), shown = style.visibility === "visible";
+      const { seat, box } = sit(shown ? pressBox(node, style) : node, pressKey(node), shown);
+      let rec = recs.get(node);
+      const kept = rec && sameSeat(rec.seat, seat);
+      if (kept) rec.seat = kept;
+      else {
+        if (rec) leave(node, rec);
+        else recs.set(node, (rec = { parts: [], covers: new Map() }));
+        rec.seat = seat;
+        rec.parts = [];
+        reseat(node, rec);
       }
-      if (!hasList && node.classList?.contains("ticket") && node.closest("#tickets")) hasList = true;
-      visible.push([node, box, r]);
+      rec.was = rec.box;
+      rec.box = box;
     }
-    const ticketsBox = doc.getElementById?.("tickets")?.getBoundingClientRect();
-    const ticketsHidden = !!ticketsBox && (ticketsBox.width <= 0 || ticketsBox.height <= 0);
-    const modeKey = ticketsHidden ? "" : `${store.active?.pin.board || ""}:${doc.getElementById?.("shell")?.dataset?.mode || ""}:${store.board?.column || ""}:${store.board?.cached ? "cached" : "live"}`;
-    const listMounted = !ticketsHidden && (hasList || !!store.board);
-    const firstList = listMounted && modeKey !== prevListKey;
-    if (firstList) prevByKey.clear();
-
-    const seen = new Set(), nextByKey = new Map();
-    for (const [node] of visible) seen.add(node);
-    for (const [node, box, r] of visible) {
-      const isAction = !!node.matches?.(ACTION_CONTROLS);
-      const isRichOpen = !isAction && !!node.classList?.contains("need-open");
-      const ticketId = !isAction && node.classList?.contains("ticket") ? node.dataset?.id : undefined;
-      const isPlainCard = !!ticketId && !isRichOpen;
-      const key = ticketId ? `ticket:${store.active?.pin.board || ""}:${ticketId}` : pressKey(node);
-      let prev = states.get(node);
-      if (!prev) {
-        const old = prevByKey.get(key);
-        if (old && !seen.has(old[0])) prev = old[1];
-      }
-      const w = box.offsetWidth || r.width, h = box.offsetHeight || r.height;
-      let cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-      const anc = !isPlainCard && !isRichOpen ? box.parentElement?.closest?.(".ticket.card, .need-rich") : null;
-      if (anc && anc.offsetWidth > 0 && anc.offsetHeight > 0) {
-        const ar = anc.getBoundingClientRect();
-        if (ar.width > 0 && Math.abs(ar.width - anc.offsetWidth) > 1) cx = (ar.left + ar.right) / 2 + (cx - (ar.left + ar.right) / 2) * (anc.offsetWidth / ar.width);
-        if (ar.height > 0 && Math.abs(ar.height - anc.offsetHeight) > 1) cy = (ar.top + ar.bottom) / 2 + (cy - (ar.top + ar.bottom) / 2) * (anc.offsetHeight / ar.height);
-      }
-      const ox = isPlainCard ? cx - w / 2 : cx, oy = isPlainCard ? cy - h / 2 : cy;
-      const ow = isPlainCard ? 0 : w, oh = isPlainCard ? 0 : h;
-      const { sx, sy, clamped } = scrollerInfo(box.parentElement);
-      const modal = node.closest("dialog[open]"), overlays = new Set();
-      for (const [layer, lbox] of layers) {
-        if (layer.contains(node) || (modal && layer !== modal && !modal.contains(layer))) continue;
-        if ((layer.matches?.(".scrim") && node.closest("#sidebar")) || (layer.matches?.(".detail-scrim") && node.closest("#detail"))) continue;
-        if (overlapArea(r, lbox) > 1) overlays.add(layer);
-      }
-      let fgArea = 0;
-      const rich = isRichOpen ? (box !== node ? box : node.closest?.(".need-rich")) : null;
-      if (rich) {
-        for (const fg of rich.querySelectorAll(NEED_FG)) {
-          const fr = fg.getBoundingClientRect();
-          if (fr.width > 0 && fr.height > 0) fgArea += (fg.offsetWidth || fr.width) * (fg.offsetHeight || fr.height);
+    // Which parts of each control are its own to press, by the browser's own
+    // hit test. A control waits again when a part is uncovered where it sits,
+    // or when anything found over it has left its own seat.
+    for (const [node, rec] of recs) {
+      const b = rec.box, before = rec.parts, parts = [], covers = new Map();
+      if (b) {
+        const nx = Math.min(3, Math.ceil((b.r - b.l) / 120)), ny = Math.min(3, Math.ceil((b.b - b.t) / 120));
+        const w = (b.r - b.l) / nx, h = (b.b - b.t) / ny;
+        for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) {
+          const part = { l: b.l + i * w, t: b.t + j * h, r: b.l + (i + 1) * w, b: b.t + (j + 1) * h };
+          const top = doc.elementFromPoint((part.l + part.r) / 2 + ox, (part.t + part.b) / 2 + oy);
+          part.mine = controlOf(top) === node;
+          parts.push(part);
+          if (part.mine || !top || top.contains(node)) continue;
+          let outer = top;
+          while (outer.parentElement && !outer.parentElement.contains(node)) outer = outer.parentElement;
+          covers.set(top, sit(top, "").seat).set(outer, sit(outer, "").seat);
         }
       }
-      let uncovered = false;
-      if (prev) {
-        if (fgArea < prev.fgArea - 1 || (isPlainCard && (prev.richOpen || w < prev.rawW - 1.5 || h < prev.rawH - 1.5))) uncovered = true;
-        else for (const oldLayer of prev.overlays) if (!layerSet.has(oldLayer)) { uncovered = true; break; }
-      }
-
-      const curr = { key, richOpen: isRichOpen, rawW: w, rawH: h, screen: { cx: ox, cy: oy, w: ow, h: oh }, content: { cx: ox + sx, cy: oy + sy, w: ow, h: oh }, clamped, uncovered, overlays, fgArea };
-      const inEntering = entering.some((root) => root.contains?.(node));
-      const settling = !!prev && prev.key === key && !uncovered &&
-        (inEntering || !!settledRoot?.contains?.(node) || (prev.entering && !inEntering && !mutated));
-      const appears = isAction || !!node.classList?.contains("need-more");
-      const moved = !settling && (appears ? controlMoved(prev, curr) : (!!prev && controlMoved(prev, curr)));
-      const shouldWait = booted && !(firstList && node.closest("#tickets")) && moved;
-      const readyFrom = shouldWait ? stamp : prev ? prev.at : -TAP_WAIT_MS;
-      const ed = isAction && node.matches?.(SUBMIT_CONTROLS) ? editorNodeOf(node) : null;
-      const submitFor = ed ? nodeId(ed) : undefined;
-      const edited = ed && editedScopes.has(scopeKeyOf(ed)) ? submitFor : undefined;
-      let timer = states.get(node)?.timer;
-
-      if (shouldWait) {
-        if (timer) { win.clearTimeout(timer); timer = undefined; }
-        const left = readyFrom + TAP_WAIT_MS - win.performance.now();
-        if (isAction && left > 0 && !edited) {
-          if (node.hasAttribute("data-wait")) { node.removeAttribute("data-wait"); void node.offsetWidth; }
-          node.setAttribute("data-wait", "");
-          timer = win.setTimeout(() => node.removeAttribute("data-wait"), Math.ceil(left));
-        } else if (node.hasAttribute?.("data-wait")) node.removeAttribute("data-wait");
-      } else if (edited && node.hasAttribute?.("data-wait")) {
-        clearWait(node, prev);
-        timer = undefined;
-      }
-
-      const saved = { ...curr, at: readyFrom, entering: inEntering, submitFor, edited, timer };
-      states.set(node, saved);
-      nextByKey.set(key, [node, saved]);
+      const opened = same(rec.was, b) && before.length === parts.length && parts.some((part, i) => part.mine && !before[i].mine);
+      const bared = [...rec.covers].some(([el, seat]) => !el.isConnected || !sameSeat(seat, sit(el, "").seat));
+      if (rec.since !== stamp && (opened || bared)) reseat(node, rec);
+      else if (drawn && !waiting.has(node) && stamp - rec.since < TAP_WAIT_MS) fresh.add(node);
+      rec.parts = parts;
+      rec.covers = covers;
     }
-    for (const old of tracked) if (!seen.has(old)) { clearWait(old, states.get(old)); states.delete(old); }
-    tracked = seen; prevByKey = nextByKey;
-    if (listMounted) prevListKey = modeKey;
-    else if (modeKey !== prevListKey) prevListKey = "";
-    for (const [el, cur] of nextScrollers) scrollerPrev.set(el, cur);
+    const at = clock();
+    gone = gone.filter((g) => at - g.at < TAP_WAIT_MS);
+    // A control in sight wears the wait, and its fade starts over with it
+    // (style.css, `tap-ready`).
+    for (const node of fresh) if (node.matches(VIEW) || !recs.get(node).parts.some((part) => part.mine)) fresh.delete(node);
+    const again = [...fresh].filter((node) => node.hasAttribute("data-wait"));
+    for (const node of again) node.removeAttribute("data-wait");
+    if (again.length) void doc.documentElement.offsetWidth;
+    for (const node of fresh) {
+      node.setAttribute("data-wait", "");
+      waiting.add(node);
+    }
+    if (waiting.size) sweep();
+    // While an animation with an end still runs, a box can be moving: look
+    // again next frame, so a control stays dim until it has come to rest.
+    if (doc.getAnimations?.().some((a) => a.playState === "running" && a.animationName !== "tap-ready" &&
+        Number.isFinite(a.effect?.getComputedTiming().endTime))) soon();
   }
 
-  const scheduleSync = () => {
-    if (dirtyAt === undefined) dirtyAt = win.performance.now();
-    if (!raf) raf = win.requestAnimationFrame(() => { raf = 0; syncNow(); });
+  const lookNow = () => {
+    if (raf) win.cancelAnimationFrame(raf);
+    win.clearTimeout(idle);
+    raf = 0;
+    const stamp = dirtyAt;
+    dirtyAt = undefined;
+    look(stamp);
   };
+  const soon = () => { raf ||= win.requestAnimationFrame(lookNow); };
   if (typeof MutationObserver === "function") {
     new MutationObserver((records) => {
-      if (!records.every((r) => r.type === "attributes" && r.attributeName === "data-wait")) scheduleSync();
+      if (records.every((r) => r.type === "attributes" && r.attributeName === "data-wait")) return;
+      dirtyAt ??= clock();
+      soon();
     }).observe(doc.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
   }
-  win.addEventListener("resize", scheduleSync);
-  win.visualViewport?.addEventListener("resize", scheduleSync);
-  win.addEventListener("animationend", (e) => {
-    if (ENTRANCE_ANIMS.has(e.animationName)) {
-      if (dirtyAt !== undefined) syncNow();
-      syncLayout(win.performance.now(), e.target, false);
-    }
+  // What moves a box with no change to the page: a finished animation, a
+  // loaded picture, the keyboard, a turned phone. A scroll moves none in its
+  // content; the look after it only keeps the boxes in sight current.
+  for (const type of ["animationstart", "transitionrun", "animationend", "transitionend", "load"]) doc.addEventListener(type, soon, true);
+  for (const target of [win, win.visualViewport]) for (const type of ["resize", "scroll"]) target?.addEventListener(type, soon);
+  win.addEventListener("scroll", () => {
+    win.clearTimeout(idle);
+    idle = win.setTimeout(lookNow, 120);
   }, true);
-  win.visualViewport?.addEventListener("scroll", scheduleSync);
 
+  function allowed(control, x, y, at) {
+    if (control.matches(VIEW)) return true;
+    const rec = recs.get(control);
+    if (!rec) return false;
+    // What left this spot uncovered the control unless it is part of it, is
+    // around it, or still lies under it.
+    const stack = doc.elementsFromPoint(x, y), top = stack.findIndex((el) => controlOf(el) === control);
+    const under = new Set(top < 0 ? [] : stack.slice(top + 1));
+    const left = gone.filter(({ node }) => node !== control && !node.contains(control) && !control.contains(node) && !under.has(node));
+    return pressAllowed(rec.since, left, { x: x - ox, y: y - oy }, at);
+  }
+
+  // What a press covers: the point, and for a touch its contact's corners and
+  // edges (half its width and height, as the event reports them).
   function pressedAt(event, at) {
     const found = new Set(), sampled = new Set();
     const rx = event.pointerType === "touch" ? Math.max(0, (event.width || 0) / 2) : 0;
     const ry = event.pointerType === "touch" ? Math.max(0, (event.height || 0) / 2) : 0;
     const points = [[0, 0]];
     if (rx || ry) for (const dx of [-rx, 0, rx]) for (const dy of [-ry, 0, ry]) if (dx || dy) points.push([dx, dy]);
-    const probe = (control) => {
+    const probe = (control, x, y) => {
       if (!control || sampled.has(control)) return;
       sampled.add(control);
-      if (pressAllowed(states.get(control), at)) found.add(pressKey(control));
+      if (allowed(control, x, y, at)) found.add(pressKey(control));
     };
-    probe(controlOf(event.target));
-    for (const [dx, dy] of points) probe(controlOf(doc.elementFromPoint(event.clientX + dx, event.clientY + dy)));
+    probe(controlOf(event.target), event.clientX, event.clientY);
+    for (const [dx, dy] of points) {
+      const x = event.clientX + dx, y = event.clientY + dy;
+      probe(controlOf(doc.elementFromPoint(x, y)), x, y);
+    }
     return found;
   }
 
+  // The press in progress: what it began on. Cleared by the click it makes,
+  // or by a cancelled touch or a drag, which make none (on WebKit a card's
+  // drag left standing refused the next click, opening a ticket).
   win.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary) return;
-    syncNow();
-    press = { controls: pressedAt(event, win.performance.now()), began: event.timeStamp };
+    lookNow();
+    press = { controls: pressedAt(event, clock()), began: event.timeStamp };
   }, true);
-  const markEdited = ({ target }) => {
-    if (!target?.matches?.('textarea,input:is([type="text"],[type="search"],[type="radio"],[type="checkbox"],:not([type]))') &&
-        !target?.closest?.('.option-pick,[data-press="report"]')) return;
-    const ed = editorNodeOf(target);
-    if (!ed) return;
-    editedScopes.add(scopeKeyOf(ed));
-    for (const btn of ed.querySelectorAll(SUBMIT_CONTROLS)) {
-      const st = states.get(btn);
-      if (st && st.submitFor === nodeId(ed)) { st.edited = st.submitFor; clearWait(btn, st); st.timer = undefined; }
-    }
-  };
-  win.addEventListener("input", markEdited, true);
-  win.addEventListener("change", markEdited, true);
   win.addEventListener("pointercancel", (event) => { if (event.isPrimary) press = null; }, true);
   win.addEventListener("dragstart", () => { press = null; }, true);
+  // A click follows its release at once; a press with none (a release off
+  // the page, a gesture the engine kept) is forgotten soon after.
   win.addEventListener("pointerup", (event) => {
     if (!event.isPrimary) return;
     const was = press;
     win.setTimeout(() => { if (press === was) press = null; }, 1000);
   }, true);
   win.addEventListener("click", (event) => {
+    // `detail` counts the pointer's clicks: a keyboard's or a script's click
+    // has none, is not this press's, and leaves it for the release.
     store.sendPress = undefined;
     if (!event.detail) return;
     const down = press;
     press = null;
     const control = controlOf(event.target);
     if (!control) return;
-    const cancel = () => { event.preventDefault(); event.stopImmediatePropagation(); };
+    const cancel = () => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    // A second press can start on Stop, retry, mail or a replacement
+    // session's launch. Only the two composer buttons share this guard.
     const at = down?.began ?? event.timeStamp;
     const guard = store.sendGuard;
     if (guard && at < guard.until && guard.board === store.active?.pin.board &&
@@ -416,19 +422,19 @@ function guardPresses(win) {
     if (down) {
       if (!down.controls.has(pressKey(control))) return cancel();
     } else {
-      syncNow();
-      if (!pressAllowed(states.get(control), win.performance.now())) return cancel();
+      // A click whose press was not seen is measured where it lands.
+      lookNow();
+      if (!allowed(control, event.clientX, event.clientY, clock())) return cancel();
     }
-    if (control.matches?.('.option-pick,[data-press="report"]')) markEdited({ target: control });
-    else if (control.matches?.(ACTION_CONTROLS)) editedScopes.clear();
+    // The submit default action follows click. requestSubmit() from the
+    // keyboard has no submitter and must never borrow a pointer's clock.
     if (control.id === "send") store.sendPress = at;
   }, true);
 
+  // The page's first draw: what it shows is pressed at once.
   return () => {
-    if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
-    dirtyAt = undefined;
-    syncLayout(-TAP_WAIT_MS);
-    booted = true;
+    lookNow();
+    drawn = true;
   };
 }
 
@@ -449,6 +455,4 @@ try {
   store.status =
     "Could not load the browser module or device storage. Check the deployment and browser storage permissions.";
   store.emit();
-} finally {
-  requestAnimationFrame(markBooted);
 }

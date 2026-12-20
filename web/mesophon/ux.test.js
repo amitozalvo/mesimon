@@ -852,6 +852,42 @@ async function pressMode(page, name) {
   await page.evaluate((name) => document.querySelector(`.side-nav button[data-mode="${name}"]`).click(), name);
 }
 
+// A walker presses like a person (T-1970): on a control that has sat still.
+// Every locator click, tap and check first lets the guard look and waits out
+// the control's `data-wait`. A press at coordinates (`page.mouse`,
+// `page.touchscreen`) is raw, and so is `clickNow`: those carry the rule's
+// own cases, timed by hand.
+async function pressLikeAPerson(browser) {
+  const page = await browser.newPage();
+  const proto = Object.getPrototypeOf(page.locator("html"));
+  await page.close();
+  // `clickNow` is the press with no wait, for a check that it is refused.
+  proto.clickNow = proto.click;
+  for (const name of ["click", "tap", "check"]) {
+    const press = proto[name];
+    proto[name] = async function (...args) {
+      await satStill(this, () => press.call(this, { ...args[0], trial: true, timeout: 2000 }));
+      return press.apply(this, args);
+    };
+  }
+}
+// A locator's press waits as a person does: until the control can be pressed
+// (the trial), then until it has sat for its 500 ms (app.js, `data-wait`).
+// Whatever stops this (a hidden control, two matches) the press itself reports.
+async function satStill(locator, trial) {
+  try {
+    await trial();
+    await locator.evaluate(async (node) => {
+      const control = node.closest("button, a[href], summary, select, input, [role]") || node.closest("label")?.control || node;
+      const frame = () => new Promise((r) => requestAnimationFrame(r));
+      document.body.dispatchEvent(new Event("load"));
+      await frame();
+      await frame();
+      for (const end = performance.now() + 5000; control.hasAttribute("data-wait") && performance.now() < end;) await frame();
+    }, undefined, { timeout: 8000 });
+  } catch {}
+}
+
 async function until(page, fn, arg, timeout = 30000) {
   const deadline = Date.now() + timeout;
   let last;
@@ -1623,6 +1659,7 @@ async function notesFlow(browser, engineName, size, viewport) {
       assert(await del.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
       await page.mouse.click(x,y);
     };
+    await page.waitForTimeout(510);
     await repeat();
     assert.match(await page.locator("#delete-note").textContent(), /Delete for good/);
     await page.waitForTimeout(100);
@@ -2554,6 +2591,8 @@ async function detailsTouch(browser, engineName) {
     page.on("pageerror", e => errors.push(e.message));
     const edits = () => page.evaluate(() => fixture.edits);
     const twice = async (node, ms = 60, point) => {
+      // The first tap is a deliberate one, on a control that has sat.
+      await page.waitForTimeout(510);
       const box = await node.boundingBox();
       const [x, y] = point || [box.x + box.width / 2, box.y + box.height / 2];
       assert(await node.evaluate((n, [x, y]) => n.contains(document.elementFromPoint(x, y)), [x, y]), name);
@@ -2574,6 +2613,8 @@ async function detailsTouch(browser, engineName) {
   };
   const feature = async page => {
     await page.locator("#details summary").filter({ hasText: "Tags" }).tap();
+    // The chips appeared where other rows were: they sit out their 500 ms.
+    await page.waitForTimeout(510);
     return page.locator('#details .tag-chip:has-text("FEATURE")');
   };
   const add = { op: "tag", ticket: "csv", group: 1, name: "FEATURE" };
@@ -3878,6 +3919,7 @@ async function sendOnceFlow(browser, engine, size, viewport) {
       const r = await send.boundingBox();
       const x = r.x + r.width / 2, y = r.y + r.height / 2;
       const tap = () => size === "phone" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+      await page.waitForTimeout(510);
       await tap();
       await page.evaluate(mode => {
         if (mode === "held") return;
@@ -3925,7 +3967,7 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await until(page, () => fixture.prompts.length === 1);
     await page.evaluate(() => { fixture.refuse = true; fixture.channel().close(); });
     await until(page, () => document.querySelector("#prompt").value === "Send once by keyboard");
-    await send.click();
+    await send.clickNow();
     assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
     await page.waitForTimeout(510);
     await box.press("Control+Enter");
@@ -3947,7 +3989,19 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     await until(page, () => fixture.requests.some(r => r.op === "ticket_detail"));
     await shot("queue");
     // Another computer replaces the head before this page has its snapshot.
-    await page.evaluate(() => { fixture.tickets[0].queue.entry = 38; });
+    // It does so as the press's request arrives: on WebKit the click also
+    // brings the page to the front, and a snapshot asked for then would
+    // tell this page first.
+    await page.evaluate(() => {
+      const requests = fixture.requests, push = requests.push;
+      requests.push = (r) => {
+        if (r.op === "send_now") {
+          fixture.tickets[0].queue.entry = 38;
+          delete requests.push;
+        }
+        return push.call(requests, r);
+      };
+    });
     await page.waitForTimeout(510);
     await page.locator("#send-now").click();
     await page.locator("#chat").getByText(/the queued words changed/).waitFor();
@@ -6815,13 +6869,15 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await until(page, () => !document.querySelector("#keys-send").disabled);
     await sendLine.hover();
     await page.locator("#keys-text").fill("yes");
+    // Send now sends the line, not Enter alone: it sits out its 500 ms.
+    await page.waitForTimeout(510);
     await page.mouse.down();
     await page.evaluate(() => { fixture.lines[49] = "live frame during Send"; });
     await until(page, () => document.querySelector("#preview").textContent.includes("live frame during Send"));
     await page.mouse.up();
     await until(page, () => fixture.keys.length >= 7 && !document.querySelector("#keys-send").disabled, undefined, 3000);
     assert.equal(await page.locator("#keys-text").inputValue(), "");
-    await sendLine.click();
+    await sendLine.clickNow();
     await page.waitForTimeout(510);
     const line = [{ ...pane, text: "yes" }, { ...pane, key: "enter" }];
     assert.deepEqual((await keys()).slice(5), line, "a quick repeat must not add Enter");
@@ -7617,6 +7673,8 @@ async function forgetFlow(browser, engineName, size, viewport) {
         el.style.transform = `translate(${x-r.left-r.width/2}px,${y-r.top-r.height/2}px)`;
       }, [x,y]);
       assert(await target.evaluate((el, [x,y]) => el.contains(document.elementFromPoint(x,y)), [x,y]));
+      // Forget was moved here: the first press is a deliberate one, on a control that has sat.
+      if (target === forget) await page.waitForTimeout(510);
       await page.mouse.click(x,y);
       if (target === forget) await page.locator(".side-board-no").evaluate(n => n.style.removeProperty("transform"));
       await page.waitForTimeout(100);
@@ -8399,6 +8457,9 @@ async function homeHeader(page, viewport) {
 
 // The two taps are real viewport coordinates. Prove the second hit before
 // counting requests, so a layout change cannot turn a collision into a miss.
+// MESOPHON_UX_CHECK=<regex> runs only the walk's checks it matches, and ends
+// the navigation flow after the walk: the inner loop for one case.
+const onlyChecks = process.env.MESOPHON_UX_CHECK && new RegExp(process.env.MESOPHON_UX_CHECK);
 async function tapWalk(browser, engine, size, viewport) {
   const phone = size === "phone";
   const context = await browser.newContext({ viewport, hasTouch: phone, serviceWorkers: "block", reducedMotion: "reduce" });
@@ -8460,6 +8521,7 @@ async function tapWalk(browser, engine, size, viewport) {
     await frame();
   };
   const check = async (name, fn) => {
+    if (onlyChecks && !onlyChecks.test(name)) return;
     try {
       if (phone && await page.locator("#back").isVisible()) await page.locator("#back").click();
       if (await page.locator("#shell").getAttribute("data-mode") !== "agents") await pressMode(page, "agents");
@@ -8497,10 +8559,11 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.update();
       });
       await page.waitForTimeout(180);
-      await row("A").getByText("Deny", { exact: true }).click();
+      const deny = row("A").getByText("Deny", { exact: true });
+      await tap(deny, await centre(deny));
       assert.deepEqual(await writes(), [["B","allow"],["A","allow"]]);
       await page.waitForTimeout(335);
-      await row("A").getByText("Deny", { exact: true }).click();
+      await tap(deny, await centre(deny));
       assert.deepEqual((await writes()).at(-1), ["A","deny"]);
       if (phone) {
         await pressMode(page, "find");
@@ -8660,7 +8723,7 @@ async function tapWalk(browser, engine, size, viewport) {
           neighbour.x = Math.floor(box.x + box.width - 12);
           await hit(approve,neighbour); // exposed alongside Restore before dismissal
         }
-        if (restore) await page.waitForTimeout(510);
+        await page.waitForTimeout(510);
         await tap(top,p);
         await page.waitForTimeout(100);
         await tap(approve,p);
@@ -8744,6 +8807,7 @@ async function tapWalk(browser, engine, size, viewport) {
         const r = b.getBoundingClientRect();
         b.closest("#tickets").scrollTop += r.top + r.height/2 - y;
       }, p.y);
+      await page.waitForTimeout(510);
       await tap(review, p);
       await page.waitForTimeout(120);
       await tap(chat, p);
@@ -9061,14 +9125,16 @@ async function tapWalk(browser, engine, size, viewport) {
         });
         assert.equal(midFade.anim, "tap-ready");
         assert(midFade.opacity > 0.35 && midFade.opacity < 0.99, `expected mid-fade opacity in (0.35, 0.99), got ${midFade.opacity}`);
+        await fp.screenshot({ path: path.join(output, "393x851-inbox-mid-fade.png") });
         await until(fp, () => !document.querySelector('#tickets .need button[data-press="allow"]')?.hasAttribute("data-wait"));
         await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
         assert.equal(await fadeAllow.evaluate((el) => Number(getComputedStyle(el).opacity)), 1);
+        await fp.screenshot({ path: path.join(output, "393x851-inbox-sat.png") });
       } finally {
         await fadeCtx.close();
       }
     });
-    await check("empty Inbox keeps first-mount history", async () => {
+    await check("a repeat Approve across an empty Inbox frame", async () => {
       // Round-3 HOLD case 1: Approve AZ, AZ leaves, "Nothing needs you" shows for ~90 ms,
       // then Z lands in the same place. Z gets the wait and fade; tap at 110 ms is refused.
       for (const withBacklog of [true, false]) {
@@ -9154,14 +9220,17 @@ async function tapWalk(browser, engine, size, viewport) {
         await page.locator("#back").press("Enter");
       });
     }
-    await check("first-draw and unmoved .need-more open at once; live-mounted .need-more waits 500 ms", async () => {
+    await check("an unmoved .need-more opens at once; one the live board or a live list brings waits 500 ms", async () => {
       await page.setViewportSize({ width: 393, height: 851 });
-      // Page's first draw: open a fresh page whose initial snapshot already holds a multi-field permission.
+      // A reload draws the board this browser remembers, and the live board that follows has only just
+      // arrived (round 5): its multi-field permission waits like anything that appears.
       const fp = await context.newPage();
       fp.setDefaultTimeout(4000);
       try {
         await fp.setViewportSize({ width: 393, height: 851 });
         await fp.addInitScript(() => {
+          // The live board's answer is held until the remembered one is drawn.
+          fixture.holdAll = true;
           const orig = fixture.snapshot.bind(fixture);
           fixture.snapshot = () => {
             const s = orig();
@@ -9177,18 +9246,41 @@ async function tapWalk(browser, engine, size, viewport) {
         });
         await fp.goto(origin);
         const firstMore = fp.locator('#tickets .need:has(.ticket[data-id="more-first"]) .need-more');
+        const fpFrame = () => fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await until(fp, () => fixture.store?.board?.cached && !document.querySelector("#shell")?.hidden);
+        await fpFrame();
+        await fp.evaluate(() => {
+          fixture.holdAll = false;
+          fixture.reply(fixture.snapshot(), fixture.requests.findIndex((r) => r.op === "snapshot") + 1);
+        });
         await firstMore.waitFor();
-        await fp.evaluate(() => document.fonts.ready);
-        await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
-        assert.equal(await firstMore.evaluate((el) => el.hasAttribute("data-wait")), false);
+        await fpFrame();
+        assert.equal(await firstMore.evaluate((el) => el.hasAttribute("data-wait")), true, "what the live board brought wears data-wait");
         const b0 = await firstMore.boundingBox();
         const firstPt = { x: Math.round(b0.x + b0.width / 2), y: Math.round(b0.y + b0.height / 2) };
         assert(await firstMore.evaluate((n, p) => n.contains(document.elementFromPoint(p.x, p.y)), firstPt));
         await fp.touchscreen.tap(firstPt.x, firstPt.y);
+        await fpFrame();
+        assert.equal(await fp.locator("#back").isVisible(), false, "the live board's .need-more is not pressed as it lands");
+        await fp.evaluate(() => document.fonts.ready);
+        await fp.waitForTimeout(520);
+        assert.equal(await firstMore.evaluate((el) => el.hasAttribute("data-wait")), false);
+        assert.deepEqual(await firstMore.boundingBox(), b0);
+        await fp.touchscreen.tap(firstPt.x, firstPt.y);
         await fp.locator("#back").waitFor();
         await fp.locator("#back").press("Enter");
         await firstMore.waitFor();
-        await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        // The list is back on the glass: it sits for 500 ms like anything that appears.
+        // A tap that lands while it still waits (read after the tap, so a slow
+        // machine cannot make this a tap on a list that has sat) is refused.
+        await fpFrame();
+        await fp.touchscreen.tap(firstPt.x, firstPt.y);
+        const waited = await firstMore.evaluate((el) => el.hasAttribute("data-wait"));
+        await fpFrame();
+        if (waited) assert.equal(await fp.locator("#back").isVisible(), false, "the list that came back is not pressed while it waits");
+        else await fp.locator("#back").press("Enter");
+        await firstMore.waitFor();
+        await fp.waitForTimeout(520);
         const beforeBox = await firstMore.boundingBox();
         // Unmoved .need-more stays immediately tappable when a card below it is replaced.
         await fp.evaluate(() => {
@@ -9196,7 +9288,7 @@ async function tapWalk(browser, engine, size, viewport) {
           fixture.update();
         });
         await fp.locator('#tickets .need:has(.ticket[data-id="below-replaced"])').waitFor();
-        await fp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await fpFrame();
         assert.deepEqual(await firstMore.boundingBox(), beforeBox);
         await fp.touchscreen.tap(firstPt.x, firstPt.y);
         await fp.locator("#back").waitFor();
@@ -9367,8 +9459,7 @@ async function tapWalk(browser, engine, size, viewport) {
       await page.locator("#tab-notes").waitFor();
       await tap(page.locator("#tab-notes"), await centre(page.locator("#tab-notes")));
       const planRow = page.locator('.note-row[data-note="plan-n1"]');
-      await planRow.waitFor();
-      await tap(planRow, await centre(planRow));
+      await planRow.click();
       const editBtn = page.locator("#edit-note");
       await editBtn.waitFor();
       await frame();
@@ -9426,9 +9517,10 @@ async function tapWalk(browser, engine, size, viewport) {
         await pp.close();
       }
     });
-    await check("Proposal .proposal-toggle and apply-arm refuse repeats and work after 500 ms", async () => {
+    // A grouped crown proposal on its sheet: one tag to skip or keep, one document whose diff arms Apply.
+    const openGrouped = async (hand) => {
       await page.setViewportSize({ width: 393, height: 851 });
-      await page.evaluate(() => {
+      await page.evaluate((hand) => {
         const now = Date.now();
         fixture.proposalSkips = [];
         fixture.proposalApplies = [];
@@ -9476,7 +9568,7 @@ async function tapWalk(browser, engine, size, viewport) {
           hand_board: "board-a",
           hand: { reason: "Add QA tag and lane", more: 0 },
           person_hands: [{
-            id: "hp1", ms: now - 30000, reason: "Add QA tag and lane", session: "s-p1",
+            id: hand, ms: now - 30000, reason: "Add QA tag and lane", session: "s-p1",
             asker: "claude", kind: "proposal", setup: true, revision: 1, status: "open", waits: true, actions: [],
           }],
           agent: { session: "s-p1", provider: "claude", state: "idle", since: now - 60000, promptable: true },
@@ -9504,8 +9596,16 @@ async function tapWalk(browser, engine, size, viewport) {
         };
         fixture.store.proposalPlain = () => false;
         fixture.update();
-        fixture.store.openProposal(fixture.tickets[0], "hp1");
-      });
+        fixture.store.openProposal(fixture.tickets[0], hand);
+      }, hand);
+    };
+    const closeGrouped = () => page.evaluate(() => {
+      delete fixture.store.proposalPlain;
+      delete fixture.handleProposalOp;
+      fixture.store.closeProposal();
+    });
+    await check("Proposal .proposal-toggle and apply-arm refuse repeats and work after 500 ms", async () => {
+      await openGrouped("hp1");
       try {
         const sheet = page.locator("#proposal-sheet[open]");
         const toggle0 = sheet.locator(".proposal-toggle").first();
@@ -9548,10 +9648,147 @@ async function tapWalk(browser, engine, size, viewport) {
         await tap(applyArm, await centre(applyArm));
         await until(page, () => fixture.proposalApplies.length === 1 && !document.querySelector("#proposal-sheet")?.open);
       } finally {
+        await closeGrouped();
+      }
+    });
+    await check("Proposal: a Reject note, Read diff, and a repeat 120 ms later does not apply (round 5)", async () => {
+      await openGrouped("hp2");
+      try {
+        const sheet = page.locator("#proposal-sheet[open]");
+        const readDiff = sheet.locator('[data-press="diff"]'), applyArm = sheet.locator('[data-press="apply-arm"]');
+        await readDiff.waitFor();
+        await page.waitForTimeout(540);
+        const rejectNote = sheet.locator('[data-press="reject-note"]');
+        await tap(rejectNote, await centre(rejectNote));
+        await sheet.locator(".proposal-note-field textarea").fill("Please do not apply");
+        // The note field moved Read diff; a person presses it once it has sat.
+        await page.waitForTimeout(540);
+        const r = await readDiff.boundingBox();
+        const pt = { x: Math.round(r.x + 30), y: Math.round(r.y + r.height - 5) };
+        await tap(readDiff, pt);
+        await applyArm.waitFor();
+        await frame();
+        assert.equal(await applyArm.evaluate((el) => el.hasAttribute("data-wait")), true, "Apply, which took Read diff's place, wears data-wait");
+        await page.waitForTimeout(120);
+        await tap(applyArm, pt);
+        await frame();
+        assert.equal(await page.evaluate(() => fixture.proposalApplies.length), 0, "the typed note does not release Apply to a repeat tap");
+        assert.equal(await page.evaluate(() => document.querySelector("#proposal-sheet")?.open), true);
+        // Neighbour: a deliberate tap on Apply, once it has sat, applies.
+        await page.waitForTimeout(420);
+        await tap(applyArm, pt);
+        await until(page, () => fixture.proposalApplies.length === 1);
+      } finally {
+        await closeGrouped();
+      }
+    });
+    await check("#cancel-pair: a fast tap does not reconnect (round 5)", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      await page.evaluate(() => { location.hash = "pair=fixture-pair-code"; });
+      const cancel = page.locator("#cancel-pair");
+      await cancel.waitFor();
+      const socketsBefore = await page.evaluate(() => {
+        const storage = fixture.store.storage, save = storage.save;
+        fixture.saves = 0;
+        storage.save = (...args) => { fixture.saves++; return save.apply(storage, args); };
+        fixture.unwatch = () => { storage.save = save; };
+        return fixture.sockets.length;
+      });
+      await page.waitForTimeout(95);
+      const pt = await centre(cancel);
+      await tap(cancel, pt);
+      await frame();
+      assert.deepEqual(await page.evaluate(() => [fixture.sockets.length, fixture.saves, fixture.store.screen]), [socketsBefore, 0, "pair"],
+        "95 ms after the pairing page appeared, Back to the board neither reconnects nor saves");
+      // Neighbour: a deliberate tap goes back to the board and reconnects.
+      await page.waitForTimeout(420);
+      assert.equal(await cancel.evaluate((el) => el.hasAttribute("data-wait")), false);
+      await tap(cancel, pt);
+      await until(page, () => fixture.store.screen === "shell" && fixture.store.live);
+      assert(await page.evaluate((n) => fixture.sockets.length > n, socketsBefore));
+      await page.evaluate(() => fixture.unwatch());
+    });
+    await check("the remembered Inbox: its first draw is pressed at once, and a repeat Dismiss does not approve what the live board brings (round 5)", async () => {
+      await page.setViewportSize({ width: 393, height: 851 });
+      // A fresh page's board request goes unanswered until `release`, so it stays on what this browser remembers.
+      const fresh = async (seed) => {
+        const pp = await context.newPage();
+        pp.setDefaultTimeout(4000);
+        await pp.setViewportSize({ width: 393, height: 851 });
+        await pp.addInitScript(() => { fixture.walk = "fresh"; fixture.holdAll = true; });
+        await pp.addInitScript(seed);
+        await pp.goto(origin);
+        return pp;
+      };
+      const release = (pp) => pp.evaluate(() => {
+        fixture.holdAll = false;
+        fixture.reply(fixture.snapshot(), fixture.requests.findIndex((r) => r.op === "snapshot") + 1);
+      });
+      const saved = (id) => until(page, (id) => new Promise((resolve) => {
+        const open = indexedDB.open("mesophon", 1);
+        open.onsuccess = () => {
+          const get = open.result.transaction("device").objectStore("device").get("board:board-a");
+          get.onsuccess = () => resolve((get.result?.snapshot?.tickets || []).some((t) => t.id === id) === !!id);
+        };
+      }), id);
+      // First draw: the remembered board's card opens its ticket with no wait.
+      await show("K");
+      await saved("K");
+      let pp = await fresh(() => { fixture.tickets = [fixture.permission("K")]; });
+      try {
+        const card = pp.locator('#tickets .ticket[data-id="K"]');
+        await card.waitFor();
+        await pp.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        assert.equal(await pp.evaluate(() => fixture.store.board.cached), true);
+        assert.equal(await pp.locator("[data-wait]").count(), 0, "nothing in the first draw waits");
+        const b = await card.boundingBox();
+        await pp.touchscreen.tap(Math.round(b.x + b.width / 2), Math.round(b.y + 20));
+        await pp.locator("#back").waitFor();
+      } finally {
+        await pp.close();
+      }
+      // Astra's round-5 input: two stuck tickets on the remembered Inbox, Dismiss at (326,253), the live
+      // board 45 ms later with a Bash request whose Approve once lands there, the repeat 65 ms after that.
+      await page.evaluate(() => { fixture.tickets = []; fixture.update(); fixture.mailRefusal = "capacity"; });
+      await saved("");
+      try {
+        await pressMode(page, "sent");
+        for (const title of ["First", "Second"]) {
+          await page.locator("#quick-title").fill(title);
+          await page.locator("#quick-send").click();
+          await page.locator('.sent-item[data-status="rejected"]').filter({ hasText: title }).waitFor();
+        }
+        await pressMode(page, "agents");
+        await page.locator(".stuck").filter({ hasText: "Second" }).waitFor();
+        await page.waitForTimeout(150);
+        pp = await fresh(() => { fixture.tickets = [fixture.permission("A")]; });
+        const dismiss = pp.locator(".stuck-dismiss").first();
+        await dismiss.waitFor();
+        await pp.waitForTimeout(540);
+        const p = { x: 326, y: 253 };
+        assert(await dismiss.evaluate((n, p) => n.contains(document.elementFromPoint(p.x, p.y)), p), "Dismiss owns (326,253)");
+        await pp.touchscreen.tap(p.x, p.y);
+        await pp.waitForTimeout(45);
+        await release(pp);
+        await pp.waitForTimeout(65);
+        const approve = pp.locator('#tickets .need:has(.ticket[data-id="A"])').getByRole("button", { name: "Approve once" });
+        assert(await approve.evaluate((n, p) => n.contains(document.elementFromPoint(p.x, p.y)), p), "Approve once owns (326,253)");
+        assert.equal(await approve.evaluate((el) => el.hasAttribute("data-wait")), true);
+        await pp.touchscreen.tap(p.x, p.y);
+        await pp.waitForTimeout(60);
+        assert.deepEqual(await pp.evaluate(() => fixture.requests.filter((r) => r.op === "permission")), [], "the repeat does not send allow");
+        assert.deepEqual(await pp.evaluate(() => fixture.store.sent.stored("board-a").map((i) => i.title)), ["Second"], "the first tap dismissed First");
+        // Neighbour: once Approve once has sat for 500 ms, a tap there approves.
+        await pp.waitForTimeout(480);
+        await pp.touchscreen.tap(p.x, p.y);
+        await until(pp, () => fixture.requests.some((r) => r.op === "permission" && r.ticket === "A" && r.decision === "allow"));
+      } finally {
+        await pp.close();
         await page.evaluate(() => {
-          delete fixture.store.proposalPlain;
-          delete fixture.handleProposalOp;
-          fixture.store.closeProposal();
+          fixture.mailRefusal = "";
+          fixture.store.sent.purge("board-a");
+          fixture.store.persistSent("board-a");
+          fixture.store.emit();
         });
       }
     });
@@ -9624,6 +9861,7 @@ async function tapWalk(browser, engine, size, viewport) {
       await close.scrollIntoViewIfNeeded();
       const p = await centre(close);
       p.y = Math.round((await close.boundingBox()).y) + 4;
+      await page.waitForTimeout(510);
       await tap(close,p);
       await close.waitFor({state:"hidden"});
       const lower = button("lane","Lower");
@@ -9801,6 +10039,7 @@ async function tapWalk(browser, engine, size, viewport) {
 
 async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
   await tapWalk(browser, engineName, size, viewport);
+  if (onlyChecks) return;
   const context = await browser.newContext({
     viewport,
     colorScheme: "dark",
@@ -11891,7 +12130,21 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
             }
             await until(mp, () => document.querySelector("#toast-action")?.textContent.trim() === "Restore");
             assert.equal(await mp.locator("#shell").getAttribute("data-detail"), "false");
-            await mp.waitForTimeout(510);
+            // With motion on the toast rises for 0.25 s: Restore stays dim while it
+            // moves, then sits out its 500 ms and fades in (T-1970).
+            const fade = await mp.evaluate(async () => {
+              const el = document.querySelector("#toast-action"), seen = [], t0 = performance.now();
+              while (performance.now() - t0 < 900) {
+                seen.push([Math.round(performance.now() - t0), Number(getComputedStyle(el).opacity), el.hasAttribute("data-wait")]);
+                await new Promise((r) => requestAnimationFrame(r));
+              }
+              return seen;
+            });
+            // The first frame is the one before the page has looked.
+            const early = fade.slice(1).filter(([t]) => t < 150), last = fade.at(-1);
+            assert(early.length && early.every(([, opacity, waits]) => waits && opacity < 0.6), `Restore is dim while the toast rises: ${JSON.stringify(early)}`);
+            assert(fade.some(([t, , waits]) => t >= 450 && waits), "Restore still waits 450 ms on: its 500 ms began when it came to rest");
+            assert.deepEqual(last.slice(1), [1, false], `Restore has faded in: ${JSON.stringify(last)}`);
             const restoreBox = await mp.locator("#toast-action").boundingBox();
             await mp.touchscreen.tap(restoreBox.x + restoreBox.width / 2, restoreBox.y + restoreBox.height / 2);
             await until(mp, () => document.querySelector("#toast")?.textContent.includes("Restored T-N"), undefined, 1500);
@@ -14976,7 +15229,10 @@ async function shortDecisionChat(context, size) {
 // Whether a control is where the person sees it: inside `box` and the
 // visual viewport, the topmost thing at its centre (nothing over it), and
 // not see-through (a disabled button's 0.45 passes; a faded-out one fails).
+// Waits out every control's 500 ms on the page, when the page comes to rest.
+const sat = (page) => page.waitForFunction(() => !document.querySelector("[data-wait]"), undefined, { timeout: 1500 }).catch(() => {});
 async function inView(locator, box) {
+  await sat(locator.page());
   return locator.evaluate((el, box) => {
     const r = el.getBoundingClientRect();
     const b = el.closest(box)?.getBoundingClientRect() || { top: 0, bottom: innerHeight };
@@ -15149,7 +15405,8 @@ async function longNoteWalk(context, engine, size) {
         await note.press("End");
         await note.pressSequentially(more);
         await count.getByText(said, { exact: true }).waitFor();
-        await page.waitForTimeout(100);
+        // Send moved with the field and sits out its 500 ms, dimmed.
+        await page.waitForTimeout(520);
         for (const control of [count, send]) assert(await inView(control, "#chat"), `${said}: ${await control.textContent()} in view`);
       }
       await page.screenshot({ path: path.join(output, `${size}-long-note-keyboard.png`), clip: { x: 0, y: 0, width: 390, height: 500 }, animations: "disabled" });
@@ -15322,6 +15579,8 @@ async function pillOverWalk(context, size) {
     assert(!(await pillShown()), "the pill hides over Send");
     assert(!(await fade()), "no fade where the pill hides over a hand's control");
     assert.equal(await hit(await centre(send)), "Send", "Send in the strip is Send's");
+    // The pill left this spot: what it uncovered sits out its 500 ms.
+    await page.waitForTimeout(510);
     assert.equal(await tapAt(await centre(send)), "Send", "a tap on Send in the strip is Send's");
     await page.screenshot({ path: path.join(output, size + "-pill-over-send.png"), animations: "disabled" });
     await tapAt(await centre(note));
@@ -15337,6 +15596,7 @@ async function pillOverWalk(context, size) {
     assert(await pillShown(), "the pill shows over messages");
     assert.equal(await hit(await centre(jump)), "latest", "the pill over messages is the pill's");
     const p = await centre(jump);
+    await page.waitForTimeout(510);
     if (size === "phone") await page.touchscreen.tap(p.x, p.y);
     else await page.mouse.click(p.x, p.y);
     await until(page, () => document.querySelector("#latest").hidden);
@@ -15507,6 +15767,7 @@ async function strandedPageWalk(context, size) {
       assert(over, `${variant}: "New words" stands over ${last}`);
       assert(await jump.evaluate(el => getComputedStyle(el).visibility === "visible"), `${variant}: a waiting page keeps the pill over ${last}`);
       const b = await jump.boundingBox();
+      await page.waitForTimeout(510);
       await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
       await until(page, () => document.querySelector("#chat").textContent.includes("Burst 11"));
       await settle();
@@ -15555,6 +15816,7 @@ async function handLinkWalk(context, size) {
       window.tapped = null;
       addEventListener("click", (e) => { window.tapped = e.target.closest("#latest") ? "latest" : e.target.closest("a")?.href || e.target.tagName; e.stopPropagation(); e.preventDefault(); }, { capture: true, once: true });
     });
+    await page.waitForTimeout(510);
     if (size === "phone") await page.touchscreen.tap(x, y);
     else await page.mouse.click(x, y);
     assert.equal(await page.evaluate(() => window.tapped), "https://example.org/review/long-path", "a tap on the hand's link is the link's");
@@ -15624,6 +15886,8 @@ async function noteCloseWalk(context, size) {
           assert.equal(await page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0)), before, `${where}: a tap on Send that is off sends nothing`);
         } else assert.equal(await tapAt(await centre(send)), "Send", `${where}: a real tap on Send is Send's`);
         if (shown === 430 && bytes === 512) await page.screenshot({ path: path.join(output, "393x851-note-close-430.png"), clip: { x: 0, y: 0, width: 393, height: 430 }, animations: "disabled" });
+        // The tap on Send took the note's focus and the hand closed up: Close moved.
+        await page.waitForTimeout(510);
         const p = await centre(close);
         await page.touchscreen.tap(p.x, p.y);
         await until(page, () => !document.querySelector('#chat [data-hand="lane"] .decision-open'));
@@ -15700,6 +15964,7 @@ async function editorStillWalk(context, engine, size) {
           // pill's strip; on the note or above it, never on a button.
           const under = await page.evaluate(({ x, y }) => { const el = document.elementFromPoint(x, y); return el?.closest("button") ? "button" : el?.tagName; }, p);
           assert.notEqual(under, "button", `${where}: the finger is not on a button`);
+          await page.waitForTimeout(510); // a deliberate press, on what has sat
           const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
           if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
           else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
@@ -15732,6 +15997,8 @@ async function editorStillWalk(context, engine, size) {
         // not this ticket); it must still reach no control. The next tap,
         // where the pill now is, is the pill's.
         for (let tries = 0; tries < 2; tries++) {
+          // The pill moved with the page: it sits out its 500 ms.
+          await page.waitForTimeout(510);
           const j = await jump.boundingBox();
           await page.touchscreen.tap(j.x + j.width / 2, j.y + j.height / 2);
           await settle();
@@ -15745,6 +16012,7 @@ async function editorStillWalk(context, engine, size) {
         await note.focus();
         await settle();
         await settle();
+        await page.waitForTimeout(510);
         const c = await close.boundingBox();
         await page.touchscreen.tap(c.x + c.width / 2, c.y + c.height / 2);
         await until(page, () => !document.querySelector('#chat [data-hand="lane"] .decision-open'));
@@ -15753,6 +16021,7 @@ async function editorStillWalk(context, engine, size) {
         await note.fill(words(512));
         await settle();
         await settle();
+        await page.waitForTimeout(510);
         const b = await send.boundingBox();
         await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
         await until(page, () => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0) === 1);
@@ -15929,6 +16198,8 @@ async function splitPressWalk(context, engine, size) {
   };
   const cdpOf = engine === "chromium" ? page => context.newCDPSession(page) : async () => null;
   const down = async (page, cdp, p) => {
+    // A deliberate press: what it lands on has sat for its 500 ms.
+    await page.waitForTimeout(510);
     if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
     else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
   };
@@ -16047,6 +16318,7 @@ async function splitPressWalk(context, engine, size) {
         const q = { x: b.x + b.width / 2, y: b.y + b.height + 4 };
         assert.notEqual(await at(page, q), "Send", `${where}: the contact's centre is off Send`);
         const cdp = await cdpOf(page);
+        await page.waitForTimeout(510); // a deliberate press, on what has sat
         await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: q.x, y: q.y, radiusX: 10, radiusY: 10 }] });
         await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
       } else {
@@ -16114,6 +16386,7 @@ async function changedRequestWalk(context, engine, size) {
       const node = await button(c.control).elementHandle();
       const b = await button(c.control).boundingBox();
       const p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+      await page.waitForTimeout(510); // a deliberate press, on what has sat
       const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
       if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
       else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
@@ -16178,6 +16451,7 @@ async function alignedSendWalk(context, engine, size) {
     const b = await send("lane").boundingBox();
     const p = { x: b.x + b.width / 2, y: b.y + b.height / 2 };
     const writes = () => page.evaluate(() => (fixture.decisionWrites?.length || 0) + (fixture.handWrites?.length || 0));
+    await page.waitForTimeout(510); // a deliberate press, on what has sat
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
     if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
     else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
@@ -16243,6 +16517,7 @@ async function samePressWalk(context, engine, size) {
   };
   const centre = async (loc) => { const b = await loc.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
   const down = async (page, p) => {
+    await page.waitForTimeout(510); // a deliberate press, on what has sat
     const cdp = engine === "chromium" ? await context.newCDPSession(page) : null;
     if (cdp) await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: p.x, y: p.y }] });
     else { await page.mouse.move(p.x, p.y); await page.mouse.down(); }
@@ -16508,6 +16783,8 @@ async function handFadeWalk(context, engine, size) {
       // Measure a slice of `selector` (clear of `#latest` and its 44 px drop
       // shadow) in place and again shifted `lift` integer px above the 72 px band.
       const assertUnmaskedContrast = async (what, selector, sliceOf, lift = 96) => {
+        // A button that waits is dim on purpose: measure it once it has sat.
+        await sat(page);
         const inClip = await page.evaluate(({ selector, sliceOf }) => {
           const el = document.querySelector(selector), r = el.getBoundingClientRect();
           const pill = document.querySelector("#latest").getBoundingClientRect();
@@ -18030,6 +18307,7 @@ if (process.argv[2] === "--cell") {
   origin = `http://127.0.0.1:${server.address().port}`;
   try {
     const browser = await engines[engine].launch();
+    await pressLikeAPerson(browser);
     try {
       for (const name of names) {
         try {
