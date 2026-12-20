@@ -105,6 +105,8 @@ const withoutPeerHosts = (board) => {
 };
 // Why nothing went to a ticket's agent on such a computer.
 const awayWords = (verb, route) => `${verb}: ${hostState(route)}. It runs this ticket's agent.`;
+const attachmentKind = (items) =>
+  items.every((p) => !p.name) ? "Pictures" : items.every((p) => p.name) ? "Files" : "Attachments";
 // Words for an agent on a computer the seat removed (T-1628).
 const REMOVED_WORDS = "Not sent: the computer running the agent was removed from your seat. Your words are back in the box.";
 // The build this browser last loaded from the relay (T-1866), for a page
@@ -308,6 +310,17 @@ export class Store {
     this.revokedPeers = new Map();
     // The computer a start goes to when several are awake (sticky).
     this.startOn = undefined;
+    this.askings = new Set();
+  }
+  get asking() {
+    return [...this.askings].at(-1);
+  }
+  rejectAsks(conn = undefined) {
+    for (const item of [...this.askings])
+      if (!conn || item.conn === conn) {
+        this.askings.delete(item);
+        item.reject(new Error("the connection dropped"));
+      }
   }
   // The connection the board speaks over: the paired computer's, or while it
   // is away and another of the board's computers is awake, that one's.
@@ -2710,7 +2723,10 @@ export class Store {
     if (pictures.length) {
       if (!this.canFilePictures) {
         if (this.offersTicketPictures) Object.assign(draft, { waiting: true, error: "" });
-        else draft.error = "Pictures need your terminal online.";
+        else Object.assign(draft, {
+          waiting: false,
+          error: this.attachmentRefusal("Pictures", { ticket: null, feature: "filed_pictures", onSend: true, mails: this.collects }),
+        });
         this.emit();
         return;
       }
@@ -3299,7 +3315,7 @@ export class Store {
   // Words that did not go, and why: under the field, or in the
   // conversation while that is on screen (T-1312).
   refuse(entry, words) {
-    entry.delivery = words;
+    entry.delivery = entry.refused = words;
     this.addLine({ board: entry.board, ticket: entry.ticket, err: true }, words);
     this.sync();
   }
@@ -3416,34 +3432,114 @@ export class Store {
   get canAddPictures() {
     return this.canWriteNotes && this.live && !!this.connection?.features?.includes("pictures");
   }
-  // Whether a picture can go with the words to an agent (T-853): over the
-  // live channel, to a host that keeps it with the ticket.
-  get canAskPictures() {
-    return this.live && this.offersAskPictures;
+  // The connection a prompt or start on `ticket` and its uploads go over.
+  promptConnection(ticket = this.board?.current) {
+    return this.targetOf(ticket, this.composerStarts(ticket));
   }
-  // Whether a picture can be picked into the words (T-1382): to a host that
-  // takes them, live or not. Taking a photo leaves the page for the camera,
-  // and coming back marks the connection unchecked until the board answers,
-  // which is when the photo arrives; it waits in the draft, and Send waits
-  // for the connection.
+  targetLive(ticket = this.board?.current) {
+    const conn = this.promptConnection(ticket);
+    return this.hostLive(ticket) && !this.board?.cached && !!conn?.online;
+  }
+  computerName(ticket = this.board?.current) {
+    const route = ticket && this.routeOf(ticket.id, ticket);
+    const conn = ticket ? this.promptConnection(ticket) : this.connection;
+    const key = conn && !conn.nowhere && this.keyOf(conn);
+    const named = route
+      ? route.name || (route.key && this.cluster?.host(route.key)?.name)
+      : (key && this.cluster?.host(key)?.name) || this.active?.hostName;
+    return typeof named === "string" && named.trim() && !["Computer", "Another computer"].includes(named.trim())
+      ? named.trim()
+      : "";
+  }
+  attachmentWaitStatus(ticket = this.board?.current, items = draftPictures(this.entry)) {
+    if (!items?.length || this.targetLive(ticket)) return "";
+    const where = this.computerName(ticket) || "your terminal";
+    return `${attachmentKind(items)} wait here · waiting for ${where}`;
+  }
+  // Why pictures or files cannot be sent right now, and what to do.
+  attachmentRefusal(what, { ticket = this.board?.current, feature, onSend = false, mails = false, verb = "Not sent", action = "send" } = {}) {
+    const Action = action[0].toUpperCase() + action.slice(1);
+    const queue = action === "save" ? "save" : "queue";
+    const away = ticket ? this.holderAway(ticket) : undefined;
+    if (away)
+      return onSend
+        ? `${verb}: ${hostState(away)}. ${what} go up only while it is live; ${action} again once this page can reach it.`
+        : `${hostState(away)}. ${what} go up only while it is live; try again once this page can reach it.`;
+    const asleep = ticket ? this.ownerAsleep(ticket) : undefined;
+    if (asleep) {
+      if (!onSend)
+        return `${hostState(asleep)}. ${what} go up only while it is live; try again when ${asleep.name} is back.`;
+      const next = mails
+        ? `${action} again when ${asleep.name} is back, or remove them to ${queue} the words now.`
+        : `${action} again when ${asleep.name} is back.`;
+      return `${verb}: ${hostState(asleep)}. ${what} go up only while it is live; ${next}`;
+    }
+    const conn = ticket ? this.promptConnection(ticket) : this.connection;
+    if (!this.live || !conn?.online) {
+      const target = this.computerName(ticket) || "your terminal";
+      const connecting = this.link === "connecting" && !this.terminalAway;
+      const why = this.link === "nonet"
+        ? "you’re offline"
+        : this.link === "relay"
+          ? "the relay is out of reach"
+          : connecting
+            ? `still connecting to ${target}`
+            : `${target} is out of reach`;
+      const when = connecting ? "once it connects" : `when ${target} is back`;
+      if (!onSend) return `${what} need ${target} live (${why}). Try again ${when}.`;
+      const next = mails ? `${action} again ${when}, or remove them to ${queue} the words now.` : `${action} again ${when}.`;
+      return `${verb}: ${why}. ${what} go up only while ${target} is live; ${next}`;
+    }
+    const needed = feature
+      ? [feature]
+      : what === "Pictures"
+        ? ["ask_pictures"]
+        : what === "Files"
+          ? ["ask_files"]
+          : ["ask_pictures", "ask_files"];
+    if (needed.every((f) => conn.features?.includes(f))) {
+      const target = this.computerName(ticket) || "your terminal";
+      return onSend
+        ? `${verb}: ${target} is live now. ${Action} again.`
+        : `${target[0].toUpperCase() + target.slice(1)} is live now. Try again.`;
+    }
+    const where = this.computerName(ticket) || "your computer";
+    return onSend
+      ? `${verb}: ${what.toLowerCase()} need a newer mesimon on ${where}. Update mesimon there, or press U on its board if you already updated, then ${action} again.`
+      : `${what} need a newer mesimon on ${where}. Update mesimon there, or press U on its board if you already updated, then try again.`;
+  }
+  // Whether a picture can go with the words to an agent (T-853): over the
+  // live channel, to the computer that keeps it with the ticket.
+  get canAskPictures() {
+    const ticket = this.board?.current;
+    const conn = this.promptConnection(ticket);
+    return this.hostLive(ticket) && !!conn?.online && !!conn.features?.includes("ask_pictures");
+  }
+  // Whether a picture can be picked into the words (T-1382, T-1980): offered
+  // whenever the target is not live (capability unknown across camera or
+  // reconnect drops) or its live features include `ask_pictures`. Capability
+  // is enforced at Send against the live target's own features.
   get offersAskPictures() {
-    return !!this.connection?.features?.includes("ask_pictures");
+    const ticket = this.board?.current;
+    const conn = this.promptConnection(ticket);
+    return !this.hostLive(ticket) || !conn?.online || !!conn.features?.includes("ask_pictures");
   }
   get offersAskFiles() {
-    return !!this.connection?.features?.includes("ask_files");
+    const ticket = this.board?.current;
+    const conn = this.promptConnection(ticket);
+    return !this.hostLive(ticket) || !conn?.online || !!conn.features?.includes("ask_files");
   }
-  // The same for a note's pictures: wherever its words can be saved.
+  // The same for a note's pictures: wherever its words can be saved while
+  // away, or when the live host takes pictures.
   get offersNotePictures() {
-    const features = this.connection?.features;
-    return this.notesHere && !!features?.includes("pictures") && (this.collects || !!features?.includes("notes"));
+    return this.canWriteNotes && (!this.live || !!this.connection?.features?.includes("pictures"));
   }
-  // Pictures picked or pasted into the composer (T-853), named in the
-  // draft as a note's are.
+  // Pictures picked or pasted into the composer (T-853, T-1980), named in
+  // the draft as a note's are; never refused on unknown or missing capability
+  // at pick time so a photo returning across a drop is kept in the draft.
   async addPromptPictures(files, at) {
     const entry = this.entry;
-    if (!entry || !files.length) return;
-    if (!this.offersAskPictures) return this.refuse(entry, "Pictures need a compatible terminal.");
-    if (entry.sending) return;
+    if (!entry || !files.length || entry.sending) return;
     if (this.editDraft(entry)) at = 0;
     const placed = await this.readPictures(entry, "draft", files, at, () => this.entry === entry);
     // A picture this browser cannot read is said where the words' news is.
@@ -3451,13 +3547,14 @@ export class Store {
     return placed;
   }
   get canAskFiles() {
-    return this.live && this.offersAskFiles;
+    const ticket = this.board?.current;
+    const conn = this.promptConnection(ticket);
+    return this.hostLive(ticket) && !!conn?.online && !!conn.features?.includes("ask_files");
   }
   async addPromptFiles(files, at) {
     const entry = this.entry;
     if (!entry || !files.length) return;
-    if (!this.offersAskFiles) return this.refuse(entry, "Files need a compatible terminal.");
-    if (this.board.current?.file_tools_off) return this.refuse(entry, "Board tools are off for this ticket.");
+    if (this.board?.current?.file_tools_off) return this.refuse(entry, "Board tools are off for this ticket.");
     if (entry.sending) return;
     if (this.editDraft(entry)) at = 0;
     const placed = await this.readPictures(entry, "draft", files, at, () => this.entry === entry, true);
@@ -3690,11 +3787,6 @@ export class Store {
   async addPictures(files, at) {
     const draft = this.noteDraft;
     if (!draft || !files.length) return;
-    if (!this.offersNotePictures) {
-      draft.error = "Pictures need a compatible terminal.";
-      this.emit();
-      return;
-    }
     return this.readPictures(draft, "text", files, at, () => this.noteDraft === draft);
   }
   // The same for a new ticket's details (T-670).
@@ -3757,17 +3849,17 @@ export class Store {
     this.emit();
   }
   // One request answered as a promise, for an upload's pieces in turn. A
-  // dropped connection answers nothing, so it rejects the one waiting.
-  // `asking` is bound to the connection the ask went over (T-1618): only
-  // that computer's loss ends it.
+  // dropped connection answers nothing, so it rejects every one waiting on
+  // it (T-1618, T-1980): only that computer's loss ends its own uploads.
   ask(body, conn = this.connection, attempt = {}) {
     return new Promise((resolve, reject) => {
+      let item;
       const id = this.write(conn, body, (reply) => {
-        this.asking = undefined;
+        if (item) this.askings.delete(item);
         resolve(reply);
       }, attempt);
       if (id === undefined) reject(new Error("the connection dropped"));
-      else this.asking = { conn, reject };
+      else this.askings.add((item = { conn, reject }));
     });
   }
   // One picture's pieces in order, for a note on `ticket`, or with none
@@ -3861,7 +3953,8 @@ export class Store {
     const held = new Map(draft.pictures.map((p) => [p.n, p]));
     const pictures = deleting ? [] : unlinked(text).filter((n) => held.has(n)).map((n) => held.get(n));
     if (pictures.length) {
-      if (!this.canAddPictures) return fail("Pictures need your terminal online.");
+      if (!this.canAddPictures)
+        return fail(this.attachmentRefusal("Pictures", { ticket: null, feature: "pictures", onSend: true, mails: this.collects, verb: "Not saved", action: "save" }));
       draft.error = "";
       return this.savePictured(draft, pictures);
     }
@@ -3893,7 +3986,8 @@ export class Store {
   // Sealed for the mailbox, or over the live channel: an error, or nothing.
   sendNote(board, words) {
     const uploads = words.uploads || [];
-    if (uploads.length && !this.canAddPictures) return "Pictures need your terminal online.";
+    if (uploads.length && !this.canAddPictures)
+      return this.attachmentRefusal("Pictures", { ticket: null, feature: "pictures", onSend: true, mails: this.collects, verb: "Not saved", action: "save" });
     if (this.collects && !uploads.length) {
       const lead = this.mailLead;
       let envelope;
@@ -4121,7 +4215,10 @@ export class Store {
   openBoard(chosen) {
     // Leaving an unfinished pairing must not depend on this board answering.
     this.pairReady = true;
-    if (this.active && this.active.pin.board !== chosen.pin.board) this.stopMail();
+    if (this.active && this.active.pin.board !== chosen.pin.board) {
+      this.rejectAsks();
+      this.stopMail();
+    }
     this.live = false;
     this.down = false;
     this.refused = undefined;
@@ -4188,6 +4285,7 @@ export class Store {
     this.peerSigs?.clear();
     this.handDrafts?.clear();
     this.operations?.clear();
+    this.rejectAsks();
     this.sessions.entries.clear();
     this.sessions.targets.clear();
     this.boards.clear();
@@ -4686,10 +4784,7 @@ export class Store {
     // What was on its way to that computer, and only that one's.
     this.edits.lost(key);
     this.lostStops(key);
-    if (h && this.asking?.conn === h.conn) {
-      this.asking.reject(new Error("the connection dropped"));
-      this.asking = undefined;
-    }
+    if (h) this.rejectAsks(h.conn);
     if (this.leadKey === key) {
       this.handCounts = undefined;
       this.ticketDetail = this.detailAsked = undefined;
@@ -4962,6 +5057,7 @@ export class Store {
     if (["connecting", "reconnecting", "loading"].includes(state)) this.linkStatus = this.status;
     let revocationSaved;
     if (state === "revoked") {
+      this.rejectAsks();
       this.cluster.stop(this.base);
       if (this.active) {
         this.sessions.purge(this.active.pin.board);
@@ -4997,7 +5093,7 @@ export class Store {
     this.returnBoard = undefined;
     if (this.cluster.primary !== chosen.pin.board) this.openCluster(chosen);
     // What the host said about itself, kept for when it is away (T-497).
-    const features = this.connection.features;
+    const features = (this.base || this.connection).features;
     const said = Object.entries(KEPT_FEATURES).map(([key, feature]) => [key, !!features?.includes(feature)]);
     if (said.some(([key, on]) => !!chosen[key] !== on)) {
       for (const [key, on] of said) chosen[key] = on;
@@ -5026,8 +5122,7 @@ export class Store {
     // A read in flight is not answered now; the next board asks again.
     this.proposalLoading.clear();
     this.lostHandDrafts();
-    this.asking?.reject(new Error("the connection dropped"));
-    this.asking = undefined;
+    this.rejectAsks();
     this.sessions.lost();
     for (const entry of this.sessions.entries.values()) this.tell(entry);
     // Whatever took, the next board says; nothing is sent again.
@@ -5565,27 +5660,40 @@ export class Store {
     // start, wake or resume (T-1208, the person's decision): the ticket's
     // own title and description are the first turn. Everywhere else a
     // press with no words sends nothing.
-    const starts = this.composerStarts(this.board?.current);
+    const ticket = this.board?.current;
+    const starts = this.composerStarts(ticket);
     if (!entry.draft.trim()) {
       if (starts && this.canComposeStart) this.sendPrompt(entry, "", [], true);
       return;
     }
-    // Held on a computer out of reach (T-1630): the words stay in the box.
-    const away = this.holderAway(this.board?.current);
-    if (away) return this.refuse(entry, awayWords("Not sent", away));
-    if (this.mailsPrompt(this.board?.current)) return this.mailPrompt(entry);
-    if (!starts && (!this.live || !agent?.promptable ||
-      entry.review || entry.receipt?.waiting || entry.answer?.waiting))
-      return;
-    // The pictures the words name go up first (T-853), then the words
-    // linked to them, as a note's do; the draft keeps its own words and
-    // its pictures until the host has taken them.
     const picked = new Set();
     promptMarkers(entry.draft, entry.pictures, (marker, item) => { picked.add(item); return marker; });
     const pictures = [...picked];
+    const attached = pictures.length ? pictures : entry.pictures;
+    // Held on a computer out of reach (T-1630): the words stay in the box.
+    const away = this.holderAway(ticket);
+    if (away)
+      return this.refuse(entry, attached.length
+        ? this.attachmentRefusal(attachmentKind(attached), { ticket, onSend: true })
+        : awayWords("Not sent", away));
+    if (this.mailsPrompt(ticket)) return this.mailPrompt(entry);
+    const asleep = this.ownerAsleep(ticket);
+    if (asleep)
+      return this.refuse(entry, attached.length
+        ? this.attachmentRefusal(attachmentKind(attached), { ticket, onSend: true })
+        : awayWords("Not sent", asleep));
+    if (!starts && (!this.live || !agent?.promptable ||
+      entry.review || entry.receipt?.waiting || entry.answer?.waiting)) {
+      if (!this.live && attached.length && !entry.review && !entry.receipt?.waiting && !entry.answer?.waiting)
+        this.refuse(entry, this.attachmentRefusal(attachmentKind(attached), { ticket, onSend: true }));
+      return;
+    }
+    // The pictures the words name go up first (T-853), then the words
+    // linked to them, as a note's do; the draft keeps its own words and
+    // its pictures until the host has taken them.
     if (pictures.length) {
       if (pictures.some(p => p.name ? !this.canAskFiles : !this.canAskPictures)) {
-        this.refuse(entry, "Attachments need a compatible terminal online.");
+        this.refuse(entry, this.attachmentRefusal(attachmentKind(pictures), { ticket, onSend: true }));
         return;
       }
       this.sendPicturedPrompt(entry, pictures, starts, began);
@@ -5597,11 +5705,12 @@ export class Store {
     const words = entry.draft;
     const current = () => this.entry === entry && entry.draft === words;
     // Up to the computer the words go to (T-1618), where the agent reads
-    // them: a start's chosen one, else the session's; an asleep one takes none.
+    // them: a start's chosen one, else the session's; an asleep or offline
+    // one takes none, and never enters upload state (T-1980).
     const ticket = this.board?.tickets.find((t) => t.id === entry.ticket);
-    const asleep = this.ownerAsleep(ticket);
-    if (asleep) return this.refuse(entry, awayWords("Not sent", asleep));
     const conn = this.targetOf(ticket, starts);
+    if (!this.hostLive(ticket) || !conn?.online)
+      return this.refuse(entry, this.attachmentRefusal(attachmentKind(pictures), { ticket, onSend: true, mails: this.mailsPrompt(ticket) }));
     if (!starts) {
       entry.uploadingPrompt = { text: words };
       this.guardSend(entry, began);
@@ -5687,7 +5796,7 @@ export class Store {
     const ticket = this.board?.current;
     if (Date.now() < entry.sendUntil || maskedBy(entry) || !this.mailsPrompt(ticket) || this.letterOf(ticket)) return;
     if (entry.pictures.length) {
-      this.refuse(entry, entry.pictures.some(p => p.name) ? "Files need your terminal online." : "Pictures need your terminal online.");
+      this.refuse(entry, this.attachmentRefusal(attachmentKind(entry.pictures), { ticket, onSend: true, mails: true }));
       return;
     }
     // Too long to wait is said before the sheet explains waiting.
@@ -5698,7 +5807,12 @@ export class Store {
     }
     // The first one says where the words go, and when, before they go.
     if (!awayExplained()) {
-      this.awayAsk = { ticket: ticket.id };
+      this.awayAsk = {
+        board: entry.board,
+        ticket: ticket.id,
+        session: ticket.agent?.session,
+        draft: entry.draft,
+      };
       this.emit();
       return;
     }
@@ -5709,7 +5823,16 @@ export class Store {
     this.awayAsk = undefined;
     remember(AWAY_EXPLAINED, "1");
     const ticket = this.board?.current;
-    if (ask && ticket?.id === ask.ticket && this.entry) this.sealPrompt(this.entry, ticket);
+    const entry = this.entry;
+    if (ask && ticket?.id === ask.ticket && entry && (!ask.board || entry.board === ask.board)) {
+      if (ask.session !== undefined && ticket.agent?.session !== ask.session)
+        this.refuse(entry, "Not sent: this ticket’s session changed. Review your draft and send again.");
+      else if ((ask.draft !== undefined && entry.draft !== ask.draft) || entry.pictures.length > 0)
+        this.refuse(entry, "Not sent: your draft changed. Review it and send again.");
+      else if (this.hostLive(ticket))
+        this.refuse(entry, "Not sent: your terminal is live now. Send again to deliver it live.");
+      else this.sealPrompt(entry, ticket);
+    }
     this.sync();
   }
   closeAway() {
@@ -5722,6 +5845,10 @@ export class Store {
     const text = entry.draft;
     // The card can lose its agent while the away sheet is open (T-1667).
     if (Date.now() < entry.sendUntil || maskedBy(entry) || !text.trim() || !ticket?.agent || this.letterOf(ticket)) return;
+    if (entry.pictures.length) {
+      this.refuse(entry, this.attachmentRefusal(attachmentKind(entry.pictures), { ticket, onSend: true, mails: this.mailsPrompt(ticket) }));
+      return;
+    }
     const bytes = new TextEncoder().encode(text).length;
     if (bytes > MAIL_PROMPT_MAX_BYTES) {
       this.refuse(entry, tooLongToWait(bytes - MAIL_PROMPT_MAX_BYTES));

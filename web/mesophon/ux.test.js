@@ -110,7 +110,14 @@ export class Browser {
   auth(credential) { return JSON.stringify({kind:'auth', credential: credential ?? null}); }
   pair() { return JSON.stringify({kind:'pair'}); }
   connect(pin) { return JSON.stringify({kind:'connect', board: JSON.parse(pin).board}); }
-  accept() { return JSON.stringify({reply:{result:'ready',incarnation:window.fixture.incarnation,next:window.fixture.next,features:window.fixture.features}}); }
+  accept(welcome) {
+    const board = welcome && JSON.parse(welcome).board;
+    const peer = window.fixture.peer;
+    const features = peer && board === peer.board && Array.isArray(peer.features)
+      ? peer.features
+      : window.fixture.features;
+    return JSON.stringify({reply:{result:'ready',incarnation:window.fixture.incarnation,next:window.fixture.next,features}});
+  }
   packet(text) { return text; } open(text) { return text; }
   mail(pin, body) { return JSON.stringify({ id: crypto.randomUUID(), body: JSON.parse(body) }); }
   receipt(pin, receipt) {
@@ -160,6 +167,12 @@ function fixture() {
     editRefusal: "worktree unmerged — merge before DONE",
     // The host away; kept across a reload (T-698), as an away host stays away.
     refuse: localStorage.getItem("fixture-refuse") === "1",
+    holdConnect: false,
+    heldConnects: [],
+    releaseConnect() {
+      this.holdConnect = false;
+      for (const release of this.heldConnects.splice(0)) release();
+    },
     sockets: [],
     // What the host left at the relay for this browser (T-698), and how
     // often the page asked for it.
@@ -477,7 +490,13 @@ function fixture() {
         }
         // The relay's generic answer while the host is away.
         else if (wire.kind === "connect" && state.refuse)
-          this.message({ kind: "error", code: "unavailable" }); else if (["pair", "connect"].includes(wire.kind)) {
+          this.message({ kind: "error", code: "unavailable" });
+        else if (wire.kind === "connect" && state.holdConnect)
+          state.heldConnects.push(() => {
+            this.channel = true;
+            this.message({ kind: "welcome", welcome: { board: "board-a", grant: "fixture-grant" } });
+          });
+        else if (["pair", "connect"].includes(wire.kind)) {
           this.channel = true;
           this.message({ kind: "welcome", welcome: { board: "board-a", grant: "fixture-grant" } });
         } else if (wire.kind === "peek") {
@@ -523,6 +542,7 @@ function fixture() {
           if (request.op === "snapshot") answer(state.peerSnapshot());
           else if (request.op === "transcript") answer({ result: "transcript", conversation: "studio", rows: [], from: 0, end: 0 });
           else if (request.op === "preview") answer({ result: "preview", lines: ["studio screen"], cols: 80 });
+          else if (request.op === "upload") answer({ result: "uploaded", upload: request.upload || "studio-pic" });
           else if (request.op === "prompt") answer({ result: "delivery", status: "submitted" });
           else if (request.op === "start") {
             answer({ result: "delivery", status: "starting" });
@@ -1902,6 +1922,46 @@ async function notesFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelectorAll('.pane-note[aria-hidden="false"] .note-strip').length === 0);
     assert.match(await page.evaluate(() => fixture.notes["ticket-0"][1].text), /Written away/);
 
+    // Note picture added while away (with KEPT_FEATURES unchanged), then
+    // reconnected live on WSL with notes but without pictures (T-1980 sibling):
+    // names WSL and U instead of "Pictures need your terminal online.", and
+    // saves once pictures returns.
+    await page.evaluate(() => {
+      fixture.refuse = true;
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await goTo("Plan: retry the train");
+    await page.waitForTimeout(510);
+    await page.locator("#edit-note").click();
+    await sheet.waitFor({ state: "visible" });
+    await page.locator("#note-picture").setInputFiles({ name: "note-away.png", mimeType: "image/png", buffer: png });
+    await sheet.locator(".note-pic").first().waitFor();
+    await page.evaluate(() => {
+      fixture._origSnapshot = fixture.snapshot.bind(fixture);
+      fixture.snapshot = () => ({ ...fixture._origSnapshot(), host_name: "WSL" });
+      fixture.features = fixture.features.filter((f) => f !== "pictures");
+      fixture.refuse = false;
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    await page.waitForTimeout(510);
+    await page.locator("#save-note").click();
+    await until(page, () => /Not saved: pictures need a newer mesimon on WSL\. Update mesimon there, or press U on its board if you already updated, then save again\./.test(document.querySelector("#note-sheet .compose-error")?.textContent || ""));
+    assert(await sheet.isVisible());
+    assert.equal(await sheet.locator(".note-pic").count(), 1);
+    await page.evaluate(() => {
+      fixture.snapshot = fixture._origSnapshot;
+      delete fixture._origSnapshot;
+      fixture.features.push("pictures");
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    await page.waitForTimeout(510);
+    await page.locator("#save-note").click();
+    await sheet.waitFor({ state: "hidden" });
+    await toast("Saved");
+    assert.match(await page.evaluate(() => fixture.notes["ticket-0"][1].text), /\[Image #1\]\(mesimon-attachment:/);
+
     // A host that keeps no mail takes the edit over the live channel.
     await page.evaluate(() => {
       fixture.features = fixture.features.filter((f) => f !== "mailbox");
@@ -2531,13 +2591,37 @@ async function tierFlow(browser, engineName, size, viewport) {
     await until(page, () => !document.querySelector("#prompt").value);
     assert(await page.locator("#shell-note").isHidden(), "an empty field marks nothing");
 
-    // An older host is offered no tier and sent none.
+    // An older host (or un-restarted daemon) is offered no tier and sent none;
+    // pictures held before a downgrade name the computer and U, keep words and
+    // thumbnails together in the box, and send once updated (T-1980).
+    await page.locator("#prompt").fill("After handover");
+    await page.locator("#prompt-picture").setInputFiles({ name: "held.png", mimeType: "image/png", buffer: png });
+    await page.locator(".composer-pics .note-pic").first().waitFor();
     await page.evaluate(() => {
-      fixture.features = fixture.features.filter((f) => f !== "tiers");
+      const snapshot = fixture.snapshot.bind(fixture);
+      fixture.snapshot = () => ({ ...snapshot(), host_name: "WSL" });
+      fixture.features = fixture.features.filter((f) => f !== "tiers" && f !== "ask_pictures");
       fixture.channel().close();
     });
     await until(page, () => document.querySelector("#connection").textContent === "Connected");
     await until(page, () => !document.querySelector("#prompt-tier"));
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, () => /Not sent: pictures need a newer mesimon on WSL\. Update mesimon there, or press U on its board if you already updated, then send again\./.test(document.querySelector("#delivery")?.textContent || ""));
+    assert.equal(await page.locator("#delivery .tick").count(), 0, "a refusal wears no previous delivery tick");
+    assert.equal(await page.locator("#prompt").inputValue(), "After handover [Image #1]");
+    assert.equal(await page.locator(".composer-pics .note-pic").count(), 1);
+    await shot("picture-older-host-refused");
+    await page.evaluate(() => {
+      fixture.features.push("ask_pictures");
+      fixture.channel().close();
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, () => fixture.prompts.length === 6);
+    assert.equal((await page.evaluate(() => fixture.prompts[5])).uploads?.length, 1);
+    await until(page, () => !document.querySelector(".composer-pics") && !document.querySelector("#prompt").value);
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: tiers picked for a start and a prompt, a switch queued, an older host passed`);
   } catch (error) {
@@ -6072,6 +6156,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
     window.fixture.tickets[5].agent = null;
     window.fixture.peer = {
       board: "d".repeat(32), device: "b".repeat(32), name: "Studio", up: false, requests: [],
+      features: [...window.fixture.features, "ask_pictures", "ask_files"],
       tickets: [{ id: "studio-1", key: "T-500", title: "Runs on the studio", column: "IN PROGRESS",
         agent: { session: "studio-session", provider: "claude", state: "working", promptable: true } }],
     };
@@ -6148,21 +6233,44 @@ async function clusterFlow(browser, engineName, size, viewport) {
     await until(page, () => fixture.peer.requests.some((r) => r.op === "start" && r.ticket === "ticket-5"));
     assert.equal(await page.evaluate(() => fixture.starts.length), 0, "no start on MacBook");
     assert(!(await page.evaluate(() => fixture.peer.requests.find((r) => r.op === "start"))).host, "straight to Studio's own connection");
-    // Studio sleeps: its ticket says so, and nothing goes to MacBook instead.
+    // Studio sleeps while MacBook (which lacks ask_pictures and mail_prompts)
+    // stays live (T-1980): a picker opened on Studio's ticket before Studio
+    // dropped keeps its picked picture with an honest Studio-named wait status,
+    // keeps Send off so nothing goes to MacBook or the relay, and sends straight
+    // to Studio once awake.
+    await overview();
+    await pressMode(page, "agents");
+    await open("studio-1");
+    await page.locator("#prompt").fill("For Studio");
+    await page.locator("#attach").click();
+    const studioPicker = await page.locator("#prompt-picture").elementHandle();
     await page.evaluate(() => {
       fixture.peer.up = false;
       for (const s of fixture.peerSockets()) s.close();
     });
     await chipsAre(["MacBook · Needs you", "Studio · Asleep"]);
-    await overview();
-    await pressMode(page, "agents");
-    await open("studio-1");
     await until(page, () => document.querySelector("#host-asleep")?.textContent.includes("Studio · Asleep"));
     assert.match(await page.locator("#host-asleep").textContent(), /Its agent runs there\. (?:Words|Starts)/);
     assert(await page.locator("#send").isDisabled(), "no live words to an asleep computer");
-    // Studio wakes and MacBook sleeps: the board stays, with no wall.
+    const studioPng = noisePng(96, 64);
+    await studioPicker.setInputFiles({ name: "studio.png", mimeType: "image/png", buffer: studioPng });
+    await page.locator(".composer-pics .note-pic").first().waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "For Studio [Image #1]");
+    assert.equal(await page.locator("#away-what").textContent(), "Pictures wait here · waiting for Studio");
+    assert(!/compatible terminal/i.test(await page.locator("#chat").textContent()));
+    assert(await page.locator("#send").isDisabled(), "still disabled on asleep Studio without mail");
+    assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-picture-asleep-host-refused.png`) });
+    // Studio wakes and MacBook sleeps: the board stays, with no wall, and the
+    // held picture and words send straight to Studio.
     await page.evaluate(() => (fixture.peer.up = true));
     await chipsAre(["MacBook · Needs you", "Studio · Running"]);
+    await until(page, () => document.querySelector("#host-asleep") === null && document.querySelector("#away-what") === null);
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, () => fixture.peer.requests.some((r) => r.op === "prompt" && r.uploads?.includes("studio-pic")));
+    assert.equal(await page.evaluate(() => fixture.prompts.length), 0, "MacBook got none of Studio's picture prompt");
+    await until(page, () => !document.querySelector(".composer-pics") && !document.querySelector("#prompt").value);
     await page.evaluate(() => {
       fixture.refuse = true;
       fixture.channel().close();
@@ -6254,7 +6362,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
 async function mailPromptFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
-  await context.addInitScript(() => window.fixture.features.push("mail_prompts"));
+  await context.addInitScript(() => window.fixture.features.push("mail_prompts", "ask_pictures"));
   await context.route("**/pkg/mesimon_web.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
   );
@@ -6439,6 +6547,187 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert(!(await page.evaluate(() => fixture.tickets[0].queued || "")).includes("old conversation"));
     await until(page, () => /Session changed/.test(document.querySelector("#session-warning")?.textContent || "")
       && !document.querySelector("#session-warning").hidden);
+    await page.locator("#review-draft").click();
+    await page.locator("#prompt").fill("");
+
+    // Pictures added while connecting, away or out of reach (T-1980): kept in
+    // the draft across a picker's dropped socket with a computer-named wait
+    // status, refused on Send with the real cause and next step (never
+    // "compatible terminal", never half-sent to the relay or stuck at
+    // "Sending…"), and sent once live again.
+    const png = noisePng(120, 80);
+    await page.evaluate(() => {
+      fixture.features.push("transcript");
+      fixture.channel()?.close();
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected" && !!document.querySelector("#chat"));
+    await page.locator("#prompt").fill("See");
+    // 1. Connecting: the picker opened while live returns after the socket
+    // dropped and before the next welcome arrives.
+    await page.locator("#attach").click();
+    const picker = await page.locator("#prompt-picture").elementHandle();
+    await page.evaluate(() => {
+      fixture.holdConnect = true;
+      fixture.channel()?.close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "connecting");
+    await picker.setInputFiles([
+      { name: "one.png", mimeType: "image/png", buffer: png },
+      { name: "two.png", mimeType: "image/png", buffer: png },
+    ]);
+    await until(page, () => document.querySelectorAll(".composer-pics .note-pic").length === 2);
+    assert.equal(await page.locator("#prompt").inputValue(), "See [Image #1] [Image #2]");
+    assert.equal(await page.locator("#away-what").textContent(), "Pictures wait here · waiting for your terminal");
+    assert.equal(await page.locator(".composer-pics .note-pic-going").count(), 0);
+    assert(!/compatible terminal/i.test(await page.locator("#chat").textContent()));
+    const depositsBefore = await page.evaluate(() => fixture.deposits.length);
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, () => /Not sent: still connecting to your terminal\. Pictures go up only while your terminal is live; send again once it connects, or remove them to queue the words now\./.test(document.querySelector("#chat")?.textContent || ""));
+    assert(await page.locator("#sending-row").isHidden(), "never stuck at Sending…");
+    assert(await letter.isHidden(), "never half-sent to the relay");
+    assert.equal(await page.evaluate(() => fixture.deposits.length), depositsBefore);
+    assert.equal(await page.locator("#prompt").inputValue(), "See [Image #1] [Image #2]");
+    assert.equal(await page.locator(".composer-pics .note-pic").count(), 2);
+    await shot("picture-connecting-refused");
+    // Neighbour: once connected again, the held words and pictures send live.
+    const promptsBefore = await page.evaluate(() => fixture.prompts.length);
+    await page.evaluate(() => fixture.releaseConnect());
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, (n) => fixture.prompts.length === n + 1, promptsBefore);
+    const liveSent = await page.evaluate(() => fixture.prompts.at(-1));
+    assert.equal(liveSent.uploads?.length, 2);
+    assert.match(liveSent.text, /^See \[Image #1\]\(mesimon-attachment:pic-\d+\) \[Image #2\]\(mesimon-attachment:pic-\d+\)$/);
+    await until(page, () => !document.querySelector(".composer-pics") && !document.querySelector("#prompt").value);
+    assert(await page.locator("#sending-row").isHidden());
+
+    // 2. Away (asleep) on a named computer ("WSL"): Attach still offers
+    // pictures without cached capability flags, #away-what names WSL, Send
+    // refuses with the real cause and holds them in the box, and removing the
+    // picture queues plain words.
+    await page.evaluate(() => {
+      const snapshot = fixture.snapshot.bind(fixture);
+      fixture.snapshot = () => ({ ...snapshot(), host_name: "WSL" });
+      fixture.update();
+    });
+    await away();
+    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await page.locator("#prompt").fill("While asleep");
+    await page.locator("#attach").click();
+    assert(await page.locator("#attach-menu").getByText("Choose from library", { exact: true }).isVisible());
+    await page.locator("#prompt-picture").setInputFiles({ name: "away.png", mimeType: "image/png", buffer: png });
+    await page.locator(".composer-pics .note-pic").first().waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "While asleep [Image #1]");
+    assert.equal(await page.locator("#away-what").textContent(), "Pictures wait here · waiting for WSL");
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, () => /Not sent: WSL is out of reach\. Pictures go up only while WSL is live; send again when WSL is back, or remove them to queue the words now\./.test(document.querySelector("#chat")?.textContent || ""));
+    assert(!/compatible terminal/i.test(await page.locator("#chat").textContent()));
+    assert(await page.locator("#sending-row").isHidden());
+    assert(await letter.isHidden());
+    assert.equal(await page.locator("#prompt").inputValue(), "While asleep [Image #1]");
+    assert.equal(await page.locator(".composer-pics .note-pic").count(), 1);
+    await shot("picture-away-refused");
+    // Neighbour: removing the picture lets the plain words queue at the relay.
+    await page.getByRole("button", { name: "Remove Image #1" }).click();
+    assert.equal(await page.locator(".composer-pics").count(), 0);
+    assert.equal(await page.locator("#prompt").inputValue(), "While asleep");
+    assert.equal(await page.locator("#away-what").textContent(), "Queues when your terminal is back");
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await letter.waitFor({ state: "visible" });
+    await page.waitForTimeout(510);
+    await page.locator("#letter-back").click();
+    await letter.waitFor({ state: "hidden" });
+    await page.locator("#prompt").fill("");
+
+    // 3. Out of reach (relay down):
+    await page.evaluate(() => {
+      fixture.refuse = true;
+      fixture.relayDown = true;
+      for (const socket of fixture.sockets) socket.close();
+    });
+    await until(page, () => document.querySelector("#shell").dataset.link === "relay");
+    await page.locator("#prompt").fill("Relay down");
+    await page.locator("#attach").click();
+    await page.locator("#prompt-picture").setInputFiles({ name: "relay.png", mimeType: "image/png", buffer: png });
+    await page.locator(".composer-pics .note-pic").first().waitFor();
+    assert.equal(await page.locator("#away-what").textContent(), "Pictures wait here · waiting for WSL");
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, () => /Not sent: the relay is out of reach\. Pictures go up only while WSL is live; send again when WSL is back, or remove them to queue the words now\./.test(document.querySelector("#chat")?.textContent || ""));
+    assert(await page.locator("#sending-row").isHidden());
+    assert(await letter.isHidden());
+    assert.equal(await page.locator("#prompt").inputValue(), "Relay down [Image #1]");
+    await shot("picture-out-of-reach-refused");
+    // Neighbour: relay and terminal back, the held draft and picture send live.
+    const promptsBeforeRelay = await page.evaluate(() => fixture.prompts.length);
+    await page.evaluate(() => {
+      fixture.relayDown = false;
+      fixture.refuse = false;
+      dispatchEvent(new Event("online"));
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected");
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, (n) => fixture.prompts.length === n + 1, promptsBeforeRelay);
+    assert.equal((await page.evaluate(() => fixture.prompts.at(-1))).uploads?.length, 1);
+    await until(page, () => !document.querySelector(".composer-pics") && !document.querySelector("#prompt").value);
+
+    // 4. First-use away confirmation opened on one session, then reconnected
+    // live on a capable computer showing another session's pictured draft:
+    // invalidated cleanly, never misdiagnosed as needing a newer mesimon or U,
+    // and sends live on a fresh press.
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.session = "session-0-s2";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector(".composer-area")?.dataset.session === "session-0-s2");
+    await page.locator("#prompt").fill("On s2");
+    await page.locator("#attach").click();
+    await page.locator("#prompt-picture").setInputFiles({ name: "s2.png", mimeType: "image/png", buffer: png });
+    await page.locator(".composer-pics .note-pic").first().waitFor();
+    assert.equal(await page.locator("#prompt").inputValue(), "On s2 [Image #1]");
+
+    await page.evaluate(() => {
+      localStorage.removeItem("mesophon-away-explained");
+      fixture.tickets[0].agent.session = "session-0b";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector(".composer-area")?.dataset.session === "session-0b");
+    await away();
+    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await page.locator("#prompt").fill("Plain words on s1");
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await sheet.waitFor({ state: "visible" });
+    const depositsBeforeConfirm = await page.evaluate(() => fixture.deposits.length);
+
+    await page.evaluate(() => {
+      fixture.tickets[0].agent.session = "session-0-s2";
+      fixture.refuse = false;
+    });
+    await until(page, () => document.querySelector("#connection").textContent === "Connected" &&
+      document.querySelector(".composer-area")?.dataset.session === "session-0-s2");
+    await page.waitForTimeout(510);
+    await page.locator("#away-send").click();
+    await sheet.waitFor({ state: "hidden" });
+    await until(page, () => /Not sent: this ticket’s session changed\. Review your draft and send again\./.test(document.querySelector("#chat")?.textContent || ""));
+    assert(!/newer mesimon|press U/i.test(await page.locator("#chat").textContent()));
+    assert.equal(await page.evaluate(() => fixture.deposits.length), depositsBeforeConfirm);
+    assert.equal(await page.locator("#prompt").inputValue(), "On s2 [Image #1]");
+    assert.equal(await page.locator(".composer-pics .note-pic").count(), 1);
+    await shot("away-confirm-session-changed");
+    // Neighbour: fresh Send on live capable WSL uploads the picture and sends.
+    const promptsBeforeFresh = await page.evaluate(() => fixture.prompts.length);
+    await page.waitForTimeout(510);
+    await page.locator("#send").click();
+    await until(page, (n) => fixture.prompts.length === n + 1, promptsBeforeFresh);
+    assert.equal((await page.evaluate(() => fixture.prompts.at(-1))).uploads?.length, 1);
+    await until(page, () => !document.querySelector(".composer-pics") && !document.querySelector("#prompt").value);
+
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: words for an away terminal explained, sealed, taken back, kept, queued and given back`);
   } catch (error) {

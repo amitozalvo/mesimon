@@ -420,6 +420,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   const mask = maskedBy(entry);
   const draft = mask ? "" : entry?.draft || "";
   const shownPictures = draftPictures(entry);
+  const waitStatus = !starts ? store.attachmentWaitStatus(ticket, shownPictures) : "";
   const sendOff = !!mask || sending || reading || !!letter || (starts
     ? startOff
     : mails
@@ -466,12 +467,13 @@ function Composer({ store, ticket, entry, live, agentRow }) {
     store.emit();
   };
   const attaches = !!entry && !fieldOff && (pictures || !!agent || starts);
-  const tick = receiptTick(entry?.latest?.status);
+  const refused = !!entry?.delivery && entry.delivery === entry.refused;
+  const tick = refused ? null : receiptTick(entry?.latest?.status);
   // In the conversation a sent prompt is its ghost, then its own row
   // (T-626): no line says it was submitted. Nothing reads under the field
   // there (T-1312): a picture going up is a ring on its thumbnail, and the
   // rest is said in the conversation (`store.tell`).
-  const ghost = store.chatShown && !!sentPrompt(entry) && entry.latest === entry.receipt;
+  const ghost = !refused && store.chatShown && !!sentPrompt(entry) && entry.latest === entry.receipt;
   const chat = !!ticket && store.chatOnScreen(entry?.board, ticket.id);
   // The field over its bar (T-1208): the picture, the delivery and the tier
   // as small pills, the arrow at the bar's end. Why Steer is off is the
@@ -584,10 +586,10 @@ function Composer({ store, ticket, entry, live, agentRow }) {
         <div class="composer-bar">
           ${attaches && html`<button id="attach" type="button" class="attach-press" aria-label="Attach" aria-expanded=${String(!!attach)}
             aria-controls="attach-menu" onClick=${() => setAttach(attach ? "" : "menu")}><${Icon} name=${attach ? "x" : "plus"} size=${17} /></button>`}
-          ${mails
-            ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${letter
+          ${mails || waitStatus
+            ? html`<p id="away-what" class="start-what"><${Icon} name="moon" size=${13} /><span>${mails && letter
                 ? "One message waits for this ticket · take it back to change it."
-                : "Queues when your terminal is back"}</span></p>`
+                : waitStatus || "Queues when your terminal is back"}</span></p>`
             : starts
             ? null
             : html`<label class="chip-pick mode-pick"><span class="sr-only">Delivery</span>
@@ -595,12 +597,12 @@ function Composer({ store, ticket, entry, live, agentRow }) {
                 <option value="queue">Queue</option>
                 <option value="steer" disabled=${steerOff}>${steerOff ? `Steer · ${switching ? "after the restart" : "answer first"}` : "Steer"}</option>
               </select></label>`}
-          ${tiers.length > 0 && !mails && html`<label class="chip-pick tier-pick"><span class="sr-only">Agent tier</span>
+          ${tiers.length > 0 && !mails && !waitStatus && html`<label class="chip-pick tier-pick"><span class="sr-only">Agent tier</span>
             <select id="prompt-tier" value=${pick} onChange=${(e) => store.setPromptTier(e.currentTarget.value)}>
               ${!pick && html`<option value="">Default</option>`}
               ${tiers.map((t) => html`<option key=${t.id} value=${t.id}>${switching && t.id === pick ? `${t.name} · at the turn’s end` : t.name}</option>`)}
             </select></label>`}
-          ${!starts && !mails && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
+          ${!starts && !mails && !waitStatus && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
           ${hands && html`<${HandChip} store=${store} />`}
           ${!agentRow && html`<button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
             onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>`}

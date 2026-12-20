@@ -66923,3 +66923,57 @@ the retry. A single ticket-page span dropped it and drew `acceptw`, which
 separate substring checks missed. `owed_words` now joins the words with
 ` ∙ ` when `split` is false. The rendering test checks the complete page row
 and the two adjacent card rows at 80×24 and 120×30.
+## Phone pictures across a dropped socket, away host or older daemon (T-1980, 2026-12-20)
+
+A phone user on Windows/WSL saw two `"Pictures need a compatible terminal."` lines (16:07 and
+16:08) above `#sending-row` `"[Image #1] [Image #2]"` at `"Sending…"` with two pictures wearing
+upload rings in `.composer-pics` (`Idle`, `Queue`), and hit it again on retry.
+
+- **Cause.** T-1382 gated picking on `offersAskPictures` (`this.connection?.features?.includes("ask_pictures")`),
+  assuming `ready.features` survived a reconnect, and tested only `visibilitychange` on an open
+  socket. `Connection.stop()` (`web/mesophon/connection.js`) clears `this.features = []`. The
+  screenshot proves a possible sequence: two separate picker `change` returns arriving during
+  reconnect windows (`features === []`, each refusing with `"Pictures need a compatible
+  terminal."`), followed by a live two-picture pick caught while `sendPicturedPrompt` masked the
+  words into `#sending-row` `"Sending…"` with `.note-pic-going` rings on an in-flight or
+  unanswered `upload` request. The single frame cannot by itself establish a persistent upload
+  stall, Windows standby (though WSL lacks Remote Control keep-awake in `caffeine.rs`), or the
+  user's retry history. Also found: `offersAsk*`/`canAsk*` read `this.connection` (board lead)
+  instead of `promptConnection(ticket)` (`targetOf`); `onReady` read `this.connection.features`
+  rather than `this.base.features` (borrowing an awake peer lead's flags during primary reconnect
+  before snapshot); `Store.asking` was a single slot that stranded an earlier ticket's upload at
+  `"Sending…"` if a second upload began before disconnect; `confirmAway` checked only ticket ID
+  across session/draft/live changes; and `#delivery` drew a prior receipt's `✓✓` tick beside a
+  refusal.
+- **Refuted.** An un-restarted pre-T-853 (`< v0.1.0-beta.8`) daemon as sole explanation of the
+  screenshot (`detail.js` hides `#prompt-camera`/`#prompt-picture` and `pastePictures` while
+  `!offersAskPictures`, whereas the screenshot also holds two pictures in `.composer-pics`). A
+  regression in `3a49620c..a54c0277` (T-1939 / T-1970): `guardPresses` excludes
+  `<input type="file">` from `CONTROLS` and `#attach` matches `VIEW` (`[aria-expanded]`).
+  Picture placeholders mailed to the relay (`mailPrompt` already refused when
+  `entry.pictures.length > 0`). WSL altering `Reply::Ready.features` or `attachments.rs`.
+  Caching or persisting per-computer `Ready` flags (two cold-review rounds): copying a peer's
+  `Ready` onto `this.active` enabled away-mail to a sleeping holder that never advertised mail
+  and flipped attachment offers across a holder-only drop; persisting per-peer `Ready` flags in
+  `peers:<board>` or in-memory maps revived disclaimed mail flags across reload (`mergePeerRecords`
+  tie-break or negative `Ready` before snapshot) and across Forget + re-pair after an empty peer
+  roster.
+- **Changed (relay-only).** Narrow design with zero cached or persisted capability flags
+  (`KEPT_FEATURES` unchanged, no per-computer `Ready` map, mail and mailbox routing gates
+  unchanged from `main`, with `onReady` reading `this.base.features`). A pick is never refused on
+  unknown or non-live capability: `offersAskPictures`, `offersAskFiles` and `offersNotePictures`
+  stay open whenever the target isn't live, `addPromptPictures`/`addPromptFiles`/`addPictures`
+  keep every pick in the draft, and `#away-what` shows `attachmentWaitStatus`
+  (`"<Pictures|Files|Attachments> wait here · waiting for <computer>"`). Capability is checked
+  only at Send against the live target's own current `conn.features` (`promptConnection(ticket)`):
+  `attachmentRefusal` gives `"update mesimon on <computer>, or press U"` advice only when the live
+  target genuinely lacks the required feature (prompts, `saveNote`/`sendNote`, and `sendTicket`),
+  and keeps words and pictures together in the box with the real connection or holder cause
+  otherwise, without wearing a prior receipt's delivery tick. First-use `awayAsk` confirmations
+  record `{ board, ticket, session, draft }` and ask for a fresh Send on session, draft or
+  live-state changes, and `Store.askings` is a `Set` so disconnect, peer loss, board switch,
+  revocation and Forget settle every in-flight upload on the affected connection.
+- **Checks.** `node --test state.test.js assets.test.js` (`481/481`, all 6 T-1980 cases verified
+  failing on `main`); `MESOPHON_UX_FLOW=mail-prompt,cluster,tier,notes,ticket,forget,chat` on
+  Chromium and WebKit across phone and desktop (`28/28` + `4/4` `tier` refresh, fixture audit
+  clean). Walk frames in `review-artifacts/T-1980/` and the ticket's Walk note.

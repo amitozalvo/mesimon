@@ -11016,3 +11016,548 @@ test("Phone Inbox sentence heading and hand kind labels cover 0, 1, several, >12
     { text: "Setup change", many: false },
   );
 });
+
+// ---- T-1980: narrow attachment design (no cached capability flags) ----------
+
+function mockImageDecode(t) {
+  t.after(() => {
+    delete globalThis.createImageBitmap;
+    delete globalThis.OffscreenCanvas;
+  });
+  globalThis.createImageBitmap = async () => ({ width: 2, height: 2, close() {} });
+  globalThis.OffscreenCanvas = class {
+    getContext() { return { drawImage() {} }; }
+    async convertToBlob() { return { arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer }; }
+  };
+}
+
+const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("T-1980 (1): picks during reconnect, away or offline stay in the draft with a computer-named wait status and send once live", async (t) => {
+  mockImageDecode(t);
+  const { store, base, e, mail } = liveBox(t);
+  base.features.push("mailbox");
+  base.answersUploads = true;
+  store.onReady(store.active);
+  store.onReply(boardOf([card("u1", working("s1"))], { host_name: "WSL" }));
+
+  // KEPT_FEATURES is unchanged: no askPictures, askFiles or notePictures cached on the pairing.
+  assert.equal("askPictures" in store.active, false);
+  assert.equal("askFiles" in store.active, false);
+  assert.equal("notePictures" in store.active, false);
+
+  // Real Connection.stop() clears features = [] on socket drop while the OS
+  // camera or photo picker is open. Capability is unknown while not live, so
+  // picks are never refused.
+  base.online = false;
+  base.features = [];
+  store.onLost();
+  store.phase = "reconnecting";
+  assert.equal(store.link, "connecting");
+  assert.equal(store.offersAskPictures, true);
+  assert.equal(store.offersAskFiles, true);
+  assert.equal(store.offersNotePictures, true);
+
+  e.draft = "See";
+  await store.addPromptPictures([{ name: "shot.png" }]);
+  await store.addPromptFiles([{ name: "diag.txt", size: 2, arrayBuffer: async () => new Uint8Array([1, 2]).buffer }]);
+  assert.equal(e.draft, "See [Image #1] [diag.txt]");
+  assert.equal(e.pictures.length, 2);
+  assert.equal(e.delivery, "");
+  assert.equal(store.attachmentWaitStatus(), "Attachments wait here · waiting for WSL");
+
+  // Pressing Send while connecting holds words and attachments together in the
+  // box, deposits nothing, and never enters uploadingPrompt ("Sending…").
+  store.submitPrompt();
+  assert.equal(
+    e.delivery,
+    "Not sent: still connecting to WSL. Attachments go up only while WSL is live; send again once it connects, or remove them to queue the words now.",
+  );
+  assert.equal(e.uploadingPrompt, undefined);
+  assert.equal(e.sending, "");
+  assert.equal(e.draft, "See [Image #1] [diag.txt]");
+  assert.equal(e.pictures.length, 2);
+  assert.deepEqual(mail.filter((f) => f.kind === "deposit"), []);
+
+  // Asleep, relay out of reach, and browser offline each name their real cause.
+  store.down = true;
+  base.sure = true;
+  base.relayReached = true;
+  e.sendUntil = undefined;
+  store.submitPrompt();
+  assert.equal(
+    e.delivery,
+    "Not sent: WSL is out of reach. Attachments go up only while WSL is live; send again when WSL is back, or remove them to queue the words now.",
+  );
+  base.relayReached = false;
+  e.sendUntil = undefined;
+  store.submitPrompt();
+  assert.match(e.delivery, /^Not sent: the relay is out of reach\. Attachments go up only while WSL is live;/);
+  store.online = false;
+  e.sendUntil = undefined;
+  store.submitPrompt();
+  assert.match(e.delivery, /^Not sent: you’re offline\. Attachments go up only while WSL is live;/);
+
+  // Once WSL reconnects live with ask_pictures and ask_files, the held draft uploads and sends.
+  store.online = true;
+  store.down = false;
+  base.online = true;
+  base.features = ["start", "keys", "transcript", "preview", "notes", "pictures", "ask_pictures", "ask_files", "mailbox", "mail_prompts"];
+  store.onReady(store.active);
+  store.onReply(boardOf([card("u1", working("s1"))], { host_name: "WSL" }));
+  assert.equal(store.attachmentWaitStatus(), "");
+  e.sendUntil = undefined;
+  store.submitPrompt();
+  await flushMicrotasks();
+  const sent = base.sent.find((r) => r.op === "prompt");
+  assert.equal(sent?.uploads?.length, 2);
+  assert.match(sent?.text || "", /^See \[Image #1\]\(mesimon-attachment:[^)]+\) \[diag\.txt\]\(mesimon-attachment:[^)]+\)$/);
+});
+
+test("T-1980 (2): a holder-only drop or unreachable holder keeps picked pictures and files with a computer-named wait status", async (t) => {
+  mockImageDecode(t);
+  // MacBook stays live WITHOUT ask_pictures, ask_files or mail_prompts.
+  // Studio holds u2 and drops before the picker returns.
+  const { store, base, b, entry, mail } = twoAwake(t, { mailPrompts: false });
+  entry.collects = false;
+  base.features = ["start", "keys", "transcript", "preview", "notes"];
+  store.onReady(entry);
+  b.features = ["start", "keys", "transcript", "preview", "notes", "ask_pictures", "ask_files"];
+  b.answersUploads = true;
+  store.onPeerReady(HEX("c"));
+  store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+
+  store.board.selected = "u2";
+  store.sync();
+  assert.equal(store.offersAskPictures, true);
+  assert.equal(store.offersAskFiles, true);
+
+  // Drop only Studio while MacBook stays live without ask flags.
+  b.online = false;
+  b.features = [];
+  store.onPeerLost(HEX("c"));
+  assert.equal(store.live, true, "MacBook keeps the board live");
+  assert.equal(store.hostLive(store.board.current), false, "Studio is asleep");
+  assert.equal(store.offersAskPictures, true);
+  assert.equal(store.offersAskFiles, true);
+
+  await store.addPromptPictures([{ name: "shot.png" }]);
+  await store.addPromptFiles([{ name: "log.txt", size: 3, arrayBuffer: async () => new Uint8Array([7, 8, 9]).buffer }]);
+  assert.equal(store.entry.draft.trim(), "[Image #1] [log.txt]");
+  assert.equal(store.entry.pictures.length, 2);
+  assert.equal(store.entry.delivery, "");
+  assert.equal(store.attachmentWaitStatus(), "Attachments wait here · waiting for Studio");
+
+  // Pressing Send while Studio sleeps holds words and attachments in the box, naming Studio · Asleep.
+  store.submitPrompt();
+  assert.equal(
+    store.entry.delivery,
+    "Not sent: Studio · Asleep. Attachments go up only while it is live; send again when Studio is back.",
+  );
+  assert.equal(store.entry.draft.trim(), "[Image #1] [log.txt]");
+  assert.equal(store.entry.pictures.length, 2);
+  assert.deepEqual(mail.filter((f) => f.kind === "deposit"), []);
+  assert.equal(base.sent.filter((r) => r.op === "upload" || r.op === "prompt").length, 0);
+
+  // Holder out of reach (Mini · Out of reach / NOWHERE) also keeps the pick and names Mini.
+  store.onReply(boardOf([card("u1", working("s1"), takenOver(HEX("d"))), card("u3", working("s3")), card("new", null)], {
+    team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio, mini],
+  }));
+  store.board.selected = "u1";
+  store.sync();
+  await store.addPromptPictures([{ name: "mini.png" }]);
+  assert.equal(store.entry.pictures.length, 1);
+  assert.equal(store.attachmentWaitStatus(), "Pictures wait here · waiting for Mini");
+  store.submitPrompt();
+  assert.equal(
+    store.entry.delivery,
+    "Not sent: Mini · Out of reach. Pictures go up only while it is live; send again once this page can reach it.",
+  );
+  assert.equal(store.entry.pictures.length, 1);
+});
+
+test("T-1980 (3): a live capable computer sends pictures to the ticket's own holder, plus plain-mail neighbour after removing a picture", async (t) => {
+  mockImageDecode(t);
+  // Live capable peer Studio sends pictures even while lead MacBook lacks ask_pictures.
+  const { store, base, b, entry, reply } = twoAwake(t, { mailPrompts: true });
+  base.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts"];
+  store.onReady(entry);
+  b.features = ["start", "keys", "transcript", "preview", "ask_pictures", "ask_files"];
+  b.answersUploads = true;
+  store.onPeerReady(HEX("c"));
+  store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+
+  store.board.selected = "u2";
+  store.sync();
+  assert.equal(store.canAskPictures, true);
+  assert.equal(store.canAskFiles, true);
+  store.entry.draft = "Live to Studio";
+  await store.addPromptPictures([{ name: "live.png" }]);
+  store.submitPrompt();
+  await flushMicrotasks();
+  const studioSent = b.sent.find((r) => r.op === "prompt");
+  assert.equal(studioSent?.uploads?.length, 1);
+  assert.match(studioSent?.text || "", /^Live to Studio \[Image #1\]\(mesimon-attachment:/);
+  assert.equal(base.sent.filter((r) => r.op === "upload" || r.op === "prompt").length, 0);
+  store.sessions.reply(store.entry, { result: "delivery", status: "submitted" });
+  assert.equal(store.entry.draft, "");
+  assert.equal(store.entry.pictures.length, 0);
+
+  // Neighbour 1: single live capable computer sends pictures and clears the draft on receipt.
+  const single = liveBox(t);
+  single.base.answersUploads = true;
+  single.e.draft = "Single live";
+  await single.store.addPromptPictures([{ name: "one.png" }]);
+  single.store.submitPrompt();
+  await flushMicrotasks();
+  assert.equal(single.base.sent.find((r) => r.op === "prompt")?.uploads?.length, 1);
+  single.reply("submitted");
+  assert.equal(single.e.draft, "");
+  assert.equal(single.e.pictures.length, 0);
+
+  // Neighbour 2: while away with mail_prompts, removing the picture queues plain words to the relay.
+  single.base.online = false;
+  single.base.features = [];
+  single.store.onLost();
+  single.e.draft = "Queue plain";
+  await single.store.addPromptPictures([{ name: "away.png" }]);
+  single.e.sendUntil = undefined;
+  single.store.submitPrompt();
+  assert.equal(single.mail.filter((f) => f.kind === "deposit").length, 0);
+  single.store.removePromptPicture(1);
+  assert.equal(single.e.draft, "Queue plain");
+  single.e.sendUntil = undefined;
+  single.store.submitPrompt();
+  assert.equal(single.mail.filter((f) => f.kind === "deposit").length, 1);
+});
+
+test("T-1980 (4): a live computer lacking the feature gets update/U advice with words and pictures kept, siblings align, and first-use away confirmations never misdiagnose a capable live host", async (t) => {
+  mockImageDecode(t);
+  const { store, base, e, mail } = liveBox(t);
+  let explained = null;
+  globalThis.localStorage = {
+    getItem: (k) => (k === "mesophon-away-explained" ? explained : null),
+    setItem: (k, v) => { if (k === "mesophon-away-explained") explained = v; },
+    removeItem: () => {},
+  };
+  base.answersUploads = true;
+
+  // Live WSL WITHOUT ask_pictures: a held picture in the draft refuses Send
+  // with update/U advice naming WSL (never "compatible terminal online"), and
+  // keeps words and picture together in the box.
+  base.online = true;
+  base.features = ["start", "keys", "transcript", "preview", "create", "notes", "mailbox", "mail_prompts"];
+  store.onReady(store.active);
+  store.onReply(boardOf([card("u1", working("s1"))], { host_name: "WSL" }));
+  assert.equal(store.live, true);
+  assert.equal(store.offersAskPictures, false, "live host without ask_pictures hides picker in menu");
+  assert.equal(store.canAskPictures, false);
+  e.pictures = [{ n: 1, bytes: new Uint8Array([1, 2, 3, 4]) }];
+  e.draft = "Check screenshot [Image #1]";
+  e.sendUntil = undefined;
+  store.submitPrompt();
+  assert.equal(
+    e.delivery,
+    "Not sent: pictures need a newer mesimon on WSL. Update mesimon there, or press U on its board if you already updated, then send again.",
+  );
+  assert.equal(e.draft, "Check screenshot [Image #1]");
+  assert.equal(e.pictures.length, 1);
+  assert.equal(base.sent.filter((r) => r.op === "upload" || r.op === "prompt").length, 0);
+  assert.deepEqual(mail.filter((f) => f.kind === "deposit"), []);
+
+  // Also verify picking while reconnecting followed by live older-host Send.
+  e.pictures = [];
+  e.draft = "Second screenshot";
+  base.online = false;
+  base.features = [];
+  store.onLost();
+  await store.addPromptPictures([{ name: "old.png" }]);
+  assert.equal(e.draft, "Second screenshot [Image #1]");
+  base.online = true;
+  base.features = ["start", "keys", "transcript", "preview", "create", "notes", "mailbox", "mail_prompts"];
+  store.onReady(store.active);
+  store.onReply(boardOf([card("u1", working("s1"))], { host_name: "WSL" }));
+  e.sendUntil = undefined;
+  store.submitPrompt();
+  assert.match(e.delivery, /pictures need a newer mesimon on WSL/);
+  assert.equal(e.draft, "Second screenshot [Image #1]");
+  assert.equal(e.pictures.length, 1);
+
+  // Sibling 1: note picture saved when live with "notes" but without "pictures".
+  store.editNote("u1", undefined);
+  store.noteDraft.text = "Note";
+  await store.addPictures([{ name: "note.png" }]);
+  assert.equal(store.noteDraft.text, "Note [Image #1]");
+  store.saveNote();
+  assert.equal(
+    store.noteDraft.error,
+    "Not saved: pictures need a newer mesimon on WSL. Update mesimon there, or press U on its board if you already updated, then save again.",
+  );
+  assert.equal(store.noteDraft.pictures.length, 1);
+  base.features.push("pictures");
+  store.saveNote();
+  await flushMicrotasks();
+  assert.equal(base.sent.some((r) => r.op === "write_note" && r.uploads?.length === 1), true);
+
+  // Sibling 2: new-ticket picture sent when live with "create" but without "filed_pictures".
+  store.openComposer();
+  const ticketDraft = store.draft();
+  ticketDraft.title = "Pictured bug";
+  ticketDraft.description = "See [Image #1]";
+  ticketDraft.pictures = [{ n: 1, bytes: new Uint8Array([6, 7]) }];
+  store.sendTicket();
+  assert.equal(
+    ticketDraft.error,
+    "Not sent: pictures need a newer mesimon on WSL. Update mesimon there, or press U on its board if you already updated, then send again.",
+  );
+  assert.equal(ticketDraft.pictures.length, 1);
+  base.features.push("filed_pictures");
+  store.sendTicket();
+  await flushMicrotasks();
+  assert.equal(base.sent.some((r) => r.op === "create" && r.uploads?.length === 1), true);
+
+  // First-use away confirmation opened on s1 while away, then WSL reconnects
+  // live WITH ask_pictures showing s2's pictured draft: invalidated cleanly,
+  // zero deposits, never blames WSL as needing an update or U.
+  base.features.push("ask_pictures", "ask_files");
+  store.onReady(store.active);
+  store.onReply(boardOf([card("u1", working("s2"))], { host_name: "WSL" }));
+  store.sync();
+  const s2Entry = store.entry;
+  s2Entry.pictures = [{ n: 1, bytes: new Uint8Array([1, 2, 3]) }];
+  s2Entry.draft = "Look [Image #1]";
+
+  store.onReply(boardOf([card("u1", working("s1"))], { host_name: "WSL" }));
+  store.sync();
+  base.online = false;
+  base.features = [];
+  store.onLost();
+  store.entry.pictures = [];
+  store.entry.draft = "Plain words while away";
+  store.entry.sendUntil = undefined;
+  store.submitPrompt();
+  assert.equal(store.awayAsk?.session, "s1");
+
+  base.online = true;
+  base.features = ["start", "keys", "transcript", "preview", "create", "notes", "pictures", "ask_pictures", "ask_files", "mailbox", "mail_prompts", "filed_pictures"];
+  store.onReady(store.active);
+  store.onReply(boardOf([card("u1", working("s2"))], { host_name: "WSL" }));
+  store.sync();
+  store.confirmAway();
+  assert.equal(s2Entry.delivery, "Not sent: this ticket’s session changed. Review your draft and send again.");
+  assert(!/newer mesimon|press U/i.test(s2Entry.delivery));
+  assert.deepEqual(mail.filter((f) => f.kind === "deposit"), []);
+  assert.equal(s2Entry.draft, "Look [Image #1]");
+  assert.equal(s2Entry.pictures.length, 1);
+});
+
+test("T-1980 (5): Astra's round-2 sequences hold — reload after a changed peer Ready and Forget then re-pair deposit nothing and keep the draft", async (t) => {
+  // Sequence 5a (Astra round-2 blocker 1): real attachMergedPeerStorage + mergePeerRecords.
+  // MacBook has no mail; Studio advertises mailbox, mail_prompts and both ask flags
+  // and returns u2/s2, then reconnects with those flags absent and drops after Ready
+  // before its next snapshot. Reload asleep and submit "hi" on u2.
+  const ctx = clusterStore(t, { mailPrompts: false });
+  ctx.entry.collects = false;
+  ctx.entry.mailPrompts = false;
+  const disk = attachMergedPeerStorage(ctx);
+
+  ctx.base.features = ["start", "keys", "transcript", "preview"];
+  ctx.store.onReady(ctx.entry);
+  ctx.store.onReply(boardOf([card("u1", working("s1")), card("new", null)],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+
+  const b = ctx.peers.get(HEX("c"));
+  b.online = true;
+  b.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts", "ask_pictures", "ask_files"];
+  ctx.store.onPeerReady(HEX("c"));
+  ctx.store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+  await flushMicrotasks();
+
+  // Studio reconnects WITHOUT mail or ask flags, then drops before snapshot.
+  b.online = false;
+  b.features = [];
+  ctx.store.onPeerLost(HEX("c"));
+  b.online = true;
+  b.features = ["start", "keys", "transcript", "preview"];
+  ctx.store.onPeerReady(HEX("c"));
+  b.online = false;
+  b.features = [];
+  ctx.store.onPeerLost(HEX("c"));
+  await flushMicrotasks();
+
+  // Also verify MacBook reconnecting while Studio is lead never copies Studio's mail flags onto MacBook.
+  b.online = true;
+  b.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts"];
+  ctx.store.onPeerReady(HEX("c"));
+  ctx.store.onReply(boardOf([card("new", null), card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+  ctx.base.online = false;
+  ctx.base.features = [];
+  ctx.store.onBaseLost();
+  assert.equal(ctx.store.connection, b);
+  ctx.base.online = true;
+  ctx.base.features = ["start", "keys", "transcript", "preview"];
+  ctx.store.onReady(ctx.entry);
+  assert.equal(ctx.entry.collects, false);
+  assert.equal(ctx.entry.mailPrompts, false);
+
+  // Reload into a fresh Store with both computers asleep, reading merged peer storage.
+  const reloaded = clusterStore(t, {
+    mailPrompts: false,
+    awake: false,
+    open: false,
+    kept: disk.readDiskPeers(),
+  });
+  reloaded.entry.collects = false;
+  reloaded.entry.mailPrompts = false;
+  t.mock.method(reloaded.store, "detail", () => {});
+  attachMergedPeerStorage(reloaded, disk.readDiskPeers(), disk.readDiskBoard());
+  reloaded.store.openBoard(reloaded.entry);
+  await flushMicrotasks();
+  await flushMicrotasks();
+
+  const u2Reloaded = reloaded.store.board.tickets.find((x) => x.id === "u2");
+  assert.equal(u2Reloaded?.agent?.session, "s2");
+  reloaded.store.board.selected = "u2";
+  reloaded.store.sync();
+  assert.equal(reloaded.store.mailsPrompt(u2Reloaded), false);
+  reloaded.store.entry.draft = "hi";
+  reloaded.store.submitPrompt();
+  assert.deepEqual(reloaded.mail.filter((f) => f.kind === "deposit"), []);
+  assert.equal(reloaded.store.entry.draft, "hi");
+
+  // Sequence 5b (Astra round-2 blocker 2): MacBook lacks mail and ask flags;
+  // Studio advertises all four and goes asleep; MacBook returns an authoritative
+  // empty peer_hosts list; Forget the board, then pair MacBook again in the same
+  // page and rediscover Studio under the same control-board ID with a new grant
+  // and shelf before any new Studio Ready.
+  const samePage = clusterStore(t, { mailPrompts: false });
+  samePage.entry.collects = false;
+  samePage.entry.mailPrompts = false;
+  samePage.base.features = ["start", "keys", "transcript", "preview"];
+  samePage.store.onReady(samePage.entry);
+  samePage.store.onReply(boardOf([card("u1", working("s1"))],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
+  const sb = samePage.peers.get(HEX("c"));
+  sb.online = true;
+  sb.features = ["start", "keys", "transcript", "preview", "mailbox", "mail_prompts", "ask_pictures", "ask_files"];
+  samePage.store.onPeerReady(HEX("c"));
+  samePage.store.onReply(boardOf([card("u2", working("s2"))], { host_device: HEX("b"), host_name: "Studio" }),
+    undefined, undefined, HEX("c"));
+  sb.online = false;
+  sb.features = [];
+  samePage.store.onPeerLost(HEX("c"));
+
+  // Authoritative empty peer list from MacBook, then Forget.
+  samePage.store.onReply(boardOf([card("u1", working("s1"))],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [] }));
+  samePage.store.Browser = class {
+    seed() { return "fresh-seed"; }
+    free() {}
+    shelf(_pin, item) { return item; }
+    mail(_pin, body) { return JSON.stringify({ id: "env-unexpected", pin: JSON.parse(_pin), body: JSON.parse(body) }); }
+  };
+  await samePage.store.forget();
+
+  // Pair MacBook again in the same Store without mail or ask flags.
+  const repaired = { pin: { board: "ctl-a", relay: "wss://relay", grant: "grant-2" }, title: "Repo", collects: false, mailPrompts: false };
+  samePage.store.identity.boards.push(repaired);
+  samePage.store.crypto = new samePage.store.Browser();
+  samePage.base.online = true;
+  samePage.base.features = ["start", "keys", "transcript", "preview"];
+  samePage.store.onReady(repaired);
+  const studioNewGrant = { ...studio, grant: HEX("8") };
+  samePage.store.onReply(boardOf([card("u1", working("s1"))],
+    { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studioNewGrant] }));
+  samePage.base.online = false;
+  samePage.base.features = [];
+  samePage.store.onLost();
+
+  // Before any new Studio Ready, bring in Studio's shelf with a new session on u2.
+  samePage.store.onShelf(shelfOf(Date.now() + 1000, [card("u2", working("s2-new"), takenOver(HEX("b"), 3000))],
+    { host_device: HEX("b"), host_name: "Studio" }), HEX("c"));
+  const u2Repaired = samePage.store.board.tickets.find((x) => x.id === "u2");
+  assert.equal(u2Repaired?.agent?.session, "s2-new");
+  samePage.store.board.selected = "u2";
+  samePage.store.sync();
+  assert.equal(samePage.store.mailsPrompt(u2Repaired), false);
+  samePage.mail.length = 0;
+  samePage.store.entry.draft = "for new grant";
+  samePage.store.submitPrompt();
+  assert.deepEqual(samePage.mail.filter((f) => f.kind === "deposit"), []);
+  assert.equal(samePage.store.entry.draft, "for new grant");
+});
+
+test("T-1980 (6): two uploads in flight settle cleanly on disconnect without stranding an earlier ticket at Sending…, and peer loss isolates its own uploads", async (t) => {
+  // Two pictured sends on u1 and u2 before either upload answers, then one disconnect.
+  const { store, base } = liveBox(t);
+  base.answersUploads = false;
+  store.onReply(boardOf([card("u1", working("s1")), card("u2", working("s2"))]));
+
+  store.board.selected = "u1";
+  store.sync();
+  const e1 = store.entry;
+  e1.pictures = [{ n: 1, bytes: new Uint8Array([1, 2]) }];
+  e1.draft = "First [Image #1]";
+  const p1 = store.sendPicturedPrompt(e1, e1.pictures, false);
+  assert.deepEqual(e1.uploadingPrompt, { text: "First [Image #1]" });
+  assert.equal(e1.pictures[0].up, 0);
+
+  store.board.selected = "u2";
+  store.sync();
+  const e2 = store.entry;
+  e2.pictures = [{ n: 1, bytes: new Uint8Array([3, 4]) }];
+  e2.draft = "Second [Image #1]";
+  const p2 = store.sendPicturedPrompt(e2, e2.pictures, false);
+  assert.deepEqual(e2.uploadingPrompt, { text: "Second [Image #1]" });
+  assert.equal(e2.pictures[0].up, 0);
+
+  // One disconnect settles both in-flight uploads, unmasks both, clears rings, and keeps both drafts.
+  base.online = false;
+  store.onLost();
+  await flushMicrotasks();
+  assert.equal(e1.uploadingPrompt, undefined, "first ticket unmasked on disconnect");
+  assert.equal(e2.uploadingPrompt, undefined, "second ticket unmasked on disconnect");
+  await Promise.all([p1, p2]);
+  assert.equal(store.askings.size, 0);
+  assert.equal(store.asking, undefined);
+  assert.equal(e1.uploadingPrompt, undefined);
+  assert.equal(e2.uploadingPrompt, undefined);
+  assert.equal(e1.sending, "");
+  assert.equal(e2.sending, "");
+  assert.equal(e1.pictures[0].up, undefined);
+  assert.equal(e2.pictures[0].up, undefined);
+  assert.equal(e1.draft, "First [Image #1]");
+  assert.equal(e2.draft, "Second [Image #1]");
+  assert.equal(e1.pictures.length, 1);
+  assert.equal(e2.pictures.length, 1);
+
+  // Two pending asks per computer: losing MacBook rejects only MacBook's two; Studio's two complete on reply.
+  const multi = twoAwake(t);
+  multi.base.answersUploads = false;
+  multi.b.answersUploads = false;
+  const macLost = [];
+  const studioDone = [];
+  multi.store.ask({ op: "upload" }, multi.base).catch((err) => macLost.push(err.message));
+  multi.store.ask({ op: "upload" }, multi.base).catch((err) => macLost.push(err.message));
+  multi.store.ask({ op: "upload" }, multi.b).then((r) => studioDone.push(r.upload));
+  multi.store.ask({ op: "upload" }, multi.b).then((r) => studioDone.push(r.upload));
+  assert.equal(multi.store.askings.size, 4);
+
+  multi.base.online = false;
+  multi.store.onBaseLost();
+  await flushMicrotasks();
+  assert.deepEqual(macLost, ["the connection dropped", "the connection dropped"]);
+  assert.equal(multi.store.askings.size, 2);
+
+  for (const [id, pending] of [...multi.b.pending.entries()]) {
+    multi.b.pending.delete(id);
+    multi.store.onReply({ result: "uploaded", upload: `up-${id}` }, pending, id, HEX("c"));
+  }
+  await flushMicrotasks();
+  assert.equal(studioDone.length, 2);
+  assert.equal(multi.store.askings.size, 0);
+});
