@@ -8,7 +8,7 @@
 
   PREVIEW
 
- ▎ ! claude raised a hand  >1y ∙ applied 6 of 7                 u undo settings
+ ▎ ! claude raised a hand  >1y ∙ applied 6 of 7     u undo settings ∙ X dismiss
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ╰─▸ You approved it  >1y

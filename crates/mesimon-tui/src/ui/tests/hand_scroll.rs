@@ -4,7 +4,7 @@ use crate::mouse::{Hit, Target};
 use ratatui::crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
 
 fn no_lower(app: &App, buf: &Buffer) {
-    assert!(!lines_of(buf).join("\n").contains("X lower"));
+    assert!(!lines_of(buf).join("\n").contains("X dismiss"));
     let hits = app.hits.borrow();
     assert!(!buf.area.positions().any(|p| matches!(hits.at(p.x, p.y),
         Hit::Spot(s) if s.target == Target::Key(mesimon_core::keymap::Key::Char('X')))));
@@ -130,7 +130,8 @@ fn scrolling_a_retained_row_reads_its_asker_and_keeps_the_closure() {
     let mut app = proof_reader("h3");
     let size = (120, 30);
     cells(&app, size.0, size.1);
-    key(&mut app, KeyCode::Char('X'));
+    // Lowered elsewhere, its row kept (`X` takes it away, T-1962).
+    app.lower_elsewhere(ulid_n(5), "h3");
     let closed = cells(&app, size.0, size.1);
     let rows = preview(&closed);
     assert!(rows.join("\n").contains("lowered by you"));

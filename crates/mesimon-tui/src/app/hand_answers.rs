@@ -425,6 +425,25 @@ impl App {
         self.hand_rule(ticket, h).lower_refusal(rule::Caller::Board).is_none()
     }
 
+    /// Whether `X` acts on the page's selected hand `h` (T-1962): what the
+    /// footer's `hand_hints` offers, before the frame shows it, so the
+    /// hand's own head can say so.
+    pub(crate) fn x_dismisses(&self, ticket: Ulid, h: &OpenHand) -> bool {
+        if self.selected_hand(ticket) != Some(h.id.as_str()) {
+            return false;
+        }
+        if !mesimon_core::person_hand::is_change(h) {
+            return self.can_lower_hand(ticket, h);
+        }
+        if self.proposal_elsewhere(&h.id) {
+            return false;
+        }
+        if h.dismissible_proposal() {
+            return self.proposal_body(ticket, &h.id).is_some();
+        }
+        super::proposals::live(h) && self.can_lower_hand(ticket, h)
+    }
+
     /// The person's question back went to a conversation the crown has
     /// since left, so only a new question restarts the exchange.
     fn asks_again(&self, h: &OpenHand) -> bool {

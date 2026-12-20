@@ -7,7 +7,7 @@
    ! claude raised a hand  >1y                                                             ! Keep the accent?
    Keep the accent?                                                                        ! Which width?
                                                                                            ! Ship the change?
- › ! claude raised a hand  >1y  X lower
+ › ! claude raised a hand  >1y  X dismiss
    Which width?                                                                            SESSIONS                  2
 
    ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
@@ -17,4 +17,4 @@
 
 
 
- X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                     esc board ∙ ? keys
+ X dismiss hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                   esc board ∙ ? keys

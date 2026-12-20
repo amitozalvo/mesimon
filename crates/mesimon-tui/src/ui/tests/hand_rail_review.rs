@@ -55,7 +55,7 @@ fn expanded_csv_at_80x24_shows_and_lowers_the_selected_hand() {
         selected.join("\n")
     );
     let marked = marked_rail_reason(&shown);
-    let offered = selected.last().unwrap().contains("X lower hand");
+    let offered = selected.last().unwrap().contains("X dismiss hand");
     key(&mut app, KeyCode::Char('X'));
     assert_eq!(
         (
@@ -163,7 +163,7 @@ fn scrolling_a_dismissed_askers_history_never_targets_the_neighbor() {
     assert!(reading.contains("Width sample") && !reading.contains("Accent sample"), "{reading}");
     assert_eq!(app.preview.view.get().offset, before.offset + before.page / 4);
     assert!(!matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id != uuid_n(52)));
-    assert!(!render(&app, 120, 30).join("\n").contains("X lower"));
+    assert!(!render(&app, 120, 30).join("\n").contains("X dismiss"));
     key(&mut app, KeyCode::Char('X'));
     key(&mut app, KeyCode::Char('x'));
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);
@@ -201,7 +201,9 @@ fn revisiting_the_dim_hand_restores_its_paged_location_and_cannot_close_it_twice
     };
     let reading = samples(&wide_preview(&app, 30));
     assert!(!reading.is_empty() && reading != samples(&landed));
-    key(&mut app, KeyCode::Char('X'));
+    // Lowered elsewhere, the row stays dim for the visit (`X` here would
+    // take it away, T-1962).
+    app.lower_elsewhere(ulid_n(5), "h2");
     assert_eq!(samples(&wide_preview(&app, 30)), reading);
     key(&mut app, KeyCode::Char('X'));
     key(&mut app, KeyCode::Up);

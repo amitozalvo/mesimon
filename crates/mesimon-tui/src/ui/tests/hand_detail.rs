@@ -494,12 +494,12 @@ fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
     assert!(!p.app.status.contains("hidden-proof"), "{}", p.app.status);
 }
 
-/// Blocker 6: a lowered row the board no longer keeps a record of still
-/// reads on `tab`: the reader opens on the words the row holds.
+/// Blocker 6: a row lowered elsewhere that the board no longer keeps a
+/// record of still reads on `tab`: the reader opens on the words the row
+/// holds. (`X` takes its own row away, T-1962.)
 #[test]
 fn a_kept_row_with_no_record_reads_its_words() {
     let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
-    p.press(KeyCode::Char('X'));
     p.refresh(snapshot(vec![]));
     assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("paper"), "the row stays");
     p.press(KeyCode::Tab);

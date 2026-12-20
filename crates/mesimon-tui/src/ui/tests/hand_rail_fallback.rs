@@ -97,8 +97,7 @@ fn the_selected_question_books_no_animation_wake_with_motion_off() {
 
 /// The rail's selected hand row (the person, accepting phase 1): marked by
 /// the row's highlight alone, as a session's or a note's is. It keeps its
-/// own `!` while open and `¡` once lowered, never a `›`, and `X` lowers the
-/// id the highlighted row names.
+/// own `!` while open and `¡` once lowered elsewhere, never a `›`.
 #[test]
 fn the_selected_hand_row_wears_the_highlight_and_its_own_mark_only() {
     for (w, h) in SIZES {
@@ -116,7 +115,7 @@ fn the_selected_hand_row_wears_the_highlight_and_its_own_mark_only() {
             assert!(!rail.contains('›'), "{state}: {rail}");
             assert_eq!(Some(frame[(x - 2, y)].bg), app.theme.bg, "{state} highlight");
             if state == "open" {
-                key(&mut app, KeyCode::Char('X'));
+                app.lower_elsewhere(ulid_n(5), "h2");
                 assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
             }
         }

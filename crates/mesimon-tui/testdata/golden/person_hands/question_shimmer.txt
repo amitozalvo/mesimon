@@ -4,16 +4,16 @@ The carets mark the brightest letters at three points in the same slow
 sweep. Only the foreground of the asker and “raised a hand” varies.
 
 Early
- › ! agy raised a hand  >1y  X lower
+ › ! agy raised a hand  >1y  X dismiss
      ^^^
 Middle
- › ! agy raised a hand  >1y  X lower
+ › ! agy raised a hand  >1y  X dismiss
           ^^^^
 Late
- › ! agy raised a hand  >1y  X lower
+ › ! agy raised a hand  >1y  X dismiss
                   ^^^^
 Rest
- › ! agy raised a hand  >1y  X lower
+ › ! agy raised a hand  >1y  X dismiss
 
 The heading rests in needs-you ink between crossings. “an agent raised
 a hand” follows the same pattern when the asker is unknown. The marker,
@@ -23,11 +23,11 @@ The complete reason stays in steady selected ink in every frame.
 These crops show the same question at each size.
 
 80 × 24
- › ! claude raised a hand  >1y  X lower
+ › ! claude raised a hand  >1y  X dismiss
    For a corrected invoice, should the CSV put the original amount and credit
    in adjacent columns or use a separate adjustment row?
 
 120 × 30
- › ! claude raised a hand  >1y  X lower
+ › ! claude raised a hand  >1y  X dismiss
    For a corrected invoice, should the CSV put the original amount and credit in
    adjacent columns or use a separate adjustment row?

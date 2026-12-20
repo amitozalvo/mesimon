@@ -57,18 +57,18 @@ fn cycling_to_a_different_asker_shows_their_conversation() {
 }
 
 #[test]
-fn lowering_the_selected_hand_keeps_its_askers_conversation() {
+/// `X` dismisses the row at once (T-1962): the cursor lands on the next
+/// hand, and the page shows that hand's asker's conversation.
+fn dismissing_the_selected_hand_moves_to_the_next_askers_conversation() {
     let mut app = page(two_conversations());
     select_open_hand(&mut app, "h1");
     render(&app, 120, 30);
     press(&mut app, 'X');
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h2"]);
+    assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
     let preview = wide_preview(&app, 30).join("\n");
-    assert!(
-        preview.contains("lowered by you") && preview.contains("Keep the accent?"),
-        "{preview}"
-    );
-    assert!(!preview.contains("Which width?"), "{preview}");
+    assert!(preview.contains("Which width?"), "{preview}");
+    assert!(!preview.contains("Keep the accent?"), "{preview}");
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn the_delete_chord_footer_offers_only_keys_that_work_in_the_chord() {
     assert_eq!(app.scope(), mesimon_core::keymap::Scope::DeleteChord);
     let lines = render(&app, 120, 30);
     let footer = lines.last().unwrap();
-    assert!(!footer.contains("X lower hand") && !footer.contains("; next hand"), "{footer}");
+    assert!(!footer.contains("X dismiss hand") && !footer.contains("; next hand"), "{footer}");
 }
 
 #[test]
@@ -90,7 +90,7 @@ fn the_merge_dialog_footer_only_offers_hand_keys_that_work() {
     assert_eq!(app.scope(), mesimon_core::keymap::Scope::MergeChord);
     let rows = render(&app, 120, 30);
     let footer = rows.last().unwrap();
-    assert!(!footer.contains("next hand") && !footer.contains("lower hand"), "{footer}");
+    assert!(!footer.contains("next hand") && !footer.contains("dismiss hand"), "{footer}");
 }
 
 fn conversation_with_hand(
@@ -138,7 +138,7 @@ fn a_ticket_without_a_session_still_shows_the_hand_its_lower_key_targets() {
     let mut app = page(b);
     select_hand_from_top(&mut app, 0);
     let frame = render(&app, 120, 30).join("\n");
-    assert!(frame.contains("X lower hand"));
+    assert!(frame.contains("X dismiss hand"));
     assert!(frame.contains("Keep the accent?"), "{frame}");
 }
 

@@ -67186,3 +67186,40 @@ to the NEEDS YOU move. The tie goes to a follow-up ticket, for the TUI and the p
 phone sorts on its own and has the same tie (`server/mesophon/decisions.rs:381–384`,
 `server/mesophon.rs:10428–10433`, `web/mesophon/transcript.js:371`). A fix needs an order that
 survives closure, for example a raise sequence the daemon keeps on each hand.
+## `X dismiss` on the hand's own head, and the row goes at once (T-1962, 2026-12-20)
+
+The person: "it should be advertised on the hand itself (X to dismiss on the right side of the
+'raised a hand' title) … X dismisses it immediately and removes it from the hands list, moves to
+the next hand / agent if none remains".
+
+**What changed.**
+- **The hint is on the head.** A hand with choices, or a proposal, draws its head through
+  `answers::lit_head`, and that path offered no `X` at all: only the footer said
+  `X lower hand`. Now the right side reads `enter answer ∙ X dismiss` (or `u undo settings ∙
+  X dismiss` on an applied proposal) whenever `App::x_dismisses` says `X` would act. That is
+  the footer's `hand_hints` rule without the last-frame check, so the head and the footer agree.
+  When the row is too narrow, the key alone stays. The plain head's `X lower` after the time
+  reads `X dismiss`, and the footer reads `X dismiss hand`.
+- **The row goes at once.** `lower_selected_hand` and an accepted `dismiss_proposal` call
+  `App::drop_hand_row`. It takes the row off `App::visit` and keeps its id in
+  `visit_dropped` until the visit ends, so the snapshot still showing the hand open cannot put
+  it back. The cursor goes to the hand that took its place, or to the one above if it was the
+  last row. With no hand left, it goes to the asker's session, else `rail_home`. `RailBefore`
+  now carries the row's `RailKey`. A hand row that changed identity under an unchanged index
+  counts as a move in `rail_after`, so a reveal or a return to the reading position still runs.
+  The fade-for-the-visit from T-1479 now applies only to a row lowered elsewhere (by the agent,
+  the phone or another client).
+
+**Not changed, and raised to the person:** a typed ask (decision, question or step) whose asker
+is still live is not lowerable by `X`. Core's `Facts::lower_refusal` (`NeedsTyped`) refuses it,
+and the daemon enforces the same rule. Such a head still shows `enter answer` alone. Changing
+that changes the hand rule, so it is left for the person to decide.
+
+**Tests.** `hand_rail::x_dismisses_the_row_at_once_and_lands_on_the_next_hand` and
+`a_dismissed_row_stays_gone_and_the_conversation_keeps_the_closure` replace the two T-1479
+retained-row tests. `cold_read::dismissing_the_selected_hand_moves_to_the_next_askers_conversation`
+replaces `lowering_the_selected_hand_keeps_its_askers_conversation`. The pills hint test now
+follows the hint to the next head. All four go red with the `drop_hand_row` call removed. The
+tests about a kept, faded row lower their hand with the new test helper
+`App::lower_elsewhere` (the daemon, then the page's transcript read) instead of `X`. Six
+goldens and four pre-build frames changed only in the words, inspected.

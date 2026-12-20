@@ -1034,7 +1034,7 @@ fn the_footer_names_each_state_and_shift_enter_where_it_is_spelled() {
     assert_eq!(p.app.scope(), Scope::Ticket);
     let footer = p.lines().last().unwrap().clone();
     assert!(footer.contains("enter answer ∙ shift+enter ask agent"), "{footer}");
-    assert!(!footer.contains("X lower"), "an ask is answered, not lowered: {footer}");
+    assert!(!footer.contains("X dismiss"), "an ask is answered, not lowered: {footer}");
     p.enter();
     assert_eq!(p.app.scope(), Scope::Answer);
     let footer = p.lines().last().unwrap().clone();
@@ -1073,7 +1073,7 @@ fn the_footer_names_each_state_and_shift_enter_where_it_is_spelled() {
 fn a_hand_of_words_alone_is_lowered_or_asked_about_and_nothing_else() {
     let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
     let footer = p.lines().last().unwrap().clone();
-    assert!(footer.contains("X lower") && footer.contains("shift+enter ask agent"), "{footer}");
+    assert!(footer.contains("X dismiss") && footer.contains("shift+enter ask agent"), "{footer}");
     assert!(!p.text().contains("session"), "no session to open: {}", p.text());
     p.enter();
     let text = p.text();
@@ -2615,7 +2615,7 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
         old["ask"]["kind"] = json!(kind);
         old["by"] = json!(format!("agent:{}", uuid_n(999)));
         let mut p = Page::new(snapshot(vec![old.clone()]), (80, 24));
-        assert!(p.text().contains("X lower hand"), "{}", p.text());
+        assert!(p.text().contains("X dismiss hand"), "{}", p.text());
         if kind == "question" {
             p.enter();
             p.typed("X");
@@ -2648,14 +2648,14 @@ fn a_stranded_ask_on_another_computers_ticket_offers_no_lower() {
     old["by"] = json!(format!("agent:{}", uuid_n(999)));
     let mut p = Page::new(snapshot(vec![old]), (80, 24));
     p.app.team = crate::app::shared_team_fixture();
-    assert!(p.text().contains("X lower hand"), "{}", p.text());
+    assert!(p.text().contains("X dismiss hand"), "{}", p.text());
     p.app.team.board.as_mut().unwrap().remote_runs = vec![mesimon_core::team::TeamRemoteRun {
         ticket: ulid_n(5).to_string(),
         device: "5a".repeat(16),
         host: "Studio".into(),
         awake: true,
     }];
-    assert!(!p.text().contains("X lower hand"), "{}", p.text());
+    assert!(!p.text().contains("X dismiss hand"), "{}", p.text());
     p.typed("X");
     p.untouched();
 }
@@ -2671,9 +2671,9 @@ fn a_stranded_ask_offers_no_lower_on_a_ticket_its_daemon_does_not_hold() {
     p.app.team = crate::app::shared_team_fixture();
     // Another ticket's hand held elsewhere says nothing of this one.
     p.app.team.board.as_mut().unwrap().hands_elsewhere = vec![ulid_n(6).to_string()];
-    assert!(p.text().contains("X lower hand"), "{}", p.text());
+    assert!(p.text().contains("X dismiss hand"), "{}", p.text());
     p.app.team.board.as_mut().unwrap().hands_elsewhere = vec![ulid_n(5).to_string()];
-    assert!(!p.text().contains("X lower hand"), "{}", p.text());
+    assert!(!p.text().contains("X dismiss hand"), "{}", p.text());
     p.typed("X");
     p.untouched();
 }

@@ -611,7 +611,7 @@ fn a_cleared_proposal_can_be_asked_again_and_a_lost_one_lowered() {
         }
         page.refresh(with_hands(b, vec![h]));
         if lost {
-            assert!(page.text().contains("X lower hand"), "{}", page.text());
+            assert!(page.text().contains("X dismiss hand"), "{}", page.text());
             page.typed("X");
             assert_eq!(sent_of(&page, "lower_hand_by_id")[0]["revision"], 1);
         } else {
@@ -1172,8 +1172,11 @@ fn dismiss_a_partial_apply_and_reopen_on_the_neighbor() {
     ticket.open_hands = hands.open_hands;
     ticket.closed_hands = hands.closed_hands;
     page.refresh(board);
-    let text = page.text();
-    assert!(text.contains("dismissed by you") && text.contains("Applied 6 of 7."), "{text}");
+    // Its row goes at once and the cursor lands on the neighbor (T-1962).
+    let neighbor_id = neighbor["id"].as_str().unwrap();
+    let rows = page.app.visit_hands(ulid_n(3));
+    assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [neighbor_id]);
+    assert_eq!(page.app.selected_hand(ulid_n(3)), Some(neighbor_id), "{}", page.text());
     page.press(KeyCode::Esc);
     page.press(KeyCode::Char(' '));
     let rows = page.app.visit_hands(ulid_n(3));

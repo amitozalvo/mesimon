@@ -299,16 +299,20 @@ impl App {
             && self.proposal_body(ticket, &h.id).is_some()
     }
 
+    /// `X` on an applied or answered proposal: dismissed, and its row off
+    /// the page's list at once (T-1962).
     pub(crate) fn dismiss_proposal(&mut self, ticket: Ulid, h: &OpenHand) -> Result<()> {
-        self.status = match self.req(Command::DismissProposal {
-            ticket,
-            hand: h.id.clone(),
-            revision: h.revision,
-        }) {
+        let response =
+            self.req(Command::DismissProposal { ticket, hand: h.id.clone(), revision: h.revision });
+        let dismissed = matches!(response, Response::Ok);
+        self.status = match response {
             Response::Ok => "proposal dismissed".into(),
             Response::Err { message } => message,
             _ => "dismissal was not confirmed".into(),
         };
+        if dismissed {
+            self.drop_hand_row(ticket, &h.id);
+        }
         self.refresh()
     }
 

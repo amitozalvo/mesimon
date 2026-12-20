@@ -133,7 +133,7 @@ fn only_the_selected_heading_letters_may_change() {
     let rest = cells(&app, 120, 55);
     let footer = lines_of(&rest).pop().unwrap();
     assert!(
-        footer.contains("X lower hand")
+        footer.contains("X dismiss hand")
             && !footer.contains("enter open")
             && !footer.contains("c copy")
     );
@@ -142,7 +142,7 @@ fn only_the_selected_heading_letters_may_change() {
     let rows = preview(&rest);
     let mark = spot_of(&rows, "› ! agy raised a hand");
     assert_eq!(rest[(mark.0 + 2, mark.1)].fg, app.theme.attn);
-    assert!(rows[mark.1 as usize].contains("X lower"));
+    assert!(rows[mark.1 as usize].contains("X dismiss"));
     let other = word_cells(&rest, "Which columns")[0];
     assert!(rest[other].modifier.contains(Modifier::DIM));
     for ms in (0..=3200).step_by(100) {
@@ -217,14 +217,15 @@ fn leaving_and_lowering_restore_still_transcript_cells() {
         select_open_hand(&mut app, "h2");
         let selected = cells(&app, 120, 55);
         let points = word_cells(&selected, words);
+        // Lowered elsewhere, its row kept (`X` takes it away, T-1962).
         if close {
-            key(&mut app, KeyCode::Char('X'));
+            app.lower_elsewhere(ulid_n(5), "h2");
         } else {
             select_first_session(&mut app);
         }
         let first = cells(&app, 120, 55);
         let inactive = word_cells(&first, words);
-        assert!(!preview(&first).join("\n").contains("X lower"));
+        assert!(!preview(&first).join("\n").contains("X dismiss"));
         if close {
             assert_eq!(inactive, points, "lowering moved the words");
         }

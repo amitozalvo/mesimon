@@ -304,10 +304,30 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
     }
     let used = super::super::spans_width(&spans);
     let style = if open.is_some() && moving.is_none() { theme.dim2() } else { theme.dim1() };
-    let fits = !right.is_empty() && used + right.width() + 2 <= width;
-    if let Some(st) = fade(style).filter(|_| fits) {
-        spans.push(Span::raw(" ".repeat(width - used - right.width())));
-        spans.push(Span::styled(right, st));
+    // The key that dismisses it, at the head's right after its step
+    // (T-1962), while no sheet is open over it.
+    let x = open.is_none()
+        && answered.is_none()
+        && app.ticket_page().is_some_and(|t| app.x_dismisses(t, h));
+    let mut tail: Vec<Span<'static>> = Vec::new();
+    if let Some(st) = fade(style).filter(|_| !right.is_empty()) {
+        tail.push(Span::styled(right, st));
+    }
+    if x {
+        if !tail.is_empty() {
+            tail.push(Span::styled(" ∙ ", theme.dim2()));
+        }
+        tail.extend(super::dismiss_key(theme));
+    }
+    // Too narrow for both: the key alone, else nothing.
+    let mut need = super::super::spans_width(&tail);
+    if x && used + need + 2 > width {
+        tail.drain(..tail.len() - 2);
+        need = super::super::spans_width(&tail);
+    }
+    if !tail.is_empty() && used + need + 2 <= width {
+        spans.push(Span::raw(" ".repeat(width - used - need)));
+        spans.extend(tail);
     }
     Line::from(spans)
 }

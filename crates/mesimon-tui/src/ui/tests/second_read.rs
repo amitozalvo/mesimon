@@ -8,7 +8,7 @@ fn a_live_pane_without_a_native_transcript_shows_what_x_will_lower() {
     select_hand_from_top(&mut app, 1);
     let frame = render(&app, 120, 30).join("\n");
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
-    assert!(frame.contains("X lower hand"));
+    assert!(frame.contains("X dismiss hand"));
     assert!(frame.contains("Which width?"), "{frame}");
 }
 

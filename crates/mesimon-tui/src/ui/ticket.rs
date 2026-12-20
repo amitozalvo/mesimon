@@ -4138,16 +4138,22 @@ fn fade_rows(theme: &crate::theme::Theme, rows: &mut [Line<'static>]) {
     }
 }
 
-/// The selected open ask's head with the key that lowers it (phase 1),
-/// after its time: `X lower`, inside the head's own row, ahead of the steps
-/// that sit at its right.
-fn lower_hint(theme: &crate::theme::Theme, head: Line<'static>) -> Line<'static> {
-    let hint = [
-        Span::raw("  "),
+/// The key that dismisses the selected hand, as its head says it
+/// (T-1962): `X` in the base ink, its word quiet.
+pub(super) fn dismiss_key(theme: &crate::theme::Theme) -> [Span<'static>; 2] {
+    [
         Span::styled("X", Style::default().fg(theme.rest.base).add_modifier(Modifier::BOLD)),
-        Span::styled(" lower", theme.dim2()),
-    ];
-    let need = 2 + "X lower".width();
+        Span::styled(" dismiss", theme.dim2()),
+    ]
+}
+
+/// The selected open hand's head with the key that dismisses it (phase 1,
+/// T-1962), after its time: `X dismiss`, inside the head's own row, ahead
+/// of the steps that sit at its right.
+fn lower_hint(theme: &crate::theme::Theme, head: Line<'static>) -> Line<'static> {
+    let [key, word] = dismiss_key(theme);
+    let hint = [Span::raw("  "), key, word];
+    let need = 2 + "X dismiss".width();
     let mut spans = head.spans;
     // The gap before the steps gives its cells up; a head with none grows.
     let at = spans.iter().position(|s| !s.content.is_empty() && s.content.trim().is_empty());

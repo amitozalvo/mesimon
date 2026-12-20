@@ -33,7 +33,10 @@ fn drive(mut app: App, size: (u16, u16), script: &str) -> usize {
                 "{script:?}: X lowered {id} ({reason:?}) while the frame marked {shown:?}\n{}",
                 lines_of(&frame).join("\n")
             );
-            assert!(lines_of(&frame).last().unwrap().contains("X lower hand"), "X acted unoffered");
+            assert!(
+                lines_of(&frame).last().unwrap().contains("X dismiss hand"),
+                "X acted unoffered"
+            );
             lowered += 1;
         }
     }
@@ -163,7 +166,7 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     select_hand_from_top(&mut app, 0);
     let page = render(&app, 120, 30);
     let footer = page.last().unwrap().clone();
-    assert!(!footer.contains("next hand") && footer.contains("X lower hand"), "{footer}");
+    assert!(!footer.contains("next hand") && footer.contains("X dismiss hand"), "{footer}");
     let cursor = app.screen.clone();
     let selected = app.selected_hand(ulid_n(5)).unwrap().to_owned();
     press(&mut app, ';');
@@ -172,7 +175,7 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     press(&mut app, '?');
     let sheet = render(&app, 120, 30);
     let body = sheet[..sheet.len() - 1].join("\n");
-    assert!(!body.contains("next hand") && body.contains("lower hand"), "{body}");
+    assert!(!body.contains("next hand") && body.contains("dismiss hand"), "{body}");
 }
 
 #[test]
@@ -205,7 +208,7 @@ fn semicolon_leaves_the_cursor_and_arrows_select_the_other_ask() {
     );
     let footer = render(&app, 120, 30).last().unwrap().clone();
     assert_eq!(app.selected_hand(ticket), None);
-    assert!(!footer.contains("X lower hand"), "{footer}");
+    assert!(!footer.contains("X dismiss hand"), "{footer}");
     press(&mut app, 'X');
     assert_eq!(app.board.ticket(ticket).unwrap().open_hands.len(), 1, "X with none lowers nothing");
     assert!(!footer.contains("next hand"), "{footer}");
@@ -216,7 +219,7 @@ fn semicolon_leaves_the_cursor_and_arrows_select_the_other_ask() {
     select_hand_from_top(&mut app, 0);
     assert_eq!(app.selected_hand(ticket), Some("h2"));
     let frame = render(&app, 120, 30);
-    assert!(frame.last().unwrap().contains("X lower hand"));
+    assert!(frame.last().unwrap().contains("X dismiss hand"));
 }
 
 /// T-1650: a long-lived session's hands of days ago, each closed long before

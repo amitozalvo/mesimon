@@ -68,7 +68,7 @@ pub(crate) static LOWER_HAND: keymap::Binding = keymap::Binding {
     keys: &[Key::Char('X')],
     verb: Verb::Help,
     show: "X",
-    hint: |_| "lower hand",
+    hint: |_| "dismiss hand",
     avail: |_| true,
     class: keymap::Class::Plain,
     group: keymap::Group::Ticket,
@@ -1886,7 +1886,8 @@ pub(crate) fn rev_is_crown_body(rev: u64, sent: &str) -> bool {
 
 /// The page and row before a move, and the hand row being left with its
 /// document's reading place (`App::rail_before`).
-type RailBefore = (Option<(ulid::Ulid, usize)>, Option<(String, (u64, usize, u16))>);
+type RailBefore =
+    (Option<(ulid::Ulid, usize, Option<RailKey>)>, Option<(String, (u64, usize, u16))>);
 
 /// A ticket-page rail row by what it is, not where (phase 1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3122,6 +3123,9 @@ pub struct App {
     /// faded, so the cursor and the rows under it stay put; leaving the
     /// page forgets the list, and the next visit lists only open hands.
     pub(crate) visit: std::cell::RefCell<Option<(ulid::Ulid, Vec<VisitHand>)>>,
+    /// Hands `X` dismissed this visit (T-1962): gone from the list at once,
+    /// and kept off it while the snapshot that lowers them is on its way.
+    pub(crate) visit_dropped: std::cell::RefCell<std::collections::HashSet<String>>,
     /// Where the reader left each hand row's document this visit (phase 1),
     /// by hand id: the pager's key and offset as the cursor left the row.
     /// Coming back restores it; a row first landed on reveals its raise.
@@ -3794,6 +3798,7 @@ impl App {
             held: None,
             lowered: std::collections::HashMap::new(),
             visit: std::cell::RefCell::new(None),
+            visit_dropped: std::cell::RefCell::new(std::collections::HashSet::new()),
             visit_reads: std::cell::RefCell::default(),
             read_at: std::cell::RefCell::new(None),
             hand_restore: std::cell::Cell::new(None),
@@ -11458,14 +11463,46 @@ impl App {
     }
 
     /// `X` on a ticket page (phase 1): the person lowers the selected hand,
-    /// by its id. The cursor, the rows and the reading position stay; the
-    /// row is faded until the person leaves the page.
+    /// by its id, and dismisses its row at once (T-1962).
     fn lower_selected_hand(&mut self, ticket: ulid::Ulid) -> Result<()> {
         let Some(h) = self.lit_ask() else { return Ok(()) };
         if !self.can_lower_hand(ticket, h) {
             return Ok(());
         }
-        self.acknowledge(background::Ack::lower(ticket, h))
+        let id = h.id.clone();
+        self.acknowledge(background::Ack::lower(ticket, h))?;
+        self.drop_hand_row(ticket, &id);
+        Ok(())
+    }
+
+    /// Take hand `id`'s NEEDS YOU row off this visit's list (T-1962). The
+    /// cursor goes to the hand that took its place, the one above where it
+    /// was the last, or with no hand left to its asker's session, else the
+    /// page's home row. The caller's `rail_after` sees the move.
+    pub(crate) fn drop_hand_row(&mut self, ticket: ulid::Ulid, id: &str) {
+        if self.ticket_page() != Some(ticket) {
+            return;
+        }
+        let hands = self.visit_hands(ticket);
+        let Some(at) = hands.iter().position(|h| h.id == id) else { return };
+        let asker = self.hand_asker(ticket, &hands[at]).map(|s| s.id);
+        self.visit_dropped.borrow_mut().insert(id.to_string());
+        if let Some((_, rows)) = self.visit.borrow_mut().as_mut() {
+            rows.retain(|r| r.id != id);
+        }
+        let left = hands.len() - 1;
+        let rail_idx = if left > 0 {
+            at.min(left - 1)
+        } else {
+            asker
+                .and_then(|sid| {
+                    self.rail_rows(ticket)
+                        .iter()
+                        .position(|r| matches!(r, RailRow::Session(s) if s.id == sid))
+                })
+                .unwrap_or_else(|| self.rail_home(ticket))
+        };
+        self.screen = Screen::Ticket { ticket, rail_idx };
     }
 
     /// Remember every hand `next` lowers (T-888): up on the board this one
@@ -12850,7 +12887,7 @@ impl App {
     /// with where its document's reader stands, if the last frame drew it.
     fn rail_before(&self) -> RailBefore {
         let before = match self.screen {
-            Screen::Ticket { ticket, rail_idx } => Some((ticket, rail_idx)),
+            Screen::Ticket { ticket, rail_idx } => Some((ticket, rail_idx, self.rail_key())),
             _ => None,
         };
         let leaving = self.rail_hand().map(|(row, _)| row.id).and_then(|id| {
@@ -12867,8 +12904,14 @@ impl App {
     /// into view, and leaving the page ends its visit.
     fn rail_after(&mut self, (before, leaving): RailBefore) {
         match (before, &self.screen) {
-            (Some((ticket, was)), Screen::Ticket { ticket: now, rail_idx }) if ticket == *now => {
-                if was != *rail_idx {
+            (Some((ticket, was, key)), Screen::Ticket { ticket: now, rail_idx })
+                if ticket == *now =>
+            {
+                // A hand row dismissed under the cursor (T-1962) is a move
+                // even where the next row took its index.
+                let left_hand = matches!(&key, Some(RailKey::Hand(_)));
+                let dismissed = left_hand && self.rail_key() != key;
+                if was != *rail_idx || dismissed {
                     self.hand_left.borrow_mut().take();
                     // A pick is the row's it was made on (T-1595): a hand's
                     // and its asker's session share a conversation, not a
@@ -12897,8 +12940,8 @@ impl App {
                         .and_then(|(row, _)| self.visit_reads.borrow().get(&row.id).copied());
                     self.hand_reveal.set(landed.is_some());
                     self.hand_restore.set(kept);
-                    let left_hands =
-                        matches!(self.rail_rows(ticket).get(was), Some(RailRow::Hand(_)));
+                    let left_hands = left_hand
+                        || matches!(self.rail_rows(ticket).get(was), Some(RailRow::Hand(_)));
                     match (left_hands, landed.is_some()) {
                         // Into the hands from a reading (T-1633): where it was.
                         (false, true) => self.keep_return(),
@@ -22386,9 +22429,14 @@ impl App {
         if self.ticket_page() != Some(ticket) {
             return open;
         }
+        // A hand dismissed here is off the list, lowered on the board yet
+        // or not (T-1962).
+        let dropped = self.visit_dropped.borrow();
+        let open: Vec<VisitHand> = open.into_iter().filter(|h| !dropped.contains(&h.id)).collect();
         let mut visit = self.visit.borrow_mut();
         match visit.as_mut() {
             Some((t, rows)) if *t == ticket => {
+                rows.retain(|r| !dropped.contains(&r.id));
                 let mut fresh = Vec::new();
                 for h in open {
                     match rows.iter().position(|r| r.id == h.id) {
@@ -22498,6 +22546,7 @@ impl App {
         self.return_to.borrow_mut().take();
         self.return_dropped.set(false);
         self.visit.borrow_mut().take();
+        self.visit_dropped.borrow_mut().clear();
         self.visit_reads.borrow_mut().clear();
         self.read_at.borrow_mut().take();
         self.hand_restore.set(None);
@@ -24651,6 +24700,17 @@ pub(crate) mod test_support {
         /// snapshot. Nothing outside a test writes the board (T-686).
         pub(crate) fn board_mut(&mut self) -> &mut Board {
             Arc::make_mut(&mut self.board)
+        }
+
+        /// Lower `ticket`'s hand `hand` as another client would (T-1962):
+        /// on the daemon, never through this page's `X`, so a visit keeps
+        /// its row, faded.
+        pub(crate) fn lower_elsewhere(&mut self, ticket: ulid::Ulid, hand: &str) {
+            let lower = Command::LowerHandById { ticket, hand: hand.into(), revision: None };
+            assert!(matches!(self.req(lower), Response::Ok), "{hand} was open");
+            self.refresh().unwrap();
+            // The loop's next tick: the page reads its conversation again.
+            self.poll_page_transcript();
         }
 
         /// Like `for_test`, but hands back the request log (and optionally a

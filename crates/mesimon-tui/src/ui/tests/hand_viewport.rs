@@ -138,13 +138,14 @@ fn focused_marker_and_every_wrapped_word_stand_out_until_leaving_or_lowering() {
         spot_of(&plain[normal_other.1 as usize - 1..normal_other.1 as usize], "! agy").0;
     assert_eq!(active[other_mark].symbol(), "!");
     // Leave the rail for the session. Its open asks and ordinary prose
-    // recover their ordinary inks. Repeat the check after X in place.
+    // recover their ordinary inks. Repeat the check once it is lowered
+    // elsewhere, its row kept (`X` takes its row away, T-1962).
     select_first_session(&mut app);
     let restored = cells(&app, 120, 55);
     let restored_lines = preview(&restored);
     select_open_hand(&mut app, "h1");
     render(&app, 120, 55);
-    key(&mut app, KeyCode::Char('X'));
+    app.lower_elsewhere(ulid_n(5), "h1");
     let closed = cells(&app, 120, 55);
     let closed_lines = preview(&closed);
     for words in ["Does the import", "The invoice-line reader"] {
@@ -243,7 +244,8 @@ fn keyboard_end_reaches_the_foot_after_lowering_an_ask() {
     let mut app = proof_reader("h3");
     let landed = cells(&app, 120, 30);
     transcript_head(&preview(&landed), REASONS[2]);
-    key(&mut app, KeyCode::Char('X'));
+    // Lowered elsewhere, its row kept (`X` takes it away, T-1962).
+    app.lower_elsewhere(ulid_n(5), "h3");
     let closed = cells(&app, 120, 30);
     assert_eq!(marked_rail_reason(&closed).as_deref(), Some(REASONS[2]));
     let lines = preview(&closed);

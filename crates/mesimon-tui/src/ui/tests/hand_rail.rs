@@ -284,7 +284,7 @@ fn clicking_either_asker_and_the_session_uses_the_drawn_rail_rows() {
         app.poll_page_transcript();
         assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
         let agent = render(&app, w, h);
-        assert!(!agent.last().unwrap().contains("X lower hand"));
+        assert!(!agent.last().unwrap().contains("X dismiss hand"));
     }
 }
 
@@ -341,8 +341,11 @@ fn check_reveal(size: (u16, u16)) {
     }
 }
 
+/// `X` lowers the selected hand by its id and dismisses its row at once
+/// (T-1962): the hand under it takes the cursor, the one above where it was
+/// the last, and with none left the cursor lands on its asker's session.
 #[test]
-fn lower_by_id_keeps_cursor_rows_and_reading_position() {
+fn x_dismisses_the_row_at_once_and_lands_on_the_next_hand() {
     for size in SIZES {
         let (mut app, sent) = App::for_test_logged(
             proofs(3),
@@ -351,16 +354,9 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
         );
         open_ticket(&mut app);
         select_hand_from_top(&mut app, 1);
-        let before = cells(&app, size.0, size.1);
-        let entries = rail_entries(&before);
-        let old_screen = app.screen.clone();
-        let before_lines = lines_of(&before);
+        render(&app, size.0, size.1);
         press(&mut app, 'X');
-        assert_eq!(
-            app.open_hand_ids(ulid_n(5)),
-            ["h1", "h3"],
-            "only the middle id closes immediately"
-        );
+        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"], "only the middle id closes");
         let command =
             Command::LowerHandById { ticket: ulid_n(5), hand: "h2".into(), revision: None };
         let log = sent.borrow();
@@ -369,62 +365,47 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
             [&format!("{command:?}")]
         );
         drop(log);
-        app.poll_page_transcript();
-        assert_eq!(app.screen, old_screen);
-        expect_rail(&app, size, &REASONS, Some(REASONS[1]));
-        let after = cells(&app, size.0, size.1);
-        let after_entries = rail_entries(&after);
-        assert_eq!(
-            entries.iter().map(|e| e.2).collect::<Vec<_>>(),
-            after_entries.iter().map(|e| e.2).collect::<Vec<_>>()
-        );
-        let (_, x, y) = after_entries[1];
-        assert_eq!(Some(after[(x, y)].fg), app.theme.attn_faded().fg);
-        let after_lines = lines_of(&after);
-        let head = transcript_head(&before_lines, REASONS[1]);
-        assert_eq!(transcript_head(&after_lines, REASONS[1]), head);
-        let (actor_x, _) = spot_of(&after_lines[head..=head], "lowered by you");
-        assert_eq!(Some(after[(actor_x, head as u16)].fg), app.theme.dim2().fg);
-        let (x, _) = spot_of(&after_lines[head + 1..head + 2], REASONS[1]);
-        assert_eq!(Some(after[(x, head as u16 + 1)].fg), app.theme.attn_faded().fg);
-        for context in ["Read the width proof.", "Width proof complete.", "Width sample 01"] {
-            let row = |lines: &[String]| lines.iter().position(|l| l.contains(context));
-            assert_eq!(row(&before_lines), row(&after_lines), "reading position of {context}");
-        }
-        assert!(!after_lines.last().unwrap().contains("X lower hand"));
+        // Gone from the list, the next hand under the cursor, `X` on offer.
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("h3"));
+        expect_rail(&app, size, &[REASONS[0], REASONS[2]], Some(REASONS[2]));
+        let lines = render(&app, size.0, size.1);
+        transcript_head(&lines, REASONS[2]);
+        assert!(lines.last().unwrap().contains("X dismiss hand"), "{lines:#?}");
+        // The last row dismissed: the one above it.
         press(&mut app, 'X');
-        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
+        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1"]);
+        assert_eq!(app.selected_hand(ulid_n(5)), Some("h1"));
+        expect_rail(&app, size, &REASONS[..1], Some(REASONS[0]));
+        render(&app, size.0, size.1);
+        // The only one: its asker's session, and NEEDS YOU is gone.
+        press(&mut app, 'X');
+        assert!(app.open_hand_ids(ulid_n(5)).is_empty());
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
+        assert!(!render(&app, size.0, size.1).join("\n").contains("NEEDS YOU"));
     }
 }
 
+/// A row dismissed by `X` stays off the list while the board still shows
+/// its hand open, and the conversation keeps the closure (T-1962).
 #[test]
-fn lowered_rows_last_the_visit_and_reentry_reclaims_the_space() {
+fn a_dismissed_row_stays_gone_and_the_conversation_keeps_the_closure() {
     for size in SIZES {
         let mut app = app_graphite(proofs(2));
         open_ticket(&mut app);
         select_open_hand(&mut app, "h1");
         render(&app, size.0, size.1);
+        // The board has not lowered it yet: the row is gone all the same.
+        let open = app.board.clone();
         key(&mut app, KeyCode::Char('X'));
-        key(&mut app, KeyCode::Down);
-        expect_rail(&app, size, &REASONS[..2], Some(REASONS[1]));
-        key(&mut app, KeyCode::Up);
-        expect_rail(&app, size, &REASONS[..2], Some(REASONS[0]));
-        key(&mut app, KeyCode::Char('q'));
-        assert_eq!(app.screen, Screen::Board);
-        open_ticket(&mut app);
-        expect_rail(&app, size, &REASONS[1..2], None);
-        select_hand_from_top(&mut app, 0);
+        *app.board_mut() = (*open).clone();
+        assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2"]);
+        expect_rail(&app, size, &REASONS[1..2], Some(REASONS[1]));
+        app.refresh().unwrap();
+        // The last one: its asker's session, the rail as if never raised.
         render(&app, size.0, size.1);
         key(&mut app, KeyCode::Char('X'));
         assert!(app.open_hand_ids(ulid_n(5)).is_empty());
-        expect_rail(&app, size, &REASONS[1..2], Some(REASONS[1]));
-        key(&mut app, KeyCode::Down);
-        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
-        expect_rail(&app, size, &REASONS[1..2], None);
-        key(&mut app, KeyCode::Up);
-        expect_rail(&app, size, &REASONS[1..2], Some(REASONS[1]));
-        key(&mut app, KeyCode::Char('q'));
-        open_ticket(&mut app);
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(52)));
         let lines = render(&app, size.0, size.1);
         assert!(!lines.join("\n").contains("NEEDS YOU"));
         assert_eq!(
@@ -442,6 +423,9 @@ fn lowered_rows_last_the_visit_and_reentry_reclaims_the_space() {
                 .collect::<Vec<_>>(),
             ["h1", "h2"]
         );
+        key(&mut app, KeyCode::Char('q'));
+        open_ticket(&mut app);
+        assert!(!render(&app, size.0, size.1).join("\n").contains("NEEDS YOU"));
         key(&mut app, KeyCode::Down);
         for (session, id, reason) in [(51, "h1", REASONS[0]), (52, "h2", REASONS[1])] {
             let doc = &app.page_transcripts[&uuid_n(session)];
@@ -476,12 +460,12 @@ fn session_focus_returns_to_its_row_and_lower_and_sleep_have_distinct_targets() 
     assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     assert!(sent.borrow().contains(&format!("{:?}", Command::FocusEnd { session: uuid_n(51) })));
     let session = render(&app, 120, 30).join("\n");
-    assert!(session.contains("x sleep") && !session.contains("X lower hand"), "{session}");
+    assert!(session.contains("x sleep") && !session.contains("X dismiss hand"), "{session}");
     press(&mut app, 'X');
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1"]);
     key(&mut app, KeyCode::Up);
     let hand = render(&app, 120, 30).join("\n");
-    assert!(hand.contains("X lower hand") && !hand.contains("x sleep"), "{hand}");
+    assert!(hand.contains("X dismiss hand") && !hand.contains("x sleep"), "{hand}");
     press(&mut app, 'x');
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1"]);
     assert!(!sent
