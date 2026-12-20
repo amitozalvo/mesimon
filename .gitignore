@@ -19,6 +19,9 @@
 /web/mesophon/node_modules/
 /web/mesophon/test-results/
 
+# Walk frames, kept in the walker's checkout until review ends (docs/WALKS.md)
+/walk-frames/
+
 # Python bytecode (the ci/ scripts; importlib writes it despite -B on the CLI)
 __pycache__/
 *.pyc

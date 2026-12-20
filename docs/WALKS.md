@@ -74,12 +74,18 @@ additional patterns.
 The offline agy scenario starts the same pane fixture as the provider e2es. Its first prompt
 starts a turn, writes the persisted thought and puts the clipped copy above the live tools.
 
+**Where frames go.** A walk's frames stay in the walker's own checkout, under the gitignored
+`walk-frames/` at its root, until the review that reads them ends: a builder's Walk note names
+`walk-frames/<ticket key>/…` in the ticket's worktree, and the verifier keeps its own under its
+checkout. Nothing is copied into the board's state folder. Mesophon's `ux.test.js` already
+writes inside the checkout (`web/mesophon/test-results/`, also gitignored).
+
 **Offline rows 1, 4, 5, 6, 8, 9, 11 and 12.** From the checkout root, use a fresh output directory for each
 handover. The driver saves colour-bearing tmux frames (`.ansi`), readable copies (`.txt`), and
 browser screenshots outside the disposable board.
 
 ```sh
-out=$(mktemp -d)
+out="$PWD/walk-frames/handover-$(date +%Y%m%d-%H%M%S)"; mkdir -p "$out"
 driver="$PWD/ci/demo/walk.py"
 walk() {
     python3 -B ci/test-run.py -- ci/demo/testboard "$1" --bin target/debug/mesimon --exec \

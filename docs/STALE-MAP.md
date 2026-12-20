@@ -67049,3 +67049,40 @@ The launcher itself is excluded from discovery roots so a shell child that preda
 running, and final cleanup still requires a fresh capture. The rig sweep names and skips a
 tmux server that times out. The stale-session, pre-exec child and timeout regressions failed
 before the fixes. All 54 testboard tests, including manual recovery, and 153 rig tests passed.
+
+## Ship log and Walk frames without agy prompts (T-1991, 2026-12-20)
+
+**What changed.** Walk frames stay in the walker's own checkout, under the gitignored
+`walk-frames/` (`.gitignore`, `docs/WALKS.md` "Where frames go"), until the review that reads
+them ends. The verifier's handover recipe writes there instead of `mktemp -d`. The ship log
+is now written by the relay's `ship.sh --ship-log <file>`, after the new relay answers
+(relay half: see mesimon-relay (T-1991)). The worker step that appended to it retires. The
+board's `review-artifacts/T-1914/trial/ships.csv` and `trial.py` stay where the T-1914 trial
+reads them. Its `CROWN.md` line is the person's to change, through the crown.
+
+**Measured first** (proposal Artifact on the ticket, stress-tested by Astra). On this board,
+Dec 13–20, agy seats in auto mode stopped 9 times in 4,441 commands (median 5 m 29 s). 7 of
+those were explicit `BypassSandbox` requests, out of 603. Plan mode had 9 stops in 31 commands.
+Two stops were these steps: the T-1980 Walk-frame copy into `review-artifacts`, and a
+`python3 -c` write to `ships.csv`. The same write went through with no ask on T-1911. Only a
+503 had a logged reviewer cause, because agy logs only failed reviews. Claude and Codex seats
+showed no prompts in the ship sample, but the call times alone can't prove who approved.
+
+**Refuted or not built.**
+- **Folder grant.** The proposed `write_file(<state>/review-artifacts/…)` session grant was
+  rejected. Its "all review folders" scope would let a seat replace other tickets' evidence
+  and the `trial.py` the crown runs. The own-ticket scope covers only the frames. Even then,
+  both T-1980 writes asked for a bypass explicitly, so a mount can't promise the prompt goes
+  away. It would also be mesimon's first write grant into an agent's sandbox. It stays an
+  option only if re-measuring shows a need, and only behind a clean agy 1.6.1 rig.
+- **PATH cause.** The claim that this repo's `AGENTS.md` makes agy seats prefix `PATH=` was
+  dropped. What stands is that agy 1.5.30 requires an exact match for a command that sets
+  `PATH`, so "Always allow" on such a ship saves a one-time literal. T-1980's step 323 found
+  Cargo tools in `~/.cargo/bin` but not Docker. Both shells are to be checked before any
+  launch or advice change.
+- **Not changed:** agy's sandbox, `command(…)` rules, and T-1850. `--add-dir` stays ruled out,
+  because a workspace folder's `.agents/hooks.json` is read as hooks.
+
+**Checks.** Docs and `.gitignore` only: `git check-ignore` matches `walk-frames/…` and
+`git diff --check` is clean. No cargo was run. The relay half is checked by its own
+`deploy/test_ship_log.sh`.
