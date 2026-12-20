@@ -117,6 +117,11 @@
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   background: var(--bg);
   color: var(--ink);
+  /* A tag's ink on --s3 (T-1987): its tint where that clears 4.5:1, else --ink.
+     Every block names all eleven, so no theme inherits another's. */
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink2);
 }
 :root[data-theme="chalk"] {
   color-scheme: light;
@@ -160,6 +165,9 @@
   --tag-7: #534dae;
   --tag-8: #84398d;
   --tag-9: #9a2f63;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink2);
 }
 /* The TUI's other flavors (theme.rs, T-1208): the same tokens, derived from each
    palette's ground, selection, ink ramp, needs-you, calm, error and tag ring. */
@@ -205,6 +213,9 @@
   --tag-7: #a0a2ff;
   --tag-8: #de8ee6;
   --tag-9: #f986b7;
+  --tag-0-s3: var(--ink); --tag-1-s3: var(--ink); --tag-2-s3: var(--ink); --tag-3-s3: var(--ink);
+  --tag-4-s3: var(--ink); --tag-5-s3: var(--ink); --tag-6-s3: var(--ink); --tag-7-s3: var(--ink);
+  --tag-8-s3: var(--ink); --tag-9-s3: var(--ink); --tag-10-s3: var(--ink2);
 }
 :root[data-theme="amber"] {
   color-scheme: dark;
@@ -248,6 +259,9 @@
   --tag-7: #9697ff;
   --tag-8: #d182da;
   --tag-9: #eb79aa;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink);
 }
 :root[data-theme="green"] {
   color-scheme: dark;
@@ -291,6 +305,9 @@
   --tag-7: #9697ff;
   --tag-8: #d182da;
   --tag-9: #eb79aa;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--ink); --tag-10-s3: var(--ink2);
 }
 :root[data-theme="solarized"] {
   color-scheme: light;
@@ -334,6 +351,9 @@
   --tag-7: #534dae;
   --tag-8: #84398d;
   --tag-9: #9a2f63;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink);
 }
 :root[data-theme="void"] {
   color-scheme: dark;
@@ -377,6 +397,9 @@
   --tag-7: #9697ff;
   --tag-8: #d182da;
   --tag-9: #eb79aa;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink2);
 }
 :root[data-theme="nord"] {
   color-scheme: dark;
@@ -420,6 +443,9 @@
   --tag-7: #a4a7fe;
   --tag-8: #e292eb;
   --tag-9: #fd89ba;
+  --tag-0-s3: var(--ink); --tag-1-s3: var(--ink); --tag-2-s3: var(--ink); --tag-3-s3: var(--ink);
+  --tag-4-s3: var(--ink); --tag-5-s3: var(--ink); --tag-6-s3: var(--ink); --tag-7-s3: var(--ink);
+  --tag-8-s3: var(--ink); --tag-9-s3: var(--ink); --tag-10-s3: var(--ink);
 }
 :root[data-theme="mocha"] {
   color-scheme: dark;
@@ -463,6 +489,9 @@
   --tag-7: #9697ff;
   --tag-8: #d182da;
   --tag-9: #eb79aa;
+  --tag-0-s3: var(--ink); --tag-1-s3: var(--ink); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--ink); --tag-7-s3: var(--ink);
+  --tag-8-s3: var(--ink); --tag-9-s3: var(--ink); --tag-10-s3: var(--ink);
 }
 :root[data-theme="tokyo"] {
   color-scheme: dark;
@@ -506,6 +535,9 @@
   --tag-7: #9697ff;
   --tag-8: #d182da;
   --tag-9: #eb79aa;
+  --tag-0-s3: var(--ink); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--ink); --tag-9-s3: var(--ink); --tag-10-s3: var(--ink);
 }
 :root[data-theme="rose"] {
   color-scheme: dark;
@@ -549,6 +581,9 @@
   --tag-7: #9697ff;
   --tag-8: #d182da;
   --tag-9: #eb79aa;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink2);
 }
 :root[data-theme="gruvbox"] {
   color-scheme: dark;
@@ -592,6 +627,9 @@
   --tag-7: #9697ff;
   --tag-8: #d485de;
   --tag-9: #ef7cad;
+  --tag-0-s3: var(--ink); --tag-1-s3: var(--ink); --tag-2-s3: var(--ink); --tag-3-s3: var(--ink);
+  --tag-4-s3: var(--ink); --tag-5-s3: var(--ink); --tag-6-s3: var(--ink); --tag-7-s3: var(--ink);
+  --tag-8-s3: var(--ink); --tag-9-s3: var(--ink); --tag-10-s3: var(--ink);
 }
 :root[data-theme="latte"] {
   color-scheme: light;
@@ -635,6 +673,9 @@
   --tag-7: #534dae;
   --tag-8: #84398d;
   --tag-9: #9a2f63;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink);
 }
 :root[data-theme="gruvbox-light"] {
   color-scheme: light;
@@ -678,6 +719,9 @@
   --tag-7: #534dae;
   --tag-8: #84398d;
   --tag-9: #9a2f63;
+  --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink2);
 }
 :root[data-theme="ice"] {
   color-scheme: dark;
@@ -721,6 +765,9 @@
   --tag-7: #9697ff;
   --tag-8: #d182da;
   --tag-9: #eb79aa;
+  --tag-0-s3: var(--ink); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+  --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+  --tag-8-s3: var(--ink); --tag-9-s3: var(--ink); --tag-10-s3: var(--ink2);
 }
 
 /* "system": graphite or chalk by the device's appearance. Any named theme wins. */
@@ -768,6 +815,9 @@
     --tag-7: #534dae;
     --tag-8: #84398d;
     --tag-9: #9a2f63;
+    --tag-0-s3: var(--tag-0); --tag-1-s3: var(--tag-1); --tag-2-s3: var(--tag-2); --tag-3-s3: var(--tag-3);
+    --tag-4-s3: var(--tag-4); --tag-5-s3: var(--tag-5); --tag-6-s3: var(--tag-6); --tag-7-s3: var(--tag-7);
+    --tag-8-s3: var(--tag-8); --tag-9-s3: var(--tag-9); --tag-10-s3: var(--ink2);
   }
 }
 
@@ -4200,19 +4250,19 @@ select {
 }
 
 /* ---- new tickets: the sheet, Sent, and the ways in -------------------------------- */
-.tint-0 { --tint: var(--tag-0); }
-.tint-1 { --tint: var(--tag-1); }
-.tint-2 { --tint: var(--tag-2); }
-.tint-3 { --tint: var(--tag-3); }
-.tint-4 { --tint: var(--tag-4); }
-.tint-5 { --tint: var(--tag-5); }
-.tint-6 { --tint: var(--tag-6); }
-.tint-7 { --tint: var(--tag-7); }
-.tint-8 { --tint: var(--tag-8); }
-.tint-9 { --tint: var(--tag-9); }
+.tint-0 { --tint: var(--tag-0); --tint-s3: var(--tag-0-s3); }
+.tint-1 { --tint: var(--tag-1); --tint-s3: var(--tag-1-s3); }
+.tint-2 { --tint: var(--tag-2); --tint-s3: var(--tag-2-s3); }
+.tint-3 { --tint: var(--tag-3); --tint-s3: var(--tag-3-s3); }
+.tint-4 { --tint: var(--tag-4); --tint-s3: var(--tag-4-s3); }
+.tint-5 { --tint: var(--tag-5); --tint-s3: var(--tag-5-s3); }
+.tint-6 { --tint: var(--tag-6); --tint-s3: var(--tag-6-s3); }
+.tint-7 { --tint: var(--tag-7); --tint-s3: var(--tag-7-s3); }
+.tint-8 { --tint: var(--tag-8); --tint-s3: var(--tag-8-s3); }
+.tint-9 { --tint: var(--tag-9); --tint-s3: var(--tag-9-s3); }
 /* The board's no-colour step (T-1184, sent as 10): the ramp's second ink, so
    a picked one in the tag sheet reads as --bg on --ink2, never on --s3 (T-1987). */
-.tint-10 { --tint: var(--ink2); }
+.tint-10 { --tint: var(--ink2); --tint-s3: var(--tag-10-s3); }
 .tag-dot {
   width: 8px;
   height: 8px;
@@ -4552,8 +4602,11 @@ button.sent-bubble:hover {
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
+/* Still sending: the bubble's ground fades, its words keep full contrast
+   (T-1987; opacity took a tag, and Latte's title, under 4.5:1). Where
+   color-mix() is missing the bubble stays --s2 and the tick says it. */
 .sent-item[data-status="sending"] .sent-bubble {
-  opacity: 0.82;
+  background: color-mix(in srgb, var(--s2) 82%, transparent);
 }
 .sent-title {
   font-weight: 500;
@@ -5325,20 +5378,21 @@ button.sent-bubble:hover {
   font-size: 0.71875rem;
 }
 /* A tag in a list is its tint's square and its name, small (T-1208), the
-   name in its tint on a card (T-1987): every tint clears AA on --s1 in all
-   fifteen themes, and on --s2 it does not (3.85:1 in Nord). So a hovered or
-   selected card (the overrides below) and a Sent bubble keep their own ink. */
+   name in its tint (T-1987). Every tint clears 4.5:1 on --s1, --s2 and --bg
+   in all fifteen themes; on --s3 (a selected Board or Sent card, a hovered
+   Sent bubble) it takes --tint-s3, the theme's tint or --ink per pair. */
 #tickets .tag,
 .sent-meta .tag {
   height: auto;
   gap: 4px;
   padding: 0;
   background: none;
-  color: var(--ink3);
+  color: var(--tint, var(--ink3));
   font-size: 0.625rem;
 }
-#tickets .tag { color: var(--tint, var(--ink3)); }
-#tickets .sent-meta .tag { color: var(--ink3); }
+#tickets :is(.ticket.card[aria-pressed="true"], button.sent-bubble:hover) .tag { color: var(--tint-s3, var(--ink)); }
+/* A selected card in Inbox and Find stays --s1 (--s2 on a wide layout). */
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets .ticket.card[aria-pressed="true"] .tag { color: var(--tint, var(--ink3)); }
 #tickets .tag::before,
 .sent-meta .tag::before {
   content: "";
@@ -7567,11 +7621,11 @@ code, kbd { direction: ltr; unicode-bidi: isolate; }
 #shell:is([data-mode="agents"], [data-mode="find"]) #tickets .need-open {
   margin: -12px -14px 0 -16px; padding: 12px 14px 0 16px; border-radius: var(--r-card) var(--r-card) 0 0;
 }
-#tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) :is(.ticket-meta, .tag),
-#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card[aria-pressed="true"], .need:has(.need-open[aria-pressed="true"])) :is(.ticket-meta, .tag),
+#tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) .ticket-meta,
+#shell:is([data-mode="agents"], [data-mode="find"]) #tickets :is(.ticket.card[aria-pressed="true"], .need:has(.need-open[aria-pressed="true"])) .ticket-meta,
 .note-row:hover :is(.note-row-by, .note-row-pics),
 button.set-row:hover :is(.set-value, .set-label small) { color: var(--ink2); }
-#shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] :is(.ticket-meta, .ticket-key, .headline, .tag),
+#shell[data-mode="board"] #tickets .ticket.card[aria-pressed="true"] :is(.ticket-meta, .ticket-key, .headline),
 .option:is(:hover:not(:disabled), .option-picked) .option-desc { color: var(--ink); }
 
 .column-tabs { gap: 6px; padding-bottom: 4px; border-bottom: 0; }
@@ -7658,6 +7712,9 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 .chat-said-act:active, .code-more:active, .need-more:active, .link-press:active:not(:disabled), .decision-radio:active,
 .decision-close:active, .proposal-group-head:active, .proposal-group-fold:active, .attach-item:active, .attach-pick:active,
 .note-pic-add:active, .hand-bar-main:active, .hand-bar-step:active:not(:disabled), a[href]:not(.btn):active { opacity: 0.55; }
+/* The ticket line dims around its tags when held (T-1987). */
+.chips-edit:active:has(.tag) { opacity: 1; }
+.chips-edit:active:has(.tag) > :not(.tags, .line-tags) { opacity: 0.55; }
 
 /* Phone: one density, larger type, and 320-wide fit. */
 @media (max-width: 700px) {
@@ -7780,17 +7837,11 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     color: var(--ink3); font-size: 0.71875rem; line-height: 1rem; letter-spacing: 0.07em; text-transform: uppercase;
   }
   #shell[data-mode="agents"] #tickets .ticket-meta > * { white-space: nowrap; }
-  #shell[data-mode="agents"] #tickets .ticket-key,
-  #shell[data-mode="agents"] #tickets .tag { color: inherit; font-size: inherit; letter-spacing: inherit; }
-  /* A tag is named in its tint (T-1987), a selected card's too: here it
-     keeps the card's --s1, where every tint clears AA. Hovered, it is --s2. */
-  #shell[data-mode="agents"] #tickets .ticket-meta .tag,
-  #shell[data-mode="agents"] #tickets :is(.ticket.card[aria-pressed="true"]:not(:hover), .need:has(.need-open[aria-pressed="true"]):not(:has(.need-open:hover))) .ticket-meta .tag {
-    color: var(--tint, var(--ink3));
-  }
+  #shell[data-mode="agents"] #tickets .ticket-key { color: inherit; }
+  #shell[data-mode="agents"] #tickets :is(.ticket-key, .tag) { font-size: inherit; letter-spacing: inherit; }
   #shell[data-mode="agents"] #tickets .tag::before { content: none; }
   #shell[data-mode="agents"] #tickets .need.stopped .need-actions .btn { flex: 0 0 auto; }
-  #shell[data-mode="agents"] #tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) :is(.ticket-meta, .tag, .card-kind, .card-corner) {
+  #shell[data-mode="agents"] #tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) :is(.ticket-meta, .card-kind, .card-corner) {
     color: var(--ink2);
   }
 }
@@ -8082,6 +8133,9 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   summary.detail-row, button.detail-row { cursor: pointer; }
   summary.detail-row::-webkit-details-marker { display: none; }
   :is(summary, button).detail-row:active { opacity: 0.55; }
+  /* A held Tags row dims its label, not the tags (T-1987): 55% took them under 4.5:1. */
+  :is(summary, button).detail-row:active:has(.tag) { opacity: 1; }
+  :is(summary, button).detail-row:active:has(.tag) > :first-child { opacity: 0.55; }
   .detail-group .choices { padding-bottom: 12px; }
   /* An unbroken tag must wrap on both routes to the ticket's choices. */
   #card-sheet .compose-body { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }

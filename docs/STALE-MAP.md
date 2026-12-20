@@ -67130,20 +67130,33 @@ neither row.
 
 The person picked version C from the proposal ("C colored text"): a tag's name is drawn in its
 board tint, with no fill, on the Inbox (the meta line, which now carries `tint-N`), the Board
-(the 6px square and first-tag edge stay), Details (`.detail-tags`, one span per tag instead of a
-joined string) and the ticket line where tags already show (the read-only opened heading on the
-phone, the line on wide layouts). No header row was added.
+(the 6px square and first-tag edge stay), Find, Sent, Details (`.detail-tags`, one span per tag
+instead of a joined string) and the ticket line where tags already show (the read-only opened
+heading on the phone, the line on wide layouts). No header row was added.
 
-A raw tint clears AA only on a card's `--s1`: across all fifteen themes the worst is 5.13:1
-(Nord, tint 5). On `--s2` it does not (3.85:1 Nord on the proposal's measure), so wherever a
-surface turns `--s2` the tag keeps that surface's own ink: a hovered card, a selected card on a
-wide layout or the Board, and every Sent bubble. A selected Inbox card on the phone stays `--s1`
-and keeps its tint. No `color-mix()` is used, so no fallback is needed; a tag without a tint class
-falls back to `--ink3`. The no-colour step now has a rule, `.tint-10 { --tint: var(--ink2); }`,
-so a picked uncoloured chip in the tag sheet reads `--bg` on `--ink2` (it was `--bg` on `--s3`,
-1.14 to 1.73:1; now at least 4.91:1, Latte).
+**The rule:** a tag keeps its tint wherever the tint clears 4.5:1 on the ground painted behind
+it, and takes `--ink` only for the pairs that fail. Every tint and the no-colour step pass on
+`--bg`, `--s1` and `--s2` in all fifteen themes (worst 4.61:1, Latte's no-colour step on `--s2`); 50 pairs fail on
+`--s3` (43 tints and 7 no-colour, in ten themes, worst 3.85:1 Nord tint 5). So each theme block
+names `--tag-N-s3` for all eleven steps (its tint, or `var(--ink)` where it fails; all eleven, so
+no theme inherits another's through `:root`), each `.tint-N` carries `--tint-s3`, and the `--s3`
+surfaces (a selected Board or Sent card, also after Back; a hovered landed bubble) draw
+`--tint-s3`. A selected card in Inbox and Find stays `--s1` (`--s2` when wide) and keeps the tint.
 
-Refuted: B (muted tinted chips) was the proposal's pick and is not built; the person chose C. A
-per-theme fallback, keeping the tint on `--s2` in the five themes where it passes, was refused
-as fifteen theme rules for a hover state. The Sent meta line's own ink, `--ink3` on `--s2`, is
-4.22:1 in Mocha; that predates this change and is left as it was.
+Held and sending states no longer dim tags: opacity took them under 4.5:1 (55% on a held row,
+about 2.8:1; 82% on a sending bubble, Latte's title too at 4.32:1). A held Tags row or ticket
+line dims the words beside the tags; a sending bubble fades its ground with `color-mix()` and
+stays `--s2` where that is missing. The no-colour step has `.tint-10 { --tint: var(--ink2); }`, so
+a picked uncoloured chip in the picker reads `--bg` on `--ink2` (at least 4.91:1, Latte; it was
+`--bg` on `--s3`, 1.14 to 1.73:1). The picker's filled pill for a picked tag stays: it is the
+control's selection cue (the crown's call).
+
+`ux.test.js`'s `tag-ink` flow reads every drawn tag in every theme against its painted ground:
+no fill, full opacity, the exact expected ink and at least 4.5:1, at rest, hovered, selected on
+Board, Find and Sent after Back, in a Sent bubble resting and sending, in Details and the ticket
+line held, and the picker in both states. It failed on the first build's stylesheet.
+
+Refuted: B (muted tinted chips) was the proposal's pick and is not built; the person chose C. The
+first build keyed the fallback to whole surfaces (hover, selection, Sent) and claimed `--s2` failed;
+the cold review measured all 150 pairs and showed only `--s3` does, so it greyed passing tints (BUG
+on a selected Graphite Board card, 5.06:1) and left a selected Sent card at 3.85:1.

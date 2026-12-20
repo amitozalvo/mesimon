@@ -722,8 +722,8 @@ pub struct TagOption {
     pub group: u8,
     pub name: String,
     /// Index into the tag tint ramp (`board::TAG_TINTS`), the TUI's colour,
-    /// or `board::NO_TINT` for a tag with no colour: the page has no
-    /// `.tint-10` rule, so its chip falls back to the grey ground.
+    /// or `board::NO_TINT` for a tag with no colour: the page's `.tint-10`
+    /// rule draws it in the page's second ink.
     pub tint: u8,
 }
 

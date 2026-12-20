@@ -2815,6 +2815,268 @@ async function detailsTouch(browser, engineName) {
 
 // The same Details controls survive board refreshes. Release belongs to
 // the session at pointerdown, including edits whose wire op names just a ticket.
+// The tag-ink rule (T-1987), read from what is painted: a tag drawn as a
+// word has no fill and full opacity, and is in its tint where the tint
+// clears 4.5:1 on the ground painted behind it, else in --ink. Every
+// visible tint-classed tag under `scope`, in each of the fifteen themes.
+async function tagInkProbe(scope) {
+  const { THEMES } = await import("./themes.js");
+  const root = document.documentElement;
+  const old = root.dataset.theme;
+  // rgb()/rgba(), or color(srgb …) with 0–1 channels, as color-mix() computes.
+  const parse = (s) => {
+    const m = s.match(/[\d.]+(?:e-?\d+)?/g).map(Number);
+    const k = s.startsWith("color(") ? 255 : 1;
+    return { c: m.slice(0, 3).map((v) => v * k), a: m.length > 3 ? m[3] : 1 };
+  };
+  const lum = (c) => c.map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+    .reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const tok = (name) => { const h = getComputedStyle(root).getPropertyValue(name).trim(); return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16)); };
+  const ground = (el) => {
+    const layers = [];
+    for (let n = el; n; n = n.parentElement) {
+      const b = parse(getComputedStyle(n).backgroundColor);
+      if (b.a > 0) { layers.push(b); if (b.a === 1) break; }
+    }
+    let g = layers.at(-1)?.a === 1 ? layers.pop().c : tok("--bg");
+    while (layers.length) { const t = layers.pop(); g = t.c.map((v, i) => v * t.a + g[i] * (1 - t.a)); }
+    return g.map(Math.round);
+  };
+  const tags = [...document.querySelectorAll(`${scope} .tag`)].filter((el) =>
+    el.getClientRects().length && !el.closest(".sr-only, .tag-chip") && getComputedStyle(el).visibility === "visible" &&
+    [...el.classList].some((c) => /^tint-\d+$/.test(c)));
+  const failures = [];
+  let kept = 0, fell = 0;
+  for (const { id } of THEMES) {
+    root.dataset.theme = id;
+    for (const el of tags) {
+      const k = +[...el.classList].find((c) => /^tint-\d+$/.test(c)).slice(5);
+      const tint = k === 10 ? tok("--ink2") : tok(`--tag-${k}`);
+      const g = ground(el);
+      const keeps = ratio(tint, g) >= 4.5;
+      const want = keeps ? tint : tok("--ink");
+      const got = parse(getComputedStyle(el).color);
+      let dim = 1;
+      for (let p = el; p; p = p.parentElement) dim *= +getComputedStyle(p).opacity;
+      const fill = parse(getComputedStyle(el).backgroundColor).a;
+      const ok = fill === 0 && dim === 1 && got.a === 1 && got.c.every((v, i) => v === want[i]) && ratio(got.c, g) >= 4.5;
+      if (keeps) kept++; else fell++;
+      if (!ok) failures.push({ theme: id, tag: el.textContent, tint: k, got: getComputedStyle(el).color, want: `rgb(${want.join(", ")})`, ground: `rgb(${g.join(", ")})`, fill, dim });
+    }
+  }
+  root.dataset.theme = old;
+  return { count: tags.length, failures, kept, fell };
+}
+
+// The tag picker (T-1987 review): a picked chip's name on its fill, and an
+// unpicked one's on the ground behind it, read at AA in every theme. The
+// picked fill is the control's selection cue and stays.
+async function pickerProbe(scope) {
+  const { THEMES } = await import("./themes.js");
+  const root = document.documentElement;
+  const old = root.dataset.theme;
+  const parse = (s) => s.match(/[\d.]+/g).map(Number);
+  const lum = (c) => c.slice(0, 3).map((v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; })
+    .reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const chips = [...document.querySelectorAll(`${scope} .tag-chip`)].filter((c) => c.getClientRects().length);
+  const failures = [];
+  const states = new Set();
+  for (const { id } of THEMES) {
+    root.dataset.theme = id;
+    for (const chip of chips) {
+      let ground = parse(getComputedStyle(chip, "::before").backgroundColor);
+      for (let p = chip; p && ground.length > 3 && ground[3] === 0; p = p.parentElement) ground = parse(getComputedStyle(p).backgroundColor);
+      const r = ratio(parse(getComputedStyle(chip).color), ground);
+      states.add(chip.getAttribute("aria-pressed"));
+      if (r < 4.5) failures.push([id, chip.textContent, chip.getAttribute("aria-pressed"), r.toFixed(2)]);
+    }
+  }
+  root.dataset.theme = old;
+  return { count: chips.length, failures, states: [...states].sort() };
+}
+
+// Tags as words on every surface that draws them (T-1987): resting, hovered
+// and selected cards in Inbox, Find, Board and Sent (after Back), Sent's
+// bubble resting and sending, Details and the ticket line, both held, and
+// the picker in both states.
+async function tagInkFlow(browser, engineName, size, viewport) {
+  const phone = size === "phone";
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    const f = window.fixture;
+    f.features.push("rename", "tag", "move", "transcript");
+    f.tickets[0].tags = [{ group: 1, name: "BUG", tint: 0 }, { group: 3, name: "RELAY", tint: 10 }];
+    f.tickets[1].tags = [{ group: 1, name: "CHANGE", tint: 5 }];
+    f.tickets[2].tags = [{ group: 1, name: "FEATURE", tint: 6 }];
+  });
+  await context.route("**/pkg/mesimon_web.js", (route) => route.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  const mode = (name) => pressMode(page, name);
+  const seen = { kept: 0, fell: 0 };
+  const check = async (scope, where, min = 1) => {
+    const r = await page.evaluate(tagInkProbe, scope);
+    assert(r.count >= min, `${where}: ${r.count} tags drawn under ${scope}`);
+    assert.deepEqual(r.failures, [], `${where}: a tag's ink, fill or opacity`);
+    seen.kept += r.kept;
+    seen.fell += r.fell;
+    return r;
+  };
+  // Back on a phone; on a wider Board the ticket lies over a scrim that closes it.
+  const back = async () => {
+    if (phone && await page.locator("#back").isVisible()) await page.locator("#back").click();
+    const scrim = page.locator(".detail-scrim").locator("visible=true");
+    if (!phone && await scrim.count()) {
+      await scrim.click({ position: { x: 4, y: 4 } });
+      await scrim.waitFor({ state: "hidden" });
+    }
+  };
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+    await page.mouse.move(0, 0);
+    await check("#tickets", "Inbox at rest", 3);
+    // A card with tags that is not the selected one, to hover.
+    const other = () => page.locator('#tickets .ticket.card:not([aria-pressed="true"]):has(.tag)').first().getAttribute("data-id");
+    if (!phone) {
+      const id = await other();
+      await page.locator(`#tickets .ticket.card[data-id="${id}"]`).hover();
+      const hovered = await check(`#tickets .ticket.card[data-id="${id}"]`, "a hovered Inbox card");
+      assert.equal(hovered.fell, 0, "a hovered card is --s2, where every tint clears AA");
+      await page.mouse.move(0, 0);
+    }
+    // Selected on the Board: --s3, the theme's table per pair.
+    await mode("board");
+    if (phone) await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
+    await page.locator('#tickets .ticket.card[data-id="ticket-0"]').click();
+    await back();
+    if (phone) await page.locator('.column-tab[data-column="IN PROGRESS"]').click().catch(() => {});
+    await page.mouse.move(0, 0);
+    await page.locator('#tickets .ticket.card[data-id="ticket-0"][aria-pressed="true"]').waitFor();
+    const onBoard = await check('#tickets .ticket.card[data-id="ticket-0"]', "a selected Board card", 2);
+    assert(onBoard.kept > 0 && onBoard.fell > 0, `a selected Board card keeps a passing tint and drops a failing one (${onBoard.kept} kept, ${onBoard.fell} fell)`);
+    const graphiteBug = await page.evaluate(() => {
+      const root = document.documentElement, old = root.dataset.theme;
+      root.dataset.theme = "graphite";
+      const tag = document.querySelector('#tickets .ticket.card[data-id="ticket-0"] .tag.tint-0');
+      const out = [getComputedStyle(tag).color, getComputedStyle(root).getPropertyValue("--tag-0").trim()];
+      root.dataset.theme = "nord";
+      out.push(getComputedStyle(tag).color, getComputedStyle(root).getPropertyValue("--ink").trim());
+      root.dataset.theme = old;
+      return out;
+    });
+    const rgb = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+    assert.equal(graphiteBug[0], rgb(graphiteBug[1]), "BUG keeps its red on a selected Graphite Board card (5.06:1)");
+    assert.equal(graphiteBug[2], rgb(graphiteBug[3]), "BUG takes --ink on a selected Nord Board card (3.91:1)");
+    if (!phone) {
+      const id = await other();
+      await page.locator(`#tickets .ticket.card[data-id="${id}"]`).hover();
+      await check(`#tickets .ticket.card[data-id="${id}"]`, "a hovered Board card");
+      await page.locator('#tickets .ticket.card[data-id="ticket-0"]').hover();
+      await check('#tickets .ticket.card[data-id="ticket-0"]', "a hovered selected Board card", 2);
+      await page.mouse.move(0, 0);
+    }
+    // Inbox and Find keep a selected card on --s1 (--s2 when wide).
+    await mode("agents");
+    await page.mouse.move(0, 0);
+    await check('#tickets', "Inbox with a selected card", 3);
+    if (phone) {
+      await mode("find");
+      await page.locator("#search").fill("T-0");
+      await page.locator('#tickets .ticket.card[data-id="ticket-0"]').click();
+      await back();
+      await page.mouse.move(0, 0);
+      await page.locator('#tickets .ticket.card[data-id="ticket-0"][aria-pressed="true"]').waitFor();
+      const found = await check('#tickets .ticket.card[data-id="ticket-0"]', "a selected Find card", 2);
+      assert.equal(found.fell, 0, "Find's selected card is --s1, where every tint clears AA");
+    }
+    // Details and the ticket line, at rest and held.
+    await page.locator('#tickets .ticket.card[data-id="ticket-0"]').click();
+    await page.locator("#tab-details").click();
+    if (phone) {
+      await check("#details .detail-tags", "Details", 2);
+      const row = page.locator("#details summary").filter({ hasText: "Tags" });
+      const box = await row.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      assert(await row.evaluate((n) => n.matches(":active")), "the Tags row is held");
+      await check("#details .detail-tags", "a held Tags row", 2);
+      assert.equal(await row.evaluate((n) => getComputedStyle(n.firstElementChild).opacity), "0.55", "a held row still dims its label");
+      await page.mouse.up();
+      if (!(await row.evaluate((n) => n.parentElement.open))) await row.click();
+      const picker = await page.evaluate(pickerProbe, "#details");
+      assert.deepEqual(picker.states, ["false", "true"], "the picker shows a picked and an unpicked chip");
+      assert.deepEqual(picker.failures, [], "a picker chip's name reads at AA");
+    } else {
+      await check("#detail .ticket-line", "the ticket line", 2);
+      const line = page.locator("#card-line");
+      const box = await line.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.down();
+      assert(await line.evaluate((n) => n.matches(":active")), "the ticket line is held");
+      await check("#detail .ticket-line", "a held ticket line", 2);
+      await page.mouse.move(0, 0);
+      await page.mouse.up();
+      const picker = await page.evaluate(pickerProbe, "#details");
+      assert.deepEqual(picker.states, ["false", "true"], "the picker shows a picked and an unpicked chip");
+      assert.deepEqual(picker.failures, [], "a picker chip's name reads at AA");
+    }
+    await back();
+    // Sent: a landed card selected after Back, then the bubble left once
+    // the ticket is gone, at rest and while sending.
+    await page.waitForTimeout(510);
+    await page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
+    const sheet = page.locator("#new-ticket-sheet");
+    await sheet.waitFor({ state: "visible" });
+    await page.locator("#new-title").fill("Tags in Sent");
+    for (const name of ["BUG", "QUESTION"]) await sheet.getByRole("button", { name, exact: true }).click();
+    await page.locator("#send-ticket").click();
+    await sheet.waitFor({ state: "hidden" });
+    await page.evaluate(() => {
+      fixture.tickets.find((t) => t.id === "mailed-1").tags = [{ group: 1, name: "BUG", tint: 0 }, { group: 2, name: "QUESTION", tint: 9 }];
+      fixture.update();
+    });
+    if (phone) {
+      await mode("find");
+      await page.locator("#find-sent").click();
+    } else await mode("sent");
+    const landed = page.locator('.sent-item[data-where="board"] .ticket.card[data-id="mailed-1"]');
+    await landed.click();
+    await back();
+    if (phone && !(await page.locator(".sent-feed").isVisible())) {
+      await mode("find");
+      await page.locator("#find-sent").click();
+    }
+    await page.mouse.move(0, 0);
+    await page.locator('.sent-item .ticket.card[data-id="mailed-1"][aria-pressed="true"]').waitFor();
+    const sentCard = await check('.sent-item .ticket.card[data-id="mailed-1"]', "a selected Sent card after Back", 2);
+    assert(sentCard.fell > 0, "a selected Sent card is --s3: Nord's tints take --ink there");
+    await page.evaluate(() => { fixture.tickets = fixture.tickets.filter((t) => t.id !== "mailed-1"); fixture.update(); });
+    await page.locator('.sent-item[data-where="gone"] .sent-bubble').waitFor();
+    await check('.sent-item[data-where="gone"] .sent-meta', "a Sent bubble", 2);
+    await page.evaluate(() => { document.querySelector('.sent-item[data-where="gone"]').dataset.status = "sending"; });
+    const sending = await page.evaluate(tagInkProbe, '.sent-item[data-status="sending"] .sent-meta');
+    await page.evaluate(() => { document.querySelector('.sent-item[data-where="gone"]').dataset.status = "landed"; });
+    assert(sending.count >= 2);
+    assert.deepEqual(sending.failures, [], "a sending bubble's tags keep full contrast");
+    assert(seen.kept > 0 && seen.fell > 0);
+    assert.deepEqual(errors, []);
+    console.log(`${engineName} ${size}: tags read as words at AA on every surface (${seen.kept} kept, ${seen.fell} fell back) passed`);
+  } catch (error) {
+    await page.screenshot({ path: path.join(output, `${engineName}-${size}-tag-ink-failure.png`) });
+    throw error;
+  } finally {
+    await context.close();
+  }
+}
+
 async function detailsFlow(browser, engineName, size, viewport) {
   if (size === "phone") await detailsTouch(browser, engineName);
   const context = await detailsFixture(browser, viewport);
@@ -2941,12 +3203,15 @@ async function detailsFlow(browser, engineName, size, viewport) {
         const ratio = (x, y) => (Math.max(light(x), light(y)) + 0.05) / (Math.min(light(x), light(y)) + 0.05);
         const chip = document.querySelector('#details .tag-chip.tint-10[aria-pressed="true"]');
         const name = document.querySelector("#details .detail-tags .tag.tint-10");
+        const hex = (token) => `rgb(${[1, 3, 5].map((i) => parseInt(getComputedStyle(root).getPropertyValue(token).trim().slice(i, i + 2), 16)).join(", ")})`;
         const out = [];
         for (const { id } of THEMES) {
           root.dataset.theme = id;
           let ground = "rgba(0, 0, 0, 0)";
           for (let p = name; p && ground === "rgba(0, 0, 0, 0)"; p = p.parentElement) ground = getComputedStyle(p).backgroundColor;
-          out.push([id, ratio(getComputedStyle(chip).color, getComputedStyle(chip, "::before").backgroundColor), ratio(getComputedStyle(name).color, ground)]);
+          // Exactly --bg on --ink2 (the .tint-10 rule), not some other ink that also passes.
+          if (getComputedStyle(chip).color !== hex("--bg") || getComputedStyle(chip, "::before").backgroundColor !== hex("--ink2")) out.push([id, 0, 0]);
+          else out.push([id, ratio(getComputedStyle(chip).color, getComputedStyle(chip, "::before").backgroundColor), ratio(getComputedStyle(name).color, ground)]);
         }
         root.dataset.theme = old;
         return out;
@@ -10646,21 +10911,12 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       "headline",
       "headline headline-step",
     ];
-    // A card's tag name is in its tint on the card's own --s1 (T-1987), and
-    // in the surface's ink where a selected or hovered card turns to --s2,
-    // on which a raw tint can fall under AA.
-    const tagInk = () =>
-      page.locator('#tickets .ticket[data-id="ticket-0"]').evaluate((card) => {
-        const hex = (name) => {
-          const [r, g, b] = getComputedStyle(document.documentElement).getPropertyValue(name).trim().slice(1).match(/../g).map((c) => parseInt(c, 16));
-          return `rgb(${r}, ${g}, ${b})`;
-        };
-        return { onS1: getComputedStyle(card).backgroundColor === hex("--s1"), ink: getComputedStyle(card.querySelector(".tag")).color, tint: hex("--tag-0") };
-      });
+    // A card's tag is a word in its tint, or --ink where the tint fails on
+    // the painted ground (T-1987): read by tagInkFlow's probe in every theme.
     const assertTagInk = async (where) => {
-      const { onS1, ink, tint } = await tagInk();
-      if (onS1) assert.equal(ink, tint, `${where}: the tag is named in its tint`);
-      else assert.notEqual(ink, tint, `${where}: a card off --s1 names its tag in the surface's ink`);
+      const r = await page.evaluate(tagInkProbe, '#tickets .ticket[data-id="ticket-0"]');
+      assert.equal(r.count, 1, `${where}: the card draws its tag`);
+      assert.deepEqual(r.failures, [], `${where}: the tag's ink, fill or opacity`);
     };
     const inNow = await anatomy();
     await assertTagInk("Inbox");
@@ -10817,13 +11073,16 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert(!(await page.locator("#selection").textContent()).endsWith("T-0"), "the key left the heading");
     assert.deepEqual(await page.locator(size === "phone" ? "#detail .phone-meta .chip-column" : "#detail .chips .chip").allTextContents(), ["IN PROGRESS"]);
     assert.equal(await page.locator("#detail .agent-line").count(), 0, "a seated agent needs no line");
-    const [tagGround, tint, tagName] = await page.locator("#detail .chips .tag.tint-0").evaluate((n) => {
+    const [tagGround, tint, tagName, tagFill] = await page.locator("#detail .chips .tag.tint-0").evaluate((n) => {
       const hex = getComputedStyle(document.documentElement).getPropertyValue("--tag-0").trim().slice(1);
       const [r, g, b] = hex.match(/../g).map((c) => parseInt(c, 16));
-      return [getComputedStyle(n, "::before").backgroundColor, `rgb(${r}, ${g}, ${b})`, getComputedStyle(n).color];
+      return [getComputedStyle(n, "::before").backgroundColor, `rgb(${r}, ${g}, ${b})`, getComputedStyle(n).color, getComputedStyle(n).backgroundColor];
     });
     assert.equal(tagGround, tint);
-    assert.equal(tagName, tint, "the ticket line names its tag in its tint (T-1987)");
+    assert.equal(tagFill, "rgba(0, 0, 0, 0)", "the ticket line's tag is a word, with no fill (T-1987)");
+    const heading = await page.evaluate(tagInkProbe, "#detail .chips");
+    assert.deepEqual(heading.failures, [], "the ticket line names its tag in its tint, at AA in every theme (T-1987)");
+    assert.equal(tagName, tint);
     if (size === "phone") {
       await page.locator("#line-open").click();
       await page.waitForTimeout(510);
@@ -18660,7 +18919,7 @@ async function decisionFlow(browser, engine, size, viewport) {
 
 const flows = {
   decision: decisionFlow,
-  "empty-boot": emptyBootFlow, navigation: navigationFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
+  "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow,
   batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, "one-call": oneCallFlow,
