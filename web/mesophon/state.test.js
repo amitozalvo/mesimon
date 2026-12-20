@@ -9,7 +9,7 @@ import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, nowWords, lastSentence, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
+import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, nowWords, lastSentence, turnRows, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
@@ -2383,7 +2383,13 @@ test("a running turn is on the words it writes, its call, or the words it wrote 
   assert.equal(nowWords(working, hand, false), null);
   // An earlier turn's reply, or the person's next words on their way.
   assert.equal(nowWords({ ...working, since: 5000 }, [prompt, note], false), null, "dated before the turn");
-  assert.deepEqual(nowWords({ ...working, since: 2900 }, [prompt, note], false)?.words, "Now the server.", "within agy's second");
+  // agy alone dates by whole seconds: a Claude reply 500 ms before a new
+  // start is the previous turn's (the cold read's 2000 ms against 2500 ms).
+  assert.equal(nowWords({ ...working, provider: "claude", since: 2500 }, [prompt, note], false), null, "Claude: no slack");
+  assert.equal(nowWords({ ...working, provider: "codex", since: 2001 }, [prompt, note], false), null, "Codex: no slack");
+  assert.equal(nowWords({ ...working, provider: "claude", since: 2000 }, [prompt, note], false)?.words, "Now the server.", "dated as the turn began");
+  assert.equal(nowWords({ ...working, provider: "agy", since: 2900 }, [prompt, note], false)?.words, "Now the server.", "within agy's second");
+  assert.equal(nowWords({ ...working, provider: "agy", since: 3001 }, [prompt, note], false), null, "past agy's second");
   assert.equal(nowWords(working, [prompt, note], true), null, "a ghost: the next turn has begun");
   // An agy thought, newest: said, and named so its block gives way.
   const thought = { at: 4, kind: "thought", text: "Checking Tip prefix bytes.", ms: 5000 };
@@ -2392,6 +2398,20 @@ test("a running turn is on the words it writes, its call, or the words it wrote 
   assert.deepEqual(nowWords({ ...working, doing: "run_command cargo test" }, [prompt, thought, tool], false), { step: "run_command cargo test" });
   // Words that are only a code fence say nothing.
   assert.equal(nowWords(working, [prompt, { ...note, text: "```" }], false), null);
+});
+test("a turn's words come from the newest tail read on this connection (T-1996)", () => {
+  const page = { conversation: "c", rows: [{ at: 1, kind: "reply", text: "Earlier this turn." }] };
+  const tail = { conversation: "c", rows: [{ at: 300, kind: "reply", text: "After the burst." }] };
+  // A reader scrolled up past a burst: the page they read stays, the words are the tail's.
+  assert.equal(turnRows({ chat: page, chatPendingTail: tail, chatAt: 10 }, 5), tail.rows);
+  assert.equal(nowWords({ state: "working" }, turnRows({ chat: page, chatPendingTail: tail, chatAt: 10 }, 5), false).words, "After the burst.");
+  assert.equal(turnRows({ chat: page, chatAt: 10 }, 5), page.rows);
+  // Read before the connection came back: as old as the drop, until the tail lands.
+  assert.equal(turnRows({ chat: page, chatAt: 4 }, 5), null);
+  assert.equal(turnRows({ chat: page }, 5), null, "never read");
+  assert.equal(nowWords({ state: "working", doing: "thinking" }, turnRows({ chat: page, chatAt: 4 }, 5), false), null, "Thinking… meanwhile");
+  assert.equal(turnRows({ chat: page, chatAt: 4 }, undefined), page.rows, "never dropped");
+  assert.equal(turnRows(undefined, 5), null);
 });
 test("new rows come in a line a step and never take longer than twelve steps (T-1601)", () => {
   assert.equal(arrivalPlan(0, 0, 400), null, "nothing came");

@@ -11,7 +11,7 @@ import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./
 import { draftPictures, ghostsOf, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
-import { TicketHands, Chat, nowWords } from "./transcript.js";
+import { TicketHands, Chat, nowWords, turnRows } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
@@ -364,7 +364,7 @@ function AgentRow({ store, ticket, entry, running }) {
     (state === "idle" && store.handStops.some(h => !h.closed_by)));
   const anim = waiting ? "needs" : state === "working" && doing === "thinking" ? "thinking" : animOf(agent);
   const turn = live && !waiting && state === "working";
-  const now = turn ? nowWords(agent, entry?.chat?.rows, ghostsOf(entry).length > 0) : null;
+  const now = turn ? nowWords(agent, turnRows(entry, store.liveAt), ghostsOf(entry).length > 0) : null;
   const words = waiting ? "Waiting for you"
     : state === "working" ? (now?.words ?? (anim === "thinking" ? "Thinking…" : doing))
     : state === "exited" ? "Stopped"

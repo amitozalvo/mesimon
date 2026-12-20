@@ -3124,17 +3124,26 @@ select {
   }
 }
 /* What a running turn is on (T-1996): the phone's bar above the field and
-   the live line's words, one line, the thought's crest crossing them in the
-   resting ink they already wear; still where motion is not welcome. */
-.chat-said .said-words {
+   the live line's words, on the step's one line, its dot beside them, the
+   thought's crest crossing them in the resting ink they already wear; still
+   where motion is not welcome. Across a turn's end the line keeps its place
+   unseen, and a thought the line or the bar says keeps its block's room. */
+.chat-doing-said .swap {
+  flex: 1;
+}
+.chat-doing-said .said-words {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.chat-doing-held,
+.chat-thought-said {
+  visibility: hidden;
+}
 @media (prefers-reduced-motion: no-preference) {
   .agent-activity-live,
-  .chat-said .said-words {
+  .chat-doing-said .said-words {
     background: linear-gradient(90deg, var(--ink2) 0%, var(--ink2) 40%, var(--ink) 50%, var(--ink2) 60%, var(--ink2) 100%);
     background-size: 250% 100%;
     -webkit-background-clip: text;

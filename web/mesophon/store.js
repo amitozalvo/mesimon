@@ -5279,6 +5279,9 @@ export class Store {
         this.active.selected = this.board.selected;
         this.persist();
       }
+      // When the connection came back (T-1996): rows read before it are as
+      // old as the drop, and say nothing of what a turn is on now.
+      if (!this.live) this.liveAt = Date.now();
       this.live = true;
       this.down = false;
       this.peeks.again(this.active.pin.board);

@@ -354,6 +354,11 @@ pub struct Update {
     /// Only a completed `plan` item supplies authoritative plan text.
     pub plan: Option<String>,
     pub activity: Option<String>,
+    /// A message or plan this update completed while no call is running
+    /// (T-1996): the descriptive activity its deltas set ("replying",
+    /// "planning") is over, and nothing else is, so the preview's activity
+    /// goes back to thinking and the completed words are the newest thing.
+    pub settled: bool,
     /// A live tool or descendant event, independent of the preview.
     pub tool_work: bool,
     /// The kind of `activity`'s item (T-1467), where one fits.
@@ -522,6 +527,7 @@ impl Ledger {
             compaction_item: None,
             plan: None,
             activity: None,
+            settled: false,
             tool_work: false,
             step: None,
             released: None,
@@ -1057,6 +1063,7 @@ impl Ledger {
         match kind {
             "agentMessage" | "plan" => {
                 if terminal {
+                    update.settled = self.items.is_empty();
                     if let Some(text) = string(item, "text") {
                         let text = text.chars().take(MAX_PREVIEW_CHARS).collect();
                         if kind == "plan" {
@@ -2578,6 +2585,38 @@ mod tests {
         let update = ledger.reconcile(7, &snapshot(json!({"type":"idle"})), true);
         assert_eq!(update.ask, None);
         assert_eq!(update.signals, vec![Signal::Ready]);
+    }
+
+    /// T-1996: a completed message ends the "replying" its deltas set when
+    /// no call runs, so the phone shows the message, not a stale label; a
+    /// message completed while a command runs leaves the command's activity.
+    #[test]
+    fn a_completed_message_settles_its_descriptive_activity() {
+        let mut ledger = ready();
+        start(&mut ledger, "turn-1");
+        let delta = ledger.observe(
+            7,
+            &frame(
+                "item/agentMessage/delta",
+                json!({"turnId":"turn-1","itemId":"m1","delta":"Finished"}),
+            ),
+        );
+        assert_eq!(delta.activity.as_deref(), Some("replying"));
+        assert!(!delta.settled);
+        let message =
+            json!({"id":"m1","type":"agentMessage","text":"Finished reading. Checking tests."});
+        let done =
+            ledger.observe(7, &frame("item/completed", json!({"turnId":"turn-1","item":message})));
+        assert_eq!(done.reply.as_deref(), Some("Finished reading. Checking tests."));
+        assert!(done.settled, "nothing runs once the message is complete");
+        assert_eq!(done.activity, None);
+        // A command still running: the message does not settle it.
+        let command = json!({"id":"c1","type":"commandExecution","status":"inProgress","command":"cargo test"});
+        ledger.observe(7, &frame("item/started", json!({"turnId":"turn-1","item":command})));
+        let message = json!({"id":"m2","type":"agentMessage","text":"While it runs."});
+        let beside =
+            ledger.observe(7, &frame("item/completed", json!({"turnId":"turn-1","item":message})));
+        assert!(!beside.settled);
     }
 
     /// T-1467: an item's kind of step rides with its activity, read from

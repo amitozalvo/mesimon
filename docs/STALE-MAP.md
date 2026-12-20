@@ -67396,3 +67396,38 @@ line now repeats its words). Full `ux.test.js` matrix: 190 cases; the first run'
 sent-bubbles' strict text lookup in the four tablet/desktop cells, and after that fix the
 tablet and desktop matrix (114 cases, both engines) passed whole; both phone cells passed in the
 first run. Web only: no cargo, no post-merge suite, no rig run.
+
+### T-1996 review fold-in (cold read `HOLD`, 2026-12-20)
+
+- **Codex "replying" outlived its message.** An `item/agentMessage/delta` sets the descriptive
+  activity `replying`; completing the item set the reply and kept the activity, so `doing` stayed
+  a "step" beside the finished words. `codex/observation.rs`: a completed `agentMessage` or
+  `plan` with no call in flight (`items` empty) reports `Update::settled`; `codex/runtime.rs`
+  then puts the preview's activity back to `Thinking`, and the phone shows the message's last
+  sentence. A message completed beside a running command leaves that command's activity.
+- **Stale words.** The bar read the page being read, so a reader scrolled up past a burst kept
+  "Earlier this turn." until Jump. `turnRows(entry, liveAt)` reads the held tail
+  (`chatPendingTail`) when there is one, and no rows at all until the transcript has been read
+  on this connection (`store.liveAt`, stamped when `live` turns true): before, the old page's
+  words came back to life on a reconnect. The one-second slack in `nowWords` is agy's alone (it
+  dates steps in whole seconds); a Claude or Codex row dated before `since` is the last turn's.
+- **No jump at the handoff.** A thought the live line or the bar says keeps the block's two-line
+  room unseen (`.chat-thought-said`, `visibility: hidden`, `aria-hidden`) instead of leaving it:
+  the cold read measured 47–48 px. **Refuted:** the first round's "the block gives way".
+- **The hold is geometry, not words.** Across a turn's end the live line keeps its place empty
+  (`.chat-doing-held`), so neither the finished turn's words nor its crest show at idle, and a
+  turn begun since (`agent.since` changed while busy) ends the hold at once.
+- **One line.** The live line's words have their own class, `chat-doing-said`. The first round
+  reused T-1245's `.chat-said` (news: centred, 0.75rem, wrapping), which centred the line and
+  wrapped its dot at 900 px. The Walk caught the centring and the cold read caught the wrap.
+- **Tests.** `state.test.js`: per-provider slack and `turnRows` (held tail, a reconnect, never
+  read). `ux.test.js`: arrive asserts the crest with motion on, row tops unchanged across the
+  handoff with a long last sentence, nothing shimmering at idle, and a turn 150 ms later ending
+  the hold. Scroll asserts the newest tail's words before Jump with the reader in place. One-call
+  callers name the literal sentence they expect. Rust: `a_completed_message_settles_its_descriptive_activity`.
+- **Checks.** `cargo ut` 5,580 passed (7 binaries); `codex_startup_recovery_e2e` 5/5; `node
+  --test state.test.js assets.test.js` 485; chat, sent-bubbles, scroll, arrive and one-call on
+  both engines at three sizes: 30/30 (the first run's two desktop scroll reds were the new check
+  clamping a reader as the live reply left the foot; the check was split, and desktop then passed
+  8/8). The Codex change touches no post-merge suite file. The full matrix was not rerun in this
+  round.

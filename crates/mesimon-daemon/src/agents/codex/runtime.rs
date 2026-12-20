@@ -1674,7 +1674,9 @@ impl Observation {
         } else if !matches!(self.snapshot.state, SessionState::Running) {
             self.preview.activity = None;
             self.preview.step = None;
-        } else if self.preview.activity.is_none() {
+        } else if update.settled || self.preview.activity.is_none() {
+            // A completed message or plan (T-1996) ends its descriptive
+            // activity: the words are the newest thing, not "replying".
             self.preview.activity = Some(AgentActivity::Thinking);
             self.preview.step = None;
         }
