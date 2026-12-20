@@ -5891,7 +5891,12 @@ impl Daemon {
             (Some(sid), None) => self.resume_session_in(sid, false, false),
             (None, words) => {
                 let kind = self.tier_book().start_provider(id).session_kind();
-                self.spawn_session(id, kind, true, words, None, false)
+                // Start fresh on the stopped row is an explicit replacement.
+                let source = self
+                    .board
+                    .dead_agent(id)
+                    .map_or(SpawnSource::Ordinary, |s| SpawnSource::PhoneFresh(s.id));
+                self.spawn_session(id, kind, true, words, source, false)
             }
         };
         self.person_woke(woke, &answer);

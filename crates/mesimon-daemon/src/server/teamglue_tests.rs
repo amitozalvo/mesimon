@@ -3026,21 +3026,24 @@ fn a_start_runs_under_a_number_learned_just_before_and_a_session_never_pins_a_pr
         with("waiting", |s| s.canonical_key = Some(31)),
     ));
     assert!(b.d.team.rekey_owed);
-    let gate = b.d.team_start_gate(t, SessionKind::Bash, false, &None, None, false);
+    let gate =
+        b.d.team_start_gate(t, SessionKind::Bash, false, &None, SpawnSource::Ordinary, false);
     assert!(gate.is_none(), "{gate:?}");
     assert_eq!(b.d.board.ticket(t).unwrap().short_key, "T-31");
     assert!(b.d.team_key_refusal(t).is_none());
     // A start waiting on a number is provisioning, for the phone as well.
     let u = ulid::Ulid::new();
     b.apply(b.record_by(&laptop, ObjectId::from(u), 1, 0, ticket("later")));
-    let gate = b.d.team_start_gate(u, SessionKind::Claude, false, &None, None, false);
+    let gate =
+        b.d.team_start_gate(u, SessionKind::Claude, false, &None, SpawnSource::Ordinary, false);
     assert!(matches!(gate, Some(Response::Provisioning)), "{gate:?}");
     assert!(b.d.team_key_spawn_pending(u, true));
     // Offline, no owner computer can number it: refused in the brief's words.
     b.d.team.sync_word = "offline";
     let v = ulid::Ulid::new();
     b.apply(b.record_by(&laptop, ObjectId::from(v), 1, 0, ticket("offline")));
-    let gate = b.d.team_start_gate(v, SessionKind::Bash, false, &None, None, false);
+    let gate =
+        b.d.team_start_gate(v, SessionKind::Bash, false, &None, SpawnSource::Ordinary, false);
     assert!(matches!(gate, Some(Response::Err { ref message }) if message == KEY_GATE), "{gate:?}");
 }
 

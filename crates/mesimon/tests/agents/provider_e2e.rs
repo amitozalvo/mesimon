@@ -1353,6 +1353,20 @@ fn killed_codex_keeps_agent_seat_until_its_server_cleanup_is_acknowledged() {
     wait_until(Duration::from_secs(10), "killed Codex server cleanup", || {
         !session(&mut c, id).codex_stopping
     });
+    // The server has stopped, but the ticket still offers the Codex
+    // conversation. Switching providers cannot replace it until dismissal.
+    let refused = c.request(Command::SpawnSession {
+        ticket,
+        kind: SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    });
+    assert!(
+        matches!(&refused, Response::Err { message } if message.contains("dismiss")),
+        "{refused:?}"
+    );
+    assert_eq!(c.board().dead_agent(ticket).unwrap().id, id);
+    assert!(matches!(c.request(Command::KillSession { id }), Response::Ok));
     let replacement = c.spawn_claude(ticket);
     assert_eq!(session(&mut c, replacement).kind, SessionKind::Claude);
     assert_eq!(

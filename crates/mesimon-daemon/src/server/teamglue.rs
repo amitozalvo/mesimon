@@ -241,7 +241,7 @@ struct KeySpawn {
     kind: SessionKind,
     submit_prompt: bool,
     prompt: Option<String>,
-    started_by: Option<ulid::Ulid>,
+    source: SpawnSource,
     plan: bool,
 }
 
@@ -4304,14 +4304,8 @@ impl Daemon {
                 .partition(|s| promoted.contains(&s.ticket));
         self.team.key_spawns = waiting;
         for s in ready {
-            let _ = self.spawn_session(
-                s.ticket,
-                s.kind,
-                s.submit_prompt,
-                s.prompt,
-                s.started_by,
-                s.plan,
-            );
+            let _ =
+                self.spawn_session(s.ticket, s.kind, s.submit_prompt, s.prompt, s.source, s.plan);
         }
     }
 
@@ -4327,7 +4321,7 @@ impl Daemon {
         kind: SessionKind,
         submit_prompt: bool,
         prompt: &Option<String>,
-        started_by: Option<ulid::Ulid>,
+        source: SpawnSource,
         plan: bool,
     ) -> Option<Response> {
         if !self.team_key_pending(ticket) {
@@ -4339,8 +4333,7 @@ impl Daemon {
         if !(self.team_local_owner() && self.team_online()) {
             return Some(Response::Err { message: KEY_GATE.into() });
         }
-        let spawn =
-            KeySpawn { ticket, kind, submit_prompt, prompt: prompt.clone(), started_by, plan };
+        let spawn = KeySpawn { ticket, kind, submit_prompt, prompt: prompt.clone(), source, plan };
         if !self.team.key_spawns.iter().any(|s| s.ticket == ticket && s.kind == kind) {
             self.team.key_spawns.push(spawn);
         }
@@ -4405,7 +4398,7 @@ impl Daemon {
             .key_spawns
             .iter()
             .filter(|s| s.kind.is_agent())
-            .map(|s| (s.ticket, s.started_by))
+            .map(|s| (s.ticket, s.source.started_by()))
             .collect()
     }
 

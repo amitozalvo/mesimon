@@ -1,0 +1,24 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago
+
+  SESSIONS                                                                   1
+
+ x ✻ claude                                                                >1y
+     enter resumes
+  x dismiss
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ enter resume ∙ alt+enter resume + ask agent                 esc board ∙ ? keys

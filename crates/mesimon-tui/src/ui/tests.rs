@@ -2957,6 +2957,24 @@ fn golden_ticket_screen_100() {
 }
 
 #[test]
+fn golden_ticket_crashed_agent_without_a_start_offer() {
+    let mut b = fixture(false);
+    let ticket = ulid_n(3);
+    b.sessions.retain(|s| s.ticket != ticket);
+    b.sessions.push(session(
+        39,
+        ticket,
+        SessionKind::Claude,
+        SessionState::Exited { reason: ExitReason::Crashed },
+    ));
+    let mut app = app_graphite(b);
+    app.screen = Screen::Ticket { ticket, rail_idx: 0 };
+    let rows = render(&app, 80, 24);
+    assert!(!rows.iter().any(|line| line.contains("+ agent session")));
+    golden("ticket_crashed_80x24", &rows);
+}
+
+#[test]
 fn golden_ticket_corpse_120() {
     // The rail's one resumable corpse: dim row, "enter resumes" hint.
     let mut b = fixture(false);

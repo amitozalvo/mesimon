@@ -3205,6 +3205,24 @@ enum SubmitOwner {
     Nobody,
 }
 
+/// Only the crown's judged start and the phone's explicit Start fresh
+/// can replace an exited agent. Keep that distinction through both queues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpawnSource {
+    Ordinary,
+    Crown(ulid::Ulid),
+    PhoneFresh(uuid::Uuid),
+}
+
+impl SpawnSource {
+    fn started_by(self) -> Option<ulid::Ulid> {
+        match self {
+            Self::Crown(ticket) => Some(ticket),
+            _ => None,
+        }
+    }
+}
+
 /// A spawn parked behind worktree provisioning, replayed by `on_provisioned`.
 struct PendingSpawn {
     ticket: ulid::Ulid,
@@ -3214,10 +3232,7 @@ struct PendingSpawn {
     /// or a send-now one. `None` is the ordinary spawn, whose whole prompt is
     /// the title and the brief.
     prompt: Option<String>,
-    /// The crown's ticket when the crown asked (T-412), carried across the
-    /// provisioning wait so the replayed record still counts against the
-    /// budget.
-    started_by: Option<ulid::Ulid>,
+    source: SpawnSource,
     /// Start in plan mode (T-434), carried across the wait.
     plan: bool,
 }
@@ -5123,7 +5138,7 @@ impl Daemon {
                 },
                 submit_prompt,
                 None,
-                None,
+                SpawnSource::Ordinary,
                 plan,
             ),
             Command::KillSession { id } => self.kill_session(id),
@@ -12592,7 +12607,14 @@ impl Daemon {
                             }
                         }
                         let kind = self.tier_book().start_provider(target).session_kind();
-                        match self.spawn_session(target, kind, true, None, Some(ticket), plan) {
+                        match self.spawn_session(
+                            target,
+                            kind,
+                            true,
+                            None,
+                            SpawnSource::Crown(ticket),
+                            plan,
+                        ) {
                             Response::Spawned { .. } => (true, false, kind, StartPrompt::Brief),
                             Response::Provisioning => (false, false, kind, StartPrompt::Brief),
                             Response::Err { message } => return Response::Err { message },
@@ -13042,7 +13064,7 @@ impl Daemon {
         let parked: Vec<String> = self
             .pending_spawns
             .iter()
-            .filter(|s| s.started_by.is_some())
+            .filter(|s| s.source.started_by().is_some())
             .map(|s| s.ticket)
             // Or behind its ticket's permanent key (T-1619).
             .chain(
@@ -21055,7 +21077,14 @@ impl Daemon {
             // agree (`Book::launch`, T-443).
             QueuedSeat::Start(provider) => {
                 let words = (!text.is_empty()).then_some(text);
-                self.spawn_session(ticket, provider.session_kind(), true, words, None, plan)
+                self.spawn_session(
+                    ticket,
+                    provider.session_kind(),
+                    true,
+                    words,
+                    SpawnSource::Ordinary,
+                    plan,
+                )
             }
         }
     }
@@ -24447,16 +24476,13 @@ impl Daemon {
         }
     }
 
-    /// `started_by` is the crown's ticket when the crown asked (T-412) and
-    /// `None` for every start a person or a column rule made; it lands on
-    /// the record and is what the spawn budget counts.
     fn spawn_session(
         &mut self,
         ticket: ulid::Ulid,
         kind: SessionKind,
         submit_prompt: bool,
         prompt: Option<String>,
-        started_by: Option<ulid::Ulid>,
+        source: SpawnSource,
         plan: bool,
     ) -> Response {
         // An archived ticket must not grow a live pane no board surface shows.
@@ -24477,7 +24503,7 @@ impl Daemon {
         }
         // A provisional key names no pane, branch or worktree (T-1619).
         if let Some(response) =
-            self.team_start_gate(ticket, kind, submit_prompt, &prompt, started_by, plan)
+            self.team_start_gate(ticket, kind, submit_prompt, &prompt, source, plan)
         {
             return response;
         }
@@ -24495,17 +24521,8 @@ impl Daemon {
                     .into(),
             };
         }
-        // One claude per ticket (2026-09-02). Everything that has to pick
-        // "the" agent of a ticket — the board's prompt, the merge notice,
-        // Enter's focus, automove, the card glyph — assumed one, and with two
-        // they picked the first in spawn order while the second did the
-        // work, automove ping-ponged the column between their turns, and both
-        // edited one worktree with no coordination. Parallelism inside a
-        // ticket is the agent's own subagents; a second seat is a shell.
-        // Gated on `is_live`, so a parked claude also holds the seat — `c`
-        // wakes it rather than starting a rival beside it. Only NEW records
-        // are refused: a record that already exists resumes as it did, so a
-        // board that predates this keeps every session it has.
+        // One agent across providers. Wakes and resumes reuse their record
+        // and never pass this gate. Deferred starts come back through it.
         if kind.is_agent() {
             if self.pending_resumes.iter().any(|pending| pending.ticket == ticket) {
                 return Response::Err {
@@ -24523,6 +24540,19 @@ impl Daemon {
                 return Response::Err {
                     message: format!("ticket already has an agent session — {verb} it instead"),
                 };
+            }
+            if let Some(dead) = self.board.dead_agent(ticket) {
+                let replace = match source {
+                    SpawnSource::Ordinary => false,
+                    // T-1190: a failed launch without a conversation needs the brief.
+                    SpawnSource::Crown(_) => self.resumable_corpse(ticket).is_none(),
+                    SpawnSource::PhoneFresh(id) => dead.id == id,
+                };
+                if !replace {
+                    return Response::Err {
+                        message: "this ticket already has an exited agent — press Enter on its row to resume it or x to dismiss it".into(),
+                    };
+                }
             }
         }
         if let Some(message) = self.spawn_gate() {
@@ -24542,7 +24572,7 @@ impl Daemon {
                         kind,
                         submit_prompt,
                         prompt,
-                        started_by,
+                        source,
                         plan,
                     });
                 }
@@ -24584,7 +24614,7 @@ impl Daemon {
         rec.codex_dispatch_since = 0;
         rec.codex_dispatch_turn = None;
         rec.codex_plan_required = false;
-        rec.started_by = started_by;
+        rec.started_by = source.started_by();
         rec.road = road;
         rec.native = pick.native();
         if kind == SessionKind::Codex {
@@ -24918,7 +24948,7 @@ impl Daemon {
             // "attached but no session" outcome to the user).
             let kind = s.kind;
             if let Response::Err { message } =
-                self.spawn_session(s.ticket, kind, s.submit_prompt, s.prompt, s.started_by, s.plan)
+                self.spawn_session(s.ticket, kind, s.submit_prompt, s.prompt, s.source, s.plan)
             {
                 eprintln!("mesimon: parked spawn replay failed ({kind:?}): {message}");
                 self.feed.board("daemon", "spawn_replay_failed", Some(s.ticket));
@@ -25074,14 +25104,13 @@ impl Daemon {
                 // never was.
                 let crown = self.board.crown_holder().map(|t| t.id);
                 let by_crown = crown.is_some_and(|c| {
-                    self.pending_spawns
-                        .iter()
-                        .any(|s| s.ticket == ticket && s.started_by.is_some() && s.ticket != c)
-                        || self.pending_resumes.iter().any(|r| {
-                            r.ticket == ticket
-                                && (r.cause == ResumeCause::CrownTakeover(c)
-                                    || self.board.started_by_crown(ticket))
-                        })
+                    self.pending_spawns.iter().any(|s| {
+                        s.ticket == ticket && s.source.started_by().is_some() && s.ticket != c
+                    }) || self.pending_resumes.iter().any(|r| {
+                        r.ticket == ticket
+                            && (r.cause == ResumeCause::CrownTakeover(c)
+                                || self.board.started_by_crown(ticket))
+                    })
                 });
                 self.pending_spawns.retain(|s| s.ticket != ticket);
                 let failed: Vec<_> =

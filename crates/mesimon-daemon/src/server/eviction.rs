@@ -540,7 +540,7 @@ mod tests {
                     kind: SessionKind::Bash,
                     submit_prompt: false,
                     prompt: None,
-                    started_by: None,
+                    source: SpawnSource::Ordinary,
                     plan: false,
                 });
             }
@@ -596,7 +596,7 @@ mod tests {
         assert!(d.worktrees[&id].path.is_dir());
         d.tearing_down.insert(id);
         assert!(matches!(
-            d.spawn_session(id, SessionKind::Bash, false, None, None, false),
+            d.spawn_session(id, SessionKind::Bash, false, None, SpawnSource::Ordinary, false),
             Response::Provisioning
         ));
         assert_eq!(d.pending_spawns.len(), 1);

@@ -61,8 +61,8 @@ impl Daemon {
     }
 
     /// `Command::SpawnSessionTakeover`: the person's start of a ticket
-    /// another computer holds, here: this computer's own parked agent for it
-    /// wakes, or a new one starts. From then this computer is its latest
+    /// another computer holds, here: this computer resumes its own parked or
+    /// exited agent, or starts one on an empty ticket. From then this computer is its latest
     /// holder, so the other refuses its own wake.
     pub(super) fn spawn_session_takeover(
         &mut self,
@@ -77,19 +77,24 @@ impl Daemon {
             kind
         };
         let from = self.seat_remote_owner(ticket).map(|(h, _)| h).unwrap_or_default();
-        let parked = self
+        let resume = self
             .board
-            .live_agent(ticket)
-            .filter(|s| kind.is_agent() && matches!(s.state, SessionState::Sleeping))
+            .agent_or_corpse(ticket)
+            .filter(|s| {
+                kind.is_agent()
+                    && matches!(s.state, SessionState::Sleeping | SessionState::Exited { .. })
+            })
             .map(|s| s.id);
         self.seat_arm_takeover(Some(ticket));
-        let answer = match parked {
+        let answer = match resume {
             Some(id) => self.resume_session_in(id, false, plan),
-            None => self.spawn_session(ticket, kind, submit_prompt, None, None, plan),
+            None => {
+                self.spawn_session(ticket, kind, submit_prompt, None, SpawnSource::Ordinary, plan)
+            }
         };
         self.seat_arm_takeover(None);
         if matches!(answer, Response::Spawned { .. } | Response::Provisioning) {
-            if let Some(id) = parked {
+            if let Some(id) = resume {
                 self.cancel_pending_takeover(id);
             }
             self.seat_took_over(ticket);
@@ -101,7 +106,52 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
-    use super::refusal;
+    use super::*;
+
+    #[test]
+    fn an_unresumable_agent_can_be_dismissed_and_restarted() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        d.queued.clear();
+        let Response::Created { id: ticket } = d.create_ticket(
+            &Principal::Local,
+            "TODO".into(),
+            "lost directory".into(),
+            Some(WorkspaceStrategy::SharedCheckout),
+            None,
+        ) else {
+            panic!("ticket");
+        };
+        let s = &mut d.board.sessions[0];
+        let id = s.id;
+        s.ticket = ticket;
+        s.cwd = dir.path().join("gone").display().to_string();
+        s.set_state(SessionState::Exited { reason: ExitReason::Crashed });
+        let refused = d.resume_session_in(id, true, false);
+        assert!(
+            matches!(&refused, Response::Err { message } if message.contains("cannot resume")),
+            "{refused:?}"
+        );
+
+        // Hold the new launch at provisioning to observe acceptance without a pane.
+        d.board.ticket_mut(ticket).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        d.tearing_down.insert(ticket);
+        let spawn = |d: &mut Daemon| {
+            d.spawn_session(ticket, SessionKind::Codex, false, None, SpawnSource::Ordinary, false)
+        };
+        assert!(matches!(spawn(&mut d), Response::Err { .. }));
+        assert!(d.pending_spawns.is_empty());
+        assert!(matches!(d.kill_session(id), Response::Ok));
+        assert!(matches!(spawn(&mut d), Response::Provisioning));
+        assert_eq!(d.pending_spawns.len(), 1);
+
+        // A late snapshot cannot let that ordinary request replace a newly
+        // visible exited agent when the wait ends.
+        d.board.sessions[0].set_state(SessionState::Exited { reason: ExitReason::Crashed });
+        d.replay_worktree_waiters(ticket);
+        assert!(d.pending_spawns.is_empty());
+        assert_eq!(d.board.dead_agent(ticket).unwrap().id, id);
+    }
 
     #[test]
     fn the_refusal_names_the_computer_and_its_state_and_offers_no_takeover() {

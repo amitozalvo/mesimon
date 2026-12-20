@@ -21,6 +21,38 @@ use mesimon_core::board::{ExitReason, SessionKind, SessionState, WorkspaceStrate
 use mesimon_core::command::{Command, Response};
 
 #[test]
+fn a_crashed_agent_blocks_a_new_spawn_and_takeover_resumes_its_record() {
+    let Some(h) = Harness::boot_bare("crashseat", Some("#!/bin/sh\nsleep 1\nexit 1\n"), &[]) else {
+        return;
+    };
+    let mut c = h.client("crashseat");
+    let ticket = c.create_ticket("crashed");
+    let id = c.spawn_claude(ticket);
+    let dead = c.await_state(id, "exited", |s| matches!(s, SessionState::Exited { .. }));
+    assert_eq!(dead, SessionState::Exited { reason: ExitReason::Crashed });
+    for submit_prompt in [false, true] {
+        let refused = c.request(Command::SpawnSession {
+            ticket,
+            kind: SessionKind::Claude,
+            submit_prompt,
+            plan: false,
+        });
+        assert!(
+            matches!(&refused, Response::Err { message } if message.contains("dismiss")),
+            "{refused:?}"
+        );
+    }
+    let took = c.request(Command::SpawnSessionTakeover {
+        ticket,
+        kind: SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    });
+    assert!(matches!(took, Response::Spawned { id: same, .. } if same == id), "{took:?}");
+    assert_eq!(c.board().sessions.iter().filter(|s| s.ticket == ticket).count(), 1);
+}
+
+#[test]
 fn leaving_claude_parks_the_session() {
     if !common::require_tmux() {
         return;

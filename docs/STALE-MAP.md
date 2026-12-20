@@ -67086,3 +67086,20 @@ showed no prompts in the ship sample, but the call times alone can't prove who a
 **Checks.** Docs and `.gitignore` only: `git check-ignore` matches `walk-frames/…` and
 `git diff --check` is clean. No cargo was run. The relay half is checked by its own
 `deploy/test_ship_log.sh`.
+### Hide the new-agent row while the ticket has an agent (T-1988)
+
+The ticket rail now uses `Board::agent_or_corpse` for the local start offer.
+An exited row used to have a second start one key below it. Enter or a click
+resumes the row. Dismissing it with `x` frees the seat when no other agent
+remains. Counting every historical record would strand tickets whose agent
+can no longer resume. The old comment about `c` starting an agent was stale
+since T-674. Copy and collect keep their bindings.
+
+The daemon refuses ordinary agent spawns beside an undismissed exit, including
+replays after worktree provisioning or team numbering. An ask on an empty
+ticket still starts one. Takeover resumes the local exited or parked agent.
+The crown can still start over a launch with no conversation (T-1190), and
+the phone keeps its confirmed Start fresh (T-1208). Those requests carry
+their origin through both waits. No wire change. A resume with missing
+history can still start fresh within the same record where the provider
+allows it. The drawer's explicit `attach_external` remains available.

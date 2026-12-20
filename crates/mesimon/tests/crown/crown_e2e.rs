@@ -10546,6 +10546,8 @@ fn the_crown_picks_a_tier_by_the_persons_words() {
     assert_eq!(board.dead_agent(p).unwrap().id, sp);
     assert_eq!(board.session(sp).unwrap().started_by, None);
     assert_eq!(board.ticket(p).unwrap().tier, None);
+    // Dismiss the old row. Its person-owned record remains on the board.
+    assert!(matches!(c.request(Command::KillSession { id: sp }), Response::Ok));
     let current = c.spawn_claude(p);
     h.one_turn(&mut c, current);
     assert!(matches!(c.request(Command::SleepSession { id: current }), Response::Ok));
@@ -13120,8 +13122,12 @@ fn kill_beside_a_running_agent(name: &str, corpse: bool) {
         wait_until(std::time::Duration::from_secs(10), "the seat free", || {
             c.board().live_agent(w).is_none()
         });
+        // T-1190: this stub wrote no conversation. The crown still starts
+        // a new worker on the brief while the exited record is on the rail.
+        assert_eq!(c.board().dead_agent(w).unwrap().id, old);
         ws = start_agent(&mut c);
         assert_ne!(ws, old);
+        assert_eq!(c.record(ws).started_by, Some(a));
         settle_for(500);
         old
     } else {
@@ -16951,6 +16957,8 @@ fn a_start_s_receipt_stamp_outlives_its_launch_and_the_board_s_move() {
     wait_until(std::time::Duration::from_secs(10), "the seat to empty", || {
         c.board().live_agent(w).is_none()
     });
+    // The person dismisses the exited worker before replacing it.
+    assert!(matches!(c.request(Command::KillSession { id: ws }), Response::Ok));
     c.spawn_claude(w);
     stale(ask(&mut c, Some(seen), "words for a seat the crown did not start"));
 }

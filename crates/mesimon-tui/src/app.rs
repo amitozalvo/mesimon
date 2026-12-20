@@ -10263,10 +10263,9 @@ impl App {
         self.board.column_tickets(column).iter().any(|t| self.empty_seat(t.id))
     }
 
-    /// No agent at all on the ticket: none live, and no corpse whose
-    /// conversation an ask would resume (T-1119). What a start fills.
+    /// A new agent can start only before the first session or after dismissal.
     pub(crate) fn empty_seat(&self, ticket: ulid::Ulid) -> bool {
-        self.board.live_agent(ticket).is_none() && self.board.dead_agent(ticket).is_none()
+        self.board.agent_or_corpse(ticket).is_none()
     }
 
     /// Any seat the column ask reaches that could wait: a seated agent
@@ -14560,7 +14559,7 @@ impl App {
             // ---- sessions --------------------------------------------------
             Verb::Shell => {
                 if let Some(id) = self.subject() {
-                    self.focus_kind_or_spawn(id, SessionKind::Bash)?;
+                    self.focus_shell_or_spawn(id)?;
                 }
             }
             Verb::ShellNew => {
@@ -21446,22 +21445,11 @@ impl App {
         Ok(true)
     }
 
-    fn focus_kind_or_spawn(&mut self, ticket: ulid::Ulid, kind: SessionKind) -> Result<()> {
-        // Live sessions only: the rail's resumable corpse is Enter's business —
-        // `c` on a ticket whose claude died spawns fresh, as it always has.
-        // A Sleeping one is live and lands in `focus_session`, which resumes
-        // before it attaches — so `c` on a parked claude wakes it, and the
-        // daemon's one-claude gate never has to refuse this key.
-        let existing = self
-            .rail_sessions(ticket)
-            .iter()
-            .find(|s| {
-                (s.kind == kind || (kind.is_agent() && s.kind.is_agent())) && s.state.is_live()
-            })
-            .map(|s| s.id);
-        match existing {
-            Some(sid) => self.focus_session(sid),
-            None => self.spawn_and_focus(ticket, kind),
+    fn focus_shell_or_spawn(&mut self, ticket: ulid::Ulid) -> Result<()> {
+        let shell = self.rail_sessions(ticket).into_iter().find(|s| s.kind == SessionKind::Bash);
+        match shell {
+            Some(s) => self.focus_session(s.id),
+            None => self.spawn_and_focus(ticket, SessionKind::Bash),
         }
     }
 
@@ -22553,8 +22541,8 @@ impl App {
         self.board.live_agent(ticket).is_some_and(|r| r.unprompted)
     }
 
-    /// A local seat can start an agent even beside a resumable corpse. A remote
-    /// seat keeps its own preview ahead of the notes without offering a start.
+    /// A remote seat keeps its preview. Locally, Enter resumes the exited
+    /// agent until the person dismisses its row with x.
     pub(crate) fn agent_seat_row(&self, ticket: ulid::Ulid) -> Option<RailRow<'_>> {
         if self.content_only()
             || self.board.live_agent(ticket).is_some()
@@ -22562,11 +22550,11 @@ impl App {
         {
             return None;
         }
-        Some(if self.remote_run(ticket).is_some() {
-            RailRow::RemoteSeat
+        if self.remote_run(ticket).is_some() {
+            Some(RailRow::RemoteSeat)
         } else {
-            RailRow::NewAgent
-        })
+            self.empty_seat(ticket).then_some(RailRow::NewAgent)
+        }
     }
 
     pub fn new_agent_row(&self, ticket: ulid::Ulid) -> bool {
@@ -24110,6 +24098,14 @@ pub(crate) mod test_support {
                     let id = rec.id;
                     self.board.sessions.push(rec);
                     return Ok(Response::Spawned { id, fresh: false });
+                }
+                Command::KillSession { id } => {
+                    if let Some(s) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                        if !s.state.is_live() {
+                            s.set_state(SessionState::Exited { reason: ExitReason::Dismissed });
+                            return Ok(Response::Ok);
+                        }
+                    }
                 }
                 Command::ResumeSession { id, .. } => {
                     if let Some(s) = self.board.sessions.iter_mut().find(|s| s.id == id) {
@@ -29818,6 +29814,46 @@ mod tests {
         assert_eq!(app.selected_note(), Some(ulid::Ulid(90)));
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(matches!(&app.mode, Mode::Editor(ed) if !ed.reading));
+    }
+
+    #[test]
+    fn agent_offer_waits_for_dismissal_and_enter_resumes_the_crashed_row() {
+        let ticket = ulid::Ulid(1);
+        let crashed = SessionState::Exited { reason: ExitReason::Crashed };
+        for state in [
+            SessionState::Running,
+            SessionState::Sleeping,
+            SessionState::Idle { stop_reason: mesimon_core::board::StopReason::EndTurn },
+            SessionState::Exited { reason: ExitReason::UserQuit },
+            crashed.clone(),
+        ] {
+            let (mut app, _, sid) = app_with_claude(state.clone(), false);
+            app.open_page(ticket);
+            assert_eq!(app.selected_session(), Some(sid));
+            assert!(!app.new_agent_row(ticket), "{state:?}");
+        }
+
+        for click in [false, true] {
+            let (mut app, sent, sid) = app_with_claude(crashed.clone(), false);
+            app.open_page(ticket);
+            if click {
+                app.point_rail(0).unwrap();
+            } else {
+                press(&mut app, 'j');
+                assert_eq!(app.selected_session(), Some(sid));
+                app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            }
+            assert!(sent_contains(&sent, &format!("ResumeSession {{ id: {sid}")));
+            assert!(!sent_contains(&sent, "SpawnSession"));
+        }
+
+        let (mut app, sent, _) = app_with_claude(crashed, false);
+        app.open_page(ticket);
+        press(&mut app, 'x');
+        app.refresh().unwrap();
+        assert!(matches!(app.rail_row(), Some(RailRow::NewAgent)));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent_contains(&sent, "SpawnSession"));
     }
 
     /// The rail's `+ agent session` row (T-300). It is the FIRST row on a
