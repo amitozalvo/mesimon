@@ -39,12 +39,6 @@
   --ink3: #96918a;
   --calm: #6fbfb0;
   --screen: #0b0c0e;
-  --sh-hi: #e9e7e1;
-  --sh-body: #b6b2a9;
-  --sh-shade: #8c8880;
-  --sh-eye: #131417;
-  --sh-glint: #f1efe9;
-  --sh-blush: #d08fa6;
   --sans: "IBM Plex Sans", "IBM Plex Sans Hebrew", system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
@@ -61,11 +55,6 @@
     --ink3: #5f6169;
     --calm: #0b5f55;
     --screen: #f1eee7;
-    --sh-hi: #b9babd;
-    --sh-body: #dcdbd8;
-    --sh-shade: #8b8d94;
-    --sh-eye: #22252b;
-    --sh-glint: #faf8f4;
   }
 }
 
@@ -130,14 +119,10 @@ kbd {
   background: var(--s1);
 }
 
-.shin { display: block; }
-.shin .sh-body { fill: var(--sh-body); }
-.shin .sh-hi { fill: var(--sh-hi); }
-.shin .sh-shade { fill: var(--sh-shade); }
-.shin .sh-blush { fill: var(--sh-blush); }
-.shin .sh-eye { fill: var(--sh-eye); }
-.shin .sh-glint { fill: var(--sh-glint); }
-.shin .sh-light { fill: var(--calm); }
+/* The English intro (T-1979): as wide as the column allows, up to its own
+   five pixels a pixel, its height following. */
+.intro { display: block; }
+.intro img { display: block; width: 100%; max-width: 520px; height: auto; }
 
 .cmd {
   display: flex;

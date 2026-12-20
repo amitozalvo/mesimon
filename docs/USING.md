@@ -212,8 +212,11 @@ it. `HJKL` or shift+arrows move the card (`>` or `<` twice does too). `p` shows 
 latest reply under its card, `,` opens Settings, and `q` quits.
 
 The opening animation plays once per machine, before the first board this machine opens; any
-key skips it. `MESIMON_ANIMATE=1 mesimon` plays it again on that launch, whether or not this
-machine has seen it, then opens the board as usual.
+key skips it. It spells משימון when the computer's clock is set to Israel, and *mesimon*
+everywhere else; it needs a terminal 88 columns wide in Hebrew, 107 in English, and 22 rows,
+and waits for one that size. `MESIMON_ANIMATE=1 mesimon` plays it again on that launch, whether
+or not this machine has seen it, then opens the board as usual; `MESIMON_ANIMATE=en` or `=he`
+plays that word instead of the clock's.
 
 To start a board like one you already have, answer **Like another board**. It lists the boards
 open in mesimon right now (open the one you want in another terminal if it is not listed), then

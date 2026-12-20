@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="משימון, its ש the shin" width="415">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/intro-en-dark.svg">
+    <img src="assets/intro-en-light.svg" alt="mesimon: its m turns over into the shin, the ש of משימון" width="520">
   </picture>
 </p>
 

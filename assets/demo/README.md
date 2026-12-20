@@ -45,12 +45,13 @@ npm run shot:remote                # writes both into this directory, 390 px at 
 `web/mesophon/remote-shot.mjs` holds the board it seeds; the README, mesimon.dev and its
 Remote Control page (`ci/site.sh` copies them) all show these two files.
 
-The README's logo, `../logo-dark.svg` and `../logo-light.svg`, is not recorded either: it is the
-last frame of the intro (`crates/mesimon-tui/src/intro.rs`), in graphite for a dark page and
-chalk for a light one. A test fails when the intro and the logo differ, and draws them again:
+The README's and the site's header, `../intro-en-dark.svg` and `../intro-en-light.svg`, is not
+recorded either: it is the English intro (`crates/mesimon-tui/src/intro.rs`), drawn by the board's
+own renderer, in graphite for a dark page and chalk for a light one. It plays once and then the
+resting shin's cycle. A test fails when the intro and the header differ, and draws them again:
 
 ```sh
-MESIMON_UPDATE_GOLDEN=1 cargo test -p mesimon-tui the_readme_logo
+MESIMON_UPDATE_GOLDEN=1 cargo test -p mesimon-tui the_readme_header
 ```
 
 What each file does:

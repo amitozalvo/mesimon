@@ -49,6 +49,7 @@ cp assets/demo.gif "$out/demo.gif"
 for f in hands-on.gif crown.gif crown-page.gif needs-you.gif cost.gif pull-requests.gif agent.gif columns.gif tiers.png; do
   cp "assets/demo/$f" "$out/$f"
 done
+cp assets/intro-en-dark.svg assets/intro-en-light.svg "$out/"
 cp assets/demo/remote.png assets/demo/remote-conversation.png "$out/"
 cp assets/mascot/resting.png "$out/favicon.png"
 cp site/og.png "$out/og.png"
@@ -61,7 +62,7 @@ done
 local_refs() { grep -vE '^(https?:|#|mailto:)' || true; }
 for p in $pages; do
   dir="$out/$(dirname "$p")"
-  for r in $(grep -oE '(href|src)="[^"]+"' "site/$p" | sed -E 's/^[a-z]+="//; s/"$//' | local_refs); do
+  for r in $(grep -oE '(href|src|srcset)="[^"]+"' "site/$p" | sed -E 's/^[a-z]+="//; s/"$//' | local_refs); do
     r="${r%%#*}"
     [ -f "$dir/$r" ] || [ -f "$dir/$r/index.html" ] || die "site/$p refers to $r, which the build does not have"
   done

@@ -1424,6 +1424,13 @@ impl Anim {
     }
 }
 
+/// The frames `anim` repeats at `size` once its own intro has played, each
+/// with how long it holds.
+#[cfg(test)]
+pub(crate) fn cycle(size: Size, anim: Anim) -> Vec<(Frame, u64)> {
+    anim.timeline(size).1.iter().map(|f| (*f, u64::from(f.ms))).collect()
+}
+
 /// The pose `ms` into `anim` at `size`.
 pub(crate) fn frame_at(size: Size, anim: Anim, ms: u64) -> &'static Frame {
     let (intro, cycle) = anim.timeline(size);

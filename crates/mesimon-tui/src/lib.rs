@@ -290,8 +290,12 @@ pub fn run(repo_root: &Path) -> Result<()> {
     // this, sees it here once, before the board's first frame.
     // `MESIMON_ANIMATE=1` plays it again on a launch (T-1839), though not
     // on a `U`, which inherits the environment and is the same launch.
-    let animate =
-        !inherited && intro::animate_asked(std::env::var_os("MESIMON_ANIMATE").as_deref());
+    // `en` or `he` picks the word whatever the clock says (T-1979).
+    let animate = if inherited {
+        intro::Ask::Nothing
+    } else {
+        intro::animate_asked(std::env::var_os("MESIMON_ANIMATE").as_deref())
+    };
     intro::before_board(&mut terminal, &app.theme, animate)?;
     // Setup over a board that was just made (T-816), with the prefs and
     // the keys it draws in now known; it may ask git and the forge's CLI.
