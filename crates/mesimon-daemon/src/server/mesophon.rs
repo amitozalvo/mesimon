@@ -4381,7 +4381,10 @@ impl Daemon {
         // A trust accept that sent no key says so on the card (T-844): the
         // board's `w` has no receipt of its own, and the phone's card reads
         // the same line in its awareness.
-        if trust && waiting && status == "unknown" {
+        // Local hook review deliberately has no matching phone dialog.
+        let codex = pending.walk.codex_trust.is_some()
+            && self.board.session(id).is_some_and(|s| s.on_trust_dialog());
+        if (trust || codex) && waiting && status == "unknown" {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
                 rec.detail = Some(crate::trust_dialog::NOT_ACCEPTED.into());
             }
@@ -7713,9 +7716,14 @@ impl Daemon {
         }
         if let Ok(screen) = self.backend.capture_input_screen(&sid) {
             if walk.entered
-                && self
-                    .codex_view(id, &screen)
-                    .is_some_and(|v| crate::agents::codex::input_ready(&v))
+                && self.codex_view(id, &screen).is_some_and(|v| {
+                    crate::agents::codex::input_ready(&v)
+                        || (!walk.hooks
+                            && matches!(
+                                crate::trust_dialog::codex_menu(&v),
+                                Some((crate::trust_dialog::CodexMenu::Hooks, _))
+                            ))
+                })
             {
                 return self.control_settle_dialog(id, pending, "answered", None, "");
             }
@@ -7755,7 +7763,7 @@ impl Daemon {
     /// accepted by the walk a phone's card asks for, with a feed line of its
     /// own and the card's state for a receipt. Refuses in words, and the
     /// dialog stays up for the person.
-    pub(super) fn accept_trust(&mut self, ticket: ulid::Ulid) -> Response {
+    pub(super) fn accept_trust(&mut self, ticket: ulid::Ulid, hooks: bool) -> Response {
         use mesimon_core::board::Reason;
         let Some(rec) = self.board.pane_target(ticket) else {
             return Response::Err { message: "no live agent session on this ticket".into() };
@@ -7780,9 +7788,20 @@ impl Daemon {
         );
         if rec.kind == SessionKind::Codex && rec.codex_trust_ready {
             use crate::trust_dialog::{CodexMenu, CodexWalk};
-            let menu = if folder.is_some() { CodexMenu::Folder } else { CodexMenu::Hooks };
+            let menu = if folder.is_some() {
+                CodexMenu::Folder
+            } else if hooks {
+                CodexMenu::Hooks
+            } else {
+                return Response::Err { message: "answer hook review in the pane".into() };
+            };
             pending.walk.codex_trust =
-                Some(CodexWalk::new(rec.codex_generation, rec.pane_key.clone(), menu));
+                Some(CodexWalk::new(rec.codex_generation, rec.pane_key.clone(), menu, hooks));
+            if rec.detail.as_deref() == Some(crate::trust_dialog::NOT_ACCEPTED) {
+                if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                    rec.detail = Some(crate::trust_dialog::codex_detail(Some(menu)).into());
+                }
+            }
         } else if folder.is_none() || rec.kind == SessionKind::Codex {
             return Response::Err { message: crate::trust_dialog::NOT_RECOGNISED.into() };
         }
@@ -18100,7 +18119,8 @@ mod keys_resume_tests {
             Reply::Rejected { .. }
         ));
         assert!(!mesimon_core::mcp::agent_allows(&mesimon_core::command::Command::AcceptTrust {
-            ticket
+            ticket,
+            hooks: true
         }));
         assert!(d
             .crown_dialog_answer(
@@ -18127,6 +18147,53 @@ mod keys_resume_tests {
     }
 
     #[test]
+    fn codex_hook_press_without_a_key_survives_the_next_probe_as_a_failure() {
+        use mesimon_core::board::Reason;
+        let (_dir, mut d, _rx, ticket, id) = bed(true);
+        let rec = &mut d.board.sessions[0];
+        rec.kind = SessionKind::Codex;
+        rec.set_state(SessionState::RequiresAction { reason: Reason::Trust });
+        let screens = HashMap::from([(rec.sid16(), hook_screen())]);
+        d.probe_codex_startup(&screens, now_ms());
+        assert!(matches!(d.accept_trust(ticket, true), Response::Ok));
+        let mut pending = d.control.dialog_deliveries.remove(&id).unwrap();
+        pending.deadline = Instant::now();
+        d.deliver_codex_trust(id, pending);
+        d.probe_codex_startup(&screens, now_ms());
+        assert_eq!(
+            d.board.session(id).unwrap().detail.as_deref(),
+            Some(crate::trust_dialog::NOT_ACCEPTED)
+        );
+        assert!(matches!(d.accept_trust(ticket, true), Response::Ok));
+        assert_eq!(
+            d.board.session(id).unwrap().detail.as_deref(),
+            Some("Codex asks to review hooks")
+        );
+    }
+
+    #[test]
+    fn old_board_window_can_only_accept_the_folder() {
+        use mesimon_core::{board::Reason, command::Command};
+        let (_dir, mut d, _rx, ticket, id) = bed(true);
+        let rec = &mut d.board.sessions[0];
+        rec.kind = SessionKind::Codex;
+        rec.set_state(SessionState::RequiresAction { reason: Reason::Trust });
+        rec.codex_trust_ready = true;
+        let old = serde_json::json!({"cmd":"accept_trust","ticket":ticket});
+        let Command::AcceptTrust { ticket, hooks } = serde_json::from_value(old).unwrap() else {
+            unreachable!()
+        };
+        assert!(!hooks);
+        assert!(matches!(d.accept_trust(ticket, hooks), Response::Err { .. }));
+        assert!(!d.control_trust_walking(id));
+        d.control_offer_trust(id, None);
+        assert!(matches!(d.accept_trust(ticket, hooks), Response::Ok));
+        let mut pending = d.control.dialog_deliveries.remove(&id).unwrap();
+        pending.walk.codex_trust.as_mut().unwrap().entered = true;
+        assert_eq!(pending.codex_trust_key(&hook_screen(), Instant::now()), None);
+    }
+
+    #[test]
     fn a_hook_screen_after_the_folder_deadline_gets_no_key() {
         use mesimon_core::board::Reason;
         let (_dir, mut d, _rx, ticket, id) = bed(true);
@@ -18135,7 +18202,7 @@ mod keys_resume_tests {
         rec.set_state(SessionState::RequiresAction { reason: Reason::Trust });
         rec.codex_trust_ready = true;
         d.control_offer_trust(id, None);
-        assert!(matches!(d.accept_trust(ticket), Response::Ok));
+        assert!(matches!(d.accept_trust(ticket, true), Response::Ok));
         let mut pending = d.control.dialog_deliveries.remove(&id).unwrap();
         pending.walk.codex_trust.as_mut().unwrap().entered = true;
         let deadline = pending.deadline;

@@ -417,7 +417,7 @@ pub(super) fn render_ask_field(
     let tier_word = app.field_tier_word(Some(ticket), tier);
     if app.ask_queueable(ticket) || plan || tier_word.is_some() {
         let target = crate::app::AskTarget::Ticket(ticket);
-        rows.push(render_ask_mode(
+        rows.extend(render_ask_mode(
             ctx,
             if app.sending_plan_back() {
                 "send plan back"
@@ -432,6 +432,8 @@ pub(super) fn render_ask_field(
     }
     (rows, x_off, y_off)
 }
+
+pub(super) const MISSING_SUFFIX: &str = " ∙ not installed here";
 
 /// The composer's workspace and tier selector rows (M4, T-1535): git glyph +
 /// workspace (`shift+tab`), plus plan mode and the selected tier (`^r`) when
@@ -469,9 +471,7 @@ pub(super) fn render_workspace_selector(
     let mut mark_under = false;
     let tier_spans = tier_word.map(|tier| {
         let tier = if tier.width() + tier_key.map_or(0, |k| k.width() + 2) > budget {
-            tier.strip_suffix(" ∙ not installed here")
-                .inspect(|_| mark_under = true)
-                .unwrap_or(tier)
+            tier.strip_suffix(MISSING_SUFFIX).inspect(|_| mark_under = true).unwrap_or(tier)
         } else {
             tier
         };
@@ -571,25 +571,49 @@ pub(super) fn render_ask_mode(
     tier_word: Option<&str>,
     interrupts: bool,
     shell: bool,
-) -> Line<'static> {
+) -> Vec<Line<'static>> {
     let theme = ctx.theme;
     let lit = interrupts && theme.delete_lit(ctx.spin);
     let ink = if lit { interrupt_ink(theme) } else { Style::default().fg(theme.sel.dim1) };
     let lead = crate::tags::BAR + 1;
     let said = ask_said(word, shell, interrupts, Some((ctx.width as usize).saturating_sub(lead)));
     let mut spans = vec![Span::raw(" ".repeat(lead)), Span::styled(said, ink)];
+    // Keep selector words whole, including the delivery toggle. With
+    // a long tier or plan mode the mark may need a third row.
+    let hint = "  shift+tab";
+    let width = ctx.width as usize;
+    let dim = Style::default().fg(theme.sel.dim2);
+    let row_style = if lit { theme.delete_row() } else { theme.selected_row() };
+    if let Some(name) = tier_word.and_then(|t| t.strip_suffix(MISSING_SUFFIX)) {
+        let mut rows = Vec::new();
+        let mut add = |separator: &str, word: &str, style| {
+            if super::spans_width(&spans) + separator.width() + word.width() <= width {
+                spans.push(Span::styled(format!("{separator}{word}"), style));
+            } else {
+                rows.push(Line::from(std::mem::take(&mut spans)).style(row_style));
+                spans.push(Span::raw(" ".repeat(lead)));
+                spans.push(Span::styled(word.to_owned(), style));
+            }
+        };
+        add(" ∙ ", name, Style::default().fg(theme.sel.dim1));
+        if cycles {
+            add("  ", "shift+tab", dim);
+        }
+        add(" ∙ ", "not installed here", dim);
+        rows.push(Line::from(spans).style(row_style));
+        return rows;
+    }
     // `^r` (T-443): the tier the words switch the agent to.
     if let Some(tier) = tier_word {
         spans.push(Span::styled(format!(" ∙ {tier}"), Style::default().fg(theme.sel.dim1)));
     }
-    let hint = "  shift+tab";
     // The warning and a shell line's words (T-1211) keep their words whole;
     // the key goes where it would not fit.
     let whole = !(interrupts || shell);
-    if cycles && (whole || super::spans_width(&spans) + hint.width() < ctx.width as usize) {
-        spans.push(Span::styled(hint.to_string(), Style::default().fg(theme.sel.dim2)));
+    if cycles && (whole || super::spans_width(&spans) + hint.width() < width) {
+        spans.push(Span::styled(hint, dim));
     }
-    Line::from(spans).style(if lit { theme.delete_row() } else { theme.selected_row() })
+    vec![Line::from(spans).style(row_style)]
 }
 
 /// The timing row's words, on the card, the ticket page and the ask room:

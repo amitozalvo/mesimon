@@ -66905,3 +66905,14 @@ The ticket keeps the pick across restart. Changing the default resolver instead
 would move existing tickets and change the crown's tier offer (T-443). Explicit
 defaults and picks stand. Setup, the draft and doctor share the new-ticket rule.
 The installer only reports PATH detection. Missing agents stay in the cycle.
+
+**First review.** A window left open across `U` may still offer only folder
+trust. The daemon requires an explicit `hooks` flag on that press before it
+can answer hook review, including after a folder. A failed local press has
+no phone dialog to carry the result. The card keeps `could not accept` across
+startup samples and offers the scoped retry. The fake runtime checks both
+the direct and chained key sequences against the captured menu.
+
+The draft selector alone missed two narrower places. ASK wraps the delivery
+toggle, tier and missing-agent mark as whole words. The expanded editor counts
+tags and unsaved text too and uses its spare header row when the mark overflows.

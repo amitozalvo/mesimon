@@ -1276,6 +1276,9 @@ pub enum Command {
     /// shows no dialog it recognises. Never an automation: a person asked.
     AcceptTrust {
         ticket: ulid::Ulid,
+        /// Only a client that showed the hook scope can request it.
+        #[serde(default)]
+        hooks: bool,
     },
     /// Decide the named agy plan. `accept` selects approve vs reject; when
     /// omitted by an older client, empty feedback accepts and non-empty rejects.
@@ -2218,7 +2221,7 @@ impl Command {
             | SleepSession { .. }
             | WakeSession { .. }
             | ReclaimAll => m(Mutate, true, None),
-            AcceptTrust { ticket } | ReviewPlan { ticket, .. } => m(Mutate, true, Some(*ticket)),
+            AcceptTrust { ticket, .. } | ReviewPlan { ticket, .. } => m(Mutate, true, Some(*ticket)),
             // Moves are recorded by `place_ticket` itself, with the mover;
             // the rest are session plumbing the feed does not narrate.
             MoveTicket { .. }

@@ -281,18 +281,25 @@ pub(crate) struct CodexWalk {
     pub generation: Option<u64>,
     pub pane: Option<String>,
     menu: CodexMenu,
+    pub hooks: bool,
     aimed: bool,
     pub entered: bool,
 }
 
 impl CodexWalk {
-    pub fn new(generation: Option<u64>, pane: Option<String>, menu: CodexMenu) -> Self {
-        Self { generation, pane, menu, aimed: false, entered: false }
+    pub fn new(
+        generation: Option<u64>,
+        pane: Option<String>,
+        menu: CodexMenu,
+        hooks: bool,
+    ) -> Self {
+        Self { generation, pane, menu, hooks, aimed: false, entered: false }
     }
 
     pub fn next_key(&mut self, screen: &InputScreen) -> Option<Step> {
         let (menu, step) = codex_menu(screen)?;
-        if self.entered && self.menu == CodexMenu::Folder && menu == CodexMenu::Hooks {
+        if self.hooks && self.entered && self.menu == CodexMenu::Folder && menu == CodexMenu::Hooks
+        {
             self.menu = menu;
             self.entered = false;
             self.aimed = false;
@@ -512,7 +519,7 @@ mod tests {
             .replace("› 1.", "  1.")
             .replace("  3.", "› 3.")
             .replace("2 hooks are", "1 hook is");
-        let mut walk = CodexWalk::new(Some(1), None, CodexMenu::Folder);
+        let mut walk = CodexWalk::new(Some(1), None, CodexMenu::Folder, true);
         let folder = "Trust this folder?\n› 1. Trust and continue\n  2. Quit";
         let keys = [
             folder,
@@ -529,7 +536,7 @@ mod tests {
         .filter_map(|s| walk.next_key(&capture(s)))
         .collect::<Vec<_>>();
         assert_eq!(keys, [Step::Enter, Step::Down, Step::Enter]);
-        let mut walk = CodexWalk::new(Some(1), None, CodexMenu::Hooks);
+        let mut walk = CodexWalk::new(Some(1), None, CodexMenu::Hooks, true);
         let keys = [&three, &three, &two, &two]
             .into_iter()
             .filter_map(|s| walk.next_key(&capture(s)))

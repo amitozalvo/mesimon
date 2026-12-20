@@ -1504,7 +1504,7 @@ fn column_ask_rows(
     let (line, x_off) = card::render_prompt(ctx, buf, placeholder);
     let mut rows = vec![line];
     if app.column_ask_queueable(name) {
-        rows.push(card::render_ask_mode(
+        rows.extend(card::render_ask_mode(
             ctx,
             crate::app::App::ask_mode_word(*accept_plan, *queued, false, false),
             true,

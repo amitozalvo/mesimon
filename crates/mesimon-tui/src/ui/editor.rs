@@ -228,11 +228,25 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &App, ed: &Editor, cards: Rect) {
         Rect { x: area.x + lead, y: area.y, width: area.width - chrome, height: area.height };
     let (spans, cx) = title_spans(ed, inner.width as usize, ink);
     title_spot(app, ed, inner, cx);
-    let head = vec![
-        Line::default(),
-        context_line(app, ed, ink, framed, inner.width as usize),
-        Line::default(),
-    ];
+    let width = inner.width as usize;
+    let mut context = context_line(app, ed, ink, framed, width);
+    let mut under = Line::default();
+    // The third header row is normally blank. Count the whole context
+    // (including tags, shift+tab and unsaved) before wrapping the mark
+    // and everything after it into that row. The body stays put.
+    if context.width() > width
+        && matches!(ed.purpose, EditorPurpose::Compose { .. } | EditorPurpose::Ask { .. })
+    {
+        for (at, tier) in context.spans.iter_mut().enumerate() {
+            if let Some(name) = tier.content.strip_suffix(super::card::MISSING_SUFFIX) {
+                tier.content = name.to_owned().into();
+                under.push_span(Span::styled("not installed here", tier.style));
+                under.spans.extend(context.spans.split_off(at + 1));
+                break;
+            }
+        }
+    }
+    let head = vec![Line::default(), context, under];
     f.render_widget(
         Paragraph::new(head),
         Rect { height: DIALOG_HEAD_ROWS.min(inner.height), ..inner },

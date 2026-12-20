@@ -1135,7 +1135,10 @@ fn agy_sign_in_waits_for_the_person_then_delivers_the_launch() {
             Some("agy asks you to sign in ∙ open its pane")
         );
         assert!(agent.dialog.is_none() && agent.trust.is_none() && agent.permission.is_none());
-        assert!(!matches!(c.request(Command::AcceptTrust { ticket: t }), Response::Ok));
+        assert!(!matches!(
+            c.request(Command::AcceptTrust { ticket: t, hooks: false }),
+            Response::Ok
+        ));
         err_containing(c.prompt(t, "words from the board"), "sign in");
         let doctor = bed
             .h
@@ -1182,7 +1185,7 @@ fn an_agy_trust_dialog_is_accepted_and_the_title_waits_in_the_box() {
         *s == (SessionState::RequiresAction { reason: Reason::Trust })
     });
     assert_eq!(bed.box_text(), "", "nothing typed into the dialog");
-    assert!(matches!(c.request(Command::AcceptTrust { ticket: t }), Response::Ok));
+    assert!(matches!(c.request(Command::AcceptTrust { ticket: t, hooks: false }), Response::Ok));
     c.await_state(id, "agy at its prompt", |s| matches!(s, SessionState::Idle { .. }));
     wait_until(Duration::from_secs(10), "the title in the box", || {
         bed.box_text() == format!("{title} ")

@@ -10391,10 +10391,12 @@ impl App {
     fn trust_row(&self, ticket: ulid::Ulid) -> Option<&'static str> {
         let seat = self.board.pane_target(ticket).filter(|s| s.on_trust_dialog())?;
         if seat.kind == SessionKind::Codex {
-            return Some(if seat.codex_trust_ready {
-                "w trust folder and hooks"
-            } else {
-                "open pane to answer"
+            let failed = seat.detail.as_deref() == Some(mesimon_daemon::trust_dialog::NOT_ACCEPTED);
+            return Some(match (failed, seat.codex_trust_ready) {
+                (true, true) => "could not accept\nw trust folder and hooks",
+                (true, false) => "could not accept\nopen pane to answer",
+                (false, true) => "w trust folder and hooks",
+                (false, false) => "open pane to answer",
             });
         }
         Some(if seat.on_repository_trust() { "trust repository?" } else { TRUST_ROW })
@@ -14728,11 +14730,11 @@ impl App {
                 // the card's state says when the dialog took the answer.
                 if let Some(ticket) = self.subject() {
                     self.status = if ctx.codex_trust {
-                        "trusting the folder and hooks".into()
+                        String::new()
                     } else {
                         "trusting the workspace ∙ the card says when it took".into()
                     };
-                    self.send_on(ticket, Command::AcceptTrust { ticket })?;
+                    self.send_on(ticket, Command::AcceptTrust { ticket, hooks: ctx.codex_trust })?;
                 }
             }
             Verb::SleepAllDone => {

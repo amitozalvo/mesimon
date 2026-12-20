@@ -5876,6 +5876,22 @@ fn codex_trust_key_only_on_a_recognised_stop() {
 }
 
 #[test]
+fn failed_codex_press_says_so_beside_the_retry() {
+    let mut app = trust_app();
+    let rec = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(11)).unwrap();
+    rec.kind = SessionKind::Codex;
+    rec.codex_trust_ready = true;
+    rec.detail = Some(mesimon_daemon::trust_dialog::NOT_ACCEPTED.into());
+    for (w, h) in [(120, 30), (80, 24)] {
+        let card = render(&app, w, h).join("\n");
+        assert!(
+            card.contains("could not accept") && card.contains("w trust folder and hooks"),
+            "{card}"
+        );
+    }
+}
+
+#[test]
 fn golden_trust_open_120() {
     let mut app = trust_app();
     app.cursor_col = 0;
@@ -14195,6 +14211,106 @@ fn codex_first_draft_cycles_missing_agents_and_keeps_their_names() {
         app.mode,
         Mode::Input { purpose: crate::app::InputPurpose::Create { tier: None, .. }, .. }
     ));
+}
+
+#[test]
+fn missing_agent_in_inline_ask_keeps_the_whole_mark_and_delivery() {
+    use mesimon_core::board::{AgentProvider, WorkspaceStrategy};
+    for worktree in [false, true] {
+        let mut board = fixture(false);
+        board.tickets[0].tier = Some("agy".into());
+        if worktree {
+            board.tickets[0].workspace = Some(WorkspaceStrategy::Worktree);
+        }
+        let mut app = app_graphite(board);
+        app.cursor_row = Some(0);
+        app.shell_env.installed_agents = Some(vec![AgentProvider::Codex]);
+        ask_field_on(&mut app, ulid_n(1), "", !worktree, false);
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+        assert!(matches!(app.mode, Mode::Input { purpose: InputPurpose::Prompt { .. }, .. }));
+        app.status.clear(); // The field itself must carry the mark.
+        let delivery = if worktree { "now ∙ claude" } else { "queued ∙ claude  shift+tab" };
+        for (w, h) in [(120, 30), (80, 24)] {
+            let rows = render(&app, w, h);
+            // At 80 the two expanded columns leave just enough room for
+            // the worktree line. The narrower four-column layout wraps it.
+            if worktree && w == 80 {
+                assert!(
+                    rows.iter().any(|r| r.contains("now ∙ claude ∙ not installed here")),
+                    "{rows:#?}"
+                );
+            } else {
+                assert!(
+                    rows.windows(2)
+                        .any(|pair| pair[0].contains(delivery)
+                            && pair[1].contains("not installed here")),
+                    "{rows:#?}"
+                );
+            }
+        }
+        app.shell_env.installed_agents = Some(vec![AgentProvider::ClaudeCode]);
+        let installed = render(&app, 120, 30).join("\n");
+        assert!(
+            installed.contains(delivery) && !installed.contains("not installed"),
+            "{installed}"
+        );
+    }
+}
+
+#[test]
+fn missing_agent_in_expanded_compose_and_ask_keeps_the_mark_and_tail() {
+    use mesimon_core::board::{AgentProvider, TagRef, WorkspaceStrategy};
+    for compose in [true, false] {
+        let mut app = app_graphite(fixture(false));
+        app.shell_env.installed_agents = Some(vec![AgentProvider::Codex]);
+        app.machine_tiers.tiers.push(tier(
+            "01SIXTEEN",
+            "sixteen-chr-tier",
+            AgentProvider::ClaudeCode,
+            "opus",
+            mesimon_core::tier::Effort::High,
+        ));
+        app.cursor_row = Some(0);
+        if compose {
+            app.cursor_col = 1;
+            app.mode = Mode::Input {
+                purpose: InputPurpose::Create {
+                    workspace: Some(WorkspaceStrategy::Worktree),
+                    tags: vec![TagRef { name: "BUG".into(), group: 1 }],
+                    description: None,
+                    images: Vec::new(),
+                    plan: true,
+                    tier: Some("01SIXTEEN".into()),
+                },
+                buffer: crate::text::EditBuffer::from_text("Ship it".into(), 80),
+            };
+        } else {
+            ask_field_on(&mut app, ulid_n(1), "", true, false);
+            let Mode::Input { purpose: InputPurpose::Prompt { tier, plan, .. }, .. } =
+                &mut app.mode
+            else {
+                unreachable!()
+            };
+            *plan = true;
+            *tier = Some("01SIXTEEN".into());
+        }
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        let Mode::Editor(ed) = &mut app.mode else { panic!("Tab expands the field") };
+        ed.grow = None;
+        press(&mut app, 'x');
+        for (w, h) in [(120, 30), (80, 24)] {
+            let rows = render(&app, w, h);
+            let at = rows
+                .iter()
+                .position(|r| r.contains("plan mode"))
+                .unwrap_or_else(|| panic!("{rows:#?}"));
+            let context = rows[at..=at + 1].join("\n");
+            let tail = if compose { "BUG" } else { "shift+tab" };
+            for word in ["sixteen-chr-tier", "not installed here", tail, "unsaved"] {
+                assert!(context.contains(word), "{word} missing: {rows:#?}");
+            }
+        }
+    }
 }
 
 /// T-1535: pending creation (`o` phantom card and `Tab` compose modal) always

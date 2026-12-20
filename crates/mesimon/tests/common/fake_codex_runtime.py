@@ -158,6 +158,10 @@ while not stopping:
                     new_step='local'
                     render('Synthetic provider fixture\r\n› '+pasted_text.decode()+'\r\n\r\n  synthetic-model · /repo',[len(pasted_text)+2,1])
                 continue
+            if initial.get('hook_review') and shown[0]==initial['hook_review'] and pending.startswith(b'\x1b[B'):
+                pending=pending[3:]
+                render(shown[0].replace('› 1.', '  1.').replace('  2.', '› 2.'),None)
+                continue
             if pending.startswith(b'\x1b') and len(pending)<6: break
             byte,pending=pending[:1],pending[1:]
             if pasted: pasted_text+=byte
@@ -182,9 +186,15 @@ while not stopping:
                 render('Synthetic provider fixture\r\n› \r\nanything the user wants',[2,1])
                 (root/(config['session']+'.new-chosen')).write_text(str(new_threads))
                 continue
-            # Codex's folder trust dialog (T-871): Enter on it starts Codex
-            # at its composer, no turn begun; `.trusted` marks the accept.
-            if byte in (b'\n',b'\r') and not pasted and 'Trust this folder?' in shown[0]:
+            # A folder accept can lead straight to a second menu. Only
+            # Enter on the selected Trust all row reaches the composer.
+            folder='Trust this folder?' in shown[0]
+            review=initial.get('hook_review') and 'Hooks need review' in shown[0]
+            if byte in (b'\n',b'\r') and not pasted and (folder or review):
+                if folder and initial.get('hook_review'):
+                    render(initial['hook_review'],None)
+                    continue
+                if review and '› 2. Trust all and continue' not in shown[0]: continue
                 typed=b''
                 (root/(config['session']+'.trusted')).write_text('1')
                 render('Synthetic provider fixture\r\n› \r\nanything the user wants',[2,1])

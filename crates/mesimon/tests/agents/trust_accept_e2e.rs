@@ -137,7 +137,7 @@ fn the_board_trusts_the_workspace_with_the_dialog_s_own_keys_and_the_brief_follo
         Response::NoteWritten { .. }
     ));
     // Nothing to accept yet, in words.
-    err_containing(c.request(Command::AcceptTrust { ticket }), "no live agent");
+    err_containing(c.request(Command::AcceptTrust { ticket, hooks: false }), "no live agent");
     let sid = match c.request(Command::SpawnSession {
         ticket,
         kind: SessionKind::Claude,
@@ -171,8 +171,8 @@ fn the_board_trusts_the_workspace_with_the_dialog_s_own_keys_and_the_brief_follo
     // (3) The board's `w`: the dialog's own keys, Down to the Yes row and
     // Enter on it, the screen read before each; a second press while the
     // first walks is refused.
-    assert!(matches!(c.request(Command::AcceptTrust { ticket }), Response::Ok));
-    err_containing(c.request(Command::AcceptTrust { ticket }), "already trusting");
+    assert!(matches!(c.request(Command::AcceptTrust { ticket, hooks: false }), Response::Ok));
+    err_containing(c.request(Command::AcceptTrust { ticket, hooks: false }), "already trusting");
     wait_until(Duration::from_secs(10), "the dialog's Yes", || h.dir.join("trusted").exists());
     assert_eq!(keys(&h), "Down\nEnter\n");
 
@@ -192,7 +192,7 @@ fn the_board_trusts_the_workspace_with_the_dialog_s_own_keys_and_the_brief_follo
     assert!(rec.unsent.is_none(), "{:?}", rec.unsent);
     assert_eq!(keys(&h), "Down\nEnter\n", "no key went after the accept");
     // And nothing to accept any more.
-    err_containing(c.request(Command::AcceptTrust { ticket }), "no trust dialog");
+    err_containing(c.request(Command::AcceptTrust { ticket, hooks: false }), "no trust dialog");
 }
 
 const REPO_TITLE: &str = "Repository trust fixture";
@@ -405,15 +405,21 @@ fn repository_trust_decline_quit_and_plain_start_submit_nothing() {
 
 #[test]
 fn the_board_trusts_a_codex_seat_s_folder_and_the_prompt_follows() {
-    codex_trust("Quit");
+    codex_trust(Some("Quit"), false);
 }
 
 #[test]
 fn the_board_trusts_codex_166_and_the_prompt_follows() {
-    codex_trust("Back to Agent Command Center");
+    codex_trust(Some("Back to Agent Command Center"), false);
 }
 
-fn codex_trust(back: &str) {
+#[test]
+fn one_board_press_trusts_hooks_directly_or_after_the_folder() {
+    codex_trust(None, true);
+    codex_trust(Some("Quit"), true);
+}
+
+fn codex_trust(back: Option<&str>, hooks: bool) {
     const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_bare("trustcodex", None, &[]) else { return };
     init_repo(&h.repo, "a.txt", "hello\n");
@@ -423,14 +429,18 @@ fn codex_trust(back: &str) {
     std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
     std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
         .unwrap();
+    let review = hooks.then(|| {
+        include_str!("../../../mesimon-daemon/src/fixtures/codex-trust-0.177.3/hooks-80.txt")
+            .replace('\n', "\r\n")
+    });
+    let screen = match back {
+        Some(back) => format!("  Folder access\r\n  {}\r\n\r\n  Trust this folder? Codex can read, edit, and run files here, subject to\r\n  \
+                       your permission settings.\r\n› 1. Trust and continue\r\n  2. {back}\r\n\r\n  enter continue · esc back", h.repo.display()),
+        None => review.clone().unwrap(),
+    };
     std::fs::write(
         h.dir.join("initial-screen.json"),
-        serde_json::json!({
-            "screen": format!("  Folder access\r\n  {}\r\n\r\n  Trust this folder? Codex can read, edit, and run files here, subject to\r\n  \
-                       your permission settings.\r\n› 1. Trust and continue\r\n  2. {back}\r\n\r\n  enter continue · esc back", h.repo.display()),
-            "cursor": null
-        })
-        .to_string(),
+        serde_json::json!({"screen": screen, "cursor": null, "hook_review": review}).to_string(),
     )
     .unwrap();
     h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
@@ -464,12 +474,17 @@ fn codex_trust(back: &str) {
         *s == SessionState::RequiresAction { reason: Reason::Trust }
     });
     let rec = c.record(sid);
-    assert_eq!(rec.detail.as_deref(), Some("Codex asks to trust this folder"));
+    let detail = if back.is_some() {
+        "Codex asks to trust this folder"
+    } else {
+        "Codex asks to review hooks"
+    };
+    assert_eq!(rec.detail.as_deref(), Some(detail));
     assert!(rec.pending_submit, "the launch's words are still owed");
     assert_eq!(typed(), "", "a key went into the dialog with nobody asking");
 
-    // (2) The board's `w`: the cursor already on the Yes row, Enter alone.
-    assert!(matches!(c.request(Command::AcceptTrust { ticket }), Response::Ok));
+    // (2) One board press walks every menu it was shown to cover.
+    assert!(matches!(c.request(Command::AcceptTrust { ticket, hooks }), Response::Ok));
     wait_until(Duration::from_secs(10), "the dialog's Yes", || {
         h.dir.join(format!("{sid}.trusted")).exists()
     });
@@ -485,8 +500,10 @@ fn codex_trust(back: &str) {
     assert_ne!(rec.detail.as_deref(), Some(mesimon_daemon::trust_dialog::NOT_ACCEPTED));
     let typed = typed();
     let before = typed.split("\u{1b}[200~").next().unwrap_or_default();
-    assert!(matches!(before, "\r" | "\n"), "one Enter before the prompt: {typed:?}");
+    let folder_keys = if back.is_some() { "\n" } else { "" };
+    let hook_keys = if hooks { "\u{1b}[B\n" } else { "" };
+    assert_eq!(before.replace('\r', "\n"), format!("{folder_keys}{hook_keys}"), "{typed:?}");
     assert_eq!(typed.matches("mesimon-trust-871").count(), 1, "{typed:?}");
     assert_eq!(std::fs::read_to_string(h.dir.join(format!("{sid}.submits"))).unwrap(), "1");
-    err_containing(c.request(Command::AcceptTrust { ticket }), "no trust dialog");
+    err_containing(c.request(Command::AcceptTrust { ticket, hooks: false }), "no trust dialog");
 }

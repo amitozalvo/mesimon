@@ -5210,7 +5210,7 @@ impl Daemon {
             }
             // The board's `w` on a trust dialog (T-844): the walk Remote
             // Control's card asks for, from the terminal.
-            Command::AcceptTrust { ticket } => self.accept_trust(ticket),
+            Command::AcceptTrust { ticket, hooks } => self.accept_trust(ticket, hooks),
             Command::ReviewPlan { ticket, session, request, feedback, accept } => {
                 let accept = accept.unwrap_or(feedback.is_empty());
                 self.review_agy_plan(ticket, session, &request, accept, feedback)
@@ -7079,7 +7079,10 @@ impl Daemon {
                 // A folder can give way to hook review without a state edge.
                 if rec.on_trust_dialog() {
                     let detail = crate::trust_dialog::codex_detail(menu);
-                    if rec.detail.as_deref() != Some(detail) {
+                    // Keep the failed press visible across repeated startup samples.
+                    if rec.detail.as_deref() != Some(crate::trust_dialog::NOT_ACCEPTED)
+                        && rec.detail.as_deref() != Some(detail)
+                    {
                         rec.detail = Some(detail.into());
                         dirty = true;
                     }
