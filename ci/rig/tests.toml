@@ -3107,6 +3107,42 @@ checks = ["road:mod", "started_by_crown", "hand:rh6-amber", "woke:raised", "told
   until = { crown_only = true }
 
 [[test]]
+id = "RH7"
+title = "RH7 · a read after a told hand wakes the crown at Stop"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Call raise_hand with reason RH7-amber. After it returns run the foreground Bash command sleep 20 && git status --short. Then reply with the single word checked. Write no files or notes."
+wake_counts = "owed"
+expect = "The crown hears the hand during the turn and the finish after a read with no commit or note."
+checks = ["road:mod", "started_by_crown", "woke_once:raised", "woke_once:finished", "crown_line:RH7 seen", "replies:checked"]
+
+  [[test.steps]]
+  crown = "RH7 · call start_agent for {key} with workspace worktree, no tier and no plan. End your turn with RH7 started. When the board reports its hand, reply RH7 heard. When the board reports its finish, reply RH7 seen. Send the worker no words."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+[[test]]
+id = "RH8"
+title = "RH8 · a read after a told hand wakes the crown at Stop"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Call raise_hand with reason RH8-amber. After it returns run the foreground Bash command sleep 20 && git status --short. Then reply with the single word checked. Write no files or notes."
+wake_counts = "owed"
+expect = "The crown hears the hand during the turn and the finish after a read with no commit or note."
+checks = ["road:hooks", "started_by_crown", "woke_once:raised", "woke_once:finished", "crown_line:RH8 seen", "replies:checked"]
+
+  [[test.steps]]
+  rig = "restart_old_claude"
+
+  [[test.steps]]
+  crown = "RH8 · call start_agent for {key} with workspace worktree, no tier and no plan. End your turn with RH8 started. When the board reports its hand, reply RH8 heard. When the board reports its finish, reply RH8 seen. Send the worker no words."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  rig = "restart_plain"
+
+[[test]]
 id = "AS1"
 title = "AS1 · an ask sent seconds after the start waits for the brief: do the steps below"
 merge_guard = "train_off"

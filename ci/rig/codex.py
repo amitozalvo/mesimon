@@ -25,33 +25,33 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
                    "resume-fork-permissions")
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
-            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "hand-shared", "rollout-cost", "crown-hand-stop",
+            "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "hand-shared", "rollout-cost", "crown-hand-stop", "crown-hand-work",
             "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3, "hand-shared": 3,
-         "rollout-cost": 2, "crown-hand-stop": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
+         "rollout-cost": 2, "crown-hand-stop": 1, "crown-hand-work": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
          "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "note-passage": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
          **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4, "resume-person-permissions": 2}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
-CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop",
+CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop", "crown-hand-work",
          "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
 WORKTREE_CASES = CROWN | {"reclaimed-resume", "resume-person-permissions", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3, "note-passage": 2,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-hand-work": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3, "note-passage": 2,
                 "october": 3, "november": 1}
-TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240,
+TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240, "crown-hand-work": 240,
             "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300, "note-passage": 240}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000, "note-passage": 1000000}
+               "crown-hand-stop": 1000000, "crown-hand-work": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000, "note-passage": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -827,6 +827,9 @@ def adapter(base):
             its way, and delegating is its choice. The forge case also gets a
             github.com remote, the stub forge first on the daemon's PATH and
             its login shell's, and Merge into: pull requests."""
+            if self.args.case == "crown-hand-work":
+                self.hand_word = "AMBER_" + uuid.uuid4().hex[:10]
+                (self.repo / "amber.txt").write_text(self.hand_word + "\n")
             for argv in (["add", "-A"], ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
                                          "commit", "-q", "-m", "fixture"]):
                 subprocess.run(["git", "-C", str(self.repo), *argv], check=True, timeout=5)
@@ -842,11 +845,14 @@ def adapter(base):
             if self.args.case == "reviewer-routing":
                 claude.write_text(module("rig_claude", "rig.py").PEER_STUB)
                 self.env["MESIMON_CLAUDE_ROAD"] = "hooks"
-            if self.args.case in ("reviewer-routing", "note-passage"):
+            if self.args.case in ("reviewer-routing", "note-passage", "crown-hand-work", "crown-hand-stop"):
                 self.routing_log = self.out / "reviewer-calls.jsonl"
                 proxy = home / "mesimon-mcp"
                 script = [sys.executable, "-B", str(ROOT / "ci/rig/reviewer_wire.py")]
                 flags = ["--passages"] if self.args.case == "note-passage" else []
+                if self.args.case.startswith("crown-hand-"):
+                    self.release_hand = self.guard.root / "hand-heard"
+                    flags = ["--hold-hand", str(self.release_hand)]
                 recorder = shlex.join([*script, *flags, str(self.args.binary), str(self.routing_log)])
                 proxy.write_text('#!/bin/sh\nexec ' + recorder + ' "$@"\n')
                 proxy.chmod(0o700)
@@ -1887,12 +1893,18 @@ def adapter(base):
             self.mark(assertion="the crown proposed QA in group 2 for the person's Apply",
                       proposal=ops, reply=reply, passed=True)
 
-        def crown_hand_stop(self):
+        def crown_hand_work(self):
+            return self.crown_hand_stop(work=True)
+
+        def crown_hand_stop(self, work=False):
             title = "Report the fixture hand"
             ticket = self.request("create_ticket", column="TODO", title=title, workspace="worktree")["id"]
+            follow = ("After the hand returns, in a separate tool call run cat amber.txt and reply "
+                      "with just the word in the file." if work else
+                      "After the hand returns, make no more tool calls and reply exactly HAND_STOP_DONE.")
             self.request("write_note", ticket=ticket, text=(
-                "Call the board's raise_hand with reason HAND_STOP_AMBER. Then run sleep 20, "
-                "wait for it to finish and reply exactly HAND_STOP_DONE. Write no files or notes."
+                "Call the board's raise_hand with reason HAND_STOP_AMBER. " + follow +
+                " Write no files or notes."
             ))
             key = self.board_ticket(ticket)["short_key"]
             self.crown_seat()
@@ -1908,15 +1920,29 @@ def adapter(base):
                 return self.crown_turn_on(board, line)
             heard = self.until("the crown receives the hand before the worker stops", before_stop)
             self.manifest["hand_crown_row"] = heard[0]
+            self.release_hand.touch()
             self.until("the worker and crown both finish", lambda b: self.turn_ended(self.seat(b, sid))
                        and (self.crown_turn_on(b, line) or (None, False))[1], steady=16)
-            self.completed(sid, "HAND_STOP_DONE")
+            final, _, _ = self.completed(sid, self.hand_word if work else "HAND_STOP_DONE")
+            rows = self.history(final)
+            calls = tool_calls(rows)
+            raises = [i for i, c in enumerate(calls) if "raise_hand" in _hand_calls([rows[c["row"]]])]
+            if len(raises) != 1:
+                raise Inconclusive("expected one identifiable hand call")
+            after = calls[raises[0] + 1:]
+            if (work and not any("amber.txt" in c["text"] for c in after)) or (not work and after):
+                raise Inconclusive("the worker did not run the prescribed post-hand tools")
+            if work:
+                finish = self.until("the crown receives the later finish",
+                    lambda b: self.crown_turn_on(b, f'{key} "{title}" finished its turn', heard[0] + 1))
+                self.manifest["finish_crown_row"] = finish[0]
             wakes = [r["cause"] for r in self.feed()[mark:] if r.get("kind") == "crown_wake"
                      and r.get("worker") == ticket]
             self.manifest["hand_wakes"] = wakes
-            if wakes != ["raised"]:
-                raise AssertionError(f"the worker's hand should be its only wake, saw {wakes}")
-            self.mark(assertion="the unchanged stop sends no second wake", passed=True)
+            expected = ["raised", "finished"] if work else ["raised"]
+            if wakes != expected:
+                raise AssertionError(f"expected {expected}, saw {wakes}")
+            self.mark(assertion="only further work sends a second wake", passed=True)
 
         def forge(self):
             """A person asks the crown to start a ticket and look after its

@@ -437,6 +437,7 @@ mod tests {
             session: id,
             generation: 7,
             sequence: 2,
+            last_tool_ns: Some(0),
             heartbeat_ms: 1_000,
             mtime_heartbeat: false,
             thread_id: record.codex_thread_id.clone(),

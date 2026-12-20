@@ -191,6 +191,12 @@ These reuse the native gate, plan, interruption, child and lifecycle checks.
 The `restart-idle` case waits for the crown to hear a worker finish, withholds that
 worker's heartbeat file until the board reports observation loss, then restarts the daemon.
 It checks that the board sees the same completed turn and leaves the crown quiet.
+The paired `crown-hand-stop` and `crown-hand-work` cases hold the worker's MCP
+reply until the crown receives the hand. The first ends with only a reply and
+expects a single wake. The second reads a random word from a file in a separate
+call, ends in REVIEW and checks that the crown received a second wake for the finish.
+Claude cases RH7 and RH8 exercise a read after a hand on mod and hooks respectively.
+
 The plan-launch case starts a ticket in plan mode the way `^p` does and checks that
 `/plan` took before the title, that the turn stopped on a plan, and that the board's
 accept moved the same thread on. The steer case sends words into a running turn the way the board and Remote

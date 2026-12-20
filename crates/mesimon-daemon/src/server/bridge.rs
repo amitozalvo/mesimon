@@ -1004,6 +1004,11 @@ impl Daemon {
             } else if frame.event == MOD_FILL {
                 self.on_mod_fill(session, &frame);
             } else {
+                if matches!(frame.reason.as_deref(), Some("answered" | "declined"))
+                    && !crate::agents::claude::hooks::has_agent_id(&frame)
+                {
+                    self.hand_work(session);
+                }
                 self.on_mod_answer(session, frame);
             }
             return;

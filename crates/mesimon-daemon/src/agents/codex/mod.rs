@@ -897,6 +897,10 @@ pub struct Snapshot {
     pub session: uuid::Uuid,
     pub generation: u64,
     pub sequence: u64,
+    /// Last tool or known descendant activity in this turn. Zero
+    /// means none. Runtimes predating this evidence omit the field.
+    #[serde(default)]
+    pub last_tool_ns: Option<u64>,
     pub heartbeat_ms: u64,
     /// Idle heartbeats touch the file's mtime rather than rewriting JSON.
     /// Absent on runtimes from before a handover and on synthetic fixtures
@@ -1004,6 +1008,13 @@ pub struct Snapshot {
     pub resumed_side_parent: Option<String>,
 }
 
+/// The runtime and daemon share the host's monotonic clock. Compare
+/// observations in those processes, never the arrival time of a poll.
+pub(crate) fn monotonic_ns() -> u64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
 impl Snapshot {
     /// The oldest heartbeat the daemon still trusts the seat by.
     pub const STALE_MS: u64 = 15_000;
@@ -1046,6 +1057,7 @@ impl Snapshot {
             session,
             generation,
             sequence,
+            last_tool_ns,
             heartbeat_ms: _,
             mtime_heartbeat,
             thread_id,
@@ -1083,6 +1095,7 @@ impl Snapshot {
         session == &other.session
             && generation == &other.generation
             && sequence == &other.sequence
+            && last_tool_ns == &other.last_tool_ns
             && mtime_heartbeat == &other.mtime_heartbeat
             && thread_id == &other.thread_id
             && thread_before_first_turn == &other.thread_before_first_turn
@@ -2099,6 +2112,7 @@ mod tests {
             session: uuid::Uuid::nil(),
             generation: 1,
             sequence,
+            last_tool_ns: Some(0),
             heartbeat_ms: 1_000 * sequence,
             mtime_heartbeat: false,
             thread_id: None,

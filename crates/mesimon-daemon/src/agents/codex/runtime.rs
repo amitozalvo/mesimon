@@ -1075,6 +1075,7 @@ impl Observation {
                 session: config.session,
                 generation: config.generation,
                 sequence: 0,
+                last_tool_ns: Some(0),
                 heartbeat_ms: 0,
                 mtime_heartbeat: config.mtime_heartbeat,
                 thread_id: None,
@@ -1451,6 +1452,7 @@ impl Observation {
             // this seat's once it moves on (T-1571).
             self.snapshot.resumed_side_parent = None;
             self.snapshot.last_compaction = None;
+            self.snapshot.last_tool_ns = Some(0);
         }
         self.snapshot.thread_id = Some(id.into());
         self.selection_unconfirmed = false;
@@ -1641,6 +1643,11 @@ impl Observation {
                     Some(self.snapshot.turn_number.unwrap_or_default().saturating_add(1));
                 self.last_counted_turn = Some(turn.clone());
             }
+        }
+        if update.tool_work {
+            self.snapshot.last_tool_ns = Some(super::monotonic_ns());
+        } else if self.snapshot.turn_id != update.turn_id {
+            self.snapshot.last_tool_ns = Some(0);
         }
         self.snapshot.turn_id = update.turn_id;
         // The request a card may answer (T-846), while it stands.
@@ -2080,7 +2087,7 @@ fn complete_page(page: &Value) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::AskKind;
     use super::*;
 
@@ -2173,6 +2180,50 @@ mod tests {
     fn event(observer: &mut Observation, thread: &str, method: &str, mut params: Value) {
         params["threadId"] = json!(thread);
         observer.incoming(&config(), json!({"method":method,"params":params})).unwrap();
+    }
+
+    // One poll gap across a real hand receipt. The daemon sees neither
+    // tool start until the terminal snapshot arrives.
+    pub(crate) fn hand_snapshot(session: uuid::Uuid, work: bool, raise: impl FnOnce()) -> Snapshot {
+        let mut observer = selected();
+        observer.snapshot.session = session;
+        event(&mut observer, "main", "turn/started", json!({"turn":{"id":"turn-1"}}));
+        let call = |observer: &mut Observation, id: &str| {
+            for method in ["item/started", "item/completed"] {
+                event(
+                    observer,
+                    "main",
+                    method,
+                    json!({"turnId":"turn-1","item":{
+                    "id":id, "type":"commandExecution", "command":"cat file"}}),
+                );
+            }
+        };
+        call(&mut observer, "before");
+        let before = observer.snapshot.last_tool_ns.unwrap();
+        assert!(before > 0);
+        raise();
+        if work {
+            call(&mut observer, "after");
+        }
+        event(
+            &mut observer,
+            "main",
+            "turn/completed",
+            json!({"turn":{
+            "id":"turn-1","status":"completed","items":[{"type":"commandExecution","id":"before"}]}}),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = RuntimeConfig {
+            snapshot_path: dir.path().join("snapshot.json"),
+            preview_path: dir.path().join("preview.json"),
+            ..config()
+        };
+        observer.publish(&cfg).unwrap();
+        let saved: Snapshot =
+            serde_json::from_slice(&std::fs::read(cfg.snapshot_path).unwrap()).unwrap();
+        assert_eq!(saved.last_tool_ns.unwrap() > before, work);
+        saved
     }
 
     #[test]

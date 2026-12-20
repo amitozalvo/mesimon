@@ -16,6 +16,19 @@ rig = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(rig)
 
 
+class HandWakeTests(unittest.TestCase):
+    def test_tool_discovery_is_not_a_raise(self):
+        def code(text):
+            return {"type": "response_item", "payload": {
+                "type": "custom_tool_call", "name": "exec", "input": text}}
+        lookup = code('text(ALL_TOOLS.filter(x => x.name.includes("raise_hand")))')
+        raise_call = code('await tools.mcp__mesimon__raise_hand({reason:"amber"})')
+        with patch.object(sys, "path", [
+                str(Path(__file__).parent / "rig"), *sys.path]):
+            self.assertEqual(rig._hand_calls([lookup]), [])
+            self.assertEqual(rig._hand_calls([raise_call]), ["raise_hand"])
+
+
 class PassageTests(unittest.TestCase):
     def test_measured_passages_require_a_stale_error_and_small_replacements(self):
         read = dict(tool="read_note", with_rev=True, error=False)

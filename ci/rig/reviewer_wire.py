@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 
 def codex_args(binary, recorder, args):
@@ -18,7 +19,7 @@ def codex_args(binary, recorder, args):
     return [recorded + arg[len(original):] if arg.startswith(original) else arg for arg in args]
 
 
-def measure(binary, log, *args, passages=False):
+def measure(binary, log, *args, passages=False, hold_hand=None):
     """Forward the line-based shim protocol. Retain only session, tool and byte counts."""
     session = args[args.index("--session") + 1]
     with open(log, "a", buffering=1) as calls, subprocess.Popen(
@@ -44,6 +45,14 @@ def measure(binary, log, *args, passages=False):
                         row.update(with_rev=fields.get("with_rev") is True, error=result.get("isError"),
                                    stale=any("changed since it was read" in b.get("text", "") for b in content),
                                    old=len(fields.get("old_text", "")), new=len(fields.get("new_text", "")))
+                    # Hold the tool receipt, so the silence control needs no
+                    # extra worker tool to keep the turn open during delivery.
+                    if hold_hand and params["name"] == "raise_hand":
+                        deadline = time.monotonic() + 90
+                        while not os.path.exists(hold_hand):
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("crown did not receive hand")
+                            time.sleep(.1)
                     calls.write(json.dumps(row) + "\n")
                 sys.stdout.buffer.write(reply)
                 sys.stdout.buffer.flush()
@@ -71,6 +80,8 @@ if __name__ == "__main__":
     if sys.argv[1] == "--codex":
         _, _, codex, binary, recorder, *args = sys.argv
         os.execv(codex, [codex, *codex_args(binary, recorder, args)])
+    if sys.argv[1] == "--hold-hand":
+        sys.exit(measure(*sys.argv[3:], hold_hand=sys.argv[2]))
     if sys.argv[1] == "--passages":
         sys.exit(measure(*sys.argv[2:], passages=True))
     if sys.argv[1] == "--measure":

@@ -17950,6 +17950,128 @@ fn a_worker_s_own_task_notification_keeps_the_crown_s_ask_and_told_hand() {
 }
 
 #[test]
+fn work_after_a_told_hand_wakes_for_codex_at_the_terminal_poll() {
+    check_hand_work(true);
+}
+
+#[test]
+fn work_after_a_told_hand_wakes_for_claude() {
+    check_hand_work(false);
+}
+
+fn check_hand_work(codex: bool) {
+    let name = if codex { "hand-cdx" } else { "hand-cli" };
+    let Some(h) = Harness::boot_with_env(name, Some(RECORDING_STUB_PER_TICKET), CROWN_ENV) else {
+        return;
+    };
+    init_repo(&h.repo, "base.txt", "base\n");
+    if codex {
+        let runtime = h.dir.join("fake-codex-runtime.py");
+        std::fs::write(&runtime, include_str!("../common/fake_codex_runtime.py")).unwrap();
+        std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
+        h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
+        h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+        h.restart();
+    }
+    let mut c = h.client(name);
+    let crown = c.create_ticket("coordinate");
+    let worker = c.create_ticket("walk");
+    let key = c.key_of(worker);
+    let sa = crown_idle(&h, &mut c, crown);
+    if codex {
+        assert!(matches!(
+            c.request(Command::SetAgentProvider {
+                provider: mesimon_core::board::AgentProvider::Codex
+            }),
+            Response::Ok
+        ));
+    }
+    let (ws, path, _) = crown_starts_on_worktree(&mut c, sa, worker, &key);
+    let tip = git(&path, &["rev-parse", "HEAD"]);
+    let control = |v| {
+        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, ws);
+        mesimon_daemon::agents::codex::write_json(
+            &std::path::PathBuf::from(format!("{}.control", path.display())),
+            &v,
+        )
+        .unwrap();
+    };
+    let timeout = std::time::Duration::from_secs(15);
+    if codex {
+        wait_until(timeout, "Codex launch", || {
+            c.board().session(ws).is_some_and(|s| {
+                s.kind == SessionKind::Codex
+                    && !s.pending_prefill
+                    && matches!(s.state, SessionState::Idle { .. })
+            })
+        });
+    }
+    let causes = || {
+        h.feed()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|e| e["kind"] == "crown_wake" && e["worker"] == worker.to_string())
+            .filter_map(|e| e["cause"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>()
+    };
+    for (turn, work) in [("rest", false), ("read", true)] {
+        if codex {
+            control(json!({"turn_id":turn,"state":{"state":"running"}}));
+            wait_until(timeout, "Codex turn", || {
+                c.board().session(ws).is_some_and(|s| {
+                    s.codex_turn_id.as_deref() == Some(turn) && s.state == SessionState::Running
+                })
+            });
+        } else {
+            h.prompt_turn(&mut c, ws);
+        }
+        assert_eq!(c.board().ticket(worker).unwrap().column, "IN PROGRESS");
+        assert!(matches!(
+            c.send(
+                Principal::Agent { session: ws },
+                Command::AgentHand { reason: turn.into(), id: None, edit: Default::default() }
+            ),
+            Response::AgentRaised { .. }
+        ));
+        wait_until(timeout, "hand heard before work", || {
+            c.agent_read(sa, &key).unwrap().told_hand.is_some_and(|h| h.reason == turn)
+        });
+        h.one_turn(&mut c, sa);
+        if codex {
+            let mut end = json!({"turn_id":turn,"state":{"state":"idle","stop_reason":"end_turn"}});
+            // Newer than any real fence, first seen on the terminal edge.
+            if work {
+                end["last_tool_ns"] = json!(u64::MAX);
+            }
+            control(end);
+            c.await_state(ws, "Codex ended", |s| matches!(s, SessionState::Idle { .. }));
+        } else {
+            let tool = if work { "Read" } else { "mcp__mesimon__raise_hand" };
+            hook_send(
+                &h.paths.hook_sock(),
+                &ws.to_string(),
+                "PostToolUse",
+                &json!({"tool_name":tool}).to_string(),
+            );
+            h.end_turn(&mut c, ws);
+        }
+        assert_eq!(c.board().ticket(worker).unwrap().column, "REVIEW");
+        assert_eq!(git(&path, &["rev-parse", "HEAD"]), tip);
+        if !work {
+            absence_window(1000);
+            assert_eq!(causes(), ["raised"]);
+        }
+    }
+    // The pane can record the input before the daemon logs delivery.
+    wait_until(timeout, "finish reaches the crown and is logged", || {
+        h.got().contains(&format!("{key} \"walk\" finished its turn")) && causes().len() >= 3
+    });
+    assert_eq!(causes(), ["raised", "raised", "finished"]);
+}
+
+#[test]
 fn a_hand_covers_a_commit_before_it_but_a_commit_after_it_wakes_the_crown() {
     let Some(h) =
         Harness::boot_with_env("hand-turn-tip", Some(RECORDING_STUB_PER_TICKET), CROWN_ENV)

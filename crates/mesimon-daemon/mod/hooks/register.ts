@@ -1088,9 +1088,8 @@ export const register: Register = on => {
   })
   // Every tool call, before and after: the hook set's `PreToolUse` (the
   // daemon reads the two dialog tools as dialogs and every other as the
-  // session working) and its `PostToolUse` with the result as it came. No
-  // `PostToolUse` for a refused call or a tool's error, for which the hook
-  // set fires none either; a refused plan is the dialog's dismissal, said
+  // session working) and its result or failure. A failure reports just
+  // the call, without copying error text. A refused plan is also said
   // as the question's is (`ModAnswer declined`); a question the board
   // answered is said by its `ModAnswer answered` alone.
   on('tool.call', async ($, e, next) => {
@@ -1100,6 +1099,7 @@ export const register: Register = on => {
     const { tool, tool_use_id: id, agentId } = e as any
     if (r?.deny !== undefined) return r
     if (r?.isError) {
+      void relay($, 'PostToolUseFailure', undefined, { ...preToolUseBody(e), hook_event_name: 'PostToolUseFailure' }, false)
       if (tool === 'ExitPlanMode' && typeof id === 'string' && typeof agentId !== 'string') {
         void relay($, 'ModAnswer', 'declined', planDeclinedBody(id, (e as any).plan), false)
       }
@@ -1347,6 +1347,7 @@ export const register: Register = on => {
   })
 
   on('classic.PostToolUse', relaySingle)
+  on('classic.PostToolUseFailure', relaySingle)
   on('classic.UserPromptSubmit', relaySingle)
   on('classic.Stop', relaySingle)
   on('classic.SubagentStart', relaySingle)

@@ -294,10 +294,28 @@ fn raise_in_code(input: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     let code: Vec<char> = input.chars().collect();
+    let calls = raise_calls(&code);
+    let [(name, args)] = calls.as_slice() else {
+        return Some((RAISE_LABEL.to_string(), None));
+    };
+    Some((name.clone(), top_level_reason(&code, *args)))
+}
+
+/// The transcript conceals even ambiguous mentions of a hand. For work
+/// attribution require an actual call, so e.g. a search for "raise_hand"
+/// after the hand still counts as a tool.
+pub(super) fn calls_raise_hand(input: &str) -> bool {
+    input.contains(RAISE_LABEL)
+        && raise_calls(&input.chars().collect::<Vec<_>>())
+            .iter()
+            .any(|(name, _)| mesimon_core::mesophon::is_raise_hand(name))
+}
+
+fn raise_calls(code: &[char]) -> Vec<(String, usize)> {
     let mut calls = Vec::new();
     let mut i = 0;
     while i < code.len() {
-        if let Some(end) = skip_quoted(&code, i) {
+        if let Some(end) = skip_quoted(code, i) {
             i = end;
             continue;
         }
@@ -307,7 +325,7 @@ fn raise_in_code(input: &str) -> Option<(String, Option<String>)> {
                 i += 1;
             }
             let word: String = code[start..i].iter().collect();
-            let open = skip_blank(&code, i);
+            let open = skip_blank(code, i);
             if word.ends_with(RAISE_LABEL) && code.get(open) == Some(&'(') {
                 calls.push((word, open + 1));
             }
@@ -315,10 +333,7 @@ fn raise_in_code(input: &str) -> Option<(String, Option<String>)> {
         }
         i += 1;
     }
-    let [(name, args)] = calls.as_slice() else {
-        return Some((RAISE_LABEL.to_string(), None));
-    };
-    Some((name.clone(), top_level_reason(&code, *args)))
+    calls
 }
 
 fn is_ident(c: char) -> bool {

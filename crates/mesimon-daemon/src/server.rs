@@ -6384,6 +6384,11 @@ impl Daemon {
             if snapshot.sequence < rec.codex_observed_seq {
                 continue;
             }
+            // The first poll showing a tool may also settle the turn.
+            if !self.hand_turns.is_empty() {
+                self.codex_hand_work(&snapshot);
+            }
+            let rec = &self.board.sessions[at];
             let switched = rec.codex_thread_id.is_some()
                 && snapshot.thread_id.is_some()
                 && snapshot.thread_id != rec.codex_thread_id;
@@ -7852,6 +7857,12 @@ impl Daemon {
             authorize(&ingest_by, &Action::Mutate, &Resource::Session { id })
         {
             return;
+        }
+        if !self.hand_turns.is_empty()
+            && !child
+            && self.board.session(id).is_some_and(|seat| crownwake::work_hook(seat, &frame))
+        {
+            self.hand_work(id);
         }
         // A page a Claude seat published, its own or a subagent's (T-1410):
         // the ticket keeps a note that opens it. Read off the tool's own
@@ -11523,6 +11534,16 @@ impl Daemon {
                 return Response::Err { message: format!("denied: {reason}") };
             }
             return self.mod_next(session, ack, pane, speaks);
+        }
+        // Registered mod tools need never send a tool hook (T-660).
+        // Neither a repeated raise nor the bridge poll above is work.
+        if !matches!(
+            cmd,
+            Command::AgentRaiseHand { .. }
+                | Command::AgentHand { .. }
+                | Command::AgentHandDetail { .. }
+        ) {
+            self.hand_work(session);
         }
         self.hear_agent_call(session);
         if self.board.is_crowned(ticket) && self.refresh_crown_docs() {

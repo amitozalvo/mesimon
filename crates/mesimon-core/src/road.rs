@@ -148,12 +148,13 @@ pub fn native_compaction(version: (u32, u32, u32)) -> NativeCompaction {
 /// (`mesimon approve`'s, which the mod runs as the hook set did) or the
 /// mod's own reports. The daemon's unit test holds this list to the hook
 /// set's and to the mod's `register.ts`.
-pub const RELAYED_EVENTS: [&str; 17] = [
+pub const RELAYED_EVENTS: [&str; 18] = [
     "SessionStart",
     "SessionEnd",
     "StopFailure",
     "PreToolUse",
     "PostToolUse",
+    "PostToolUseFailure",
     "UserPromptSubmit",
     "Stop",
     "SubagentStart",
@@ -180,12 +181,13 @@ pub const RELAYED_EVENTS: [&str; 17] = [
 /// held for the phone would hold the dialog undrawn), `PermissionDenied`,
 /// `Notification`, `Elicitation` and `ElicitationResult` (nothing native
 /// stands for them). The daemon's unit test holds this list to `register.ts`.
-pub const NATIVE_EVENTS: [&str; 12] = [
+pub const NATIVE_EVENTS: [&str; 13] = [
     "SessionStart",
     "SessionEnd",
     "StopFailure",
     "PreToolUse",
     "PostToolUse",
+    "PostToolUseFailure",
     "UserPromptSubmit",
     "Stop",
     "SubagentStart",

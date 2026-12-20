@@ -354,6 +354,8 @@ pub struct Update {
     /// Only a completed `plan` item supplies authoritative plan text.
     pub plan: Option<String>,
     pub activity: Option<String>,
+    /// A live tool or descendant event, independent of the preview.
+    pub tool_work: bool,
     /// The kind of `activity`'s item (T-1467), where one fits.
     pub step: Option<mesimon_core::step::StepKind>,
     /// The request that waits on a person, with its content (T-846): the
@@ -520,6 +522,7 @@ impl Ledger {
             compaction_item: None,
             plan: None,
             activity: None,
+            tool_work: false,
             step: None,
             released: None,
             ask: self.open_ask(),
@@ -831,6 +834,10 @@ impl Ledger {
                 self.child_work.remove(thread);
             }
             if known && changed {
+                // The parent may already have closed. A known child
+                // finishing its turn is still work before the idle audit.
+                update.tool_work = matches!(method, "turn/started" | "turn/completed")
+                    || live_tool(method, &params["item"]);
                 self.children.insert(thread.into());
                 self.discover_descendants(thread);
             }
@@ -965,6 +972,7 @@ impl Ledger {
                     }
                 }
                 "item/started" | "item/completed" => {
+                    update.tool_work = live_tool(method, &params["item"]);
                     self.observe_item(&params["item"], method == "item/completed", &mut update);
                 }
                 "hook/started" | "hook/completed" => {
@@ -1114,6 +1122,51 @@ fn item_terminal(item: &Value, completed: bool) -> bool {
         Some("completed" | "failed" | "interrupted") => true,
         _ => completed,
     }
+}
+
+// Only live notifications reach here. The turn/completed inventory can
+// contain every tool from before the hand. A subagent start itself can
+// arrive as a completed activity item (T-848).
+fn live_tool(method: &str, item: &Value) -> bool {
+    let Some(kind) = string(item, "type") else { return false };
+    if string(item, "id").is_none() {
+        return false;
+    }
+    if matches!(kind, "subAgentActivity" | "collabAgentToolCall") {
+        return matches!(method, "item/started" | "item/completed");
+    }
+    if method != "item/started" {
+        return false;
+    }
+    let name = string(item, "tool").or_else(|| string(item, "name")).unwrap_or_default();
+    if kind == "mcpToolCall"
+        && item["server"] == "mesimon"
+        && mesimon_core::mesophon::is_raise_hand(name)
+    {
+        return false;
+    }
+    if matches!(name, "exec" | "functions.exec")
+        && string(item, "input")
+            .or_else(|| string(&item["arguments"], "code"))
+            .or_else(|| string(&item["arguments"], "input"))
+            .is_some_and(super::discovery::calls_raise_hand)
+    {
+        return false;
+    }
+    matches!(
+        kind,
+        "commandExecution"
+            | "fileChange"
+            | "webSearch"
+            | "imageView"
+            | "imageGeneration"
+            | "mcpToolCall"
+            | "dynamicToolCall"
+            | "customToolCall"
+            | "functionCall"
+            | "codeMode"
+            | "codeExecution"
+    )
 }
 
 /// The child threads an item names: a `collabAgentToolCall`'s
@@ -1432,6 +1485,52 @@ mod tests {
                 }}),
             ),
         )
+    }
+
+    #[test]
+    fn hand_work_is_live_and_belongs_to_the_selected_tree() {
+        let mut ledger = ready();
+        start(&mut ledger, "turn-1");
+        let child_tool = |id| {
+            child_frame(
+                "item/started",
+                json!({
+                    "turnId": "child-turn", "item": {"id": id, "type": "commandExecution"}
+                }),
+            )
+        };
+        assert!(!ledger.observe(7, &child_tool("unrelated")).tool_work);
+        assert!(discover_child(&mut ledger).tool_work);
+        assert!(ledger.observe(7, &child_tool("later")).tool_work);
+        let end =
+            child_frame("turn/completed", json!({"turn":{"id":"child-turn","status":"completed"}}));
+        assert!(ledger.observe(7, &end).tool_work);
+        let spawn = frame(
+            "item/completed",
+            json!({"turnId":"turn-1","item":{
+                "id":"new","type":"subAgentActivity","kind":"started","agentThreadId":"other"
+            }}),
+        );
+        assert!(ledger.observe(7, &spawn).tool_work);
+        for item in [
+            json!({"id":"hand","type":"mcpToolCall","server":"mesimon","tool":"raise_hand"}),
+            json!({"id":"code","type":"customToolCall","name":"exec","input":"await tools.mcp__mesimon__raise_hand({reason:'go'})"}),
+            json!({"id":"msg","type":"agentMessage"}),
+            json!({"id":"compact","type":"contextCompaction"}),
+        ] {
+            assert!(
+                !ledger
+                    .observe(7, &frame("item/started", json!({"turnId":"turn-1","item":item})))
+                    .tool_work,
+                "{item}"
+            );
+        }
+        let call = frame(
+            "item/started",
+            json!({"turnId":"turn-1","item":{"id":"code2","type":"customToolCall","name":"exec","input":"await tools.exec_command({cmd:'rg raise_hand'})"}}),
+        );
+        assert!(!ledger.observe(8, &call).tool_work);
+        assert!(ledger.observe(7, &call).tool_work);
     }
 
     #[test]

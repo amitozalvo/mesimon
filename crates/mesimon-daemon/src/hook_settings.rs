@@ -32,7 +32,7 @@ const SESSION_START_SOURCES: [&str; 5] = ["startup", "resume", "clear", "compact
 const SESSION_END_REASONS: [&str; 5] = ["clear", "resume", "logout", "prompt_input_exit", "other"];
 /// Matcherless single entries. The verbose tier (PostToolBatch,
 /// MessageDisplay, broad PreToolUse) is deliberately absent (11 §11.2.5);
-/// broad PostToolUse is the one exception — it is the permission-accept
+/// tool results and failures are broad. PostToolUse is the permission-accept
 /// clear path (STALE-MAP deviation, dogfood 2026-08-30).
 const SINGLE_EVENTS: [&str; 12] = [
     "UserPromptSubmit",
@@ -141,7 +141,7 @@ fn gate_entry(
     })
 }
 
-/// The 27-entry set: 25 observers, the static gate, and remote human decisions.
+/// The 28-entry set: 26 observers, the static gate, and remote human decisions.
 pub fn render_settings(
     hook_bin: &Path,
     hook_sock: &Path,
@@ -187,7 +187,10 @@ pub fn render_settings(
     // dogfood 2026-08-30, an ACCEPTED tool stayed needs-you until end of
     // turn, because there is no "permission answered" event (11 §11.7.3).
     // One entry, star matcher; the daemon discriminates on tool_name.
-    hooks.insert("PostToolUse".into(), Value::Array(vec![e("PostToolUse", Some("*"), None)]));
+    // A failed call can be the only evidence of work after a hand.
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        hooks.insert(event.into(), Value::Array(vec![e(event, Some("*"), None)]));
+    }
     for ev in SINGLE_EVENTS {
         hooks.insert(ev.into(), Value::Array(vec![e(ev, None, None)]));
     }
@@ -592,10 +595,10 @@ mod tests {
     }
 
     #[test]
-    fn twenty_seven_entries() {
-        // 25 observers + the deny-only gate + the remote permission bridge.
-        assert_eq!(entries(&rendered()).len(), 27);
-        assert_eq!(observers(&rendered()).len(), 25);
+    fn twenty_eight_entries() {
+        // 26 observers + the deny-only gate + the remote permission bridge.
+        assert_eq!(entries(&rendered()).len(), 28);
+        assert_eq!(observers(&rendered()).len(), 26);
     }
 
     #[test]
@@ -667,7 +670,14 @@ mod tests {
 
     #[test]
     fn matchers_only_where_supported() {
-        let allowed = ["SessionStart", "SessionEnd", "StopFailure", "PreToolUse", "PostToolUse"];
+        let allowed = [
+            "SessionStart",
+            "SessionEnd",
+            "StopFailure",
+            "PreToolUse",
+            "PostToolUse",
+            "PostToolUseFailure",
+        ];
         for (ev, e) in entries(&rendered()) {
             if e.get("matcher").is_some() {
                 assert!(allowed.contains(&ev.as_str()), "matcher on {ev}");
@@ -768,7 +778,7 @@ mod tests {
     fn no_verbose_tier_events() {
         let v = rendered();
         let hooks = v["hooks"].as_object().unwrap();
-        for banned in ["PostToolUseFailure", "PostToolBatch", "MessageDisplay"] {
+        for banned in ["PostToolBatch", "MessageDisplay"] {
             assert!(!hooks.contains_key(banned), "{banned} is the verbose tier");
         }
         // PreToolUse stays the narrow two-tool matcher (broad pre IS the
@@ -783,8 +793,10 @@ mod tests {
         let a: Vec<&str> = p[0]["matcher"].as_str().unwrap().split(',').collect();
         let b: Vec<&str> = p[1]["matcher"].as_str().unwrap().split(',').collect();
         assert!(a.iter().all(|t| !b.contains(t)), "PreToolUse matchers overlap");
-        let p = v["hooks"]["PostToolUse"].as_array().unwrap();
-        assert_eq!(p.len(), 1, "PostToolUse single entry");
-        assert_eq!(p[0]["matcher"], json!("*"));
+        for event in ["PostToolUse", "PostToolUseFailure"] {
+            let p = v["hooks"][event].as_array().unwrap();
+            assert_eq!(p.len(), 1, "{event} single entry");
+            assert_eq!(p[0]["matcher"], json!("*"));
+        }
     }
 }

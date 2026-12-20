@@ -66762,3 +66762,31 @@ each found a control the exemption lists had missed.
   once in four runs at T-1939's tip and three in four with this change (a slower suite under
   the same load). `pressMode` now waits for the board, read from the Board button's count
   (`fixture.store` exists only in the tap walk's pages): four green of four under that load.
+
+## A hand covers a quiet end only while the worker does no more tool work (T-1977, 2026-12-20)
+
+T-1973's Codex worker kept working for more than six minutes after the crown heard its
+hand. The end moved the card to REVIEW. The crown ledger had a judged tip but no telling.
+T-1512 compared that tip and the ticket's notes with the raise. Both matched, so
+`judge_probe` cleared Finished before queueing. The later idle pane death was unrelated.
+
+The same turn can still end quietly after just the hand and a reply, even with an old ask
+or a branch already ahead. Once the worker uses another tool, `take_hand_tip` leaves the
+ordinary Finished, Answered or Delivered verdict intact. A hand awaiting delivery *to the
+crown* no longer counts as waiting on a person in `pending_on`. The finish can fold into
+a queued hand or follow a sentence already in flight. Person hands, pending words, dialogs,
+the train, merge steps and failure routes keep their rules.
+
+Claude hooks and the mod report failed tools too. Registered board calls count even without
+a hook. agy uses the lead call's name directly, since the dialog reader's 16 KiB bound
+would discard large writes. Both eager and wrapped raises are excluded. Codex carries
+the last tool or known descendant activity through the terminal snapshot. Its evidence
+sequence can change on a title or idle edge and stay still through tools. Comparing poll
+times would misread a late pre-hand event. Instead the runtime and daemon compare monotonic
+observations at the tool and at the end of the hand's Git read, while the MCP reply is
+still blocked. No elapsed-time threshold applies. Old runtimes without this evidence and
+a restart that lost the in-memory hand baseline retain ordinary turn-end reporting.
+
+The paired Astra cases hold the MCP receipt until the crown hears the hand. A worker-side
+`sleep` would itself be another tool. A final reply alone gave one raised wake. Reading a
+fixture word in a separate call gave raised then finished in the crown's history.

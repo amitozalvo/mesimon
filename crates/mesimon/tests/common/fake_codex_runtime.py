@@ -120,6 +120,7 @@ while not stopping:
             receipt['cause']='turn_ended_before_write'
     if instruction.get('publish',True):
         value={'session':config['session'],'generation':config['generation'],'sequence':sequence,
+               'last_tool_ns':instruction.get('last_tool_ns',0),
                'heartbeat_ms':time.time_ns()//1000000,'thread_id':thread,'turn_id':turn,'turn_number':turn_number,'launch_phase':'selected',
                'state':state,'observation_hold':instruction.get('hold',False),'history_path':instruction.get('history_path',history),'stopped':False,
                'hold':instruction.get('hold_reasons'),'releases':instruction.get('releases',0),'last_release':instruction.get('last_release'),

@@ -670,6 +670,7 @@ mod tests {
             session: id,
             generation: 5,
             sequence: 1,
+            last_tool_ns: None,
             heartbeat_ms: 0,
             mtime_heartbeat: false,
             thread_id: None,

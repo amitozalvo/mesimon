@@ -89,8 +89,8 @@
 //!   owed to a seat that exited are dropped at its death (T-1220): no turn
 //!   will run them, and kept, they muted the ticket's next seat;
 //! - **a turn running**: a finished turn is silent (T-591);
-//! - **its hand up, a question or a plan** — each its own wake: a finished
-//!   turn is silent.
+//! - **a hand for the person, a question or a plan** keeps a finish
+//!   silent. A hand being delivered to the crown can carry a finish.
 //!
 //! An answer, a hand, a question and a plan are never held: the crown
 //! asked, or someone waits on it. A delivery is never silenced, only
@@ -1557,7 +1557,7 @@ pub(super) struct Pending {
     pub(super) words: bool,
     /// A turn running on the agent, other than a question or a plan.
     pub(super) turn: bool,
-    /// Its hand up.
+    /// Its hand waiting on a person.
     pub(super) hand: bool,
     /// A question or a plan the agent stopped on (T-569, T-582).
     pub(super) dialog: bool,
@@ -2084,6 +2084,45 @@ pub(super) struct HandTurn {
     notes: u64,
     tip: Option<String>,
     told: bool,
+    worked: bool,
+    codex_fence_ns: Option<u64>,
+}
+
+/// Lead tool evidence, after authorization and stale-pane filtering.
+/// Read just the agy tool name. Its dialog parser caps the entire input
+/// at 16 KiB, which would miss large writes before artifact notes arrive.
+pub(super) fn work_hook(seat: &SessionRecord, frame: &HookFrame) -> bool {
+    use crate::agents::agy;
+    use mesimon_core::mesophon::is_raise_hand;
+    let event = frame.event.as_str();
+    let body = &frame.payload;
+    match seat.kind {
+        SessionKind::Claude => {
+            let tool = body["tool_name"].as_str().unwrap_or_default();
+            !is_raise_hand(tool)
+                && match event {
+                    "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => !tool.is_empty(),
+                    "PermissionRequest" | "PermissionDenied" | "GateDenied" | "Elicitation" => true,
+                    _ => false,
+                }
+        }
+        SessionKind::Agy
+            if matches!(event, agy::PRE_TOOL_USE | agy::POST_TOOL_USE)
+                && agy::frame_conversation(frame)
+                    .is_some_and(|lead| seat.agy_conversation_id.as_deref() == Some(lead)) =>
+        {
+            let call = &body["toolCall"];
+            let Some(name) = call["name"].as_str() else { return false };
+            let args = &call["args"];
+            !name.is_empty()
+                && name != "mcp_mesimon_raise_hand"
+                && !is_raise_hand(name)
+                && !(name == "call_mcp_tool"
+                    && args["ServerName"] == "mesimon"
+                    && args["ToolName"].as_str().is_some_and(is_raise_hand))
+        }
+        _ => false,
+    }
 }
 
 /// Capture the refs directly, without waiting for the worktree sampler.
@@ -2560,7 +2599,12 @@ impl Daemon {
                 || self.queued.iter().any(|q| q.ticket == worker)
                 || agent.and_then(SessionRecord::unsent_words).is_some_and(|u| !u.from_crown_ask),
             turn: working && !dialog,
-            hand: self.board.ticket(worker).is_some_and(|t| t.hand_raised()),
+            // A mark still on its way to the crown is news for it,
+            // not a question holding the worker for the person.
+            hand: self.board.ticket(worker).is_some_and(|t| {
+                t.raised.as_ref().is_some_and(|r| !r.for_crown)
+                    || t.open_hands.iter().any(mesimon_core::person_hand::OpenHand::needs_person)
+            }),
             dialog,
         }
     }
@@ -3388,6 +3432,8 @@ impl Daemon {
             notes,
             tip: None,
             told: false,
+            worked: false,
+            codex_fence_ns: None,
         };
         let branch = self
             .worktrees
@@ -3402,6 +3448,45 @@ impl Daemon {
     pub(super) fn hand_tip_read(&mut self, read: HandTip) {
         if let Some(hand) = self.hand_turns.get_mut(&read.worker).filter(|h| h.id == read.id) {
             hand.tip = read.tip;
+            // The MCP reply is still blocked on this read. A code-mode
+            // wrapper can reach the runtime after the raise reached us.
+            hand.codex_fence_ns = Some(crate::agents::codex::monotonic_ns());
+        }
+    }
+
+    /// Record evidence even while the crown's hand sentence is in flight.
+    /// The matching hand alone can consume it, once, at the end of its turn.
+    pub(super) fn hand_work(&mut self, session: uuid::Uuid) {
+        if self.hand_turns.is_empty() {
+            return;
+        }
+        let Some(seat) = self.board.session(session) else { return };
+        if let Some(hand) = self.hand_turns.get_mut(&seat.ticket) {
+            if hand.session == session && hand.pane == seat.pane_key {
+                hand.worked = true;
+            }
+        }
+    }
+
+    pub(super) fn codex_hand_work(&mut self, snapshot: &crate::agents::codex::Snapshot) {
+        let Some(seat) = self.board.session(snapshot.session) else { return };
+        let Some(hand) = self.hand_turns.get_mut(&seat.ticket) else { return };
+        if hand.session != seat.id || hand.pane != seat.pane_key {
+            return;
+        }
+        // Only an identified, unchanged turn from a supporting runtime
+        // can suppress a wake. The last stamp survives a whole poll gap.
+        if snapshot.thread_id.is_none()
+            || snapshot.thread_id != seat.codex_thread_id
+            || hand.turn.is_none()
+            || snapshot.turn_id != hand.turn
+            || snapshot.last_tool_ns.is_none()
+            || hand
+                .codex_fence_ns
+                .zip(snapshot.last_tool_ns)
+                .is_some_and(|(fence, tool)| tool >= fence)
+        {
+            hand.worked = true;
         }
     }
 
@@ -3411,7 +3496,10 @@ impl Daemon {
         let same_turn = hand.session == seat.id
             && hand.pane == seat.pane_key
             && hand.turn.as_deref().is_none_or(|id| self.current_turn_id(seat) == Some(id));
-        (hand.told && same_turn && notes_key(&self.board.ticket(worker)?.notes) == hand.notes)
+        (hand.told
+            && !hand.worked
+            && same_turn
+            && notes_key(&self.board.ticket(worker)?.notes) == hand.notes)
             .then_some(hand.tip)
             .flatten()
     }
@@ -6570,6 +6658,42 @@ pub(in crate::server) mod tests {
         d.crown_wakes.iter().find(|w| w.worker == worker)
     }
 
+    fn worker_frame(seat: uuid::Uuid, event: &str, payload: serde_json::Value) -> HookFrame {
+        HookFrame {
+            session: seat.to_string(),
+            event: event.into(),
+            reason: None,
+            pane: None,
+            road: Road::Hooks,
+            payload,
+        }
+    }
+
+    fn finish_hand_turn(
+        b: &mut crate::server::crownask::ledger_tests::Bed,
+        found: Found,
+        stop: impl FnOnce(&mut Daemon),
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        b.d.tx = tx;
+        stop(&mut b.d);
+        b.d.tick_async_stops(u64::MAX);
+        if let Some(end) =
+            b.d.machines.get_mut(&b.seat).unwrap().tick(now_ms() + attention::SETTLE_MS)
+        {
+            b.d.apply_change(b.seat, &end, None, None);
+        }
+        assert!(!b.d.turns_open.contains(&b.worker), "{:?}", b.d.board.sessions[0].state);
+        let mut probe = loop {
+            if let Msg::TurnProbed(p) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
+            {
+                break p;
+            }
+        };
+        probe.found = found;
+        b.d.on_turn_probed(probe);
+    }
+
     #[test]
     fn a_told_hand_covers_only_the_unchanged_end_of_its_own_turn() {
         use WakeCause::{Answered, Delivered, Finished};
@@ -6577,6 +6701,7 @@ pub(in crate::server) mod tests {
             ("answer to the old ask", None),
             ("branch already ahead at raise", None),
             ("finished checkout", None),
+            ("work after the told hand", Some(Finished)),
             ("new branch commit", Some(Delivered)),
             ("new checkout commit", Some(Delivered)),
             ("new note", Some(Finished)),
@@ -6618,19 +6743,17 @@ pub(in crate::server) mod tests {
             ) {
                 b.d.mark_turn(w, old);
             }
+            at(&mut b, seat, SessionState::Running);
             b.d.turns_open.insert(w);
             b.d.prompt_ids.insert(seat, "turn-1".into());
             let branch = matches!(case, "branch already ahead at raise" | "new branch commit");
             let tip = if branch { "ahead" } else { "base" };
             if case != "no hand" {
-                b.d.hear_hand(w, seat, "Review this", None);
-                let read = b.d.hand_read.take().expect("the hand requests a git read");
-                b.d.hand_tip_read(HandTip { worker: w, id: read.id, tip: Some(tip.into()) });
-                let telling = b.d.telling();
-                let wakes = std::mem::take(&mut *b.d.crown_wakes);
-                assert_eq!(wakes[0].cause, WakeCause::Raised);
-                if case != "hand still in flight" {
-                    b.d.told(crown, telling, &wakes);
+                raise_for_turn(&mut b, tip);
+                if case == "hand still in flight" {
+                    b.d.crown_wakes.clear();
+                } else {
+                    tell_turn_hand(&mut b);
                 }
             }
             match case {
@@ -6652,7 +6775,13 @@ pub(in crate::server) mod tests {
                 "replacement pane" => b.d.board.sessions[0].pane_key = Some("100:%2".into()),
                 _ => {}
             }
-            let hand_tip = b.d.take_hand_tip(w);
+            if case == "work after the told hand" {
+                b.d.on_hook(worker_frame(
+                    seat,
+                    "PostToolUse",
+                    serde_json::json!({"tool_name":"Read"}),
+                ));
+            }
             let found = match case {
                 "new branch commit" | "branch already ahead at raise" => {
                     let tip = if case == "new branch commit" { "later" } else { tip };
@@ -6665,20 +6794,272 @@ pub(in crate::server) mod tests {
                 "unreadable tip at stop" => Found::Unknown,
                 _ => Found::Checkout { head: tip.into() },
             };
-            b.d.board.sessions[0]
-                .set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
-            let asked = b.d.turn_asks.get(&w).copied();
-            b.d.on_turn_probed(TurnProbe {
-                cut_gen: 0,
-                worker: w,
-                crown,
-                why: ProbeWhy::Turn { asked, fresh: true, tasks: None },
-                gen: b.d.merge_target_gen,
-                found,
-                hand_tip,
+            finish_hand_turn(&mut b, found, |d| {
+                d.on_hook(worker_frame(seat, "Stop", serde_json::json!({})))
             });
             assert_eq!(owed_for(&b.d, w).map(|wake| wake.cause), expected, "{case}");
             assert!(b.d.hand_turns.is_empty(), "{case} consumes the hand");
+        }
+    }
+
+    fn raise_for_turn(b: &mut crate::server::crownask::ledger_tests::Bed, tip: &str) {
+        b.d.turns_open.insert(b.worker);
+        let by = Principal::Agent { session: b.seat };
+        assert!(matches!(
+            b.d.agent_raise_hand(&by, b.worker, "Mid-turn"),
+            Response::AgentRaised { .. }
+        ));
+        assert!(b.d.board.ticket(b.worker).unwrap().raised.as_ref().unwrap().for_crown);
+        let read = b.d.hand_read.take().unwrap();
+        b.d.hand_tip_read(HandTip { worker: b.worker, id: read.id, tip: Some(tip.into()) });
+    }
+
+    fn tell_turn_hand(b: &mut crate::server::crownask::ledger_tests::Bed) {
+        let telling = b.d.telling();
+        let wakes = std::mem::take(&mut *b.d.crown_wakes);
+        assert_eq!(wakes[0].cause, WakeCause::Raised);
+        b.d.told(b.crown, telling, &wakes);
+    }
+
+    #[test]
+    fn hand_work_on_each_road_preserves_the_original_verdict() {
+        use crate::agents::{agy, codex};
+        use serde_json::json;
+        use WakeCause::{Answered, Delivered, Finished};
+        for (kind, road) in [
+            (SessionKind::Claude, Road::Hooks),
+            (SessionKind::Claude, Road::Mod),
+            (SessionKind::Agy, Road::Hooks),
+            (SessionKind::Codex, Road::Hooks),
+        ] {
+            for cause in [Finished, Answered, Delivered] {
+                for work in [false, true] {
+                    let mut b = watched_bed("road", Some(checkout("base", "REVIEW")));
+                    let (seat, w) = (b.seat, b.worker);
+                    at(&mut b, seat, SessionState::Running);
+                    let rec = &mut b.d.board.sessions[0];
+                    rec.kind = kind;
+                    rec.road = road;
+                    let lead = seat.to_string();
+                    if kind == SessionKind::Codex {
+                        rec.codex_generation = Some(1);
+                        rec.codex_thread_id = Some("main".into());
+                        rec.codex_turn_id = Some("turn-1".into());
+                    } else if kind == SessionKind::Agy {
+                        rec.agy_conversation_id = Some(lead.clone());
+                    }
+                    if cause == Answered {
+                        b.d.arm_expect(w, Some(ulid::Ulid(10)), 300);
+                        b.d.mark_turn(
+                            w,
+                            TurnAsk::Asked {
+                                crown: b.crown,
+                                ask: ulid::Ulid(10),
+                                said: Said::Handed,
+                            },
+                        );
+                    }
+                    let (tip, found) = if cause == Delivered {
+                        (
+                            "ahead",
+                            Found::Branch(
+                                BranchLook { tip: "ahead".into(), ahead: 1, ..Default::default() },
+                                vec![],
+                            ),
+                        )
+                    } else {
+                        ("base", Found::Checkout { head: "base".into() })
+                    };
+                    let mut raise = || {
+                        raise_for_turn(&mut b, tip);
+                        tell_turn_hand(&mut b);
+                    };
+                    if kind == SessionKind::Codex {
+                        let snap = codex::runtime::tests::hand_snapshot(seat, work, raise);
+                        finish_hand_turn(&mut b, found, |d| {
+                            d.on_codex_snapshots(vec![(seat, Some(snap))])
+                        });
+                    } else {
+                        raise();
+                        let send = |d: &mut Daemon, event: &str, payload| {
+                            let mut frame = worker_frame(seat, event, payload);
+                            frame.road = road;
+                            if road == Road::Mod {
+                                d.on_mod_hook(frame)
+                            } else {
+                                d.on_hook(frame)
+                            }
+                        };
+                        if kind == SessionKind::Agy {
+                            for name in ["mcp_mesimon_raise_hand", "call_mcp_tool"] {
+                                send(
+                                    &mut b.d,
+                                    agy::PRE_TOOL_USE,
+                                    json!({"conversationId":lead,"toolCall":{"name":name,"args":{"ServerName":"mesimon","ToolName":"raise_hand"}}}),
+                                );
+                            }
+                            if work {
+                                send(
+                                    &mut b.d,
+                                    agy::PRE_TOOL_USE,
+                                    json!({"conversationId":lead,"toolCall":{"name":"write_file","id":"w","args":{"Content":"x".repeat(20*1024)}}}),
+                                );
+                            }
+                            finish_hand_turn(&mut b, found, |d| {
+                                send(d, agy::STOP, json!({"conversationId":lead,"fullyIdle":true}))
+                            });
+                        } else {
+                            send(
+                                &mut b.d,
+                                "PostToolUse",
+                                json!({"tool_name":"mcp__mesimon__raise_hand"}),
+                            );
+                            if work {
+                                send(&mut b.d, "PostToolUseFailure", json!({"tool_name":"Bash"}));
+                            }
+                            finish_hand_turn(&mut b, found, |d| send(d, "Stop", json!({})));
+                        }
+                    }
+                    assert_eq!(
+                        owed_for(&b.d, w).map(|wake| wake.cause),
+                        work.then_some(cause),
+                        "{kind:?} {road:?} {cause:?} work={work}"
+                    );
+                    assert!(!b.d.turn_asks.contains_key(&w));
+                    assert!(!b.d.crown_expects.contains_key(&w));
+                    assert!(b.d.hand_turns.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn codex_hand_coverage_starts_at_the_receipt_and_requires_runtime_evidence() {
+        for legacy in [false, true] {
+            let mut b = watched_bed("receipt", Some(checkout("base", "REVIEW")));
+            let (seat, w) = (b.seat, b.worker);
+            at(&mut b, seat, SessionState::Running);
+            let rec = &mut b.d.board.sessions[0];
+            rec.kind = SessionKind::Codex;
+            rec.codex_generation = Some(1);
+            rec.codex_thread_id = Some("main".into());
+            rec.codex_turn_id = Some("turn-1".into());
+            b.d.turns_open.insert(w);
+            assert!(matches!(
+                b.d.agent_raise_hand(&Principal::Agent { session: seat }, w, "Report"),
+                Response::AgentRaised { .. }
+            ));
+            let read = b.d.hand_read.take().unwrap();
+            // The request arrives on one socket. The runtime observes its
+            // still-streaming wrapper on another while Git is reading.
+            assert!(b.d.hand_turns[&w].codex_fence_ns.is_none());
+            b.d.hand_tip_read(HandTip { worker: w, id: read.id, tip: Some("base".into()) });
+            let wrapper = b.d.hand_turns[&w].codex_fence_ns.unwrap() - 1;
+            tell_turn_hand(&mut b);
+            let mut end = serde_json::json!({
+                "session":seat,"generation":1,"heartbeat_ms":now_ms(),"sequence":2,
+                "state":{"state":"idle","stop_reason":"end_turn"},"observation_hold":false,
+                "thread_id":"main","turn_id":"turn-1"
+            });
+            if !legacy {
+                end["last_tool_ns"] = serde_json::json!(wrapper);
+            }
+            let snapshot = serde_json::from_value(end).unwrap();
+            finish_hand_turn(&mut b, Found::Checkout { head: "base".into() }, |d| {
+                d.on_codex_snapshots(vec![(seat, Some(snapshot))])
+            });
+            assert_eq!(
+                owed_for(&b.d, w).map(|wake| wake.cause),
+                legacy.then_some(WakeCause::Finished)
+            );
+        }
+    }
+
+    #[test]
+    fn only_the_workers_next_call_breaks_hand_coverage() {
+        use crate::agents::agy;
+        use serde_json::json;
+        let mut b = watched_bed("evidence", None);
+        let (seat, w) = (b.seat, b.worker);
+        at(&mut b, seat, SessionState::Running);
+        raise_for_turn(&mut b, "base");
+        let read = |name| worker_frame(seat, "PostToolUse", json!({"tool_name":name}));
+        let mut stale = read("Read");
+        stale.pane = Some("100:%4".into());
+        b.d.on_hook(stale);
+        b.d.on_hook(worker_frame(
+            seat,
+            "PostToolUse",
+            json!({"tool_name":"Bash","agent_id":"child"}),
+        ));
+        assert!(!b.d.hand_turns[&w].worked);
+        b.d.board.sessions[0].road = Road::Mod;
+        b.d.on_hook(read("Read"));
+        assert!(!b.d.hand_turns[&w].worked);
+        b.d.handle_agent(seat, Command::AgentGetTicket { full: false });
+        assert!(b.d.hand_turns[&w].worked, "a registered call with no hook");
+        for event in ["PermissionDenied", "PermissionRequest", "GateDenied", "Elicitation"] {
+            assert!(work_hook(&b.d.board.sessions[0], &worker_frame(seat, event, json!({}))));
+        }
+        let rec = &mut b.d.board.sessions[0];
+        rec.kind = SessionKind::Agy;
+        rec.agy_conversation_id = Some(seat.to_string());
+        for (event, lead, work) in [
+            (agy::POST_TOOL_USE, seat, true),
+            (agy::PRE_TOOL_USE, uuid::Uuid::new_v4(), false),
+            (agy::PRE_INVOCATION, seat, false),
+        ] {
+            let frame = worker_frame(
+                seat,
+                event,
+                json!({"conversationId":lead,"toolCall":{"name":"write_file"}}),
+            );
+            assert_eq!(work_hook(rec, &frame), work);
+        }
+    }
+
+    #[test]
+    fn hand_work_before_telling_and_a_finish_while_raised_is_in_flight() {
+        for when in ["told", "queued", "pasted", "person"] {
+            let mut b = watched_bed("flight", Some(checkout("base", "TODO")));
+            let (seat, w) = (b.seat, b.worker);
+            at(&mut b, seat, SessionState::Running);
+            raise_for_turn(&mut b, "base");
+            b.d.on_hook(worker_frame(seat, "GateDenied", serde_json::json!({})));
+            match when {
+                "told" => tell_turn_hand(&mut b),
+                "pasted" => {
+                    let telling = b.d.telling();
+                    let wakes = std::mem::take(&mut *b.d.crown_wakes);
+                    push_agy_wake(&mut b, "raised", now_ms());
+                    b.d.owed.remove(&seat);
+                    let pending = b.d.crown_agy_wakes.last_mut().unwrap();
+                    pending.wakes = wakes;
+                    pending.telling = telling;
+                }
+                "person" => {
+                    tell_turn_hand(&mut b);
+                    b.d.board.ticket_mut(w).unwrap().raised = Some(mesimon_core::board::Raised {
+                        for_crown: false,
+                        at: "@1".into(),
+                        by: "agent".into(),
+                        reason: "Question".into(),
+                    });
+                }
+                _ => {}
+            }
+            finish_hand_turn(&mut b, Found::Checkout { head: "base".into() }, |d| {
+                d.on_hook(worker_frame(seat, "Stop", serde_json::json!({})))
+            });
+            let expected = match when {
+                "queued" => Some(WakeCause::Raised),
+                "person" => None,
+                _ => Some(WakeCause::Finished),
+            };
+            assert_eq!(owed_for(&b.d, w).map(|wake| wake.cause), expected, "{when}");
+            if when == "queued" {
+                assert!(owed_for(&b.d, w).unwrap().to.is_some());
+            }
         }
     }
 

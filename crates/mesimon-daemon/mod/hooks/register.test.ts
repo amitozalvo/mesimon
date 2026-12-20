@@ -1208,7 +1208,7 @@ test('native: a turn\'s end is the Stop before the ModUsage; a subagent\'s is it
   })
 })
 
-test('native: every tool call is a PreToolUse and its result a PostToolUse as it came; a refusal or a tool\'s error is the PreToolUse alone', async ($, on) => {
+test('native: every tool call is a PreToolUse and its result a PostToolUse as it came; an error also reports PostToolUseFailure', async ($, on) => {
   const runs = nativeSession(on)
   const file = { filePath: '/x', content: 'hi', numLines: 1, startLine: 1, totalLines: 1 }
   on('tool.call', ($: any, e: any) => {
@@ -1220,8 +1220,9 @@ test('native: every tool call is a PreToolUse and its result a PostToolUse as it
   await $.tool.call({ tool: 'Write', tool_use_id: 't2', file_path: '/y', content: 'z' } as any)
   await $.tool.call({ tool: 'Bash', tool_use_id: 't3', agentId: 'a1', command: 'false' } as any)
   await settle()
-  expect(eventsOf(runs)).toEqual(['PreToolUse', 'PostToolUse', 'PreToolUse', 'PreToolUse'])
-  const [pre, post, denied, errored] = runs.map(bodyOf)
+  expect(eventsOf(runs)).toEqual(['PreToolUse', 'PostToolUse', 'PreToolUse', 'PreToolUse', 'PostToolUseFailure'])
+  const [pre, post, denied, errored, failure] = runs.map(bodyOf)
+  expect(failure).toEqual({ ...errored, hook_event_name: 'PostToolUseFailure' })
   expect(pre).toEqual({ hook_event_name: 'PreToolUse', tool_name: 'Read', tool_use_id: 't1', tool_input: { file_path: '/x' } })
   expect(post).toEqual({
     hook_event_name: 'PostToolUse', tool_name: 'Read', tool_use_id: 't1', tool_input: { file_path: '/x' },
@@ -1240,7 +1241,8 @@ test('native: a refused plan is the dialog\'s dismissal, said as ModAnswer decli
   // A subagent's refused plan is not the session's dialog.
   await $.tool.call({ tool: 'ExitPlanMode', tool_use_id: 'ts', agentId: 'a1', plan: 'p' } as any)
   await settle()
-  expect(eventsOf(runs)).toEqual(['PreToolUse', 'ModAnswer', 'PreToolUse', 'ModAnswer', 'PreToolUse'])
+  expect(eventsOf(runs).filter(event => event !== 'PostToolUseFailure')).toEqual(['PreToolUse', 'ModAnswer', 'PreToolUse', 'ModAnswer', 'PreToolUse'])
+  expect(only(runs, 'PostToolUseFailure').map(r => bodyOf(r).tool_use_id)).toEqual(['tp', 'tq', 'ts'])
   const declined = only(runs, 'ModAnswer')
   expect(declined.map(reasonOf)).toEqual(['declined', 'declined'])
   expect(bodyOf(declined[0])).toEqual({ hook_event_name: 'PostToolUse', tool_name: 'ExitPlanMode', tool_use_id: 'tp', tool_input: { plan: '# Plan\n\n1. a.txt' } })
