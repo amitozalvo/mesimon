@@ -11,6 +11,7 @@ MESIMON_DEMO_KEY_FILE=~/.config/mesimon-demo.key \
 assets/demo/record.sh search       # search.gif, about 8 seconds
 assets/demo/record.sh crown        # crown.gif, about 13 seconds
 assets/demo/record.sh ticket-page  # ticket-page.gif, about 11 seconds
+assets/demo/record.sh crown-page   # crown-page.gif, about 23 seconds
 assets/demo/record.sh reddit       # reddit.mp4 and reddit.gif, about 70 seconds, not in the repo
 assets/demo/record.sh prs          # prs.mp4 and prs.gif, about 60 seconds, not in the repo
 ```
@@ -71,7 +72,8 @@ What each file does:
   work when the recording opens, on the ticket `AT_WORK` names for the tape, and marks the
   first step into an agent as practised, so the practice screen does not open in a take. For
   `ticket-page` it then runs a second agent that writes a note on its ticket and stops, and puts
-  that ticket back at the top of TODO. For `reddit` it waits for the crown's agent to read the
+  that ticket back at the top of TODO. For `crown-page` it crowns the ticket whose agent it
+  starts, and waits for that crown to start both workers and end its turn. For `reddit` it waits for the crown's agent to read the
   board and end its turn, and turns DONE's worktree reclaim off, so a merged card carries its
   agent's words and not an eviction line. For `prs` it sets the board to merge through pull
   requests, renames DONE to PRODUCTION and adds STAGING, sets what moves a card into each
@@ -86,11 +88,14 @@ What each file does:
   the board tools (`raise_hand` in the demo, and `lower_hand` once the person has answered with
   a prompt from the card, which picks no hand; `create_ticket`, `tag_ticket` and
   `start_agent` once crowned in the crown clip; `write_note` in the ticket-page clip;
-  `ask_agent` and `sleep_agent` when a crown answers a wake in the Reddit clips). It writes
+  `ask_agent` and `sleep_agent` when a crown answers a wake in the Reddit clips; `start_agent`
+  and a `raise_hand` with a decision's choices in the crown-page clip). It writes
   a transcript, and the ticket page's preview reads it. Its pane has a prompt line that takes
   typed text, drawn the way the daemon reads Claude Code's composer (a rule, `❯ `, a rule),
   since a launch's words go only into a composer the daemon has seen; a line over it says it
-  is a stand-in. Only the model is scripted, and what it
+  is a stand-in. A pasted line break stays one in the prompt, as in claude's composer: the
+  board knows a hand's answer arrived by reading its lines back from the transcript.
+  Only the model is scripted, and what it
   does is keyed off its ticket's title. A crown that has ended its turn takes each wake the
   board types into its pane as one short turn (`heard`); a finished worker rebases when the
   train asks and answers the merge notice (`done_worker`). With `DEMO_PACED` (the `reddit`
@@ -131,6 +136,14 @@ What each file does:
   page and no longer in the README (the other clips stay on the board): `tab` writes a card's
   description, `enter` opens its page, `j j` walks to the note its agent left, `^k` lists that
   note's links and `enter` opens one.
+- **`crown-page.tape`** is the README's ticket-page clip: the crown's own page. `seed.py`
+  crowns "Release 1.0" and starts it before the take; its first turn starts a worker on each of
+  two tickets and raises a hand for the person, a decision with two choices, so its card is
+  lit when the take opens. `enter` opens the page, each worker finishes in turn and wakes the
+  crown (the corner counts the news, the bolt lands on the shin, the crown says what it
+  heard), `k` and two Enters answer the hand from NEEDS YOU, and `j` goes back to the session
+  for the crown's reply. It is 126 cells wide, not 120: from 121 the page has its wider rail
+  and the larger shin.
 - **`reddit.tape`** is the first clip for a Reddit post (T-1125): you and the crown on one
   board, all of it on the board. Shift+Enter on a TODO card starts an agent with your words;
   one step right, `^o` crowns the idle agent that read the board, and Shift+Enter on its card
@@ -152,6 +165,7 @@ What each file does:
 
 `agent.gif` shows real Claude Code. The other clips keep the stand-in, because they depend
 on its timing: the demo's raised hand, the crown's tool calls, the note on the ticket page, the
+crown page's wakes, the
 Reddit clips' beats and the forge's clock.
 `record.sh` refuses a key file for any tape but `agent`.
 

@@ -67808,3 +67808,38 @@ written; it never reached main.
   the picture: "Pair your phone from `esc` › Remote Control: what it does and how to set it up".
   What the phone does and its price are no longer repeated there; the price stands twice higher
   up in the README, and the home page keeps its wording.
+
+## A ticket-page clip that shows the ticket page, and the agent's own terminal as its own item (T-1969, 2026-12-20)
+
+The person, on the preview: "'The ticket page' doesn't show the ticket page, we need to capture a
+new video for it. since the ticket page is now much more capable than before, best if we can
+show a ticket page of the crown with needs you, tickets waking it with the thunderbolt
+animations.. separately, we should include another section that shows how you can still enter
+the native claude code / codex / agy..."
+
+- **`assets/demo/crown-page.gif`** (new, 1188×590, 22.8 s, 679 KB), under the README tour's
+  **The ticket page**: the board with the crown's card lit, `enter` to its page, two workers
+  the crown started finishing in turn, each waking the crown (the corner's `↯ T-1 +1`, then
+  `♛ T-1 woke`, the bolt from that word to the shin, the crown's short turn), and the hand
+  answered from NEEDS YOU by picking its recommended choice. All of it is the product's own
+  drawing; the tape only presses `enter`, `k`, `enter`, `enter`, `j`.
+- **126 cells wide, not 120.** The larger shin and the wider rail start at 121 columns
+  (`WIDE_PAGE_MIN_W`), and the larger shin is the one worth showing a bolt land on. The other
+  clips stay 1132 px.
+- **Over the 600 KB asked for.** A 64-colour re-encode with ffmpeg came to 593 KB at 46 dB; it
+  was not kept, because the file then no longer comes out of `record.sh` as it is. Ending the
+  take before the crown's reply saved 30 KB only.
+- **The stand-in keeps a pasted line break** (`stub-claude.py`, `Pane.take`). tmux pastes a
+  line break as CR and the stub kept the CR, so a hand's answer (five lines) went into its
+  transcript as one, and the board never matched it: the hand stayed at `sending to claude`
+  and the conversation showed the raw `decision hand <id>…` line. With the break kept the hand
+  reads `answered` and the conversation shows the choice. The hero take was run again with
+  this stub and still records; its committed clip is the earlier take.
+- **The agent's own terminal** is a tour item of its own, with `assets/demo/agent.gif`, which
+  is real Claude Code and was the ticket-page item's clip until now. No new take: a real agent
+  needs a key file (`assets/demo/README.md`), and this machine has none; the stand-in's screen
+  is not an agent's own and was not passed off as one. The clip enters from a card with
+  **Enter on a card** set to **agent**, and the item's second sentence names that setting.
+- Left as it is: the page's live screen shows the stand-in's own line, `demo stand-in for
+  claude · scripted, no model`, at the foot of the conversation. It is what the scripted agent
+  draws so that no take passes it off as claude.

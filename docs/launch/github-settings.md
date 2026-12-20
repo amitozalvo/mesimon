@@ -58,11 +58,17 @@ column: an agent is started from a card, its card lights with a question that is
 the card, and the finished card is moved to DONE by hand. It shows no diff and no merge, and
 both agents on it are the same kind.
 
+The ticket page clip, `assets/demo/crown-page.gif`, was recorded on 2026-12-20 too: the crown's
+own page, with a question under NEEDS YOU, two agents the crown started waking it in turn (the
+corner's count, the bolt to the mascot, the crown's short turn), and the question answered by
+picking a choice. The README's tour shows it under **The ticket page**, and
+`assets/demo/agent.gif` moved to its own item, **The agent's own terminal**.
+
 | # | Picture | Used in | What it must show | In its place today |
 |---|---|---|---|---|
 | 1 | Preview picture, still, 1280×640 | GitHub social preview, `site/og.png` | See Social preview above. | `site/og.png` at 1132×590 on the site; nothing on GitHub. |
 | 2 | Crown clip, about 15 s | README tour, site crown section, `docs/USING.md` | `ctrl-o` on a ticket. Its agent files two tickets, tags one and starts an agent on another, with the lightning from the crowned card to each card it touches. | `assets/demo/crown.gif`. |
-| 3 | Ticket page clip, about 12 s, new file `assets/demo/agent-page.gif` | README tour | `enter` on a card opens the page with the agent's live screen and conversation. `shift+enter`, a line typed and sent. `enter` on the agent steps into its terminal, `ctrl-]` steps out. A real agent. | `assets/demo/agent.gif`, recorded with **Enter on a card** set to **agent**. The paragraph above it names that setting. When this clip exists, change the README's picture and drop that sentence. |
+| 3 | Agent's own terminal clip, about 12 s, re-shoot `assets/demo/agent.gif` | README tour, `docs/USING.md` | `enter` on a card opens its page, `enter` on the agent's session row steps into its terminal, a line typed and sent, `ctrl-]` steps out. A real agent, and one take with Codex or agy. | The current `agent.gif`: real Claude Code, entered from a card with **Enter on a card** set to **agent**. The paragraph above it names that setting. A new take needs a key file (`assets/demo/README.md`). |
 | 4 | Merging still, new file `assets/demo/merge.png` | README tour, under **Merging** | A board in pull request mode: the top row reading `∙ pull requests`, and cards with one open pull request and its running pipeline, one green, one merged. | No picture. The paragraph stands alone. |
 | 5 | Cost still, optional | Site, What it does | Cards showing cost in their corners after `$`. | No picture. |
 | 6 | Phone, Inbox: re-shoot `assets/demo/remote.png` | README tour, site, Remote Control page | The Inbox with a permission on a card, Deny and Approve once under it, and two working agents below, one of them Codex or agy. | The current `remote.png`, which shows this with Claude Code tickets only. |

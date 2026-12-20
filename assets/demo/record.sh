@@ -194,7 +194,7 @@ export DEMO_MESIMON=$MESIMON
 export DEMO_REPO=$REPO
 export DEMO_TERM=$HERE/kitty-term.py
 # Made by kitty-term.py as the take opens: the stand-in agents of the
-# pull-request clip, and forge.py's clocks, wait for it.
+# pull-request and crown-page clips, and forge.py's clocks, wait for it.
 export DEMO_GO=$SANDBOX/go
 # Every wake the board types into a crown's pane, for tuning its answers.
 export DEMO_WAKES=$SANDBOX/wakes.log

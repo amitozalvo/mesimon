@@ -181,12 +181,39 @@ PRS = {
 }
 PR_URL = "https://github.com/demo/shortlink/pull/{}"
 
+# crown-page.tape: the crown's own ticket page. The crown ("Release 1.0")
+# is crowned and started before the take: its first turn starts a worker on
+# each of the two tickets left for 1.0 and raises a hand for the person, a
+# decision with two choices, so its card is lit when the take opens. The
+# workers work during the take (stub-claude.py, `go`), and each one's
+# finished turn wakes the crown while its page is open.
+PAGE_CROWN = "Release 1.0"
+CROWN_PAGE_BOARD = [
+    ("TODO", "Health check", "FEATURE",
+     "GET /healthz answers 200 while the store is reachable."),
+    ("TODO", "Release notes", None,
+     "What changed since 0.9, for the release page."),
+    ("TODO", "Custom slugs", "FEATURE",
+     "Let a user pick the slug instead of getting a random one."),
+    ("TODO", "Document config", None,
+     "Every key in shortlink.toml, its default, and an example."),
+    ("IN PROGRESS", PAGE_CROWN, "MILESTONE",
+     "Ship 1.0: start what is left, and ask me before anything is tagged."),
+    ("DONE", "Fix slash 404", "BUG",
+     "GET /abc/ should redirect like GET /abc."),
+    ("DONE", "Set up CI", None, "Run the tests on every push."),
+]
+
 # agent.tape steps into BUSY's agent, so it needs no board of its own.
 BOARDS = {"demo": DEMO_BOARD, "agent": TICKETS, "search": SEARCH,
           "crown": CROWN_BOARD, "ticket-page": PAGE_BOARD, "reddit": REDDIT_BOARD,
-          "prs": PRS_BOARD}
+          "prs": PRS_BOARD, "crown-page": CROWN_PAGE_BOARD}
 # The ticket whose agent is already at work, where it is not BUSY.
-AT_WORK = {"reddit": CROWN, "prs": PRS_CROWN}
+AT_WORK = {"reddit": CROWN, "prs": PRS_CROWN, "crown-page": PAGE_CROWN}
+# The takes whose crown is crowned before the take, and the two tickets its
+# first turn starts a worker on.
+CROWNED = {"prs": ("Rate limiting", "Fix slash 404"),
+           "crown-page": ("Health check", "Release notes")}
 
 # With the real claude (record.sh with a key file), BUSY's agent works on
 # this instead: it has to still be at work when the take steps into it, and
@@ -296,7 +323,7 @@ def board(repo, tape="demo", start=True):
     at_work = ids[AT_WORK.get(tape, BUSY)]
     # The pull-request take's crown was crowned before the take, as the
     # person's ^o does; its first turn runs the board.
-    if tape == "prs":
+    if tape in CROWNED:
         w.ask({"cmd": "crown_ticket", "id": at_work})
     tree = sign_in(w, repo, key_file, at_work) if key_file else None
     w.ask({"cmd": "spawn_session", "ticket": at_work, "kind": "claude",
@@ -307,8 +334,8 @@ def board(repo, tape="demo", start=True):
         noted(w, ids)
     if tape == "reddit":
         settled(w, ids[CROWN])
-    if tape == "prs":
-        sprinting(w, repo, ids)
+    if tape in CROWNED:
+        sprinting(w, repo, ids, at_work, CROWNED[tape])
 
 
 def columns(w):
@@ -371,15 +398,15 @@ def forge(repo, tickets):
     subprocess.run(["gh", "__seed"], input=json.dumps(spec), text=True, check=True)
 
 
-def sprinting(w, repo, ids):
-    """Wait for the pull-request take's crown to end its first turn, with
-    a worker at work on each of the two tickets it starts."""
-    workers = {ids["Rate limiting"], ids["Fix slash 404"]}
+def sprinting(w, repo, ids, crowned, started):
+    """Wait for a take's crown to end its first turn, with a worker at work
+    on each of the two tickets it starts."""
+    workers = {ids[title] for title in started}
     deadline = time.time() + 40
     while True:
         snap = w.ask({"cmd": "snapshot"})["board"]
         running = {s["ticket"] for s in snap["sessions"] if s["state"]["state"] == "running"}
-        crown = next((s for s in snap["sessions"] if s["ticket"] == ids[PRS_CROWN]), None)
+        crown = next((s for s in snap["sessions"] if s["ticket"] == crowned), None)
         if workers <= running and crown and crown["state"]["state"] == "idle":
             return
         if time.time() > deadline:

@@ -120,13 +120,19 @@ touched. You keep the crown: `ctrl-o` on its card takes it back.
 
 ![Filing a ticket with its brief, crowning it with ctrl-o and starting it: its agent files two tickets, tags one and starts an agent on another](assets/demo/crown.gif)
 
-**The ticket page.** `enter` on a card opens its page: the agent's live screen, the conversation
-above it, and its notes. `shift+enter` writes to the agent from there. `enter` on the agent
-steps into its own terminal, and `ctrl-]` steps back out while it keeps working. With
-**Settings › Behaviour › Enter on a card** set to **agent**, `enter` on a card goes directly
-into the agent's terminal.
+**The ticket page.** `enter` on a card opens its page: the agent's conversation and live screen,
+what it needs from you, its sessions and its notes. `shift+enter` writes to the agent from
+there. A question an agent left you waits under **NEEDS YOU**, and you answer it there. On the
+crown's page, a bolt lands each time an agent it started reports back and wakes it.
 
-![From the board into the agent's own terminal, a message typed to it, and back to the board](assets/demo/agent.gif)
+![The crown's ticket page: its conversation, a question under NEEDS YOU, its session and its notes. Two agents it started finish in turn; each time a bolt runs from the page's corner to the mascot and the crown says what it heard. Then the question is answered by picking a choice under NEEDS YOU](assets/demo/crown-page.gif)
+
+**The agent's own terminal.** `enter` on an agent's session row steps into its terminal, the real
+Claude Code, Codex or agy at full screen, and `ctrl-]` steps back out while it keeps working. With
+**Settings › Behaviour › Enter on a card** set to **agent**, `enter` on a card goes there
+directly.
+
+![From a card on the board into Claude Code's own terminal, a message typed to it there, and back to the board](assets/demo/agent.gif)
 
 **Merging.** `m` merges a finished branch by fast-forward. With auto merge on, the board's top
 row reads `∙ merge train` and finished branches are merged for you. In pull request mode it

@@ -15,7 +15,9 @@ then runs the board through the crown's tools; the ticket-page clip's
 ticket reads the code, leaves a note with two links and stops; the
 pull-request clip's crown starts two workers and answers what the forge
 says of them, and its workers open pull requests through the stand-in `gh`
-(forge.py); any other ticket keeps working, and answers what is typed into
+(forge.py); the crown-page clip's crown starts two workers, raises a hand
+for the person and takes each worker's finished turn, and the person's
+choice, as a short turn; any other ticket keeps working, and answers what is typed into
 its pane without stopping (agent.tape steps in and does that).
 """
 
@@ -41,6 +43,10 @@ SLUGS_QUESTION = "Reserve admin and api?"
 SPRINT = "Ship 1.1"
 LIMITER = "Rate limiting"
 SLASH = "Fix slash 404"
+RELEASE = "Release 1.0"
+RELEASE_ASK = "Tag 1.0 once both are merged?"
+HEALTH = "Health check"
+CHANGES = "Release notes"
 
 # The note the ticket-page take opens: markdown, one link into the repo and
 # one out of it, so `^k` has both kinds to list.
@@ -166,7 +172,11 @@ class Pane:
                 end = self.buf.find(b"\x1b[201~")
                 if end == -1:
                     break
-                self.line += self.buf[6:end]
+                # tmux pastes a line break as CR; a prompt keeps it as one,
+                # as claude's composer does, so the transcript's words are
+                # the ones the board sent (a hand's answer is several lines).
+                pasted = self.buf[6:end].replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+                self.line += pasted
                 self.buf = self.buf[end + 6:]
             elif self.buf[:1] == b"\x1b":
                 seq = ESCAPE.match(self.buf)
@@ -566,8 +576,8 @@ def sprint(first):
 
 def go(delay):
     """Hold until the take has begun (the DEMO_GO file kitty-term.py
-    makes), plus `delay` seconds: the pull-request clip's workers are
-    started before the recording and work during it."""
+    makes), plus `delay` seconds: the pull-request and crown-page clips'
+    workers are started before the recording and work during it."""
     path = os.environ.get("DEMO_GO")
     while path and not os.path.exists(path):
         PANE.wait(0.2)
@@ -637,6 +647,89 @@ def slash(first):
     tool("Bash", "Push the fix", command="git push")
     text("Pushed: 301 for /abc/, tests green.", last=True)
     hook("Stop", stop_hook_active=False)
+
+
+def release(first):
+    """The crown-page clip's crown: starts a worker on each open ticket and
+    leaves the person one decision, as a hand on its own ticket, before the
+    take opens. In the take each worker's finished turn wakes it for one
+    short turn, and so does the person's choice."""
+    submitted(first)
+    text("Two tickets are left for 1.0. Starting a worker on each.")
+    board = Board()
+    keys = {t["title"]: t["key"] for t in board.call("list_board")["tickets"]}
+    for title in (HEALTH, CHANGES):
+        crown_tool(board, "start_agent", f"Start an agent on {keys[title]} ({title})",
+                   key=keys[title], seen=seen(board, keys[title]), workspace="worktree")
+    text(f"Started {keys[HEALTH]} and {keys[CHANGES]}. One thing is yours: "
+         f"{RELEASE_ASK[0].lower()}{RELEASE_ASK[1:]}", last=True)
+    crown_tool(board, "raise_hand", "Ask the person about the tag", reason=RELEASE_ASK,
+               ask={"kind": "decision",
+                    "why": "Both branches are small and tested. A tag starts the release build.",
+                    "options": ["Tag it once both are merged", "Wait for me"],
+                    "recommend": "Tag it once both are merged"})
+    hook("Stop", stop_hook_active=False)
+    heard(board, {
+        "person chose": ("Will do: 1.0 gets its tag once both branches are merged.", None),
+        HEALTH: ("{key} is done: /healthz answers 200. One worker is still out.", None),
+        CHANGES: ("{key} is done too. Both wait in REVIEW.", None),
+    }, {keys[HEALTH], keys[CHANGES]})
+
+
+def health(first):
+    """The crown-page clip's first worker: works once the take has begun,
+    commits and stops, which wakes the crown that started it."""
+    submitted(first)
+    text("Adding GET /healthz: 200 while the store is reachable.")
+    go(2)
+    tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
+    tool("Edit", "Add /healthz", file_path=os.path.join(CWD, "health.py"))
+    with open(os.path.join(CWD, "health.py"), "w") as f:
+        f.write(HEALTH_PY)
+    tool("Bash", "Run the tests", command="python3 -m pytest -q")
+    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
+    subprocess.run(["git", "commit", "-qm", "Add GET /healthz"], cwd=CWD,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    text("Done: /healthz answers 200 while the store opens and 503 when it does not. "
+         "Committed on this ticket's branch.", last=True)
+    hook("Stop", stop_hook_active=False)
+
+
+def changes(first):
+    """The crown-page clip's second worker: the same, a few steps longer, so
+    the crown is woken twice, one worker at a time."""
+    submitted(first)
+    text("Reading what landed since 0.9.")
+    go(2)
+    tool("Bash", "List the commits since 0.9", command="git log --oneline v0.9..")
+    tool("Read", "Read CHANGELOG.md", file_path=os.path.join(CWD, "CHANGELOG.md"))
+    tool("Read", "Read stats.py", file_path=os.path.join(CWD, "stats.py"))
+    tool("Edit", "Write the 1.0 section", file_path=os.path.join(CWD, "CHANGELOG.md"))
+    with open(os.path.join(CWD, "CHANGELOG.md"), "a") as f:
+        f.write("\n## 1.0\n\n- `stats --json`.\n- Links expire after 30 days.\n- `GET /healthz`.\n")
+    tool("Bash", "Check the links", command="python3 tools/links.py CHANGELOG.md")
+    tool("Edit", "Add the upgrade note", file_path=os.path.join(CWD, "CHANGELOG.md"))
+    tool("Bash", "Commit", command="git commit -am 'Release notes for 1.0'")
+    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
+    subprocess.run(["git", "commit", "-qm", "Release notes for 1.0"], cwd=CWD,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    text("Done: the 1.0 section is in CHANGELOG.md, with the upgrade note. Committed on "
+         "this ticket's branch.", last=True)
+    hook("Stop", stop_hook_active=False)
+
+
+HEALTH_PY = '''"""GET /healthz: 200 while the store opens."""
+
+from store import links
+
+
+def healthz():
+    try:
+        links()
+    except OSError:
+        return 503, "store unreachable"
+    return 200, "ok"
+'''
 
 
 LIMITER_PY = '''"""A token bucket per client IP, in front of /shorten."""
@@ -788,7 +881,8 @@ def main():
     first = PANE.wait()
     try:
         flows = {DEMO: demo, CROWN: crown, NOTED: noted, SLUGS: slugs,
-                 SPRINT: sprint, LIMITER: limiter, SLASH: slash}
+                 SPRINT: sprint, LIMITER: limiter, SLASH: slash,
+                 RELEASE: release, HEALTH: health, CHANGES: changes}
         flow = next((f for title, f in flows.items() if first.startswith(title)), None)
         # "Rate limiting" is the busy agent of the other clips; it opens a
         # pull request only where there is a forge to open it on.
