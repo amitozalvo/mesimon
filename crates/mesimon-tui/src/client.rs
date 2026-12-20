@@ -641,12 +641,34 @@ fn await_gone(sock: &Path, lock: &Path, old: Option<u32>, max: Duration) -> bool
     }
 }
 
-/// `kill(pid, 0)`: a process that exists, ours to signal or not.
+/// A process that runs, ours or not. An exited one its parent has not
+/// reaped yet is gone: `kill(pid, 0)` still finds such a zombie, and the
+/// daemon that was asked to stop is one until its parent waits for it.
+#[cfg(target_os = "macos")]
 fn alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
-    // SAFETY: signal 0 checks for the process and delivers nothing.
-    let found = unsafe { libc::kill(pid, 0) } == 0;
-    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: a correctly sized writable buffer, read only once the kernel
+    // filled all of it.
+    let read = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size)
+    };
+    if read == size {
+        // SAFETY: the read above filled every byte.
+        return unsafe { info.assume_init() }.pbi_status != libc::SZOMB;
+    }
+    // ESRCH for a zombie too (measured, macOS 27); another user's is EPERM.
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn alive(pid: u32) -> bool {
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // The state follows the command's closing parenthesis.
+        Ok(stat) => stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next()) != Some('Z'),
+        Err(_) => false,
+    }
 }
 
 /// `open`, plus the at-most-one build-skew restart.
@@ -966,14 +988,14 @@ mod tests {
         // SAFETY: an exclusive flock on a descriptor this test owns.
         assert_eq!(unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) }, 0);
 
-        // The successor holds both; the old daemon exits: the wait ends then.
+        // The successor holds both; the old daemon exits, and its parent has
+        // not reaped it yet: the wait ends all the same.
         let mut old = std::process::Command::new("sleep").arg("0.2").spawn().unwrap();
         let pid = old.id();
-        let reaper = std::thread::spawn(move || old.wait());
         let began = Instant::now();
         assert!(await_gone(&sock, &lock, Some(pid), Duration::from_secs(20)));
         assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
-        reaper.join().unwrap().unwrap();
+        old.wait().unwrap();
 
         // The old daemon still running, socket and lock held: it waits.
         assert!(!await_gone(&sock, &lock, Some(std::process::id()), Duration::from_millis(200)));

@@ -67338,7 +67338,10 @@ install itself is `release.rs`'s, with its existing tests. No e2e downloads a re
   not an env var: the successor's environment reaches every agent it starts.
 - *Walk row 2, an open board took ~31 s to come back.* `await_daemon_gone` waited for the socket
   gone and the lock free, which the successor takes back within ms. It now also ends once the pid
-  the board's handshake named has exited (`Transport::daemon_pid`).
+  the board's handshake named has exited (`Transport::daemon_pid`). Exited counts a zombie: the
+  walk's first run of the fix still waited, because `kill(pid, 0)` finds an exited daemon its
+  parent has not reaped, so `alive` reads `proc_pidinfo` (macOS, ESRCH) or `/proc/<pid>/stat`.
+  Walked again: successor serving at 1.0 s, board back at 1.6 s (was 31 s).
 - *Walk row 5, the outcome hid under the phone's Settings sheet* (a modal `<dialog>`; `#toast` is
   outside it). While Settings is open the outcome is a row of its own (`#terminal-said`), not a toast.
 - N2: beside a file at the path that differs from the build that runs, the offer is neither shown
