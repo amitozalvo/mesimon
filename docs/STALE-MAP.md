@@ -66799,3 +66799,18 @@ The verdict note preceded Opus's requested `RH7 seen` by 825 ms. RH7 and RH8 now
 wait for the finished cause and the crown's turn on it, check both feed causes and
 count the board's two messages in the crown transcript. Neither agent's choice of
 reply determines delivery. RH8 switches the crown and worker together onto hooks.
+
+## The card waits for a hook count after Claude stops (T-1983, 2026-12-20)
+
+The launch clip caught `idle ∙ tasks ∙ now` on an ordinary turn end. T-1044's held
+Stop supplies `tasks_running = Some(0)` during the initial process scan and again
+during the grace after the last hook exits. The card used the same words as for
+a background session whose count was lost. `App::tasks_row` now omits the row for
+zero with `hook_wait`. Dropping every zero would also hide that background session.
+A positive count still shows the number and age. The hold, its timing and the
+parked glyph stay as they were.
+
+The rendering test reproduced the flash and covers both kinds of zero, one hook
+and one background task. The ticket page already omits the row (T-1896). Remote
+Control's `control_agent` reads the underlying Running state as `working` during
+the hold and sends no task row. Neither needs a change.

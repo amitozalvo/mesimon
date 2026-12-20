@@ -11071,6 +11071,9 @@ impl App {
     pub(crate) fn tasks_row(&self, ticket: ulid::Ulid) -> Option<String> {
         let s = self.board.live_agent(ticket)?;
         let tasks = match s.tasks_running? {
+            // During the Stop scan or rewake grace, zero means no hooks
+            // are visible. On a background park the count can be unknown.
+            0 if s.hook_wait.is_some() => return None,
             0 => "tasks".to_string(),
             1 => "1 task".to_string(),
             n => format!("{n} tasks"),

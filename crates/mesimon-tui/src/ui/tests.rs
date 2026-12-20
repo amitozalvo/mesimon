@@ -16258,6 +16258,37 @@ fn the_queued_ask_row_keeps_its_release_and_bound_on_every_card() {
     }
 }
 
+/// A held Stop has a count even before the first process sample. Only an
+/// observed hook or a real background park earns the card's tasks row.
+#[test]
+fn the_card_waits_for_evidence_of_tasks_after_stop() {
+    use mesimon_core::board::HookWait;
+    let hold = |count| Some(HookWait { count, since_ms: 1 });
+    let parked = SessionState::Idle { stop_reason: StopReason::Background };
+    for (state, hooks, count, row) in [
+        (SessionState::Running, hold(0), 0, None),
+        (SessionState::Running, hold(1), 1, Some("idle ∙ 1 task ∙ now")),
+        (parked.clone(), None, 1, Some("idle ∙ 1 task ∙ now")),
+        (parked, None, 0, Some("idle ∙ tasks ∙ now")),
+    ] {
+        let mut b = fixture(false);
+        let mut s = session(21, ulid_n(2), SessionKind::Claude, state);
+        s.hook_wait = hooks;
+        s.tasks_running = Some(count);
+        s.tasks_since = Some(1);
+        b.sessions.push(s);
+        let mut app = app_graphite(b);
+        app.now = || 501;
+        app.cursor_col = 0;
+        app.cursor_row = Some(1);
+        let lines = render(&app, 120, 30);
+        let task_line = lines.iter().find(|l| l.contains("task")).map(|l| l.trim());
+        assert_eq!(task_line, row, "{hooks:?} {lines:#?}");
+        app.screen = Screen::Ticket { ticket: ulid_n(2), rail_idx: 0 };
+        assert!(!render(&app, 120, 30).iter().any(|l| l.contains("idle ∙")));
+    }
+}
+
 /// A held Stop reuses the background park, including its existing page words.
 #[test]
 fn golden_hook_wait_uses_the_existing_background_park() {
