@@ -415,8 +415,9 @@ fn m2_attention_headless() {
         }
         other => panic!("a second claude on one ticket must be refused, got {other:?}"),
     }
-    let _ = c.request(Command::KillSession { id: claude_sid });
-    // Killed is Exited, not live: the seat is free again.
+    assert!(matches!(c.request(Command::KillSession { id: claude_sid }), Response::Ok));
+    // The killed agent stays on the rail until the person dismisses it.
+    assert!(matches!(c.request(Command::KillSession { id: claude_sid }), Response::Ok));
 
     // The composer's Shift+Enter (submit_prompt): the SAME prefill, plus an
     // Enter that mesimon owes the session. It is not paid at spawn — T-5 arm C

@@ -18468,6 +18468,24 @@ mod keys_resume_tests {
         assert_eq!(refusal(d.control_keys(&phone(), &ticket, &session, tab, None)), went);
     }
 
+    #[test]
+    fn phone_start_fresh_can_replace_the_stopped_agent() {
+        let (_dir, mut d, _rx, ticket, id) = bed(true);
+        d.board.sessions[0].set_state(SessionState::Exited { reason: ExitReason::Crashed });
+        // Stop at provisioning so we can inspect the accepted launch without a pane.
+        d.board.ticket_mut(ticket).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        d.tearing_down.insert(ticket);
+        let to = (BoardId::random(), mesimon_team::crypto::DeviceKeys::generate().id(), 1);
+        let reply = d.control_start_agent(&phone(), to, &ticket.to_string(), None, None);
+        assert!(
+            matches!(&reply, Reply::Delivery { status, .. } if status == "provisioning"),
+            "{reply:?}"
+        );
+        assert!(d.pending_resumes.is_empty());
+        assert_eq!(d.pending_spawns.len(), 1);
+        assert_eq!(d.pending_spawns[0].source, SpawnSource::PhoneFresh(id));
+    }
+
     /// T-1208: a stopped agent stays on the phone's board with why it
     /// stopped, and a resume reaches only that corpse: not a live agent,
     /// not another session, never for an agent principal.

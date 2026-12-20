@@ -26,6 +26,13 @@ use mesimon_core::Principal;
 const BRIEF: &str = "## Brief\n\nmesimon-brief-77 the description travels under the title\n\n\
                      - and so does its second paragraph, mesimon-brief-78";
 
+/// The first kill stops the agent. The second dismisses the exited row
+/// so the next case can start another conversation on the same ticket.
+fn stop_and_dismiss(c: &mut TestClient, id: uuid::Uuid) {
+    assert!(matches!(c.request(Command::KillSession { id }), Response::Ok));
+    assert!(matches!(c.request(Command::KillSession { id }), Response::Ok));
+}
+
 /// A description of about `bytes`: numbered paragraphs of plain prose, and
 /// the one fact the test looks for in its LAST paragraph (T-896).
 fn long_brief(bytes: usize, fact: &str) -> String {
@@ -123,7 +130,7 @@ fn a_long_description_reaches_the_agent_whole_as_its_first_prompt() {
     wait_until(Duration::from_secs(3), "the ack", || {
         c.board().sessions.iter().any(|s| s.id == sid && !s.pending_submit)
     });
-    let _ = c.request(Command::KillSession { id: sid });
+    stop_and_dismiss(&mut c, sid);
 
     // ---- get_ticket: the same 12 KiB whole, and a longer one said cut ------
     let plain = match c.request(Command::SpawnSession {
@@ -257,7 +264,7 @@ fn a_composed_spawn_submits_the_description_under_the_title() {
     wait_until(Duration::from_secs(3), "the ack", || {
         c.board().sessions.iter().any(|s| s.id == sid && !s.pending_submit)
     });
-    let _ = c.request(Command::KillSession { id: sid });
+    stop_and_dismiss(&mut c, sid);
 
     let clear = |c: &mut TestClient, id: uuid::Uuid| {
         let next = uuid::Uuid::new_v4();
@@ -356,7 +363,7 @@ fn a_composed_spawn_submits_the_description_under_the_title() {
     assert!(!rec.ticket_read, "no description means nothing was read");
     hook_send_with(&hook_sock, &bsid.to_string(), "UserPromptSubmit", None, r#"{}"#);
     clear(&mut c, bsid);
-    let _ = c.request(Command::KillSession { id: bsid });
+    stop_and_dismiss(&mut c, bsid);
 
     // ---- the brief is inert beside no tools, and gone when switched off ----
     assert!(matches!(c.request(Command::SetMcpTools { on: false }), Response::Ok));
@@ -377,7 +384,7 @@ fn a_composed_spawn_submits_the_description_under_the_title() {
     );
     h.one_turn(&mut c, no_tools);
     clear(&mut c, no_tools);
-    let _ = c.request(Command::KillSession { id: no_tools });
+    stop_and_dismiss(&mut c, no_tools);
     assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
     assert!(matches!(c.request(Command::SetSystemPrompt { on: false }), Response::Ok));
     let off = match c.request(Command::SpawnSession {

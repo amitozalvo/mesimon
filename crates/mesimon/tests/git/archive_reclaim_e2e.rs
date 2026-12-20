@@ -67,9 +67,11 @@ fn archive_reclaims_a_landed_worktree() {
         "the session record is the ticket's history and stays"
     );
 
-    // Restore, spawn: a first spawn's road — provisioned fresh off the base,
-    // the same name, no work on it.
+    // Restore brings the exited agent back too. Dismiss it before the
+    // fresh start that provisions a new branch off the base.
     assert!(matches!(c.request(Command::UnarchiveTicket { id }), Response::Ok));
+    assert_eq!(c.board().dead_agent(id).unwrap().id, sid);
+    assert!(matches!(c.request(Command::KillSession { id: sid }), Response::Ok));
     assert!(matches!(
         c.request(Command::SpawnSession {
             ticket: id,

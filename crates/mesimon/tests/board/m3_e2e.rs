@@ -399,7 +399,9 @@ fn m3_adoption_and_sleep() {
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    let _ = c.request(Command::KillSession { id: obs });
+    // Stop and dismiss the re-imported agent before starting the ghost.
+    assert!(matches!(c.request(Command::KillSession { id: obs }), Response::Ok));
+    assert!(matches!(c.request(Command::KillSession { id: obs }), Response::Ok));
 
     // --- Resume with no transcript: a spawned session killed before its
     // first prompt never wrote one. The old contract refused up front, which

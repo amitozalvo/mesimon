@@ -323,6 +323,8 @@ fn a_blank_ask_at_a_seat_that_never_took_a_prompt_sends_the_brief() {
     // A separate plain seat that really has never received a prompt.
     assert!(matches!(c.request(Command::KillSession { id: sid }), Response::Ok));
     c.await_state(sid, "closed", |s| !s.has_pane());
+    // Dismiss the exited row before starting the unprompted agent.
+    assert!(matches!(c.request(Command::KillSession { id: sid }), Response::Ok));
     let sid = c.spawn_claude(ticket);
     let sid16 = &sid.simple().to_string()[..16];
     let pane_text = || {

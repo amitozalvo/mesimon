@@ -67086,6 +67086,7 @@ showed no prompts in the ship sample, but the call times alone can't prove who a
 **Checks.** Docs and `.gitignore` only: `git check-ignore` matches `walk-frames/…` and
 `git diff --check` is clean. No cargo was run. The relay half is checked by its own
 `deploy/test_ship_log.sh`.
+
 ### Hide the new-agent row while the ticket has an agent (T-1988)
 
 The ticket rail now uses `Board::agent_or_corpse` for the local start offer.
@@ -67103,3 +67104,8 @@ the phone keeps its confirmed Start fresh (T-1208). Those requests carry
 their origin through both waits. No wire change. A resume with missing
 history can still start fresh within the same record where the provider
 allows it. The drawer's explicit `attach_external` remains available.
+
+Tests that replace a killed agent must dismiss the exited row first.
+The archive tests' `quiet()` helper leaves that row behind too, and
+restoring a ticket brings it back. The phone test checks that Start fresh
+queues a new launch tied to the stopped agent's ID through provisioning.
