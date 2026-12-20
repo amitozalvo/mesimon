@@ -27,4 +27,4 @@
 
 
  T-15 Todo card 01 ∙ created >1y ago
- enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys
+ enter ticket ∙ alt+enter start + ask agent ∙ HJKL move card ∙ tab description                        esc menu ∙ ? keys

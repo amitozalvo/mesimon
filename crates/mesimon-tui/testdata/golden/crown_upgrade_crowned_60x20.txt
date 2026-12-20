@@ -17,4 +17,4 @@
  eligible branches. Ctrl+O on its ticket takes the crown
  off.
  T-3 Fix OSC-11 detection ∙ created >1y ago
- enter ticket ∙ space ticket              esc menu ∙ ? keys
+ enter ticket ∙ alt+enter ask agent       esc menu ∙ ? keys

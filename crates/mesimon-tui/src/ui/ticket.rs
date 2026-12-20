@@ -556,7 +556,18 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         // ∙ rebase requested" until it lands or the cooldown passes
         // (`App::merge_outstanding`), never the same ask offered twice.
         let offer = keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Merge, &ctx)
-            .map(|(show, word)| format!(" ∙ {show} {word}"))
+            .map(|(show, word)| {
+                let mut hint = format!(" ∙ {show} {word}");
+                if w.merged
+                    && w.detail.as_ref().is_some_and(|detail| {
+                        WT_BRANCH_FLOOR + format!(" ∙ {}{hint} ∙ {detail}", merged_word(w)).width()
+                            >= area.width as usize
+                    })
+                {
+                    hint = format!(" ∙ {show} {}", keymap::SHORT_NOTICE);
+                }
+                hint
+            })
             .or_else(|| app.merge_outstanding(ticket.id).map(|w| format!(" ∙ {w}")))
             .unwrap_or_default();
         let state = if let Some(n) = &note {
@@ -3154,7 +3165,12 @@ fn closed_cap(app: &App, width: usize, ink: Color) -> (Vec<Span<'static>>, usize
         } else {
             HELD_WORDS
         };
-        (" shift+enter ".to_string(), format!(" {why} "), theme.ticket_keycap(), theme.dim2())
+        (
+            format!(" {} ", ctx.spell("shift+enter")),
+            format!(" {why} "),
+            theme.ticket_keycap(),
+            theme.dim2(),
+        )
     } else if let Some((key, verb)) =
         keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Prompt, &ctx)
     {

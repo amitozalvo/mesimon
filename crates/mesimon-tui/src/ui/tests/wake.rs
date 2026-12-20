@@ -129,7 +129,10 @@ fn a_wake_keeps_a_queued_asks_box_whole() {
         .iter()
         .position(|l| l.contains("› commit it, then"))
         .unwrap_or_else(|| panic!("the ask in the box: {lines:#?}"));
-    assert!(lines[y - 1].trim_start().starts_with("-----"), "the box's top rule: {lines:#?}");
+    assert!(
+        lines[y - 1].trim_start().starts_with("-- alt+enter  edit the queued ask --"),
+        "the box's top rule: {lines:#?}"
+    );
     assert!(lines[y + 3].trim_start().starts_with("-- queued ∙"), "and its foot: {lines:#?}");
     assert!(has(&lines, "Research is mostly done"), "{lines:#?}");
     let said = lines.iter().position(|l| l.contains("Research is mostly done")).unwrap();

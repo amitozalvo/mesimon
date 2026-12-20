@@ -27,4 +27,4 @@
 
 
  ✓ 2 collected: T-1, T-3 ∙ esc clears
- enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                    esc clear 2 ∙ ? keys
+ enter ticket ∙ alt+enter ask agent ∙ HJKL move card ∙ tab description                             esc clear 2 ∙ ? keys

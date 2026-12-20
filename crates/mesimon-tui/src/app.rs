@@ -119,18 +119,6 @@ pub(crate) static CLARIFY_ASK: keymap::Binding = keymap::Binding {
     prio: 2,
 };
 
-pub(crate) static CLARIFY_ASK_ALT: keymap::Binding = keymap::Binding {
-    keys: &[Key::ShiftEnter],
-    verb: Verb::Help,
-    show: "alt+enter",
-    hint: |_| "ask agent",
-    avail: |_| true,
-    class: keymap::Class::Plain,
-    group: keymap::Group::Ticket,
-    mutates: false,
-    prio: 2,
-};
-
 use crate::keys::PauseStep;
 use crate::prefs::PeekLevel;
 use crate::text::{EditBuffer, TextArea};
@@ -6984,8 +6972,18 @@ impl App {
     /// Keys a click stands for (T-716): pressed as a person presses them,
     /// past the reply swallow — a click is never a terminal's reply.
     fn press(&mut self, keys: &[Key]) -> Result<bool> {
-        let keys: Vec<(KeyCode, KeyModifiers)> =
-            keys.iter().map(|k| crate::keys::from_key(*k)).collect();
+        let keys: Vec<(KeyCode, KeyModifiers)> = keys
+            .iter()
+            .map(|k| {
+                // A click on the displayed fallback is itself an explicit
+                // Escape + Return, even before the first keyboard chord.
+                if *k == Key::ShiftEnter && !self.rich_keys {
+                    (KeyCode::Enter, KeyModifiers::ALT)
+                } else {
+                    crate::keys::from_key(*k)
+                }
+            })
+            .collect();
         self.person(|app| {
             for (code, mods) in keys {
                 app.handle_key(code, mods)?;
@@ -11385,7 +11383,7 @@ impl App {
             keys.push(&ANSWER_ASK);
         }
         if self.clarifiable(h) {
-            keys.push(if self.shift_enter_native() { &CLARIFY_ASK } else { &CLARIFY_ASK_ALT });
+            keys.push(&CLARIFY_ASK);
         }
         if self.can_lower_hand(ticket, h) && self.hand_visible(ticket) {
             keys.push(&LOWER_HAND);
@@ -21276,6 +21274,7 @@ impl App {
         self.status = match d.stage {
             MergeStage::Merge => "merge cancelled",
             MergeStage::Rebase => "rebase not asked",
+            MergeStage::Notify if !d.outstanding => "no message sent ∙ the merge is done",
             MergeStage::Notify => "agent not told",
         }
         .into();
@@ -21297,7 +21296,7 @@ impl App {
                 MergeStage::Rebase if d.outstanding => "ask again",
                 MergeStage::Rebase => "ask the agent to rebase",
                 MergeStage::Notify if d.outstanding => "tell it again",
-                MergeStage::Notify => "tell the agent",
+                MergeStage::Notify => "send it",
             },
         }
     }
@@ -21315,11 +21314,11 @@ impl App {
         match d.stage {
             MergeStage::Merge if d.running.is_some() => vec![
                 format!("merging {n} of {}…", d.branch),
-                "stay on this page: when it lands, m tells the agent".into(),
+                "after it lands you can send the agent a merged message".into(),
             ],
             MergeStage::Merge => vec![
                 format!("merge {n} of {}?", d.branch),
-                "stay on this page: when it lands, m tells the agent".into(),
+                "after it lands you can send the agent a merged message".into(),
             ],
             MergeStage::Rebase => vec![
                 if d.outcome.is_empty() {
@@ -21344,7 +21343,7 @@ impl App {
                 if d.outstanding {
                     "the agent was told already — tell it again?".into()
                 } else {
-                    "the agent has not been told — tell it?".into()
+                    "Merged. Send the agent a message? Optional.".into()
                 },
             ],
         }
@@ -27612,7 +27611,10 @@ mod tests {
         assert!(log[create..].contains("why\\nand how"), "the description rides the mint: {log}");
         assert!(!log.contains("WriteNote"), "no second trip for the note: {log}");
         assert!(!log.contains("SpawnSession"), "^s asks nothing: {log}");
-        assert_eq!(app.status, "ticket saved");
+        assert_eq!(
+            app.status,
+            "ticket saved ∙ alt+enter, then enter: its agent starts on the title"
+        );
     }
 
     /// Without the kitty tier ctrl+shift+s ARRIVES as ctrl+s, and the press
@@ -32788,6 +32790,27 @@ mod tests {
     }
 
     #[test]
+    fn a_content_only_save_has_no_agent_hint() {
+        let mut app = app_three_columns();
+        app.team = joined_team_fixture();
+        let hold = hold_background_replies(&mut app, true);
+        app.on_key(KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+        app.on_paste("new ticket").unwrap();
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        release(&hold);
+        app.poll_submission().unwrap();
+        // FakeTransport supplies a local board by default. Land the
+        // creation on the same joined board it was submitted from.
+        let (mut snapshot, tx) = hold.borrow_mut().replies.pop_front().unwrap();
+        let Ok(Response::Board { team, .. }) = &mut snapshot else { panic!("snapshot") };
+        *team = joined_team_fixture();
+        tx.send(snapshot).unwrap();
+        app.pump().unwrap();
+        assert!(app.content_only());
+        assert_eq!(app.status, "ticket saved");
+    }
+
+    #[test]
     fn enter_after_filing_follows_the_setting() {
         for page in [false, true] {
             let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
@@ -32797,7 +32820,10 @@ mod tests {
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
             let ticket = ulid::Ulid(999);
             assert_eq!(app.selected_ticket().map(|t| t.id), Some(ticket));
-            assert_eq!(app.status, "ticket saved");
+            assert_eq!(
+                app.status,
+                "ticket saved ∙ alt+enter, then enter: its agent starts on the title"
+            );
             assert!(!sent_contains(&sent, "SpawnSession"));
             app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
             assert_eq!(sent_contains(&sent, "SpawnSession"), !page);
@@ -32888,7 +32914,10 @@ mod tests {
         // row's verb, and no field.
         app.mode = Mode::Normal;
         app.rich_keys = false;
-        assert_eq!(keymap::hint_for(Scope::Ticket, Verb::Prompt, &app.ctx()), None);
+        assert_eq!(
+            keymap::hint_for(Scope::Ticket, Verb::Prompt, &app.ctx()),
+            Some(("alt+enter", "ask agent"))
+        );
         assert_eq!(keymap::resolve(Scope::Ticket, Key::ShiftEnter, &app.ctx()), None);
     }
 
@@ -37674,7 +37703,7 @@ mod tests {
         let d = app.merge_dialog.as_ref().expect("the dialog stays up");
         assert_eq!(d.stage, MergeStage::Notify);
         assert_eq!(app.merge_dialog_rows()[0], "merged 2 commit(s)");
-        assert_eq!(app.ctx().merge_confirm, "tell the agent");
+        assert_eq!(app.ctx().merge_confirm, "send it");
         // The refresh's snapshot now carries the merged binding (the fake
         // transport returns none, so restore it by hand).
         app.worktrees.push(wt(true, 0));

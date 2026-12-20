@@ -1,4 +1,4 @@
- DIFF   mesimon › kanban-tui
+ DIFF   mesimon › kanban-tui ∙ your checkout
 
  bbbbbbb Prepare Git view ∙ to push ∙ 1 file ∙ +2 -0
 

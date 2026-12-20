@@ -6,25 +6,25 @@
                                    ✻ claude ⠋  $ bash ◦
    ╭─ KEYS ∙ board ─────────────────────────────────────────────────────────────────────────────────────────────────╮
    │ MOVE AROUND                     TICKETS                                           SESSIONS                     │
-   │   hjkl      move around           o         new ticket                              x         sleep sessions   │
-   │   g         top of column         c         copy id                                                            │
-   │   G         bottom of column      C         collect                               VIEW                         │
-   │   { }       column ends           > <       move card, stay on original column      !         terminal         │
-   │   enter     ticket                HJKL      move card                               P         show every reply │
-   │   space     ticket                O         new column                              $         show costs       │
-   │   /         search                r         rename                                                             │
-   │                                   ^o        crown                                 APP                          │
-   │                                   tab       description                             ,         settings         │
-   │                                   n         note                                    esc       menu             │
-   │                                   ^t        tags                                    q         quit             │
-   │                                   a         archive                                 ?         keys             │
-   │                                   z         snooze                                  ^L        redraw           │
-   │                                   d         delete                                  ^Z        suspend mesimon  │
-   ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-
+   │   hjkl      move around           o         new ticket                              alt+enter ask agent        │
+   │   g         top of column         c         copy id                                 x         sleep sessions   │
+   │   G         bottom of column      C         collect                                                            │
+   │   { }       column ends           > <       move card, stay on original column    VIEW                         │
+   │   enter     ticket                HJKL      move card                               !         terminal         │
+   │   space     ticket                O         new column                              P         show every reply │
+   │   /         search                r         rename                                  $         show costs       │
+   │                                   ^o        crown                                                              │
+   │                                   tab       description                           APP                          │
+   │                                   n         note                                    ,         settings         │
+   │                                   ^t        tags                                    esc       menu             │
+   │                                   a         archive                                 q         quit             │
+   │                                   z         snooze                                  ?         keys             │
+   │                                   d         delete                                  ^L        redraw           │
+   │                                                                                     ^Z        suspend mesimon  │
+   ╰──────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 
 
 
 
  T-3 Fix OSC-11 detection ∙ created >1y ago
- enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys
+ enter ticket ∙ alt+enter ask agent ∙ HJKL move card ∙ tab description                                esc menu ∙ ? keys

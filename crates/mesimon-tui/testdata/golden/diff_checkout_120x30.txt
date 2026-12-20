@@ -1,15 +1,15 @@
- DIFF   mesimon › kanban-tui
+ DIFF   mesimon › kanban-tui ∙ your checkout
 
  ⎇ main ↑2 ↓1 ∙ uncommitted ∙ 2 files ∙ +14 -3   tab push / pull
 
 
+ Your checkout, not a ticket’s. A ticket’s branch: q back ∙ space on its card ∙ v branch diff
   FILES  n N file        (2)    crates/mesimon-tui/src/ui/diff.rs ∙ file 1/2 ∙ 1 hunk
 
   M  crates/mesimon~  +12 -3    @@ -70,3 +70,4 @@  fn draw
   AU AGENTS.md         +2 -0         70      let n = d.files.len();
                                 -    71      let base8 = d.base_oid;
                                 +    71      let against = "uncommitted";
-
 
 
 

@@ -2293,6 +2293,16 @@ impl Ctx {
         self.rich_keys || self.legacy_shift_enter
     }
 
+    /// Terminal.app reports its native Shift+Enter as Escape + Return.
+    /// Everywhere else without rich keys name the explicit Alt chord.
+    pub fn spell(&self, key: &'static str) -> &'static str {
+        if key == "shift+enter" && !(self.rich_keys || self.shift_enter_native) {
+            "alt+enter"
+        } else {
+            key
+        }
+    }
+
     /// Live (non-archived) subject ticket with an empty seat and no launch
     /// parked (`T-1535`).
     pub fn unstarted(&self) -> bool {
@@ -2342,6 +2352,17 @@ impl Binding {
             Verb::CollectTicket
         } else {
             self.verb
+        }
+    }
+
+    /// A first Alt+Enter supplies the legacy capability before resolution.
+    /// Preview that event for ask/start hints only, with all other guards
+    /// (including hand focus and repository access) still checked by live.
+    fn hinted(&self, ctx: &Ctx) -> bool {
+        if !ctx.shift_enter() && matches!(self.verb, Verb::Prompt | Verb::SaveStart) {
+            self.live(&Ctx { legacy_shift_enter: true, ..ctx.clone() })
+        } else {
+            self.live(ctx)
         }
     }
 
@@ -2920,9 +2941,8 @@ static BOARD: &[Binding] = &[
         // Every ticket, at every stage of its seat: empty (the title is the
         // prompt), parked (wake, then ask), paned (ask). ShiftEnter needs
         // either extended keys or the distinct Escape+Return spelling:
-        // where the terminal spells this as a plain Enter
-        // the key must be inert AND unhinted, or the press would focus the
-        // pane instead of opening a field. A column header is the fourth
+        // plain Enter keeps its own action. The fallback hint previews
+        // the distinct Alt chord. A column header is the fourth
         // home (T-378), the same verb widened rather than a second binding
         // on the atom: every seat in the column, at every stage of its own
         // (T-405) — so a column offers the key wherever it has a ticket,
@@ -4770,9 +4790,12 @@ static MERGE_CHORD: &[Binding] = &[
         keys: &[Key::Esc, Key::Char('q')],
         verb: Verb::Cancel,
         show: "esc",
-        // A merge not yet made is cancelled; an ask not yet sent is "not
-        // now" — the agent can still be told from the row afterwards.
-        hint: |c| if c.merge_confirm == "merge" { "cancel" } else { "not now" },
+        // Only the first optional message offers a skip.
+        hint: |c| match c.merge_confirm {
+            "merge" => "cancel",
+            "send it" => "skip",
+            _ => "not now",
+        },
         avail: |c| !c.merge_confirm.is_empty(),
         class: Class::Plain,
         group: Group::Worktree,
@@ -7265,7 +7288,7 @@ static SUGGESTIONS: &[Suggestion] = &[
         // Above the two tidy-ups: landing finished work is the work's own
         // next step, and freeing memory or disk can wait for it.
         verb: Verb::MergeTrainOffer,
-        headline: |c| format!("auto merge {}", plural(c.train_offer, "ticket")),
+        headline: |_| "turn on auto merge?".into(),
         key: "",
     },
     Suggestion {
@@ -10461,6 +10484,7 @@ pub fn ticket_fact(b: &Binding, ctx: &Ctx) -> Option<u8> {
 fn board_drops(b: &Binding, ctx: &Ctx) -> bool {
     match b.verb {
         Verb::Undo | Verb::Merge => true,
+        Verb::TicketScreen => ctx.enter_ticket_page || ctx.content_only,
         Verb::OpenTicket | Verb::Rename => ctx.has_ticket,
         _ => false,
     }
@@ -10480,7 +10504,7 @@ pub fn footer_items(scope: Scope, ctx: &Ctx) -> Vec<&'static Binding> {
                 p => p,
             };
             if prio > 0
-                && b.live(ctx)
+                && b.hinted(ctx)
                 && !(b.hint)(ctx).is_empty()
                 && (b.verb != Verb::AddColumn || ctx.col_header)
                 && !(board && board_drops(b, ctx))
@@ -10510,7 +10534,7 @@ pub fn footer_split(scope: Scope, ctx: &Ctx) -> (Vec<&'static Binding>, Vec<&'st
 pub fn frame_keys(scope: Scope, ctx: &Ctx, budget: usize) -> Vec<&'static Binding> {
     let (all, _) = footer_split(scope, ctx);
     let mine = |b: &Binding| bindings(scope).iter().any(|x| std::ptr::eq(x, b));
-    let width = |b: &Binding| b.show.chars().count() + 1 + (b.hint)(ctx).chars().count();
+    let width = |b: &Binding| ctx.spell(b.show).chars().count() + 1 + (b.hint)(ctx).chars().count();
     let mut keep = vec![false; all.len()];
     let mut used = 0usize;
     for own in [true, false] {
@@ -10528,6 +10552,18 @@ pub fn frame_keys(scope: Scope, ctx: &Ctx, budget: usize) -> Vec<&'static Bindin
     all.into_iter().zip(keep).filter_map(|(b, k)| k.then_some(b)).collect()
 }
 
+/// The ticket page's shorter notice offer when the reclamation reason
+/// and the branch name also have to fit.
+pub const SHORT_NOTICE: &str = "message agent";
+
+/// From either checkout view, these presses return to a card and open
+/// its branch. Only the first press belongs to the diff screen.
+pub const CHECKOUT_REVIEW: [(&str, &str); 3] =
+    [("q", " back ∙ "), ("space", " on its card ∙ "), ("v", " branch diff")];
+
+/// The help overlay dismisses on any key. Name the conventional one.
+pub const HELP_CLOSE: (&str, &str) = ("esc", "close");
+
 /// The footer line for this scope and state, filled to `width`: the left
 /// cluster in priority order up to the first key that does not fit (T-1132:
 /// a shorter key after it never takes the gap, so the row is always the
@@ -10537,7 +10573,7 @@ pub fn frame_keys(scope: Scope, ctx: &Ctx, budget: usize) -> Vec<&'static Bindin
 pub fn footer(scope: Scope, ctx: &Ctx, width: usize) -> String {
     const SEP: &str = " ∙ ";
     let (own, app) = footer_split(scope, ctx);
-    let word = |b: &Binding| format!("{} {}", b.show, (b.hint)(ctx));
+    let word = |b: &Binding| format!("{} {}", ctx.spell(b.show), (b.hint)(ctx));
     let right = app.iter().map(|b| word(b)).collect::<Vec<_>>().join(SEP);
     let reserved = if right.is_empty() { 0 } else { right.chars().count() + 3 };
     let budget = width.saturating_sub(reserved);
@@ -10565,7 +10601,7 @@ pub fn footer(scope: Scope, ctx: &Ctx, width: usize) -> String {
 /// Returns `None` when the verb does not apply here — the caller then says
 /// nothing rather than naming a key that would do nothing.
 pub fn hint_for(scope: Scope, verb: Verb, ctx: &Ctx) -> Option<(&'static str, &'static str)> {
-    binding_for(scope, verb, ctx).map(|b| (b.show, (b.hint)(ctx)))
+    binding_for(scope, verb, ctx).map(|b| (ctx.spell(b.show), (b.hint)(ctx)))
 }
 
 /// The binding behind `hint_for`, for a surface that spells several keys
@@ -10574,7 +10610,7 @@ pub fn hint_for(scope: Scope, verb: Verb, ctx: &Ctx) -> Option<(&'static str, &'
 pub fn binding_for(scope: Scope, verb: Verb, ctx: &Ctx) -> Option<&'static Binding> {
     for s in chain(scope) {
         for b in bindings(s) {
-            if b.verb_for(ctx) == verb && b.live(ctx) {
+            if b.verb_for(ctx) == verb && b.hinted(ctx) {
                 if (b.hint)(ctx).is_empty() {
                     return None;
                 }
@@ -10594,14 +10630,19 @@ pub fn overlay(scope: Scope, ctx: &Ctx) -> Vec<(Group, Vec<(&'static str, &'stat
         let mut rows: Vec<(&'static str, &'static str)> = Vec::new();
         for s in chain(scope) {
             for b in bindings(s) {
-                if b.group != g || !b.live(ctx) {
+                if b.group != g || !b.hinted(ctx) {
                     continue;
                 }
                 let hint = (b.hint)(ctx);
                 if hint.is_empty() {
                     continue;
                 }
-                rows.push((b.show, hint));
+                let hint = if scope == Scope::Board && b.verb == Verb::OpenDiff {
+                    "checkout diff"
+                } else {
+                    hint
+                };
+                rows.push((ctx.spell(b.show), hint));
             }
         }
         if !rows.is_empty() {
@@ -11536,7 +11577,10 @@ mod tests {
         );
         let legacy = Ctx { rich_keys: false, ..onboard.clone() };
         assert_eq!(resolve(Scope::Ticket, Key::ShiftEnter, &legacy), None);
-        assert_eq!(hint_for(Scope::Ticket, Verb::Prompt, &legacy), None);
+        assert_eq!(
+            hint_for(Scope::Ticket, Verb::Prompt, &legacy),
+            Some(("alt+enter", "ask agent"))
+        );
         // The editor the composer grows into is NOT a fourth home: there
         // Shift+Enter is a newline, composing or noting alike (2026-09-03),
         // because a body is where the finger expects it to break a line.
@@ -13423,7 +13467,7 @@ mod tests {
                 "update ready",
                 "v0.1.0-alpha.5 available",
                 "shell env changed",
-                "auto merge 2 tickets",
+                "turn on auto merge?",
                 "sleep 3 agents",
                 "archive 2 tickets"
             ]
@@ -13440,7 +13484,7 @@ mod tests {
         let heads: Vec<String> = suggestions(&one).iter().map(|s| (s.headline)(&one)).collect();
         assert_eq!(
             heads,
-            ["auto merge 1 ticket", "sleep 1 agent", "archive 1 ticket"],
+            ["turn on auto merge?", "sleep 1 agent", "archive 1 ticket"],
             "counts of one read as one"
         );
         let rows: Vec<Verb> = menu_items(&all).iter().map(|m| m.verb).collect();
@@ -14015,6 +14059,7 @@ mod tests {
             [
                 Verb::Act,
                 Verb::TicketScreen,
+                Verb::Prompt,
                 Verb::Links,
                 Verb::PullRequests,
                 Verb::Summary,

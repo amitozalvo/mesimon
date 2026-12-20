@@ -90,6 +90,29 @@ fn transcript_head(lines: &[String], reason: &str) -> usize {
 }
 
 #[test]
+fn short_ticket_help_keeps_edit_keys_on_a_focused_hand() {
+    let mut app = app_graphite(proofs(3));
+    app.rich_keys = true;
+    let mut wt = tagged_worktree();
+    wt.ticket = ulid_n(5);
+    app.worktrees.push(wt);
+    open_ticket(&mut app);
+    key(&mut app, KeyCode::Up);
+    assert!(app.ctx().hand_focused && app.ctx().has_worktree);
+    key(&mut app, KeyCode::Char('?'));
+    let rows = render(&app, 80, 24);
+    for (key, word) in [("r", "rename"), ("n", "describe"), ("d", "delete")] {
+        assert!(
+            rows.iter().any(|line| line.contains('│')
+                && line.contains(&format!(" {key} "))
+                && line.contains(word)),
+            "{rows:#?}"
+        );
+    }
+    assert!(rows.join("\n").contains("esc close"));
+}
+
+#[test]
 fn up_from_the_first_session_walks_newest_to_oldest_and_down_retraces_the_rail() {
     for (w, h) in SIZES {
         let mut app = app_graphite(proofs(3));

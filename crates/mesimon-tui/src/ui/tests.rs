@@ -2132,7 +2132,7 @@ fn golden_suggestions_120() {
 fn golden_train_offer_120() {
     let mut app = train_offering_app();
     let head = &render(&app, 120, 30)[0];
-    assert!(head.ends_with("◦ auto merge 1 ticket (esc)"), "{head:?}");
+    assert!(head.ends_with("◦ turn on auto merge? (esc)"), "{head:?}");
     golden("board_train_offer_120x30", &render(&app, 120, 30));
     app.mode = Mode::Menu { idx: 0 };
     golden("menu_train_offer_120x30", &render(&app, 120, 30));
@@ -2418,7 +2418,7 @@ fn golden_board_header_120() {
     app.cursor_row = None;
     let lines = render(&app, 120, 30);
     let foot = lines.last().unwrap();
-    for present in ["column settings", "rename column", "move column"] {
+    for present in ["column settings", "alt+enter ask every agent", "move column"] {
         assert!(foot.contains(present), "{present:?} missing from {foot:?}");
     }
     assert!(!foot.contains("describe"), "{foot:?}");
@@ -3532,6 +3532,29 @@ fn column_header_footer_teaches_new_column() {
 }
 
 #[test]
+fn checkout_guide_keeps_both_panes_aligned() {
+    for (w, h) in [(80, 24), (120, 30), (160, 48)] {
+        let mut app = app_graphite(fixture(false));
+        install_checkout_diff(&mut app);
+        for (commits, swap) in [(true, false), (false, true), (false, false)] {
+            let d = app.diff.as_mut().unwrap();
+            d.commits = commits;
+            d.swap = swap;
+            let rows = render(&app, w, h);
+            assert!(rows[0].contains(" ∙ your checkout"), "{}", rows[0]);
+            assert!(rows[5].contains("q back ∙ space on its card ∙ v branch diff"), "{}", rows[5]);
+        }
+        let at = spot_of(&render(&app, w, h), "AGENTS.md");
+        click(&mut app, at);
+        assert_eq!(app.diff.as_ref().unwrap().file_idx, 1);
+        install_diff(&mut app);
+        let rows = render(&app, w, h);
+        assert!(!rows[0].contains("your checkout"));
+        assert!(!rows[5].contains("q back"));
+    }
+}
+
+#[test]
 fn golden_checkout_diff_120() {
     let mut app = app_graphite(fixture(false));
     install_checkout_diff(&mut app);
@@ -3669,6 +3692,8 @@ fn a_commit_row_is_picked_and_opens_to_its_own_diff() {
     );
     assert!(!rows[2].contains('↑'), "the arrows are the checkout's, not the commit's");
     assert!(!rows[2].contains("tab"), "{}", rows[2]);
+    assert!(rows[0].contains(" ∙ your checkout"));
+    assert!(!rows.join("\n").contains("space on its card"));
     golden("diff_commit_120x30", &rows);
     // An empty commit says so, not "nothing uncommitted".
     app.diff.as_mut().unwrap().files.clear();
@@ -3812,7 +3837,7 @@ fn a_workspace_fetches_from_its_lists_and_each_row_answers() {
     app.diff.as_mut().unwrap().commits = true;
     seed(&mut app);
     let rows = render(&app, 120, 30);
-    assert!(rows[5].contains("f fetch"), "{}", rows[5]);
+    assert!(rows[6].contains("f fetch"), "{}", rows[6]);
     press(&mut app, 'f');
     assert!(sent.borrow().iter().any(|c| c == "GitFetch"), "{:?}", sent.borrow());
 
@@ -3828,7 +3853,7 @@ fn a_workspace_fetches_from_its_lists_and_each_row_answers() {
     let y = row("  web ");
     let x = web.find("fetch failed").map(|b| web[..b].chars().count()).unwrap();
     assert_eq!(buf[(x as u16, y as u16)].fg, app.theme.err);
-    assert!(!rows[5].contains("f fetch"), "a fetch is running: {}", rows[5]);
+    assert!(!rows[6].contains("f fetch"), "a fetch is running: {}", rows[6]);
     sent.borrow_mut().clear();
     press(&mut app, 'f');
     assert!(!sent.borrow().iter().any(|c| c == "GitFetch"), "the key stands down too");
@@ -3838,7 +3863,7 @@ fn a_workspace_fetches_from_its_lists_and_each_row_answers() {
     for s in &mut app.git.nested {
         s.upstream = None;
     }
-    assert!(!render(&app, 120, 30)[5].contains("f fetch"));
+    assert!(!render(&app, 120, 30)[6].contains("f fetch"));
     press(&mut app, 'f');
     assert!(!sent.borrow().iter().any(|c| c == "GitFetch"));
 }
@@ -4071,7 +4096,7 @@ fn the_header_no_longer_spells_the_diff_key() {
     // Overlay-only means the overlay still has it — that is the whole bargain.
     let overlay = mesimon_core::keymap::overlay(mesimon_core::keymap::Scope::Board, &ctx);
     assert!(
-        overlay.iter().any(|(_, items)| items.iter().any(|(show, _)| *show == "v")),
+        overlay.iter().any(|(_, items)| items.contains(&("v", "checkout diff"))),
         "`?` is where a prio-0 key is always listed"
     );
     assert_eq!(
@@ -6431,6 +6456,48 @@ fn golden_merged_upstream_120() {
     );
 }
 
+#[test]
+fn narrow_merged_ticket_keeps_the_whole_worktree_reason() {
+    let mut app = app_graphite(fixture(false));
+    let mut wt = tagged_worktree();
+    wt.merged = true;
+    wt.ahead = 0;
+    wt.detail = Some("worktree kept ∙ still in use".into());
+    app.screen = Screen::Ticket { ticket: wt.ticket, rail_idx: 0 };
+    app.worktrees.push(wt);
+    let row = &render(&app, 80, 24)[3];
+    assert!(row.contains("m message agent ∙ worktree kept ∙ still in use"), "{row}");
+}
+
+#[test]
+fn only_the_first_merge_notice_offers_skip() {
+    for outstanding in [false, true] {
+        let mut app = app_graphite(fixture(false));
+        app.merge_dialog = Some(crate::app::MergeDialog {
+            ticket: ulid_n(5),
+            stage: crate::app::MergeStage::Notify,
+            branch: "msmn/T-5".into(),
+            ahead: 1,
+            outstanding,
+            running: None,
+            outcome: "merged 1 commit".into(),
+        });
+        let text = render(&app, 80, 24).join("\n");
+        if outstanding {
+            assert!(text.contains("the agent was told already — tell it again?"), "{text}");
+            assert!(text.contains("m tell it again ∙ esc not now"), "{text}");
+        } else {
+            assert!(text.contains("Merged. Send the agent a message? Optional."), "{text}");
+            assert_eq!(text.matches("m send it ∙ esc skip").count(), 2, "{text}");
+        }
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(
+            app.status,
+            if outstanding { "agent not told" } else { "no message sent ∙ the merge is done" }
+        );
+    }
+}
+
 /// The merge dialog (T-431) asks in a frame, and the confirmed merge says it
 /// is merging there while it runs (T-352): the request rides a detached
 /// connection, so the loop keeps drawing the spinner, and nothing on the
@@ -6468,7 +6535,7 @@ fn a_confirmed_merge_says_it_is_merging() {
     let lines = render(&app, 120, 30);
     let text = lines.join("\n");
     assert!(text.contains("merging 2 commits of msmn/T-5-grapheme-truncation…"), "{text}");
-    assert!(text.contains("stay on this page: when it lands, m tells the agent"), "{text}");
+    assert!(text.contains("after it lands you can send the agent a merged message"), "{text}");
     assert!(
         !text.contains("m merge") && !text.contains("esc cancel"),
         "no key is offered while git works:\n{text}"
@@ -9325,10 +9392,14 @@ fn golden_ticket_new_claude_120() {
     assert!(lines.iter().any(|l| l.contains("no agent yet")), "the seat: {lines:?}");
     assert!(lines.iter().any(|l| l.contains("starts in the checkout")), "where: {lines:?}");
     assert!(
-        lines.iter().any(|l| l.contains("enter start agent  ∙ the title waits in its box, unsent")),
+        lines.iter().any(|l| l.contains("enter start agent")
+            && l.contains("∙ the title waits in its box, unsent")),
         "the contract this road keeps: {lines:?}"
     );
-    assert!(lines[26].trim_start().starts_with("---"), "the box's rule: {lines:?}");
+    assert!(
+        lines[26].trim_start().starts_with("-- alt+enter  start + ask agent --"),
+        "the box's rule: {lines:?}"
+    );
     assert!(
         lines[27..29].iter().all(|l| l.chars().take(80).all(|c| c == ' ')),
         "nothing under: {lines:?}"
@@ -14958,6 +15029,81 @@ fn a_click_on_the_workflow_mark_opens_merge_into() {
     assert!(!app.ctx().workflow_mark);
 }
 
+#[test]
+fn first_ask_hint_works_before_any_alt_enter() {
+    for (w, h) in [(80, 24), (120, 30), (160, 48)] {
+        let mut app = app_graphite(fixture(false));
+        app.rich_keys = false;
+        app.apple_terminal = false;
+        press(&mut app, 'o');
+        press(&mut app, 'a');
+        let rows = render(&app, w, h);
+        assert!(rows.join("\n").contains("alt+enter save + ask agent"), "{rows:#?}");
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let rows = render(&app, w, h);
+        assert!(
+            rows.last()
+                .unwrap()
+                .contains("ticket saved ∙ alt+enter, then enter: its agent starts on the title"),
+            "{rows:#?}"
+        );
+        let at = if w == 120 {
+            spot_of(&rows, "alt+enter, then enter")
+        } else {
+            app.status.clear();
+            spot_of(&render(&app, w, h), "alt+enter start + ask agent")
+        };
+        assert!(!app.legacy_shift_enter);
+        click(&mut app, at);
+        assert!(matches!(
+            app.mode,
+            Mode::Input { purpose: crate::app::InputPurpose::Prompt { .. }, .. }
+        ));
+        assert!(!app.rich_keys && app.pending_attach.is_none());
+    }
+}
+
+#[test]
+fn ask_spelling_and_space_in_board_help() {
+    for (rich, apple, seen, key) in [
+        (false, false, false, "alt+enter"),
+        (false, false, true, "alt+enter"),
+        (true, false, false, "shift+enter"),
+        (false, true, false, "shift+enter"),
+    ] {
+        let mut app = app_graphite(fixture(false));
+        app.rich_keys = rich;
+        app.apple_terminal = apple;
+        app.legacy_shift_enter = seen;
+        press(&mut app, 'o');
+        press(&mut app, 'x');
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert_eq!(
+            app.status,
+            format!("ticket saved ∙ {key}, then enter: its agent starts on the title")
+        );
+        press(&mut app, '?');
+        let rows = render(&app, 160, 48);
+        let text = rows.join("\n");
+        assert!(text.contains("esc close"), "{text}");
+        assert!(
+            rows.iter().any(|line| line.contains("space") && line.contains("ticket")),
+            "{text}"
+        );
+        assert!(
+            rows.iter().any(|line| line.contains(key)
+                && line.contains("start + ask agent")
+                && line.contains('│')),
+            "{text}"
+        );
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        press(&mut app, ' ');
+        assert!(app.ticket_page().is_some());
+        let text = render(&app, 160, 48).join("\n");
+        assert!(text.contains(&format!("{key} start + ask agent")), "{text}");
+    }
+}
+
 /// A key hint that is drawn is a key that clicks: `? keys` in the footer
 /// opens the overlay, and any click closes it, as any key does.
 #[test]
@@ -16406,7 +16552,8 @@ fn the_board_footer_keeps_the_cards_keys_and_u_moves_up() {
     for gone in ["o new ticket", "r rename", "merge by hand", "describe ∙"] {
         assert!(!footer.contains(gone), "{gone}: {footer}");
     }
-    assert!(footer.starts_with(" enter ticket ∙ space ticket ∙"), "{footer}");
+    assert!(footer.starts_with(" enter ticket ∙"), "{footer}");
+    assert!(!footer.contains("space ticket"), "{footer}");
     assert!(footer.contains("tab description"), "{footer}");
     app.seed_pref(|p| p.enter_ticket_page = false);
     let rows = render(&app, 120, 30);
@@ -16420,7 +16567,7 @@ fn the_board_footer_keeps_the_cards_keys_and_u_moves_up() {
     assert!(rows[28].starts_with(" T-3 Fix OSC-11"), "{}", rows[28]);
     // A column header keeps `r` (`keymap::board_drops`).
     app.cursor_row = None;
-    let rows = render(&app, 120, 30);
+    let rows = render(&app, 160, 30);
     assert!(rows[29].contains("r rename column"), "{}", rows[29]);
     // Off the board's own scope `u` stays in its footer, and only there.
     app.cursor_row = Some(0);
@@ -16536,8 +16683,8 @@ fn golden_ticket_live_120() {
     // out (T-1156), and the box is closed.
     assert!(lines.iter().any(|l| l.contains("auto mode on")), "{lines:#?}");
     assert!(!lines.iter().any(|l| l.contains("shift+tab to cycle")), "{lines:#?}");
-    // The box is its rule alone (the key is not live in this fixture, so
-    // no cap): no field to be typed in, and no state, which the agent's
+    // The closed rule carries the fallback key, with no field to type
+    // in and no state, which the agent's
     // own footer shows (T-1175).
     let rule = box_rule(&lines).expect("the closed box's rule");
     assert!(!lines[rule].contains("is working"), "{lines:#?}");

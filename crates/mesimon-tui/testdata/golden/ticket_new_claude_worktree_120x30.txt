@@ -7,10 +7,10 @@
 
     no agent yet                                                                           + agent session   on claude
                                                                                            ^r tier
-    enter start agent  ∙ the title waits in its box, unsent
+    enter start agent            ∙ the title waits in its box, unsent
+    alt+enter start + ask agent  ∙ your words go as its first prompt
 
     starts in a worktree of its own ∙ plan mode ∙ read tools
-
 
 
 
@@ -24,7 +24,7 @@
                                                                                                ▄▀▀▀▀▄
                                                                                               ██▀███▀█
                                                                                              ██████████
-   -----------------------------------------------------------------------------------       ▀█████▀███
+   -- alt+enter  start + ask agent ---------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- enter start agent ∙ shift+tab shared checkout ∙ r rename ∙ d delete ∙ n describe                                ? keys
+ enter start agent ∙ alt+enter start + ask agent ∙ shift+tab shared checkout ∙ r rename ∙ d delete               ? keys

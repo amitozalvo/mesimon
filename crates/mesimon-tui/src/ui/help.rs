@@ -42,7 +42,17 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     // The ticket page's hand keys (phase 1), where the footer offers them:
     // they are the page's own, outside the scope's table.
     let hands: Vec<(&'static str, &'static str)> =
-        app.hand_hints().into_iter().map(|b| (b.show, (b.hint)(&ctx))).collect();
+        app.hand_hints().into_iter().map(|b| (ctx.spell(b.show), (b.hint)(&ctx))).collect();
+    // On short ticket pages even a single column may end before Delete.
+    // Keep the live edit actions together at the top, after the hand keys.
+    if scope == keymap::Scope::Ticket && f.area().height <= 24 {
+        groups.sort_by_key(|(g, _)| *g != keymap::Group::Ticket);
+        if let Some((keymap::Group::Ticket, rows)) = groups.first_mut() {
+            let edits = [keymap::Verb::Rename, keymap::Verb::NoteEdit, keymap::Verb::DeletePrefix]
+                .map(|verb| keymap::hint_for(scope, verb, &ctx));
+            rows.sort_by_key(|row| !edits.contains(&Some(*row)));
+        }
+    }
     if !hands.is_empty() {
         match groups.iter_mut().find(|(g, _)| *g == keymap::Group::Ticket) {
             Some((_, rows)) => {
@@ -107,13 +117,20 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
         .collect();
     let width = inner_width(&widths).max(title.width() + 4) as u16;
     let area = dialog::centred(screen, rows, width);
+    let (close, word) = keymap::HELP_CLOSE;
     let inner = dialog::frame(
         f,
         app,
         area,
         None,
         &theme.rest,
-        dialog::Edges { title: dialog::title(&theme.rest, title), tail: Vec::new() },
+        dialog::Edges {
+            title: dialog::title(&theme.rest, title),
+            tail: vec![
+                Span::styled(close, theme.base().add_modifier(Modifier::BOLD)),
+                Span::styled(format!(" {word}"), theme.dim2()),
+            ],
+        },
     );
     let mut x = inner.x;
     for (mut lines, w) in columns.into_iter().zip(widths) {

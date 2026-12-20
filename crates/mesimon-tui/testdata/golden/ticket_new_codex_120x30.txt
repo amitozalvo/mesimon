@@ -6,7 +6,8 @@
 
     no agent yet                                                                           + agent session    on codex
                                                                                            ^r tier
-    enter start agent  ∙ the title waits in its box, unsent
+    enter start agent            ∙ the title waits in its box, unsent
+    alt+enter start + ask agent  ∙ your words go as its first prompt
 
     starts in the checkout
     another agent is already writing in this checkout
@@ -20,11 +21,10 @@
 
 
 
-
                                                                                                ▄▀▀▀▀▄
                                                                                               ██▀███▀█
                                                                                              ██████████
-   -----------------------------------------------------------------------------------       ▀█████▀███
+   -- alt+enter  start + ask agent ---------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- enter start agent ∙ shift+tab own worktree ∙ r rename ∙ d delete ∙ n describe                                   ? keys
+ enter start agent ∙ alt+enter start + ask agent ∙ shift+tab own worktree ∙ r rename ∙ d delete ∙ n describe     ? keys

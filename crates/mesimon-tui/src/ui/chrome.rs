@@ -140,6 +140,10 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
     if word != "BOARD" {
         spans.append(&mut awake);
     }
+    if word == "DIFF" && app.diff.as_ref().is_some_and(|d| d.is_checkout() || d.from_list.is_some())
+    {
+        spans.push(Span::styled(" ∙ your checkout", Style::default().fg(ink.dim2)));
+    }
     if let Some(leaf) = leaf {
         let used: usize = super::spans_width(&spans);
         let sep = format!(" {} ", crate::glyphs::crumb(theme.glyph_tier()));
@@ -943,7 +947,7 @@ fn footer_spans(
     tier: crate::glyphs::Tier,
     budget: usize,
 ) -> Vec<Span<'static>> {
-    spell(items, ink, budget, true, ctx.shift_enter_native, |b| {
+    spell(items, ink, budget, true, ctx, |b| {
         let fact = b.prio == 0 && keymap::ticket_fact(b, ctx).is_some();
         match (b.verb, fact) {
             (keymap::Verb::Links, true) => {
@@ -966,7 +970,7 @@ pub(super) fn hint_spans(
     ink: &Ramp,
     budget: usize,
 ) -> Vec<Span<'static>> {
-    spell(items, ink, budget, false, ctx.shift_enter_native, |b| word_with_count(b, ctx))
+    spell(items, ink, budget, false, ctx, |b| word_with_count(b, ctx))
 }
 
 /// Keep the drill key visible at the board floor. Shorten the words
@@ -975,7 +979,7 @@ pub(super) fn cost_hints(ctx: &Ctx, ink: &Ramp, budget: usize) -> Vec<Span<'stat
     let (items, _) = keymap::footer_split(Scope::Cost, ctx);
     let mut width = items.iter().map(|b| b.show.width() + 1 + (b.hint)(ctx).width()).sum::<usize>()
         + items.len().saturating_sub(1) * 3;
-    spell(&items, ink, budget, false, ctx.shift_enter_native, |b| {
+    spell(&items, ink, budget, false, ctx, |b| {
         let word = (b.hint)(ctx);
         if width > budget && matches!(b.verb, keymap::Verb::CostPeriod | keymap::Verb::Back) {
             width -= word.width() + 1;
@@ -1005,7 +1009,7 @@ fn spell(
     ink: &Ramp,
     budget: usize,
     top_only: bool,
-    native: bool,
+    ctx: &Ctx,
     mut word_of: impl FnMut(&Binding) -> std::borrow::Cow<'static, str>,
 ) -> Vec<Span<'static>> {
     let key = Style::default().fg(ink.base).add_modifier(Modifier::BOLD);
@@ -1018,7 +1022,7 @@ fn spell(
         // Where the terminal sends a plain Enter for Shift+Enter, its key is
         // spelled Alt+Enter, whose Escape + Return arrives as the same atom
         // (T-1633): a hint never names a press that would act as Enter.
-        let show = if !native && b.show == "shift+enter" { "alt+enter" } else { b.show };
+        let show = ctx.spell(b.show);
         let w = show.width() + usize::from(!hint.is_empty()) + hint.width();
         let add = if out.is_empty() { w } else { w + 3 };
         if used + add > budget {
@@ -1172,6 +1176,24 @@ fn status_line(app: &App, message: &str, width: usize) -> Line<'static> {
     } else {
         (Style::default(), Style::default().fg(theme.rest.base))
     };
+    if message.starts_with("ticket saved ∙ ") && app.scope() == Scope::Board {
+        if let Some(parts) =
+            App::saved_ticket_hint(&app.frame_ctx()).filter(|p| p.concat() == message)
+        {
+            let [saved, start, then, send, action] = parts;
+            let key = text.add_modifier(Modifier::BOLD);
+            crate::mouse::note_key(start, keymap::Key::ShiftEnter);
+            return Line::from(vec![
+                Span::styled(format!(" {saved}"), text),
+                Span::styled(start, key),
+                Span::styled(then, text),
+                Span::styled(send, key),
+                Span::styled(action, text),
+                Span::raw(" ".repeat(width.saturating_sub(1 + message.width()))),
+            ])
+            .style(band);
+        }
+    }
     Line::from(vec![
         Span::styled(format!(" {message}"), text),
         Span::raw(" ".repeat(width.saturating_sub(1 + message.width()))),

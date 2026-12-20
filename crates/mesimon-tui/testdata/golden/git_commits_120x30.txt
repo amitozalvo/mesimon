@@ -1,8 +1,9 @@
- DIFF   mesimon › kanban-tui
+ DIFF   mesimon › kanban-tui ∙ your checkout
 
  ⎇ main ↑2 ↓1 ∙ push / pull ∙ origin/main   tab uncommitted
 
 
+ Your checkout, not a ticket’s. A ticket’s branch: q back ∙ space on its card ∙ v branch diff
  { } page ∙ jk commit ∙ enter open ∙ f fetch
 
   TO PUSH (2)
@@ -17,7 +18,6 @@
 
 
   2 to push ∙ 1 to pull ∙ never fetched
-
 
 
 

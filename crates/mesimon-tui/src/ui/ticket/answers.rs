@@ -1105,11 +1105,7 @@ fn block(app: &App, s: &Sheet, h: &OpenHand, width: usize) -> Block {
                 // words it is a newline), a click on it everywhere.
                 if app.clarifiable(h) && s.revision == h.revision {
                     let typed = !s.field.as_str().trim().is_empty();
-                    let key = match (typed, app.shift_enter_native()) {
-                        (true, _) => "",
-                        (false, true) => "shift+enter",
-                        (false, false) => "alt+enter",
-                    };
+                    let key = if typed { "" } else { app.frame_ctx().spell("shift+enter") };
                     let row = Row {
                         label: "Clarify…".into(),
                         detail: format!("ask {who} a question first"),

@@ -280,6 +280,21 @@ impl App {
         Ok(())
     }
 
+    /// Keep the two steps separate for the painted status line. Only the
+    /// first one is actionable until the person opens the ask field.
+    pub(crate) fn saved_ticket_hint(ctx: &Ctx) -> Option<[&'static str; 5]> {
+        let (key, "start + ask agent") = keymap::hint_for(Scope::Board, Verb::Prompt, ctx)? else {
+            return None;
+        };
+        ctx.unstarted().then_some([
+            "ticket saved ∙ ",
+            key,
+            ", then ",
+            "enter",
+            ": its agent starts on the title",
+        ])
+    }
+
     /// Swap the cards during absorption itself. A freshness barrier can
     /// land the board mid-key and leaves follow-up writes for the pump.
     pub(super) fn settle_created(&mut self) {
@@ -298,7 +313,9 @@ impl App {
                 self.cursor_col = col;
                 self.cursor_row = Some(row);
                 if start.is_none() {
-                    self.status = "ticket saved".into();
+                    self.status = Self::saved_ticket_hint(&self.ctx())
+                        .map(|parts| parts.concat())
+                        .unwrap_or_else(|| "ticket saved".into());
                 }
             }
             self.composed_start = start.map(|plan| (id, plan));

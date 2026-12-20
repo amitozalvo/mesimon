@@ -24,7 +24,7 @@
                                                                                             ▀█ ▄▀▀   █▀
                                                                                             ▄▀▀▀▄▄▄▄▄▀▀▄
                                                                                             ██▀▀████▀▀██
-   -----------------------------------------------------------------------------------      █▀▀▀█▀▀█▀▀▀█
+   -- alt+enter  ask agent -----------------------------------------------------------      █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter focus ∙ r rename ∙ d delete ∙ n describe                                                                  ? keys
+ enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete ∙ n describe                                            ? keys

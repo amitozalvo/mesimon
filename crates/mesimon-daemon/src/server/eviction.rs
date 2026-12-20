@@ -12,7 +12,10 @@ use super::*;
 
 /// The card's word for a refused eviction, over the reason.
 fn kept(why: &str) -> String {
-    format!("worktree kept: {why}")
+    match why {
+        "still in use" => "worktree kept ∙ still in use".into(),
+        _ => format!("worktree kept: {why}"),
+    }
 }
 
 /// How long an asked sample may stay out before the arrival is judged afresh.
@@ -79,7 +82,7 @@ impl Daemon {
             || self.pending_spawns.iter().any(|s| s.ticket == id)
             || self.pending_resumes.iter().any(|s| s.ticket == id)
         {
-            return Err("waiting for agents and their reaper".into());
+            return Err("still in use".into());
         }
         // The merge verdict is the card's: the flags the sampler last landed
         // for every leg. `ticket_merged` would fork git here; the gates may,
@@ -566,7 +569,11 @@ mod tests {
             d.process_column_evictions();
             assert_eq!(d.board_version, version, "an unchanged refusal is not a new frame");
             assert!(!d.tearing_down.contains(&id), "{guard}");
-            assert!(d.column_evictions[&id].refusal.is_some(), "{guard}");
+            if guard == "barred" {
+                assert_eq!(refusal(&d, id), kept(&d.barred_message("worktrees")));
+            } else {
+                assert_eq!(refusal(&d, id), "worktree kept ∙ still in use", "{guard}");
+            }
             assert!(d.worktrees[&id].path.join("file").exists(), "{guard}");
         }
         // Turning the setting off clears an already visible refusal as well as

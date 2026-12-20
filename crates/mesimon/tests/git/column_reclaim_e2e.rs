@@ -36,7 +36,11 @@ fn arrival_waits_for_a_parked_live_pane_then_wake_recuts_the_same_branch() {
     std::fs::write(path.join("target/build"), "disposable").unwrap();
     wait_until(Duration::from_secs(30), "stub trap armed", || h.dir.join("armed").exists());
     arrive(&mut c, id, "DONE");
-    await_refusal(&mut c, id, "waiting for agents");
+    wait_until(Duration::from_secs(15), "retained during use", || {
+        wt_of(&mut c, id).is_some_and(|w| {
+            w.status == "attached" && w.detail.as_deref() == Some("worktree kept ∙ still in use")
+        })
+    });
     assert!(path.join("landed.txt").exists());
     // Idle with no prompt: a turn begun on a DONE ticket takes it to
     // IN PROGRESS (T-1239), out of the column whose arrival this tests.

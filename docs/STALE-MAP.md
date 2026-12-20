@@ -66833,3 +66833,26 @@ and says sign-in is unchecked unless the last shared usage check reported
 the past check. A missing file proves nothing, and a saved credential could be
 stale. Doctor reads no credentials and runs no new probes. agy still relies on
 the board seeing its login screen.
+
+## Board keys from the first frame, checkout review and the optional merged message (T-1982, 2026-12-20)
+
+The first Alt+Enter already supplies the legacy capability before dispatch. Waiting to see
+one before advertising it hid the way to start. The keymap previews that event for Prompt
+and SaveStart, preserving the actual ShiftEnter capability check, hand priority and card
+and column guards. A click supplies the explicit chord too. Terminal.app and rich terminals
+keep Shift+Enter. A plain save on a selected, startable empty seat names both presses
+(T-379). A joined board without a checkout just confirms the save. Some terminals consume
+Alt+Enter or report plain Return, so the plain route remains necessary.
+
+The board drops Space from its footer when Enter already opens the ticket. Space still
+works and stays in help. The 80×24 ticket key list could end before Delete even with two
+columns. Short ticket help puts the live edit keys immediately after the hand keys.
+The auto merge suggestion asks a question. Its counted menu row still enables the train.
+
+Board v still reads the checkout (T-221). Its push/pull and uncommitted views point back
+to Space then v. A commit opened from the list keeps the checkout heading but q returns to
+the list there. On a mergeable ticket the full path is Space → v → q → m → m. Board
+footer m stays out (T-1132). Sending the merged message is optional and can start another
+turn. Esc skips it. The shared worktree refusal can mean a shell, reaper or pending start
+or resume, so it says “still in use”. At 80 columns the resting message hint shortens to
+keep that reason whole. No sleep key guarantees reclamation (T-1040).

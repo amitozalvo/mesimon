@@ -170,8 +170,31 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
 
     // ---- body: file list pane + hunk pane (or one of them, below the
     // breakpoint) — divider is a painted gap, never a rule (L1).
-    let body_y = area.y + 5;
-    let body_h = area.height.saturating_sub(6);
+    // Share one full-width row across both panes and both checkout views.
+    // A commit opened from the list goes back to that list, not the board.
+    let guide = d.is_checkout() && area.height > 7;
+    if guide {
+        let full = "Your checkout, not a ticket’s. A ticket’s branch: ";
+        let width = area.width.saturating_sub(2);
+        let key = theme.base().add_modifier(Modifier::BOLD);
+        let mut words: Vec<_> = keymap::CHECKOUT_REVIEW
+            .into_iter()
+            .flat_map(|(press, description)| {
+                [Span::styled(press, key), Span::styled(description, theme.dim2())]
+            })
+            .collect();
+        let room = (width as usize).saturating_sub(super::spans_width(&words));
+        if let Some(prefix) = [full, "A ticket’s branch: "].into_iter().find(|p| p.width() <= room)
+        {
+            words.insert(0, Span::styled(prefix, theme.dim2()));
+        }
+        f.render_widget(
+            Paragraph::new(Line::from(words)),
+            Rect::new(area.x + 1, area.y + 5, width, 1),
+        );
+    }
+    let body_y = area.y + 5 + u16::from(guide);
+    let body_h = area.height.saturating_sub(6 + u16::from(guide));
     if d.commits {
         draw_commits(
             f,

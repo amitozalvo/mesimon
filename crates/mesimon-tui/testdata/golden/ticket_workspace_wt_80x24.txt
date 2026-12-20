@@ -21,4 +21,4 @@
 
 
 
- enter focus ∙ v diff ∙ t merge by hand ∙ r rename ∙ d delete            ? keys
+ enter focus ∙ alt+enter ask agent ∙ v diff ∙ t merge by hand            ? keys

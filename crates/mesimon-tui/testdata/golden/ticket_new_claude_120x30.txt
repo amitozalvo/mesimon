@@ -6,11 +6,11 @@
 
     no agent yet                                                                           + agent session   on claude
                                                                                            ^r tier
-    enter start agent  ∙ the title waits in its box, unsent
-                                                                                           NOTES                     1
-    starts in the checkout
-    another agent is already writing in this checkout                                      ≡ description       you >1y
-                                                                                           N new note
+    enter start agent            ∙ the title waits in its box, unsent
+    alt+enter start + ask agent  ∙ your words go as its first prompt                       NOTES                     1
+
+    starts in the checkout                                                                 ≡ description       you >1y
+    another agent is already writing in this checkout                                      N new note
 
 
 
@@ -24,7 +24,7 @@
                                                                                                ▄▀▀▀▀▄
                                                                                               ██▀███▀█
                                                                                              ██████████
-   -----------------------------------------------------------------------------------       ▀█████▀███
+   -- alt+enter  start + ask agent ---------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- jk select row ∙ enter start agent ∙ shift+tab own worktree ∙ r rename ∙ d delete ∙ n describe                   ? keys
+ jk select row ∙ enter start agent ∙ alt+enter start + ask agent ∙ shift+tab own worktree ∙ r rename             ? keys

@@ -37,4 +37,4 @@
 
  Supervised crown mode is gone. A crowned ticket's agent acts on its own.
  T-3 Fix OSC-11 detection ∙ created >1y ago
- enter ticket ∙ space ticket ∙ HJKL move card ∙ tab description                                       esc menu ∙ ? keys
+ enter ticket ∙ alt+enter ask agent ∙ HJKL move card ∙ tab description                                esc menu ∙ ? keys

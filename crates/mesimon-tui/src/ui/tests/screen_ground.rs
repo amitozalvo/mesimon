@@ -214,10 +214,17 @@ fn the_terminal_profiles_keep_the_seam_and_own_only_their_cells() {
             }
             match profile {
                 Profile::TrueColor | Profile::Ansi256 => {
+                    // Only the closed ask keycap owns a background in this pane.
+                    let (start, row) = spot_of(&lines_of(&horizon), " alt+enter  ask agent ");
                     for y in rect.y + 1..rect.bottom() {
                         for x in 0..rect.right() {
-                            assert_eq!(horizon[(x, y)].bg, Color::Reset);
-                            assert_eq!(shoreline[(x, y)].bg, Color::Reset);
+                            let bg = if y == row && (start..start + 11).contains(&x) {
+                                app.theme.ticket_keycap().bg.unwrap()
+                            } else {
+                                Color::Reset
+                            };
+                            assert_eq!(horizon[(x, y)].bg, bg, "{profile:?} {x},{y}");
+                            assert_eq!(shoreline[(x, y)].bg, bg, "{profile:?} {x},{y}");
                         }
                     }
                 }

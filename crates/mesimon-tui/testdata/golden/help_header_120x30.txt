@@ -7,18 +7,19 @@
    Keymap validator       >1y    ⠋ Adopt drawer import  >1y    x Flaky e2e on runner  >1y
 
              ╭─ KEYS ∙ board ─────────────────────────────────────────────────────────────────────────────╮
-             │ MOVE AROUND                    TICKETS                         APP                         │
-             │   hjkl      move around          o         new ticket            ,         settings        │
-             │   { }       column ends          HJKL      move column           esc       menu            │
-             │   enter     column settings      O         new column            q         quit            │
-             │   /         search               r         rename column         ?         keys            │
-             │                                  d         delete column         ^L        redraw          │
-             │                                                                  ^Z        suspend mesimon │
-             │                                VIEW                                                        │
-             │                                  !         terminal                                        │
-             │                                  P         show every reply                                │
-             │                                  $         show costs                                      │
-             ╰────────────────────────────────────────────────────────────────────────────────────────────╯
+             │ MOVE AROUND                    TICKETS                        VIEW                         │
+             │   hjkl      move around          o         new ticket           !         terminal         │
+             │   { }       column ends          HJKL      move column          P         show every reply │
+             │   enter     column settings      O         new column           $         show costs       │
+             │   /         search               r         rename column                                   │
+             │                                  d         delete column      APP                          │
+             │                                                                 ,         settings         │
+             │                                SESSIONS                         esc       menu             │
+             │                                  alt+enter ask every agent      q         quit             │
+             │                                                                 ?         keys             │
+             │                                                                 ^L        redraw           │
+             │                                                                 ^Z        suspend mesimon  │
+             ╰──────────────────────────────────────────────────────────────────────────────── esc close ─╯
 
 
 
@@ -26,5 +27,4 @@
 
 
 
-
- enter column settings ∙ o new ticket ∙ O new column ∙ HJKL move column ∙ r rename column             esc menu ∙ ? keys
+ enter column settings ∙ alt+enter ask every agent ∙ o new ticket ∙ O new column ∙ HJKL move column   esc menu ∙ ? keys
