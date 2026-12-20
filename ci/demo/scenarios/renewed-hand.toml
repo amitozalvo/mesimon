@@ -1,0 +1,71 @@
+# A hand renewed after the person's question back is the latest raise
+# (T-1633, T-1992): on its ticket page it moves to the foot of NEEDS YOU and
+# to the bottom of the conversation, below a hand raised after its first
+# occurrence, whether the page was open while it was renewed or not.
+# Scripted agents, offline: each raises a plain hand, then a second one;
+# the person's question back on the first is the agent's next prompt, and
+# its turn raises the first again in new words, which renews it.
+
+title = "Renewed hand"
+start_here = [
+    "Space on Open opens its page at 120×30: NEEDS YOU lists the delivery hand over the pickup hand. Up twice selects the delivery hand; Alt+Enter asks its agent about it: type a question, Enter sends it.",
+    "Stay on the page: the agent answers in a moment and raises the delivery hand again in new words. The renewed hand moves under the pickup hand in NEEDS YOU and is the last thing in the conversation.",
+    "Esc to the board, Space on Closed and ask about its delivery hand the same way, then Esc to the board before the agent raises it again. Space on Closed once more: the renewed hand is again last in NEEDS YOU and in the conversation. To quit: Esc back to the board, then q.",
+]
+
+[[ticket]]
+name = "Open"
+title = "Open: delivery for the winter order"
+steps = [
+    { reply = "Checking the winter order's delivery." },
+    { call = "raise_hand", args = { reason = "Ship the winter order to the shop or the warehouse?" } },
+    { wait = 2 },
+    { call = "raise_hand", args = { reason = "Is Friday's pickup still on?" }, mark = "asked" },
+    { turn = "end" },
+    { wait = 3 },
+    { reply = "The warehouse only takes full pallets; the shop takes boxes." },
+    { call = "raise_hand", args = { reason = "Ship to the shop in boxes, or to the warehouse on one pallet?" }, mark = "renewed" },
+    { turn = "end" },
+]
+
+[[ticket]]
+name = "Closed"
+title = "Closed: delivery for the spring order"
+steps = [
+    { reply = "Checking the spring order's delivery." },
+    { call = "raise_hand", args = { reason = "Ship the spring order to the shop or the warehouse?" } },
+    { wait = 2 },
+    { call = "raise_hand", args = { reason = "Is Monday's pickup still on?" }, mark = "asked" },
+    { turn = "end" },
+    { wait = 3 },
+    { reply = "The warehouse only takes full pallets; the shop takes boxes." },
+    { call = "raise_hand", args = { reason = "Spring order: boxes to the shop, or one pallet to the warehouse?" }, mark = "renewed" },
+    { turn = "end" },
+]
+
+[[check]]
+until = "Open:asked"
+
+[[check]]
+until = "Closed:asked"
+
+[[check]]
+settle = 1
+
+[[check]]
+expect = "the delivery hand, then the pickup hand"
+ticket = "Open"
+reasons = [
+    "Ship the winter order to the shop or the warehouse?",
+    "Is Friday's pickup still on?",
+]
+kinds = ["plain", "plain"]
+
+[[check]]
+expect = "the delivery hand, then the pickup hand"
+ticket = "Closed"
+reasons = [
+    "Ship the spring order to the shop or the warehouse?",
+    "Is Monday's pickup still on?",
+]
+kinds = ["plain", "plain"]
