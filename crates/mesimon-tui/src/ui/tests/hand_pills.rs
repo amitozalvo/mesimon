@@ -51,7 +51,7 @@ fn a_plain_hands_heading_offers_no_x_at_both_sizes() {
         let frame = render(&app, w, h);
         let lines = preview(&cells(&app, w, h));
         spot_of(&lines, "› ! agy raised a hand");
-        assert!(!lines.join("\n").contains("X dismiss"), "{lines:#?}");
+        assert!(!offers_x(&lines.join("\n")), "{lines:#?}");
         assert!(frame.last().unwrap().contains("enter answer"), "{frame:#?}");
         key(&mut app, KeyCode::Char('X'));
         assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);

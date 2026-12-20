@@ -14,12 +14,15 @@ fn closed_ids(app: &App, ticket: ulid::Ulid) -> Vec<String> {
 /// Returns how many `X` presses landed on a selected hand row.
 fn drive(mut app: App, size: (u16, u16), script: &str) -> usize {
     let ticket = ulid_n(5);
-    let mut frame = cells(&app, size.0, size.1);
+    // The first frame the page draws, before any key.
+    cells(&app, size.0, size.1);
     let mut on_a_hand = 0;
     for key in script.chars() {
         if key == '|' {
-            frame = cells(&app, size.0, size.1);
-            assert!(!lines_of(&frame).join("\n").contains("X dismiss"), "{script:?}: X offered");
+            let frame = lines_of(&cells(&app, size.0, size.1)).join("\n");
+            for x in ["X dismiss", "X lower"] {
+                assert!(!frame.contains(x), "{script:?}: {x} offered");
+            }
             continue;
         }
         if key == 'X' && app.selected_hand(ticket).is_some() {
@@ -157,7 +160,7 @@ fn the_key_sheet_lists_the_hand_keys_the_footer_offers() {
     let page = render(&app, 120, 30);
     let footer = page.last().unwrap().clone();
     assert!(!footer.contains("next hand") && footer.contains("enter answer"), "{footer}");
-    assert!(!footer.contains("X dismiss"), "{footer}");
+    assert!(!offers_x(&footer), "{footer}");
     let cursor = app.screen.clone();
     let selected = app.selected_hand(ulid_n(5)).unwrap().to_owned();
     press(&mut app, ';');
@@ -200,7 +203,7 @@ fn semicolon_leaves_the_cursor_and_arrows_select_the_other_ask() {
     );
     let footer = render(&app, 120, 30).last().unwrap().clone();
     assert_eq!(app.selected_hand(ticket), None);
-    assert!(!footer.contains("X dismiss hand"), "{footer}");
+    assert!(!offers_x(&footer), "{footer}");
     press(&mut app, 'X');
     assert_eq!(app.board.ticket(ticket).unwrap().open_hands.len(), 1, "X with none lowers nothing");
     assert!(!footer.contains("next hand"), "{footer}");

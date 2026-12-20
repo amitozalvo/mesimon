@@ -21,7 +21,7 @@ fn cycling_to_an_early_hand_over_a_live_pane_shows_its_words() {
     select_open_hand(&mut app, "h2");
     assert_eq!(app.selected_hand(ulid_n(5)), Some("h2"));
     let frame = render(&app, 120, 30).join("\n");
-    assert!(frame.contains("enter answer") && !frame.contains("X dismiss"), "{frame}");
+    assert!(frame.contains("enter answer") && !offers_x(&frame), "{frame}");
     assert!(frame.contains("Question 2?"), "{frame}");
 }
 
@@ -43,7 +43,7 @@ fn a_full_narrow_note_rail_leaves_room_for_the_selected_ninth_hand() {
     app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(false)));
     assert_eq!(app.selected_hand(ticket), Some("h9"));
     let frame = render(&app, 80, 24).join("\n");
-    assert!(frame.contains("enter answer") && !frame.contains("X dismiss"), "{frame}");
+    assert!(frame.contains("enter answer") && !offers_x(&frame), "{frame}");
     assert!(frame.contains("Question 9?"), "{frame}");
 }
 

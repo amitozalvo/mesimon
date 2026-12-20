@@ -11,6 +11,7 @@ use super::*;
 use crate::app::hand_answers::{Act, Drawn, DrawnLine, Row, Sheet, Spliced, Step};
 use crate::app::hand_open::{CopyRow, Folding, ScreenRow};
 use mesimon_core::person_hand::{HandStatus, OpenHand};
+use unicode_width::UnicodeWidthStr;
 
 #[path = "change.rs"]
 mod change;
@@ -299,10 +300,6 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
             _ => (f <= 0.5).then_some(st),
         }
     };
-    if let Some(st) = fade(ink).filter(|_| !what.is_empty()) {
-        spans.push(Span::styled(format!(" ∙ {what}"), st));
-    }
-    let used = super::super::spans_width(&spans);
     let style = if open.is_some() && moving.is_none() { theme.dim2() } else { theme.dim1() };
     // The key that dismisses it, at the head's right after its step
     // (T-1962), while no sheet is open over it.
@@ -319,12 +316,24 @@ pub(super) fn lit_head(app: &App, h: &OpenHand, width: usize) -> Line<'static> {
         }
         tail.extend(super::dismiss_key(theme));
     }
-    // Too narrow for both: the key alone, else nothing.
+    let base = super::super::spans_width(&spans);
+    let words = |w: &str| if w.is_empty() { 0 } else { 3 + w.width() };
+    // Too narrow for both: the key alone. The key's room is kept before the
+    // step's words are fitted, so a head that offers `X` always shows it.
     let mut need = super::super::spans_width(&tail);
-    if x && used + need + 2 > width {
+    if x && base + words(&what) + need + 2 > width && tail.len() > 2 {
         tail.drain(..tail.len() - 2);
         need = super::super::spans_width(&tail);
     }
+    let mut what = what;
+    if x && base + words(&what) + need + 2 > width {
+        let room = width.saturating_sub(base + need + 2 + 3);
+        what = if room >= 2 { crate::text::truncate(&what, room) } else { String::new() };
+    }
+    if let Some(st) = fade(ink).filter(|_| !what.is_empty()) {
+        spans.push(Span::styled(format!(" ∙ {what}"), st));
+    }
+    let used = super::super::spans_width(&spans);
     if !tail.is_empty() && used + need + 2 <= width {
         spans.push(Span::raw(" ".repeat(width - used - need)));
         spans.extend(tail);

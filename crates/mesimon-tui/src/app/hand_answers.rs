@@ -560,11 +560,10 @@ impl App {
                 Row::new("Close", Act::Close).key("esc"),
             ];
         }
-        // A stranded hand is lowered from its sheet, the page's `X` being a
-        // decided proposal's alone (T-1962).
-        let lower = self
-            .can_lower_hand(s.ticket, h)
-            .then(|| Row::new("Lower the hand", Act::Lower).key("X"));
+        // A stranded hand is lowered from its sheet's row; `X` is a decided
+        // proposal's alone, here as on the page (T-1962).
+        let lower =
+            self.can_lower_hand(s.ticket, h).then(|| Row::new("Lower the hand", Act::Lower));
         match rule::recovery_row(&h.status) {
             Some(rule::Act::Resend) => {
                 let label = if s.armed { "Resend: enter again sends" } else { "Resend" };
@@ -593,7 +592,7 @@ impl App {
             if !Self::answerable(h) {
                 return lower.into_iter().collect();
             }
-            let mut rows = vec![Row::new("Lower the hand", Act::Lower).key("X")];
+            let mut rows = vec![Row::new("Lower the hand", Act::Lower)];
             rows.extend(self.clarify_row(h));
             return rows;
         };
@@ -891,6 +890,7 @@ impl App {
             {
                 let mut sheet = self.change_sheet(&p, &new, h.revision, self.asker_word(h));
                 sheet.read_only = h.waiting();
+                sheet.lowers = self.can_lower_hand(ticket, h);
                 if let Some(k) = kept {
                     sheet.shown = k.shown;
                 }
@@ -1807,9 +1807,6 @@ impl App {
                     // field is drawn on its row, so the pick lets go (T-1884).
                     sh.link = None;
                 }
-            }
-            KeyCode::Char('X') if live && self.can_lower_hand(s.ticket, &h) => {
-                self.act_row(Act::Lower, Some(code))?
             }
             _ => {}
         }

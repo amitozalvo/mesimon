@@ -1034,7 +1034,7 @@ fn the_footer_names_each_state_and_shift_enter_where_it_is_spelled() {
     assert_eq!(p.app.scope(), Scope::Ticket);
     let footer = p.lines().last().unwrap().clone();
     assert!(footer.contains("enter answer ∙ shift+enter ask agent"), "{footer}");
-    assert!(!footer.contains("X dismiss"), "an ask is answered, not lowered: {footer}");
+    assert!(!offers_x(&footer), "an ask is answered, not lowered: {footer}");
     p.enter();
     assert_eq!(p.app.scope(), Scope::Answer);
     let footer = p.lines().last().unwrap().clone();
@@ -1077,7 +1077,7 @@ fn a_hand_of_words_alone_is_lowered_or_asked_about_and_nothing_else() {
         footer.contains("enter answer") && footer.contains("shift+enter ask agent"),
         "{footer}"
     );
-    assert!(!footer.contains("X dismiss"), "{footer}");
+    assert!(!offers_x(&footer), "{footer}");
     assert!(!p.text().contains("session"), "no session to open: {}", p.text());
     p.enter();
     let text = p.text();
@@ -1095,6 +1095,17 @@ fn a_hand_of_words_alone_is_lowered_or_asked_about_and_nothing_else() {
     p.typed("Which warehouse?");
     p.enter();
     p.sent(json!([{"id":"paper","revision":0,"kind":"clarify","text":"Which warehouse?"}]));
+    // `X` in its sheet, and on the whole screen, lowers nothing (T-1962).
+    let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
+    p.enter();
+    assert!(!p.text().contains("Lower the hand  X"), "{}", p.text());
+    p.typed("X");
+    p.untouched();
+    p.press(KeyCode::Tab);
+    assert!(p.app.answers.sheet.is_some(), "{}", p.text());
+    p.typed("X");
+    p.untouched();
+    p.press(KeyCode::Tab);
     // Enter on its one row lowers it.
     let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
     p.enter();
@@ -2620,7 +2631,7 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
         old["by"] = json!(format!("agent:{}", uuid_n(999)));
         let mut p = Page::new(snapshot(vec![old.clone()]), (80, 24));
         // Lowered from its sheet (T-1962): the page's `X` lowers nothing.
-        assert!(!p.text().contains("X dismiss"), "{}", p.text());
+        assert!(!offers_x(&p.text()), "{}", p.text());
         p.typed("X");
         p.untouched();
         p.enter();
@@ -2629,7 +2640,14 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
             // Its field a row away, so the sheet opens on its rows.
             assert!(p.text().contains("Reply…"), "{}", p.text());
         }
+        // No `X` on its rows or in its footer, and `X` writes nothing.
+        for x in ["X dismiss", "X lower", "Lower the hand  X", "Lower the hand X"] {
+            assert!(!p.text().contains(x), "{kind}: {x}: {}", p.text());
+        }
         p.typed("X");
+        p.untouched();
+        super::to_lower_row(&mut p.app);
+        p.enter();
         assert_eq!(p.writes(), std::slice::from_ref(&expected), "{kind}");
         if kind == "decision" {
             let mut p = Page::new(snapshot(vec![old]), (80, 24));
@@ -2640,6 +2658,9 @@ fn unavailable_asker_lower_from_the_row_and_the_refused_sheet() {
             assert!(p.text().contains("Lower the hand"), "{}", p.text());
             p.writes.borrow_mut().clear();
             p.typed("X");
+            p.untouched();
+            super::to_lower_row(&mut p.app);
+            p.enter();
             assert_eq!(p.writes(), std::slice::from_ref(&expected));
         }
     }

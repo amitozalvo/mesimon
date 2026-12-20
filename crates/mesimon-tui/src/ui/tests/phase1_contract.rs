@@ -478,9 +478,29 @@ fn a_rail_step_lets_the_hands_pick_go() {
     }
 }
 
+/// Whether `text` offers an `X` on a hand: `X dismiss` (a decided
+/// proposal's) or `X lower` (the sheet's, gone since T-1962).
+fn offers_x(text: &str) -> bool {
+    text.contains("X dismiss") || text.contains("X lower")
+}
+
 /// The person lowers the selected hand from its sheet (T-1962): Enter opens
-/// it, its `X` lowers it. The page's own `X` is a decided proposal's.
+/// it, the cursor goes down to its "Lower the hand" row, Enter lowers it.
+/// `X` is a decided proposal's alone, on the page and in the sheet.
 fn lower_from_sheet(app: &mut App) {
     app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-    app.handle_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
+    to_lower_row(app);
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+}
+
+/// Moves the open sheet's cursor to its "Lower the hand" row by arrow keys.
+fn to_lower_row(app: &mut App) {
+    let (s, h) = app.sheet_hand().map(|(s, h)| (s.clone(), h.clone())).expect("a sheet open");
+    let rows = app.sheet_rows(&s, &h);
+    let at = rows.iter().position(|r| r.label == "Lower the hand").expect("a Lower row");
+    for _ in s.cursor..at {
+        app.handle_key(KeyCode::Down, KeyModifiers::NONE).unwrap();
+    }
+    let s = app.answers.sheet.as_ref().unwrap();
+    assert_eq!(s.cursor, at, "the cursor on the Lower row");
 }

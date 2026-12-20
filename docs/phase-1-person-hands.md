@@ -128,7 +128,7 @@ The five hand-written files live in `crates/mesimon-tui/testdata/golden/person_h
    ! claude raised a hand  >1y                                                             ! Keep the accent?
    Keep the accent?                                                                        ! Which width?
                                                                                            ! Ship the change?
- › ! claude raised a hand  >1y  X lower
+ › ! claude raised a hand  >1y
    Which width?                                                                            SESSIONS                  2
 
    ! claude raised a hand  >1y                                                            ✓ ✻ claude               >1y
@@ -136,7 +136,7 @@ The five hand-written files live in `crates/mesimon-tui/testdata/golden/person_h
 
 
 
- X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
+ enter answer ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
 ```
 
 ### Reading a just-lowered hand

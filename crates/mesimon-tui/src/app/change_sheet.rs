@@ -22,6 +22,9 @@ pub(crate) enum Item {
     Line(usize),
     Apply,
     Reject,
+    /// Lowers a proposal its crown left (T-1962): a row, never the `X`
+    /// that is a decided proposal's alone.
+    Lower,
 }
 
 #[derive(Clone, Debug)]
@@ -29,6 +32,9 @@ pub(crate) struct ChangeSheet {
     /// The body as read.
     pub proposal: Proposal,
     pub read_only: bool,
+    /// The hand may be lowered from here (its crown is gone): the sheet
+    /// ends on a Lower row (T-1962).
+    pub lowers: bool,
     /// What the screen showed: Approve names it.
     pub digest: String,
     /// The changes the crown's renewal added.
@@ -60,6 +66,9 @@ impl ChangeSheet {
             (0..self.lines.len()).filter(|k| !self.lines[*k].indent).map(Item::Line).collect();
         if !self.read_only {
             out.extend([Item::Apply, Item::Reject]);
+        }
+        if self.lowers {
+            out.push(Item::Lower);
         }
         out
     }
@@ -116,6 +125,7 @@ impl App {
         let mut c = ChangeSheet {
             proposal: p.clone(),
             read_only: false,
+            lowers: false,
             digest: p.digest(),
             new: new.to_vec(),
             lines: Vec::new(),
@@ -171,7 +181,10 @@ impl App {
             }
         }
         self.change_plan(&mut c, who);
+        c.lowers = self.ticket_hand(ticket, &id).is_some_and(|h| self.can_lower_hand(ticket, h));
         if let Some(sh) = self.answers.sheet.as_mut() {
+            let n = c.items().len().max(1);
+            sh.cursor = sh.cursor.min(n - 1);
             sh.change = Some(c);
         }
     }
@@ -203,6 +216,7 @@ impl App {
         };
         let mut sheet = self.change_sheet(&p, &new, revision, who);
         sheet.read_only = h.waiting();
+        sheet.lowers = self.can_lower_hand(ticket, h);
         if let Some(s) = self.answers.sheet.as_mut() {
             s.change = Some(sheet);
             s.cursor = 0;
@@ -215,7 +229,7 @@ impl App {
         match item {
             Item::Apply => Some("Approve"),
             Item::Reject => Some("Reject"),
-            Item::Line(_) => None,
+            Item::Lower | Item::Line(_) => None,
         }
     }
 
@@ -243,6 +257,7 @@ impl App {
             Some(Item::Apply) if c.blocked.is_some() => "",
             Some(Item::Apply) => "approve",
             Some(Item::Reject) => "reject",
+            Some(Item::Lower) => "lower",
             None => "",
         }
     }
@@ -277,7 +292,10 @@ impl App {
                     self.after_send(s.ticket, &h.id);
                 }
             }
-            None => {}
+            Some(Item::Lower) if self.can_lower_hand(s.ticket, h) => {
+                self.act_row(super::hand_answers::Act::Lower, Some(KeyCode::Enter))?;
+            }
+            Some(Item::Lower) | None => {}
         }
         Ok(())
     }
@@ -405,10 +423,6 @@ impl App {
             }
             KeyCode::Enter if mods.is_empty() => self.change_enter(&s, &h)?,
             KeyCode::Char('n') if mods.is_empty() => self.change_note_edit(),
-            // One its crown left is lowered from here (T-1962).
-            KeyCode::Char('X') if plain && self.can_lower_hand(s.ticket, &h) => {
-                self.act_row(super::hand_answers::Act::Lower, Some(code))?
-            }
             _ => {}
         }
         self.ctx_dirty();
@@ -444,7 +458,6 @@ impl App {
     /// The footer's keys for the open proposal.
     pub(crate) fn change_ctx(&self, s: &Sheet, h: &OpenHand, c: &mut Ctx) {
         c.change_enter = self.change_enter_word(s);
-        c.change_lowers = self.can_lower_hand(s.ticket, h);
         c.answer_notes = s.note_edit.is_none() && Self::change_notes_here(s);
         c.answer_clarifiable = self.clarifiable(h);
         c.answer_choices = 0;

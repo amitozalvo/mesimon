@@ -11,7 +11,7 @@
  ▎ ! agy raised a hand  >1y
  ▎ Which paper for the winter catalogue?
 
- ▎ ❯ Lower the hand                                                          X
+ ▎ ❯ Lower the hand
  ▎
  ▎   Clarify…  ask agy a question first                            shift+enter
 

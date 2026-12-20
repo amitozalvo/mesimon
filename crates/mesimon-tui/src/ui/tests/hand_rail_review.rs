@@ -163,7 +163,7 @@ fn scrolling_a_dismissed_askers_history_never_targets_the_neighbor() {
     assert!(reading.contains("Width sample") && !reading.contains("Accent sample"), "{reading}");
     assert_eq!(app.preview.view.get().offset, before.offset + before.page / 4);
     assert!(!matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id != uuid_n(52)));
-    assert!(!render(&app, 120, 30).join("\n").contains("X dismiss"));
+    assert!(!offers_x(&render(&app, 120, 30).join("\n")));
     key(&mut app, KeyCode::Char('X'));
     key(&mut app, KeyCode::Char('x'));
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h2", "h3"]);

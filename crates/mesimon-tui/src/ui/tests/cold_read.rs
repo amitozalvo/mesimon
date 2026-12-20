@@ -78,7 +78,7 @@ fn the_delete_chord_footer_offers_only_keys_that_work_in_the_chord() {
     assert_eq!(app.scope(), mesimon_core::keymap::Scope::DeleteChord);
     let lines = render(&app, 120, 30);
     let footer = lines.last().unwrap();
-    assert!(!footer.contains("X dismiss hand") && !footer.contains("; next hand"), "{footer}");
+    assert!(!offers_x(footer) && !footer.contains("; next hand"), "{footer}");
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_ticket_without_a_session_still_shows_the_hand_its_lower_key_targets() {
     let mut app = page(b);
     select_hand_from_top(&mut app, 0);
     let frame = render(&app, 120, 30).join("\n");
-    assert!(frame.contains("enter answer") && !frame.contains("X dismiss"), "{frame}");
+    assert!(frame.contains("enter answer") && !offers_x(&frame), "{frame}");
     assert!(frame.contains("Keep the accent?"), "{frame}");
 }
 

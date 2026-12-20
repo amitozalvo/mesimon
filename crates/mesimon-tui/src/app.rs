@@ -11478,9 +11478,16 @@ impl App {
         if let Some((_, rows)) = self.visit.borrow_mut().as_mut() {
             rows.retain(|r| r.id != id);
         }
-        let left = hands.len() - 1;
-        let rail_idx = if left > 0 {
-            at.min(left - 1)
+        // The rows kept faded for reading stay, but the cursor goes to a hand
+        // still up: the next one, else the one above, else the asker.
+        let up = |i: &usize| {
+            self.board
+                .ticket(ticket)
+                .is_some_and(|t| t.open_hands.iter().any(|h| h.id == hands[*i].id))
+        };
+        let next = (at + 1..hands.len()).find(up).map(|i| i - 1);
+        let rail_idx = if let Some(i) = next.or_else(|| (0..at).rev().find(up)) {
+            i
         } else {
             asker
                 .and_then(|sid| {
@@ -12460,7 +12467,6 @@ impl App {
             answer_links: false,
             hand_focused: false,
             change_enter: "",
-            change_lowers: false,
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
             ask_plan_ready: match &self.mode {
@@ -25963,9 +25969,9 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
-        // From its sheet: the page's `X` is a decided proposal's (T-1962).
+        // From its sheet's Lower row: `X` is a decided proposal's (T-1962).
         app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(matches!(app.screen, Screen::Board));
         assert_eq!(hold.borrow().asks, 1, "one worker; the hand acknowledgement queues");
@@ -39825,9 +39831,9 @@ mod tests {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, &app)).unwrap();
-        // From its sheet: the page's `X` is a decided proposal's (T-1962).
+        // From its sheet's Lower row: `X` is a decided proposal's (T-1962).
         app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        app.on_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
+        app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
         assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "lowered by its id");
         assert!(app.board.ticket(ulid::Ulid(2)).unwrap().hand_raised(), "the other is untouched");

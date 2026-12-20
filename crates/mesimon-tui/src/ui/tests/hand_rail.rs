@@ -284,7 +284,8 @@ fn clicking_either_asker_and_the_session_uses_the_drawn_rail_rows() {
         app.poll_page_transcript();
         assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
         let agent = render(&app, w, h);
-        assert!(!agent.last().unwrap().contains("X dismiss hand"));
+        let foot = agent.last().unwrap();
+        assert!(!offers_x(foot), "{foot}");
     }
 }
 
@@ -398,7 +399,10 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
             assert_eq!(row(&before_lines), row(&after_lines), "reading position of {context}");
         }
         assert!(!after_lines.last().unwrap().contains("enter answer"));
-        lower_from_sheet(&mut app);
+        // The faded row opens nothing, and `X` there lowers nothing.
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.answers.sheet.is_none());
+        press(&mut app, 'X');
         assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);
     }
 }
@@ -482,7 +486,8 @@ fn session_focus_returns_to_its_row_and_lower_and_sleep_have_distinct_targets() 
     assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == uuid_n(51)));
     assert!(sent.borrow().contains(&format!("{:?}", Command::FocusEnd { session: uuid_n(51) })));
     let session = render(&app, 120, 30).join("\n");
-    assert!(session.contains("x sleep") && !session.contains("X dismiss hand"), "{session}");
+    assert!(session.contains("x sleep"), "{session}");
+    assert!(!offers_x(&session), "{session}");
     press(&mut app, 'X');
     assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1"]);
     key(&mut app, KeyCode::Up);

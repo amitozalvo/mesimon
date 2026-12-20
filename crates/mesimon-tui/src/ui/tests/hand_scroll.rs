@@ -4,7 +4,7 @@ use crate::mouse::{Hit, Target};
 use ratatui::crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
 
 fn no_lower(app: &App, buf: &Buffer) {
-    assert!(!lines_of(buf).join("\n").contains("X dismiss"));
+    assert!(!offers_x(&lines_of(buf).join("\n")));
     let hits = app.hits.borrow();
     assert!(!buf.area.positions().any(|p| matches!(hits.at(p.x, p.y),
         Hit::Spot(s) if s.target == Target::Key(mesimon_core::keymap::Key::Char('X')))));

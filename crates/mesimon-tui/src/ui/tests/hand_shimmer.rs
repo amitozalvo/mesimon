@@ -225,7 +225,7 @@ fn leaving_and_lowering_restore_still_transcript_cells() {
         }
         let first = cells(&app, 120, 55);
         let inactive = word_cells(&first, words);
-        assert!(!preview(&first).join("\n").contains("X dismiss"));
+        assert!(!offers_x(&preview(&first).join("\n")));
         if close {
             assert_eq!(inactive, points, "lowering moved the words");
         }

@@ -611,14 +611,24 @@ fn a_cleared_proposal_can_be_asked_again_and_a_lost_one_lowered() {
         }
         page.refresh(with_hands(b, vec![h]));
         if lost {
-            // Lowered from its sheet (T-1962): the page's `X` is a decided
-            // proposal's alone.
-            assert!(!page.text().contains("X dismiss"), "{}", page.text());
+            // Lowered from its sheet's row (T-1962): `X` is a decided
+            // proposal's alone, on the page and in the sheet.
+            assert!(!offers_x(&page.text()), "{}", page.text());
             page.typed("X");
             assert!(sent_of(&page, "lower_hand_by_id").is_empty());
             page.enter();
-            assert!(footer(&page).contains("X lower hand"), "{}", page.text());
+            for x in ["X lower", "X dismiss"] {
+                assert!(!footer(&page).contains(x), "{}", page.text());
+            }
             page.typed("X");
+            assert!(sent_of(&page, "lower_hand_by_id").is_empty(), "X in the sheet wrote");
+            // The row stays: the cursor goes down to it and Enter lowers.
+            for _ in 0..20 {
+                page.press(KeyCode::Down);
+            }
+            assert!(page.text().contains("Lower the hand"), "{}", page.text());
+            assert!(footer(&page).contains("enter lower"), "{}", page.text());
+            page.enter();
             assert_eq!(sent_of(&page, "lower_hand_by_id")[0]["revision"], 1);
         } else {
             page.enter();
@@ -1165,7 +1175,20 @@ fn dismiss_a_partial_apply_and_reopen_on_the_neighbor() {
     let mut board = with_hands(crowned(), vec![applied_hand("delivered"), neighbor.clone()]);
     page.refresh(board.clone());
     assert!(page.text().contains("X dismiss (ends undo)"), "{}", page.text());
-    page.press(KeyCode::Char('X'));
+    // A pick held on the row: the move off it lets it go (T-1595).
+    *page.app.page_link.borrow_mut() = Some((uuid_n(51), ((0, 0), 0)));
+    page.app.hand_reveal.set(false);
+    page.app.handle_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
+    // Before any new board: the neighbour took the dismissed row's index,
+    // and that counts as a move, so its raise is revealed, the pick is let
+    // go and it is the selection.
+    let neighbor_id = neighbor["id"].as_str().unwrap();
+    assert_eq!(page.app.selected_hand(ulid_n(3)), Some(neighbor_id), "{}", page.text());
+    assert!(page.app.page_link.borrow().is_none(), "the pick let go");
+    assert!(page.app.hand_reveal.get(), "the landed raise revealed");
+    let text = page.text();
+    assert!(text.contains("What should the back cover say?"), "{text}");
+    assert!(!offers_x(&text), "{text}");
     assert_eq!(
         sent_of(&page, "dismiss_proposal"),
         vec![json!({
@@ -1178,8 +1201,7 @@ fn dismiss_a_partial_apply_and_reopen_on_the_neighbor() {
     ticket.open_hands = hands.open_hands;
     ticket.closed_hands = hands.closed_hands;
     page.refresh(board);
-    // Its row goes at once and the cursor lands on the neighbor (T-1962).
-    let neighbor_id = neighbor["id"].as_str().unwrap();
+    // Its row stays gone and the cursor on the neighbor (T-1962).
     let rows = page.app.visit_hands(ulid_n(3));
     assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), [neighbor_id]);
     assert_eq!(page.app.selected_hand(ulid_n(3)), Some(neighbor_id), "{}", page.text());
@@ -1191,6 +1213,73 @@ fn dismiss_a_partial_apply_and_reopen_on_the_neighbor() {
     select_hand_from_top(&mut page.app, 0);
     page.enter();
     assert!(page.app.answers.sheet.is_some());
+}
+
+/// A row closed elsewhere this visit stays faded for reading, but `X` on
+/// the decided proposal above it lands the cursor on a hand still up: the
+/// next open row, else the asker (T-1962). The faded row takes no cursor.
+#[test]
+fn a_dismissal_skips_a_faded_neighbor() {
+    for with_step in [true, false] {
+        let mut page = applied_page("delivered", (80, 24));
+        let question = super::phase2_answers::question();
+        let step = super::phase2_answers::step();
+        let mut hands = vec![applied_hand("delivered"), question.clone()];
+        if with_step {
+            hands.push(step.clone());
+        }
+        let mut board = with_hands(crowned(), hands);
+        page.refresh(board.clone());
+        // The question is closed from another client during this visit.
+        let ticket = board.ticket_mut(ulid_n(3)).unwrap();
+        let mut ph = ticket.person_hands();
+        ph.close(1, "remote".into(), 1730973800000);
+        ticket.open_hands = ph.open_hands;
+        ticket.closed_hands = ph.closed_hands;
+        page.refresh(board);
+        let ids = |p: &Page| {
+            p.app.visit_hands(ulid_n(3)).iter().map(|r| r.id.clone()).collect::<Vec<_>>()
+        };
+        assert!(ids(&page).contains(&"back".to_string()), "the faded row kept");
+        select_hand_from_top(&mut page.app, 0);
+        assert!(page.text().contains("X dismiss"), "{}", page.text());
+        page.press(KeyCode::Char('X'));
+        assert_eq!(sent_of(&page, "dismiss_proposal").len(), 1);
+        if with_step {
+            assert_eq!(page.app.selected_hand(ulid_n(3)), Some("proof"), "{}", page.text());
+            // A valid act beside it: the step it landed on opens.
+            page.enter();
+            assert!(page.app.answers.sheet.is_some(), "{}", page.text());
+        } else {
+            assert_eq!(page.app.selected_hand(ulid_n(3)), None, "{}", page.text());
+            assert!(
+                matches!(page.app.rail_row(), Some(crate::app::RailRow::Session(s)) if s.id == uuid_n(51)),
+                "on the asker: {}",
+                page.text()
+            );
+        }
+    }
+}
+
+/// At 60×20 a decided proposal's head keeps its `X dismiss` where the
+/// footer offers it: the key's room is held before the step's words fit
+/// (T-1962). `X` there dismisses it.
+#[test]
+fn a_narrow_head_keeps_its_dismiss_key() {
+    for status in ["delivered", "asker_unavailable"] {
+        let mut page = applied_page(status, (60, 20));
+        if status == "asker_unavailable" {
+            let mut h = applied_hand(status);
+            h["responses"][0]["kind"] = json!("rejected");
+            page.refresh(with_hands(crowned(), vec![h]));
+        }
+        let text = page.text();
+        let head = text.lines().find(|l| l.contains("raised a hand")).unwrap_or_default();
+        assert!(head.contains("X dismiss"), "{status}: {text}");
+        assert!(footer(&page).contains("X dismiss"), "{status}: {text}");
+        page.press(KeyCode::Char('X'));
+        assert_eq!(sent_of(&page, "dismiss_proposal").len(), 1, "{status}");
+    }
 }
 
 #[test]

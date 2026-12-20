@@ -268,9 +268,9 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
         out.extend(words_lines(theme, lit, &app.answers.error, width, theme.err_text(), "  "));
         out.push(blank(theme, lit));
     }
-    for item in [Item::Apply, Item::Reject] {
+    for item in [Item::Apply, Item::Reject, Item::Lower] {
         let Some(idx) = items.iter().position(|it| *it == item) else { continue };
-        let label = crate::app::App::change_label(item).unwrap_or_default();
+        let label = crate::app::App::change_label(item).unwrap_or("Lower the hand");
         // The cursor stays on the answer while its note is written.
         let selected = cursor == Some(item);
         // The note sits beside the answer it was written for and goes with
@@ -279,7 +279,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
         let extra = match &s.note_edit {
             Some(buf) if selected => Extra::Field(buf),
             _ if noted => Extra::Note(&s.note),
-            None if selected => Extra::Hint("n note"),
+            None if selected && item != Item::Lower => Extra::Hint("n note"),
             _ => Extra::None,
         };
         let row = Row {

@@ -67187,62 +67187,75 @@ phone sorts on its own and has the same tie (`server/mesophon/decisions.rs:381�
 `server/mesophon.rs:10428–10433`, `web/mesophon/transcript.js:371`). A fix needs an order that
 survives closure, for example a raise sequence the daemon keeps on each hand.
 ## `X dismiss` on the hand's own head, and the row goes at once (T-1962, 2026-12-20)
+
 ## `X` is a decided proposal's alone, on its head, and its row goes at once (T-1962, 2026-12-20)
 
 The person: "it should be advertised on the hand itself (X to dismiss on the right side of the
 'raised a hand' title) … X dismisses it immediately and removes it from the hands list, moves to
 the next hand / agent if none remains". Asked whether `X` should also reach asks with a live
 agent, they chose "X only on approved proposals, nowhere else", noting "Plain hands have
-'got it', no need for dismissal".
+'got it', no need for dismissal". The cold review (T-1493) read "nowhere else" as covering the
+opened sheet too, and a fix round took `X` out of every sheet.
 
 **What changed.**
-- **The page's `X` acts on a decided proposal only.** That means one `dismissible_proposal`
-  marks: approved and delivered, or approved, rejected or undone and left undelivered by a
-  crown that is gone. `LOWER_HAND`, the page's `X` → `lower_selected_hand`, and the plain
-  head's `X lower` are gone. `DISMISS_PROPOSAL` and `DISMISS_APPLIED` are the only `X` the
-  page offers.
-- **On the hand's head.** A decided proposal's head reads `u undo settings ∙ X dismiss` (or
-  `X dismiss` alone) at its right, via `answers::lit_head` and `App::x_dismisses`. Where the
-  row is too narrow, the key alone stays.
+- **`X` acts on a decided proposal only**, on the page and in any sheet. A decided proposal is
+  one `dismissible_proposal` marks: approved and delivered, or approved, rejected or undone and
+  left undelivered by a crown that is gone. Gone: `LOWER_HAND`, the page's `X` →
+  `lower_selected_hand`, the plain head's `X lower`, the sheet's `X` → Lower (it predates
+  T-1962), and the `X` badge on "Lower the hand" rows. `DISMISS_PROPOSAL` and
+  `DISMISS_APPLIED` are the only `X` the page offers.
+- **On the hand's head.** A decided proposal's head reads `u undo settings ∙ X dismiss` at its
+  right, via `answers::lit_head` and `App::x_dismisses`. The key's room is held before the
+  step's words are fitted. Where room runs short, the undo words go first, then the step's
+  words are cut with `~`, so the key always shows where the footer offers it (60×20 included).
 - **The row goes at once.** An accepted `dismiss_proposal` calls `App::drop_hand_row`. It takes
-  the row off `App::visit` and keeps its id in `visit_dropped` until the visit ends, so the
-  snapshot still showing the hand open cannot put it back. The cursor goes to the hand that
-  took its place, or to the one above if it was the last row. With no hand left, it goes to
-  the asker's session, else `rail_home`. `RailBefore` carries the row's `RailKey`, so a hand
-  row that changed identity under an unchanged index counts as a move in `rail_after`.
-- **Every other hand is lowered from its sheet**, so the desk offers what the hand rule allows
-  and no less. The full probe passes against the unchanged `hand_rule_asks.tsv`, all
-  175,520 cells. Four gaps the page's `X` used to cover were closed:
+  the row off `App::visit` and keeps its id in `visit_dropped` until the visit ends, so a
+  snapshot that still shows the hand open cannot put it back. The cursor goes to the next row
+  whose hand is still up, else the nearest such row above, else the asker's session, else
+  `rail_home`. A row closed elsewhere stays faded for reading but never takes the cursor.
+  `RailBefore` carries the row's `RailKey`, so when the next hand takes the same index,
+  `rail_after` still counts it as a move: the landed raise is revealed and a link pick is
+  let go.
+- **Every other hand is lowered from its sheet's "Lower the hand" row**, with Enter on the
+  row. The desk therefore offers what the hand rule allows and no less. The full probe passes
+  against the unchanged `hand_rule_asks.tsv`, all 175,520 cells. Four gaps the page's `X` used
+  to cover were closed:
   1. A hand that takes no answer but may be lowered now opens its sheet. `opens_in_place`
      admits `can_lower_hand`, and the footer says `enter lower hand` (`LOWER_ASK`).
   2. The recovery sheets (Resend, Cancel the undelivered answer) and a stale hand's sheet
      list "Lower the hand" where the rule allows it.
-  3. A question, or words held as unsafe, whose asker is gone opens on rows `Reply…` and
-     `Lower the hand` instead of the field (`field_first`). Esc from the field goes back to
+  3. A question, or words held as unsafe, whose asker is gone opens on two rows, `Reply…` and
+     `Lower the hand`, instead of the field (`field_first`). Esc from the field goes back to
      those rows (`writing_step_reply` covers it).
-  4. A live proposal whose crown is gone takes `X` inside its review sheet. The footer says
-     `X lower hand`, from the new core `Ctx::change_lowers` binding.
+  4. A live proposal whose crown is gone ends its review sheet on a Lower row
+     (`change_sheet::Item::Lower`, kept current in `change_replan`). The footer says
+     `enter lower` there.
 
-  Inside an opened sheet, the "Lower the hand" row keeps its `X` key, as before.
+**Refuted.** First built as `X` dismissing every lowerable hand. The person narrowed it.
+- A review-sheet `X lower hand` binding (`Ctx::change_lowers`) for a stranded proposal was
+  added and then removed in the fix round: it was an `X` outside approved proposals.
+- Opening a stranded unsafe-input ask on its choices instead of its field changed the answer
+  acts. It removed the field for an empty decision or a question, and turned a notice's into
+  `Got it`. The `Reply…` row keeps the acts exactly.
 
-**Refuted.** First built as `X` dismissing every lowerable hand (an earlier commit on this
-branch). The person narrowed it. Opening a stranded unsafe-input ask on its choices instead of
-its field narrowed the answer acts (no field for an empty decision or a question) and widened a
-notice's into `Got it`. The `Reply…` row keeps the acts exactly.
-
-**Not changed:** core's hand rule and the daemon. A typed ask with a live asker is still
-answered, not lowered.
+**Not changed:** core's hand rule, the daemon and the phone. A typed ask with a live asker is
+still answered, not lowered.
 
 **Tests.**
-- The two invariant scripts now assert that the page's `X` lowers no hand and that no frame
-  offers it: `x_on_the_page_lowers_no_hand` and `x_in_a_long_conversation_lowers_no_hand`.
-- `a_plain_hands_heading_offers_no_x_at_both_sizes` replaces the inline-hint test.
-  `dismiss_a_partial_apply_and_reopen_on_the_neighbor` pins the row going and the cursor
-  landing on the neighbour.
-- The T-1479 tests that lowered by the page's `X` now lower from the sheet
-  (`lower_from_sheet`: Enter, then `X`). The faded row kept for the visit is unchanged for
-  those.
-- The tests about a row lowered elsewhere use the test helper `App::lower_elsewhere`.
-- The stranded-ask tests check the sheet's "Lower the hand" row.
-- Goldens changed: the words in 10 frames, and `answer_asker_unavailable_120x30` (its new
-  row). Each was inspected.
+- The invariant scripts assert that the page's `X` lowers no hand and that no frame offers
+  `X dismiss` or `X lower`: `x_on_the_page_lowers_no_hand` and
+  `x_in_a_long_conversation_lowers_no_hand`. The negatives elsewhere use `offers_x` for both
+  strings. The old check for "X dismiss hand" matched nothing anything draws.
+- `a_cleared_proposal_can_be_asked_again_and_a_lost_one_lowered`: `X` in the stranded review
+  sheet writes nothing, and Enter on its Lower row lowers it.
+- `unavailable_asker_lower_from_the_row_and_the_refused_sheet`: the same for stranded
+  decisions, questions, steps and notices, with no `X` badge. The words-alone test adds the
+  sheet and full screen.
+- `dismiss_a_partial_apply_and_reopen_on_the_neighbor` asserts, before any new board, that
+  the neighbour is selected, its raise revealed and the pick let go. Without the identity
+  check in `rail_after`, it fails.
+- `a_dismissal_skips_a_faded_neighbor` covers the cursor rule, and
+  `a_narrow_head_keeps_its_dismiss_key` covers 60×20. Each fails without its fix.
+- T-1479 tests lower through `lower_from_sheet`: Enter, arrows to the row, Enter.
+- Goldens: 10 frames lost the old page hint, `answer_asker_unavailable_120x30` gained its Lower
+  row, and three sheet frames lost the row's `X` badge. Each was inspected.

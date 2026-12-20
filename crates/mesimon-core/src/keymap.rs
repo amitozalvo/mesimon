@@ -1816,9 +1816,6 @@ pub struct Ctx {
     /// `show` or `hide` a long `CROWN.md` diff, `edit note`, `approve`,
     /// `reject`; empty on a row where it does nothing.
     pub change_enter: &'static str,
-    /// The open proposal is one its crown left: `X` lowers it from here,
-    /// the page's own `X` being a decided proposal's (T-1962).
-    pub change_lowers: bool,
     /// The terminal spells Shift+Enter itself (the kitty tier, or
     /// Terminal.app's Escape + Return): elsewhere the hints name Alt+Enter,
     /// whose Escape + Return is the same atom (T-1633).
@@ -8805,17 +8802,6 @@ static CHANGE: &[Binding] = &[
         group: Group::Ticket,
         mutates: true,
         prio: 20,
-    },
-    Binding {
-        keys: &[Key::Char('X')],
-        verb: Verb::Act,
-        show: "X",
-        hint: |_| "lower hand",
-        avail: |c| c.change_lowers,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: true,
-        prio: 22,
     },
     Binding {
         keys: &[Key::Char('n')],
