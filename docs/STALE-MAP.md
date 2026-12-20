@@ -67346,7 +67346,7 @@ install itself is `release.rs`'s, with its existing tests. No e2e downloads a re
   outside it). While Settings is open the outcome is a row of its own (`#terminal-said`), not a toast.
 - N2: beside a file at the path that differs from the build that runs, the offer is neither shown
   nor taken ("a new mesimon is already on your computer ∙ Restart runs it"): the offer was weighed
-  against the running build. N4: a live answer without `host_update` clears the row. N6: an
+  against the running build; the page draws no Install row beside `rebuilt` either. N4: a live answer without `host_update` clears the row. N6: an
   unanswered press says "No answer from your terminal yet", never that nothing restarted. N5:
   `Restart.releases` lets a test give the release check (tag mismatch, brew, the install road).
 - N1: the e2e reconnects the phone to the successor with its first welcome's pin and reads its

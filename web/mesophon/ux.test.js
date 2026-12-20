@@ -3959,7 +3959,7 @@ async function restartFlow(browser, engineName, size, viewport) {
     const row = page.locator("#terminal-restart");
     await row.scrollIntoViewIfNeeded();
     assert.match(await row.textContent(), /A new mesimon is on your computer.*Running 0\.1\.0-beta\.31.*Restart/);
-    assert.match(await page.locator("#terminal-release").textContent(), /v0\.1\.0-beta\.32 is out.*Install/);
+    assert.equal(await page.locator("#terminal-release").count(), 0, "no install beside a newer file");
     await page.mouse.move(0, 0);
     await shot("restart-offered");
     // The first press asks; Keep takes it back; nothing is sent.

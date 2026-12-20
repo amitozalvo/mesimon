@@ -306,7 +306,9 @@ function Terminal({ store }) {
         : host.failed && html`<small>${`Not restarted: ${host.failed}`}</small>`}</span>
       <span class="set-value">${host.build}</span></div>`);
   // A newer release, published: installed from here unless brew owns it.
-  if (host.release) {
+  // Never beside a newer file at the path, which is run first (N2): the
+  // offer was weighed against the build that runs.
+  if (host.release && !host.rebuilt) {
     if (host.brew || !host.restartable)
       rows.push(html`<div id="terminal-release" class="set-row">${icon("download")}
         <span class="set-label">${`${host.release} is out`}<small>${host.brew
