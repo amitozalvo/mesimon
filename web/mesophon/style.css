@@ -4210,6 +4210,9 @@ select {
 .tint-7 { --tint: var(--tag-7); }
 .tint-8 { --tint: var(--tag-8); }
 .tint-9 { --tint: var(--tag-9); }
+/* The board's no-colour step (T-1184, sent as 10): the ramp's second ink, so
+   a picked one in the tag sheet reads as --bg on --ink2, never on --s3 (T-1987). */
+.tint-10 { --tint: var(--ink2); }
 .tag-dot {
   width: 8px;
   height: 8px;
@@ -5321,8 +5324,10 @@ button.sent-bubble:hover {
 .headline-step {
   font-size: 0.71875rem;
 }
-/* A tag in a list is its tint's square and its name, small (T-1208): the
-   filled chip stays on the ticket page's line. */
+/* A tag in a list is its tint's square and its name, small (T-1208), the
+   name in its tint on a card (T-1987): every tint clears AA on --s1 in all
+   fifteen themes, and on --s2 it does not (3.85:1 in Nord). So a hovered or
+   selected card (the overrides below) and a Sent bubble keep their own ink. */
 #tickets .tag,
 .sent-meta .tag {
   height: auto;
@@ -5332,6 +5337,8 @@ button.sent-bubble:hover {
   color: var(--ink3);
   font-size: 0.625rem;
 }
+#tickets .tag { color: var(--tint, var(--ink3)); }
+#tickets .sent-meta .tag { color: var(--ink3); }
 #tickets .tag::before,
 .sent-meta .tag::before {
   content: "";
@@ -5730,7 +5737,7 @@ button.sent-bubble:hover {
   gap: 4px;
   padding: 0;
   background: none;
-  color: var(--ink3);
+  color: var(--tint, var(--ink3));
   font-size: 0.625rem;
 }
 .ticket-line .tag::before {
@@ -7775,6 +7782,12 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   #shell[data-mode="agents"] #tickets .ticket-meta > * { white-space: nowrap; }
   #shell[data-mode="agents"] #tickets .ticket-key,
   #shell[data-mode="agents"] #tickets .tag { color: inherit; font-size: inherit; letter-spacing: inherit; }
+  /* A tag is named in its tint (T-1987), a selected card's too: here it
+     keeps the card's --s1, where every tint clears AA. Hovered, it is --s2. */
+  #shell[data-mode="agents"] #tickets .ticket-meta .tag,
+  #shell[data-mode="agents"] #tickets :is(.ticket.card[aria-pressed="true"]:not(:hover), .need:has(.need-open[aria-pressed="true"]):not(:has(.need-open:hover))) .ticket-meta .tag {
+    color: var(--tint, var(--ink3));
+  }
   #shell[data-mode="agents"] #tickets .tag::before { content: none; }
   #shell[data-mode="agents"] #tickets .need.stopped .need-actions .btn { flex: 0 0 auto; }
   #shell[data-mode="agents"] #tickets :is(.ticket.card:hover, .need:has(.need-open:hover)) :is(.ticket-meta, .tag, .card-kind, .card-corner) {
@@ -8008,7 +8021,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .phone-heading .tag {
     height: auto;
     background: none;
-    color: var(--ink2);
+    color: var(--tint, var(--ink2));
     padding: 4px 0;
     white-space: normal;
     overflow-wrap: anywhere;
@@ -8059,6 +8072,13 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .detail-row > span:last-child { text-align: end; font-size: 0.9375rem; }
   .detail-row > :last-child, .detail-actions .icon { color: var(--ink2); }
   .detail-row .detail-shin { margin-inline-end: 8px; vertical-align: middle; }
+  /* Details names each tag in its tint, as the lists do (T-1987). */
+  .detail-tags { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 10px; max-width: 100%; }
+  .detail-tags .tag {
+    height: auto; min-width: 0; padding: 0; background: none;
+    color: var(--tint, var(--ink2)); font-size: 0.75rem; line-height: 1.35;
+    white-space: normal; overflow-wrap: anywhere;
+  }
   summary.detail-row, button.detail-row { cursor: pointer; }
   summary.detail-row::-webkit-details-marker { display: none; }
   :is(summary, button).detail-row:active { opacity: 0.55; }

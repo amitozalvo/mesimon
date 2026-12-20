@@ -2923,6 +2923,38 @@ async function detailsFlow(browser, engineName, size, viewport) {
       assert.equal(contrast.count, 15);
       assert.deepEqual(contrast.failures, []);
       console.log(engineName, "phone ticket minimum contrast", contrast.min.toFixed(2));
+      // A tag with no colour (the board's step 10, T-1184), picked in the
+      // sheet, reads as --bg on --ink2 (T-1987): it was --bg on --s3, 1.37:1.
+      await page.evaluate(() => { fixture.tickets[0].tags.push({ group: 3, name: "RELAY", tint: 10 }); fixture.update(); });
+      await page.locator('#details .detail-tags .tag.tint-10').waitFor();
+      // Tags is still expanded from the sweep above.
+      const pick = page.locator('#details .tag-chip.tint-10[aria-pressed="true"]');
+      await pick.waitFor();
+      const noColour = await page.evaluate(async () => {
+        const { THEMES } = await import("./themes.js");
+        const root = document.documentElement;
+        const old = root.dataset.theme;
+        const light = (rgb) => rgb.match(/[\d.]+/g).slice(0, 3).reduce((n, v, i) => {
+          const c = v / 255;
+          return n + [0.2126, 0.7152, 0.0722][i] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        }, 0);
+        const ratio = (x, y) => (Math.max(light(x), light(y)) + 0.05) / (Math.min(light(x), light(y)) + 0.05);
+        const chip = document.querySelector('#details .tag-chip.tint-10[aria-pressed="true"]');
+        const name = document.querySelector("#details .detail-tags .tag.tint-10");
+        const out = [];
+        for (const { id } of THEMES) {
+          root.dataset.theme = id;
+          let ground = "rgba(0, 0, 0, 0)";
+          for (let p = name; p && ground === "rgba(0, 0, 0, 0)"; p = p.parentElement) ground = getComputedStyle(p).backgroundColor;
+          out.push([id, ratio(getComputedStyle(chip).color, getComputedStyle(chip, "::before").backgroundColor), ratio(getComputedStyle(name).color, ground)]);
+        }
+        root.dataset.theme = old;
+        return out;
+      });
+      assert.equal(noColour.length, 15);
+      assert.deepEqual(noColour.filter(([, chip, name]) => chip < 4.5 || name < 4.5), [], "a picked no-colour tag reads at AA in every theme");
+      await page.evaluate(() => { fixture.tickets[0].tags = fixture.tickets[0].tags.filter((t) => t.name !== "RELAY"); fixture.update(); });
+      await page.locator('#details .detail-tags .tag.tint-10').waitFor({ state: "detached" });
       for (const name of ["Column", "Tags", "Workspace"]) await expand(name);
       // Long, unbroken names used to widen the card sheet's grid.
       await page.evaluate(() => {
@@ -10596,7 +10628,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       "headline headline-step",
       "ticket-meta",
       "ticket-key",
-      "tag",
+      "tag tint-0",
     ];
     const BOARD_CARD_ANATOMY = [
       "ticket card",
@@ -10614,10 +10646,28 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
       "headline",
       "headline headline-step",
     ];
+    // A card's tag name is in its tint on the card's own --s1 (T-1987), and
+    // in the surface's ink where a selected or hovered card turns to --s2,
+    // on which a raw tint can fall under AA.
+    const tagInk = () =>
+      page.locator('#tickets .ticket[data-id="ticket-0"]').evaluate((card) => {
+        const hex = (name) => {
+          const [r, g, b] = getComputedStyle(document.documentElement).getPropertyValue(name).trim().slice(1).match(/../g).map((c) => parseInt(c, 16));
+          return `rgb(${r}, ${g}, ${b})`;
+        };
+        return { onS1: getComputedStyle(card).backgroundColor === hex("--s1"), ink: getComputedStyle(card.querySelector(".tag")).color, tint: hex("--tag-0") };
+      });
+    const assertTagInk = async (where) => {
+      const { onS1, ink, tint } = await tagInk();
+      if (onS1) assert.equal(ink, tint, `${where}: the tag is named in its tint`);
+      else assert.notEqual(ink, tint, `${where}: a card off --s1 names its tag in the surface's ink`);
+    };
     const inNow = await anatomy();
+    await assertTagInk("Inbox");
     await mode("board");
     if (size === "phone") await page.locator('.column-tab[data-column="IN PROGRESS"]').click();
     const onBoard = await anatomy();
+    await assertTagInk("Board");
     if (size === "phone") {
       assert.deepEqual(inNow, PHONE_INBOX_ANATOMY);
       assert.deepEqual(onBoard, BOARD_CARD_ANATOMY);
@@ -10767,12 +10817,13 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
     assert(!(await page.locator("#selection").textContent()).endsWith("T-0"), "the key left the heading");
     assert.deepEqual(await page.locator(size === "phone" ? "#detail .phone-meta .chip-column" : "#detail .chips .chip").allTextContents(), ["IN PROGRESS"]);
     assert.equal(await page.locator("#detail .agent-line").count(), 0, "a seated agent needs no line");
-    const [tagGround, tint] = await page.locator("#detail .chips .tag.tint-0").evaluate((n) => {
+    const [tagGround, tint, tagName] = await page.locator("#detail .chips .tag.tint-0").evaluate((n) => {
       const hex = getComputedStyle(document.documentElement).getPropertyValue("--tag-0").trim().slice(1);
       const [r, g, b] = hex.match(/../g).map((c) => parseInt(c, 16));
-      return [getComputedStyle(n, "::before").backgroundColor, `rgb(${r}, ${g}, ${b})`];
+      return [getComputedStyle(n, "::before").backgroundColor, `rgb(${r}, ${g}, ${b})`, getComputedStyle(n).color];
     });
     assert.equal(tagGround, tint);
+    assert.equal(tagName, tint, "the ticket line names its tag in its tint (T-1987)");
     if (size === "phone") {
       await page.locator("#line-open").click();
       await page.waitForTimeout(510);

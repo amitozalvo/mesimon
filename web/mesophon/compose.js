@@ -498,7 +498,7 @@ function CardBody({ store, ticket, pre = "card", phone, facts, shin, saved }) {
       ${store.canEdit("rename") && html`<button id="details-rename" type="button" class="detail-row" disabled=${saved || !!store.renaming || store.editWaiting(ticket, "rename")}
         onClick=${() => store.startRename()}>Rename<${Icon} name="chevronRight" size=${18} /></button>`}
       ${row("Column", ticket.column, store.canEdit("move") && columns)}
-      ${row("Tags", ticket.tags?.map(t => t.name).join(", ") || "none", store.canEdit("tag") && (board.allowedTags.length || ticket.tags?.length) && tags)}
+      ${row("Tags", ticket.tags?.length ? html`<span class="detail-tags">${ticket.tags.map((t, i) => html`${i > 0 && html`<span class="sr-only">, </span>`}<span class=${`tag tint-${t.tint}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>` : "none", store.canEdit("tag") && (board.allowedTags.length || ticket.tags?.length) && tags)}
       ${ws && row("Workspace", ws.kind, store.canEdit("workspace") && workspace)}
       ${ws?.branch && row("Branch", [ws.branch, worktreeWords(ws)].filter(Boolean).join(" · "))}
       ${computer && row("Computer", computer)}

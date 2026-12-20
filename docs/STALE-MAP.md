@@ -67126,3 +67126,24 @@ has no such move coming.
 The hold still clears with `t`. A merged branch still says
 `next commits ∙ held` even with the train off (T-1577). Mesophon draws
 neither row.
+## Phone tags in coloured text (T-1987, 2026-12-20)
+
+The person picked version C from the proposal ("C colored text"): a tag's name is drawn in its
+board tint, with no fill, on the Inbox (the meta line, which now carries `tint-N`), the Board
+(the 6px square and first-tag edge stay), Details (`.detail-tags`, one span per tag instead of a
+joined string) and the ticket line where tags already show (the read-only opened heading on the
+phone, the line on wide layouts). No header row was added.
+
+A raw tint clears AA only on a card's `--s1`: across all fifteen themes the worst is 5.13:1
+(Nord, tint 5). On `--s2` it does not (3.85:1 Nord on the proposal's measure), so wherever a
+surface turns `--s2` the tag keeps that surface's own ink: a hovered card, a selected card on a
+wide layout or the Board, and every Sent bubble. A selected Inbox card on the phone stays `--s1`
+and keeps its tint. No `color-mix()` is used, so no fallback is needed; a tag without a tint class
+falls back to `--ink3`. The no-colour step now has a rule, `.tint-10 { --tint: var(--ink2); }`,
+so a picked uncoloured chip in the tag sheet reads `--bg` on `--ink2` (it was `--bg` on `--s3`,
+1.14 to 1.73:1; now at least 4.91:1, Latte).
+
+Refuted: B (muted tinted chips) was the proposal's pick and is not built; the person chose C. A
+per-theme fallback, keeping the tint on `--s2` in the five themes where it passes, was refused
+as fifteen theme rules for a hover state. The Sent meta line's own ink, `--ink3` on `--s2`, is
+4.22:1 in Mocha; that predates this change and is left as it was.

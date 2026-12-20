@@ -132,8 +132,8 @@ export function worktreeWords(ws) {
   return [words, ws.detail].filter(Boolean).join(" · ");
 }
 
-// The ticket's tags as the TUI paints them (T-506): the name on a ground of
-// its tint, in the page's ground ink.
+// The ticket's tags, each carrying its tint (T-506): the stylesheet paints
+// it per surface, the name in its tint in a list (T-1987).
 export function Tags({ ticket }) {
   const tags = ticket.tags || [];
   if (!tags.length) return null;
@@ -277,7 +277,7 @@ const tintOf = (ticket) => ticket.tags?.[0]?.tint;
 function InboxMeta({ store, ticket, board, column, archived, cls = "" }) {
   const tags = ticket.tags || [];
   const showCrown = !ticket.crown && crownTouch(board, ticket);
-  return html`<span class=${`ticket-meta${cls ? ` ${cls}` : ""}`}><span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} />${(column || archived) && html`<span aria-hidden="true">·</span><span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}</span>`}${showCrown && html`<span aria-hidden="true">·</span><${CrownWord} board=${board} ticket=${ticket} />`}${tags.map((t) => html`<span aria-hidden="true">·</span><span class="tag" key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>`;
+  return html`<span class=${`ticket-meta${cls ? ` ${cls}` : ""}`}><span class="ticket-key">${ticket.key}</span><${FromHere} store=${store} ticket=${ticket} />${(column || archived) && html`<span aria-hidden="true">·</span><span class=${archived ? "archived-word" : undefined} data-part="column">${archived ? "Archived" : ticket.column}</span>`}${showCrown && html`<span aria-hidden="true">·</span><${CrownWord} board=${board} ticket=${ticket} />`}${tags.map((t) => html`<span aria-hidden="true">·</span><span class=${`tag tint-${t.tint}`} key=${`${t.group}:${t.name}`}>${t.name}</span>`)}</span>`;
 }
 
 function Face({ store, ticket, board, column, archived, inbox = false, showMeta = true, sub = false }) {
