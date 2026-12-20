@@ -2536,7 +2536,8 @@ pub fn run(paths: Paths) -> Result<()> {
     let _ = std::fs::remove_file(d.paths.orch_sock());
     let _ = std::fs::remove_file(d.paths.hook_sock());
     let took = d.stop_started.map_or(0, |t| t.elapsed().as_millis());
-    let respawn = d.host_restart.respawn.then(|| d.paths.repo_root.clone());
+    let respawn =
+        d.host_restart.respawn.then(|| (d.paths.repo_root.clone(), d.paths.state_dir.clone()));
     if respawn.is_some() {
         d.journal.line(&format!("stopped to restart ∙ shutdown took {took} ms"));
     } else {
@@ -2544,10 +2545,10 @@ pub fn run(paths: Paths) -> Result<()> {
     }
     // The successor (T-1994) starts once nothing of this daemon holds the
     // lock or a socket, or it would lose the flock and exit at once.
-    if let Some(root) = respawn {
+    if let Some((root, state)) = respawn {
         drop(d);
         drop(lock);
-        crate::hostupdate::respawn(&root);
+        crate::hostupdate::respawn(&root, &state);
     }
     cost_flush
 }

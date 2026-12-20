@@ -29,7 +29,7 @@ pub struct Offer {
 }
 
 /// The board's release check, as the `mesimon` binary hands it in.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 pub struct Releases {
     /// The offer now, read from the machine's shared stamp: no request.
     pub offer: fn() -> Option<Offer>,
@@ -71,6 +71,8 @@ pub(crate) struct Restart {
     pub(crate) failed: Option<String>,
     /// The offer as last read, and when.
     offer: std::cell::RefCell<Option<(Instant, Option<Offer>)>>,
+    /// The release check this daemon reads: the one handed in, or a test's.
+    pub(crate) releases: Option<Releases>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,9 +91,13 @@ impl Stage {
 }
 
 impl Restart {
+    pub(crate) fn releases(&self) -> Option<Releases> {
+        self.releases.or_else(releases)
+    }
+
     /// The offer, read again once [`OFFER_KEPT`] has passed.
     pub(crate) fn offer(&self) -> Option<Offer> {
-        let releases = releases()?;
+        let releases = self.releases()?;
         let mut kept = self.offer.borrow_mut();
         if let Some((_, offer)) = kept.as_ref().filter(|(at, _)| at.elapsed() < OFFER_KEPT) {
             return offer.clone();
@@ -125,9 +131,11 @@ pub(crate) fn restartable(detached: bool) -> bool {
 /// The worker's whole job: install `release` when one is named, then prove
 /// the file at `exe` runs. From a phone there is no way back from a binary
 /// that will not start, so nothing stops until this says yes.
-pub(crate) fn prepare(exe: &Path, release: Option<&str>) -> Result<(), String> {
-    if let Some(tag) = release {
-        let releases = releases().ok_or("this mesimon installs no release")?;
+pub(crate) fn prepare(
+    exe: &Path,
+    release: Option<(&str, Releases)>,
+) -> Result<(), String> {
+    if let Some((tag, releases)) = release {
         (releases.install)(tag)?;
     }
     runs(exe)
@@ -149,10 +157,31 @@ fn runs(exe: &Path) -> Result<(), String> {
 
 /// The successor: a detached daemon on the same path, started once this one
 /// released its lock and removed its sockets, so it is not a flock loser.
-pub(crate) fn respawn(repo_root: &Path) {
+/// It finds [`PAIRED_MARK`] beside its state and takes the press that asked
+/// for it as the person's use of Remote Control ([`take_paired_mark`]).
+pub(crate) fn respawn(repo_root: &Path, state_dir: &Path) {
+    let _ = std::fs::write(state_dir.join(PAIRED_MARK), "");
     if let Err(e) = crate::spawn_detached(repo_root) {
         eprintln!("mesimon: restart could not start the next daemon: {e:#}");
     }
+}
+
+/// The file a restart asked from a paired device leaves for its successor:
+/// that press was the person using Remote Control, so the successor holds
+/// the machine awake as the daemon it replaces did (T-1994).
+pub(crate) const PAIRED_MARK: &str = "restarted-for-paired";
+
+/// How old a mark may be and still be this restart's: a successor starts
+/// within seconds, and a mark a failed start left must not wake a later one.
+const PAIRED_MARK_FRESH: Duration = Duration::from_secs(120);
+
+/// Whether this daemon is the successor of a restart a paired device asked
+/// for. The mark is taken: read once, whatever its age.
+pub(crate) fn take_paired_mark(state_dir: &Path) -> bool {
+    let path = state_dir.join(PAIRED_MARK);
+    let Ok(meta) = std::fs::metadata(&path) else { return false };
+    let _ = std::fs::remove_file(&path);
+    meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age < PAIRED_MARK_FRESH)
 }
 
 #[cfg(test)]
@@ -172,9 +201,26 @@ mod tests {
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         assert_eq!(prepare(&ok, None), Ok(()));
+        let refused = Releases { offer: || None, install: |_| Err("refused".into()) };
+        assert_eq!(prepare(&ok, Some(("v1", refused))), Err("refused".into()));
         assert_eq!(prepare(&bad, None), Err("the new mesimon would not start".into()));
         assert!(prepare(&dir.join("gone"), None).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_fresh_mark_makes_a_successor_of_a_paired_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!take_paired_mark(dir.path()), "an ordinary start");
+        std::fs::write(dir.path().join(PAIRED_MARK), "").unwrap();
+        assert!(take_paired_mark(dir.path()));
+        assert!(!take_paired_mark(dir.path()), "taken once");
+        let stale = dir.path().join(PAIRED_MARK);
+        std::fs::write(&stale, "").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(600);
+        std::fs::File::options().write(true).open(&stale).unwrap().set_modified(old).unwrap();
+        assert!(!take_paired_mark(dir.path()), "a mark a failed start left");
+        assert!(!stale.exists(), "and it is gone");
     }
 
     #[test]

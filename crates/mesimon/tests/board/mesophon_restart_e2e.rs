@@ -1,14 +1,20 @@
 //! The board's `U` from the person's paired phone (T-1994): the phone reads
 //! the computer's own mesimon on its board, asks a restart, and the daemon
 //! mesimon started stops and leaves a successor on the same binary, through
-//! the real `mesimon daemon` processes and the relay.
+//! the real `mesimon daemon` processes and the relay. The phone reaches the
+//! successor again with no new pairing.
+//!
+//! The successor is detached, no child of the fixture's: `StopAt` stops it
+//! when the test ends, and a run killed before then leaves it to the test
+//! guard, which adopts a daemon serving the fixture's repo by its socket and
+//! its exact `daemon --repo` argv (`ci/test_guard.py`, `roots`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::mesophon_multihost_e2e::{enable, Phone};
+use super::mesophon_multihost_e2e::{control, enable, Phone};
 use super::team_rig::*;
 use crate::common::*;
 use mesimon_core::command::{Command, Response, PROTOCOL_VERSION};
-use mesimon_core::mesophon::{self as api, Reply};
+use mesimon_core::mesophon::{self as api, PeerHost, Reply};
 use std::path::{Path, PathBuf};
 
 /// The pid serving `sock`, asked on a connection of its own.
@@ -82,4 +88,30 @@ fn a_phone_restarts_the_board_onto_its_binary_e2e() {
     assert!(log.contains("restarting, as a paired device asked"), "{log}");
     assert!(log.contains("stopped to restart"), "{log}");
     assert!(log.contains(&format!("started pid {}", after.unwrap())), "{log}");
+
+    // The phone reaches the successor with the pin its first welcome gave:
+    // no second code, a new incarnation, and the build it runs.
+    let pin = PeerHost {
+        device: link.host.id().to_hex(),
+        display_name: "Studio".into(),
+        online: true,
+        tickets: Vec::new(),
+        control_board: Some(link.welcome_board.to_hex()),
+        host_sign: Some(mesimon_team::hex::encode(&link.host.sign)),
+        host_kex: Some(mesimon_team::hex::encode(&link.host.kex)),
+        grant: Some(link.welcome_grant.to_hex()),
+        relay: None,
+    };
+    let board = link.welcome_board.to_hex();
+    wait_until(LONG, "the successor is on the relay again", || {
+        control(&rig)[&board]["online"] == serde_json::Value::Bool(true)
+    });
+    let mut again = phone.connect(rig.relay.http_port, &pin);
+    assert_ne!(again.incarnation, link.incarnation, "the successor answers, not the old daemon");
+    let Reply::Board { host_update, .. } = again.call(&phone.keys, api::Request::Snapshot) else {
+        panic!("a board from the successor")
+    };
+    let host = host_update.expect("the successor reads its own mesimon to the phone");
+    assert_eq!(host.build, env!("CARGO_PKG_VERSION"));
+    assert!(host.restartable && host.stage.is_none() && host.failed.is_none(), "{host:?}");
 }

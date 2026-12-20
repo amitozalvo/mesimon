@@ -1010,6 +1010,16 @@ impl Daemon {
         }
         self.control_seat_restore_after_start();
         self.team_seat_read();
+        self.control_take_restart_mark();
+    }
+    /// The successor of a restart a paired device asked for (T-1994): that
+    /// press was the person's use of Remote Control, and the keep-awake hold
+    /// the stop let go is this daemon's to take back.
+    pub(super) fn control_take_restart_mark(&mut self) {
+        if crate::hostupdate::take_paired_mark(&self.paths.state_dir) {
+            let paired = self.control.stored.as_ref().is_some_and(|s| !s.grants.is_empty());
+            self.control.remote_awake_policy.on_interactive(Instant::now(), paired);
+        }
     }
     /// Record that a retirement may be owed for a board not known here
     /// (T-1679): durable before anything that could forget it.
@@ -6365,15 +6375,26 @@ impl Daemon {
         let Some(exe) = self.own_exe.clone() else {
             return reject("this mesimon cannot find its own file");
         };
+        let mut release = None;
         if let Some(tag) = &install {
             match self.host_restart.offer() {
                 Some(o) if o.brew => {
                     return reject("Homebrew installed this mesimon ∙ brew upgrade mesimon installs it");
                 }
+                // The offer was weighed against the build that runs, never
+                // the file at its path, which may be newer still: that file
+                // is run first, and its own offer weighed then.
+                Some(_) if self.host_rebuilt() => {
+                    return reject("a new mesimon is already on your computer ∙ Restart runs it, nothing installed");
+                }
                 Some(o) if o.tag == *tag => {}
                 Some(o) => return reject(&format!("the offer is now {} ∙ nothing installed", o.tag)),
                 None => return reject("the offer changed ∙ nothing installed"),
             }
+            let Some(releases) = self.host_restart.releases() else {
+                return reject("the offer changed ∙ nothing installed");
+            };
+            release = Some((tag.clone(), releases));
         }
         use crate::hostupdate::Stage;
         self.host_restart.failed = None;
@@ -6386,7 +6407,8 @@ impl Daemon {
         self.feed.board(by.actor(), "mesophon_restart", None);
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let outcome = crate::hostupdate::prepare(&exe, install.as_deref());
+            let release = release.as_ref().map(|(tag, r)| (tag.as_str(), *r));
+            let outcome = crate::hostupdate::prepare(&exe, release);
             let _ = tx.send(Msg::HostRestartReady(outcome));
         });
         self.broadcast();
@@ -6430,13 +6452,21 @@ impl Daemon {
     /// This computer's own mesimon as a paired browser's Settings shows it
     /// (T-1994): the stamp `list_board`'s `daemon` compares (T-941), the
     /// release the board's check last heard, and a restart under way.
-    fn control_host_update(&self) -> api::HostUpdate {
+    /// The file at this daemon's path is not the one it runs (T-941's stamp).
+    fn host_rebuilt(&self) -> bool {
         let now = self.own_exe.as_deref().and_then(crate::exe_stamp_at);
-        let offer = self.host_restart.offer();
+        mesimon_core::command::BinaryStamp::compare(self.exe_stamp, now)
+            == mesimon_core::command::BinaryStamp::Differs
+    }
+
+    fn control_host_update(&self) -> api::HostUpdate {
+        let rebuilt = self.host_rebuilt();
+        // Beside a newer file the offer is not shown: it was weighed against
+        // the build that runs, and the file is run first (Restart).
+        let offer = self.host_restart.offer().filter(|_| !rebuilt);
         api::HostUpdate {
             build: Self::build(),
-            rebuilt: mesimon_core::command::BinaryStamp::compare(self.exe_stamp, now)
-                == mesimon_core::command::BinaryStamp::Differs,
+            rebuilt,
             brew: offer.as_ref().is_some_and(|o| o.brew),
             release: offer.map(|o| o.tag),
             restartable: crate::hostupdate::restartable(self.detached),
@@ -17791,6 +17821,76 @@ mod restart_tests {
         assert!(!d.host_restart.respawn);
         assert!(d.control_host_update().failed.unwrap().contains("kept running"));
     }
+
+    fn rejected(reply: Reply) -> String {
+        match reply {
+            Reply::Rejected { message } => message,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    /// N2, N5: an install takes the offer and nothing else, never over a
+    /// file at the path newer than the build the offer was weighed against.
+    #[test]
+    fn an_install_takes_only_the_offer_and_never_overwrites_a_newer_file() {
+        use crate::hostupdate::{Offer, Releases};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let phone = Principal::Paired { device: "d".into(), grant: "g".into() };
+        d.detached = true;
+        let exe = script(dir.path(), "mesimon", "echo mesimon 9.9.9");
+        d.own_exe = Some(exe.clone());
+        d.exe_stamp = crate::exe_stamp_at(&exe);
+        d.host_restart.releases = Some(Releases {
+            offer: || Some(Offer { tag: "v0.1.0-beta.40".into(), brew: false }),
+            install: |_| Ok(()),
+        });
+
+        // A tag other than the offer's installs nothing.
+        let message = rejected(d.control_restart(&phone, Some("v0.1.0-beta.39".into())));
+        assert_eq!(message, "the offer is now v0.1.0-beta.40 ∙ nothing installed");
+        assert!(!d.host_restart.busy());
+
+        // A newer file at the path: the offer is not shown, and not taken.
+        std::fs::write(&exe, "#!/bin/sh\necho mesimon 9.9.10, a longer file\n").unwrap();
+        let view = d.control_host_update();
+        assert!(view.rebuilt && view.release.is_none(), "{view:?}");
+        let message = rejected(d.control_restart(&phone, Some("v0.1.0-beta.40".into())));
+        assert!(message.starts_with("a new mesimon is already on your computer"), "{message}");
+        assert!(!d.host_restart.busy());
+
+        // The offer itself, beside the file that runs: installed, then proven.
+        d.exe_stamp = crate::exe_stamp_at(&exe);
+        assert_eq!(d.control_host_update().release.as_deref(), Some("v0.1.0-beta.40"));
+        assert!(matches!(d.control_restart(&phone, Some("v0.1.0-beta.40".into())), Reply::Delivery { .. }));
+        assert_eq!(d.control_host_update().stage.as_deref(), Some("installing"));
+        d.host_restart_ready(ready(&rx));
+        assert!(d.host_restart.due.is_some(), "installed and proven: the stop is due");
+    }
+
+    /// N5: a binary Homebrew installed is never downloaded over; its restart
+    /// onto what brew put there still is the person's.
+    #[test]
+    fn homebrew_installs_are_brews_and_their_restart_is_not() {
+        use crate::hostupdate::{Offer, Releases};
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = super::super::queued_person_push_tests::daemon(dir.path());
+        let phone = Principal::Paired { device: "d".into(), grant: "g".into() };
+        d.detached = true;
+        let exe = script(dir.path(), "mesimon", "echo mesimon 9.9.9");
+        d.own_exe = Some(exe.clone());
+        d.exe_stamp = crate::exe_stamp_at(&exe);
+        d.host_restart.releases = Some(Releases {
+            offer: || Some(Offer { tag: "v0.1.0-beta.40".into(), brew: true }),
+            install: |_| panic!("a brew binary is never downloaded over"),
+        });
+        let view = d.control_host_update();
+        assert!(view.brew && view.release.is_some(), "{view:?}");
+        let message = rejected(d.control_restart(&phone, Some("v0.1.0-beta.40".into())));
+        assert_eq!(message, "Homebrew installed this mesimon ∙ brew upgrade mesimon installs it");
+        assert!(!d.host_restart.busy());
+        assert!(matches!(d.control_restart(&phone, None), Reply::Delivery { .. }));
+    }
 }
 
 /// T-1182: the phone's `crown` is the desk's `^o`, the owner's alone.
@@ -20296,6 +20396,26 @@ mod t1527_remote_awake_tests {
 
     fn cmd(d: &Daemon, id: u64, request: api::Request) -> api::Command {
         api::Command { operation: None, incarnation: d.control.incarnation.to_hex(), id, request }
+    }
+
+    /// T-1994 B2: the successor of a restart a paired device asked for holds
+    /// the machine awake as the daemon it replaced did; an ordinary start, or
+    /// a board with no paired device, holds nothing.
+    #[test]
+    fn the_successor_of_a_paired_restart_takes_the_keep_awake_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _, _) = paired_daemon(dir.path());
+        std::fs::create_dir_all(&d.paths.state_dir).unwrap();
+        d.control_take_restart_mark();
+        assert!(!d.control.remote_awake_policy.is_engaged(Instant::now()), "an ordinary start");
+        std::fs::write(d.paths.state_dir.join(crate::hostupdate::PAIRED_MARK), "").unwrap();
+        d.control_take_restart_mark();
+        assert!(d.control.remote_awake_policy.is_engaged(Instant::now()));
+        d.control.remote_awake_policy.clear();
+        d.control.stored.as_mut().unwrap().grants.clear();
+        std::fs::write(d.paths.state_dir.join(crate::hostupdate::PAIRED_MARK), "").unwrap();
+        d.control_take_restart_mark();
+        assert!(!d.control.remote_awake_policy.is_engaged(Instant::now()), "nobody paired");
     }
 
     /// Blockers #1 & #2: passive Note prefetches and initial reconnect

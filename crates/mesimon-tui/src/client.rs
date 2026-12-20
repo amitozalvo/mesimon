@@ -85,6 +85,10 @@ pub trait Transport {
     fn daemon_upgrade_needed(&self) -> bool {
         false
     }
+    /// The pid of the daemon this connection talks to, from its handshake.
+    fn daemon_pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 pub struct Client {
@@ -421,6 +425,10 @@ impl Transport for Client {
     fn daemon_upgrade_needed(&self) -> bool {
         self.legacy_daemon
     }
+
+    fn daemon_pid(&self) -> Option<u32> {
+        self.conn.as_ref().map(|c| c.daemon.pid).filter(|&p| p != 0 && p != std::process::id())
+    }
 }
 
 impl Client {
@@ -606,22 +614,39 @@ fn lock_held(lock: &Path) -> bool {
 /// The reload (`U`) calls this between `Shutdown` and its exec, because the
 /// fresh client it becomes only tolerates a few seconds of no daemon — and
 /// a shutdown is not bounded by the client's patience.
-pub fn await_daemon_gone(repo_root: &Path) -> bool {
+pub fn await_daemon_gone(repo_root: &Path, old: Option<u32>) -> bool {
     let Ok(paths) = Paths::for_repo(repo_root) else { return true };
-    let sock = paths.orch_sock();
-    let lock = paths.lock_file();
+    await_gone(&paths.orch_sock(), &paths.lock_file(), old, HANDOVER_MAX)
+}
+
+/// Socket unlinked and lock released, or the daemon that was asked to stop
+/// gone (`old`): a restart from the phone (T-1994) leaves a successor that
+/// takes the socket and the lock back within milliseconds, so waiting for
+/// both to be free waited the whole `max` on a board already served.
+fn await_gone(sock: &Path, lock: &Path, old: Option<u32>, max: Duration) -> bool {
     let start = Instant::now();
     loop {
-        if !sock.exists() && !lock_held(&lock) {
+        if !sock.exists() && !lock_held(lock) {
+            return true;
+        }
+        if old.is_some_and(|pid| !alive(pid)) {
             return true;
         }
         // The reload screen says what this is, and counts it when it is
         // slow (T-1102).
-        if start.elapsed() >= HANDOVER_MAX {
+        if start.elapsed() >= max {
             return false;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// `kill(pid, 0)`: a process that exists, ours to signal or not.
+fn alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+    // SAFETY: signal 0 checks for the process and delivers nothing.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 /// `open`, plus the at-most-one build-skew restart.
@@ -926,6 +951,40 @@ impl Conn {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T-1994, walk row 2: a restart from the phone leaves a successor that
+    /// holds the socket and the lock within milliseconds. The reload waits
+    /// for the daemon it saw to be gone, never the whole handover.
+    #[test]
+    fn the_reload_waits_for_the_daemon_it_saw_never_its_successor() {
+        let dir = std::env::temp_dir().join(format!("msmn-gone-{}", ulid::Ulid::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("orch.sock");
+        let lock = dir.join("lock");
+        std::fs::write(&sock, "").unwrap();
+        let held = std::fs::File::create(&lock).unwrap();
+        // SAFETY: an exclusive flock on a descriptor this test owns.
+        assert_eq!(unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) }, 0);
+
+        // The successor holds both; the old daemon exits: the wait ends then.
+        let mut old = std::process::Command::new("sleep").arg("0.2").spawn().unwrap();
+        let pid = old.id();
+        let reaper = std::thread::spawn(move || old.wait());
+        let began = Instant::now();
+        assert!(await_gone(&sock, &lock, Some(pid), Duration::from_secs(20)));
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        reaper.join().unwrap().unwrap();
+
+        // The old daemon still running, socket and lock held: it waits.
+        assert!(!await_gone(&sock, &lock, Some(std::process::id()), Duration::from_millis(200)));
+
+        // Nothing known of the old daemon (`U` on a closed connection): the
+        // socket gone and the lock free end it, as before.
+        drop(held);
+        std::fs::remove_file(&sock).unwrap();
+        assert!(await_gone(&sock, &lock, None, Duration::from_secs(5)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn read_command(reader: &mut BufReader<UnixStream>) -> Command {
         let mut line = String::new();

@@ -3390,6 +3390,9 @@ pub struct App {
     release: crate::release::ReleaseWatch,
     /// U on a ready update: the main loop execs the new binary in place.
     pub pending_reexec: bool,
+    /// A restart from the phone this board did not follow, words being
+    /// typed (T-1994): said once, and `U` reloads it.
+    pub restart_held: bool,
     /// The `d` chord is armed on this ticket: the next `d` deletes it, `D`
     /// deletes and discards the branch, anything else cancels.
     delete_armed: Option<Doomed>,
@@ -3907,6 +3910,7 @@ impl App {
             update_watch: crate::update::UpdateWatch::new(),
             release,
             pending_reexec: false,
+            restart_held: false,
             delete_armed: None,
             duplicate_armed: None,
             tag_armed: None,
@@ -5526,9 +5530,27 @@ impl App {
         // asked from their phone (T-1994): this board follows it onto the
         // same file by its own `U` road, and asks nothing of the daemon, which
         // is already stopping and starts its successor itself.
+        // Words being typed, or a choice open, stay: the board then finds the
+        // successor when it reconnects, and `U` reloads it when the person is
+        // done (B1). Fails safe: a screen not named here holds the board.
+        if !restarting {
+            self.restart_held = false;
+        }
         if restarting && !self.pending_reexec {
-            self.pending_reexec = true;
-            self.status = "restarting on the new mesimon, as your phone asked".into();
+            if self.holds_input() {
+                if !self.restart_held {
+                    self.restart_held = true;
+                    self.status = if self.update_ready() {
+                        "mesimon restarts, as your phone asked ∙ your words stay; U reloads this board"
+                    } else {
+                        "mesimon restarts, as your phone asked ∙ your words stay"
+                    }
+                    .into();
+                }
+            } else {
+                self.pending_reexec = true;
+                self.status = "restarting on the new mesimon, as your phone asked".into();
+            }
         }
         // This board's own changes the snapshot was asked too early to show
         // (T-910, T-911): laid over it, as the daemon will have them, so a
@@ -11959,6 +11981,20 @@ impl App {
     /// query and the in-place fields of the dialogs, which is each barrier
     /// `handle_key_inner` routes before the keymap. Hebrew there is a
     /// title's letters, not a stray key, so the layout pause is not read.
+    /// What a reload would lose (T-1994 B1): a field open, a choice or chord
+    /// under way, or words kept on a ticket page. The keyboard's `U` never
+    /// reaches these; a restart from the phone follows only where it would.
+    pub(crate) fn holds_input(&self) -> bool {
+        let kept = self.page_drafts.values().any(|d| {
+            !d.text.trim().is_empty() || !d.images.is_empty() || d.review.is_some()
+        });
+        kept || self.text_field()
+            || !matches!(
+                self.scope(),
+                Scope::Board | Scope::Ticket | Scope::Diff | Scope::Archived | Scope::Drawer
+            )
+    }
+
     pub(crate) fn text_field(&self) -> bool {
         self.typing()
             || self.sheet_typing()
@@ -27142,6 +27178,36 @@ mod tests {
         assert!(app.pending_reexec);
         assert!(app.status.contains("as your phone asked"), "{}", app.status);
         assert!(!shutdown.get(), "the daemon is already stopping");
+
+        // B1: words being typed stay. The board does not follow; it finds
+        // the successor on reconnect, and `U` is the person's.
+        let mut typing =
+            App::new(Box::new(Stopping(shutdown.clone())), PathBuf::from("/nonexistent"), theme())
+                .unwrap();
+        let mut buffer = EditBuffer::new(mesimon_core::board::TITLE_MAX_BYTES);
+        buffer.paste_lines("half a title");
+        typing.mode = Mode::Input { purpose: InputPurpose::SetMergeBranch, buffer };
+        typing.absorb(Snapshot { restarting: true, ..Snapshot::default() });
+        assert!(!typing.pending_reexec, "a restart from the phone took words being typed");
+        assert!(typing.status.contains("your words stay"), "{}", typing.status);
+        let Mode::Input { buffer, .. } = &typing.mode else { panic!("the field closed") };
+        assert_eq!(buffer.as_str(), "half a title");
+        // Done typing, back on the board: the next restart is followed.
+        typing.mode = Mode::Normal;
+        typing.absorb(Snapshot { restarting: true, ..Snapshot::default() });
+        assert!(typing.pending_reexec);
+
+        // Words kept on a ticket page (`^]`) stay too.
+        let mut kept =
+            App::new(Box::new(Stopping(shutdown.clone())), PathBuf::from("/nonexistent"), theme())
+                .unwrap();
+        kept.page_drafts.insert(
+            ulid::Ulid(7),
+            PageDraft { review: None, text: "a kept ask".into(), images: Vec::new() },
+        );
+        kept.absorb(Snapshot { restarting: true, ..Snapshot::default() });
+        assert!(!kept.pending_reexec);
+        assert!(!shutdown.get(), "and no stop was asked by any of them");
     }
 
     /// The External drawer's resume arms on the same typed reply (T-687):

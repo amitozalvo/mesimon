@@ -22,6 +22,16 @@ class OwnershipTests(unittest.TestCase):
         self.assertFalse(same_process(table[2], (1, "S", "later", "fixture")))
         self.assertFalse(same_process(table[2], (1, "Z", "now", "fixture")))
 
+    def test_process_table_reads_whole_commands_in_any_locale(self):
+        sleeper = subprocess.Popen(["sleep", "20"])
+        try:
+            for locale in ("he_IL.UTF-8", "C"):
+                with patch.dict(os.environ, {"LANG": locale, "LC_ALL": locale}):
+                    self.assertEqual(process_table()[sleeper.pid][3], "sleep 20", locale)
+        finally:
+            sleeper.terminate()
+            sleeper.wait(timeout=3)
+
     def test_process_table_parser(self):
         with patch("test_guard.subprocess.run") as run:
             run.return_value.stdout = "  42  1 S Sat Sep 5 12:00:00 2026 /bin/sleep 60\n"
@@ -107,6 +117,34 @@ class LifecycleTests(unittest.TestCase):
         finally:
             unrelated.terminate()
             unrelated.wait(timeout=3)
+
+    def test_a_replacement_daemon_is_adopted_by_its_repo_argv_before_it_answers(self):
+        import hashlib
+        self.start()
+        repo = (self.root / "repo")
+        repo.mkdir()
+        repo = repo.resolve()
+        key = hashlib.sha256(os.fsencode(str(repo))).hexdigest()[:16]
+        state = self.root / "home" / ".local" / "state" / "mesimon" / key
+        runtime = Path(f"/tmp/mesimon-{os.getuid()}/{key}")
+        self.request(op="register", repo=str(repo), state=str(state), runtime=str(runtime),
+                     sock=str(runtime / "tmux.sock"))
+        sleeper = [sys.executable, "-c", "import time; time.sleep(20)"]
+        # Detached, no child of the guard's, answering on no socket yet.
+        successor = subprocess.Popen(sleeper + ["daemon", "--repo", str(repo)], start_new_session=True)
+        unrelated = subprocess.Popen(sleeper + ["daemon", "--repo", str(repo) + "-elsewhere"],
+                                     start_new_session=True)
+        try:
+            time.sleep(0.2)  # Both exec'd, so their argv is what ps shows.
+            self.guard.stdin.close()  # The runner killed: EOF.
+            self.guard.wait(timeout=15)
+            self.assertIsNotNone(successor.wait(timeout=5), "the successor outlived its fixture")
+            self.assertIsNone(unrelated.poll(), "an unrelated repo's daemon was swept")
+        finally:
+            for p in (successor, unrelated):
+                if p.poll() is None:
+                    p.terminate()
+                    p.wait(timeout=3)
 
     def test_eof_handles_panic_or_killed_runner_without_inherited_pipe(self):
         self.start()

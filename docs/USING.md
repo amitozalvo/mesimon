@@ -92,8 +92,11 @@ page's own version. When a newer binary is on the computer (a rebuild, an instal
 upgrade), its row offers *Restart*; when the board heard of a newer release, a second row offers
 *Install*, which downloads it and checks it as the menu's row does. Each asks once more before it
 sends. Either restarts the board as `U` does: your agents keep running, and a board open on the
-computer reloads by itself. mesimon first checks that the new binary starts, and restarts nothing
-if it does not. A daemon you started by hand with `mesimon daemon` restarts only there.
+computer reloads by itself, unless you are typing in it or have a dialog open: then it keeps your
+words, finds the new daemon, and offers `U`. mesimon first checks that the new binary starts
+(`mesimon --version`), and restarts nothing if it does not. A binary that starts but cannot serve
+the board leaves no daemon running, so the phone cannot reach it until a board opened on the
+computer starts one. A daemon you started by hand with `mesimon daemon` restarts only there.
 
 **Installed with Homebrew?** Then `brew upgrade mesimon` updates it, and mesimon never replaces a
 binary Homebrew installed. The board still says when a newer version is out; its menu row reads

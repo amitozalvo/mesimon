@@ -723,6 +723,7 @@ export class Store {
     this.settingsOpen = open;
     this.settingsPage = "";
     this.restartArmed = undefined;
+    this.restartSaid = undefined;
     this.sheetOpen = false;
     this.boardMenuOpen = false;
     this.emit();
@@ -6164,11 +6165,19 @@ export class Store {
   // The first press asks, the second sends, as forgetting a board does.
   armRestart(kind) {
     this.restartArmed = kind;
+    this.restartSaid = undefined;
     this.emit();
+  }
+  // What became of a restart: in its own row while Settings is open, whose
+  // sheet covers a phone's toast; a toast once it is closed.
+  sayRestart(text, tick) {
+    if (this.settingsOpen) this.restartSaid = text;
+    else this.say(text, tick);
   }
   restartHost(kind) {
     const host = this.board?.hostUpdate;
     this.restartArmed = undefined;
+    this.restartSaid = undefined;
     if (!host || !this.live || this.restartAsked) return this.emit();
     const install = kind === "install" && host.release;
     const body = { op: "restart", ...(install ? { install: host.release } : {}) };
@@ -6177,20 +6186,21 @@ export class Store {
       if (this.restartAsked !== asked) return;
       if (reply.result === "rejected") {
         this.restartAsked = undefined;
-        this.say(`Not restarted: ${reply.message}`);
+        this.sayRestart(`Not restarted: ${reply.message}`);
       } else if (reply.result === "delivery") asked.taken = true;
       this.emit();
     }, {});
     if (sent === undefined) {
       this.restartAsked = undefined;
-      this.say("Not sent: your terminal is out of reach.");
+      this.sayRestart("Not sent: your terminal is out of reach.");
     }
-    // A press its terminal never answered is no restart under way.
+    // A press its terminal never answered: the row stops waiting, and says
+    // only that, since a lost answer may hide a restart that happened.
     else
       setTimeout(() => {
         if (this.restartAsked !== asked || asked.taken) return;
         this.restartAsked = undefined;
-        this.say("No answer from your terminal: nothing restarted");
+        this.sayRestart("No answer from your terminal yet");
         this.emit();
       }, RESTART_ANSWER_MS);
     this.emit();
@@ -6207,10 +6217,10 @@ export class Store {
     // before it is the last restart's.
     if (host.failed && asked.taken) {
       this.restartAsked = undefined;
-      this.say(`Not restarted: ${host.failed}`);
+      this.sayRestart(`Not restarted: ${host.failed}`);
     } else if (!host.stage && (asked.taken || host.build !== asked.from)) {
       this.restartAsked = undefined;
-      this.say(`Your terminal runs ${host.build}`, "two");
+      this.sayRestart(`Your terminal runs ${host.build}`, "two");
     }
   }
   // The newer build, loaded on the person's press in Settings.

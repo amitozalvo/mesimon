@@ -38,11 +38,11 @@ pub(crate) struct Phone {
 pub(crate) struct Link {
     sock: WsSocket,
     channel: Channel,
-    incarnation: String,
+    pub(crate) incarnation: String,
     next: u64,
-    welcome_board: BoardId,
-    welcome_grant: BoardId,
-    host: DevicePublic,
+    pub(crate) welcome_board: BoardId,
+    pub(crate) welcome_grant: BoardId,
+    pub(crate) host: DevicePublic,
 }
 
 impl Phone {
@@ -101,7 +101,7 @@ impl Phone {
     }
 
     /// No code: the pin another computer's board reply gave.
-    fn connect(&mut self, http_port: u16, pin: &PeerHost) -> Link {
+    pub(crate) fn connect(&mut self, http_port: u16, pin: &PeerHost) -> Link {
         let host = DeviceId::parse(&pin.device).unwrap();
         let board = BoardId::parse(pin.control_board.as_deref().unwrap()).unwrap();
         let mut sock = WsSocket::open(http_port);
@@ -210,7 +210,7 @@ fn served(mac: &mut Mac) {
     });
 }
 
-fn control(rig: &Rig) -> serde_json::Value {
+pub(crate) fn control(rig: &Rig) -> serde_json::Value {
     std::fs::read(rig.dir().join("relay-control.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())

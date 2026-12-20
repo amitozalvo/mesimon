@@ -319,6 +319,10 @@ function Terminal({ store }) {
             <span class="set-label">${`${host.release} is out`}<small>${running}</small></span>
             <span class="set-value">Install</span></button>`);
   }
+  // What the last press became, here: a phone's toast sits under this sheet.
+  if (store.restartSaid)
+    rows.push(html`<div id="terminal-said" class="set-row" role="status">${icon()}
+      <span class="set-label">${store.restartSaid}</span></div>`);
   return rows;
 }
 

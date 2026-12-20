@@ -151,8 +151,9 @@ export class BoardState {
       readOnly: reply.read_only === true,
       contentOnly: reply.content_only === true,
       // The computer's own mesimon (T-1994), live alone: a remembered board
-      // offers no restart. A live answer without it keeps what was said.
-      hostUpdate: cached ? undefined : hostUpdateOf(reply.host_update) || this.hostUpdate,
+      // offers no restart, and neither does a live answer without it (an
+      // older computer of the seat), whatever the last computer said.
+      hostUpdate: cached ? undefined : hostUpdateOf(reply.host_update),
       cached,
       shelved,
       receivedAt: at,

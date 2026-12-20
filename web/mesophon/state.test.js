@@ -11744,18 +11744,22 @@ test("Settings names the computer's own mesimon live alone, and what a restart b
   assert.deepEqual(board.hostUpdate, {
     build: "0.1.0-beta.31", rebuilt: true, release: "v0.1.0-beta.32", brew: false, restartable: true, stage: "", failed: "",
   });
-  // A live answer that leaves it out keeps it; a remembered board never offers a restart.
-  board.update({ title: "Board", columns: ["TODO"], tickets: [] });
-  assert.equal(board.hostUpdate.build, "0.1.0-beta.31");
+  // A remembered board never offers a restart.
   const remembered = new BoardState();
   remembered.update(board.snapshot(), { cached: true });
   assert.equal(remembered.hostUpdate, undefined);
+  // N4: a live answer that leaves it out (an older computer of the seat)
+  // offers none, whatever the last computer said; nor does one that is no word.
+  board.update({ title: "Board", columns: ["TODO"], tickets: [] });
+  assert.equal(board.hostUpdate, undefined, "the last computer's row stayed");
   board.update({ title: "Board", columns: ["TODO"], tickets: [], host_update: { build: 31 } });
-  assert.equal(board.hostUpdate.build, "0.1.0-beta.31", "a build that is no word is no answer");
+  assert.equal(board.hostUpdate, undefined, "a build that is no word is no answer");
+  board.update({ title: "Board", columns: ["TODO"], tickets: [], host_update: host });
 
   const store = new Store(null);
   const said = [];
   store.say = (text) => said.push(text);
+  store.emit = () => {};
   store.board = board;
   // An old refusal still on screen is not this press's.
   store.restartAsked = { from: "0.1.0-beta.31", taken: false };
@@ -11775,4 +11779,50 @@ test("Settings names the computer's own mesimon live alone, and what a restart b
   store.noticeRestart();
   assert.deepEqual(said.slice(1), ["Your terminal runs 0.1.0-beta.31"]);
   assert.equal(store.restartAsked, undefined);
+
+  // Walk row 5: with Settings open, whose sheet covers a phone's toast, the
+  // outcome is said in the row; closed, by the toast.
+  store.settingsOpen = true;
+  store.restartAsked = { from: "0.1.0-beta.31", taken: true };
+  board.hostUpdate = { ...board.hostUpdate, failed: "the new mesimon would not start" };
+  store.noticeRestart();
+  assert.equal(said.length, 2, "a toast under the sheet");
+  assert.equal(store.restartSaid, "Not restarted: the new mesimon would not start");
+  store.armRestart("restart");
+  assert.equal(store.restartSaid, undefined, "a new press clears it");
+  store.settingsOpen = false;
+  store.sayRestart("Your terminal runs 0.1.0-beta.32");
+  assert.deepEqual(said.slice(2), ["Your terminal runs 0.1.0-beta.32"]);
+  assert.equal(store.restartSaid, undefined);
+});
+
+test("A restart press its terminal never answered says only that (T-1994 N6)", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.matchMedia;
+  });
+  globalThis.document = { hidden: false };
+  globalThis.matchMedia = () => ({ matches: true });
+  const store = new Store(null);
+  const said = [];
+  store.say = (text) => said.push(text);
+  store.emit = () => {};
+  store.board = { hostUpdate: { build: "0.1.0-beta.31", rebuilt: true, restartable: true, release: "", brew: false, stage: "", failed: "" } };
+  store.live = true;
+  const sent = [];
+  let answer;
+  store.write = (_conn, body, reply) => (sent.push(body), (answer = reply), 1);
+  store.restartHost("restart");
+  assert.deepEqual(sent, [{ op: "restart" }]);
+  t.mock.timers.tick(29000);
+  assert.deepEqual(said, []);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(said, ["No answer from your terminal yet"], "never 'nothing restarted': the answer alone may be lost");
+  assert.equal(store.restartAsked, undefined);
+  // Answered in time: no such words.
+  store.restartHost("restart");
+  answer({ result: "delivery", status: "restarting" });
+  t.mock.timers.tick(30000);
+  assert.equal(said.length, 1);
 });

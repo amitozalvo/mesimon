@@ -651,7 +651,10 @@ function fixture() {
           }
           // The board's `U` from the phone (T-1994): taken, restarting, then
           // the next daemon's board names the build it runs.
-          if (request.op === "restart") {
+          if (request.op === "restart" && state.restartRefusal) {
+            (state.restarts ||= []).push(request);
+            answer({ result: "rejected", message: state.restartRefusal });
+          } else if (request.op === "restart") {
             (state.restarts ||= []).push(request);
             answer({ result: "delivery", status: "restarting" });
             state.hostUpdate = { ...state.hostUpdate, stage: "restarting" };
@@ -3970,12 +3973,28 @@ async function restartFlow(browser, engineName, size, viewport) {
     // Asked again and sent: the row restarts, then names the next build.
     await page.locator("button#terminal-restart").click();
     await page.locator("#terminal-restart-yes").click();
-    await until(page, () => document.querySelector("#toast")?.textContent.includes("Your terminal runs 0.1.0-beta.32"));
+    // Said in the row, since the sheet covers a phone's toast.
+    await until(page, () => document.querySelector("#terminal-said")?.textContent.includes("Your terminal runs 0.1.0-beta.32"));
+    assert.equal(await page.locator("#terminal-said").isVisible(), true);
     assert.deepEqual(await restarts(), [{ op: "restart" }]);
     await until(page, () => document.querySelector("#terminal-build .set-value")?.textContent.trim() === "0.1.0-beta.32");
     assert.equal(await page.locator("#terminal-release").count(), 0, "the next daemon offers nothing more");
     await page.mouse.move(0, 0);
     await shot("restart-done");
+    // A refused install says why in the row, and installs nothing.
+    await page.evaluate(() => {
+      fixture.hostUpdate = { build: "0.1.0-beta.32", release: "v0.1.0-beta.33", restartable: true };
+      fixture.restartRefusal = "the offer is now v0.1.0-beta.34 ∙ nothing installed";
+      fixture.update();
+    });
+    await page.locator("button#terminal-release").click();
+    await page.locator("#terminal-install-yes").click();
+    await until(page, () => document.querySelector("#terminal-said")?.textContent.includes("Not restarted: the offer is now v0.1.0-beta.34"));
+    assert.equal(await page.locator("#terminal-said").isVisible(), true);
+    assert.equal(await page.locator("button#terminal-release").count(), 1, "the row is back as it was");
+    assert.deepEqual((await restarts()).at(-1), { op: "restart", install: "v0.1.0-beta.33" });
+    await page.mouse.move(0, 0);
+    await shot("install-refused");
     assert.deepEqual(errors, []);
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-restart-failure.png`) }).catch(() => {});

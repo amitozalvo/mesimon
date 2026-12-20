@@ -22,9 +22,13 @@ import time
 
 
 def process_table():
+    # `lstart` is five words only in the C locale: a Hebrew one writes four,
+    # and the command then lost its first word, so no daemon's argv ever
+    # matched its repo and a replacement outlived its fixture (T-1994).
     out = subprocess.run(
         ["ps", "-axo", "pid=,ppid=,stat=,lstart=,command="],
         capture_output=True, text=True, timeout=3, check=True,
+        env={**os.environ, "LC_ALL": "C"},
     )
     result = {}
     for line in out.stdout.splitlines():
@@ -172,6 +176,13 @@ class Owner:
                         roots.add(pid)
             except (OSError, ValueError):
                 pass
+        # A replacement that has not bound its socket yet (a daemon's own
+        # restart, T-1994, killed in the moment before its successor answers)
+        # is ours by its exact argv alone: every registered repo lies inside
+        # this fixture's unique root, so nothing unrelated names it.
+        for pid, row in table.items():
+            if any(row[3].endswith(" daemon --repo " + repo) for repo in self.repos):
+                roots.add(pid)
         return roots
 
     def cleanup(self, reason):

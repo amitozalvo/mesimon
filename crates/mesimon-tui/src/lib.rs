@@ -380,7 +380,8 @@ pub fn run(repo_root: &Path) -> Result<()> {
             ui::draw(f, &app);
             frame = Some(f.buffer_mut().clone());
         });
-        return reexec(repo_root, app.ground, terminal, loader::Inks::of(&app.theme), frame);
+        let old = app.client.daemon_pid();
+        return reexec(repo_root, old, app.ground, terminal, loader::Inks::of(&app.theme), frame);
     }
     restore_terminal()?;
     if let (Ok(()), Some(root)) = (&result, app.pending_switch.take()) {
@@ -413,6 +414,7 @@ fn switch_board(root: &Path) -> Result<()> {
 /// printed there, under a line of text.
 fn reexec(
     repo_root: &Path,
+    old: Option<u32>,
     ground: theme::Ground,
     terminal: Term,
     inks: loader::Inks,
@@ -428,7 +430,7 @@ fn reexec(
     // that. Two seconds of socket-polling here was what a `U` during a
     // parallel e2e run overran (2026-09-04). A daemon still going past it
     // is the new client's to wait for, at the same station.
-    let _ = client::await_daemon_gone(repo_root);
+    let _ = client::await_daemon_gone(repo_root, old);
     loader::step(loader::Step::Switch);
     drop(show.stop()?);
     leave_for_exec()?;

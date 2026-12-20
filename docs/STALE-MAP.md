@@ -67326,3 +67326,30 @@ stop, a deferred stop), the TUI's `a_restart_asked_from_the_phone_reloads_the_bo
 Mesophon's state test and the `restart` UX flow, and `board` `mesophon_restart_e2e` (a paired
 phone over the fake relay restarts a real detached daemon, which leaves a successor). The
 install itself is `release.rs`'s, with its existing tests. No e2e downloads a release.
+
+**Review round (Fable HOLD, the walk's two FAILs), same ticket.**
+- *B1, a phone restart discarded words typed on the Mac's board.* The board follows `restarting`
+  only on a plain screen (board, ticket page, diff, archive, drawer) with no field open and no
+  kept `^]` draft (`App::holds_input`, an allowlist: a screen not named holds the board). Holding,
+  it says so once, finds the successor when it reconnects, and the existing `update ready` offers `U`.
+- *B2, the restart dropped Remote Control's keep-awake hold.* The stopping daemon writes
+  `restarted-for-paired` in its state dir before spawning its successor, which takes it at start
+  (`control_take_restart_mark`, fresh under 2 min, removed either way) as interactive use. A mark,
+  not an env var: the successor's environment reaches every agent it starts.
+- *Walk row 2, an open board took ~31 s to come back.* `await_daemon_gone` waited for the socket
+  gone and the lock free, which the successor takes back within ms. It now also ends once the pid
+  the board's handshake named has exited (`Transport::daemon_pid`).
+- *Walk row 5, the outcome hid under the phone's Settings sheet* (a modal `<dialog>`; `#toast` is
+  outside it). While Settings is open the outcome is a row of its own (`#terminal-said`), not a toast.
+- N2: beside a file at the path that differs from the build that runs, the offer is neither shown
+  nor taken ("a new mesimon is already on your computer ∙ Restart runs it"): the offer was weighed
+  against the running build. N4: a live answer without `host_update` clears the row. N6: an
+  unanswered press says "No answer from your terminal yet", never that nothing restarted. N5:
+  `Restart.releases` lets a test give the release check (tag mismatch, brew, the install road).
+- N1: the e2e reconnects the phone to the successor with its first welcome's pin and reads its
+  board. **A killed run leaked the successor**, measured: the guard adopts a replacement daemon by
+  its argv, and `ci/test_guard.py`'s `process_table` read `ps -o lstart` as five words, which a
+  Hebrew locale writes as four, so every command lost its first word and no argv matched (the old
+  hello-based adoption included). `ps` now runs under `LC_ALL=C`, and a replacement is adopted by
+  its exact `daemon --repo <fixture repo>` argv before it answers on a socket.
+- Not changed: N3 (two installs share `mesimon.new`; the binary ends whole either way).
