@@ -8,10 +8,10 @@ import { Shin, animOf } from "./shin.js";
 import { Attention, cardAnswers } from "./dialogs.js";
 import { CrownMark, StartButton, StartReceipt, Tags, WorktreeMark, agoWords, crownTouch, exitWords, loggedOut, stateAge, stoppedWhen } from "./lists.js";
 import { NotePane, NotesList, PictureList, PicturePick, pastePictures } from "./notepad.js";
-import { draftPictures, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
+import { draftPictures, ghostsOf, maskedBy, receiptTick, sentPrompt } from "./sessions.js";
 import { startWaiting } from "./starts.js";
 import { modeHelp, queueWords, sendRefused, shellLine, waitingWords, waitsOnYou } from "./queue.js";
-import { TicketHands, Chat } from "./transcript.js";
+import { TicketHands, Chat, nowWords } from "./transcript.js";
 import { DetailsPane, ShellNote, editScope, useTapPause } from "./compose.js";
 import { letterWords } from "./letters.js";
 import { KEYS_TEXT_MAX_BYTES, hostState } from "./store.js";
@@ -351,7 +351,10 @@ function Elapsed({ since }) {
 
 // Key both Stop buttons by session. guardPresses rejects a release on
 // the replacement node and still sees the composer scope for Send.
-function AgentRow({ store, ticket, running }) {
+// A working turn's words (T-1996) are what it is on: the words it is
+// writing, the call running, the words it wrote last, else Thinking…, a slow
+// crest crossing them while the host is live.
+function AgentRow({ store, ticket, entry, running }) {
   const agent = ticket.agent;
   const { state, doing, since } = agent;
   const live = store.hostLive(ticket) && !store.board.cached;
@@ -360,14 +363,16 @@ function AgentRow({ store, ticket, running }) {
   const waiting = !running && (waitsOnYou(agent) ||
     (state === "idle" && store.handStops.some(h => !h.closed_by)));
   const anim = waiting ? "needs" : state === "working" && doing === "thinking" ? "thinking" : animOf(agent);
+  const turn = live && !waiting && state === "working";
+  const now = turn ? nowWords(agent, entry?.chat?.rows, ghostsOf(entry).length > 0) : null;
   const words = waiting ? "Waiting for you"
-    : state === "working" ? (anim === "thinking" ? "Thinking…" : doing)
+    : state === "working" ? (now?.words ?? (anim === "thinking" ? "Thinking…" : doing))
     : state === "exited" ? "Stopped"
     : state === "stopping" ? "Stopping…"
     : state ? state.charAt(0).toUpperCase() + state.slice(1) : "";
   return html`<div class=${running ? "agent-row running" : "agent-row"}>
     <${Shin} scale=${2} anim=${live ? anim : "stale"} />
-    <span class="agent-activity" dir="auto">${words}</span>
+    <span key=${words} class=${turn ? "agent-activity agent-activity-live" : "agent-activity"} dir="auto">${words}</span>
     ${running && live && Number.isFinite(since) && html`<${Elapsed} since=${since} />`}
     <button key=${agent.session} id="stop" type="button" class="btn" aria-label="Stop the turn" hidden=${!running}
       disabled=${!live || !store.keysReach(ticket)} onClick=${() => store.stopTurn()}>
@@ -530,7 +535,7 @@ function Composer({ store, ticket, entry, live, agentRow }) {
       <pre id="returned-text" dir="auto">${entry?.returned?.text || ""}</pre>
       <button id="swap-returned" type="button" disabled=${sending} class="btn" onClick=${() => store.swapReturned()}>Swap with draft</button>
     </section>
-    ${agentRow && html`<${AgentRow} store=${store} ticket=${ticket} running=${running} />`}
+    ${agentRow && html`<${AgentRow} store=${store} ticket=${ticket} entry=${entry} running=${running} />`}
     <form id="prompt-form" onSubmit=${(e) => {
       e.preventDefault();
       const began = e.submitter?.id === "send" ? store.sendPress : undefined;

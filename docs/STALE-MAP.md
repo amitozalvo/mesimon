@@ -67356,3 +67356,43 @@ install itself is `release.rs`'s, with its existing tests. No e2e downloads a re
   hello-based adoption included). `ps` now runs under `LC_ALL=C`, and a replacement is adopted by
   its exact `daemon --repo <fixture repo>` argv before it answers on a socket.
 - Not changed: N3 (two installs share `mesimon.new`; the binary ends whole either way).
+
+## The phone's bar says what the turn is on, not just Thinking… (T-1996, 2026-12-20, the person: "it stays at thinking even if the agent has intermediate messages"; go on the proposal Artifact with all three recommended choices)
+
+**Cause.** The bar above the phone's field (`AgentRow`, `detail.js`) read only the host's
+`doing`. Claude's preview walk (`claude/history.rs`) returns at the first assistant text (a text
+block or a narration `thinking` block) with no activity, so after any words between steps
+`doing` is absent and the bar fell back to "Thinking…" while the note sat in the conversation
+just above it.
+
+**What changed (Mesophon only; no daemon, wire or relay change).**
+- `transcript.js` `nowWords(agent, rows, ghosts)`, newest first: `live` (the mod road's words
+  not yet in the file: they outrank a step, because on that road a note reaches the file only
+  once the call after it ends), a step `doing`, the newest row when it is a reply or a thought
+  of this turn (not a raised hand's reason, not dated over a second before `since`, not while a
+  ghost waits), else `null` = "Thinking…". Words are `lastSentence`: the last line that is not a
+  fence, list/heading marks and `**`/`` ` `` off, from its last `.`/`!`/`?`/`…` before a space.
+- The bar and the conversation's live line (`Doing`, the wide layouts and the phone with its
+  field hidden) both say it. Said words have no `role=status` (they are a row already), and
+  wear the thought crest (`thought-crest`, `--ink2` to `--ink`) only under
+  `prefers-reduced-motion: no-preference`; the bar's span is keyed by its words and fades in.
+- The thinking block gives way only while the bar or live line says **that same thought**
+  (`saysThought`, kept across the hold). The proposal said "while the bar is on screen", on the
+  premise that the bar would repeat it; agy writes its thought and its tool call in one step, so
+  the bar mostly shows the step, and hiding the block whenever the bar shows would have lost
+  agy's thoughts on the phone.
+
+**Refuted.** Using the card's `said` (the latest reply's first line) for the bar: it can be an
+earlier turn's, and the first line is the wrong end. Changing the daemon's `doing` to carry the
+words: the conversation already holds them on the page, and the TUI card reads the same preview.
+The TUI's ticket page has the same gap ("working" after words); not changed here.
+
+**Checks.** `node --test state.test.js assets.test.js`: 484 passed, two of them new (`lastSentence`,
+`nowWords` permutations). Browser: the chat flow's T-1476 live-words check now expects the
+words (bar, live line, no status role, the crest under motion); the arrive flow checks the block
+giving way to the live line's thought and coming back with a step; one-call's `start` waits for
+its newest reply's last sentence; sent-bubbles finds its reply by `.chat-reply` (the wide live
+line now repeats its words). Full `ux.test.js` matrix: 190 cases; the first run's only red was
+sent-bubbles' strict text lookup in the four tablet/desktop cells, and after that fix the
+tablet and desktop matrix (114 cases, both engines) passed whole; both phone cells passed in the
+first run. Web only: no cargo, no post-merge suite, no rig run.

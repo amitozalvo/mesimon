@@ -9,7 +9,7 @@ import { THEMES, barColours, paintBar, wornTheme } from "./themes.js";
 import { crownTouch, worktreeWords } from "./lists.js";
 import { crownSentence } from "./detail.js";
 import { answerable, cardAnswers, dialogForm, formAnswers, measured, requestFields } from "./dialogs.js";
-import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
+import { arrivalPlan, land, foldWords, LINE_MS, MAX_STEPS, splitThoughts, thoughtOfTurn, nowWords, lastSentence, groupRows, mergePage, stepParts, tailAsk, withActs, withAnswers, withHand, withLines, wordsKey, ANSWER_AFTER_MS } from "./transcript.js";
 import { animOf } from "./shin.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Store } from "./store.js";
@@ -2348,6 +2348,50 @@ test("only the running turn's own thought is its thinking (T-1601)", () => {
   assert.equal(thoughtOfTurn({ ...thought, ms: undefined }, 20_000, false)?.text, "Reading.", "an undated thought is current");
   assert.equal(thoughtOfTurn(thought, undefined, false), thought);
   assert.equal(thoughtOfTurn(null, 1, false), null);
+});
+test("a message's last sentence says what comes next (T-1996)", () => {
+  assert.equal(lastSentence("The walk stops at the first words it meets. Checking the server next."), "Checking the server next.");
+  assert.equal(lastSentence("Read history.rs first, then control_words."), "Read history.rs first, then control_words.", "a dot inside a word ends nothing");
+  assert.equal(lastSentence("Green. Now the clippy pass"), "Now the clippy pass", "words still being written");
+  assert.equal(lastSentence("Found it!\n\n- **Fix** the `tail` walk.\n```"), "Fix the tail walk.", "the last line, marks and a fence off");
+  assert.equal(lastSentence("He said \"done.\" Then left."), "Then left.");
+  assert.equal(lastSentence("Why? Because."), "Because.");
+  assert.equal(lastSentence(""), "");
+  assert.equal(lastSentence(undefined), "");
+});
+test("a running turn is on the words it writes, its call, or the words it wrote last (T-1996)", () => {
+  const prompt = { at: 0, kind: "prompt", text: "why?", ms: 1000 };
+  const note = { at: 1, kind: "reply", text: "Looking at it. Now the server.", ms: 2000 };
+  const working = { state: "working", doing: "thinking", since: 1000 };
+  // Nothing written yet this turn: Thinking….
+  assert.equal(nowWords(working, [prompt], false), null);
+  assert.equal(nowWords({ state: "working", since: 1000 }, [], false), null);
+  // A note between steps, the newest thing in the file: its last sentence.
+  assert.deepEqual(nowWords(working, [prompt, note], false), { words: "Now the server.", thought: undefined });
+  assert.deepEqual(nowWords({ ...working, doing: undefined }, [prompt, note], false)?.words, "Now the server.", "no step at all");
+  // A call running is the step, whatever was said before it.
+  assert.deepEqual(nowWords({ ...working, doing: "Read a.rs" }, [prompt, note], false), { step: "Read a.rs" });
+  // Words being written are newer than anything the file holds, a step included.
+  assert.deepEqual(nowWords({ ...working, doing: "Read a.rs", live: "First this. Then the walk" }, [prompt, note], false),
+    { words: "Then the walk" });
+  assert.deepEqual(nowWords({ ...working, live: "   " }, [prompt, note], false)?.words, "Now the server.", "blank live words are none");
+  // A call after the words: they are no longer what the turn is on.
+  const tool = { at: 2, kind: "tool", text: "read_file a.rs", ms: 3000 };
+  assert.equal(nowWords(working, [prompt, note, tool], false), null);
+  // A raised hand's reason is the hand's.
+  const hand = [prompt, { at: 3, kind: "tool", text: "raise_hand", ms: 4000 }, { at: 3, kind: "reply", text: "Which colour?", ms: 4000 }];
+  assert.equal(nowWords(working, hand, false), null);
+  // An earlier turn's reply, or the person's next words on their way.
+  assert.equal(nowWords({ ...working, since: 5000 }, [prompt, note], false), null, "dated before the turn");
+  assert.deepEqual(nowWords({ ...working, since: 2900 }, [prompt, note], false)?.words, "Now the server.", "within agy's second");
+  assert.equal(nowWords(working, [prompt, note], true), null, "a ghost: the next turn has begun");
+  // An agy thought, newest: said, and named so its block gives way.
+  const thought = { at: 4, kind: "thought", text: "Checking Tip prefix bytes.", ms: 5000 };
+  assert.deepEqual(nowWords(working, [prompt, thought], false), { words: "Checking Tip prefix bytes.", thought });
+  // agy writes the thought and its call in one step: the call is the step.
+  assert.deepEqual(nowWords({ ...working, doing: "run_command cargo test" }, [prompt, thought, tool], false), { step: "run_command cargo test" });
+  // Words that are only a code fence say nothing.
+  assert.equal(nowWords(working, [prompt, { ...note, text: "```" }], false), null);
 });
 test("new rows come in a line a step and never take longer than twelve steps (T-1601)", () => {
   assert.equal(arrivalPlan(0, 0, 400), null, "nothing came");

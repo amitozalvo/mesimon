@@ -247,6 +247,42 @@ export function thoughtOfTurn(thought, since, ghosts) {
   return thought;
 }
 
+// A message's last sentence (T-1996), the one that usually says what comes
+// next: its last line that is not a code fence, its list or heading mark
+// and inline emphasis taken off, from its last sentence end on. A sentence
+// ends at `.`, `!`, `?` or `…` before a space, so `history.rs` is one word.
+const FENCE = /^(```|~~~)/;
+export function lastSentence(text) {
+  const lines = String(text || "").split("\n").map((l) => l.trim()).filter((l) => l && !FENCE.test(l));
+  const line = (lines.at(-1) || "").replace(/^(?:[-*+>]|\d+[.)]|#+)\s+/, "").replace(/\*\*|__|`/g, "").trim();
+  const end = /[.!?…]["'”’)\]]*\s+(?=\S)/g;
+  let from = 0;
+  for (let m = end.exec(line); m; m = end.exec(line)) from = m.index + m[0].length;
+  return line.slice(from).trim();
+}
+
+// What a running turn is on, in words (T-1996), for the bar above the
+// phone's field and the conversation's live line. The newest of: words being
+// written now (`live`, newer than anything the file holds: on the mod road a
+// note reaches the file only once the call after it ends), the call running,
+// and the words the turn wrote last with nothing after them yet (a reply, a
+// progress note, a thought), each as its last sentence. `null` is a turn
+// with none of them: Thinking…. A raised hand's reason is the hand's, not
+// words of the turn; an earlier turn's words, or any while the person's
+// next ones are on their way, are not this turn's.
+export function nowWords(agent, rows, ghosts) {
+  const { doing, live, since } = agent || {};
+  const writing = live ? lastSentence(live) : "";
+  if (writing) return { words: writing };
+  if (doing && doing !== "thinking") return { step: doing };
+  const i = (rows?.length || 0) - 1;
+  const row = rows?.[i];
+  if (ghosts || !row || (row.kind !== "reply" && row.kind !== "thought") || isHandReason(rows, i)) return null;
+  if (row.ms != null && since != null && row.ms + STALE_SLACK_MS < since) return null;
+  const words = lastSentence(row.text);
+  return words ? { words, thought: row.kind === "thought" ? row : undefined } : null;
+}
+
 // How long the block stays, still, after the turn ends and before its reply
 // lands: one ask for the tail and a little (T-1601).
 export const THOUGHT_HOLD_MS = 2500;
@@ -1202,12 +1238,16 @@ function Swap({ text, scope, children }) {
 // words crossing over in place as they change.
 // Given (T-1904), its words and dot are on the call's own row, and it keeps
 // its line, empty, so nothing moves as the step starts, changes or ends.
-function Doing({ doing, scope, given }) {
-  const step = doing && doing !== "thinking";
-  const label = step ? doing : "Thinking…";
-  return html`<p class=${(step ? "chat-row chat-doing" : "chat-row chat-doing chat-thinking") + (given ? " chat-doing-given" : "")} dir="auto"
-      role=${step ? undefined : "status"} aria-hidden=${given ? "true" : undefined}>
-    <span class="dot" aria-hidden="true"></span><${Swap} text=${label} scope=${scope}>${step ? html`<${Step} text=${doing} mark=${false} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
+// Said (T-1996), the turn's newest words in place of Thinking… or the step,
+// a slow crest crossing them; they are a row above already, so they are not
+// read out again.
+function Doing({ doing, said, scope, given }) {
+  const step = !said && doing && doing !== "thinking";
+  const label = said || (step ? doing : "Thinking…");
+  const cls = said ? "chat-row chat-doing chat-thinking chat-said" : step ? "chat-row chat-doing" : "chat-row chat-doing chat-thinking";
+  return html`<p class=${cls + (given ? " chat-doing-given" : "")} dir="auto"
+      role=${step || said ? undefined : "status"} aria-hidden=${given ? "true" : undefined}>
+    <span class="dot" aria-hidden="true"></span><${Swap} text=${label} scope=${scope}>${said ? html`<span class="said-words">${said}</span>` : step ? html`<${Step} text=${doing} mark=${false} />` : html`<span>Thinking…</span>`}</${Swap}></p>`;
 }
 
 // The thinking block (T-1601): the newest thought, two lines at most and
@@ -1557,9 +1597,13 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   // held, still, across the turn's end until the tail brings a row past it,
   // so the conversation does not shrink and grow again under the reader.
   const thought = !away && busy ? thoughtOfTurn(split.thinking, agent?.since, ghosts.length > 0) : null;
+  // The turn's newest words (T-1996): the live line's, or the phone's bar's
+  // above the field, which says them while the field shows. A thought one
+  // of them says is not said twice: the block gives way while it is.
+  const now = !away && busy ? nowWords(agent, chat?.rows, ghosts.length > 0) : null;
   const hold = useRef();
   const newest = chat?.rows?.length ? `${chat.rows.length}|${chat.rows.at(-1).at}` : "";
-  if (thought) hold.current = { key, text: thought.text, doing, named: agent?.doing_row, newest, at: Date.now() };
+  if (thought) hold.current = { key, text: thought.text, doing, said: now?.words, said_thought: !!now?.thought && now.thought === thought, named: agent?.doing_row, newest, at: Date.now() };
   const kept = hold.current;
   const holding = !thought && !away && !!kept && kept.key === key && kept.newest === newest &&
     Date.now() - kept.at < THOUGHT_HOLD_MS;
@@ -1570,7 +1614,8 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
     const timer = setTimeout(() => tick((n) => n + 1), Math.max(0, kept.at + THOUGHT_HOLD_MS - Date.now()) + 20);
     return () => clearTimeout(timer);
   }, [holding, kept?.at]);
-  const thinking = thought?.text ?? (holding ? kept.text : undefined);
+  const saysThought = thought ? !!now?.thought && now.thought === thought : holding && kept.said_thought;
+  const thinking = saysThought ? undefined : thought?.text ?? (holding ? kept.text : undefined);
   const rows = told;
   // The live step, and the call's own row when they are one (T-1904): drawn
   // as one where the row is drawn (a folded run's rows are not).
@@ -1588,7 +1633,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   const runningKey = named && named === lastKey && !entry?.chatPendingTail && !ghosts.length && !live && !drawsAttention(agent) ? named : undefined;
   const empty = !chat
     ? entry?.chatError || (away ? "Conversation needs your terminal." : "Reading the conversation…")
-    : held.length || chat.floor != null || thinking
+    : held.length || chat.floor != null || thinking || saysThought
       ? ""
       : "Nothing said yet.";
   const toggle = (key) => {
@@ -1652,7 +1697,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
       <p dir="auto">${ghost.text}</p><${Tick} state=${receiptTick(ghost.status) || "clock"} /></div>`)}
     ${live && !away && html`<div class="chat-row chat-reply chat-live" aria-label="Writing now"><${Markdown} text=${live} /></div>`}
     ${tail}
-    ${(!agentRow || composerHidden) && !away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} scope=${key} given=${runningKey != null} />`}
+    ${(!agentRow || composerHidden) && !away && (doing || busy || holding) && html`<${Doing} doing=${holding && !thought ? kept.doing : doing} said=${holding && !thought ? kept.said : now?.words} scope=${key} given=${runningKey != null} />`}
     ${thinking != null && html`<${Thinking} text=${thinking} held=${!thought} scope=${key} />`}
     ${away && chat && entry.chatAt && html`<p id="chat-as-of" class="chat-edge">As of ${clock(entry.chatAt)}</p>`}
   </div></div>`;

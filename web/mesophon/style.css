@@ -3123,6 +3123,29 @@ select {
     animation: swap-in 0.28s ease-out;
   }
 }
+/* What a running turn is on (T-1996): the phone's bar above the field and
+   the live line's words, one line, the thought's crest crossing them in the
+   resting ink they already wear; still where motion is not welcome. */
+.chat-said .said-words {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .agent-activity-live,
+  .chat-said .said-words {
+    background: linear-gradient(90deg, var(--ink2) 0%, var(--ink2) 40%, var(--ink) 50%, var(--ink2) 60%, var(--ink2) 100%);
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+    animation: thought-crest 4s linear infinite;
+  }
+  .agent-activity-live {
+    animation: thought-crest 4s linear infinite, swap-in 0.28s ease-out;
+  }
+}
 @keyframes swap-out {
   to {
     opacity: 0;

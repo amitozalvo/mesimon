@@ -2,6 +2,7 @@
 // browser.test.js; this fixture exercises timing/failure states deterministically.
 import { chromium, webkit } from "playwright";
 import { runMatrix } from "./ux-matrix.mjs";
+import { lastSentence } from "./transcript.js";
 import assert from "node:assert/strict";
 import http from "node:http";
 import fs from "node:fs/promises";
@@ -4523,7 +4524,8 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
     await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
     await page.getByRole("button", { name: "Connect", exact: true }).click();
     await open();
-    await chat.getByText("The plan is ready for review.").waitFor();
+    // The reply row: the live line on a wide page says its words too (T-1996).
+    await chat.locator(".chat-reply").getByText("The plan is ready for review.").waitFor();
     await page.evaluate(() => {
       fixture.transcriptHold = true;
       fixture.transcript.push({ at: 10, kind: "prompt", text: "A worker finished its turn." });
@@ -4685,18 +4687,25 @@ async function chatFlow(browser, engineName, size, viewport) {
       assert.equal(await chat.locator(".chat-doing svg").count(), 0);
     }
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-doing.png`) });
-    // T-1476: a turn with no step yet reads as thinking, and the words the
-    // agent is writing show under the rows before the transcript has them.
+    // T-1476: the words the agent is writing show under the rows before the
+    // transcript has them; T-1996: the turn's live line, or the phone's bar,
+    // says their newest sentence in place of Thinking…, its crest crossing it.
     const state = await page.evaluate(() => fixture.tickets[0].agent.state);
     await page.evaluate(() => {
       Object.assign(fixture.tickets[0].agent, { doing: undefined, state: "working", live: "Reading **the code**.\n\nThen the fix." });
       fixture.update();
     });
     await until(page, () => document.querySelector("#chat .chat-live strong")?.textContent === "the code");
-    assert.equal(await activity.textContent(), "Thinking…");
-    assert.deepEqual(await page.locator("#chat .chat-doing, .agent-row .agent-activity").allTextContents(), ["Thinking…"]);
+    await until(page, (sel) => document.querySelector(sel)?.textContent === "Then the fix.",
+      phone ? ".agent-row .agent-activity" : "#chat .chat-doing");
+    assert.deepEqual(await page.locator("#chat .chat-doing, .agent-row .agent-activity").allTextContents(), ["Then the fix."]);
     assert.equal(await chat.locator(".chat-row").last().getAttribute("class"),
-      phone ? "chat-row chat-reply chat-live" : "chat-row chat-doing chat-thinking");
+      phone ? "chat-row chat-reply chat-live" : "chat-row chat-doing chat-thinking chat-said");
+    // The words are a row above already: never read out again.
+    assert.equal(await page.locator("#chat .chat-doing[role=status], .agent-row [role=status]").count(), 0);
+    const crest = phone ? ".agent-row .agent-activity" : "#chat .chat-said .said-words";
+    assert.equal(await page.locator(crest).evaluate((n) => getComputedStyle(n).animationName.includes("thought-crest")),
+      await page.evaluate(() => matchMedia("(prefers-reduced-motion: no-preference)").matches));
     await page.evaluate((was) => {
       Object.assign(fixture.tickets[0].agent, { doing: "Run the whole suite", state: was, live: undefined });
       fixture.update();
@@ -4843,7 +4852,7 @@ async function chatFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#chat").textContent.includes("order-canary"));
     const order = await page.locator("#chat > .chat-rows > .chat-row, .agent-activity").evaluateAll(rows =>
       rows.slice(-3).map(c => c.className.replace("chat-row chat-", "") + ":" + c.textContent.slice(0, 12)));
-    assert.deepEqual(order, ["run:Ran 8 comman", "reply:order-canary", phone ? "agent-activity:Run the whol" : "doing:Run the whol"],
+    assert.deepEqual(order, ["run:Ran 8 comman", "reply:order-canary", phone ? "agent-activity agent-activity-live:Run the whol" : "doing:Run the whol"],
       "the fold, the reply after it, then the step");
     // A run of tool calls across providers and MCP tools reads as one plain
     // line with no internal tool names and opens to today's rows; its
@@ -5792,6 +5801,16 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#chat .chat-thought-live p")?.textContent === "Reading the ticket.");
     await frames();
     assert.equal(await chat.evaluate((n) => n.querySelectorAll(".chat-rows > [data-row-key]").length), 0, "thoughts alone so far");
+    // T-1996: with no call running the live line, or the phone's bar, says
+    // the thought, and the block gives way, so it is not said twice; the
+    // conversation is not "Nothing said yet". A call brings the block back.
+    await agent({ doing: "thinking" });
+    await waitForStep(page, "Reading the ticket.");
+    await until(page, () => !document.querySelector("#chat .chat-thought-live"));
+    assert.equal(await chat.locator(".chat-empty").count(), 0);
+    await agent({ doing: "Read live.rs" });
+    await until(page, () => document.querySelector("#chat .chat-thought-live p")?.textContent === "Reading the ticket.");
+    await frames();
     await record();
     await push([{ kind: "tool", text: "Read a.rs" }, { kind: "tool", text: "Read b.rs" },
       { kind: "reply", text: `First words. ${"Lines that come in. ".repeat(12)}` }]);
@@ -5973,7 +5992,9 @@ async function oneCallFlow(browser, engineName, size, viewport) {
     await until(page, ({ name, lastAt }) => [...document.querySelectorAll("#chat [data-row-key]")].some((el) =>
       el.dataset.rowKey.startsWith(`${name}|`) && el.dataset.rowKey.endsWith(`:${lastAt}.0`)) ||
       [...document.querySelectorAll("#chat .chat-run")].some((el) => el.dataset.rowKey.startsWith(`run:${name}|`)), { name, lastAt });
-    await waitForStep(page, "Thinking…");
+    // The turn's newest words when its newest row is a reply (T-1996).
+    const newest = tail.length ? tail.at(-1) : { kind: replies % 2 ? "prompt" : "reply", text: words(replies - 1) };
+    await waitForStep(page, newest.kind === "reply" ? lastSentence(newest.text) : "Thinking…");
     await frames();
     return name;
   };
