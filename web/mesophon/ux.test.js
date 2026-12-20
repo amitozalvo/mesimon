@@ -10878,8 +10878,11 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     const cases = ["wheel","Shift","delayed","reply","wide"];
     if (engine === "chromium") cases.push("pen");
+    // 590: a 320×568 phone's conversation height before the resting row
+    // took a running row's room, 22 px more (T-1996), so the walk's Send
+    // points land where they did.
     for (const between of cases) await check("Send → " + between, async () => {
-      await page.setViewportSize(between === "wide" ? {width:393,height:851} : {width:320,height:568});
+      await page.setViewportSize(between === "wide" ? {width:393,height:851} : {width:320,height:590});
       await openPair("decision","step");
       if (between !== "reply") await button("reviewer","I’ve done it").press("Enter");
       if (between === "delayed") await page.evaluate(() => fixture.holdHand = "lane");
