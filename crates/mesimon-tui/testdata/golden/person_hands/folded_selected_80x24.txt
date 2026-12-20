@@ -21,4 +21,4 @@
  ▎ not retry it.~
  ▎ + 13 more rows ∙ tab more
 
- enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys
+ enter answer ∙ shift+enter ask agent ∙ jk select row        esc board ∙ ? keys

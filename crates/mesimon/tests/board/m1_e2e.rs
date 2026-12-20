@@ -149,6 +149,7 @@ fn m1_acceptance_headless() {
             .unwrap();
         let pane = String::from_utf8_lossy(&out.stdout);
         if pane.contains("Before we connect you,") && pane.contains("Ctrl + ] works too") {
+            assert!(pane.contains("shortcut back to mesimon."), "guide destination: {pane:?}");
             assert!(pane.contains("Ctrl  +  5"), "guide key row: {pane:?}");
             break;
         }

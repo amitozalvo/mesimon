@@ -27,4 +27,4 @@
                                                                                             ██▀▀████▀▀██
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- jk select session ∙ enter resume ∙ alt+enter ask agent ∙ r rename ∙ d delete ∙ n describe                       ? keys
+ jk select session ∙ enter resume ∙ alt+enter ask agent ∙ r rename ∙ d delete ∙ n describe           esc board ∙ ? keys

@@ -66864,3 +66864,18 @@ showed Shift+Enter while its footer said Alt+Enter. The ticket now spells the ke
 before drawing or measuring it. Quick start and its practice board share the terminal's
 key settings across lesson resets. The daemon cannot see those settings, so a tier
 change on a seated ticket points to the ask field.
+
+## The first detach returns to mesimon (T-1986, item 8, 2026-12-20)
+
+Detach returns to the page that opened the pane. The lesson now names mesimon, including
+in a small pane. The ticket header alone did not get new users back to the board. Esc
+therefore gets a reserved spot beside help on the ticket footer. The other Back keys stay
+together under `q board` in help. The live keymap still decides which actions fit on the
+left, including T-1982's ask hint and the conditional merge actions.
+
+The fresh-conversation receipt used to hide every key even after a completed turn.
+An attached client can miss the whole turn and come back during the next one, so looking
+for an idle transition in the TUI misses completions. The session's defaulted
+`completion_seq` advances on entering EndTurn, Background or Monitoring. Each fresh wake
+remembers the session, its previous sequence and the exact receipt including any ask and
+tier. A later completion clears only that receipt. The merge reply keeps its own line.

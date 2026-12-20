@@ -2869,6 +2869,8 @@ pub struct App {
     pub pending_switch: Option<std::path::PathBuf>,
     pub mode: Mode,
     pub status: String,
+    /// Fresh wake receipt, scoped to the session and the exact status we wrote.
+    fresh_notice: Option<(uuid::Uuid, u32, String)>,
     pub quit: bool,
     /// Board-column viewport (layout::board_geometry slides it); Cell because
     /// the draw pass owns it and draw takes &App.
@@ -3670,6 +3672,7 @@ impl App {
             teams: cfg!(debug_assertions),
             mode: Mode::Normal,
             status: String::new(),
+            fresh_notice: None,
             quit: false,
             col_window: Cell::new(0),
             marquee: Cell::new(None),
@@ -5577,6 +5580,19 @@ impl App {
         self.follow_hands(&board);
         let held = self.rail_key();
         self.prune_collect(&board);
+        // An entire turn can pass inside tmux attach. Even if another is
+        // running on return, the completion witness has advanced.
+        if let Some((id, before, text)) = &self.fresh_notice {
+            if self.status != *text {
+                self.fresh_notice = None;
+            } else if board
+                .session(*id)
+                .is_none_or(|s| s.completion_seq != *before || s.state.turn_completed())
+            {
+                self.status.clear();
+                self.fresh_notice = None;
+            }
+        }
         self.board = Arc::new(board);
         self.settle_key_cache();
         self.reindex_columns();
@@ -22013,8 +22029,11 @@ impl App {
         // started claude from a woken one.
         // A corpse the rail still shows (T-1119) is resumed, not started
         // beside: the daemon's `seat_of` reads the same record.
-        let resuming = self.board.dead_agent(ticket).is_some();
-        let starting = !resuming && self.board.live_agent(ticket).is_none();
+        let dead = self.board.dead_agent(ticket);
+        let resuming = dead.is_some();
+        let seat = dead.or_else(|| self.board.live_agent(ticket));
+        let starting = seat.is_none();
+        let before = seat.map_or(0, |s| s.completion_seq);
         let waking = !starting && self.board.pane_target(ticket).is_none();
         let (wakes, woke) = if resuming { ("resumes", "resumed") } else { ("wakes", "woke") };
         let own = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
@@ -22061,6 +22080,7 @@ impl App {
         };
         let finish = move |app: &mut App, answer: Response| -> Result<()> {
             let refused = matches!(answer, Response::Err { .. });
+            let mut fresh = None;
             app.status = match answer {
                 // Deliberately not "sent to the agent": what is provably
                 // true is that it went into the box and Enter was
@@ -22108,7 +22128,8 @@ impl App {
                     format!("restarted {word}{mode} ∙ {ask}")
                 }
                 Response::Spawned { fresh: false, .. } => format!("{woke} {word}{mode} ∙ {ask}"),
-                Response::Spawned { fresh: true, .. } => {
+                Response::Spawned { fresh: true, id } => {
+                    fresh = Some(id);
                     format!("nothing to resume ∙ started a fresh conversation ∙ {ask}")
                 }
                 // Its worktree is being rebuilt under the wake (T-278);
@@ -22129,6 +22150,9 @@ impl App {
             }
             if let Some(on) = on_tier.filter(|_| !refused && !app.status.is_empty()) {
                 app.status.push_str(&on);
+            }
+            if let Some(id) = fresh {
+                app.fresh_notice = Some((id, before, app.status.clone()));
             }
             app.refresh_soon()
         };
@@ -22578,13 +22602,14 @@ impl App {
                 rec.kind.is_agent() && matches!(rec.state, SessionState::Exited { .. });
             let (ticket, kind) = (rec.ticket, rec.kind);
             if observe_only || sleeping || exited_claude || rec.codex_stopping {
+                let before = rec.completion_seq;
                 let cmd = if sleeping && rec.kind == SessionKind::Bash {
                     Command::WakeSession { id: sid }
                 } else {
                     Command::ResumeSession { id: sid, confirm: self.resume_refused == Some(sid) }
                 };
                 match self.req(cmd) {
-                    Response::Spawned { fresh, .. } => {
+                    Response::Spawned { fresh, id } => {
                         self.resume_refused = None;
                         // The row said "resume" and this is not one: the
                         // record had no conversation left, so the daemon
@@ -22593,6 +22618,7 @@ impl App {
                         // to be told they are not.
                         if fresh {
                             self.status = "nothing to resume ∙ started a fresh conversation".into();
+                            self.fresh_notice = Some((id, before, self.status.clone()));
                         }
                         self.refresh()?;
                         // fall through to the focus flow below
@@ -37213,6 +37239,77 @@ mod tests {
         assert!(app.pending_attach.is_none());
         assert_eq!(app.screen, Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 });
         assert!(!app.status.is_empty(), "the refusal shows itself");
+    }
+
+    #[test]
+    fn fresh_notice_follows_only_its_session_even_across_attach() {
+        use mesimon_core::board::StopReason;
+
+        struct Fresh(Box<dyn Transport>);
+        impl Transport for Fresh {
+            fn request(&mut self, command: Command) -> Result<Response> {
+                match self.0.request(command)? {
+                    Response::Spawned { id, .. } => Ok(Response::Spawned { id, fresh: true }),
+                    other => Ok(other),
+                }
+            }
+
+            fn poll_event(&mut self) -> bool {
+                self.0.poll_event()
+            }
+        }
+
+        for (ask, stop, next) in [
+            (false, StopReason::EndTurn, SessionState::Running),
+            (true, StopReason::Monitoring, SessionState::Sleeping),
+            (
+                true,
+                StopReason::Background,
+                SessionState::Idle { stop_reason: StopReason::Background },
+            ),
+        ] {
+            let (mut app, _, sid) = app_with_claude(SessionState::Sleeping, false);
+            let inner = std::mem::replace(&mut app.client, Box::new(Dead));
+            app.client = Box::new(Fresh(inner));
+            if ask {
+                app.rich_keys = true;
+                app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
+                press(&mut app, 'a');
+                app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+                assert!(app.status.ends_with(" ∙ asked"));
+            } else {
+                app.focus_session(sid).unwrap();
+            }
+            assert!(app.status.starts_with("nothing to resume"), "{}", app.status);
+            let mut snap = snapshot_of(app.req(Command::Snapshot)).unwrap();
+            let mut other = snap.board.sessions[0].clone();
+            other.id = uuid::Uuid::from_u128(8);
+            other.ticket = ulid::Ulid(2);
+            other.set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+            snap.board.sessions.push(other);
+            snap.board.sessions[0].set_state(SessionState::Running);
+            app.absorb(snap);
+            assert!(app.status.starts_with("nothing to resume"));
+
+            // No idle frame reaches the TUI between the two turns.
+            let mut snap = snapshot_of(app.req(Command::Snapshot)).unwrap();
+            snap.board.sessions[0].set_state(SessionState::Idle { stop_reason: stop });
+            snap.board.sessions[0].set_state(next);
+            app.merge_note = "merge reply".into();
+            app.absorb(snap);
+            assert!(app.status.is_empty(), "{}", app.status);
+            assert_eq!(app.merge_note, "merge reply");
+        }
+
+        let (mut app, _, sid) = app_with_claude(SessionState::Sleeping, false);
+        let inner = std::mem::replace(&mut app.client, Box::new(Dead));
+        app.client = Box::new(Fresh(inner));
+        app.focus_session(sid).unwrap();
+        app.status = "attach failed".into();
+        let mut snap = snapshot_of(app.req(Command::Snapshot)).unwrap();
+        snap.board.sessions[0].set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+        app.absorb(snap);
+        assert_eq!(app.status, "attach failed");
     }
 
     #[test]

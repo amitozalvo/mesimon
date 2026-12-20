@@ -90,6 +90,23 @@ fn transcript_head(lines: &[String], reason: &str) -> usize {
 }
 
 #[test]
+fn ticket_footer_keeps_the_way_back_beside_the_live_session_keys() {
+    let mut app = app_graphite(proofs(1));
+    open_ticket(&mut app);
+    for (w, h) in SIZES {
+        let lines = render(&app, w, h);
+        let footer = lines.last().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        let edits = if w == 80 { "" } else { " ∙ r rename ∙ d delete ∙ n describe" };
+        assert_eq!(
+            footer,
+            format!("jk select row ∙ enter focus ∙ alt+enter ask agent{edits} esc board ∙ ? keys")
+        );
+    }
+    key(&mut app, KeyCode::Esc);
+    assert_eq!(app.screen, Screen::Board);
+}
+
+#[test]
 fn short_ticket_help_keeps_edit_keys_on_a_focused_hand() {
     let mut app = app_graphite(proofs(3));
     app.rich_keys = true;

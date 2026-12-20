@@ -21,4 +21,4 @@
 
 
 
- ^y send ∙ ^u drop ∙ jk select session ∙ enter focus                     ? keys
+ ^y send ∙ ^u drop ∙ jk select session ∙ enter focus         esc board ∙ ? keys

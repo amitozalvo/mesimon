@@ -21,4 +21,4 @@
 
 
 
- jk select row ∙ u undo settings ∙ r rename ∙ d delete                   ? keys
+ jk select row ∙ u undo settings ∙ r rename ∙ d delete       esc board ∙ ? keys

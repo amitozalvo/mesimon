@@ -21,4 +21,4 @@
 
 
 
- jk select row ∙ enter edit starter ∙ shift+enter start + ask agent      ? keys
+ jk select row ∙ enter edit starter                          esc board ∙ ? keys

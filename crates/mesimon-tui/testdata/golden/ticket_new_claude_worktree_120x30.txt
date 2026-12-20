@@ -27,4 +27,4 @@
    -- alt+enter  start + ask agent ---------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- enter start agent ∙ alt+enter start + ask agent ∙ shift+tab shared checkout ∙ r rename ∙ d delete               ? keys
+ enter start agent ∙ alt+enter start + ask agent ∙ shift+tab shared checkout ∙ r rename ∙ d delete   esc board ∙ ? keys

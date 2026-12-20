@@ -27,4 +27,4 @@
    -- alt+enter  start + ask agent ---------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- jk select row ∙ enter start agent ∙ alt+enter start + ask agent ∙ shift+tab own worktree ∙ r rename             ? keys
+ jk select row ∙ enter start agent ∙ alt+enter start + ask agent ∙ shift+tab own worktree            esc board ∙ ? keys

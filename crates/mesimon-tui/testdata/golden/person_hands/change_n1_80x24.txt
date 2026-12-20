@@ -21,4 +21,4 @@
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ▎ Nothing changes until you approve it.
- enter review ∙ jk select row ∙ r rename ∙ d delete                      ? keys
+ enter review ∙ jk select row ∙ r rename ∙ d delete          esc board ∙ ? keys

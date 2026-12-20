@@ -21,4 +21,4 @@
 
 
 
- enter focus ∙ alt+enter ask agent ∙ v diff ∙ t merge by hand            ? keys
+ enter focus ∙ alt+enter ask agent ∙ v diff                  esc board ∙ ? keys

@@ -104,11 +104,11 @@ fn draw(f: &mut Frame, theme: &Theme, elapsed: Duration) {
     let route = Line::from(vec![
         Span::styled("SESSION", if step == Step::Back { theme.dim2() } else { theme.base() }),
         Span::styled(
-            if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "   >   " } else { "   →   " },
+            if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "  >  " } else { "  →  " },
             theme.dim2(),
         ),
         Span::styled(
-            "BOARD",
+            "MESIMON",
             if step == Step::Back {
                 theme.base().add_modifier(Modifier::BOLD)
             } else {
@@ -123,7 +123,7 @@ fn draw(f: &mut Frame, theme: &Theme, elapsed: Duration) {
     ]);
     let rows = vec![
         Line::styled("Before we connect you,", theme.base().add_modifier(Modifier::BOLD)),
-        Line::styled("here's your shortcut back to the board.", theme.dim1()),
+        Line::styled("here’s your shortcut back to mesimon.", theme.dim1()),
         Line::default(),
         route,
         Line::default(),
@@ -133,7 +133,7 @@ fn draw(f: &mut Frame, theme: &Theme, elapsed: Duration) {
                 Step::Ready => "Try it once",
                 Step::Hold => "Hold Ctrl",
                 Step::Tap => "Tap 5",
-                Step::Back => "Back to the board",
+                Step::Back => "Back to mesimon",
             },
             theme.dim1(),
         ),
@@ -144,7 +144,7 @@ fn draw(f: &mut Frame, theme: &Theme, elapsed: Duration) {
     // A resized, short pane keeps the actionable key and its destination.
     let rows = if area.height < 10 || area.width < 40 {
         vec![
-            Line::styled("Back to your board", theme.base().add_modifier(Modifier::BOLD)),
+            Line::styled("Back to mesimon", theme.base().add_modifier(Modifier::BOLD)),
             rows[5].clone(),
             rows[8].clone(),
         ]
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn animation_paints_the_keys_together_and_then_the_destination() {
         let theme = Theme::new(Flavor::Graphite, Profile::Mono);
-        for (ms, ctrl, five, board) in [
+        for (ms, ctrl, five, back) in [
             (0, false, false, false),
             (1200, true, false, false),
             (2200, true, true, false),
@@ -187,7 +187,7 @@ mod tests {
             let mut t = Terminal::new(TestBackend::new(60, 19)).unwrap();
             t.draw(|f| draw(f, &theme, Duration::from_millis(ms))).unwrap();
             let b = t.backend().buffer();
-            for (y, word, bold) in [(9, "Ctrl", ctrl), (9, "5", five), (7, "BOARD", board)] {
+            for (y, word, bold) in [(9, "Ctrl", ctrl), (9, "5", five), (7, "MESIMON", back)] {
                 let row: String = (0..60).map(|x| b[(x, y)].symbol()).collect();
                 let x = row.find(word).unwrap() as u16;
                 assert_eq!(b[(x, y)].modifier.contains(Modifier::BOLD), bold, "{ms}: {word}");
@@ -202,7 +202,7 @@ mod tests {
         {
             for flavor in Flavor::ALL {
                 let theme = Theme::new(flavor, profile);
-                for (w, h) in [(80, 24), (60, 19), (30, 8), (1, 1), (0, 0)] {
+                for (w, h) in [(120, 30), (80, 24), (60, 19), (30, 8), (1, 1), (0, 0)] {
                     for ms in [0, 1200, 2200, 3000] {
                         let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
                         t.draw(|f| draw(f, &theme, Duration::from_millis(ms))).unwrap();
@@ -211,6 +211,14 @@ mod tests {
                         if w >= 30 {
                             assert!(text.contains(" Ctrl  +  5 "));
                             assert!(text.contains("Ctrl + ] works too"));
+                        }
+                        if w >= 60 {
+                            assert!(text.contains("here’s your shortcut back to mesimon."));
+                            let arrow = if profile == Profile::Mono { ">" } else { "→" };
+                            assert!(text.contains(&format!("SESSION  {arrow}  MESIMON")));
+                        }
+                        if w == 30 || (w >= 60 && ms == 3000) {
+                            assert!(text.contains("Back to mesimon"));
                         }
                         for cell in &b.content {
                             assert!([

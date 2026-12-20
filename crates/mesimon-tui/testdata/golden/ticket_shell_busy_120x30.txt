@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select session ∙ enter focus ∙ alt+enter capture output ∙ r rename ∙ d delete ∙ n describe                   ? keys
+ jk select session ∙ enter focus ∙ alt+enter capture output ∙ r rename ∙ d delete ∙ n describe       esc board ∙ ? keys

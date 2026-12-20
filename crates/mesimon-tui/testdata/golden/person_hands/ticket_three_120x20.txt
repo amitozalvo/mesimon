@@ -17,4 +17,4 @@
 
 
 
- X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                                 ? keys
+ X lower hand ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                     esc board ∙ ? keys

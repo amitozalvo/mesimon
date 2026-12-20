@@ -27,4 +27,4 @@
                                                                                              ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- jk select row ∙ enter add starter ∙ shift+enter start + ask agent ∙ shift+tab own worktree ∙ r rename           ? keys
+ jk select row ∙ enter add starter ∙ shift+enter start + ask agent ∙ shift+tab own worktree          esc board ∙ ? keys

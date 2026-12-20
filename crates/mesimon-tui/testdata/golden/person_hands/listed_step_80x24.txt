@@ -21,4 +21,4 @@
  ▎ Then, in the supplier portal:~
  ▎ + 9 more rows ∙ tab more
 
- enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename         ? keys
+ enter answer ∙ shift+enter ask agent ∙ jk select row        esc board ∙ ? keys

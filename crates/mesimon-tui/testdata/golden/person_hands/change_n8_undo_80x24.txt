@@ -21,4 +21,4 @@
 
 
 
- X dismiss (ends undo) ∙ jk select row ∙ u undo settings ∙ r rename      ? keys
+ X dismiss (ends undo) ∙ jk select row ∙ u undo settings     esc board ∙ ? keys

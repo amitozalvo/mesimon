@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ^y send now ∙ ^u drop ∙ enter focus ∙ alt+enter edit the queued ask ∙ r rename ∙ d delete ∙ n describe          ? keys
+ ^y send now ∙ ^u drop ∙ enter focus ∙ alt+enter edit the queued ask ∙ r rename ∙ d delete           esc board ∙ ? keys

@@ -4343,9 +4343,9 @@ static TICKET: &[Binding] = &[
         prio: 90,
     },
     Binding {
-        // Overlay-only: the BOARD chip in the header already says where `q`
-        // goes, and the footer has better uses for the cell.
-        keys: &[Key::Char('q'), Key::Esc, Key::Ctrl(']'), Key::Ctrl('5')],
+        // Keep q under MOVE AROUND in help. Esc has a reserved place
+        // beside ? in the footer even when the ticket has many actions.
+        keys: &[Key::Char('q'), Key::Ctrl(']'), Key::Ctrl('5')],
         verb: Verb::Back,
         show: "q",
         hint: |_| "board",
@@ -4354,6 +4354,17 @@ static TICKET: &[Binding] = &[
         group: Group::Navigate,
         mutates: false,
         prio: 0,
+    },
+    Binding {
+        keys: &[Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "board",
+        avail: always,
+        class: Class::Plain,
+        group: Group::App,
+        mutates: false,
+        prio: 254,
     },
 ];
 

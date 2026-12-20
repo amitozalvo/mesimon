@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select row ∙ u undo settings ∙ r rename ∙ d delete ∙ n describe                                              ? keys
+ jk select row ∙ u undo settings ∙ r rename ∙ d delete ∙ n describe                                  esc board ∙ ? keys

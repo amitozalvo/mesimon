@@ -27,4 +27,4 @@
    -- shift+enter  edit the queued ask -----------------------------------------------       ▀█████▀███
    › write the tests first                                                                    ▀▀▀█▀▀▀▀
    -- starts ∙ after T-3 ∙ ^y send now ∙ ^u drop -------------------------------------
- ^y send now ∙ ^u drop ∙ enter start agent ∙ shift+enter edit the queued ask ∙ shift+tab own worktree            ? keys
+ ^y send now ∙ ^u drop ∙ enter start agent ∙ shift+enter edit the queued ask                         esc board ∙ ? keys

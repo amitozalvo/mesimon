@@ -27,4 +27,4 @@
    ● Agent(research: UI) · Running command                                                  █▀█▀▀▀▀██▀▀█  █▀█▀█ █▀▀█
  -- shift+enter  ask agent ----------------------------------------------------             ▀▀▀▀▀▀▀▀▀▀▀▀  ▀▀▀▀▀█████
  auto · Gemini 4 Carbon · high · 2 subagent(s)
- jk select session ∙ enter focus ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n describe                      ? keys
+ jk select session ∙ enter focus ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n describe          esc board ∙ ? keys

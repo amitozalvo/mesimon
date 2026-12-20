@@ -21,4 +21,4 @@
 
 
 
- jk select session ∙ enter focus ∙ shift+enter ask agent ∙ r rename      ? keys
+ jk select session ∙ enter focus ∙ shift+enter ask agent     esc board ∙ ? keys

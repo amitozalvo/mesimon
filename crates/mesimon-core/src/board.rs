@@ -157,6 +157,10 @@ impl SessionState {
         )
     }
 
+    pub fn turn_completed(&self) -> bool {
+        self.on_tasks() || matches!(self, Self::Idle { stop_reason: StopReason::EndTurn })
+    }
+
     /// The turn ended on a limit (T-808): a usage limit's QUOTA (T-802), or
     /// `Throttled` — an overload, and every limit a build before T-802 kept.
     /// The agent is back at its composer and nothing runs, so it is no turn
@@ -374,6 +378,10 @@ pub struct SessionRecord {
     pub waiting_since: Option<u64>,
     #[serde(default)]
     pub state_changed_at: Option<u64>,
+    /// Changes when an agent reaches a completed turn, even if an attached
+    /// client misses the idle snapshot. A witness, not a count of prompts.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub completion_seq: u32,
     /// From `SessionStart` — the only authoritative source (D24).
     #[serde(default)]
     pub transcript_path: Option<String>,
@@ -954,6 +962,7 @@ impl SessionRecord {
             lost_during_turn: false,
             waiting_since: None,
             state_changed_at: None,
+            completion_seq: 0,
             transcript_path: None,
             detail: None,
             title: None,
@@ -1074,6 +1083,9 @@ impl SessionRecord {
     /// departure, a park, a death or a supervisor's loss as much as the
     /// machine's, goes through here.
     pub fn set_state(&mut self, state: SessionState) {
+        if self.kind.is_agent() && self.state != state && state.turn_completed() {
+            self.completion_seq = self.completion_seq.wrapping_add(1);
+        }
         if state != (SessionState::Failed { reason: FailReason::Unknown }) {
             self.unrecognized_claude_failure = false;
         }

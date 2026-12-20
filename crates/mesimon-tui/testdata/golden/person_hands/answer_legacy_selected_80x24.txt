@@ -21,4 +21,4 @@
 
 
 
- enter answer ∙ shift+enter ask agent ∙ X lower hand ∙ jk select row     ? keys
+ enter answer ∙ shift+enter ask agent ∙ X lower hand         esc board ∙ ? keys

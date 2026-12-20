@@ -12,10 +12,10 @@
      │   q         board               C         collect       alt+enter ask agent                                │
      │                                 ^o        crown         !         terminal     APP                         │
      │                                 r         rename        x         sleep          ,         settings        │
-     │                                 n         describe                               ?         keys            │
-     │                                 N         new note                               ^L        redraw          │
-     │                                 ^t        tags                                   ^Z        suspend mesimon │
-     │                                 a         archive                                                          │
+     │                                 n         describe                               esc       board           │
+     │                                 N         new note                               ?         keys            │
+     │                                 ^t        tags                                   ^L        redraw          │
+     │                                 a         archive                                ^Z        suspend mesimon │
      │                                 z         snooze                                                           │
      │                                 d         delete                                                           │
      ╰──────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select session ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete ∙ n describe                        ? keys
+ jk select session ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete ∙ n describe            esc board ∙ ? keys
