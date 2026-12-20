@@ -3346,7 +3346,11 @@ fn trust_rule(app: &App, width: usize, ink: Color) -> Line<'static> {
     if let Some((key, _)) = keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::AcceptTrust, &ctx)
     {
         let cap = format!(" {key} ");
-        let said = format!(" {TRUST_WORDS} ");
+        let said = if ctx.codex_trust {
+            " trust folder and hooks ".into()
+        } else {
+            format!(" {TRUST_WORDS} ")
+        };
         let enter = focus.map(|(key, _)| format!("∙ {key} {TRUST_ENTER} "));
         if let Some((cap, base)) = cap_spans(ink, cap, bold, said, theme.dim1(), width) {
             spans = cap;

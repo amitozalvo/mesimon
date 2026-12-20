@@ -1,4 +1,4 @@
-//! Is the pane showing its harness's folder trust dialog, and which row is
+//! Is the pane showing a native trust dialog, and which row is
 //! selected? (T-844.)
 //!
 //! Claude Code asks whether to trust a folder before it starts there, and
@@ -198,14 +198,112 @@ pub fn claude(lines: &[&str]) -> Option<Dialog> {
     Some(Dialog { scope: Scope::Folder, selected, yes_first, folder })
 }
 
-/// Codex's folder trust dialog (its hook review is another dialog, and
-/// stays the pane's).
+/// Codex's folder trust dialog. Hook review requires a full input screen.
 pub fn codex(lines: &[&str]) -> Option<Dialog> {
     if !lines.iter().any(|l| l.trim_start().starts_with(CODEX_HEADING)) {
         return None;
     }
     let (yes_first, selected) = rows(lines, CODEX_YES, CODEX_NO)?;
     Some(Dialog { scope: Scope::Folder, selected, yes_first, folder: None })
+}
+
+/// Only the local board can opt into the hook step. Keep it out of
+/// read_text, which has neither a cursor nor proof of the active surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodexMenu {
+    Folder,
+    Hooks,
+}
+
+pub(crate) fn codex_detail(menu: Option<CodexMenu>) -> &'static str {
+    match menu {
+        Some(CodexMenu::Folder) => "Codex asks to trust this folder",
+        Some(CodexMenu::Hooks) => "Codex asks to review hooks",
+        None => "Codex needs your trust decision ∙ open its pane",
+    }
+}
+
+pub(crate) fn codex_menu(screen: &InputScreen) -> Option<(CodexMenu, Step)> {
+    use crate::agents::codex::{input_ready, main_view};
+    if screen.cursor.is_some() || input_ready(screen) {
+        return None;
+    }
+    let view = main_view(screen)?;
+    let lines: Vec<_> = view.lines.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    if !lines.contains(&"Hooks need review") {
+        return Some((CodexMenu::Folder, codex(&lines)?.toward_yes()?));
+    }
+    let ["Hooks need review", count, warning, first, second, third, footer] = lines.as_slice()
+    else {
+        return None;
+    };
+    if *warning != "Hooks can run outside the sandbox after you trust them."
+        || !matches!(
+            *footer,
+            "enter confirm · esc skip" | "Press enter to confirm or esc to go back"
+        )
+    {
+        return None;
+    }
+    if *count != "1 hook is new or changed."
+        && !count
+            .strip_suffix(" hooks are new or changed.")
+            .and_then(|n| n.parse::<usize>().ok())
+            .is_some_and(|n| n > 1)
+    {
+        return None;
+    }
+    let mut key = None;
+    for (line, label, step) in [
+        (first, "1. Review hooks", Step::Down),
+        (second, "2. Trust all and continue", Step::Enter),
+        (third, "3. Continue without trusting (hooks won't run)", Step::Up),
+    ] {
+        let selected = line.strip_prefix("› ");
+        if selected.unwrap_or(line) != label {
+            return None;
+        }
+        if selected.is_some() {
+            if key.is_some() {
+                return None;
+            }
+            key = Some(step);
+        }
+    }
+    Some((CodexMenu::Hooks, key?))
+}
+
+/// One board press. A repaint can repeat a frame for several passes.
+/// Only the target selection can follow an arrow, and only the hook
+/// menu can follow a confirmed folder. Never retry Enter.
+#[derive(Clone, Debug)]
+pub(crate) struct CodexWalk {
+    pub generation: Option<u64>,
+    pub pane: Option<String>,
+    menu: CodexMenu,
+    aimed: bool,
+    pub entered: bool,
+}
+
+impl CodexWalk {
+    pub fn new(generation: Option<u64>, pane: Option<String>, menu: CodexMenu) -> Self {
+        Self { generation, pane, menu, aimed: false, entered: false }
+    }
+
+    pub fn next_key(&mut self, screen: &InputScreen) -> Option<Step> {
+        let (menu, step) = codex_menu(screen)?;
+        if self.entered && self.menu == CodexMenu::Folder && menu == CodexMenu::Hooks {
+            self.menu = menu;
+            self.entered = false;
+            self.aimed = false;
+        }
+        if menu != self.menu || self.entered || (self.aimed && step != Step::Enter) {
+            return None;
+        }
+        self.aimed = true;
+        self.entered = step == Step::Enter;
+        Some(step)
+    }
 }
 
 /// agy's folder trust dialog (1.5.9). The folder under `Accessing
@@ -371,6 +469,72 @@ mod tests {
             read_text("Implement this plan?\n› Yes, implement this plan\n  No, stay in Plan mode"),
             None
         );
+    }
+
+    const HOOKS: &str = include_str!("fixtures/codex-trust-0.177.3/hooks-80.txt");
+    fn capture(s: &str) -> InputScreen {
+        InputScreen { lines: s.lines().map(str::to_owned).collect(), cursor: None }
+    }
+
+    #[test]
+    fn hook_review_requires_the_complete_active_menu() {
+        for s in [
+            HOOKS,
+            include_str!("fixtures/codex-trust-0.177.3/hooks-120.txt"),
+            include_str!("fixtures/codex-trust-0.153.4/hooks-80.txt"),
+            include_str!("fixtures/codex-trust-0.153.4/hooks-120.txt"),
+        ] {
+            assert_eq!(codex_menu(&capture(s)), Some((CodexMenu::Hooks, Step::Down)));
+            assert!(read_text(s).is_none());
+        }
+        let mut live = capture(HOOKS);
+        live.cursor = Some((0, 0));
+        assert_eq!(codex_menu(&live), None);
+        for s in [
+            HOOKS.replace("2 hooks are new or changed.", ""),
+            HOOKS.replace("› ", ""),
+            HOOKS.replace("  2.", "› 2."),
+            HOOKS.replace("2. Trust", "4. Trust"),
+            HOOKS.replace("enter confirm", "4. More\nenter confirm"),
+            format!("{HOOKS}› Ask anything"),
+            format!("{HOOKS}Trusting hooks..."),
+            HOOKS.replace("3. Continue", "3. Maybe continue"),
+            HOOKS.replace("esc skip", ""),
+        ] {
+            assert_eq!(codex_menu(&capture(&s)), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn slow_repaint_and_trusting_hooks_never_repeat_a_key() {
+        let two = HOOKS.replace("› 1.", "  1.").replace("  2.", "› 2.");
+        let three = HOOKS
+            .replace("› 1.", "  1.")
+            .replace("  3.", "› 3.")
+            .replace("2 hooks are", "1 hook is");
+        let mut walk = CodexWalk::new(Some(1), None, CodexMenu::Folder);
+        let folder = "Trust this folder?\n› 1. Trust and continue\n  2. Quit";
+        let keys = [
+            folder,
+            folder,
+            HOOKS,
+            HOOKS,
+            HOOKS,
+            &two,
+            &two,
+            &format!("{two}Trusting hooks..."),
+            &two,
+        ]
+        .into_iter()
+        .filter_map(|s| walk.next_key(&capture(s)))
+        .collect::<Vec<_>>();
+        assert_eq!(keys, [Step::Enter, Step::Down, Step::Enter]);
+        let mut walk = CodexWalk::new(Some(1), None, CodexMenu::Hooks);
+        let keys = [&three, &three, &two, &two]
+            .into_iter()
+            .filter_map(|s| walk.next_key(&capture(s)))
+            .collect::<Vec<_>>();
+        assert_eq!(keys, [Step::Up, Step::Enter]);
     }
 
     #[test]

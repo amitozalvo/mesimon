@@ -392,6 +392,24 @@ impl<'a> Book<'a> {
         self.board_default().unwrap_or_else(|| self.machine_default())
     }
 
+    /// Only a fresh human draft can fall back from the implicit default.
+    /// Existing tickets, the crown offer and the configured defaults stay put.
+    pub fn new_ticket_tier(&self, installed: Option<&[AgentProvider]>) -> Tier {
+        let default = self.default_tier();
+        let Some(agents) = installed else { return default };
+        if self.board_default().is_some()
+            || self.machine.default_tier.as_deref().and_then(|id| self.get(id)).is_some()
+            || agents.contains(&default.provider)
+        {
+            return default;
+        }
+        [AgentProvider::ClaudeCode, AgentProvider::Codex, AgentProvider::Agy]
+            .into_iter()
+            .find(|a| agents.contains(a))
+            .map(Tier::builtin)
+            .unwrap_or(default)
+    }
+
     /// The tier a ticket wants: its own pick when that still resolves,
     /// otherwise the default.
     pub fn of_ticket(&self, ticket: ulid::Ulid) -> Tier {
@@ -943,6 +961,39 @@ mod tests {
 
     fn claude_code() -> AgentProvider {
         AgentProvider::ClaudeCode
+    }
+
+    #[test]
+    fn installed_agent_only_fills_an_implicit_new_ticket_pick() {
+        use AgentProvider::{Agy, ClaudeCode, Codex};
+        let mut board = Board::default();
+        let old = ticket(&mut board, None);
+        let mut machine = MachineTiers::default();
+        let book = Book::new(&machine, &board);
+        for (known, want) in [
+            (None, ClaudeCode),
+            (Some(vec![]), ClaudeCode),
+            (Some(vec![Codex]), Codex),
+            (Some(vec![Agy, Codex]), Codex),
+            (Some(vec![Agy]), Agy),
+            (Some(vec![ClaudeCode, Codex]), ClaudeCode),
+        ] {
+            assert_eq!(book.new_ticket_tier(known.as_deref()).provider, want);
+        }
+        assert_eq!(book.of_ticket(old).provider, ClaudeCode);
+        machine.default_tier = Some(CLAUDE.into());
+        assert_eq!(
+            Book::new(&machine, &board).new_ticket_tier(Some(&[Codex])).provider,
+            ClaudeCode
+        );
+        board.default_tier = Some(AGY.into());
+        assert_eq!(Book::new(&machine, &board).new_ticket_tier(Some(&[Codex])).provider, Agy);
+        board.default_tier = None;
+        board.agent_provider = Agy;
+        assert_eq!(Book::new(&machine, &board).new_ticket_tier(Some(&[Codex])).provider, Agy);
+        board.tiers.push(tier("custom", "custom", ClaudeCode, "sonnet", Effort::High));
+        board.default_tier = Some("custom".into());
+        assert_eq!(Book::new(&machine, &board).new_ticket_tier(Some(&[Codex])).id, "custom");
     }
 
     /// T-562: each layer orders its own. The machine moves among its tiers;

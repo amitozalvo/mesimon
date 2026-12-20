@@ -33,7 +33,8 @@ fn main() -> Result<()> {
         // the session, to carry the daemon's commands to it.
         Some("mod-bridge") => mod_bridge::run(&args[1..]),
         // Separate opt-in context handler: the observer remains silent and
-        // the write gate remains deny-only. Native Codex owns hook trust.
+        // the write gate remains deny-only. Codex records hook trust. Pressing w on
+        // the board trusts all the hooks Codex lists.
         Some("agent-brief") => {
             // agy's hook is written per launch, and only with the brief on
             // (T-1232): the word on argv is the switch and the shape.

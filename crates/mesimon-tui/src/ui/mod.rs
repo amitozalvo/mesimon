@@ -68,7 +68,10 @@ pub(super) fn ask_keys(
     // A seat on its folder trust dialog (T-844) has one key: the accept,
     // beside the row's `trust folder?`. A seat whose first prompt never
     // went (T-570) has one too: the resend.
-    let verbs: &[Verb] = if ctx.ticket_trust_ready {
+    // The Codex row spells out the entire grant, key included.
+    let verbs: &[Verb] = if ctx.codex_trust {
+        &[]
+    } else if ctx.ticket_trust_ready {
         &[Verb::AcceptTrust]
     } else if ctx.ticket_unsent {
         &[Verb::Prompt]

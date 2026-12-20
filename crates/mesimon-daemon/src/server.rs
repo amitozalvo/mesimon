@@ -690,7 +690,10 @@ enum Msg {
     ProvisionProgress(ulid::Ulid, u32, u32),
     /// A shell-environment capture finished. Off-thread because it forks the
     /// user's login shell and runs their rc files (`crate::shellenv`).
-    ShellEnvCaptured(std::result::Result<crate::shellenv::ShellEnv, String>),
+    ShellEnvCaptured(
+        std::result::Result<crate::shellenv::ShellEnv, String>,
+        Option<Vec<AgentProvider>>,
+    ),
     /// A worker's read of a seat's owed agy artifacts (T-1410): each entry
     /// as it was read, with what the read found.
     AgyArtifactsRead(
@@ -1519,6 +1522,8 @@ pub struct Daemon {
     /// it. Every spawn hands this to the pane, because a Claude pane is exec'd
     /// directly by tmux and so reads no rc file of its own.
     shell_env: crate::shellenv::ShellEnv,
+    /// Executables on the last successfully captured launch PATH.
+    installed_agents: Option<Vec<AgentProvider>>,
     /// A capture is in flight. One at a time: it forks a shell, and a second
     /// one racing the first would only decide which stale answer wins.
     shell_env_capturing: bool,
@@ -2213,7 +2218,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::Provisioned(..) => "provisioned".into(),
             Msg::ProvisionInit(..) => "provision init".into(),
             Msg::ProvisionProgress(..) => "provision progress".into(),
-            Msg::ShellEnvCaptured(_) => "shell env captured".into(),
+            Msg::ShellEnvCaptured(..) => "shell env captured".into(),
             Msg::AgyArtifactsRead(..) => "agy artifacts read".into(),
             Msg::AgyModelsRead(_) => "agy models read".into(),
             Msg::ExternalScanned(_) => "external scanned".into(),
@@ -2303,7 +2308,12 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::ProvisionProgress(ticket, done, total) => {
                 d.on_provision_progress(ticket, done, total)
             }
-            Msg::ShellEnvCaptured(result) => d.on_shell_env(result),
+            Msg::ShellEnvCaptured(result, installed) => {
+                if result.is_ok() {
+                    d.installed_agents = installed;
+                }
+                d.on_shell_env(result)
+            }
             Msg::AgyArtifactsRead(id, read) => d.agy_artifacts_read(id, read),
             Msg::AgyModelsRead(result) => d.on_agy_models_read(result),
             Msg::ExternalScanned(items) => d.on_external_scanned(items),
@@ -2889,6 +2899,7 @@ impl Daemon {
             usage: crate::usage::UsageState::new(crate::usage::shared_file()),
             tier_set_at: HashMap::new(),
             shell_env: crate::shellenv::ShellEnv::default(),
+            installed_agents: None,
             shell_env_capturing: false,
             agy_models_reading: false,
             agy_models_again: false,
@@ -3081,7 +3092,15 @@ impl Daemon {
         self.shell_env_asked_at = now_ms();
         let dump = self.paths.shell_env_dump();
         let shell = self.shell.clone();
-        self.off_writer(move || Msg::ShellEnvCaptured(crate::shellenv::capture(&shell, &dump)));
+        self.off_writer(move || {
+            let result = crate::shellenv::capture(&shell, &dump);
+            let installed = result
+                .as_ref()
+                .ok()
+                .and_then(|env| env.path.as_deref())
+                .map(crate::agents::installed_agents);
+            Msg::ShellEnvCaptured(result, installed)
+        });
     }
 
     /// A capture landed. `PATH` goes to the backend (it rides the tmux CLIENT
@@ -7052,7 +7071,26 @@ impl Daemon {
                 continue;
             }
             let Some(screen) = screens.get(&sid) else { continue };
-            let Some(view) = self.codex_view(id, screen) else { continue };
+            let view = self.codex_view(id, screen);
+            let menu = view.as_deref().and_then(crate::trust_dialog::codex_menu).map(|(m, _)| m);
+            if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+                dirty |= rec.codex_trust_ready != menu.is_some();
+                rec.codex_trust_ready = menu.is_some();
+                // A folder can give way to hook review without a state edge.
+                if rec.on_trust_dialog() {
+                    let detail = crate::trust_dialog::codex_detail(menu);
+                    if rec.detail.as_deref() != Some(detail) {
+                        rec.detail = Some(detail.into());
+                        dirty = true;
+                    }
+                }
+            }
+            // A phone delivery keeps its folder request until confirmation.
+            // Hook review always withdraws the folder projection below.
+            let Some(view) = view else {
+                dirty |= self.control_drop_trust(id);
+                continue;
+            };
             let screen = &*view;
             // Record native startup completion once onboarding is behind us
             // (T-1564): an `Idle` seat with structured readiness (`codex_ready`),
@@ -7099,9 +7137,9 @@ impl Daemon {
             } else if let Some(reason) = crate::agents::codex::startup_attention(screen) {
                 // The folder dialog is one the board accepts for a person
                 // (T-844): offered to the phone's card and the board's `w`.
-                // The hook review stays the pane's.
+                // The hook review is local to the board.
                 if reason == mesimon_core::board::Reason::Trust {
-                    if crate::trust_dialog::read(screen).is_some() {
+                    if menu == Some(crate::trust_dialog::CodexMenu::Folder) {
                         let cwd = self.board.session(id).map(|s| s.cwd.clone());
                         dirty |= self.control_offer_trust(id, cwd);
                     } else {
@@ -7143,14 +7181,7 @@ impl Daemon {
                         change.to,
                         SessionState::RequiresAction { reason: mesimon_core::board::Reason::Trust }
                     )
-                    .then(|| {
-                        if crate::trust_dialog::read(screen).is_some() {
-                            "Codex asks to trust this folder"
-                        } else {
-                            "Codex needs your trust decision ∙ open its pane"
-                        }
-                        .to_string()
-                    });
+                    .then(|| crate::trust_dialog::codex_detail(menu).to_string());
                     dirty |= self.apply_change(id, &change, detail, Some("codex_startup"));
                 }
             }
@@ -16615,6 +16646,7 @@ impl Daemon {
             worktrees,
             notices,
             shell_env: mesimon_core::command::ShellEnvStatus {
+                installed_agents: self.installed_agents.clone(),
                 stale: self.shell_env_stale(),
                 reloading: self.shell_env_capturing,
                 failed: self.shell_env_error.is_some(),
@@ -17655,6 +17687,15 @@ impl Daemon {
         Response::Ok
     }
 
+    /// Shared by the local and phone composers only. Imports, clones and
+    /// agent filings have their own choices, even when they omit a tier.
+    fn new_ticket_pick(&self, pick: Option<String>) -> Option<String> {
+        pick.or_else(|| {
+            let book = self.tier_book();
+            book.stored_pick(&book.new_ticket_tier(self.installed_agents.as_deref()).id)
+        })
+    }
+
     fn create_ticket(
         &mut self,
         by: &Principal,
@@ -17663,6 +17704,7 @@ impl Daemon {
         workspace: Option<WorkspaceStrategy>,
         tier: Option<String>,
     ) -> Response {
+        let tier = if by.is_human() { self.new_ticket_pick(tier) } else { tier };
         match self.mint_full(by, Mint { tier, ..Mint::bare(column, title, workspace) }) {
             Ok(id) => Response::Created { id },
             Err(message) => Response::Err { message },
@@ -17725,7 +17767,7 @@ impl Daemon {
             from: None,
             tags: refs,
             note: Some((text, images)),
-            tier,
+            tier: self.new_ticket_pick(tier),
             envelope: None,
         };
         match self.mint_full(&Principal::Local, mint) {
@@ -24533,6 +24575,7 @@ impl Daemon {
         rec.state_changed_at = Some(now_ms());
         rec.codex_generation = spec.generation;
         rec.codex_has_side_chats = false;
+        rec.codex_trust_ready = false;
         rec.codex_dispatch = None;
         rec.codex_dispatch_start = false;
         rec.codex_dispatch_since = 0;
@@ -27521,6 +27564,7 @@ impl Daemon {
             rec.native = pick.native();
             rec.codex_generation = spec.generation;
             rec.codex_has_side_chats = false;
+            rec.codex_trust_ready = false;
             rec.codex_dispatch = None;
             rec.codex_dispatch_start = false;
             rec.codex_dispatch_since = 0;
@@ -30936,6 +30980,8 @@ mod crown_rules_write_tests {
         t.short_key = "T-900".into();
         d.board.tickets.push(t);
         d.board.crown = Some(old_ticket);
+        d.machine_tiers = tiers::MachineTierCache::new(None);
+        d.installed_agents = Some(vec![AgentProvider::Codex]);
         let brief = "Keep the release on hold.";
         let filed = d.agent_create_ticket(
             &Principal::Agent { session: old },
@@ -30951,6 +30997,10 @@ mod crown_rules_write_tests {
         );
         let Response::AgentCreated { key, .. } = filed else { panic!("{filed:?}") };
         let ticket = d.board.ticket_by_key(&key).unwrap().id;
+        assert!(
+            d.board.ticket(ticket).unwrap().tier.is_none(),
+            "AgentCreateTicket gets no human fallback"
+        );
         let session = uuid::Uuid::new_v4();
         d.board.sessions.push(SessionRecord::new(
             session,
@@ -32591,6 +32641,32 @@ mod landing_tests {
         }
     }
 
+    #[test]
+    fn a_human_pick_is_saved_once_and_the_crown_offer_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        d.machine_tiers = tiers::MachineTierCache::new(None);
+        let offers = serde_json::to_vec(&d.agent_tier_views()).unwrap();
+        let create = |d: &mut Daemon, tier| {
+            let Response::Created { id } =
+                d.create_ticket(&Principal::Local, "TODO".into(), "new".into(), None, tier)
+            else {
+                panic!("creation")
+            };
+            id
+        };
+        let old = create(&mut d, None);
+        d.installed_agents = Some(vec![AgentProvider::Codex, AgentProvider::Agy]);
+        let new = create(&mut d, None);
+        let explicit = create(&mut d, Some("agy".into()));
+        assert_eq!(serde_json::to_vec(&d.agent_tier_views()).unwrap(), offers);
+        d.installed_agents = Some(vec![AgentProvider::ClaudeCode]);
+        assert_eq!(d.board.ticket(old).unwrap().tier, None);
+        assert_eq!(d.board.ticket(new).unwrap().tier.as_deref(), Some("codex"));
+        assert_eq!(d.board.ticket(explicit).unwrap().tier.as_deref(), Some("agy"));
+        assert_eq!(d.tier_book().start_provider(new), AgentProvider::Codex);
+    }
+
     fn restarted_ask_interval(first_tip: Option<&str>, current_tip: &str, should_reset: bool) {
         let dir = tempfile::tempdir().unwrap();
         let (mut old, _, _) = queued_person_push_tests::daemon(dir.path());
@@ -34218,7 +34294,7 @@ mod crown_checkout_tests {
         );
         assert_eq!(
             d.board.session(id).unwrap().detail.as_deref(),
-            Some("Codex needs your trust decision ∙ open its pane")
+            Some("Codex asks to review hooks")
         );
         assert!(d.board.needs_you_tickets(t0 + 1_000).contains(&worker_t));
         assert!(d.crown_wakes.is_empty(), "Reason::Trust remains person-only");
@@ -34237,6 +34313,7 @@ mod crown_checkout_tests {
             None,
         );
         d.probe_codex_startup(&sample(&sid, hooks_panel), t0 + 2_500);
+        assert!(!d.board.session(id).unwrap().codex_trust_ready);
         // Pressing `t` inside `/hooks` clears the pending-review banner while keeping
         // the `/hooks` inspector open (`enter details · esc close`): `Trust` and the
         // queued ask stay held until `esc` restores the composer.

@@ -54,6 +54,21 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
     if let Some(words) = setup.status() {
         lines.push(Line::from(Span::styled(truncate(&words, w), theme.dim2())));
     }
+    if setup.ask().is_none() {
+        if let Some(agents) = app.shell_env.installed_agents.as_deref() {
+            let tier = app.new_ticket_tier();
+            let words = if agents.is_empty() {
+                "no agents installed here".into()
+            } else if !agents.contains(&tier.provider) {
+                format!("{} ∙ not installed here", tier.name)
+            } else if agents.len() == 1 {
+                format!("tickets start on {}, the one agent installed", tier.name)
+            } else {
+                format!("tickets start on {}", tier.name)
+            };
+            lines.push(Line::from(Span::styled(truncate(&words, w), theme.dim2())));
+        }
+    }
     lines.push(Line::default());
     for (i, o) in setup.options().iter().enumerate() {
         let on = i == setup.cursor;

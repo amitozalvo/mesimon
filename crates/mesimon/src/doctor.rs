@@ -18,6 +18,7 @@
 //! Exit codes (16 §8.2): 0 clean or warnings only, 1 any FAIL, 2 doctor itself
 //! failed.
 
+#[cfg(test)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
@@ -208,17 +209,7 @@ fn tool_version(bin: &str, args: &[&str]) -> Option<String> {
 }
 
 fn which(bin: &str) -> Option<String> {
-    let executable = |path: &Path| {
-        path.metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    };
-    if bin.contains('/') {
-        return executable(Path::new(bin)).then(|| bin.to_string());
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(bin))
-        .find(|path| executable(path))
-        .map(|path| path.to_string_lossy().into_owned())
+    mesimon_daemon::agents::executable_on_path(bin, &std::env::var("PATH").unwrap_or_default())
 }
 
 fn environment(repo: &std::path::Path, verbose: bool) -> Section {
@@ -701,9 +692,8 @@ fn agents(repo: &Path, verbose: bool) -> Section {
     let paths = mesimon_daemon::Paths::for_repo(repo).ok();
     // Everything this section reads off `columns.toml`, parsed once (T-247).
     let cols = paths.as_ref().map(mesimon_daemon::store::read_columns_scalars).unwrap_or_default();
-    // The default tier (T-443) over both layers — the machine's `tiers.toml`
-    // read without touching it, and the board's own. Its provider is who a
-    // ticket that picked nothing starts.
+    // The board and machine layers are read only. Use the last launch
+    // environment when available, as the board does after shell capture.
     let machine = mesimon_daemon::paths::machine_tiers_file()
         .ok()
         .and_then(|p| mesimon_daemon::store::read_machine_tiers(&p))
@@ -715,12 +705,24 @@ fn agents(repo: &Path, verbose: bool) -> Section {
         ..Default::default()
     };
     let book = mesimon_core::tier::Book::new(&machine, &layer);
-    let default = book.default_tier();
+    let launch_path = paths
+        .as_ref()
+        .and_then(|p| mesimon_daemon::shellenv::read_last(&p.shell_env_file()).ok().flatten())
+        .and_then(|env| env.path)
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    let installed = mesimon_daemon::agents::installed_agents(&launch_path);
+    let default = book.new_ticket_tier(Some(&installed));
     let selected = default.provider;
+    let suffix = if installed.len() == 1 && installed.contains(&selected) {
+        " ∙ the one agent installed"
+    } else {
+        ""
+    };
     let mut records = vec![rec(
         Level::Ok,
         "default tier",
-        format!("{} ∙ {}", default.name, default.summary()),
+        format!("{} ∙ {}{suffix}", default.name, default.summary()),
     )
     .advice("Settings > Agents > Default tier picks what a ticket starts on. Existing and sleeping sessions keep their original provider.")];
     if let Some(line) = tiers_line(&book) {
@@ -729,7 +731,7 @@ fn agents(repo: &Path, verbose: bool) -> Section {
     let usage = mesimon_daemon::usage::read_shared();
     for provider in [AgentProvider::ClaudeCode, AgentProvider::Codex, AgentProvider::Agy] {
         let binary = mesimon_daemon::agents::cli_bin(provider);
-        let path = which(&binary);
+        let path = mesimon_daemon::agents::executable_on_path(&binary, &launch_path);
         let version = path.as_deref().and_then(|path| tool_version(path, &["--version"]));
         if provider == AgentProvider::Agy
             && path.is_some()
@@ -1671,7 +1673,7 @@ fn render_mcp(repo: &std::path::Path) -> Result<String> {
     writeln!(out, "optional agent brief (a separate opt-in setting)")?;
     writeln!(out, "  {}", mesimon_core::brief::TEXT)?;
     writeln!(out, "  Claude Code appends this context; Codex and agy use a SessionStart hook.")?;
-    writeln!(out, "  Codex hooks require native review/trust. Mesimon never changes hook trust.")?;
+    writeln!(out, "  Pressing w on the board answers Codex's hook screen and trusts all the hooks Codex lists.")?;
     writeln!(out)?;
 
     writeln!(out, "what an agent may ask for")?;

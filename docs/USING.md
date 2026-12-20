@@ -300,12 +300,14 @@ Trust the main checkout once by running `codex` there and accepting its folder d
 if it is already trusted, no action is needed there. Explicit worktree trust settings still
 take precedence. Plain folder workspaces with nested repos have no main Git checkout to
 inherit from and may still ask for each ticket's folder.
-Hook review is a separate Codex decision: it remembers the exact definitions you trust;
-new or changed hooks need review again. When either trust dialog blocks startup, the card
-reads `TRUST`; `Tab` reaches sessions needing you. The folder dialog takes the same `w` and
-the same Remote Control button as Claude Code's (its `Trust and continue` row); the hook
-review asks you to open the agent's pane. The ticket's prompt waits until the native composer
-is ready. Mesimon never answers a dialog by itself and never edits your Codex trust settings.
+Codex remembers the exact hook definitions you trust. New or changed hooks need review
+again. When either trust dialog blocks startup, the card reads `TRUST`. Press `Tab` to
+reach sessions needing you. On a recognized Codex dialog, `w trust folder and hooks`
+answers the folder question and **trusts all the hooks Codex lists**, including hooks from
+other sources. They can run outside the sandbox. To review them individually, open the
+pane with Enter. If the hook screen appears more than eight seconds after you press `w`,
+press `w` again to accept it. Remote Control accepts folder trust only. The ticket's
+prompt waits for the composer. Codex records trust in its own settings.
 
 What you step into is the agent itself: Claude Code, Codex or agy exactly as you run it without
 mesimon, with the same prompt, the same slash commands and the same permission dialogs. Type to

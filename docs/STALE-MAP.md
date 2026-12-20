@@ -66879,3 +66879,29 @@ for an idle transition in the TUI misses completions. The session's defaulted
 `completion_seq` advances on entering EndTurn, Background or Monitoring. Each fresh wake
 remembers the session, its previous sequence and the exact receipt including any ask and
 tier. A later completion clears only that receipt. The merge reply keeps its own line.
+## Codex first run and the new-ticket agent pick (T-1985, 2026-12-20)
+
+**Trust.** The person's `w trust folder and hooks` replaces the proposed pane cue.
+The local board accepts **all** listed hooks, including ones from other sources.
+It reads the active Codex screen before each key. One press can cover folder then
+hooks on the same pane and generation within the original eight seconds. A delayed
+redraw must show the target before Enter. Neither an unchanged menu nor
+`Trusting hooks...` gets a second Enter. The walk is in memory. Codex writes the
+decision. The phone only gets a folder request, and the crown cannot accept either.
+
+**Measured.** Isolated native runs at 80 and 120 columns showed the same three
+options on 0.153.4 and 0.177.3 but different footers. Matching only the newer
+footer refused the older screen. Both captures are fixtures. The board command
+on each review reached the composer with the title unsent. Native `hooks/list`
+reported both session hooks enabled and trusted on both versions. The older directory
+question still requires the pane. The hooks inspector and incomplete screens
+remain pane-only, even when the startup classifier says TRUST (T-1564).
+
+**New tickets.** The shell capture worker resolves the launch binaries and reports
+availability with the environment. Until that lands, an unknown PATH cannot mark
+an agent missing or pin a fallback. A human filing from the board or phone gets
+the first installed built-in when implicit Claude is missing. Codex precedes agy.
+The ticket keeps the pick across restart. Changing the default resolver instead
+would move existing tickets and change the crown's tier offer (T-443). Explicit
+defaults and picks stand. Setup, the draft and doctor share the new-ticket rule.
+The installer only reports PATH detection. Missing agents stay in the cycle.

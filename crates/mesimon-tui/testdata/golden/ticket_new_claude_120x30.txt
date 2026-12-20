@@ -5,7 +5,7 @@
   PREVIEW                                                                                  SESSIONS                  0
 
     no agent yet                                                                           + agent session   on claude
-                                                                                           ^r tier
+                                                                                           ^r agent/tier
     enter start agent            ∙ the title waits in its box, unsent
     alt+enter start + ask agent  ∙ your words go as its first prompt                       NOTES                     1
 

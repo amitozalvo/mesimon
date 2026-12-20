@@ -10390,13 +10390,22 @@ impl App {
     /// The active trust question, including its scope, for the card and page.
     fn trust_row(&self, ticket: ulid::Ulid) -> Option<&'static str> {
         let seat = self.board.pane_target(ticket).filter(|s| s.on_trust_dialog())?;
+        if seat.kind == SessionKind::Codex {
+            return Some(if seat.codex_trust_ready {
+                "w trust folder and hooks"
+            } else {
+                "open pane to answer"
+            });
+        }
         Some(if seat.on_repository_trust() { "trust repository?" } else { TRUST_ROW })
     }
 
     pub(crate) fn ticket_trust_ready(&self, ticket: ulid::Ulid) -> bool {
-        self.board
-            .pane_target(ticket)
-            .is_some_and(|s| s.on_trust_dialog() && !s.on_repository_trust())
+        self.board.pane_target(ticket).is_some_and(|s| {
+            s.on_trust_dialog()
+                && !s.on_repository_trust()
+                && (s.kind != SessionKind::Codex || s.codex_trust_ready)
+        })
     }
 
     pub(crate) fn repository_trust(&self, ticket: ulid::Ulid) -> bool {
@@ -12459,6 +12468,9 @@ impl App {
             ticket_held: subject.is_some_and(|t| self.ticket_held(t)),
             ticket_unsent: subject.is_some_and(|t| self.unsent_of(t).is_some()),
             ticket_plan_ready: subject.is_some_and(|t| self.ticket_plan_ready(t)),
+            codex_trust: subject
+                .and_then(|t| self.board.pane_target(t))
+                .is_some_and(|s| s.kind == SessionKind::Codex && s.on_trust_dialog()),
             ticket_trust_ready: subject.is_some_and(|t| self.ticket_trust_ready(t)),
             ticket_planning: subject.is_some_and(|t| self.ticket_planning(t)),
             plan_able: match &self.mode {
@@ -14715,7 +14727,11 @@ impl App {
                 // (T-844); a pane it does not recognise refuses in words, and
                 // the card's state says when the dialog took the answer.
                 if let Some(ticket) = self.subject() {
-                    self.status = "trusting the workspace ∙ the card says when it took".into();
+                    self.status = if ctx.codex_trust {
+                        "trusting the folder and hooks".into()
+                    } else {
+                        "trusting the workspace ∙ the card says when it took".into()
+                    };
                     self.send_on(ticket, Command::AcceptTrust { ticket })?;
                 }
             }

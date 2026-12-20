@@ -1874,6 +1874,7 @@ pub struct Ctx {
     /// (T-844): `RequiresAction { Trust }`, TRUST on the card. `w` presses
     /// the dialog's own Yes for the person; Enter still attaches.
     pub ticket_trust_ready: bool,
+    pub codex_trust: bool,
     /// The subject ticket's agent is KNOWN to be planning without a dialog
     /// up yet: its argv carries plan mode (T-420). A queued ask there
     /// defaults to accepting the plan it ends on; Shift+Tab flips it. A
@@ -2897,7 +2898,7 @@ static BOARD: &[Binding] = &[
         keys: &[Key::Char('w')],
         verb: Verb::AcceptTrust,
         show: "w",
-        hint: |_| "confirm",
+        hint: |c| if c.codex_trust { "trust folder and hooks" } else { "confirm" },
         avail: |c| c.ticket_trust_ready,
         class: Class::Plain,
         group: Group::Sessions,
@@ -3271,7 +3272,7 @@ static BOARD: &[Binding] = &[
         keys: &[Key::Ctrl('r')],
         verb: Verb::TierNext,
         show: "^r",
-        hint: |_| "tier",
+        hint: |_| "agent/tier",
         avail: unstarted_tier_avail,
         class: Class::Plain,
         group: Group::Sessions,
@@ -3916,7 +3917,7 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Char('w')],
         verb: Verb::AcceptTrust,
         show: "w",
-        hint: |_| "confirm",
+        hint: |c| if c.codex_trust { "trust folder and hooks" } else { "confirm" },
         avail: |c| c.ticket_trust_ready,
         class: Class::Plain,
         group: Group::Sessions,
@@ -4145,7 +4146,7 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Ctrl('r')],
         verb: Verb::TierNext,
         show: "^r",
-        hint: |_| "tier",
+        hint: |_| "agent/tier",
         avail: unstarted_tier_avail,
         class: Class::Plain,
         group: Group::Sessions,
@@ -9541,7 +9542,7 @@ static INPUT: &[Binding] = &[
         keys: &[Key::Ctrl('r')],
         verb: Verb::TierNext,
         show: "^r",
-        hint: |_| "tier",
+        hint: |_| "agent/tier",
         avail: |c| (c.composing || c.prompting) && c.tier_cycle,
         class: Class::Plain,
         group: Group::Sessions,
@@ -10135,7 +10136,7 @@ static EDITOR: &[Binding] = &[
         keys: &[Key::Ctrl('r')],
         verb: Verb::TierNext,
         show: "^r",
-        hint: |_| "tier",
+        hint: |_| "agent/tier",
         avail: editor_tier_avail,
         class: Class::Plain,
         group: Group::Sessions,
@@ -13832,7 +13833,11 @@ mod tests {
             assert_eq!(resolve(scope, Key::Ctrl('R'), &seated), None, "{scope:?}");
             assert_eq!(hint_for(scope, Verb::TierNext, &seated), None, "{scope:?}");
             assert_eq!(resolve(scope, Key::Ctrl('r'), &empty), Some(Verb::TierNext), "{scope:?}");
-            assert_eq!(hint_for(scope, Verb::TierNext, &empty), Some(("^r", "tier")), "{scope:?}");
+            assert_eq!(
+                hint_for(scope, Verb::TierNext, &empty),
+                Some(("^r", "agent/tier")),
+                "{scope:?}"
+            );
         }
         let field = Ctx { prompting: true, tier_cycle: true, ..Default::default() };
         assert_eq!(resolve(Scope::Input, Key::Ctrl('r'), &field), Some(Verb::TierNext));

@@ -244,6 +244,18 @@ struct DialogDelivery {
     by_codex: Option<uuid::Uuid>,
 }
 impl DialogDelivery {
+    /// Check again at the key, since capture may have consumed the deadline.
+    fn codex_trust_key(
+        &mut self,
+        screen: &mesimon_backend_tmux::InputScreen,
+        now: Instant,
+    ) -> Option<crate::trust_dialog::Step> {
+        if now >= self.deadline || !matches!(self.by, Deliverer::Board) {
+            return None;
+        }
+        self.walk.codex_trust.as_mut()?.next_key(screen)
+    }
+
     /// A delivery about to take its first step, within `walk_budget`'s
     /// `(max_steps, walk)`.
     fn new(
@@ -3705,6 +3717,10 @@ impl Daemon {
             .collect();
         for id in ready {
             let Some(mut pending) = self.control.dialog_deliveries.remove(&id) else { continue };
+            if pending.walk.codex_trust.is_some() {
+                self.deliver_codex_trust(id, pending);
+                continue;
+            }
             // Its last key is in: the answer crossed before any hold, and
             // only its confirmation is read (T-1669, Carbon B4).
             if let Some(until) = pending.confirm {
@@ -5717,7 +5733,7 @@ impl Daemon {
             from: None,
             tags,
             note: Some((note, images)),
-            tier: None,
+            tier: self.new_ticket_pick(None),
             envelope,
         };
         match self.mint_full(by, mint) {
@@ -7662,6 +7678,79 @@ impl Daemon {
         self.control.dialog_deliveries.contains_key(&id)
     }
 
+    /// A board-only delivery, independent of the phone's folder request.
+    /// Folder and hook review can follow each other without leaving Trust.
+    fn deliver_codex_trust(&mut self, id: uuid::Uuid, mut pending: DialogDelivery) {
+        use crate::trust_dialog::Step;
+        use mesimon_backend_tmux::DialogKey;
+        let Some(walk) = pending.walk.codex_trust.as_ref() else { return };
+        let entered = walk.entered;
+        let Some(rec) = self.board.pane_target(pending.ticket).filter(|s| {
+            s.id == id && s.codex_generation == walk.generation && s.pane_key == walk.pane
+        }) else {
+            return self.control_settle_dialog(
+                id,
+                pending,
+                "unknown",
+                Some("session changed".into()),
+                "",
+            );
+        };
+        let sid = rec.sid16();
+        if !rec.on_trust_dialog() {
+            let outcome = if walk.entered
+                && matches!(rec.state, SessionState::Idle { .. } | SessionState::Running)
+            {
+                "answered"
+            } else {
+                "unknown"
+            };
+            return self.control_settle_dialog(id, pending, outcome, None, "");
+        }
+        if Instant::now() >= pending.deadline || self.person_at_pane(&sid) {
+            let outcome = if walk.entered { "input_sent" } else { "unknown" };
+            return self.control_settle_dialog(id, pending, outcome, None, "");
+        }
+        if let Ok(screen) = self.backend.capture_input_screen(&sid) {
+            if walk.entered
+                && self
+                    .codex_view(id, &screen)
+                    .is_some_and(|v| crate::agents::codex::input_ready(&v))
+            {
+                return self.control_settle_dialog(id, pending, "answered", None, "");
+            }
+            if self.codex_local_allowed(id, &sid, &screen) {
+                if let Some(step) = pending.codex_trust_key(&screen, Instant::now()) {
+                    let sent = match step {
+                        Step::Enter => self.backend.send_enter(&sid),
+                        Step::Down => self.backend.dialog_key(&sid, DialogKey::Down),
+                        Step::Up => self.backend.dialog_key(&sid, DialogKey::Up),
+                    };
+                    if sent.is_err() {
+                        return self.control_settle_dialog(
+                            id,
+                            pending,
+                            "unknown",
+                            Some("pane_unreachable".into()),
+                            "",
+                        );
+                    }
+                    pending.steps += 1;
+                } else if !entered && crate::trust_dialog::codex_menu(&screen).is_none() {
+                    return self.control_settle_dialog(
+                        id,
+                        pending,
+                        "unknown",
+                        Some("shape_unrecognised".into()),
+                        "",
+                    );
+                }
+            }
+        }
+        pending.next = Instant::now() + Duration::from_millis(250);
+        self.control.dialog_deliveries.insert(id, pending);
+    }
+
     /// The board's `w` (T-844): the trust dialog `ticket`'s agent stands on,
     /// accepted by the walk a phone's card asks for, with a feed line of its
     /// own and the card's state for a receipt. Refuses in words, and the
@@ -7678,24 +7767,26 @@ impl Daemon {
             return Response::Err { message: "answer repository trust in its pane".into() };
         }
         let id = rec.id;
-        let Some(dialog) = self.trust_dialog(id) else {
-            return Response::Err { message: crate::trust_dialog::NOT_RECOGNISED.into() };
-        };
         if self.control.dialog_deliveries.contains_key(&id) {
             return Response::Err { message: "already trusting the workspace".into() };
         }
-        let request = dialog.request.clone();
-        let (max_steps, walk) = walk_budget(dialog);
-        self.control.dialog_deliveries.insert(
-            id,
-            DialogDelivery::new(
-                Deliverer::Board,
-                ticket,
-                request,
-                DeliveryAnswer::Dialog(api::DialogAnswer::Accept),
-                (max_steps, walk),
-            ),
+        let folder = self.trust_dialog(id);
+        let mut pending = DialogDelivery::new(
+            Deliverer::Board,
+            ticket,
+            folder.map(|d| d.request.clone()).unwrap_or_else(|| format!("local-hooks-{id}")),
+            DeliveryAnswer::Dialog(api::DialogAnswer::Accept),
+            ONE_WALK,
         );
+        if rec.kind == SessionKind::Codex && rec.codex_trust_ready {
+            use crate::trust_dialog::{CodexMenu, CodexWalk};
+            let menu = if folder.is_some() { CodexMenu::Folder } else { CodexMenu::Hooks };
+            pending.walk.codex_trust =
+                Some(CodexWalk::new(rec.codex_generation, rec.pane_key.clone(), menu));
+        } else if folder.is_none() || rec.kind == SessionKind::Codex {
+            return Response::Err { message: crate::trust_dialog::NOT_RECOGNISED.into() };
+        }
+        self.control.dialog_deliveries.insert(id, pending);
         self.feed.board("local", "trust_accept", Some(ticket));
         Response::Ok
     }
@@ -10884,6 +10975,7 @@ enum DialogStep {
 /// last key ticked, so a tick the screen did not take is never sent twice.
 #[derive(Clone, Debug, Default)]
 struct Walk {
+    codex_trust: Option<crate::trust_dialog::CodexWalk>,
     review_pane: Option<String>,
     decision_seen: bool,
     artifacts_opened: bool,
@@ -17952,6 +18044,109 @@ mod keys_resume_tests {
         // The next snapshot of the same request does not offer it again.
         d.control_codex_ask(id, Some(&ask("\"2\"", "/bin/zsh -lc ls")), None);
         assert!(d.control.permissions.is_empty());
+    }
+
+    #[test]
+    fn phone_creation_uses_the_same_installed_agent_as_the_board() {
+        let (_dir, mut d, _rx, _, _) = bed(false);
+        d.machine_tiers.value = Default::default();
+        d.installed_agents = Some(vec![mesimon_core::board::AgentProvider::Codex]);
+        let (grant, device) = pair_phone(&mut d);
+        let by = Principal::Paired { device: device.to_hex(), grant: grant.to_hex() };
+        let result = d.control_create_pictured(
+            &by,
+            "new".into(),
+            String::new(),
+            Some("TODO".into()),
+            &[],
+            (grant, vec![]),
+        );
+        assert!(matches!(result, Reply::Created { .. }), "{result:?}");
+        assert_eq!(d.board.tickets[0].tier.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn hook_review_refuses_a_stale_phone_accept_and_crown_answers_without_keys() {
+        use mesimon_core::board::Reason;
+        let (_dir, mut d, _rx, ticket, id) = bed(true);
+        let (grant, device) = pair_phone(&mut d);
+        let by = Principal::Paired { device: device.to_hex(), grant: grant.to_hex() };
+        let crown = ulid::Ulid::new();
+        let rec = &mut d.board.sessions[0];
+        rec.kind = SessionKind::Codex;
+        rec.started_by = Some(crown);
+        rec.set_state(SessionState::RequiresAction { reason: Reason::Trust });
+        let sid = rec.sid16();
+        d.control_offer_trust(id, None);
+        let request = d.trust_dialog(id).unwrap().request.clone();
+        d.probe_codex_startup(&HashMap::from([(sid, hook_screen())]), now_ms());
+        assert!(d.board.session(id).unwrap().codex_trust_ready);
+        assert_eq!(
+            d.board.session(id).unwrap().detail.as_deref(),
+            Some("Codex asks to review hooks")
+        );
+        assert!(d.control_trust_of(d.board.session(id).unwrap()).is_none());
+        assert!(matches!(
+            d.control_dialog_answer(
+                &by,
+                grant,
+                device,
+                1,
+                &ticket.to_string(),
+                &id.to_string(),
+                &request,
+                api::DialogAnswer::Accept
+            ),
+            Reply::Rejected { .. }
+        ));
+        assert!(!mesimon_core::mcp::agent_allows(&mesimon_core::command::Command::AcceptTrust {
+            ticket
+        }));
+        assert!(d
+            .crown_dialog_answer(
+                crown,
+                uuid::Uuid::new_v4(),
+                ticket,
+                "T-1",
+                &request,
+                CrownAnswer::Index(1)
+            )
+            .unwrap_err()
+            .contains("never the crown"));
+        assert!(d.control.dialog_deliveries.is_empty());
+    }
+
+    fn hook_screen() -> mesimon_backend_tmux::InputScreen {
+        mesimon_backend_tmux::InputScreen {
+            lines: include_str!("../fixtures/codex-trust-0.177.3/hooks-80.txt")
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+            cursor: None,
+        }
+    }
+
+    #[test]
+    fn a_hook_screen_after_the_folder_deadline_gets_no_key() {
+        use mesimon_core::board::Reason;
+        let (_dir, mut d, _rx, ticket, id) = bed(true);
+        let rec = &mut d.board.sessions[0];
+        rec.kind = SessionKind::Codex;
+        rec.set_state(SessionState::RequiresAction { reason: Reason::Trust });
+        rec.codex_trust_ready = true;
+        d.control_offer_trust(id, None);
+        assert!(matches!(d.accept_trust(ticket), Response::Ok));
+        let mut pending = d.control.dialog_deliveries.remove(&id).unwrap();
+        pending.walk.codex_trust.as_mut().unwrap().entered = true;
+        let deadline = pending.deadline;
+        assert_eq!(
+            pending.codex_trust_key(&hook_screen(), deadline + Duration::from_millis(1)),
+            None
+        );
+        assert_eq!(
+            pending.codex_trust_key(&hook_screen(), deadline - Duration::from_millis(1)),
+            Some(crate::trust_dialog::Step::Down)
+        );
     }
 
     #[test]

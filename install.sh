@@ -67,11 +67,27 @@ command -v curl >/dev/null 2>&1 || die "curl is required" \
 command -v git >/dev/null 2>&1 || die "git is required" \
   "$([ "$os" = Darwin ] && echo 'xcode-select --install' || echo 'sudo apt install git')"
 
-# Not fatal: you can browse a board without ever spawning an agent.
-command -v claude >/dev/null 2>&1 || {
-  echo "note: 'claude' is not on your PATH. mesimon will run, but spawning a"
-  echo "      Claude session will fail until Claude Code is installed."
-}
+# Report detection only. The board resolves new tickets in its launch environment.
+found=""
+missing=""
+for agent in claude codex agy; do
+  name=$agent
+  if [ "$agent" = claude ]; then name="Claude Code"; fi
+  if command -v "$agent" >/dev/null 2>&1; then
+    found="${found:+$found, }$name"
+  else
+    missing="${missing:+$missing and }$name"
+  fi
+done
+case "$missing" in
+  "") echo "note: found $found." ;;
+  *" and "*) if [ -n "$found" ]; then
+      echo "note: found $found. $missing are not on your PATH."
+    else
+      echo "note: no agents found on your PATH (Claude Code, codex, agy)."
+    fi ;;
+  *) echo "note: found $found. $missing is not on your PATH." ;;
+esac
 
 # --- resolve the version ------------------------------------------------------
 

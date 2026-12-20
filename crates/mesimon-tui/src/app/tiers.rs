@@ -238,6 +238,9 @@ impl App {
     fn tier_press_words(&self, ticket: ulid::Ulid, to: &Tier) -> String {
         let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
         let head = format!("{key} ∙ {}", to.name);
+        if self.missing_agent(to) {
+            return format!("{head} ∙ not installed here ∙ ^r again for the next");
+        }
         let word = keymap::AGENT_WORD;
         match self.board.live_agent(ticket) {
             None => format!("{head} ∙ its {word} starts on {}", to.summary()),
@@ -247,6 +250,22 @@ impl App {
             Some(rec) if launched(rec) == to.id => format!("{head} ∙ already running on it"),
             Some(rec) if between_turns(rec) => format!("{head} ∙ switches in a moment"),
             Some(_) => format!("{head} ∙ switches when the {word} is idle"),
+        }
+    }
+
+    pub(crate) fn new_ticket_tier(&self) -> Tier {
+        self.tiers().new_ticket_tier(self.shell_env.installed_agents.as_deref())
+    }
+
+    fn missing_agent(&self, tier: &Tier) -> bool {
+        self.shell_env.installed_agents.as_ref().is_some_and(|a| !a.contains(&tier.provider))
+    }
+
+    fn field_agent_name(&self, tier: Tier) -> String {
+        if self.missing_agent(&tier) {
+            format!("{} ∙ not installed here", tier.name)
+        } else {
+            tier.name
         }
     }
 
@@ -263,7 +282,14 @@ impl App {
         let book = self.tiers();
         let (ring, base) = match ticket {
             Some(t) => (book.ring(t), book.of_ticket(t).id),
-            None => (book.cycle(None), book.default_tier().id),
+            None => {
+                let base = self.new_ticket_tier();
+                let mut ring = book.cycle(None);
+                if !ring.iter().any(|t| t.id == base.id) {
+                    ring.insert(0, base.clone());
+                }
+                (ring, base.id)
+            }
         };
         if ring.len() < 2 {
             return;
@@ -278,7 +304,11 @@ impl App {
         };
         let next = ring[i].clone();
         *pick = (next.id != base).then(|| next.id.clone());
-        self.status = format!("{} ∙ {}", next.name, next.summary());
+        self.status = if self.missing_agent(&next) {
+            format!("{} ∙ not installed here ∙ ^r again for the next", next.name)
+        } else {
+            format!("{} ∙ {}", next.name, next.summary())
+        };
     }
 
     /// The word a field's row wears for its pick: the tier's name, where it
@@ -292,9 +322,11 @@ impl App {
         let book = self.tiers();
         let base = match ticket {
             Some(t) => book.of_ticket(t).id,
-            None => book.default_tier().id,
+            None => self.new_ticket_tier().id,
         };
-        (pick != base).then(|| self.tier_name(pick))
+        (pick != base).then(|| {
+            book.get(pick).map(|t| self.field_agent_name(t)).unwrap_or_else(|| self.tier_name(pick))
+        })
     }
 
     /// Pending creation (`o` card and `Tab` compose modal, T-1535): whenever
@@ -303,11 +335,8 @@ impl App {
     /// before creating the ticket.
     pub(crate) fn compose_tier_word(&self, pick: Option<&str>) -> Option<String> {
         let book = self.tiers();
-        let default = book.default_tier();
-        if let Some(id) = pick.filter(|&id| id != default.id) {
-            return Some(self.tier_name(id));
-        }
-        (book.cycle(None).len() > 1).then_some(default.name)
+        let active = pick.and_then(|id| book.get(id)).unwrap_or_else(|| self.new_ticket_tier());
+        (book.cycle(None).len() > 1).then(|| self.field_agent_name(active))
     }
 
     /// Whether a person made any tier: until they do, the board does not

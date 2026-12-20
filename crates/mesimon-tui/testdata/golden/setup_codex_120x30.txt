@@ -1,0 +1,30 @@
+╭─ mesimon › setup kanban-tui ─────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                      │
+│   How you work –   Ready                                                                                             │
+│                                                                                                                      │
+│  Your board is ready                                                                                                 │
+│  you merge finished work into main with m ∙ each ticket in its own copy                                              │
+│  tickets start on codex, the one agent installed                                                                     │
+│                                                                                                                      │
+│  › Open the board                                                                                                    │
+│    Take the guided tour first                                                                                        │
+│                                                                                                                      │
+│  ╭─ preview ──────────────────────────────────────────────────────────────────────────────────────────────────────╮  │
+│  │ BOARD   mesimon › practice   1 ticket                                                                          │  │
+│  │                                                                                                                │  │
+│  │   TODO                 1 →    IN PROGRESS          0 →    REVIEW               0 →    DONE                0 →  │  │
+│  │                                                                                                                │  │
+│  │   Fix the login redir~ now                                                                                     │  │
+│  │                        T-1                                                                                     │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │                                                                                                                │  │
+│  │ T-1 Fix the login redirect ∙ created just now                                                                  │  │
+│  ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯  │
+╰───────────────────────────────────────────────────────────────────── jk choose ∙ enter done ∙ h back ∙ q quit setup ─╯

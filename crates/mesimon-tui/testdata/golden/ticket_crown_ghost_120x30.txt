@@ -5,7 +5,7 @@
   GLOBAL CROWN.MD ∙ ~/.local/state/mesimon/CROWN.md                    { } page preview    SESSIONS                  0
 
    No global playbook yet.                                                                 + agent session   on claude
-                                                                                           ^r tier
+                                                                                           ^r agent/tier
    CROWN.md is where you tell a crown how to coordinate: how it plans, delegates,
    reviews, and when it asks you. This one applies on every board on this machine, and     NOTES                     0
    a board's own CROWN.md adds to it. Mesimon puts it in the crown's board rules, so

@@ -590,6 +590,9 @@ pub struct SessionRecord {
     pub codex_side_work: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codex_has_side_chats: bool,
+    /// The startup probe recognised a menu the local board can answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_trust_ready: bool,
     /// An authorized request saved before forwarding on this generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_dispatch: Option<uuid::Uuid>,
@@ -1006,6 +1009,7 @@ impl SessionRecord {
             observation_hold: kind == SessionKind::Codex,
             codex_side_work: false,
             codex_has_side_chats: false,
+            codex_trust_ready: false,
             codex_dispatch: None,
             codex_dispatch_start: false,
             codex_dispatch_since: 0,

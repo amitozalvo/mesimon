@@ -1269,7 +1269,7 @@ pub enum Command {
     WakeSession {
         id: uuid::Uuid,
     },
-    /// Accept the folder trust dialog the ticket's agent stopped on
+    /// Accept the folder or Codex hook trust dialog the ticket's agent stopped on
     /// (T-844): the board's `w`. The daemon walks the dialog's own keys
     /// toward its Yes row, the screen read before each, as a phone's
     /// `Dialog { Accept }` does, and refuses, naming why, when the pane
@@ -4884,6 +4884,9 @@ pub struct Resources {
 /// says whether that is still current.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellEnvStatus {
+    /// None until the launch environment has been sampled, or on older daemons.
+    #[serde(default)]
+    pub installed_agents: Option<Vec<crate::board::AgentProvider>>,
     /// A shell startup file has changed since the environment new panes are
     /// getting was captured. What the header offers to act on.
     #[serde(default)]

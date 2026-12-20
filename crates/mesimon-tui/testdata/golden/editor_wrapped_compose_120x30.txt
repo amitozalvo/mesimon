@@ -24,7 +24,7 @@
                               │                                                           │
                               │                                                           │
                               │                                                           │
-                              ╰── ^s save ∙ esc close ∙ ^t tags ∙ ^p plan mode ∙ ^r tier ─╯
+                              ╰──────────── ^s save ∙ esc close ∙ ^t tags ∙ ^p plan mode ─╯
 
 
  NEW

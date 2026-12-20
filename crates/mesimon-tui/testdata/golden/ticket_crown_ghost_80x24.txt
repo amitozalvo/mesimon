@@ -5,7 +5,7 @@
   SESSIONS                                                                   0
 
   + agent session                                                    on claude
-  ^r tier
+  ^r agent/tier
 
   NOTES                                                                      0
 

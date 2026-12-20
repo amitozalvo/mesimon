@@ -111,6 +111,32 @@ fn await_relaunch(c: &mut TestClient, id: uuid::Uuid, pane: &Option<String>, tie
 }
 
 #[test]
+fn codex_only_launch_env_persists_a_new_pick_across_restart() {
+    let Some(h) = Harness::boot_bare("codexpick", None, &[]) else { return };
+    init_repo(&h.repo, "a.txt", "hello");
+    let stub = h.dir.join("default-agent.sh");
+    let mut c = h.client("old");
+    let old = create(&mut c, "already here", None);
+    drop(c);
+    h.set_env("MESIMON_CLAUDE_BIN", h.dir.join("not-here"));
+    h.set_env("MESIMON_CODEX_BIN", &stub);
+    h.restart();
+    let mut c = h.client("codexonly");
+    wait_until(Duration::from_secs(10), "captured launch PATH", || {
+        matches!(c.request(Command::Snapshot),
+        Response::Board{shell_env,..} if shell_env.installed_agents==Some(vec![AgentProvider::Codex]))
+    });
+    let new = create(&mut c, "fresh ticket", None);
+    assert_eq!(c.board().ticket(new).unwrap().tier.as_deref(), Some("codex"));
+    drop(c);
+    h.set_env("MESIMON_CLAUDE_BIN", &stub);
+    h.restart();
+    let mut c = h.client("after");
+    assert!(c.board().ticket(old).unwrap().tier.is_none());
+    assert_eq!(c.board().ticket(new).unwrap().tier.as_deref(), Some("codex"));
+}
+
+#[test]
 fn a_tier_rides_the_launch_and_a_pick_switches_a_running_seat_at_its_idle() {
     let Some(h) = Harness::boot_with_env(
         "tiers",

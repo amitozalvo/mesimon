@@ -464,7 +464,17 @@ pub(super) fn render_workspace_selector(
         row1.push(Span::styled(hint, dim2));
     }
 
+    // A missing provider can add more cells than the whole selector.
+    // Preserve both the tier key and the complete mark on narrow cards.
+    let mut mark_under = false;
     let tier_spans = tier_word.map(|tier| {
+        let tier = if tier.width() + tier_key.map_or(0, |k| k.width() + 2) > budget {
+            tier.strip_suffix(" ∙ not installed here")
+                .inspect(|_| mark_under = true)
+                .unwrap_or(tier)
+        } else {
+            tier
+        };
         let shown = crate::text::truncate(tier, budget.max(1));
         let mut s = vec![Span::styled(shown, dim1)];
         if let Some(key) = tier_key {
@@ -476,7 +486,7 @@ pub(super) fn render_workspace_selector(
         s
     });
 
-    match (plan, tier_spans) {
+    let mut rows = match (plan, tier_spans) {
         (false, None) => vec![Line::from(row1).style(theme.selected_row())],
         (true, None) => {
             let clause = " ∙ plan mode";
@@ -534,7 +544,14 @@ pub(super) fn render_workspace_selector(
                 ]
             }
         }
+    };
+    if mark_under {
+        rows.push(
+            Line::from(vec![Span::raw(" ".repeat(lead)), Span::styled("not installed here", dim2)])
+                .style(theme.selected_row()),
+        );
     }
+    rows
 }
 
 /// The ask field's delivery row (2026-09-04): `now` or `queued`, Shift+Tab

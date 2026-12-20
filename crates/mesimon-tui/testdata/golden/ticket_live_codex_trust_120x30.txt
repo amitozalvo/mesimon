@@ -1,7 +1,7 @@
  TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui  !1
 
  IN PROGRESS for >1y ∙ created >1y ago
- trust folder? ∙ w confirm
+ w trust folder and hooks
 
   PREVIEW                                                              { } page preview    SESSIONS                  2
    • step 8 of the plan
@@ -26,5 +26,5 @@
    1. Trust and continue                                                                    ██▀▀████▀▀██
    2. Back to Agent Command Center                                                          █▀███▀▀███▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
- -- w  trust this folder ∙ enter answers it in its pane -------------------------
+ -- w  trust folder and hooks ∙ enter answers it in its pane --------------------
  jk select session ∙ ^n link ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete               esc board ∙ ? keys

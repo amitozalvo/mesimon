@@ -143,6 +143,29 @@ pub fn cli_bin(provider: mesimon_core::board::AgentProvider) -> String {
     std::env::var(key).unwrap_or_else(|_| name.into())
 }
 
+/// Resolve the launcher's overrides against the PATH that panes receive.
+/// Directory and metadata reads belong on the shell capture worker.
+pub fn installed_agents(path: &str) -> Vec<mesimon_core::board::AgentProvider> {
+    use mesimon_core::board::AgentProvider::{Agy, ClaudeCode, Codex};
+    [ClaudeCode, Codex, Agy]
+        .into_iter()
+        .filter(|&provider| executable_on_path(&cli_bin(provider), path).is_some())
+        .collect()
+}
+
+pub fn executable_on_path(bin: &str, path: &str) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable =
+        |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if bin.contains('/') {
+        return executable(Path::new(bin)).then(|| bin.into());
+    }
+    std::env::split_paths(path)
+        .map(|d| d.join(bin))
+        .find(|p| executable(p))
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 /// Cards get an excerpt, never a transcript (D11). Hard cap.
 pub const DETAIL_MAX: usize = 200;
 

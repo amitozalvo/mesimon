@@ -1862,7 +1862,8 @@ fn a_remote_seat_shows_where_to_open_it_and_wraps_the_start_refusal() {
             let (_, preview) = page.split_once("PREVIEW").expect("remote ticket preview");
             assert!(preview.contains(&format!("Studio · {state}")), "{page}");
             assert!(preview.contains("Open it there or via Remote Control."), "{page}");
-            for absent in ["+ agent session", "enter start agent", "^r tier", "no agent yet"] {
+            for absent in ["+ agent session", "enter start agent", "^r agent/tier", "no agent yet"]
+            {
                 assert!(!page.contains(absent), "{absent} on the fresh page:\n{page}");
             }
 
@@ -5858,6 +5859,20 @@ fn golden_agy_worktree_trust_open_120() {
     assert!(lines.iter().any(|line| line.contains("w confirm")));
     assert!(lines.iter().any(|line| line.contains("/project/main")));
     golden("board_agy_worktree_trust_120x30", &lines);
+}
+
+#[test]
+fn codex_trust_key_only_on_a_recognised_stop() {
+    let mut app = trust_app();
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(11)).unwrap().kind =
+        SessionKind::Codex;
+    assert!(!app.ctx().ticket_trust_ready);
+    assert!(!render(&app, 120, 30).join("\n").contains("w trust folder and hooks"));
+    app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(11)).unwrap().codex_trust_ready =
+        true;
+    assert!(app.ctx().ticket_trust_ready);
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("w trust folder and hooks") && !text.contains("w confirm"), "{text}");
 }
 
 #[test]
@@ -14117,7 +14132,7 @@ fn golden_the_ticket_and_the_card_wear_the_tier() {
     assert!(!state.contains("coder") && !state.contains("^r"), "{state:?}");
     let offer = rows.iter().position(|r| r.contains("+ agent session")).expect("offer");
     assert!(rows[offer].trim_end().ends_with("on coder"), "{:?}", rows[offer]);
-    assert!(rows[offer + 1].contains("^r tier"), "^r right under the offer: {rows:?}");
+    assert!(rows[offer + 1].contains("^r agent/tier"), "^r right under the offer: {rows:?}");
     assert!(rows.iter().any(|r| r.contains("starts on coder")), "{rows:?}");
     golden("ticket_tier_120x30", &rows);
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
@@ -14152,6 +14167,34 @@ fn golden_the_ticket_and_the_card_wear_the_tier() {
     app.tier_flash = Some((open, std::time::Instant::now() - crate::app::TIER_FLASH));
     let rows = render(&app, 120, 30);
     assert!(!rows.iter().any(|r| r.contains("quick")), "and lets go: {rows:?}");
+}
+
+#[test]
+fn codex_first_draft_cycles_missing_agents_and_keeps_their_names() {
+    use mesimon_core::board::AgentProvider;
+    let mut app = app_graphite(fixture(false));
+    app.shell_env.installed_agents = Some(vec![AgentProvider::Codex]);
+    press(&mut app, 'o');
+    let text = render(&app, 120, 30).join("\n");
+    assert!(text.contains("codex  ^r") && text.contains("^r agent/tier"), "{text}");
+    for name in ["agy", "claude", "codex"] {
+        app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
+        assert_eq!(app.status.contains("not installed here"), name != "codex", "{}", app.status);
+        assert!(app.status.starts_with(name), "{}", app.status);
+        if name != "codex" {
+            let narrow = render(&app, 120, 30).join("\n");
+            assert!(
+                narrow.contains(&format!("{name}  ^r")) && narrow.contains("not installed here"),
+                "{narrow}"
+            );
+            let display = render(&app, 160, 30).join("\n");
+            assert!(display.contains(&format!("{name} ∙ not installed here")), "{display}");
+        }
+    }
+    assert!(matches!(
+        app.mode,
+        Mode::Input { purpose: crate::app::InputPurpose::Create { tier: None, .. }, .. }
+    ));
 }
 
 /// T-1535: pending creation (`o` phantom card and `Tab` compose modal) always
@@ -15787,6 +15830,22 @@ fn golden_setup_like_another_board() {
 }
 
 #[test]
+fn setup_reports_the_agent_on_its_own_line() {
+    let mut app = setting_up("s");
+    app.shell_env.installed_agents = Some(vec![mesimon_core::board::AgentProvider::Codex]);
+    for (w, h) in [(80, 24), (120, 30)] {
+        let lines = render(&app, w, h);
+        assert!(
+            lines.iter().any(|l| l.contains("tickets start on codex, the one agent installed")),
+            "{lines:?}"
+        );
+        golden(&format!("setup_codex_{w}x{h}"), &lines);
+    }
+    app.shell_env.installed_agents = Some(vec![]);
+    assert!(render(&app, 80, 24).join(" ").contains("no agents installed here"));
+}
+
+#[test]
 fn golden_setup_ready_narrow() {
     golden("setup_ready_80x24", &render(&setting_up("s"), 80, 24));
 }
@@ -16828,6 +16887,7 @@ fn golden_ticket_live_codex_trust_120() {
     let rec = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(31)).expect("the seat");
     rec.kind = SessionKind::Codex;
     rec.state = SessionState::RequiresAction { reason: mesimon_core::board::Reason::Trust };
+    rec.codex_trust_ready = true;
     rec.detail = Some("Codex asks to trust this folder".into());
     let lines = render(&app, 120, 30);
     let all = lines.join("\n");
@@ -16835,7 +16895,7 @@ fn golden_ticket_live_codex_trust_120() {
     assert!(all.contains("Back to Agent Command Center"), "{all}");
     assert!(all.contains("1. Trust and continue") && !all.contains("› 1."), "{all}");
     assert!(!all.contains("enter continue · esc back"), "{all}");
-    assert!(all.contains(" w  trust this folder ∙ enter answers it in its pane"), "{all}");
+    assert!(all.contains(" w  trust folder and hooks ∙ enter answers it in its pane"), "{all}");
     golden("ticket_live_codex_trust_120x30", &lines);
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
@@ -22592,7 +22652,7 @@ fn golden_ticket_rail_tier() {
 }
 
 /// The empty seat's offer names the tier a start takes (T-1589), cut to the
-/// room the 30-cell rail leaves, `^r tier` right under it.
+/// room the 30-cell rail leaves, `^r agent/tier` right under it.
 #[test]
 fn the_offer_names_a_long_tier_inside_the_rail() {
     let mut app = tier_app();
@@ -22602,7 +22662,7 @@ fn the_offer_names_a_long_tier_inside_the_rail() {
     let offer = rows.iter().position(|r| r.contains("+ agent session")).expect("offer");
     assert!(rows[offer].trim_end().ends_with("+ agent session  on review~"), "{:?}", rows[offer]);
     assert!(rows[offer].width() <= 118, "inside the rail and its pad: {:?}", rows[offer]);
-    assert!(rows[offer + 1].trim() == "^r tier", "{:?}", rows[offer + 1]);
+    assert!(rows[offer + 1].trim() == "^r agent/tier", "{:?}", rows[offer + 1]);
 }
 
 /// agy's pane after a thought, running tools (T-1651): the thought's row

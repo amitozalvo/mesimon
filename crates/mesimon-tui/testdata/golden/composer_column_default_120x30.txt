@@ -27,4 +27,4 @@
 
 
 
- NEW  enter save ∙ alt+enter save + ask agent ∙ esc cancel ∙ ^t tags ∙ tab describe ∙ ^p plan mode ∙ ^r tier
+ NEW  enter save ∙ alt+enter save + ask agent ∙ esc cancel ∙ ^t tags ∙ tab describe ∙ ^p plan mode ∙ ^r agent/tier

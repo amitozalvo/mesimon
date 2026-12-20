@@ -159,6 +159,19 @@ cat "$0.version"
     assert!(!out.contains("claude sign-in"));
     assert_eq!(run(&["doctor", "unknown-section"]).0, 2);
 
+    let (code, only_codex) = run_mesimon(
+        &repo,
+        &home,
+        &[("MESIMON_CODEX_BIN", &home.join("codex"))],
+        &["doctor", "agents"],
+    );
+    assert_eq!(code, 0, "{only_codex}");
+    assert!(
+        only_codex.contains("default tier     codex")
+            && only_codex.contains("the one agent installed"),
+        "{only_codex}"
+    );
+
     // The cache outlives an uninstall. Only the missing executable is actionable.
     let missing = home.join("missing");
     let (code, out) =
@@ -223,9 +236,12 @@ fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything(
         &[("MESIMON_AGY_BIN", &fake_agy), ("MESIMON_AGY_HOME", &agy_home)],
         &["doctor", "agents", "--verbose"],
     );
-    // Claude/Codex are absent from `/usr/bin:/bin`: Claude is default so exit is 1,
-    // while agy's own rows are `ok`.
-    assert_eq!(code, 1, "{shown}");
+    // The only installed provider is the new-ticket pick.
+    assert_eq!(code, 0, "{shown}");
+    assert!(
+        shown.contains("default tier     agy") && shown.contains("the one agent installed"),
+        "{shown}"
+    );
     assert!(shown.contains(&format!("ok    agy              {}", fake_agy.display())), "{shown}");
     assert!(shown.contains("ok    agy version      1.5.13"), "{shown}");
 
@@ -262,6 +278,7 @@ fn doctor_reports_agy_binary_version_and_launch_files_without_mutating_anything(
     let (code, mcp) = run_mesimon(&repo, &home, &[], &["doctor", "--mcp"]);
     assert_eq!(code, 0, "{mcp}");
     assert!(mcp.is_ascii(), "{mcp}");
+    assert!(mcp.contains("Pressing w on the board answers Codex's hook screen and trusts all the hooks Codex lists."), "{mcp}");
     for needle in [
         "default_tools_approval_mode=\"approve\"",
         "/agy/<session>/.agents/hooks.json",
