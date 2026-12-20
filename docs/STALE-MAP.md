@@ -67174,3 +67174,15 @@ raised after its first occurrence, whether or not its call has landed in the fil
 against the owner's own crown conversation (T-1788's renewal pairs with its second `raise_hand`
 call). Test: `phase2_answers::a_hand_renewed_while_its_page_is_open_moves_to_the_foot_of_needs_you_and_the_transcript`
 (red before the fix at the NEEDS YOU order). `cargo ut` green.
+
+**Open: hands raised in the same millisecond.** The conversation orders hands by
+`person_hand::raise_order` (time, legacy flag, id). A renewed hand keeps its first raise's id, so a
+renewal in the same millisecond as another hand's raise is drawn, and paired with the calls, before
+that hand. This predates the ticket. **Tried and reverted (`c8d7244d`, reverted by `011b9f68`):**
+sorting by raise order, then putting tied *open* hands back in `open_hands` order. It fixed the
+first frame, but once either tied hand closed, the rows fell back to id order and swapped places
+(the round-2 review). That breaks a row's promise to keep its place. The crown narrowed this ticket
+to the NEEDS YOU move. The tie goes to a follow-up ticket, for the TUI and the phone together. The
+phone sorts on its own and has the same tie (`server/mesophon/decisions.rs:381–384`,
+`server/mesophon.rs:10428–10433`, `web/mesophon/transcript.js:371`). A fix needs an order that
+survives closure, for example a raise sequence the daemon keeps on each hand.
