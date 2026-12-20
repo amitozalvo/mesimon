@@ -67910,3 +67910,14 @@ tiers".
   drawn as Claude Code: 1132×590, 11.9 s, 271 KB. Its session row reads `✳ claude`, and the
   page is today's (conversation, sessions, notes). This closes "Still showing the old name" in
   the block above.
+
+## The hero clip re-recorded on the board that says nothing of tasks at a turn's end (T-1969, 2026-12-20)
+
+The person on `assets/demo.gif`: "the first video shows briefly "idle * tasks * now" on the
+ticket on two occasions. it's confusing". The line was the board's, not the stand-in's: a
+Claude turn's end is held at least 1.5 s while the daemon looks for leftover hook processes
+(`daemon/src/server/asynchooks.rs`), and the card said `idle ∙ tasks ∙ now` meanwhile. The
+recorder could not hide it without sending a frame claude never sends, so nothing was
+recorded until T-1983 changed the card. Same tape, seed and stand-in, on a binary built at
+this branch rebased onto that fix: 1132×590, 28.5 s, 221 KB. The IN PROGRESS column was cut
+out of every distinct frame (284) and read: no `task` in any.

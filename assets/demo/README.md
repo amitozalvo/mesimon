@@ -5,7 +5,7 @@ after a change it shows:
 
 ```sh
 cargo build --release -p mesimon
-assets/demo/record.sh              # ../demo.gif, about 27 seconds
+assets/demo/record.sh              # ../demo.gif, about 28 seconds
 MESIMON_DEMO_KEY_FILE=~/.config/mesimon-demo.key \
   assets/demo/record.sh agent      # agent.gif, the real claude, about 12 seconds
 assets/demo/record.sh search       # search.gif, about 8 seconds
