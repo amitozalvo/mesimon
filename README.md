@@ -30,13 +30,20 @@ permission prompt or a question is the agent's own dialog, in its session on the
 
 ![A card lights on the board with two things for you. Its ticket page opens with both under NEEDS YOU: a choice is picked for the first and an answer is typed for the second, and the agent works on](assets/demo/needs-you.gif)
 
-## One agent runs the board
+## Run the board yourself
+
+`shift+enter` starts an agent on a card, and several work at once. When one asks you something,
+you answer it on its ticket. When one is done, `m` twice merges its branch.
+
+![A board with four tickets waiting. An agent is started on each of two with shift+enter. One card lights with a question, which is answered on its ticket page by picking a choice. The other ticket is done: m merges it and it moves to DONE, while the first agent works on](assets/demo/hands-on.gif)
+
+## Or let one ticket run the board
 
 `ctrl-o` crowns a ticket. Its agent files tickets, starts agents on them, answers questions from
 the agents it started and is woken each time one finishes. Permissions and out-of-scope
 decisions wait for you, and what the crown asks you waits under **NEEDS YOU** on its ticket.
 
-![A ticket is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question](assets/demo/crown.gif)
+![A ticket in a CROWN column of its own, under TODO, is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question, still in its column](assets/demo/crown.gif)
 
 ![The crown's ticket page. A bolt runs down from the page's corner as an agent it started finishes, and another runs out as the crown asks that agent for a test. Its question is answered under NEEDS YOU by picking a choice](assets/demo/crown-page.gif)
 
@@ -53,7 +60,7 @@ day, week or month. It is an estimate at API prices.
 to pull requests: each card shows its PRs, or its MRs on GitLab, with their pipelines, and a
 column can take a card when its pipeline passes or its merge is deployed.
 
-![A board set to pull requests, with STAGING and PRODUCTION columns. Each card shows its pull request and pipeline. One pipeline fails and its card says so; another card is merged and moves to STAGING, then PRODUCTION. A list shows that card's pull request, pipeline, review and deployments](assets/demo/pull-requests.gif)
+![A board set to pull requests, with STAGING and PRODUCTION columns and the crown in a column of its own under TODO. Each card shows its pull request and pipeline. One pipeline fails and its card says so; another card is merged and moves to STAGING, then PRODUCTION. A list shows that card's pull request, pipeline, review and deployments](assets/demo/pull-requests.gif)
 
 ## The real Claude Code, Codex and agy
 

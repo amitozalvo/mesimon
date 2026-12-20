@@ -28,11 +28,10 @@ Hide
 Type 'cd "$DEMO_REPO" && clear && exec python3 "$DEMO_TERM" "$DEMO_MESIMON"'
 Enter
 # The board is up once a worker the crown started is spinning. The cursor
-# goes to the crown's card, two columns right, before the take opens.
+# goes down TODO's two cards and CROWN's heading to the crown's card, in
+# its own column under TODO, before the take opens.
 Wait+Screen@20s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Health/
-Type "l"
-Sleep 0.3s
-Type "l"
+Type@120ms "jjj"
 Sleep 0.5s
 Show
 

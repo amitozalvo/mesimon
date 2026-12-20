@@ -9,10 +9,11 @@ assets/demo/record.sh               # ../demo.gif, about 28 seconds
 MESIMON_DEMO_KEY_FILE=~/.config/mesimon-demo.key \
   assets/demo/record.sh agent       # agent.gif, the real claude, about 13 seconds
 assets/demo/record.sh needs-you     # needs-you.gif, about 23 seconds
+assets/demo/record.sh hands-on      # hands-on.gif, about 28 seconds
 assets/demo/record.sh crown         # crown.gif, about 13 seconds
 assets/demo/record.sh crown-page    # crown-page.gif, about 20 seconds
 assets/demo/record.sh cost          # cost.gif, about 16 seconds
-assets/demo/record.sh pull-requests # pull-requests.gif, about 22 seconds
+assets/demo/record.sh pull-requests # pull-requests.gif, about 27 seconds
 assets/demo/record.sh columns       # columns.gif, about 19 seconds
 assets/demo/record.sh tiers         # tiers.png, a still
 assets/demo/record.sh search        # search.gif, about 8 seconds
@@ -29,7 +30,7 @@ and the JetBrains Mono font the tapes name (`brew install --cask font-jetbrains-
 it VHS draws the board in Menlo, with cells of another size.
 The argument names a tape in this directory; the tape's `Output` line says where its GIF goes.
 Every take is the board as it is installed: four columns, `enter` on a card opening its ticket
-page, and a crown on the shared checkout.
+page, and a crown on the shared checkout, in a CROWN column of its own stacked under TODO.
 
 The two Remote Control pictures, `remote.png` (the Inbox with a permission on its card)
 and `remote-conversation.png` (a ticket's chat with a raised hand and its two choices), are not tapes:
@@ -58,7 +59,7 @@ What each file does:
   copied from `project/`. It starts the release binary's daemon there, seeds the tape's board,
   runs the tape, then stops the daemon and removes everything, including the daemon's private
   tmux. Its prefs turn the merge train off, so a finished branch waits for the take's `m`, and
-  for the demo, agent and crown takes turn the `p` peek on, so the cursor's card shows what its
+  for the demo, agent, hands-on and crown takes turn the `p` peek on, so the cursor's card shows what its
   agent asked or did without opening the ticket page. The crown take's prefs also say the
   starter playbook was declined (`crown_offer`): a first `^o` on a machine offers one, in a
   dialog the take would have to answer. It
@@ -84,7 +85,9 @@ What each file does:
   work when the recording opens, on the tickets `AT_WORK` names for the tape, and marks the
   first step into an agent as practised, so the practice screen does not open in a take. A
   ticket in `IN_CHECKOUT` (each take's crown) is set to the shared checkout before its agent
-  starts, so its card and page carry no worktree. For
+  starts, so its card and page carry no worktree. A board whose crown is filed in `CROWNS`
+  gets that column, CROWN, after TODO and stacked under it: the crown's card is filed there
+  and stays, since a new column moves nothing when its agent starts or ends a turn. For
   `ticket-page` it then runs a second agent that writes a note on its ticket and stops, and puts
   that ticket back at the top of TODO. For `crown-page` it crowns the ticket whose agent it
   starts, and waits for that crown to start both workers and end its turn. For `cost` it starts
@@ -95,7 +98,9 @@ What each file does:
   board and end its turn, and turns DONE's worktree reclaim off, so a merged card carries its
   agent's words and not an eviction line. For `prs` and `pull-requests` it sets the board to
   merge through pull requests, renames DONE to PRODUCTION and adds STAGING, sets what moves a
-  card into each column (a passed pipeline, a deploy to the environment), collapses TODO,
+  card into each column (a passed pipeline, a deploy to the environment), collapses TODO
+  (for `prs` alone: its crown stays in IN PROGRESS, since a column stacked under a collapsed
+  one folds with it, and the short take keeps TODO open over CROWN),
   writes each card's pull request under a Summary in a note, seeds the forge (`PRS_SHORT`
   holds the clocks the short take runs faster), crowns "Ship 1.1" and waits for its
   crown to start both workers. With the real claude it also answers claude's first-run
@@ -164,7 +169,8 @@ What each file does:
   the top row names the period), then `enter` and `$` on one ticket's page: its cost by hour,
   and `tab` to days and weeks.
 - **`pull-requests.tape`** is the README's pull-request clip: `prs.tape`'s board and forge in
-  a third of the time, at the README's size. A pipeline fails and the crown sends its worker
+  half the time, with the crown in its CROWN column under TODO. It is 136 cells wide, not
+  120: five open columns need 136. A pipeline fails and the crown sends its worker
   back, another card is merged and deployed to STAGING and PRODUCTION, and `^h` lists that
   card's pull request.
 - **`columns.tape`** adds a column and gives one a rule: `O` on REVIEW's heading adds QA after
@@ -176,10 +182,17 @@ What each file does:
   `seed.py` saved. Its gif goes to `target/` and is not kept.
 - **`search.tape`** is the search clip, shown in `docs/USING.md`: fifteen tickets, `/`, `csv`, `enter`. Its board
   runs TODO off the bottom of the screen, so the card it finds starts out of view.
-- **`crown.tape`** is the crown on the board: `^o` crowns "Release 1.0" in TODO, Shift+Enter
+- **`hands-on.tape`** is the crown take's board with no crown on it, run by the person:
+  Shift+Enter starts "Health check", `h` goes back to TODO and Shift+Enter starts "Release
+  notes", which raises a decision and lights. `enter` opens its page, `k` and two Enters answer
+  it, and `esc` goes back to the board. `l` reaches "Health check", done in REVIEW, and `m`
+  twice merges it into DONE while the other agent works on and then ticks. The first `h`
+  waits for the started card to land in IN PROGRESS: the cursor follows a card that moves.
+- **`crown.tape`** is the crown on the board: five `j` before the take opens walk down TODO to
+  "Release 1.0" in CROWN, `^o` crowns it, Shift+Enter
   starts it, it starts an agent on each of two tickets (a bolt runs to each card), and raises
-  a hand for the person, so its card lights. Its card carries no worktree mark: the crown is on
-  the shared checkout.
+  a hand for the person, so its card lights. It never leaves its column, and its card carries
+  no worktree mark: the crown is on the shared checkout.
 - **`ticket-page.tape`** is the ticket-page clip, shown in `docs/USING.md`'s section on that
   page and no longer in the README (the other clips stay on the board): `tab` writes a card's
   description, `enter` opens its page, `j j` walks to the note its agent left, `^k` lists that
@@ -187,7 +200,7 @@ What each file does:
 - **`crown-page.tape`** is the crown's own page. `seed.py`
   crowns "Release 1.0" and starts it before the take; its first turn starts a worker on each of
   two tickets and raises a hand for the person, a decision with two choices, so its card is
-  lit when the take opens. `enter` opens the page. A worker finishes and wakes the crown: the
+  lit, in CROWN, when the take opens (three `j` reach it). `enter` opens the page. A worker finishes and wakes the crown: the
   corner counts the news and a bolt runs down to the shin. The crown asks that worker for a
   test, and a bolt runs out from the shin to the crown's newest row. `k` and two Enters answer
   the hand from NEEDS YOU, and `j` goes back to the session for the crown's reply. The other
@@ -214,7 +227,7 @@ What each file does:
 
 `agent.gif` shows real Claude Code: a clip of an agent's own terminal is not recorded on the
 stand-in, however its pane is drawn. The other clips keep the stand-in, because they depend
-on its timing: the demo's raised hand, the two hands of the needs-you clip, the crown's tool
+on its timing: the demo's raised hand, the two hands of the needs-you clip, the hands-on clip's hand and finished turn, the crown's tool
 calls, the note on the ticket page, the crown page's wakes, the columns clip's turn end, the
 Reddit clips' beats and the forge's clock.
 `record.sh` refuses a key file for any tape but `agent`.

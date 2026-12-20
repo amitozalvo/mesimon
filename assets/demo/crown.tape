@@ -31,11 +31,15 @@ Set Theme { "name": "graphite", "background": "#131417", "foreground": "#E9E7E1"
 Hide
 Type 'cd "$DEMO_REPO" && clear && exec python3 "$DEMO_TERM" "$DEMO_MESIMON"'
 Enter
-# The board is up once the crown's ticket is drawn, first in TODO.
+# The board is up once the crown's ticket is drawn, in the CROWN column
+# stacked under TODO. The cursor goes down TODO's four cards and CROWN's
+# heading to it before the take opens.
 Wait+Screen@20s /Release 1\.0/
+Type@120ms "jjjjj"
+Sleep 0.5s
 Show
 
-# The board: four tickets in TODO, nothing started.
+# The board: four tickets in TODO, nothing started, and one in CROWN.
 Sleep 2s
 
 # ^o crowns the ticket before its agent starts.
@@ -47,8 +51,9 @@ Alt+Enter
 Sleep 1.2s
 Enter
 
-# The crowned agent runs the board: an agent on each of two tickets, whose
-# cards spin, and one question for the person, which lights its own card.
+# The crowned agent runs the board from its own column, which it never
+# leaves: an agent on each of two tickets, whose cards go to IN PROGRESS
+# and spin, and one question for the person, which lights its own card.
 Wait+Screen@30s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Health/
 Wait+Screen@30s /[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] Release notes/
 Wait+Screen@30s /Tag 1\.0 once/

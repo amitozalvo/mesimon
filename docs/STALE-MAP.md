@@ -67993,3 +67993,45 @@ the README shape of the T-1969 blocks above: "Which agent finished…", the "Wha
   old real take did not. Recording it again with a key is one command.
 - **The two held sections' pictures**: a workspace of two repositories for the first, two
   daemons at once for the second. Neither has rig support.
+
+## The crown keeps a CROWN column in the clips, and the README sets it against running the board by hand (T-1969, 2026-12-20)
+
+The person watched the preview of the block above and asked for two changes before merge: the
+crown stays in a column of its own, and its section reads as the alternative to running the
+board by hand.
+
+**What changed.**
+
+- **A CROWN column under TODO, on every board that shows a crown.** `seed.py` files the
+  crown's ticket in `CROWNS` ("CROWN"); a board with such a ticket gets that column after
+  TODO with `stacked` on, so it draws under TODO in one place. A new column moves nothing
+  when an agent starts or ends its turn, so the crown never goes to IN PROGRESS or REVIEW.
+  `crown.gif` (13.1 s), `crown-page.gif` (20.0 s) and `pull-requests.gif` (27.2 s) are
+  recorded again. The crown tapes walk the cursor down TODO to the card with `j` before the
+  take opens.
+- **`pull-requests.gif` is 136 cells wide (1282 px), not 120.** Its TODO used to be collapsed
+  to a spine so STAGING and PRODUCTION fit; a column stacked under a collapsed one folds
+  with it, so the crown would have had no column to be seen in. TODO is open in this take,
+  and five open columns need 136 cells (26 each, the gutters and the two pads).
+- **A section before the crown's, "Run the board yourself"**, with a new clip,
+  `hands-on.gif` (28.2 s): the crown clip's own board without a crown. The person starts an
+  agent on each of the two tickets the crown starts, answers the decision one raises and
+  merges the other while the first works on. The stand-in's "Release notes" asks the person
+  on this take (`ordered`), since no crown started it.
+- **The crown's section is "Or let one ticket run the board"** in the README and on the
+  site; its text is unchanged. `ci/site.sh` copies `hands-on.gif`.
+
+**Refuted or decided on the way.**
+
+- **"The hero clip can serve as the hands-on picture."** It shows the same three acts
+  (start, answer, merge), but on one ticket, and it already plays two screens above. The
+  crown's contrast is with several tickets driven by hand, so the new take uses the crown
+  clip's board and tickets: the two pictures differ only in who runs them.
+- **"`h` right after a start goes back to TODO."** The card's spinner shows while its
+  worktree is cut, still in TODO, and the cursor then follows the card to IN PROGRESS. The
+  tape waits for `IN PROGRESS 1` before `h`. A tick is drawn `✓` under the cursor and `✔`
+  elsewhere, so a wait matches both.
+- **"A stacked CROWN column fits the pull-request board at 120 cells."** With TODO open it
+  is five columns: at 120 the board folds PRODUCTION to a spine, the column the clip ends on.
+- **The long Reddit take (`prs`) keeps its crown in IN PROGRESS and its TODO collapsed.**
+  Its clip is not in the repository; it was not recorded again here.

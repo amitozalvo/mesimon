@@ -631,7 +631,7 @@ that says what the file is for: `n` opens its starter in the editor (`ctrl-s` sa
 leaves nothing behind), and `enter` adds it as shown where the page has room to show it
 (elsewhere, `enter` opens the editor too).
 
-![A ticket is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question](../assets/demo/crown.gif)
+![A ticket in a CROWN column of its own, under TODO, is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question, still in its column](../assets/demo/crown.gif)
 
 <sub>A ticket filed with its brief is crowned with `ctrl-o` and started. Its agent files two
 tickets, tags one and starts an agent on another; the filed, tagged and started cards light as

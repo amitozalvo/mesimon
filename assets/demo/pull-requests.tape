@@ -1,6 +1,7 @@
 # The pull-request clip: prs.tape's board in a third of the time, at the
-# README's size. The board merges through pull requests and has a column
-# for each environment; a stand-in GitHub (forge.py) is behind it. One
+# README's cell size. The board merges through pull requests and has a column
+# for each environment; a stand-in GitHub (forge.py) is behind it. The crown
+# keeps its own column, CROWN, under TODO. One
 # card's pipeline passes and it moves to REVIEW, a teammate merges it and it
 # goes on to STAGING and PRODUCTION as the merge is deployed. A worker's
 # pipeline fails; the crown hears it and sends the worker back. Nothing is
@@ -15,8 +16,10 @@ Output pull-requests.gif
 Set Shell "bash"
 Set FontFamily "JetBrains Mono,JetBrainsMono Nerd Font Mono,Menlo,monospace"
 Set FontSize 14
-# 120 x 30 cells, the width the board's goldens are drawn at.
-Set Width 1132
+# 136 x 30 cells, not the other clips' 120: five open columns need 136
+# (26 each, a gutter between and a pad at each side), and TODO stays open
+# here because the crown's column is stacked under it.
+Set Width 1282
 Set Height 590
 Set Padding 12
 Set Framerate 24
@@ -43,6 +46,8 @@ Sleep 1.5s
 
 # ^h on the card that just arrived lists its pull request, pipeline,
 # review and deployments.
+Type "l"
+Sleep 0.25s
 Type "l"
 Sleep 0.25s
 Type "l"

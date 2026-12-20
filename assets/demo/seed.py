@@ -142,6 +142,10 @@ PAGE_BOARD = [
 # under a Summary in a note, as an agent names a PR it opened: PRS says
 # where each one's clock stands when the board opens.
 PRS_CROWN = "Ship 1.1"
+# A board with a crown gives it a column of its own, stacked under TODO:
+# the crown's card is filed there and never leaves, since a new column
+# moves nothing when its agent starts or ends a turn.
+CROWNS = "CROWN"
 PRS_BOARD = [
     ("TODO", "Rate limiting", "FEATURE",
      "At most 20 new links a minute per client IP; answer 429 past that."),
@@ -160,6 +164,10 @@ PRS_BOARD = [
     ("PRODUCTION", "QR code per link", "FEATURE", "An SVG QR code at /<slug>.svg."),
     ("PRODUCTION", "Set up CI", None, "Run the tests on every push."),
 ]
+# pull-requests.tape: the same board with the crown in its own column. The
+# long take keeps its crown in IN PROGRESS: its TODO is collapsed to fit its
+# cells, and a column stacked under a collapsed one folds with it.
+PULL_BOARD = [(CROWNS if t == PRS_CROWN else c, t, g, d) for c, t, g, d in PRS_BOARD]
 # Each card's pull request on the stand-in forge (forge.py): `ago` is the
 # seconds since its last push when the take opens, `run_s` how long
 # its pipeline runs, `merge_after` the seconds from green to a teammate's
@@ -204,7 +212,7 @@ CROWN_PAGE_BOARD = [
      "Let a user pick the slug instead of getting a random one."),
     ("TODO", "Document config", None,
      "Every key in shortlink.toml, its default, and an example."),
-    ("IN PROGRESS", PAGE_CROWN, "MILESTONE",
+    (CROWNS, PAGE_CROWN, "MILESTONE",
      "Ship 1.0: start what is left, and ask me before anything is tagged."),
     ("DONE", "Fix slash 404", "BUG",
      "GET /abc/ should redirect like GET /abc."),
@@ -212,13 +220,15 @@ CROWN_PAGE_BOARD = [
 ]
 
 # crown.tape: the crown-page board a moment earlier. "Release 1.0" waits in
-# TODO with its brief, first on the board so the cursor starts on it, and no
-# agent is at work. The take crowns it with ^o and starts it; its first turn
-# starts a worker on each of two tickets and raises its hand for the person.
-CROWN_BOARD = [
-    ("TODO", t, g, d) if t == PAGE_CROWN else (c, t, g, d)
-    for c, t, g, d in sorted(CROWN_PAGE_BOARD, key=lambda row: row[1] != PAGE_CROWN)
-]
+# CROWN with its brief, and no agent is at work. The take crowns it with ^o
+# and starts it; its first turn starts a worker on each of two tickets and
+# raises its hand for the person.
+CROWN_BOARD = CROWN_PAGE_BOARD
+
+# hands-on.tape: the crown take's board with no crown on it. The person
+# starts the two tickets the crown would have, answers the hand one of
+# them raises and merges the other.
+HANDS_BOARD = [row for row in CROWN_PAGE_BOARD if row[1] != PAGE_CROWN]
 
 # cost.tape: the same project some days in, so every card that was worked
 # has a cost. COSTS says what each ticket's agents used, as (hours ago,
@@ -279,13 +289,14 @@ TIERS = [
 # do columns.tape, which gives that board a column, and tiers.tape.
 BOARDS = {"demo": TICKETS, "agent": TICKETS, "search": SEARCH,
           "crown": CROWN_BOARD, "ticket-page": PAGE_BOARD, "reddit": REDDIT_BOARD,
-          "prs": PRS_BOARD, "pull-requests": PRS_BOARD, "crown-page": CROWN_PAGE_BOARD, "needs-you": NEEDS_BOARD,
-          "cost": COST_BOARD, "columns": TICKETS, "tiers": TICKETS}
+          "prs": PRS_BOARD, "pull-requests": PULL_BOARD, "crown-page": CROWN_PAGE_BOARD, "needs-you": NEEDS_BOARD,
+          "cost": COST_BOARD, "columns": TICKETS, "tiers": TICKETS,
+          "hands-on": HANDS_BOARD}
 # The tickets whose agents are already at work, where it is not BUSY alone:
-# none on the crown take's board, whose first agent the take starts.
+# none on the crown and hands-on takes' boards, whose agents the take starts.
 AT_WORK = {"reddit": (CROWN,), "prs": (PRS_CROWN,), "pull-requests": (PRS_CROWN,),
            "crown-page": (PAGE_CROWN,),
-           "needs-you": (NEEDS, BUSY), "crown": ()}
+           "needs-you": (NEEDS, BUSY), "crown": (), "hands-on": ()}
 # A crown coordinates from the repository's own checkout, on `main`; its
 # workers get worktrees.
 SHARED = "shared_checkout"
@@ -358,7 +369,11 @@ def board(repo, tape="demo", start=True):
            "merge_into": "pull_requests" if prs else "main",
            "workspace": "worktree", "agent_tools": "full"})
     if prs:
-        columns(w)
+        columns(w, open_todo=tape == "pull-requests")
+    if any(column == CROWNS for column, *_ in tickets):
+        w.ask({"cmd": "add_column", "name": CROWNS, "after": "TODO"})
+        w.ask({"cmd": "set_column_settings", "name": CROWNS,
+               "settings": {**column_settings(w)[CROWNS], "stacked": True}})
     if tape == "tiers":
         for name, provider, model, effort, words in TIERS:
             w.ask({"cmd": "save_tier", "scope": "machine",
@@ -438,7 +453,7 @@ def started(w, repo, tape, ids, key_file=None):
         sprinting(w, repo, ids, at_work, CROWNED[tape])
 
 
-def columns(w):
+def columns(w, open_todo=False):
     """The pull-request board's columns: DONE becomes PRODUCTION, STAGING
     goes in after REVIEW, and each column takes a card when the forge says
     so (`arrives_on`, T-739): REVIEW once the pipeline passes, STAGING and
@@ -449,9 +464,11 @@ def columns(w):
     w.ask({"cmd": "add_column", "name": "STAGING", "after": "REVIEW"})
     settings = column_settings(w)
     for name, change in [
-        # TODO collapsed to its count: four columns fit the take's 120
-        # cells, and the sprint is what the clip is about.
-        ("TODO", {"collapsed": True}),
+        # The long take's TODO is collapsed to its count, so four columns
+        # fit its cells and the sprint is what the clip is about; the
+        # crown's column, stacked under TODO, folds with it there. The
+        # short take is wide enough to keep both open.
+        ("TODO", {"collapsed": not open_todo}),
         ("IN PROGRESS", {"on_done": None}),
         ("REVIEW", {"on_working": None, "arrives_on": "pipeline_passes"}),
         ("STAGING", {"arrives_on": "deployed", "arrives_env": "staging"}),

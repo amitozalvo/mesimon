@@ -121,7 +121,7 @@ mkdir -p "$HOME/.local/state/mesimon" \
 # train, since the first one's ending is the train's own merge and a
 # pull-request board merges on its forge, and show every card's latest
 # reply (the `P` peek), so a viewer can read what each agent is doing. The
-# demo, agent and crown takes start on the board: the cursor card's reply
+# demo, agent, hands-on and crown takes start on the board: the cursor card's reply
 # (the `p` peek) says there what its agent asked or did. Every take keeps
 # the default Enter, which opens a card's ticket page. A take that crowns
 # a ticket with ^o says the starter playbook was declined (`crown_offer`):
@@ -129,7 +129,7 @@ mkdir -p "$HOME/.local/state/mesimon" \
 # take's next keys.
 case $TAPE in
     reddit | prs | pull-requests) echo '{"schema_version":1,"peek":"all","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    demo | agent) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    demo | agent | hands-on) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
     crown) echo '{"schema_version":1,"merge_train":false,"peek":"cursor","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
     *) echo '{"schema_version":1,"merge_train":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
 esac

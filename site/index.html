@@ -91,14 +91,24 @@
   </figure>
 </section>
 
+<section aria-labelledby="hands">
+  <h2 id="hands">Run the board yourself</h2>
+  <p><kbd>shift+enter</kbd> starts an agent on a card, and several work at once. When one asks
+  you something, you answer it on its ticket. When one is done, <kbd>m</kbd> twice merges its
+  branch.</p>
+  <figure class="demo">
+    <img src="hands-on.gif" width="1132" height="590" alt="A board with four tickets waiting. An agent is started on each of two with shift+enter. One card lights with a question, which is answered on its ticket page by picking a choice. The other ticket is done: m merges it and it moves to DONE, while the first agent works on" loading="lazy">
+  </figure>
+</section>
+
 <section aria-labelledby="crown">
-  <h2 id="crown">One agent runs the board</h2>
+  <h2 id="crown">Or let one ticket run the board</h2>
   <p><kbd>ctrl-o</kbd> crowns a ticket. Its agent files tickets, starts agents on them, answers
   questions from the agents it started and is woken each time one finishes. Permissions and
   out-of-scope decisions wait for you, and what the crown asks you waits under
   <strong>NEEDS YOU</strong> on its ticket.</p>
   <figure class="demo">
-    <img src="crown.gif" width="1132" height="590" alt="A ticket is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question" loading="lazy">
+    <img src="crown.gif" width="1132" height="590" alt="A ticket in a CROWN column of its own, under TODO, is crowned with ctrl-o and started. Its agent starts agents on two other tickets, a bolt running to each card, and its own card lights with a question, still in its column" loading="lazy">
   </figure>
   <figure class="demo">
     <img src="crown-page.gif" width="1188" height="590" alt="The crown's ticket page. A bolt runs down from the page's corner as an agent it started finishes, and another runs out as the crown asks that agent for a test. Its question is answered under NEEDS YOU by picking a choice" loading="lazy">
@@ -120,7 +130,7 @@
   set the board to pull requests: each card shows its PRs, or its MRs on GitLab, with their
   pipelines, and a column can take a card when its pipeline passes or its merge is deployed.</p>
   <figure class="demo">
-    <img src="pull-requests.gif" width="1132" height="590" alt="A board set to pull requests, with STAGING and PRODUCTION columns. Each card shows its pull request and pipeline. One pipeline fails and its card says so; another card is merged and moves to STAGING, then PRODUCTION. A list shows that card's pull request, pipeline, review and deployments" loading="lazy">
+    <img src="pull-requests.gif" width="1282" height="590" alt="A board set to pull requests, with STAGING and PRODUCTION columns and the crown in a column of its own under TODO. Each card shows its pull request and pipeline. One pipeline fails and its card says so; another card is merged and moves to STAGING, then PRODUCTION. A list shows that card's pull request, pipeline, review and deployments" loading="lazy">
   </figure>
 </section>
 

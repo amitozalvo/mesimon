@@ -50,6 +50,7 @@ RELEASE = "Release 1.0"
 RELEASE_ASK = "Tag 1.0 once both are merged?"
 HEALTH = "Health check"
 CHANGES = "Release notes"
+CHANGES_ASK = "Put the breaking changes first?"
 NEEDS = "Export as CSV"
 NEEDS_DELIMITER = "Comma or semicolon between the fields?"
 NEEDS_NAME = "What should the downloaded file be called?"
@@ -895,6 +896,40 @@ def changes(first):
     hook("Stop", stop_hook_active=False)
 
 
+def ordered(first):
+    """The hands-on clip's "Release notes": no crown started it, so what it
+    wants to know goes to the person, as a decision on its ticket's page.
+    The choice the board types in is its second turn, which finishes."""
+    submitted(first)
+    text("Reading what landed since 0.9.")
+    tool("Bash", "List the commits since 0.9", command="git log --oneline v0.9..")
+    tool("Read", "Read CHANGELOG.md", file_path=os.path.join(CWD, "CHANGELOG.md"))
+    text(f"Two changes since 0.9 need a config edit. {CHANGES_ASK}", last=True)
+    raise_hand(CHANGES_ASK, {
+        "kind": "decision",
+        "why": "Two changes since 0.9 need a config edit before an upgrade.",
+        "options": ["Breaking changes first", "In the order they landed"],
+        "recommend": "Breaking changes first"})
+    hook("Stop", stop_hook_active=False)
+
+    # Long enough that the person merges the other ticket meanwhile.
+    submitted(PANE.wait())
+    text("Breaking changes first, then.")
+    tool("Read", "Read stats.py", file_path=os.path.join(CWD, "stats.py"))
+    tool("Edit", "Write the 1.0 section", file_path=os.path.join(CWD, "CHANGELOG.md"))
+    tool("Edit", "Move the breaking changes up", file_path=os.path.join(CWD, "CHANGELOG.md"))
+    tool("Edit", "Add the upgrade note", file_path=os.path.join(CWD, "CHANGELOG.md"))
+    tool("Bash", "Commit", command="git commit -am 'Release notes for 1.0'")
+    with open(os.path.join(CWD, "CHANGELOG.md"), "a") as f:
+        f.write("\n## 1.0\n\n- `stats --json`.\n- Links expire after 30 days.\n- `GET /healthz`.\n")
+    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
+    subprocess.run(["git", "commit", "-qm", "Release notes for 1.0"], cwd=CWD,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    text("Done: the 1.0 section is in CHANGELOG.md, breaking changes first. Committed on "
+         "this ticket's branch.", last=True)
+    hook("Stop", stop_hook_active=False)
+
+
 def needs(first):
     """The needs-you clip's agent: works once the take has begun, then asks
     the person two things, each a hand of its own on its ticket's page: a
@@ -1168,6 +1203,9 @@ def main():
         # pull request only where there is a forge to open it on.
         if flow is limiter and not os.environ.get("MSMN_FORGE"):
             flow = ruled if TAPE == "columns" else None
+        # With no crown to hear it, "Release notes" asks the person.
+        if flow is changes and TAPE == "hands-on":
+            flow = ordered
         (flow or busy)(first)
     except Exception:
         # The pane stays up with the reason, for the person re-recording.
