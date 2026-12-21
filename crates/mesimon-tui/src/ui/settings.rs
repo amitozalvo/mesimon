@@ -608,6 +608,7 @@ fn sample_card(
         line,
         text: text.into(),
         done,
+        child: None,
     };
     let summary = TicketSummary {
         rows: vec![row(2, "read the reply", true), row(3, "parse it", false)],

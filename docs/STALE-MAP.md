@@ -68902,3 +68902,25 @@ routine snapshot, with the existing T-842 open-pane exception for tickets.
 
 The desktop stores the snapshot token. Refreshing referenced keys belongs
 to slice 3. Checklists still use their literal marks until activation.
+
+## Story checklists, slice 3 (T-2017, 2026-12-21)
+
+The desktop classifies whole-key rows when it parses a note. It keeps
+their indices, literal text and resolved state. A new note revision,
+snapshot, archive page or key reply updates the rows before drawing.
+Live children use the core resolver. A snoozed lookup uses its retained
+column and the current column settings. An older reply without those
+facts still supplies a link and cannot establish completion.
+
+An archive generation change expires both hits and misses for current
+sub-task rows. Ordinary mentions keep T-1584's lazy lookups. Both use
+one bounded queue on the wire. A mismatched batch waits for a snapshot
+before retrying the keys still needed. The requested spelling indexes
+a promoted key and a live answer evicts its provisional aliases.
+
+The fingerprint describes contents and can repeat on a new connection.
+Reset the old cache and generation before absorbing the returning
+snapshot, and fence earlier reads with the connection epoch. A held
+archive page can remain on screen during refresh, but stale rows cannot
+supply a tick. Production stays off until the views and gates activate
+together.

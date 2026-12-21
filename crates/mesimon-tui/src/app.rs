@@ -911,9 +911,13 @@ pub(crate) struct Held {
     stale: bool,
 }
 
-/// Ticket keys found by `ResolveTicketKeys` (T-1584), by key.
-pub(crate) type KeyCache =
-    std::collections::HashMap<String, Option<mesimon_core::command::KeyedTicket>>;
+/// A miss belongs to the same archive generation as a hit (T-2017).
+#[derive(Default)]
+pub(crate) struct CachedKey {
+    pub(crate) generation: Option<u64>,
+    pub(crate) hit: Option<mesimon_core::command::KeyedTicket>,
+}
+pub(crate) type KeyCache = std::collections::HashMap<String, CachedKey>;
 
 /// The archived tickets, asked for (T-842): the snapshot leaves them out.
 #[derive(Default)]
@@ -922,6 +926,9 @@ pub(crate) struct HeldArchive {
     tickets: Vec<Ticket>,
     /// Rows supplied by this separate read, rather than the latest snapshot.
     inserted: std::collections::HashSet<ulid::Ulid>,
+    /// The snapshot when these rows arrived. A retained page may outlive
+    /// its archive facts while the replacement is on the wire.
+    generation: Option<u64>,
     /// A snapshot landed since they were read.
     stale: bool,
 }
@@ -3148,6 +3155,10 @@ pub struct App {
     /// `notes` on every fetch and save, and by `poll_summaries` for the
     /// board's cards; never capped, one small parse per note.
     pub summaries: std::collections::HashMap<ulid::Ulid, NoteSummary>,
+    subtasks: mesimon_core::summary::Subtasks,
+    /// Rebuilt from current Summary rows. A note edit can withdraw a key
+    /// before its batch goes out, independently of ordinary page links.
+    summary_wanted: std::collections::BTreeSet<String>,
     /// A line the summary dialog's Enter asked the ticket page to scroll a
     /// note to (T-696): the note and its line, resolved to a rendered row
     /// by the page's draw once the zone's width is known, then cleared.
@@ -3240,8 +3251,8 @@ pub struct App {
     archive_generation: Option<u64>,
     /// The archived tickets the reading surfaces name, found by key
     /// (T-1584): `ResolveTicketKeys`' answers, apart from `board.tickets`,
-    /// so the snapshot's board stays the snapshot's. `None` is a key asked
-    /// and not found. The board is read first (`key_ticket`); `absorb`
+    /// so the snapshot's board stays the snapshot's. Misses are cached too.
+    /// The board is read first (`key_ticket`); `absorb`
     /// drops every key the snapshot carries, and a reconnect drops them all.
     pub(crate) key_cache: KeyCache,
     /// The keys the reading surfaces drew that neither the board nor the
@@ -3251,6 +3262,8 @@ pub struct App {
     /// The batch on the wire, asked again under the same `ReadKey` until it
     /// answers.
     pub(crate) key_asking: Option<(u64, Vec<String>)>,
+    /// A mismatched key read needs a snapshot before it can retry.
+    key_waiting_for_snapshot: bool,
     /// The tip table whose keys were last queued (T-1584), by its keys'
     /// hash and the board's `live_keys`: a frame queues a table once.
     pub(crate) tip_wanted: std::cell::Cell<Option<(u64, u64)>>,
@@ -3833,6 +3846,8 @@ impl App {
             pickup_page: None,
             notes: std::collections::HashMap::new(),
             summaries: std::collections::HashMap::new(),
+            subtasks: mesimon_core::summary::Subtasks::CURRENT,
+            summary_wanted: Default::default(),
             summary_jump: Cell::new(None),
             summary_pulses: std::collections::HashMap::new(),
             held: None,
@@ -3860,6 +3875,7 @@ impl App {
             key_cache: KeyCache::new(),
             key_wanted: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             key_asking: None,
+            key_waiting_for_snapshot: false,
             tip_wanted: std::cell::Cell::new(None),
             key_epoch: 0,
             live_keys: 0,
@@ -4412,7 +4428,7 @@ impl App {
     /// rest of the board recedes, so the board says which card it was. The
     /// ticket page has no board under it: `None` there.
     fn acts_version(&self) -> u64 {
-        let resolved_keys = self.key_cache.values().flatten().count();
+        let resolved_keys = self.key_cache.values().filter(|k| k.hit.is_some()).count();
         crate::text::hash64((
             self.crown_acts.version,
             self.live_keys,
@@ -5317,13 +5333,17 @@ impl App {
             Ok(snap) => {
                 let Some(snap) = self.defer_creation_snapshot(seq, snap) else { return false };
                 self.landing = seq;
+                // Drop the old connection's answers before the replacement
+                // snapshot supplies its own archive generation.
+                if self.daemon_down {
+                    self.forget_key_cache();
+                }
                 self.absorb(snap);
                 // Back once the board's own connection is too: the lane can
                 // answer while that one still dials (a subscriber the daemon
                 // dropped, T-838), and the next tick would say gone again.
                 if self.daemon_down && self.client.healthy() {
                     self.daemon_down = false;
-                    self.forget_key_cache();
                     if self.status != duplicate::UNKNOWN {
                         self.status = "daemon back ∙ board refreshed".into();
                     }
@@ -5665,6 +5685,7 @@ impl App {
         self.check_chord_snapshot(&board);
         self.archived = archived;
         self.archive_generation = archive_generation;
+        self.key_waiting_for_snapshot = false;
         let archive_changed = self.lay_archive(&mut board);
         self.lay_held(&mut board);
         self.note_lowered_hands(&board);
@@ -11693,7 +11714,7 @@ impl App {
         self.board
             .ticket_by_key(key)
             .map(|t| t.id)
-            .or_else(|| self.key_cache.get(key).and_then(|k| k.as_ref()).map(|k| k.id))
+            .or_else(|| self.key_cache.get(key)?.hit.as_ref().map(|k| k.id))
     }
 
     /// The archived ticket the key cache found under `id` (T-1584).
@@ -11701,7 +11722,7 @@ impl App {
         &self,
         id: ulid::Ulid,
     ) -> Option<&mesimon_core::command::KeyedTicket> {
-        self.key_cache.values().flatten().find(|k| k.id == id)
+        self.key_cache.values().filter_map(|k| k.hit.as_ref()).find(|k| k.id == id)
     }
 
     /// Queue `key` for `ResolveTicketKeys` (T-1584) while neither the board
@@ -11721,26 +11742,23 @@ impl App {
 
     /// Ask the queued keys (T-1584), one batch of at most
     /// `RESOLVE_KEYS_MAX` on the wire at a time, and keep the answer: an
-    /// archived ticket found, or `None` for a key no archived ticket wears
+    /// archived ticket found, or a miss for a key no archived ticket wears
     /// (an older daemon's refusal reads as that, leaving today's page). True
-    /// when a key was found, the surfaces' links laid out again.
+    /// when a key was found or a pending Summary lookup settled.
     pub(crate) fn poll_key_resolve(&mut self) -> bool {
         use mesimon_core::command::RESOLVE_KEYS_MAX;
+        if self.key_waiting_for_snapshot {
+            return false;
+        }
         if self.key_asking.is_none() {
-            let batch: Vec<String> = {
-                let mut wanted = self.key_wanted.borrow_mut();
-                let batch: Vec<String> = wanted.iter().take(RESOLVE_KEYS_MAX).cloned().collect();
-                for key in &batch {
-                    wanted.remove(key);
-                }
-                batch
-            };
-            let batch: Vec<String> = batch
-                .into_iter()
-                .filter(|k| {
-                    !self.key_cache.contains_key(k) && self.board.ticket_by_key(k).is_none()
-                })
-                .collect();
+            // Leave demand in place until an answer lands. After a stale
+            // reply only still-referenced children will be asked again.
+            let wanted = self.key_wanted.get_mut();
+            wanted.retain(|k| {
+                !self.key_cache.contains_key(k) && self.board.ticket_by_key(k).is_none()
+            });
+            let batch: Vec<String> =
+                wanted.union(&self.summary_wanted).take(RESOLVE_KEYS_MAX).cloned().collect();
             if batch.is_empty() {
                 return false;
             }
@@ -11755,25 +11773,43 @@ impl App {
             return false;
         };
         self.key_asking = None;
+        let generation = self.archive_generation;
         let found = match response {
+            Response::TicketKeys { archive_generation, .. } if archive_generation != generation => {
+                // The read lane may also be ahead of the snapshot lane.
+                // Neither a hit nor a miss belongs to this board.
+                self.key_waiting_for_snapshot = true;
+                if self.snapshot_rx.is_none() {
+                    self.send_snapshot();
+                }
+                return false;
+            }
             Response::TicketKeys { found, .. } => found,
             _ => Vec::new(),
         };
+        let mut summaries = false;
         for key in &asked {
-            self.key_cache.insert(key.clone(), None);
+            self.key_wanted.get_mut().remove(key);
+            if self.board.ticket_by_key(key).is_none() {
+                summaries |= self.summary_wanted.contains(key);
+                self.key_cache.insert(key.clone(), CachedKey { generation, hit: None });
+            }
         }
         let mut moved = std::collections::HashSet::new();
         for t in found {
-            if asked.contains(&t.key) && self.board.ticket_by_key(&t.key).is_none() {
-                moved.insert(t.key.clone());
-                self.key_cache.insert(t.key.clone(), Some(t));
+            let key = t.requested_key.as_deref().unwrap_or(&t.key);
+            if asked.iter().any(|k| k == key) && self.board.ticket_by_key(key).is_none() {
+                moved.insert(key.to_owned());
+                self.key_cache.insert(key.to_owned(), CachedKey { generation, hit: Some(t) });
             }
         }
-        if moved.is_empty() {
-            return false;
+        if summaries {
+            self.resolve_summaries();
         }
-        self.keys_dirty(&moved);
-        true
+        if !moved.is_empty() {
+            self.keys_dirty(&moved);
+        }
+        summaries || !moved.is_empty()
     }
 
     /// `f`'s result and every ticket key `want_key` saw while it ran: what
@@ -11795,6 +11831,19 @@ impl App {
             self.key_cache.remove(&t.short_key);
             live ^= crate::text::hash64((&t.short_key, t.id, t.is_archived()));
         }
+        // A promoted ticket can now answer its old provisional spelling.
+        // Evict both positive and negative lookups for such aliases.
+        let mut moved = std::collections::HashSet::new();
+        self.key_cache.retain(|key, _| {
+            if (key.starts_with("P-") || key.starts_with("p-"))
+                && self.board.ticket_by_key(key).is_some()
+            {
+                moved.insert(key.clone());
+                return false;
+            }
+            true
+        });
+        self.resolve_summaries();
         if live != self.live_keys {
             self.live_keys = live;
             // The keys that came, went or changed: only the messages
@@ -11806,12 +11855,14 @@ impl App {
                 .map(|t| (t.short_key.clone(), crate::text::hash64((t.id, t.is_archived()))))
                 .collect();
             let old = std::mem::replace(&mut self.live_key_set, now);
-            let mut moved: std::collections::HashSet<String> = old
-                .iter()
-                .filter(|(k, h)| self.live_key_set.get(*k) != Some(*h))
-                .map(|(k, _)| k.clone())
-                .collect();
+            moved.extend(
+                old.iter()
+                    .filter(|(k, h)| self.live_key_set.get(*k) != Some(*h))
+                    .map(|(k, _)| k.clone()),
+            );
             moved.extend(self.live_key_set.keys().filter(|k| !old.contains_key(*k)).cloned());
+        }
+        if !moved.is_empty() {
             self.keys_dirty(&moved);
         }
     }
@@ -11819,7 +11870,14 @@ impl App {
     /// The daemon is back (T-1584): what it found before is not this one's
     /// to say, and an answer still on the wire is the old one's.
     fn forget_key_cache(&mut self) {
+        self.archive_generation = None;
+        self.key_waiting_for_snapshot = false;
+        if let Some(a) = &mut self.archive {
+            a.generation = None;
+            a.stale = true;
+        }
         self.key_cache.clear();
+        self.resolve_summaries();
         self.key_wanted.borrow_mut().clear();
         self.key_asking = None;
         self.tip_wanted.set(None);
@@ -11919,8 +11977,14 @@ impl App {
         // The key cache's archived tickets the whole archive no longer
         // holds were deleted or restored since (T-1584).
         self.key_cache
-            .retain(|_, k| k.as_ref().is_none_or(|k| tickets.iter().any(|t| t.id == k.id)));
-        Self::hold_archive(&mut self.archive, Arc::make_mut(&mut self.board), tickets, prs);
+            .retain(|_, k| k.hit.as_ref().is_none_or(|k| tickets.iter().any(|t| t.id == k.id)));
+        Self::hold_archive(
+            &mut self.archive,
+            Arc::make_mut(&mut self.board),
+            tickets,
+            prs,
+            self.archive_generation,
+        );
         self.refresh_pr_links();
         self.settle_key_cache();
         self.clamp_screen();
@@ -11939,6 +12003,7 @@ impl App {
         board: &mut Board,
         tickets: Vec<Ticket>,
         prs: Vec<mesimon_core::command::PrItem>,
+        generation: Option<u64>,
     ) {
         if let Some(old) = archive {
             board.tickets.retain(|t| !old.inserted.contains(&t.id));
@@ -11946,7 +12011,7 @@ impl App {
         let inserted =
             tickets.iter().filter(|t| board.ticket(t.id).is_none()).map(|t| t.id).collect();
         Self::lay_tickets(board, &tickets);
-        *archive = Some(HeldArchive { tickets, prs, inserted, stale: false });
+        *archive = Some(HeldArchive { tickets, prs, inserted, generation, stale: false });
     }
 
     /// Lay the held archived tickets into a snapshot's board (T-842) while
@@ -11959,7 +12024,7 @@ impl App {
         }
         if self.archive.is_none() {
             if let Some(Response::Tickets { tickets, prs }) = self.ask_archive() {
-                Self::hold_archive(&mut self.archive, board, tickets, prs);
+                Self::hold_archive(&mut self.archive, board, tickets, prs, self.archive_generation);
             } else {
                 // A newly archived open page must not disappear while its
                 // separate archive read is pending.
@@ -11970,7 +12035,7 @@ impl App {
                     .filter(|t| t.is_archived() || Some(t.id) == self.ticket_page())
                     .cloned()
                     .collect();
-                Self::hold_archive(&mut self.archive, board, tickets, Vec::new());
+                Self::hold_archive(&mut self.archive, board, tickets, Vec::new(), None);
                 if let Some(held) = self.archive.as_mut() {
                     held.stale = true;
                 }
@@ -21307,7 +21372,7 @@ impl App {
         }
         self.last_undo = Some(LastUndo::Delete);
         // A deleted ticket's key names nothing (T-1584).
-        self.key_cache.retain(|_, k| k.as_ref().is_none_or(|k| k.id != id));
+        self.key_cache.retain(|_, k| k.hit.as_ref().is_none_or(|k| k.id != id));
         // Waited for (T-812 review): `u`'s target, and whether `u` is
         // offered at all, are read off the grace band the board shows.
         self.send_now_on(id, Command::DeleteTicket { id, discard_worktree: discard })
@@ -25001,6 +25066,8 @@ fn held_for_a_client(why: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod subtasks;
+
     use super::*;
     use crate::theme::{Flavor, Profile};
     use mesimon_core::board::ExitReason;

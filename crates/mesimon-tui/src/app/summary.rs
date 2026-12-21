@@ -12,7 +12,7 @@
 //! agent rewrote the note in between.
 
 use super::*;
-use mesimon_core::summary::{self, Count, Row};
+use mesimon_core::summary::{self, Count, Subtask, Subtasks};
 
 /// How many missing note bodies one tick considers. The shared note read
 /// allows one request in flight; an immediately available answer can let
@@ -24,7 +24,9 @@ const SUMMARY_READS_PER_TICK: usize = 8;
 /// `NOTE_RETRY`.
 pub struct NoteSummary {
     pub rev: u64,
-    pub rows: Option<Vec<Row>>,
+    pub rows: Option<Vec<SummaryRow>>,
+    /// Only these rows need another look when board facts change.
+    children: Vec<usize>,
     /// What in the body can be followed (T-1132), from the same read: the
     /// card's `↗` and the footer's `^k`. A path is kept only when it was a
     /// file at the read; a ticket key is resolved when asked, against the
@@ -52,6 +54,92 @@ pub struct SummaryRow {
     pub line: usize,
     pub text: String,
     pub done: bool,
+    /// Only a whole-key row has a child. The source text stays literal
+    /// for navigation, copying and editing.
+    pub child: Option<SummaryChild>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SummaryChild {
+    Pending,
+    Unavailable,
+    ThisTicket,
+    Linked { id: ulid::Ulid, title: Arc<str>, column: Arc<str>, archived: bool, snoozed: bool },
+}
+
+impl CachedKey {
+    fn summary_child(&self, board: &Board, story: ulid::Ulid) -> (SummaryChild, bool) {
+        let Some(t) = &self.hit else { return (SummaryChild::Unavailable, false) };
+        if t.id == story {
+            return (SummaryChild::ThisTicket, false);
+        }
+        // An older reply can still supply a link, but says nothing about
+        // completion. In particular it cannot distinguish a snooze.
+        let (Some(column), Some(snoozed)) = (t.column.as_deref(), t.snoozed) else {
+            return (SummaryChild::Unavailable, false);
+        };
+        (
+            SummaryChild::Linked {
+                id: t.id,
+                title: t.title.as_str().into(),
+                column: column.into(),
+                archived: !snoozed,
+                snoozed,
+            },
+            !snoozed || summary::done_column(board, column),
+        )
+    }
+}
+
+/// Borrow the board and the two sources of archive facts for one refresh.
+struct SummaryLookup<'a> {
+    board: &'a Board,
+    held: Option<&'a HeldArchive>,
+    generation: Option<u64>,
+    cache: &'a mut KeyCache,
+    wanted: &'a mut std::collections::BTreeSet<String>,
+    expired: std::collections::HashSet<String>,
+}
+
+impl SummaryLookup<'_> {
+    fn resolve(&mut self, story: ulid::Ulid, key: &str) -> (SummaryChild, bool) {
+        match Subtask::resolve(self.board, story, key) {
+            Subtask::ThisTicket => (SummaryChild::ThisTicket, false),
+            Subtask::Linked { ticket, archived, done } => {
+                // A retained page can temporarily contain yesterday's ticket.
+                if self.held.is_some_and(|a| {
+                    a.stale
+                        && a.inserted.contains(&ticket.id)
+                        && (a.generation.is_none() || a.generation != self.generation)
+                }) {
+                    return (SummaryChild::Pending, false);
+                }
+                (
+                    SummaryChild::Linked {
+                        id: ticket.id,
+                        title: ticket.title.as_str().into(),
+                        column: ticket.column.as_str().into(),
+                        archived,
+                        snoozed: ticket.is_archived() && !archived,
+                    },
+                    done,
+                )
+            }
+            Subtask::Missing => {
+                if let Some(cached) = self.cache.get(key) {
+                    if cached.generation == self.generation {
+                        return cached.summary_child(self.board, story);
+                    }
+                    if cached.hit.is_some() {
+                        self.expired.insert(key.to_owned());
+                    }
+                    self.cache.remove(key);
+                }
+                self.wanted.insert(key.to_owned());
+                (SummaryChild::Pending, false)
+            }
+        }
+    }
 }
 
 /// Every summary row of a ticket, description first then note order, and
@@ -88,7 +176,26 @@ impl App {
     /// Parse one body's summary into the cache, beside the body itself
     /// (`remember_note` calls this on every fetch and every save).
     pub(crate) fn remember_summary(&mut self, id: ulid::Ulid, rev: u64, text: Option<&str>) {
-        let rows = text.map(summary::extract);
+        let mut children = Vec::new();
+        let rows = text.map(|body| {
+            summary::extract(body)
+                .into_iter()
+                .enumerate()
+                .map(|(index, r)| {
+                    let child = self.subtasks.key(&r).map(|_| {
+                        children.push(index);
+                        SummaryChild::Pending
+                    });
+                    SummaryRow {
+                        note: id,
+                        line: r.line,
+                        done: child.is_none() && r.done,
+                        text: r.text,
+                        child,
+                    }
+                })
+                .collect()
+        });
         // What plays on the card: the underline's arrival, revealed from
         // bare, when the ticket had no boxes known before; a change, from
         // the count before, when it had. A read that leaves the count as
@@ -97,13 +204,55 @@ impl App {
             self.board.tickets.iter().find(|t| t.notes.iter().any(|n| n.id == id)).map(|t| t.id);
         let links = self.followable(owner, text);
         let before = owner.map(|t| self.cached_count(t)).filter(|c| c.total > 0);
-        self.summaries.insert(id, NoteSummary { rev, rows, links, tried: Instant::now() });
+        let has_children = !children.is_empty();
+        let old = self
+            .summaries
+            .insert(id, NoteSummary { rev, rows, children, links, tried: Instant::now() });
+        if has_children || old.is_some_and(|s| !s.children.is_empty()) {
+            self.resolve_summaries();
+        }
         if let Some(ticket) = owner {
             let after = self.cached_count(ticket);
             if after.total > 0 && before != Some(after) {
                 let at_ms = (self.now)();
                 self.summary_pulses.insert(ticket, SummaryPulse { at_ms, from: before });
             }
+        }
+    }
+
+    /// Refresh the derived rows on a note, board or key landing. Drawing
+    /// never parses a note, queues a lookup or walks the archive.
+    pub(super) fn resolve_summaries(&mut self) {
+        if self.subtasks == Subtasks::Off {
+            return;
+        }
+        self.summary_wanted.clear();
+        let mut lookup = SummaryLookup {
+            board: &self.board,
+            held: self.archive.as_ref(),
+            generation: self.archive_generation,
+            cache: &mut self.key_cache,
+            wanted: &mut self.summary_wanted,
+            expired: Default::default(),
+        };
+        for story in &self.board.tickets {
+            for meta in &story.notes {
+                let Some(note) = self.summaries.get_mut(&meta.id).filter(|s| s.rev == meta.rev)
+                else {
+                    continue;
+                };
+                let Some(rows) = &mut note.rows else { continue };
+                for &index in &note.children {
+                    let row = &mut rows[index];
+                    let (child, done) = lookup.resolve(story.id, &row.text);
+                    row.child = Some(child);
+                    row.done = done;
+                }
+            }
+        }
+        let expired = lookup.expired;
+        if !expired.is_empty() {
+            self.keys_dirty(&expired);
         }
     }
 
@@ -210,12 +359,7 @@ impl App {
                 continue;
             };
             let Some(parsed) = &s.rows else { continue };
-            rows.extend(parsed.iter().map(|r| SummaryRow {
-                note: meta.id,
-                line: r.line,
-                text: r.text.clone(),
-                done: r.done,
-            }));
+            rows.extend_from_slice(parsed);
         }
         if rows.is_empty() {
             return None;

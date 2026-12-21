@@ -1286,7 +1286,7 @@ fn an_unknown_key_is_asked_once() {
         app.refresh().unwrap();
     }
     assert_eq!(asked(&sent, "ResolveTicketKeys"), 1);
-    assert!(app.key_cache.get("T-404").is_some_and(|k| k.is_none()));
+    assert!(app.key_cache.get("T-404").is_some_and(|k| k.hit.is_none()));
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
@@ -1659,14 +1659,17 @@ fn crown_wake_renders_concise_rows_inks_and_deleted_titles_at_120x30_and_80x24()
     // T-999 is deleted (absent from both board and `key_cache`).
     app.key_cache.insert(
         "T-7".into(),
-        Some(mesimon_core::command::KeyedTicket {
-            key: "T-7".into(),
-            id: ulid_n(7),
-            title: "Painted accent bar".into(),
+        crate::app::CachedKey {
+            hit: Some(mesimon_core::command::KeyedTicket {
+                key: "T-7".into(),
+                id: ulid_n(7),
+                title: "Painted accent bar".into(),
+                ..Default::default()
+            }),
             ..Default::default()
-        }),
+        },
     );
-    app.key_cache.insert("T-999".into(), None);
+    app.key_cache.insert("T-999".into(), Default::default());
     set_pr_inventory(&mut app);
     let mut pr66 = tip_pr();
     pr66.ticket = ulid_n(7);
