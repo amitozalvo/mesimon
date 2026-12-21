@@ -318,6 +318,14 @@ pub enum Command {
     DuplicateTicket {
         id: ulid::Ulid,
     },
+    /// A separate command so an older daemon cannot ignore the choices and
+    /// silently copy all content with a fresh workspace.
+    DuplicateTicketWithOptions {
+        id: ulid::Ulid,
+        title: String,
+        notes: bool,
+        worktree: bool,
+    },
     RenameTicket {
         id: ulid::Ulid,
         title: String,
@@ -2112,6 +2120,7 @@ impl Command {
             | JoinBoard { .. }
             | LeaveBoard => m(Mutate, true, None),
             DuplicateTicket { id }
+            | DuplicateTicketWithOptions { id, .. }
             | RenameTicket { id, .. }
             | DeleteTicket { id, .. }
             | SetWorkspace { id, .. }
@@ -2264,6 +2273,31 @@ impl Command {
 #[cfg(test)]
 mod meta_tests {
     use super::*;
+
+    #[test]
+    fn duplicate_options_cannot_read_as_a_legacy_copy() {
+        #[derive(Deserialize)]
+        #[serde(tag = "cmd", rename_all = "snake_case")]
+        enum OldCommand {
+            DuplicateTicket { id: ulid::Ulid },
+        }
+        let id = ulid::Ulid::new();
+        let legacy = serde_json::to_value(Command::DuplicateTicket { id }).unwrap();
+        let OldCommand::DuplicateTicket { id: source } = serde_json::from_value(legacy).unwrap();
+        assert_eq!(source, id);
+        let cmd = Command::DuplicateTicketWithOptions {
+            id,
+            title: "New name".into(),
+            notes: false,
+            worktree: true,
+        };
+        assert_eq!(cmd.meta().subject, Some(id));
+        assert_eq!(cmd.meta().action, Action::Mutate);
+        assert!(cmd.meta().logged);
+        let wire = serde_json::to_value(cmd).unwrap();
+        assert_eq!(wire["cmd"], "duplicate_ticket_with_options");
+        assert!(serde_json::from_value::<OldCommand>(wire).is_err());
+    }
 
     /// T-943: a plan sent back with words must never read as an accept to a
     /// daemon from before it. That daemon's `Command`, frozen here as far as

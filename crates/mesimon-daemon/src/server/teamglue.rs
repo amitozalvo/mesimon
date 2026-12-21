@@ -5930,6 +5930,12 @@ mod tests {
             Command::DeleteTicket { id, discard_worktree: false },
             Command::WriteNote { ticket: id, note: None, text: "n".into(), rev: None },
             Command::DuplicateTicket { id },
+            Command::DuplicateTicketWithOptions {
+                id,
+                title: "copy".into(),
+                notes: false,
+                worktree: false,
+            },
             Command::ArchiveAll,
             Command::SetTag { id, group: 1, name: Some("FEATURE".into()) },
             Command::RenameTag { group: 1, from: "A".into(), to: "B".into() },

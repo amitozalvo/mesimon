@@ -42,6 +42,60 @@ fn picture(c: &mut TestClient, ticket: ulid::Ulid, attachment: ulid::Ulid) {
 }
 
 #[test]
+fn duplicate_notes_choice_controls_saved_attachments_even_after_the_last_note_is_deleted() {
+    let Some(h) = Harness::boot("duplicate-attachments", None) else { return };
+    let mut c = h.client("duplicate-attachments");
+    let attachment = upload(&mut c);
+    let Response::Created { id } = c.request(Command::CreateTicketWithNote {
+        column: "TODO".into(),
+        title: "Screenshot".into(),
+        workspace: None,
+        text: format!("[Image #1]({})", mesimon_core::attachment::target(attachment)),
+        uploads: vec![attachment],
+        tags: Vec::new(),
+        tier: None,
+    }) else {
+        panic!("source with an attachment")
+    };
+    let note = c.board().ticket(id).unwrap().notes[0].id;
+    assert!(matches!(
+        c.request(Command::WriteNote {
+            ticket: id,
+            note: Some(note),
+            text: String::new(),
+            rev: None
+        }),
+        Response::NoteWritten { note: None }
+    ));
+    assert!(c.board().ticket(id).unwrap().notes.is_empty());
+    let duplicate = |notes| Command::DuplicateTicketWithOptions {
+        id,
+        title: "Copy".into(),
+        notes,
+        worktree: false,
+    };
+    let Response::Created { id: saved } = c.request(duplicate(true)) else {
+        panic!("copy with attachments")
+    };
+    picture(&mut c, saved, attachment);
+    let before = c.board();
+    let dir =
+        mesimon_daemon::attachments::directory(&h.paths, &before.ticket(id).unwrap().short_key);
+    std::fs::remove_file(dir.join(format!("{attachment}.png"))).unwrap();
+    err_containing(c.request(duplicate(true)), "could not copy attachments");
+    assert_eq!(c.board().next_key, before.next_key);
+    assert_eq!(c.board().tickets.len(), before.tickets.len());
+    let Response::Created { id: omitted } = c.request(duplicate(false)) else {
+        panic!("an omitted attachment must not be read")
+    };
+    let board = c.board();
+    let copy = board.ticket(omitted).unwrap();
+    assert!(copy.notes.is_empty());
+    assert!(!mesimon_daemon::attachments::directory(&h.paths, &copy.short_key).exists());
+    picture(&mut c, saved, attachment);
+}
+
+#[test]
 fn pictures_survive_duplicate_delete_undo_archive_and_daemon_restart() {
     if !require_tmux() {
         return;
@@ -509,6 +563,17 @@ fn queued_files_survive_restart_and_ticket_lifecycle_with_a_clean_worktree() {
     assert_eq!(read(&mut shim, json!({"attachment":empty,"offset":0}))["part"]["next_offset"], 0);
     shim.call_err("read_attachment", json!({"attachment":first,"limit":16385}));
     assert!(git(&wt, &["status", "--porcelain"]).trim().is_empty());
+    // These files came from a queued prompt, so no note links them.
+    let Response::Created { id: bare } = c.request(Command::DuplicateTicketWithOptions {
+        id: ticket,
+        title: "No files".into(),
+        notes: false,
+        worktree: false,
+    }) else {
+        panic!("copy without files")
+    };
+    let bare_key = c.board().ticket(bare).unwrap().short_key.clone();
+    assert!(!mesimon_daemon::attachments::directory(&h.paths, &bare_key).exists());
     let copy = match c.request(Command::DuplicateTicket { id: ticket }) {
         Response::Created { id, .. } => id,
         r => panic!("{r:?}"),

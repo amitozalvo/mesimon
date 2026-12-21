@@ -2398,6 +2398,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::TeamReleaseSeatDevice { .. }
         | Command::SpawnSessionTakeover { .. }
         | Command::DuplicateTicket { .. }
+        | Command::DuplicateTicketWithOptions { .. }
         | Command::RenameTicket { .. }
         | Command::DeleteTicket { .. }
         | Command::SetWorkspace { .. }

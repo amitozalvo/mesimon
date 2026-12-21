@@ -134,6 +134,7 @@ mod crownreceipt;
 mod crownrules;
 mod crownsample;
 mod crownwake;
+mod duplicate;
 mod eviction;
 mod gate_reads;
 mod mcpcompat;
@@ -4623,6 +4624,7 @@ impl Daemon {
             // A note is the ticket's: the first local commands to name the
             // precise resource, which is what `authorize` was built to hear.
             Command::DuplicateTicket { id: ticket }
+            | Command::DuplicateTicketWithOptions { id: ticket, .. }
             | Command::TicketCostHistory { ticket }
             | Command::ReadNote { ticket, .. }
             | Command::WriteNote { ticket, .. }
@@ -4773,6 +4775,9 @@ impl Daemon {
                 self.import_ticket(&env.principal, column, content, origin)
             }
             Command::DuplicateTicket { id } => self.duplicate_ticket(&env.principal, id),
+            Command::DuplicateTicketWithOptions { id, title, notes, worktree } => {
+                self.duplicate_ticket_with_options(&env.principal, id, Some(&title), notes, worktree)
+            }
             Command::RenameTicket { id, title } => {
                 self.with_ticket(id, |t| t.title = mesimon_core::board::sanitize_title(&title))
             }
@@ -17942,109 +17947,6 @@ impl Daemon {
             }
             Err(e) => Response::Err { message: format!("could not import ticket: {e}") },
         }
-    }
-
-    /// Copy content only. Publish after all note bodies and metadata are saved;
-    /// duplication never provisions a workspace or starts an agent.
-    fn duplicate_ticket(&mut self, by: &Principal, id: ulid::Ulid) -> Response {
-        if self.columns_barred {
-            return Response::Err { message: self.barred_message("columns") };
-        }
-        let Some(source) = self.board.ticket(id).cloned() else { return no_such_ticket() };
-        if source.archived.is_some() {
-            return Response::Err { message: "cannot duplicate an archived ticket".into() };
-        }
-        let mut bodies = Vec::with_capacity(source.notes.len());
-        for note in &source.notes {
-            match store::read_note(&self.paths, &source.short_key, note.id) {
-                Ok(body) => bodies.push(body),
-                Err(e) => {
-                    return Response::Err { message: format!("could not copy the note: {e}") };
-                }
-            }
-        }
-        let attachments = match crate::attachments::collect(&self.paths, &source.short_key) {
-            Ok(images) => images,
-            Err(e) => return Response::Err { message: format!("could not copy pictures: {e:#}") },
-        };
-        let column = self.board.column_tickets(&source.column);
-        let next = column.iter().position(|t| t.id == id).and_then(|i| column.get(i + 1));
-        let order = fracindex::between(&source.order, next.map_or("", |t| t.order.as_str()));
-        // Reserve the key durably before any ticket files. A failed copy may
-        // leave a gap, but a restart must never reuse a partially written key.
-        let id = ulid::Ulid::new();
-        let short_key = self.mint_key(id);
-        if let Err(e) = self.write_columns() {
-            return Response::Err { message: format!("could not reserve a ticket key: {e}") };
-        }
-        // Nothing is written, and so nothing cleaned up, under a key whose
-        // directory is another's (T-1631).
-        if !self.key_is_free(&short_key) {
-            return Response::Err { message: key_held(&short_key) };
-        }
-        let mut ticket = Ticket {
-            id,
-            short_key,
-            title: source.title,
-            column: source.column,
-            order,
-            created_at: now_iso(),
-            created_by: by.note_author(),
-            created_from: None,
-            entered_at: Some(now_iso()),
-            previous_column: None,
-            picked: None,
-            last_agent_wake_at: None,
-            woke_at: None,
-            manual_merge: false,
-            execution_policy: source.execution_policy,
-            workspace_defaulted: source.workspace_defaulted,
-            asks_sent: 0,
-            ask_baseline: 0,
-            first_ask_ms: None,
-            ask_landing_id: Some(String::new()),
-            work_counts: Default::default(),
-            tier: source.tier,
-            import_origin: source.import_origin,
-            envelope: None,
-            raised: None,
-            open_hands: Vec::new(),
-            closed_hands: Vec::new(),
-            workspace: source.workspace,
-            tags: source.tags,
-            notes: source.notes,
-            archived: None,
-        };
-        // Preserve note authorship and order, but give each copy its own identity.
-        // A copy is a plain note (T-1410): the artifact the original was
-        // kept for is the original ticket's, so its mark stays there.
-        for note in &mut ticket.notes {
-            note.id = ulid::Ulid::new();
-            note.artifact = None;
-        }
-        let saved = (|| -> Result<()> {
-            for (meta, bytes) in &attachments {
-                crate::attachments::save(&self.paths, &ticket.short_key, meta, bytes)?;
-            }
-            for (note, body) in ticket.notes.iter().zip(bodies) {
-                store::save_note(&self.paths, &ticket.short_key, note.id, &body)?;
-            }
-            store::save_ticket(&self.paths, &ticket)
-        })();
-        if let Err(e) = saved {
-            let cleanup = store::delete_ticket_dir(&self.paths, &ticket.short_key);
-            let detail = cleanup
-                .err()
-                .map(|e| format!("; could not clean up copy: {e}"))
-                .unwrap_or_default();
-            return Response::Err {
-                message: format!("could not duplicate the ticket: {e}{detail}"),
-            };
-        }
-        let id = ticket.id;
-        self.board.tickets.push(ticket);
-        self.broadcast();
-        Response::Created { id }
     }
 
     /// Append a new ticket to `column` (caller validated the column).
