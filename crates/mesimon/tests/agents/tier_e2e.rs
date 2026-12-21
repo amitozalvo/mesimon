@@ -118,6 +118,8 @@ fn codex_only_launch_env_persists_a_new_pick_across_restart() {
     let mut c = h.client("old");
     let old = create(&mut c, "already here", None);
     drop(c);
+    // The mod wrapper would make even a missing Claude path look executable.
+    h.set_env("MESIMON_CLAUDE_ROAD", "hooks");
     h.set_env("MESIMON_CLAUDE_BIN", h.dir.join("not-here"));
     h.set_env("MESIMON_CODEX_BIN", &stub);
     h.restart();
@@ -129,6 +131,7 @@ fn codex_only_launch_env_persists_a_new_pick_across_restart() {
     let new = create(&mut c, "fresh ticket", None);
     assert_eq!(c.board().ticket(new).unwrap().tier.as_deref(), Some("codex"));
     drop(c);
+    h.set_env("MESIMON_CLAUDE_ROAD", test_road());
     h.set_env("MESIMON_CLAUDE_BIN", &stub);
     h.restart();
     let mut c = h.client("after");

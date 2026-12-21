@@ -68183,3 +68183,10 @@ only that push (T-383). The Escape+Return path stays independent.
 On the walk-buddy PTY a first reply delayed past two seconds was still read
 on the timed retry. With both probes unanswered, a pane return could recover
 on the last try. An extra reply between `aa` and `bb` left only `aabb` in ASK.
+
+## Codex-only tier fixture on the mod road (T-2014, 2026-12-21)
+
+The isolated test passed on hooks and timed out on mod even though shell capture
+finished in 35 ms. The mod harness wrapped the missing Claude path in an executable,
+so `installed_agents` correctly counted Claude. Only the Codex-only boot now uses
+hooks to keep that path missing. Restoring the Claude stub restores the selected road.
