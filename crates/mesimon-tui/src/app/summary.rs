@@ -409,7 +409,7 @@ impl App {
             .iter()
             .position(|r| matches!(r, RailRow::Note(n) if n.id == row.note))
             .unwrap_or(0);
-        self.screen = Screen::Ticket { ticket, rail_idx };
+        self.set_screen(Screen::Ticket { ticket, rail_idx });
         self.summary_jump.set(Some((row.note, row.line)));
     }
 

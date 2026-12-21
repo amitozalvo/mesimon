@@ -142,7 +142,7 @@ impl App {
     pub(super) fn accept_search(&mut self, s: &Search) {
         let Some(hit) = s.selected() else { return };
         if hit.archived {
-            self.screen = Screen::Ticket { ticket: hit.id, rail_idx: 0 };
+            self.set_screen(Screen::Ticket { ticket: hit.id, rail_idx: 0 });
         } else {
             self.select_ticket(hit.id);
             self.header_focus = false;

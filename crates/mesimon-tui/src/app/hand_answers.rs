@@ -983,7 +983,7 @@ impl App {
             .iter()
             .position(|r| matches!(r, RailRow::Hand(i) if hands[*i].id == id))
         {
-            self.screen = Screen::Ticket { ticket, rail_idx: at };
+            self.set_screen(Screen::Ticket { ticket, rail_idx: at });
             self.hand_left.borrow_mut().take();
             self.hand_reveal.set(true);
             self.hand_restore.set(None);

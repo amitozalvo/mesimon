@@ -68250,3 +68250,18 @@ during confirmation and saw the daemon refuse the stale deletion.
 Enter teaches editing once. The `n` alias keeps its own hint on artifacts
 where Enter opens a page or file. At 80 columns the note actions precede
 queue, undo and link hints so the confirmation remains discoverable.
+
+## A confirmation expires with its target (T-2016 review, 2026-12-21)
+
+A key handler alone missed links, drags and snapshots. A note question
+could outlive its page and leave the board offering a ticket deletion.
+The TUI now keeps one target for delete, duplicate, archive or snooze in
+`app/chord.rs`. Changing pages, losing the target or changing its revision
+cancels the question. Check the incoming board before cached archive rows
+can hide removal, then check the selection after clamping.
+
+A press outside the question's own hints or a drag cancels before link
+or selection handling. A click must start and end on the same drawn key.
+Pending merge and tag removal questions share these guards. A merge
+already sent still waits for its reply. After deleting a note, refresh
+before choosing the conversation row so the old note cannot flash back.

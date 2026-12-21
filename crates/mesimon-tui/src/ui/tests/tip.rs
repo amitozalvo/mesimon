@@ -157,6 +157,72 @@ pub(super) fn mouse_press(app: &mut App, button: MouseButton, mods: KeyModifiers
     }
 }
 
+#[test]
+fn chord_guard_no_pointed_link_through_the_note_dialog() {
+    for mods in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+        let mut app = app_noted_at(3);
+        app.remember_note(ulid_n(91), 1, Some("See T-1, then return.".into()));
+        let at = spot(&render(&app, 120, 30), "T-1,");
+        app.pointer.set(Some(at));
+        assert!(shows_tip(&render(&app, 120, 30)));
+        press(&mut app, 'd');
+        let rows = render(&app, 120, 30);
+        assert!(rows.join("\n").contains("DELETE NOTE"));
+        assert!(!shows_tip(&rows));
+        mouse_press(&mut app, MouseButton::Left, mods, at);
+        assert_eq!(app.ticket_page(), Some(ulid_n(3)));
+        assert!(app.deleting_note().is_none());
+        press(&mut app, 'd');
+        assert!(app.deleting_note().is_some());
+        assert_eq!(app.board.ticket(ulid_n(3)).unwrap().notes.len(), 2);
+    }
+}
+
+#[test]
+fn chord_guard_only_its_own_drawn_hint_can_confirm() {
+    use MouseEventKind::{Down, Drag, Up};
+    let mut app = app_noted_at(3);
+    let old = spot(&render(&app, 120, 30), "d delete note");
+    press(&mut app, 'd');
+    click(&mut app, old);
+    assert!(app.deleting_note().is_none());
+    assert_eq!(app.board.ticket(ulid_n(3)).unwrap().notes.len(), 2);
+
+    let mut app = app_graphite(fixture_archived());
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    let ticket = app.selected_ticket().unwrap().id;
+    for drag in [true, false] {
+        press(&mut app, 'd');
+        app.status.clear();
+        let hint = spot(&render(&app, 120, 30), "d delete ticket");
+        mouse(&mut app, Down(MouseButton::Left), hint);
+        assert!(app.doomed(ticket));
+        if drag {
+            mouse(&mut app, Drag(MouseButton::Left), hint);
+            assert!(!app.doomed(ticket));
+        }
+        mouse(&mut app, Up(MouseButton::Left), hint);
+        assert_eq!(app.board.ticket(ticket).is_some(), drag);
+    }
+}
+
+#[test]
+fn chord_guard_press_in_dialog_or_drag_cancels_before_release() {
+    use MouseEventKind::{Down, Drag, Up};
+    for kind in [Down(MouseButton::Left), Down(MouseButton::Right), Drag(MouseButton::Left)] {
+        let mut app = app_noted_at(3);
+        press(&mut app, 'd');
+        let at = spot(&render(&app, 120, 30), "any other key cancels");
+        mouse(&mut app, kind, at);
+        assert!(app.deleting_note().is_none(), "{kind:?}");
+        mouse(&mut app, Up(MouseButton::Left), at);
+        press(&mut app, 'd');
+        assert!(app.deleting_note().is_some());
+        assert_eq!(app.board.ticket(ulid_n(3)).unwrap().notes.len(), 2);
+    }
+}
+
 /// T-1594: a ctrl+click on the key under the pointer opens its ticket, as
 /// Enter on a walked key does; a plain click still opens nothing (it may
 /// start a selection), and a ctrl+click off the key opens nothing either.

@@ -7,6 +7,7 @@ pub(crate) mod askmenu;
 mod background;
 pub(crate) mod boards;
 pub(crate) mod change_sheet;
+mod chord;
 pub(crate) mod hand_answers;
 pub(crate) mod hand_open;
 pub(crate) mod hand_texts;
@@ -15,6 +16,7 @@ mod import;
 mod pr_preview;
 pub(crate) mod proposals;
 use background::ReadKey;
+use chord::Chord;
 pub(crate) use pr_preview::{PrAnchor, PrTip};
 pub(crate) mod launch;
 mod search;
@@ -2554,15 +2556,6 @@ pub enum ColumnSubject {
     },
 }
 
-/// The board arms a ticket or column. The ticket page can arm only a
-/// particular revision of the selected note.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Doomed {
-    Ticket(ulid::Ulid),
-    Column(String),
-    Note { ticket: ulid::Ulid, id: ulid::Ulid, rev: u64, name: String },
-}
-
 /// How long a lowered hand's words stay on the hand row (T-888): long
 /// enough to read them after stepping out of the pane that lowered it.
 pub(crate) const LOWERED_HAND_MS: u64 = 5 * 60 * 1000;
@@ -3394,20 +3387,9 @@ pub struct App {
     /// A restart from the phone this board did not follow, words being
     /// typed (T-1994): said once, and `U` reloads it.
     pub restart_held: bool,
-    /// The `d` chord is armed on this ticket: the next `d` deletes it, `D`
-    /// deletes and discards the branch, anything else cancels.
-    delete_armed: Option<Doomed>,
-    /// The board card captured by the first `y`.
-    duplicate_armed: Option<ulid::Ulid>,
-    /// The `a` chord, same shape: the next `a` archives, anything else
-    /// cancels. Only ever armed when `a` would archive — restoring is one
-    /// press, because undoing a mistake must not be harder than making it.
-    archive_armed: Option<ulid::Ulid>,
-    /// The `z` chord (T-74): the ticket under it and the preset the ring
-    /// is on. `z` again steps the ring, Enter snoozes until the preset's
-    /// deadline, anything else cancels. The armed card draws open with the
-    /// preset named on a row of its own.
-    snooze_armed: Option<(ulid::Ulid, Preset)>,
+    // One pending confirmation, with the target the first key named.
+    chord: Option<Chord>,
+    chord_press: Option<(crate::mouse::At, Key)>,
     /// The `^t` tail is open. Checked BEFORE `Mode::Input` in `scope()` and
     /// in `handle_key`, so arming from the composer leaves the half-typed
     /// title untouched underneath and Esc returns to it.
@@ -3912,11 +3894,9 @@ impl App {
             release,
             pending_reexec: false,
             restart_held: false,
-            delete_armed: None,
-            duplicate_armed: None,
+            chord: None,
+            chord_press: None,
             tag_armed: None,
-            archive_armed: None,
-            snooze_armed: None,
             last_undo: None,
             undo_armed: None,
             last_action: None,
@@ -4165,22 +4145,20 @@ impl App {
         }
     }
 
-    /// Is the `d` chord armed on this ticket? The card (and the ticket page's
-    /// title row) flash as a deletion while it is.
+    /// Is the `d` chord armed on this card?
     pub fn doomed(&self, ticket: ulid::Ulid) -> bool {
-        matches!(&self.delete_armed, Some(Doomed::Ticket(t)) if *t == ticket)
+        matches!(&self.chord, Some(Chord::DeleteTicket(t)) if *t == ticket)
     }
 
     /// Is the `d` chord armed on this column (T-775)? Its header flashes as
     /// a doomed card does while it is.
     pub fn column_doomed(&self, column: &str) -> bool {
-        matches!(&self.delete_armed, Some(Doomed::Column(c)) if c == column)
+        matches!(&self.chord, Some(Chord::DeleteColumn(c)) if c == column)
     }
 
-    /// Is the `a` chord armed on this ticket? The card (and the ticket page's
-    /// title row) fade in and out while it is (T-545).
+    /// Is the `a` chord armed on this card?
     pub fn archiving(&self, ticket: ulid::Ulid) -> bool {
-        self.archive_armed == Some(ticket)
+        self.chord == Some(Chord::Archive(ticket))
     }
 
     /// The finished branches the merge train would merge into main right
@@ -4442,6 +4420,9 @@ impl App {
     /// walked tip claims its Enter). The tip's painter and the PR preview's
     /// fetch ask the same gate, so a tip never waits on a fetch not sent.
     pub(crate) fn tip_surface(&self) -> bool {
+        if self.pending_chord().is_some() {
+            return false;
+        }
         match (&self.mode, &self.screen) {
             (Mode::Normal, Screen::Ticket { .. }) => true,
             (
@@ -5617,6 +5598,10 @@ impl App {
             .filter_map(|t| self.board.ticket(t.ticket))
             .cloned()
             .collect();
+        // A held archive may temporarily put yesterday's page back into
+        // the snapshot while a new archive read is pending.
+        let retiring_tag = self.retiring_tag();
+        self.check_chord_snapshot(&board);
         self.archived = archived;
         let archive_changed = self.lay_archive(&mut board);
         self.lay_held(&mut board);
@@ -5796,6 +5781,9 @@ impl App {
             self.leave_pinned_column(was.as_deref());
         }
         self.clamp_screen();
+        if retiring_tag != self.retiring_tag() {
+            self.cancel_chord();
+        }
         // A hand arriving or closing above moves the cursor's hand: an open
         // one folds where the cursor left it (T-1884).
         self.fold_off_cursor();
@@ -6396,7 +6384,7 @@ impl App {
     fn to_board(&mut self) {
         self.marquee.set(None);
         self.rail_marquee.set(None);
-        self.screen = Screen::Board;
+        self.set_screen(Screen::Board);
     }
 
     /// A refresh can delete the ticket the ticket screen shows.
@@ -6487,7 +6475,7 @@ impl App {
                 } else {
                     let n = self.rail_rows(*ticket).len();
                     let idx = (*rail_idx).min(n.saturating_sub(1));
-                    self.screen = Screen::Ticket { ticket: *ticket, rail_idx: idx };
+                    self.set_screen(Screen::Ticket { ticket: *ticket, rail_idx: idx });
                 }
             }
             // Ticket-vanish only. A binding going away must NOT exit: evicted
@@ -6503,6 +6491,7 @@ impl App {
             // snapshot can take them away.
             Screen::Board | Screen::Releases => {}
         }
+        self.check_chord_target();
     }
 
     /// Poll one terminal event (a queued pointer sweep counts as one);
@@ -6952,7 +6941,7 @@ impl App {
             }
             KeyEventKind::Press if self.rich_keys && !text_key => self.last_ticket_up = None,
             // A reported repeat of the first press cannot confirm a deletion.
-            KeyEventKind::Repeat if self.deleting_note().is_some() => return Ok(false),
+            KeyEventKind::Repeat if self.pending_chord().is_some() => return Ok(false),
             // A held Enter or digit acts once on a hand (T-1607, T-1633):
             // the press that opens it never repeats into one that sends.
             KeyEventKind::Repeat
@@ -7124,6 +7113,9 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, ev: MouseEvent) -> Result<bool> {
+        if self.prefs.mouse && self.chord_mouse(ev)? {
+            return Ok(true);
+        }
         let acted = self.on_mouse_event(ev);
         // A click that moved the cursor off an open hand folds it (T-1884).
         self.fold_off_cursor();
@@ -7324,15 +7316,6 @@ impl App {
                 _ => Ok(false),
             };
         };
-        // A chord's tail owns the next key; a click on anything but a key
-        // is the "never mind" any other key would be.
-        let chord = matches!(
-            self.scope(),
-            Scope::DeleteChord | Scope::ArchiveChord | Scope::SnoozeChord | Scope::DuplicateChord
-        );
-        if chord && !matches!(spot.target, Target::Key(_)) {
-            return self.press(&[Key::Esc]);
-        }
         match spot.target {
             Target::Key(k) => self.press(&[k]),
             Target::PreviewEnd => self.person(|app| {
@@ -7711,7 +7694,7 @@ impl App {
                     })
                 })
                 .unwrap_or_else(|| app.rail_home(id));
-            app.screen = Screen::Ticket { ticket: id, rail_idx: row };
+            app.set_screen(Screen::Ticket { ticket: id, rail_idx: row });
             Ok(())
         });
         self.rail_after(before);
@@ -7730,7 +7713,7 @@ impl App {
         }
         let before = self.rail_before();
         let done = self.person(|app| {
-            app.screen = Screen::Ticket { ticket, rail_idx: to };
+            app.set_screen(Screen::Ticket { ticket, rail_idx: to });
             Ok(())
         });
         self.rail_after(before);
@@ -7844,8 +7827,8 @@ impl App {
     /// status line says when the field's limit cut it. Returns whether the
     /// screen changed.
     pub fn on_paste(&mut self, text: &str) -> Result<bool> {
-        if self.deleting_note().is_some() {
-            self.delete_armed = None;
+        if self.pending_chord().is_some() {
+            self.cancel_chord();
             return Ok(true);
         }
         if self.pending_create_selected() {
@@ -9216,8 +9199,8 @@ impl App {
     }
 
     pub(crate) fn deleting_note(&self) -> Option<&str> {
-        match &self.delete_armed {
-            Some(Doomed::Note { name, .. }) => Some(name),
+        match &self.chord {
+            Some(Chord::DeleteNote { name, .. }) => Some(name),
             _ => None,
         }
     }
@@ -10079,7 +10062,7 @@ impl App {
     /// The snooze chord's status: what `z` and Enter do next. Names the
     /// preset, never the resolved clock — the clock is the confirm's to say.
     fn snooze_status(&mut self) {
-        if let Some((_, p)) = self.snooze_armed {
+        if let Some(Chord::Snooze(_, p)) = self.chord {
             let words = crate::snooze_words(p, self.prefs.week_start);
             self.status = format!("z next ∙ enter {words} ∙ esc cancels");
         }
@@ -11182,7 +11165,7 @@ impl App {
     }
 
     pub(crate) fn snooze_row(&self, ticket: ulid::Ulid) -> Option<String> {
-        let (id, p) = self.snooze_armed?;
+        let Some(Chord::Snooze(id, p)) = self.chord else { return None };
         (id == ticket).then(|| crate::snooze_words(p, self.prefs.week_start).to_string())
     }
 
@@ -11542,7 +11525,7 @@ impl App {
                 })
                 .unwrap_or_else(|| self.rail_home(ticket))
         };
-        self.screen = Screen::Ticket { ticket, rail_idx };
+        self.set_screen(Screen::Ticket { ticket, rail_idx });
     }
 
     /// Remember every hand `next` lowers (T-888): up on the board this one
@@ -12056,17 +12039,8 @@ impl App {
         if matches!(self.mode, Mode::Editor(_)) {
             return Scope::Editor;
         }
-        if self.duplicate_armed.is_some() {
-            return Scope::DuplicateChord;
-        }
-        if self.delete_armed.is_some() {
-            return Scope::DeleteChord;
-        }
-        if self.archive_armed.is_some() {
-            return Scope::ArchiveChord;
-        }
-        if self.snooze_armed.is_some() {
-            return Scope::SnoozeChord;
+        if let Some(chord) = &self.chord {
+            return chord.scope();
         }
         if self.merge_dialog.is_some() {
             return Scope::MergeChord;
@@ -12606,10 +12580,10 @@ impl App {
                 self.tag_subject().is_some_and(|t| t.iter().any(|t| t.group == g && t.name == n))
             }),
             tag_forget_armed: self.tag_armed.as_ref().is_some_and(|a| a.forget_armed),
-            snooze_word: self
-                .snooze_armed
-                .map(|(_, p)| p.label(self.prefs.week_start))
-                .unwrap_or(""),
+            snooze_word: match self.chord {
+                Some(Chord::Snooze(_, p)) => p.label(self.prefs.week_start),
+                _ => "",
+            },
             snooze_needs_you: self.prefs.snooze_needs_you,
             status_top: self.prefs.status_top,
             agent_screen: self.prefs.agent_screen.key(),
@@ -13069,28 +13043,17 @@ impl App {
     }
 
     fn handle_key_inner(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
-        // The note dialog owns even keys the adapter cannot represent.
-        // Consume cancellation before link, hand or layout handling.
-        if self.deleting_note().is_some() {
-            if let Some(key) = crate::keys::to_key(code, mods).filter(|_| mods.is_empty()) {
-                let ctx = self.ctx();
-                if keymap::resolve(Scope::DeleteChord, key, &ctx) == Some(Verb::Delete) {
-                    return self.dispatch(Verb::Delete, key, Scope::DeleteChord, &ctx);
-                }
+        if let Some(chord) = &self.chord {
+            if !chord.selected(self) {
+                self.cancel_chord();
+                return Ok(());
             }
-            self.delete_armed = None;
-            return Ok(());
+            return self.chord_key(chord.scope(), code, mods);
         }
         // A merge in flight holds every key (T-431): the dialog says what is
         // happening, and a press aimed at it is neither an answer nor a way
         // out. Bounded by the wire's own timeout.
         if self.merge_in_flight() {
-            return Ok(());
-        }
-        // Even an atom the terminal adapter cannot represent cancels the chord.
-        if self.duplicate_armed.is_some() && (code != KeyCode::Char('y') || !mods.is_empty()) {
-            self.duplicate_armed = None;
-            self.status = "duplicate cancelled".into();
             return Ok(());
         }
         if !matches!(code, KeyCode::Up | KeyCode::Char('k')) || !mods.is_empty() {
@@ -13225,10 +13188,6 @@ impl App {
         }
         let scope = self.scope();
         let ctx = self.ctx();
-        // Disarm the two things a keypress can be standing in the middle of.
-        // A chord tail keeps its own arming (the scope carries it) until the
-        // dispatch below either consumes it or cancels it.
-        let was = (self.delete_armed.take(), self.archive_armed.take(), self.snooze_armed.take());
         // A terminal adoption is confirmed by the next Enter (T-366).
         if !matches!(key, Key::Enter) {
             self.adopt_armed = None;
@@ -13237,13 +13196,7 @@ impl App {
             // Unbound here, or bound but unavailable. Inside a chord tail that
             // means "never mind" — and the status says so, because a chord
             // that silently evaporates is worse than one that reports.
-            if scope == Scope::DeleteChord {
-                self.status = "delete cancelled".into();
-            } else if scope == Scope::ArchiveChord {
-                self.status = "archive cancelled".into();
-            } else if scope == Scope::SnoozeChord {
-                self.status = "snooze cancelled".into();
-            } else if scope == Scope::MergeChord {
+            if scope == Scope::MergeChord {
                 self.close_merge_dialog();
             } else if scope == Scope::DiffView {
                 if let Some(d) = self.diff.as_mut() {
@@ -13273,9 +13226,6 @@ impl App {
             }
             return Ok(());
         };
-        self.delete_armed = was.0;
-        self.archive_armed = was.1;
-        self.snooze_armed = was.2;
         self.dispatch(verb, key, scope, &ctx)
     }
 
@@ -13649,12 +13599,12 @@ impl App {
             Verb::CollectTicket => self.collect_ticket(),
             Verb::DuplicatePrefix => {
                 if let Some(id) = self.subject() {
-                    self.duplicate_armed = Some(id);
+                    self.arm_chord(Chord::Duplicate(id));
                     self.status = "y again duplicates the ticket".into();
                 }
             }
             Verb::Duplicate => {
-                if let Some(id) = self.duplicate_armed.take() {
+                if let Some(Chord::Duplicate(id)) = self.chord.take() {
                     match self.req(Command::DuplicateTicket { id }) {
                         Response::Created { id, .. } => {
                             self.refresh()?;
@@ -13671,10 +13621,11 @@ impl App {
                 if let (Screen::Ticket { ticket, .. }, Some(RailRow::Note(n))) =
                     (&self.screen, self.rail_row())
                 {
-                    self.delete_armed = Some(Doomed::Note {
+                    self.arm_chord(Chord::DeleteNote {
                         ticket: *ticket,
                         id: n.id,
                         rev: n.rev,
+                        archived: ctx.ticket_archived,
                         name: n.name.clone(),
                     });
                 }
@@ -13685,10 +13636,10 @@ impl App {
                     // tickets, and its sentence lands in the status.
                     if let Some(name) = self.cursor_column().map(|c| c.name.clone()) {
                         self.status = format!("d again deletes the column {name}");
-                        self.delete_armed = Some(Doomed::Column(name));
+                        self.arm_chord(Chord::DeleteColumn(name));
                     }
                 } else if let Some(id) = self.subject() {
-                    self.delete_armed = Some(Doomed::Ticket(id));
+                    self.arm_chord(Chord::DeleteTicket(id));
                     // Only what the next press does. That anything else
                     // cancels is learned once, on the first stray key.
                     self.status = if ctx.has_worktree {
@@ -13698,33 +13649,34 @@ impl App {
                     };
                 }
             }
-            Verb::Delete | Verb::DeleteDiscard => match self.delete_armed.take() {
-                Some(Doomed::Note { ticket, id, rev, .. }) => {
-                    if verb == Verb::Delete && self.ticket_page() == Some(ticket)
-                        && self.selected_note() == Some(id)
-                    {
-                        match self.req(Command::WriteNote {
-                            ticket,
-                            note: Some(id),
-                            text: String::new(),
-                            rev: Some(rev),
-                        }) {
-                            Response::NoteWritten { .. } => {
-                                self.notes.remove(&id);
+            Verb::Delete | Verb::DeleteDiscard => match self.chord.take() {
+                Some(Chord::DeleteNote { ticket, id, rev, .. }) if verb == Verb::Delete => {
+                    match self.req(Command::WriteNote {
+                        ticket,
+                        note: Some(id),
+                        text: String::new(),
+                        rev: Some(rev),
+                    }) {
+                        Response::NoteWritten { .. } => {
+                            self.notes.remove(&id);
+                            self.refresh()?;
+                            if self.ticket_page() == Some(ticket) {
                                 self.open_page(ticket);
                             }
-                            Response::Err { message } => self.status = message,
-                            _ => {}
                         }
-                        self.refresh_soon()?;
+                        Response::Err { message } => {
+                            self.status = message;
+                            self.refresh_soon()?;
+                        }
+                        _ => {}
                     }
                 }
-                Some(Doomed::Ticket(id)) => self.delete_gated(id, verb == Verb::DeleteDiscard)?,
-                Some(Doomed::Column(name)) => {
+                Some(Chord::DeleteTicket(id)) => self.delete_gated(id, verb == Verb::DeleteDiscard)?,
+                Some(Chord::DeleteColumn(name)) => {
                     self.send(Command::DeleteColumn { name })?;
                     self.clamp_cursor();
                 }
-                None => {}
+                _ => {}
             },
             Verb::Grab => self.grab(key, scope, ctx)?,
             Verb::Nudge if scope == Scope::Tiers => self.nudge_tier(key)?,
@@ -13868,6 +13820,7 @@ impl App {
                     if let Some(arm) = self.tag_armed.as_mut() {
                         arm.forget_armed = true;
                     }
+                    self.prepare_chord();
                     // Name the blast radius before asking for the second
                     // press, not after it.
                     let noun = if wearers == 1 { "ticket" } else { "tickets" };
@@ -13917,7 +13870,7 @@ impl App {
                         // only refuse.
                         self.archive_gated(id)?;
                     } else {
-                        self.archive_armed = Some(id);
+                        self.arm_chord(Chord::Archive(id));
                         self.status = "a again archives".into();
                     }
                 }
@@ -13929,7 +13882,7 @@ impl App {
                     if let Some(id) = list.get(idx.min(list.len().saturating_sub(1))).copied() {
                         self.unarchive(id)?;
                     }
-                } else if let Some(id) = self.archive_armed.take() {
+                } else if let Some(Chord::Archive(id)) = self.chord.take() {
                     self.archive_gated(id)?;
                 }
             }
@@ -13945,25 +13898,24 @@ impl App {
                     if let Some(why) = self.snooze_blocked(id) {
                         self.refuse(id, why);
                     } else {
-                        self.snooze_armed = Some((id, Preset::OneHour));
+                        self.arm_chord(Chord::Snooze(id, Preset::OneHour));
                         self.snooze_status();
                     }
                 }
             }
             Verb::SnoozeNext => {
-                if let Some((id, p)) = self.snooze_armed {
-                    self.snooze_armed = Some((id, p.next()));
+                if let Some(Chord::Snooze(id, p)) = self.chord {
+                    self.arm_chord(Chord::Snooze(id, p.next()));
                     self.snooze_status();
                 }
             }
             Verb::SnoozeConfirm => {
-                if let Some((id, p)) = self.snooze_armed.take() {
+                if let Some(Chord::Snooze(id, p)) = self.chord.take() {
                     self.snooze(id, p)?;
                 }
             }
             Verb::SnoozeCancel => {
-                self.snooze_armed = None;
-                self.status = "snooze cancelled".into();
+                self.cancel_chord();
             }
             // Ticket state, not a preference (T-227): the flag rides the
             // ticket file and comes back on the snapshot, so the card's row
@@ -15683,7 +15635,7 @@ impl App {
                 // that keeps the new row in it.
                 self.rail_top = (ticket, self.rail_window(ticket, rail_idx));
                 self.rail_top = (ticket, self.rail_window(ticket, idx));
-                self.screen = Screen::Ticket { ticket, rail_idx: idx };
+                self.set_screen(Screen::Ticket { ticket, rail_idx: idx });
             }
             Scope::Menu => {
                 let Mode::Menu { idx } = self.mode else {
@@ -16169,7 +16121,7 @@ impl App {
                 }
                 match d.target {
                     DiffTarget::Ticket { id } => {
-                        self.screen = Screen::Ticket { ticket: id, rail_idx: d.rail_idx }
+                        self.set_screen(Screen::Ticket { ticket: id, rail_idx: d.rail_idx })
                     }
                     DiffTarget::Checkout | DiffTarget::Commit { .. } => self.to_board(),
                 }
@@ -16275,7 +16227,7 @@ impl App {
             // The menu is the board's, so the notes always return there.
             Scope::Releases => {
                 self.releases = None;
-                self.screen = Screen::Board;
+                self.set_screen(Screen::Board);
             }
             _ => self.mode = Mode::Normal,
         }
@@ -18022,7 +17974,7 @@ impl App {
         use mesimon_core::relnotes;
         let releases = relnotes::for_channel(relnotes::parse(relnotes::SOURCE), Channel::running());
         self.releases = Some(ReleasesState::new(releases, BUILD_TAG));
-        self.screen = Screen::Releases;
+        self.set_screen(Screen::Releases);
         self.release.check_now();
     }
 
@@ -21107,7 +21059,7 @@ impl App {
     fn enter_diff(&mut self, target: DiffTarget, rail_idx: usize) -> Result<()> {
         if let Some(d) = self.load_diff(target, rail_idx) {
             self.diff = Some(d);
-            self.screen = Screen::Diff;
+            self.set_screen(Screen::Diff);
             self.diff_fetch(0);
         }
         Ok(())
@@ -21369,6 +21321,7 @@ impl App {
         // gets an answer, never silence), but the dialog says so: a second
         // delivery is the user's choice, not a hint's.
         let outstanding = self.merge_outstanding(ticket).is_some();
+        self.prepare_chord();
         self.merge_dialog = Some(MergeDialog {
             ticket,
             stage,
@@ -22473,9 +22426,9 @@ impl App {
 
     /// Opens `ticket`'s page on its home row (`rail_home`).
     pub(crate) fn open_page(&mut self, ticket: ulid::Ulid) {
-        self.screen = Screen::Ticket { ticket, rail_idx: 0 };
+        self.set_screen(Screen::Ticket { ticket, rail_idx: 0 });
         let home = self.rail_home(ticket);
-        self.screen = Screen::Ticket { ticket, rail_idx: home };
+        self.set_screen(Screen::Ticket { ticket, rail_idx: home });
     }
 
     /// Opens `ticket`'s page with the cursor on session `sid`, by identity;
@@ -22487,7 +22440,7 @@ impl App {
             .iter()
             .position(|r| matches!(r, RailRow::Session(s) if s.id == sid));
         if let Some(rail_idx) = at {
-            self.screen = Screen::Ticket { ticket, rail_idx };
+            self.set_screen(Screen::Ticket { ticket, rail_idx });
         }
     }
 
@@ -22669,7 +22622,7 @@ impl App {
         match at {
             Some(rail_idx) => {
                 let before = self.rail_before();
-                self.screen = Screen::Ticket { ticket, rail_idx };
+                self.set_screen(Screen::Ticket { ticket, rail_idx });
                 self.rail_after(before);
                 self.page_reading.set(asker);
             }
@@ -23248,6 +23201,7 @@ impl App {
         if let Some((ci, ri)) = self.locate(ticket) {
             self.cursor_col = ci;
             self.cursor_row = Some(ri);
+            self.check_chord_target();
         }
     }
 
@@ -37937,7 +37891,7 @@ mod tests {
     fn snooze_refuses_an_idle_adopted_shell_without_closing_it() {
         let (mut app, sent, _) = app_with_shell(SessionState::Running);
         press(&mut app, 'z');
-        assert!(app.snooze_armed.is_none());
+        assert!(app.chord.is_none());
         assert_eq!(app.status, "shell still awake — close the shell first (x)");
         assert!(!sent_contains(&sent, "SleepSession"));
         assert!(!sent_contains(&sent, "SnoozeTicket"));
@@ -39498,7 +39452,7 @@ mod tests {
                 assert_eq!(serde_json::to_value(&app.board.tickets).unwrap(), before);
                 assert_eq!((app.cursor_col, app.cursor_row), home);
                 assert!(!app.help);
-                assert!(app.delete_armed.is_none());
+                assert!(app.chord.is_none());
             }
         }
     }
@@ -39829,29 +39783,29 @@ mod tests {
     fn snooze_is_a_chord_that_walks_the_ring() {
         let mut app = app_three_columns();
         press(&mut app, 'z');
-        assert_eq!(app.snooze_armed, Some((ulid::Ulid(1), Preset::OneHour)));
+        assert_eq!(app.chord, Some(Chord::Snooze(ulid::Ulid(1), Preset::OneHour)));
         assert_eq!(app.scope(), Scope::SnoozeChord);
         assert!(app.status.contains("enter snooze 1h"), "{}", app.status);
         press(&mut app, 'z');
-        assert_eq!(app.snooze_armed, Some((ulid::Ulid(1), Preset::FourHours)));
+        assert_eq!(app.chord, Some(Chord::Snooze(ulid::Ulid(1), Preset::FourHours)));
         assert_eq!(app.snooze_row(ulid::Ulid(1)).as_deref(), Some("snooze 4h"));
         assert_eq!(app.snooze_row(ulid::Ulid(2)), None, "the row is the armed card's alone");
         // A stray key is "never mind", and it says so.
         press(&mut app, 'x');
-        assert_eq!(app.snooze_armed, None);
+        assert_eq!(app.chord, None);
         assert_eq!(app.status, "snooze cancelled");
         assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().is_archived());
         // Esc is the same, in its own words.
         press(&mut app, 'z');
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.snooze_armed, None);
+        assert_eq!(app.chord, None);
         assert!(matches!(app.mode, Mode::Normal), "esc cancels the chord, never opens the menu");
         // Enter takes the pick: the fake daemon archives with the deadline.
         press(&mut app, 'z');
         press(&mut app, 'z');
         press(&mut app, 'z'); // tomorrow 9:00
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.snooze_armed, None);
+        assert_eq!(app.chord, None);
         let t = archived_ticket(&mut app, ulid::Ulid(1));
         let now = mesimon_core::clock::now_secs();
         let until = t.snooze_until_secs().expect("an archive with a deadline");
@@ -39863,7 +39817,7 @@ mod tests {
         // And `z` on the archived ticket is inert: `a` restores there.
         app.mode = Mode::Archived { idx: 0 };
         press(&mut app, 'z');
-        assert_eq!(app.snooze_armed, None);
+        assert_eq!(app.chord, None);
     }
 
     /// `d d` on a ticket whose branch has not merged is refused by the
@@ -39902,7 +39856,7 @@ mod tests {
     fn snooze_refuses_a_working_claude_before_it_arms() {
         let (mut app, _sent, _sid) = app_with_claude(SessionState::Running, false);
         press(&mut app, 'z');
-        assert_eq!(app.snooze_armed, None);
+        assert_eq!(app.chord, None);
         assert_eq!(app.status, "agent still awake — only idle sessions sleep");
         assert_eq!(app.shake_dx(ulid::Ulid(1)), 1, "the first-press refusal shakes (T-448)");
     }
@@ -39917,7 +39871,7 @@ mod tests {
             false,
         );
         press(&mut app, 'z');
-        assert!(app.snooze_armed.is_some(), "{}", app.status);
+        assert!(app.chord.is_some(), "{}", app.status);
         app.on_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(app.status.contains("its session asleep"), "{}", app.status);
         assert!(archived_tickets(&mut app).iter().any(|t| t.id == ulid::Ulid(1)));
@@ -40361,7 +40315,7 @@ mod tests {
         for _ in 0..4 {
             press(&mut app, 'z');
         }
-        assert_eq!(app.snooze_armed, Some((ulid::Ulid(1), Preset::NextWeek9)));
+        assert_eq!(app.chord, Some(Chord::Snooze(ulid::Ulid(1), Preset::NextWeek9)));
         assert_eq!(app.ctx().snooze_word, "next Sunday 9:00");
         assert_eq!(app.snooze_row(ulid::Ulid(1)).as_deref(), Some("snooze until next Sunday 9:00"));
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -40409,7 +40363,7 @@ mod tests {
         let (mut app, sent, shell) = app_with_shell(SessionState::Running);
         press(&mut app, 'a');
         assert_eq!(app.status, "its sessions are awake — sleep them first (x)");
-        assert!(app.archive_armed.is_none());
+        assert!(app.chord.is_none());
         app.archive_gated(ulid::Ulid(1)).unwrap();
         assert!(app.status.starts_with("its sessions are awake — sleep them first"));
         assert!(app.board.sessions.iter().any(|s| s.id == shell && s.state.has_pane()));
@@ -40430,7 +40384,7 @@ mod tests {
         ));
         press(&mut app, 'a');
         assert_eq!(app.status, "its sessions are awake — sleep them first (x)");
-        assert!(app.archive_armed.is_none(), "never arm a confirm we would only refuse");
+        assert!(app.chord.is_none(), "never arm a confirm we would only refuse");
         // And the card itself says no (T-423): the shake starts on the press
         // and asks for fast frames while it runs.
         assert_eq!(app.shake_dx(ulid::Ulid(1)), 1, "the shake starts at once");
@@ -40613,12 +40567,12 @@ mod tests {
         let original = app.subject().unwrap();
         let count = app.board.tickets.len();
         press(&mut app, 'y');
-        assert_eq!(app.duplicate_armed, Some(original));
+        assert_eq!(app.chord, Some(Chord::Duplicate(original)));
         assert_eq!(app.scope(), Scope::DuplicateChord);
         assert_eq!(app.board.tickets.len(), count);
         assert_eq!(app.status, "y again duplicates the ticket");
         press(&mut app, 'y');
-        assert!(app.duplicate_armed.is_none());
+        assert!(app.chord.is_none());
         assert_eq!(app.board.tickets.len(), count + 1);
         assert_ne!(app.subject(), Some(original));
         assert_eq!(app.status, "ticket duplicated");
@@ -40637,15 +40591,22 @@ mod tests {
             let count = app.board.tickets.len();
             press(&mut app, 'y');
             app.handle_key(key, mods).unwrap();
-            assert!(app.duplicate_armed.is_none());
+            assert!(app.chord.is_none());
             assert_eq!(app.board.tickets.len(), count);
             assert_eq!(app.subject(), original, "cancel key is consumed");
             assert_eq!(app.status, "duplicate cancelled");
         }
         let mut app = app_three_columns();
-        app.duplicate_armed = Some(ulid::Ulid::nil());
         press(&mut app, 'y');
-        assert!(app.duplicate_armed.is_none());
+        app.cursor_row = None;
+        press(&mut app, 'y');
+        assert!(app.chord.is_none());
+        assert_eq!(app.status, "duplicate cancelled");
+
+        // The daemon can still lose the source after the last snapshot.
+        app.chord = Some(Chord::Duplicate(ulid::Ulid::nil()));
+        app.dispatch(Verb::Duplicate, Key::Char('y'), Scope::DuplicateChord, &app.ctx()).unwrap();
+        assert!(app.chord.is_none());
         assert_eq!(app.status, "no such ticket");
     }
 
@@ -40654,10 +40615,10 @@ mod tests {
     fn archive_needs_the_second_press() {
         let mut app = app_three_columns();
         press(&mut app, 'a');
-        assert!(app.archive_armed.is_some(), "the first a arms");
+        assert!(app.chord.is_some(), "the first a arms");
         assert!((app.archived_count() == 0), "the first a must not archive");
         press(&mut app, 'j'); // anything else
-        assert!(app.archive_armed.is_none());
+        assert!(app.chord.is_none());
         assert_eq!(app.status, "archive cancelled");
         assert!((app.archived_count() == 0));
         // And the full chord does archive.
@@ -40741,6 +40702,110 @@ mod tests {
         assert!(!app.poll_held());
         app.refresh().unwrap();
         assert!(app.board.sessions.is_empty());
+    }
+
+    #[test]
+    fn chord_guard_snapshot_retires_a_changed_or_missing_note_and_a_clamped_page() {
+        let ticket = ulid::Ulid(1);
+        for change in ["edited", "removed", "archived", "gone", "clamped"] {
+            let (mut app, sent) = app_with_three_notes();
+            app.screen = Screen::Ticket { ticket, rail_idx: 3 };
+            press(&mut app, 'd');
+            assert!(app.deleting_note().is_some());
+            let mut board = (*app.board).clone();
+            let t = board.ticket_mut(ticket).unwrap();
+            match change {
+                "edited" => t.notes[2].rev += 1,
+                "removed" => {
+                    t.notes.pop();
+                }
+                "archived" => {
+                    t.archived = Some(mesimon_core::board::Archived {
+                        at: "@100".into(),
+                        by: "local".into(),
+                        until: None,
+                        needs_you: false,
+                    })
+                }
+                "gone" => board.tickets.retain(|t| t.id != ticket),
+                _ => {
+                    app.screen = Screen::Ticket { ticket, rail_idx: 99 };
+                    app.clamp_screen();
+                }
+            }
+            app.absorb(Snapshot { board, ..Default::default() });
+            assert!(app.deleting_note().is_none(), "{change}");
+            assert_ne!(app.scope(), Scope::DeleteChord, "{change}");
+            press(&mut app, 'd');
+            assert!(!sent_contains(&sent, "WriteNote") && !sent_contains(&sent, "DeleteTicket"));
+        }
+    }
+
+    #[test]
+    fn chord_guard_board_actions_lose_their_card_and_navigation_cancels() {
+        for key in ['d', 'a', 'z', 'y'] {
+            let mut app = app_three_columns();
+            press(&mut app, key);
+            assert_ne!(app.scope(), Scope::Board);
+            let mut board = board_three_columns();
+            board.tickets.remove(0);
+            app.absorb(Snapshot { board, ..Default::default() });
+            assert_eq!(app.scope(), Scope::Board, "{key}");
+            assert!(!app.status.contains("again"), "{}", app.status);
+            press(&mut app, key);
+            app.open_page(ulid::Ulid(2));
+            assert_eq!(app.scope(), Scope::Ticket);
+        }
+        let (mut app, _) = app_with_three_notes();
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 1 };
+        press(&mut app, 'd');
+        app.open_page(ulid::Ulid(2));
+        app.open_page(ulid::Ulid(1));
+        assert_eq!(app.scope(), Scope::Ticket);
+    }
+
+    #[test]
+    fn chord_guard_tag_retirement_and_pending_merge_lose_their_targets() {
+        let ticket = ulid::Ulid(1);
+        let mut app = App::for_test(tag_board(), theme());
+        app.tag_armed = Some(TagArm::new(Some(ticket)));
+        press(&mut app, 'd');
+        assert!(app.ctx().tag_forget_armed);
+        let mut board = tag_board();
+        assert!(board.forget_tag(1, "BUG"));
+        app.absorb(Snapshot { board, ..Default::default() });
+        assert!(!app.ctx().tag_forget_armed);
+        assert_eq!(app.scope(), Scope::TagChord);
+
+        let mut app = app_three_columns();
+        app.open_page(ticket);
+        app.merge_dialog = Some(MergeDialog {
+            ticket,
+            stage: MergeStage::Notify,
+            branch: "msmn/T-1-work".into(),
+            ahead: 0,
+            outstanding: false,
+            running: None,
+            outcome: String::new(),
+        });
+        app.absorb(Snapshot { board: Board::default(), ..Default::default() });
+        assert!(app.merge_dialog.is_none());
+    }
+
+    #[test]
+    fn chord_guard_unchanged_snapshots_still_allow_double_d_on_note_and_board() {
+        let ticket = ulid::Ulid(1);
+        let (mut app, _) = app_with_three_notes();
+        app.screen = Screen::Ticket { ticket, rail_idx: 2 };
+        press(&mut app, 'd');
+        app.absorb(Snapshot { board: (*app.board).clone(), ..Default::default() });
+        press(&mut app, 'd');
+        assert!(app.board.ticket(ticket).unwrap().note(ulid::Ulid(91)).is_none());
+        app.to_board();
+        press(&mut app, 'd');
+        app.absorb(Snapshot { board: (*app.board).clone(), ..Default::default() });
+        press(&mut app, 'd');
+        assert!(app.grace.iter().any(|g| g.id == ticket));
     }
 
     #[test]
