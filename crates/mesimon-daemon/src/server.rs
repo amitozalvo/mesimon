@@ -11389,7 +11389,12 @@ impl Daemon {
             self.feed.movement_decision(ticket, &from, None, "merged_notice_turn");
             return;
         }
-        let decision = mesimon_core::automove::explain(&col.settings, to, confidence);
+        let decision = mesimon_core::automove::explain_for(
+            &col.settings,
+            to,
+            confidence,
+            self.board.is_crowned(ticket),
+        );
         let dest = decision.destination.map(str::to_string);
         self.feed.movement_decision(ticket, &from, dest.as_deref(), decision.outcome);
         let Some(dest) = dest else {
@@ -13875,6 +13880,8 @@ impl Daemon {
         // crown's from here (T-927): their next news wakes it.
         self.crown_leaves();
         self.board.crown = Some(id);
+        self.held.moved(id);
+        self.forge.deferred.remove(&id);
         self.persist_columns();
         self.broadcast();
         Response::Ok
@@ -15467,7 +15474,7 @@ impl Daemon {
         // where its column's rules put the card, and the train merges it
         // there, not in the column it is worked in.
         let column = match self.board.live_agent(id) {
-            Some(s) => mesimon_core::automove::delivers_in(&self.board, &t.column, &s.state),
+            Some(s) => mesimon_core::automove::delivers_in(&self.board, id, &t.column, &s.state),
             None => &t.column,
         };
         let reach = self.board.column(column).map(|c| c.settings.train).unwrap_or_default();
@@ -15769,7 +15776,9 @@ impl Daemon {
             }),
             allowed_columns: Some(self.agent_candidate_columns(id)),
             column_descriptions: self.agent_column_descriptions(),
-            automove: Some(
+            automove: Some(if self.board.is_crowned(id) {
+                AgentAutomoveView::default()
+            } else {
                 self.board
                     .column(&t.column)
                     .map(|c| AgentAutomoveView {
@@ -15782,8 +15791,8 @@ impl Daemon {
                             .find(|h| h.ticket == id)
                             .map(|h| h.words),
                     })
-                    .unwrap_or_default(),
-            ),
+                    .unwrap_or_default()
+            }),
             tags: t
                 .tags
                 .iter()
@@ -16419,7 +16428,7 @@ impl Daemon {
             })
         };
         self.held.standing(
-            |t| self.board.ticket(t).is_some(),
+            |t| self.board.ticket(t).is_some() && !self.board.is_crowned(t),
             |t, dest| {
                 self.gate_with(t, dest, || unmerged_cached(t).then(String::new), Reading::Cached)
                     .is_some()
@@ -19034,6 +19043,10 @@ impl Daemon {
         let Some(dest) = self.board.column(&from).and_then(|c| c.settings.on_merged.clone()) else {
             return;
         };
+        if self.board.is_crowned(id) {
+            self.feed.movement_decision(id, &from, None, "crowned");
+            return;
+        }
         let by = Principal::Automation { rule: "on_merged".into() };
         let outcome = match self.place_ticket(id, &dest, Position::Top, &by, None, "on_merged") {
             Ok(_) => {

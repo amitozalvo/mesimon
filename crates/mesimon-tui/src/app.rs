@@ -11015,8 +11015,12 @@ impl App {
             let mut reach = self.board.column(&held.column)?.settings.train;
             if reach == TrainReach::Off {
                 let agent = self.board.live_agent(ticket)?;
-                let dest =
-                    mesimon_core::automove::delivers_in(&self.board, &held.column, &agent.state);
+                let dest = mesimon_core::automove::delivers_in(
+                    &self.board,
+                    ticket,
+                    &held.column,
+                    &agent.state,
+                );
                 reach = self.board.column(dest)?.settings.train;
             }
             return (reach != TrainReach::Off).then(|| "auto-merge ∙ off".to_string());

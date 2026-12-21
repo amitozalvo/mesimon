@@ -3408,7 +3408,8 @@ pub struct AgentTicketView {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub column_descriptions: std::collections::BTreeMap<String, String>,
     /// What the board does to this ticket on its own (T-376): the automove
-    /// rules of the column it sits in NOW, read off `ColumnSettings`. An
+    /// rules of the column it sits in NOW, read off `ColumnSettings` (empty
+    /// for the crowned ticket, which is pinned to its column, T-2021). An
     /// agent that sees `on_done: "REVIEW"` knows ending its turn IS the move,
     /// and a `move_ticket` is for what these rules do not do. Data only; the
     /// rules themselves live in `core::automove` and are not changed here.

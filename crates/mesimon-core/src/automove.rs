@@ -55,13 +55,36 @@ pub fn explain<'a>(
     }
 }
 
+/// Ticket-aware [`explain`]: the crowned ticket is pinned to its column and
+/// never follows column automove rules (T-2021).
+pub fn explain_for<'a>(
+    column: &'a ColumnSettings,
+    to: &SessionState,
+    confidence: Confidence,
+    crowned: bool,
+) -> MoveDecision<'a> {
+    if crowned {
+        return MoveDecision { outcome: "crowned", destination: None };
+    }
+    explain(column, to, confidence)
+}
+
 /// The column a ticket's agent delivers in (T-795): where the turn in
 /// flight leaves the card when it ends, by the rules above — `on_working`
 /// first for a turn not yet begun, then `on_done`. An agent with no turn in
-/// flight delivers where the card sits. Who merges a working ticket is
-/// read here, not off the column it is worked in: a worker in IN PROGRESS
-/// delivers in REVIEW, where the train merges.
-pub fn delivers_in<'a>(board: &'a Board, column: &'a str, state: &SessionState) -> &'a str {
+/// flight delivers where the card sits, and the crowned ticket is pinned to
+/// its column so its turn always delivers where it sits (T-2021). Who merges
+/// a working ticket is read here, not off the column it is worked in: a
+/// worker in IN PROGRESS delivers in REVIEW, where the train merges.
+pub fn delivers_in<'a>(
+    board: &'a Board,
+    ticket: ulid::Ulid,
+    column: &'a str,
+    state: &SessionState,
+) -> &'a str {
+    if board.is_crowned(ticket) {
+        return column;
+    }
     let rule = |at: &'a str, pick: fn(&ColumnSettings) -> &Option<String>| {
         board.column(at).and_then(|c| pick(&c.settings).as_deref()).unwrap_or(at)
     };
@@ -146,7 +169,53 @@ mod tests {
         board.column_mut("REVIEW").unwrap().settings.on_done = Some("TODO".into());
         board.column_mut("IN PROGRESS").unwrap().settings.on_done = Some("DONE".into());
         let plan = SessionState::RequiresAction { reason: Reason::Plan };
-        assert_eq!(delivers_in(&board, "REVIEW", &plan), "DONE");
+        assert_eq!(delivers_in(&board, ulid::Ulid(1), "REVIEW", &plan), "DONE");
+    }
+
+    #[test]
+    fn a_crowned_ticket_ignores_column_automove_rules() {
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        let bg = SessionState::Idle { stop_reason: StopReason::Background };
+        for (column, state) in [
+            ("TODO", running()),
+            ("IN PROGRESS", done()),
+            ("IN PROGRESS", plan.clone()),
+            ("REVIEW", running()),
+            ("REVIEW", bg.clone()),
+            ("DONE", running()),
+        ] {
+            let settings = col(column);
+            let uncrowned = explain_for(&settings, &state, Confidence::High, false);
+            assert!(uncrowned.destination.is_some(), "{column} {state:?}");
+            let crowned = explain_for(&settings, &state, Confidence::High, true);
+            assert_eq!(crowned.outcome, "crowned", "{column} {state:?}");
+            assert_eq!(crowned.destination, None, "{column} {state:?}");
+        }
+
+        let mut board = Board::with_default_columns();
+        let crown = ulid::Ulid(7);
+        board.tickets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": crown.to_string(),
+                "short_key": "T-7",
+                "title": "crown",
+                "column": "TODO",
+                "order": "a",
+                "created_at": "@0",
+            }))
+            .unwrap(),
+        );
+        board.crown = Some(crown);
+        for (column, state) in [
+            ("TODO", SessionState::Spawning),
+            ("IN PROGRESS", running()),
+            ("IN PROGRESS", plan),
+            ("IN PROGRESS", bg),
+            ("REVIEW", SessionState::Spawning),
+        ] {
+            assert_eq!(delivers_in(&board, crown, column, &state), column, "{column} {state:?}");
+        }
+        assert_eq!(delivers_in(&board, ulid::Ulid(8), "IN PROGRESS", &running()), "REVIEW");
     }
 
     #[test]
@@ -202,7 +271,9 @@ mod tests {
     #[test]
     fn a_turn_in_flight_delivers_where_its_end_lands() {
         let board = Board::with_default_columns();
-        let at = |column, state: SessionState| delivers_in(&board, column, &state).to_string();
+        let at = |column, state: SessionState| {
+            delivers_in(&board, ulid::Ulid(1), column, &state).to_string()
+        };
         assert_eq!(at("IN PROGRESS", running()), "REVIEW");
         assert_eq!(at("IN PROGRESS", SessionState::Spawning), "REVIEW");
         assert_eq!(at("TODO", SessionState::Spawning), "REVIEW");

@@ -299,7 +299,7 @@ fn turn_ends_in(board: &Board, t: &Ticket, words_owed: bool) -> Option<TrainReac
         (false, true) => &SessionState::Spawning,
         (false, false) => return None,
     };
-    let column = crate::automove::delivers_in(board, &t.column, state);
+    let column = crate::automove::delivers_in(board, t.id, &t.column, state);
     Some(board.column(column).map(|c| c.settings.train).unwrap_or_default())
 }
 
@@ -1048,5 +1048,16 @@ mod tests {
         b.tickets.push(t);
         let flags: HashMap<_, _> = [(ulid::Ulid(1), flags(1, false))].into_iter().collect();
         assert!(run(&b, &flags).merge.is_empty());
+    }
+
+    #[test]
+    fn a_crowned_ticket_in_progress_is_not_predicted_to_automove_into_review() {
+        let mut b = board();
+        b.tickets.push(ticket(1, IN_PROGRESS, "a"));
+        b.sessions.push(claude(1, SessionState::Running, Confidence::High));
+        let flags: HashMap<_, _> = [(ulid::Ulid(1), flags(1, false))].into_iter().collect();
+        assert_eq!(run(&b, &flags).after_turn, vec![(ulid::Ulid(1), Lane::Merge)]);
+        b.crown = Some(ulid::Ulid(1));
+        assert!(run(&b, &flags).after_turn.is_empty());
     }
 }

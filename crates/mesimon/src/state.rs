@@ -299,8 +299,14 @@ fn explain(args: &[String]) -> Result<()> {
                 && (entry["session"].as_str() == Some(&session.id.to_string())
                     || entry["ticket"].as_str() == Some(&session.ticket.to_string()))
         }).rev().take(30).cloned().collect();
-        let move_now = ticket.and_then(|t| board.column(&t.column)).map(|c|
-            mesimon_core::automove::explain(&c.settings, &session.state, session.confidence));
+        let move_now = ticket.and_then(|t| board.column(&t.column)).map(|c| {
+            mesimon_core::automove::explain_for(
+                &c.settings,
+                &session.state,
+                session.confidence,
+                board.is_crowned(session.ticket),
+            )
+        });
         json!({"session": session.id, "ticket": session.ticket, "column": ticket.map(|t| &t.column),
             "provider": session.kind.provider(), "session_kind": session.kind,
             "project_provider_for_new_sessions":

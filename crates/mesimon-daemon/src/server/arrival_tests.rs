@@ -649,3 +649,84 @@ fn the_crowns_acts_on_workers_prs_are_not_named_on_it() {
     assert!(theirs.iter().any(|u| u == summary), "{theirs:?}");
     assert!(!theirs.iter().any(|u| u.contains("43")), "{theirs:?}");
 }
+
+/// T-2021: the crowned ticket is pinned to whatever column it sits in —
+/// column `on_working`, `on_done` and `on_merged` rules never move it,
+/// `get_ticket` reports no active automove rules for it, crowning clears any
+/// standing automove hold or deferred forge arrival, and uncrowning restores
+/// the column's rules.
+#[test]
+fn the_crown_is_pinned_to_its_column_ignoring_automove_and_on_merged() {
+    use mesimon_core::board::{Confidence, Reason, SessionState, StopReason};
+    use mesimon_core::command::{AgentAutomoveView, Response};
+    use mesimon_core::Principal;
+
+    let mut b = bed("crown-pinned");
+    let w = b.worker;
+    let sid = b.d.board.sessions[0].id;
+    assert_eq!(
+        b.d.board.column("TODO").unwrap().settings.on_working.as_deref(),
+        Some("IN PROGRESS")
+    );
+    assert_eq!(
+        b.d.board.column("IN PROGRESS").unwrap().settings.on_done.as_deref(),
+        Some("REVIEW")
+    );
+    let auto = Principal::Automation { rule: "automove".into() };
+    b.d.held.refused(w, "REVIEW", "blocked", &auto, false, 1);
+    b.d.forge.deferred.entry(w).or_default().merged = true;
+    assert!(!b.d.held_items().is_empty());
+
+    // Put the ticket in TODO (on_working = IN PROGRESS), then crown it.
+    b.d.place_ticket(w, "TODO", crate::server::Position::Top, &Principal::Local, None, "test")
+        .unwrap();
+    assert!(matches!(b.d.crown_ticket(w), Response::Ok));
+    assert!(b.d.held_items().is_empty(), "crowning clears any standing automove hold");
+    assert!(!b.d.forge.deferred.contains_key(&w), "crowning clears deferred forge arrivals");
+
+    let view = b.d.agent_ticket_view(w).unwrap();
+    assert_eq!(view.automove, Some(AgentAutomoveView::default()));
+
+    // Running in TODO does not pull the crown into IN PROGRESS.
+    b.d.auto_move(w, sid, &SessionState::Running, Confidence::High);
+    assert_eq!(column(&b), "TODO");
+
+    // Moving by hand to IN PROGRESS (on_done = REVIEW, on_merged = DONE):
+    // neither EndTurn, Plan, nor move_on_merged moves the crown.
+    b.d.board.column_mut("IN PROGRESS").unwrap().settings.on_merged = Some("DONE".into());
+    b.d.place_ticket(
+        w,
+        "IN PROGRESS",
+        crate::server::Position::Top,
+        &Principal::Local,
+        None,
+        "test",
+    )
+    .unwrap();
+    b.d.auto_move(
+        w,
+        sid,
+        &SessionState::Idle { stop_reason: StopReason::EndTurn },
+        Confidence::High,
+    );
+    b.d.auto_move(w, sid, &SessionState::RequiresAction { reason: Reason::Plan }, Confidence::High);
+    b.d.move_on_merged(w);
+    assert_eq!(column(&b), "IN PROGRESS");
+    assert!(!b.d.merged_out_of.contains_key(&w));
+
+    // Uncrowning restores the column's rules.
+    assert!(matches!(b.d.uncrown(), Response::Ok));
+    let uncrowned_view = b.d.agent_ticket_view(w).unwrap();
+    assert_eq!(uncrowned_view.automove.as_ref().and_then(|a| a.on_done.as_deref()), Some("REVIEW"));
+    assert_eq!(uncrowned_view.automove.as_ref().and_then(|a| a.on_merged.as_deref()), Some("DONE"));
+    b.d.auto_move(
+        w,
+        sid,
+        &SessionState::Idle { stop_reason: StopReason::EndTurn },
+        Confidence::High,
+    );
+    assert_eq!(column(&b), "REVIEW");
+    b.d.board.column_mut("REVIEW").unwrap().settings.on_merged = Some("DONE".into());
+    b.d.move_on_merged(w);
+    assert_eq!(column(&b), "DONE");
+}

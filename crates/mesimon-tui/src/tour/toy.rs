@@ -160,8 +160,8 @@ impl World {
         }
         self.changed = true;
         // The column's own rules move the card, as the daemon's automove
-        // does on the same edge.
-        if kind.is_agent() {
+        // does on the same edge — except the crowned ticket, which is pinned.
+        if kind.is_agent() && !self.board.is_crowned(ticket) {
             let dest =
                 self.board.ticket(ticket).and_then(|t| self.board.column(&t.column)).and_then(
                     |c| {

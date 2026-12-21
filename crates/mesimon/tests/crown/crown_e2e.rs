@@ -17102,8 +17102,14 @@ fn a_start_s_receipt_stamp_outlives_its_launch_and_the_board_s_move() {
     stale(ask(&mut c, Some(start), "words on an older read"));
 
     // So does a person's move, by hand, where the board's own did not.
-    // (A second after the crown's ticket reached REVIEW on its turn's end,
-    // for the sort below.)
+    // Place an older ticket in REVIEW first so `w` lands below it as the
+    // newer arrival for the sort below (the crown itself stays pinned in TODO,
+    // T-2021).
+    let older = c.create_ticket("older in review");
+    assert!(matches!(
+        c.request(Command::MoveTicket { id: older, column: "REVIEW".into(), before: None }),
+        Response::Ok
+    ));
     let fresh = c.agent_read(sa, &kw).unwrap().seen;
     let seen = taken(ask(&mut c, fresh, "a fourth"));
     clock_for(1100);
@@ -17117,7 +17123,7 @@ fn a_start_s_receipt_stamp_outlives_its_launch_and_the_board_s_move() {
 
     // A person's sort that reorders the ticket is a reorder by hand (one
     // that leaves its place alone is not: a slot's key is the same whoever
-    // lands in it, so the ticket, below the crown's in REVIEW and the newer
+    // lands in it, so the ticket, below `older` in REVIEW and the newer
     // arrival, goes first under a newest-first sort); and a seat that is
     // not the one the receipt saw — the crown's worker killed, a person's
     // own started in its place — is news. Both make the stamp stale.
@@ -18492,5 +18498,62 @@ fn an_ask_at_a_start(name: &str, by_mod: bool) {
     h.end_turn(&mut c, ws);
     wait_until(std::time::Duration::from_secs(15), "the ask to reach W", || {
         lines_with("mesimon-probe-1290 the word is teal").len() == 1
+    });
+}
+
+/// T-2021: the crowned ticket is pinned to its column and is not bound to
+/// the column's automove rules (`on_working`, `on_done`). Moving it by hand
+/// keeps it pinned in the new column; uncrowning restores automove.
+#[test]
+fn the_crown_stays_pinned_in_a_column_with_automove_rules() {
+    let Some(h) = Harness::boot("crown_pinned", Some(RECORDING_STUB)) else { return };
+    let mut c = h.client("crown_pinned");
+    let a = c.create_ticket("coordinate");
+    assert_eq!(c.board().ticket(a).unwrap().column, "TODO");
+    let sa = c.spawn_claude(a);
+    assert!(matches!(c.request(Command::CrownTicket { id: a }), Response::Ok));
+    settle_for(500);
+
+    // Compact self-read omits empty automove; full self-read reports nulls.
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
+    let _first = shim.call_ok("get_ticket", serde_json::json!({}));
+    let compact = shim.call_ok("get_ticket", serde_json::json!({}));
+    assert!(compact.get("automove").is_none(), "compact crown read omits automove: {compact}");
+    let full = shim.call_ok("get_ticket", serde_json::json!({"full": true}));
+    assert_eq!(full["automove"], serde_json::json!({"on_working": null, "on_done": null}));
+
+    // Working and ending a turn in TODO (on_working = IN PROGRESS) keeps the crown in TODO.
+    h.prompt_turn(&mut c, sa);
+    assert_eq!(c.board().ticket(a).unwrap().column, "TODO");
+    h.end_turn(&mut c, sa);
+    assert_eq!(c.board().ticket(a).unwrap().column, "TODO");
+
+    // Moving the crown by hand to IN PROGRESS (on_done = REVIEW): a full turn keeps it there.
+    assert!(matches!(
+        c.request(Command::MoveTicket { id: a, column: "IN PROGRESS".into(), before: None }),
+        Response::Ok
+    ));
+    h.one_turn(&mut c, sa);
+    assert_eq!(c.board().ticket(a).unwrap().column, "IN PROGRESS");
+
+    // Moving the crown by hand to REVIEW (on_working = IN PROGRESS): a turn keeps it in REVIEW.
+    assert!(matches!(
+        c.request(Command::MoveTicket { id: a, column: "REVIEW".into(), before: None }),
+        Response::Ok
+    ));
+    h.prompt_turn(&mut c, sa);
+    assert_eq!(c.board().ticket(a).unwrap().column, "REVIEW");
+    h.end_turn(&mut c, sa);
+    assert_eq!(c.board().ticket(a).unwrap().column, "REVIEW");
+
+    // Uncrowning restores the column's automove rules.
+    assert!(matches!(c.request(Command::Uncrown), Response::Ok));
+    h.prompt_turn(&mut c, sa);
+    wait_until(std::time::Duration::from_secs(5), "on_working after uncrown", || {
+        c.board().ticket(a).unwrap().column == "IN PROGRESS"
+    });
+    h.end_turn(&mut c, sa);
+    wait_until(std::time::Duration::from_secs(5), "on_done after uncrown", || {
+        c.board().ticket(a).unwrap().column == "REVIEW"
     });
 }

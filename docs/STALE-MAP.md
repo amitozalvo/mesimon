@@ -68335,3 +68335,33 @@ at all. The fresh start is a ticket copy, so it needs no seat removal. The
 wire still accepts `KillSession` for an exited record. Uppercase `X` on a
 decided proposal sends `DismissProposal` for that proposal. The crown's
 start refusal for a person-owned exited seat still describes the old key.
+
+## The crown is pinned to its column, exempt from column automove rules (T-2021, 2026-12-21)
+
+A crowned ticket stays in whatever column the person puts it in, even when
+that column carries `on_working`, `on_done` or `on_merged` rules (superseding
+T-1779's assumption that a crown's column has no `on_*` rules). Manual moves
+and explicit `move_ticket` calls still move it; uncrowning restores the
+column's automove rules.
+
+- `mesimon_core::automove::explain_for` returns `outcome: "crowned"` with
+  `destination: None` when crowned, used by `Daemon::auto_move` and
+  `mesimon state`. `Daemon::move_on_merged` skips crowned tickets with the
+  same `"crowned"` movement decision (`forge_arrival` already returned early
+  for crowned tickets per T-1779).
+- `mesimon_core::automove::delivers_in` takes the ticket id and returns its
+  current column when crowned, so `train::plan`, `Daemon::merge_by` and the
+  TUI's held-train indicator never predict an automove out of the crown's
+  column. `Toy::session` matches the same rule.
+- `Daemon::agent_ticket_view` returns an empty `AgentAutomoveView` for the
+  crowned ticket (omitted on compact reads, nulls on `full: true`),
+  `Daemon::crown_ticket` clears any standing held automove or deferred forge
+  arrival, and `Daemon::held_items` excludes crowned tickets.
+- Updated `crown_e2e::a_start_s_receipt_stamp_outlives_its_launch_and_the_board_s_move`
+  to place an explicit older ticket in `REVIEW` for its `SortColumn` check,
+  since the crown no longer automoves into `REVIEW`.
+- Tests: `mesimon_core::automove::tests::a_crowned_ticket_ignores_column_automove_rules`,
+  `mesimon_core::train::tests::a_crowned_ticket_in_progress_is_not_predicted_to_automove_into_review`,
+  `mesimon_daemon::server::arrival_tests::the_crown_is_pinned_to_its_column_ignoring_automove_and_on_merged`,
+  `crown_e2e::the_crown_stays_pinned_in_a_column_with_automove_rules`. Full
+  workspace suite is owed after merge (`server.rs`).
