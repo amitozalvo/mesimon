@@ -506,6 +506,13 @@ def plan_result(cid, body, error=False):
 
 
 class NoticeObservationTests(unittest.TestCase):
+    def test_a_restart_line_counts_only_the_named_keys_without_titles(self):
+        words = "found exited at a restart (crashed)"
+        line = f"T-10, T-20 {words} ∙ get_ticket key=T-10, T-20 for state and notes"
+        rows = [{"type": "user", "message": {"content": line}}]
+        for key, count in [("T-10", 1), ("T-20", 1), ("T-1", 0)]:
+            self.assertEqual(rig.wake_count(rows, key, words), count)
+
     answer = {"type": "user", "message": {"content": 'T-1 "fixture" ended its turn after your ask went in'}}
     early = "2026-11-20T00:00:00Z"
     during = "2026-11-20T00:00:01Z"

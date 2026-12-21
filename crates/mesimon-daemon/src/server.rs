@@ -1722,6 +1722,7 @@ pub fn run(paths: Paths) -> Result<()> {
     let mut owed_handed = Vec::new();
     let mut found_dead = Vec::new();
     let mut found_exited_mid_turn = Vec::new();
+    let mut found_exited_between_turns = Vec::new();
     for (id, link) in &rec.links {
         if let Some(r) = board.sessions.iter_mut().find(|s| s.id == *id) {
             // Observe-only records (imported, never spawned) have no pane by
@@ -1731,6 +1732,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 continue;
             }
             let in_turn = r.observed_in_turn();
+            let on_tasks = r.state.on_tasks();
             let was_live = r.state.is_live();
             let had_pane = r.state.has_pane();
             if r.child_dialog && matches!(link, mesimon_core::reconcile::Link::Live { .. }) {
@@ -1756,6 +1758,8 @@ pub fn run(paths: Paths) -> Result<()> {
                 found_dead.push((*id, status));
             } else if in_turn && matches!(r.state, SessionState::Exited { .. }) {
                 found_exited_mid_turn.push(*id);
+            } else if inspected && had_pane && matches!(r.state, SessionState::Exited { .. }) {
+                found_exited_between_turns.push((*id, on_tasks));
             }
             if r.kind == SessionKind::Codex && (had_pane || r.state.has_pane()) {
                 // The owed ledger is memory (the same policy as Claude's). A
@@ -2077,6 +2081,7 @@ pub fn run(paths: Paths) -> Result<()> {
     for id in just_exited {
         parked |= d.park_on_exit(id);
     }
+    d.hear_restart_exits(found_exited_between_turns);
     for id in found_exited_mid_turn {
         d.hear_turn_exit(id);
     }

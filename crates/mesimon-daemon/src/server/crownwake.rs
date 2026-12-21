@@ -389,7 +389,7 @@ pub(super) enum WakeCause {
     Raised,
     Planned,
     Asked,
-    /// Its agent exited during a foreground turn.
+    /// Its agent exited mid-turn or was found gone at startup.
     Exited,
     /// A start the crown asked for whose worktree could not be cut (T-777),
     /// or whose agent died before its first turn (T-1220). The
@@ -485,6 +485,10 @@ pub(super) struct CrownWake {
     unstarted: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exited: Option<mesimon_core::board::ExitReason>,
+    /// Only for an exit found between turns at startup. The saved state
+    /// remembers background work even when the task registry is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    restart_exit_on_tasks: Option<bool>,
     /// The failed turn this wake is about (T-936), as the board saw it fail:
     /// its reason said first in the line's brackets, never read off a later
     /// state, and its identity what a refined reason must match.
@@ -1203,6 +1207,7 @@ impl CrownWake {
             late,
             unstarted: None,
             exited: None,
+            restart_exit_on_tasks: None,
             failed: None,
             ask,
             overrun,
@@ -1374,7 +1379,7 @@ impl CrownWake {
                 format!("ask {}: {} — {}", lost.ask, lost.word(), lost.why),
             );
         }
-        if self.late {
+        if self.late && self.restart_exit_on_tasks.is_none() {
             out.push("after a restart".to_string());
         }
         out
@@ -3753,7 +3758,25 @@ impl Daemon {
         let SessionState::Exited { reason } = rec.state else { return };
         let Some((crown, worker)) = self.death_claim(rec) else { return };
         self.hand_turns.remove(&worker);
-        self.owe_said(crown, worker, WakeCause::Exited, |w| w.exited = Some(reason));
+        self.owe_said(crown, worker, WakeCause::Exited, |w| {
+            w.exited = Some(reason);
+            w.restart_exit_on_tasks = None;
+        });
+    }
+
+    /// Enter the whole restart before the next drain (a mid-turn exit
+    /// below, or the first tick). A clean quit may already have parked.
+    pub(super) fn hear_restart_exits(&mut self, found: Vec<(uuid::Uuid, bool)>) {
+        for (id, on_tasks) in found {
+            let Some(rec) = self.board.session(id) else { continue };
+            let SessionState::Exited { reason } = rec.state else { continue };
+            let Some((crown, worker)) = self.death_claim(rec) else { continue };
+            self.enter_wake(crown, worker, WakeCause::Exited, None, None, Owed::default());
+            if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
+                w.exited = Some(reason);
+                w.restart_exit_on_tasks = Some(on_tasks);
+            }
+        }
     }
 
     /// A worker's pane died before its first turn (T-1220): into `exited:
@@ -4608,6 +4631,9 @@ impl Daemon {
     fn crown_wake_events(&self, titled: bool) -> (Vec<String>, Vec<String>) {
         let mut events: Vec<String> = Vec::new();
         let mut keys: Vec<String> = Vec::new();
+        // One compact prefix for a reboot. Keep the per-worker receipts
+        // and group only identical facts (a dropped ask stays on its key).
+        let mut groups = std::collections::BTreeMap::<_, (Vec<_>, Vec<_>)>::new();
         for w in &self.crown_wakes {
             let Some(t) = self.board.ticket(w.worker) else { continue };
             let w = &w.sent_at(&t.column);
@@ -4650,11 +4676,31 @@ impl Daemon {
                     changed.iter().position(|c| c.starts_with("merge_state")).map_or(0, |i| i + 1);
                 changed.insert(at, word);
             }
+            if let (WakeCause::Exited, Some(tasks)) = (w.cause, w.restart_exit_on_tasks) {
+                let (workers, background) = groups.entry(changed).or_default();
+                workers.push(t.short_key.clone());
+                if tasks {
+                    background.push(t.short_key.clone());
+                }
+                continue;
+            }
             if !changed.is_empty() {
                 event.push_str(&format!(" ({})", changed.join(", ")));
             }
             events.push(event);
             keys.push(t.short_key.clone());
+        }
+        for (changed, (workers, tasks)) in groups.into_iter().rev() {
+            let mut line = format!(
+                "{} found exited at a restart ({})",
+                workers.join(", "),
+                changed.join(", ")
+            );
+            if !tasks.is_empty() {
+                line.push_str(&format!("; {} had background tasks running", tasks.join(", ")));
+            }
+            events.insert(0, line);
+            keys.splice(0..0, workers);
         }
         (events, keys)
     }
@@ -4680,7 +4726,10 @@ fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
                 .set(first.held_since.get().into_iter().chain(w.held_since.get()).min());
             let rides = w.owed();
             first.absorb(w.cause, w.from, w.to, rides);
-            first.exited = w.exited.or(first.exited);
+            if w.exited.is_some() {
+                first.exited = w.exited;
+                first.restart_exit_on_tasks = w.restart_exit_on_tasks;
+            }
             first.unstarted = w.unstarted.or(first.unstarted.take());
             first.failed = w.failed.or(first.failed.take());
             first.promotion = w.promotion.or(first.promotion.take());
@@ -9239,6 +9288,51 @@ pub(in crate::server) mod tests {
             );
             assert!(owed_for(&b.d, b.worker).is_none(), "repeated death and dismissal are silent");
         }
+    }
+
+    #[test]
+    fn restart_exits_keep_twenty_keys_in_one_short_prompt_and_exclude_the_crown() {
+        let mut b = crate::server::crownask::ledger_tests::bed("restart-exits");
+        let mut found = Vec::new();
+        for n in 100..120 {
+            let mut t = b.d.board.ticket(b.worker).unwrap().clone();
+            t.id = ulid::Ulid(n);
+            t.short_key = format!("T-{n}");
+            t.title = "long title ".repeat(30);
+            let mut r = b.d.board.sessions[0].clone();
+            r.id = uuid::Uuid::from_u128(n);
+            r.ticket = t.id;
+            r.set_state(crashed());
+            match n {
+                100 => {
+                    b.d.crown_watched.insert(t.id);
+                }
+                101 => {
+                    b.d.crown_held.insert(t.id);
+                }
+                _ => r.started_by = Some(b.crown),
+            }
+            found.push((r.id, false));
+            b.d.board.sessions.push(r);
+            b.d.board.tickets.push(t);
+        }
+        let own = &mut b.d.board.sessions[0];
+        own.ticket = b.crown;
+        own.started_by = Some(b.crown);
+        own.set_state(crashed());
+        found.push((own.id, false));
+        b.d.hear_restart_exits(found);
+        let text = b.d.crown_wake_text();
+        assert_eq!(text.matches("found exited at a restart").count(), 1, "{text}");
+        assert!(text.len() < 400, "{text}");
+        let events = mesimon_core::crownact::parse_wake(&text, Some("T-1")).unwrap();
+        let keys: Vec<_> = events.into_iter().map(|e| e.key.unwrap()).collect();
+        assert_eq!(keys, (100..120).map(|n| format!("T-{n}")).collect::<Vec<_>>());
+        b.d.persist_crown();
+        let (ledger, _, barred) = crate::server::crownledger::load_or_recover(&b.d.paths);
+        assert!(!barred);
+        b.d.restore_crown(ledger);
+        assert_eq!(b.d.crown_wake_text(), text);
     }
 
     #[test]

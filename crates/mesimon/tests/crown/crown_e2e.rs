@@ -36,6 +36,78 @@ use serde_json::json;
 use crate::common;
 use common::*;
 
+// Simulate a reboot by leaving saved worker records with no corresponding
+// panes. Only the crown needs a live composer to receive the restart news.
+#[test]
+fn a_restart_groups_missing_workers_and_only_reports_them_once() {
+    use mesimon_core::board::{ExitReason, SessionRecord, StopReason};
+    let Some(h) = Harness::boot("restart-exits", Some(RECORDING_STUB)) else { return };
+    let mut c = h.client("restart-exits");
+    let crown = c.create_ticket("coordinate");
+    h.crown_idle(&mut c, crown);
+    let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
+    let mut rows = Vec::new();
+    let mut worker = |state, started| {
+        let ticket = c.create_ticket("worker");
+        let mut rec = SessionRecord::new(
+            uuid::Uuid::new_v4(),
+            SessionKind::Claude,
+            ticket,
+            vec!["claude".into()],
+            h.repo.display().to_string(),
+            state,
+        );
+        rec.started_by = started;
+        rows.push(rec);
+        c.key_of(ticket)
+    };
+    let a = worker(idle.clone(), Some(crown));
+    let b = worker(idle.clone(), Some(crown));
+    let bg = worker(SessionState::Idle { stop_reason: StopReason::Background }, Some(crown));
+    let running = worker(SessionState::Running, Some(crown));
+    let excluded = [
+        worker(idle, None),
+        worker(SessionState::Sleeping, Some(crown)),
+        worker(SessionState::Exited { reason: ExitReason::Killed }, Some(crown)),
+        worker(SessionState::Exited { reason: ExitReason::Dismissed }, Some(crown)),
+    ];
+    h.restart_after(|| {
+        let path = h.paths.sessions_file();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["sessions"].as_array_mut().unwrap().extend(rows.iter().map(|r| json!(r)));
+        std::fs::write(path, saved.to_string()).unwrap();
+    });
+    let mut c = h.client("restart-exits-restored");
+    let board = c.board();
+    assert!(matches!(
+        board.session(rows[0].id).unwrap().state,
+        SessionState::Exited { reason: ExitReason::Crashed }
+    ));
+    let found = "found exited at a restart";
+    wait_until(std::time::Duration::from_secs(12), "restart exit report", || {
+        let got = h.got();
+        got.contains(found) && got.contains("exited mid-turn")
+    });
+    let got = h.got();
+    assert_eq!(got.matches(found).count(), 1, "{got}");
+    let line = got.lines().find(|l| l.contains(found)).unwrap();
+    for key in [a, b, bg.clone()] {
+        assert!(line.contains(&key), "{line}");
+    }
+    assert!(line.contains(&format!("{bg} had background tasks running")), "{line}");
+    assert!(got.contains(&format!("{running} \"worker\" exited mid-turn (crashed")), "{got}");
+    for key in excluded {
+        assert!(!got.contains(&key), "{got}");
+    }
+    let count = || h.feed().lines().filter(|l| l.contains("\"cause\":\"exited\"")).count();
+    wait_until(std::time::Duration::from_secs(5), "four exits recorded", || count() == 4);
+    h.restart();
+    h.client("restart-exits-again").board();
+    h.restart_after(|| assert_eq!(count(), 4, "second startup re-entered an exit"));
+    assert_eq!(h.got().matches(found).count(), 1);
+}
+
 /// T-2004: watching does not release an earlier ask. A real restart
 /// reports that loss to the same crown without replaying the worker prompt.
 #[test]

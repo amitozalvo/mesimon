@@ -526,13 +526,15 @@ def reviewer_note_index(rows, key, ids):
 
 
 def prompts_naming(rows, key):
-    """(index, text) for each of the crown's prompts in `rows` that names
-    `key` as the board's sentences do: the key, then its quoted title."""
+    """The board normally quotes the title. A grouped restart wake
+    omits titles and still names every worker in its key list."""
     for i, row in enumerate(rows):
         if row.get("type") != "user" or row.get("isMeta"):
             continue
         said = "\n".join(texts(row)).strip()
-        if f'{key} "' in said:
+        if f'{key} "' in said or (
+                " found exited at a restart (" in said
+                and key in said.rpartition(" ∙ get_ticket key=")[2].removesuffix(" for state and notes").split(", ")):
             yield i, said
 
 
@@ -3971,7 +3973,27 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             if not pid.isdigit():
                 record["failures"].append(f"no pane process to crash for {test['key']}: {pid!r}")
                 return False
-            os.kill(int(pid), signal.SIGKILL)
+            # EX2 needs reconciliation, not a live pane-died hook. Wait for
+            # tmux to observe the exit before bringing the writer back.
+            if step.get("during_restart"):
+                self.stop_daemon()
+                try:
+                    os.kill(int(pid), signal.SIGKILL)
+                    # wait_for reads the daemon subscription, down by design.
+                    deadline = time.monotonic() + 10
+                    while time.monotonic() < deadline:
+                        if self.tmux("list-panes", "-t", sid16(rec["id"]),
+                                     "-F", "#{pane_dead}").stdout.strip() == "1":
+                            break
+                        time.sleep(0.05)
+                    else:
+                        record["failures"].append("the worker pane did not die during restart")
+                        return False
+                finally:
+                    self.start_daemon()
+                    self.restarted = True
+            else:
+                os.kill(int(pid), signal.SIGKILL)
             record["crashed"] = rec["id"]
             dead = self.wait_for("the crashed worker's record", lambda: next((
                 s for s in self.board()["sessions"] if s["id"] == rec["id"]
@@ -3980,7 +4002,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 record["failures"].append("the worker's record never read exited after its process was killed")
                 return False
             self.log(f"crashed {test['key']}'s agent (pid {pid}): exited, {dead['state'].get('reason')}")
-            if not step.get("live"):
+            if not step.get("live") and not step.get("during_restart"):
                 return True
         if what in ("limit", "fail"):
             # L1 (T-802): the account's usage limit, as Claude Code reports

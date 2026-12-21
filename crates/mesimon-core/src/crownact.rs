@@ -251,6 +251,50 @@ pub struct WakeEvent {
 const WAKE_TRAILER_PREFIX: &str = " ∙ get_ticket key=";
 const WAKE_TRAILER_SUFFIX: &str = " for state and notes";
 
+/// A reboot can take a whole board down. The restart prefix lists keys
+/// without titles, with a second list for the subset that had tasks.
+fn restart_prefix(mut text: &str) -> Option<(Vec<WakeEvent>, &str)> {
+    let mut events = Vec::new();
+    while let Some((keys, tail)) = text.split_once(" found exited at a restart (") {
+        if !keys.split(", ").all(crate::links::is_ticket_key) {
+            break;
+        }
+        let (changed, rest) = match tail.split_once("); ") {
+            Some(pair) => pair,
+            None => (tail.strip_suffix(')')?, ""),
+        };
+        if !matches!(changed.split(", ").next(), Some("crashed" | "quit")) {
+            return None;
+        }
+        text = rest;
+        let (next, after) = rest.split_once("; ").unwrap_or((rest, ""));
+        let mut tasks = Vec::new();
+        if let Some(list) = next.strip_suffix(" had background tasks running") {
+            tasks.extend(list.split(", "));
+            if !tasks.iter().all(|t| keys.split(", ").any(|k| k == *t)) {
+                return None;
+            }
+            text = after;
+        }
+        for key in keys.split(", ") {
+            let mut qualifiers = Vec::new();
+            let mut summary = "found exited at a restart".to_string();
+            apply_changed(ParsedCause::Exited, changed, &mut summary, &mut qualifiers)?;
+            if tasks.contains(&key) {
+                qualifiers.push("had background tasks running".into());
+            }
+            events.push(WakeEvent {
+                key: Some(key.into()),
+                title: None,
+                summary,
+                qualifiers,
+                quote: None,
+            });
+        }
+    }
+    Some((events, text))
+}
+
 /// Parse a landed `AgentPrompt::CrownWake` prompt into concise per-worker
 /// events. Strict all-or-nothing: requires the canonical `get_ticket` trailer
 /// and a unique valid clause parse across every trailer key in order,
@@ -264,9 +308,20 @@ pub fn parse_wake(raw: &str, crown_key: Option<&str>) -> Option<Vec<WakeEvent>> 
     if keys.is_empty() || !keys.iter().all(|k| crate::links::is_ticket_key(k)) {
         return None;
     }
+    let (mut found, events_str) = restart_prefix(events_str)?;
+    if found.iter().enumerate().any(|(i, e)| e.key.as_deref() != keys.get(i).copied()) {
+        return None;
+    }
+    let keys = &keys[found.len()..];
+    if events_str.is_empty() {
+        return keys.is_empty().then_some(found);
+    }
     let mut memo = std::collections::HashMap::new();
-    match split_titled_events(events_str, &keys, crown_key, &mut memo) {
-        ParseCount::One(events) => Some(events),
+    match split_titled_events(events_str, keys, crown_key, &mut memo) {
+        ParseCount::One(events) => {
+            found.extend(events);
+            Some(found)
+        }
         ParseCount::Zero | ParseCount::Ambiguous => None,
     }
 }
@@ -282,11 +337,14 @@ pub fn parse_wake_detail(detail: &str, crown_key: Option<&str>) -> Option<Vec<Wa
         return None;
     }
     let likely_cut = detail.len() >= DETAIL_BYTES.saturating_sub(3);
+    let (mut out, detail) = restart_prefix(detail)?;
+    if detail.is_empty() {
+        return Some(out);
+    }
     let segments = split_untitled_segments(detail);
     if segments.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(segments.len());
     for (idx, seg) in segments.iter().enumerate() {
         let is_last = idx + 1 == segments.len();
         if let Some(ev) = parse_untitled_segment(seg, crown_key) {
@@ -1363,6 +1421,21 @@ mod tests {
         let events = parse_wake(raw, None).unwrap();
         assert!(events[0].qualifiers.contains(&"3 rounds · 2 reopens".into()));
         assert!(events[1].qualifiers.contains(&"2 reopens".into()));
+    }
+
+    #[test]
+    fn restart_exits_match_the_trailer_and_only_qualify_the_workers_with_tasks() {
+        let news = "T-354, T-351, T-260 found exited at a restart (crashed); T-260 had background tasks running";
+        let detail = parse_wake_detail(news, None).unwrap();
+        assert_eq!(detail.len(), 3);
+        assert_eq!(detail[0].qualifiers, ["crashed"]);
+        assert_eq!(detail[2].qualifiers, ["crashed", "had background tasks running"]);
+        let line = format!("{news}; T-355 \"worker\" exited mid-turn (crashed, after a restart) ∙ get_ticket key=T-354, T-351, T-260, T-355 for state and notes");
+        let events = parse_wake(&line, None).unwrap();
+        assert_eq!(events[..3], detail);
+        assert_eq!(events[3].summary, "exited mid-turn");
+        assert!(parse_wake(&line.replace("key=T-354", "key=T-42"), None).is_none());
+        assert!(parse_wake_detail(&news.replace("T-260 had", "T-42 had"), None).is_none());
     }
 
     #[test]

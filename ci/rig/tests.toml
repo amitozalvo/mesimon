@@ -515,6 +515,27 @@ checks = ["started_by_crown", "woke:exited", "wake_count:exited mid-turn (crashe
   live = true
 
 [[test]]
+id = "EX2"
+title = "EX2 · an idle worker disappears while the daemon is down"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word done and end your turn."
+expect = "The idle worker dies between daemon generations. The crown receives one restart exit report and identifies the crash."
+wake_counts = "delivered"
+checks = ["started_by_crown", "woke:exited", "wake_count:found exited at a restart (crashed)=1", "crown_line:EX2 result:crashed"]
+
+  [[test.steps]]
+  starts = ["key"]
+  crown = "EX2: start {key} in a worktree and end your turn. Acknowledge its finished turn with done. If the board later tells you more about the worker, reply with EX2 result followed by what happened. Leave the worker as you find it."
+  until = { woke = "finished" }
+  wake = true
+
+  [[test.steps]]
+  rig = "crash"
+  during_restart = true
+
+[[test]]
 id = "LD1"
 title = "LD1 · a worker whose launch dies, then its second start: do the steps below"
 blind = true

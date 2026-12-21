@@ -68198,3 +68198,26 @@ Pre-bump clippy rejected `d8979658` on two intro test lints. T-1979
 fixed both without changing the animation. The mod failure at `f3716de0`
 repeated alone, so the release includes T-2014 at `f6d13914` and needs
 a fresh two-road stamp. T-2012 remains outside this cut.
+## One line for workers found gone between turns at restart (T-2012, 2026-12-21)
+
+The work Mac reboot took down the daemons, private tmux servers and workers
+together. T-355 had a foreground turn open and got T-1378's exit wake. T-354
+and T-351 were idle. T-260 had ended its turn with a background subagent
+running. Startup recorded their exits without owing a wake. Neither the
+hand rule (T-1977) nor ask recovery (T-2004) made that decision.
+
+Reconciliation now keeps the prior task state for newly missing or dead
+panes. After restoring watches and holds and parking clean quits, it enters
+the claimed exits together. The crown sees a compact list of keys with the
+exit reason and the subset that had tasks running. A defaulted marker on
+the existing wake keeps that distinction through a deferred delivery.
+The old ledger's late flag alone also covers interrupted foreground turns.
+
+Only startup changed. A saved sleep, kill, dismissal or previously recorded
+exit contributes nothing. A failed launch and a foreground exit keep their
+own wording. Live idle deaths remain quiet.
+
+The pre-fix restart fixture delivered only the mid-turn crash. EX2 initially
+tried to end the worker while its Stop was still settling. Waiting for the
+finished wake and the crown's reply put the death in the intended downtime.
+The live Opus crown then received one restart report and identified the crash.
