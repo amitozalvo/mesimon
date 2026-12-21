@@ -1,0 +1,30 @@
+ TICKET (T-1) - Decay treatments  mesimon › kanban-tui
+
+ TODO for >1y ∙ created >1y ago
+
+  DESCRIPTION                                                                              SESSIONS                  0
+
+   Summary                                                                                 + agent session   on claude
+   [ ] T-2 Prepare launch 1/1                                                              ^r agent/tier
+   [✓] T-7 Doctor T-4 **plain** https://example.org/long-path with a long title to wrap
+       on a narrow screen archived                                                         NOTES                     1
+   [ ] Approve T-2
+                                                                                           ≡ description       you >1y
+                                                                                           N new note
+
+
+
+
+
+
+
+
+
+
+                                                                                               ▄▀▀▀▀▄
+                                                                                              ██▀███▀█
+                                                                                             ██████████
+                                                                                             ▀█████▀███
+                                                                                              ▀▀▀█▀▀▀▀
+
+ jk select row ∙ enter edit note ∙ d delete note ∙ alt+enter start + ask agent                       esc board ∙ ? keys

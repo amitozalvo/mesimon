@@ -45,6 +45,16 @@ pub(crate) struct TipArea {
 }
 
 impl TipArea {
+    pub(super) fn summary(
+        rect: Rect,
+        ticket: ulid::Ulid,
+        summary: &crate::app::TicketSummary,
+    ) -> Option<Self> {
+        let keys: Vec<_> =
+            summary.linked_keys().map(|(k, id)| MarkedLink::Subtask(k.into(), id)).collect();
+        (!keys.is_empty()).then(|| Self::of(rect, Some(ticket), keys.into()))
+    }
+
     pub(crate) fn of(
         rect: Rect,
         ticket: Option<ulid::Ulid>,
@@ -104,7 +114,12 @@ pub(super) fn paint(f: &mut Frame, app: &App, marks: &super::pick::Marks) {
         LinkTarget::Ticket(ticket) => app.ticket_tip(ticket).and_then(|(title, meta)| {
             let glyph = super::board::ticket_glyph(app, ticket)
                 .map(|(g, reg)| (g, super::card::register_style(&app.theme, reg)));
-            place(area.rect, anchor, &title, &meta, glyph, Some(edge))
+            let room = if matches!(app.mode, crate::app::Mode::Summary { .. }) {
+                f.area()
+            } else {
+                area.rect
+            };
+            place(room, anchor, &title, &meta, glyph, Some(edge))
         }),
         LinkTarget::UnresolvedPr { ref spelling, reason } => {
             place_pr(area.rect, anchor, None, "", spelling, reason.words(), "")
@@ -265,6 +280,7 @@ fn anchor(
             // the words were laid out (an archive loaded) hangs its own.
             let mut scope_ticket = area.ticket;
             let target = match area.keys.get(place as usize)? {
+                MarkedLink::Subtask(_, id) => LinkTarget::Ticket(*id),
                 MarkedLink::Ticket(key) => {
                     let ticket = app.key_ticket(key)?;
                     if Some(ticket) == area.ticket {
@@ -282,7 +298,7 @@ fn anchor(
             // What a ctrl+click's status names it by: the key, the address
             // or the reference as written.
             let text = match (&target, area.keys.get(place as usize)) {
-                (_, Some(MarkedLink::Ticket(key))) => key.clone(),
+                (_, Some(MarkedLink::Ticket(key) | MarkedLink::Subtask(key, _))) => key.clone(),
                 (LinkTarget::Url(url), _) => url.clone(),
                 (LinkTarget::UnresolvedPr { spelling, .. }, _) => spelling.clone(),
                 _ => String::new(),

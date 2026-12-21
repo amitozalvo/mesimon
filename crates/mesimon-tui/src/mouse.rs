@@ -41,6 +41,8 @@ pub(crate) enum Target {
     /// A section in the Settings dialog's list, by its place in
     /// `SettingsSection::ALL`.
     Section(usize),
+    /// A linked Summary key opens its child.
+    Subtask(ulid::Ulid),
     /// A board card.
     Card(ulid::Ulid),
     /// A ticket's pull requests — the card's brief, the page's rows
@@ -268,7 +270,8 @@ pub(crate) fn scrape_hints(buf: &Buffer, map: &mut Map) {
         text.clear();
         cells.clear();
         for (col, cell) in line.iter().enumerate() {
-            let sym = cell.symbol();
+            let sym =
+                if cell.underline_color == crate::rich::GENERATED { " " } else { cell.symbol() };
             if !sym.is_empty() {
                 cells.push((text.len(), area.x + col as u16));
                 text.push_str(sym);
@@ -365,6 +368,9 @@ pub(crate) fn paint_selection(
                 && buf[(x, y)].symbol() == " "
                 && buf[(x - 1, y)].symbol().width() > 1;
             let cell = &mut buf[(x, y)];
+            if cell.underline_color == crate::rich::GENERATED {
+                continue;
+            }
             if !tail {
                 row.push_str(
                     crate::rich::block_symbol(cell.symbol()).unwrap_or_else(|| cell.symbol()),

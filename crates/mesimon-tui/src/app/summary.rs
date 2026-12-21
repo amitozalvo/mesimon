@@ -27,12 +27,22 @@ pub struct NoteSummary {
     pub rows: Option<Vec<SummaryRow>>,
     /// Only these rows need another look when board facts change.
     children: Vec<usize>,
+    /// Rich layouts can change even when the source revision stays put.
+    layout: u64,
     /// What in the body can be followed (T-1132), from the same read: the
     /// card's `↗` and the footer's `^k`. A path is kept only when it was a
     /// file at the read; a ticket key is resolved when asked, against the
     /// board then.
     pub links: Vec<mesimon_core::links::Found>,
     tried: Instant,
+}
+
+impl NoteSummary {
+    // A successful manual tick seeds a mixed note one revision ahead of its
+    // snapshot. Keep its children and pulse visible during that interval.
+    fn current(&self, rev: u64) -> bool {
+        self.rev == rev || (!self.children.is_empty() && rev.checked_add(1) == Some(self.rev))
+    }
 }
 
 /// A change to a ticket's boxes, playing on its card (T-696): when it was
@@ -59,12 +69,48 @@ pub struct SummaryRow {
     pub child: Option<SummaryChild>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SummaryChild {
     Pending,
     Unavailable,
     ThisTicket,
-    Linked { id: ulid::Ulid, title: Arc<str>, column: Arc<str>, archived: bool, snoozed: bool },
+    Linked {
+        id: ulid::Ulid,
+        title: Arc<str>,
+        column: Arc<str>,
+        archived: bool,
+        snoozed: bool,
+        nested: Option<(usize, usize)>,
+    },
+}
+
+impl SummaryChild {
+    pub(crate) fn state(&self) -> &str {
+        match self {
+            Self::Pending => "pending",
+            Self::Unavailable => "unavailable",
+            Self::ThisTicket => "this ticket",
+            Self::Linked { archived: true, .. } => "archived",
+            Self::Linked { snoozed: true, .. } => "snoozed",
+            Self::Linked { column, .. } => column,
+        }
+    }
+
+    /// Literal display text. Clip the title before the archive label.
+    pub(crate) fn caption(&self, width: usize) -> String {
+        let Self::Linked { title, archived, nested, .. } = self else {
+            return crate::text::truncate(self.state(), width);
+        };
+        let label = if *archived { "archived" } else { "" };
+        let count = nested.map_or(String::new(), |(n, total)| format!("{n}/{total}"));
+        let mut tail = label.to_owned();
+        if !count.is_empty() && width >= count.len() + label.len() + 3 {
+            tail = format!("{count}  {label}").trim_end().to_owned();
+        }
+        let room = width.saturating_sub(if tail.is_empty() { 0 } else { tail.len() + 2 });
+        let title = crate::text::one_line(&mesimon_core::text::scrub_cells(title, false));
+        format!("{}  {tail}", crate::text::truncate(&title, room)).trim().to_owned()
+    }
 }
 
 impl CachedKey {
@@ -85,6 +131,7 @@ impl CachedKey {
                 column: column.into(),
                 archived: !snoozed,
                 snoozed,
+                nested: None,
             },
             !snoozed || summary::done_column(board, column),
         )
@@ -121,6 +168,7 @@ impl SummaryLookup<'_> {
                         column: ticket.column.as_str().into(),
                         archived,
                         snoozed: ticket.is_archived() && !archived,
+                        nested: None,
                     },
                     done,
                 )
@@ -152,6 +200,13 @@ pub struct TicketSummary {
 }
 
 impl TicketSummary {
+    pub(crate) fn linked_keys(&self) -> impl Iterator<Item = (&str, ulid::Ulid)> {
+        self.rows.iter().filter_map(|r| match r.child {
+            Some(SummaryChild::Linked { id, .. }) => Some((r.text.as_str(), id)),
+            _ => None,
+        })
+    }
+
     /// The boxes the open card shows in `n` rows (T-696, T-829): every box
     /// when they fit, else `n - 1` of them — the open ones first, in their
     /// order, and ticked ones after when fewer are open — and the fold row:
@@ -176,8 +231,10 @@ impl App {
     /// Parse one body's summary into the cache, beside the body itself
     /// (`remember_note` calls this on every fetch and every save).
     pub(crate) fn remember_summary(&mut self, id: ulid::Ulid, rev: u64, text: Option<&str>) {
+        let note = self.board.tickets.iter().find_map(|t| t.note(id).map(|n| (t.id, n)));
+        let owner = note.map(|(id, _)| id);
         let mut children = Vec::new();
-        let rows = text.map(|body| {
+        let rows = text.filter(|_| note.is_none_or(|(_, n)| n.helper.is_none())).map(|body| {
             summary::extract(body)
                 .into_iter()
                 .enumerate()
@@ -200,16 +257,17 @@ impl App {
         // bare, when the ticket had no boxes known before; a change, from
         // the count before, when it had. A read that leaves the count as
         // it was plays nothing.
-        let owner =
-            self.board.tickets.iter().find(|t| t.notes.iter().any(|n| n.id == id)).map(|t| t.id);
         let links = self.followable(owner, text);
         let before = owner.map(|t| self.cached_count(t)).filter(|c| c.total > 0);
         let has_children = !children.is_empty();
-        let old = self
-            .summaries
-            .insert(id, NoteSummary { rev, rows, children, links, tried: Instant::now() });
+        let old = self.summaries.insert(
+            id,
+            NoteSummary { rev, rows, children, layout: 0, links, tried: Instant::now() },
+        );
         if has_children || old.is_some_and(|s| !s.children.is_empty()) {
             self.resolve_summaries();
+        } else if self.subtasks == Subtasks::On {
+            self.refresh_nested_counts();
         }
         if let Some(ticket) = owner {
             let after = self.cached_count(ticket);
@@ -236,8 +294,8 @@ impl App {
             expired: Default::default(),
         };
         for story in &self.board.tickets {
-            for meta in &story.notes {
-                let Some(note) = self.summaries.get_mut(&meta.id).filter(|s| s.rev == meta.rev)
+            for meta in story.own_notes() {
+                let Some(note) = self.summaries.get_mut(&meta.id).filter(|s| s.current(meta.rev))
                 else {
                     continue;
                 };
@@ -254,6 +312,58 @@ impl App {
         if !expired.is_empty() {
             self.keys_dirty(&expired);
         }
+        self.refresh_nested_counts();
+    }
+
+    /// A separate pass sees all effective marks, including in cycles. Never
+    /// recurse or present a partially read checklist as a complete count.
+    fn refresh_nested_counts(&mut self) {
+        if !self.summaries.values().any(|s| !s.children.is_empty()) {
+            return;
+        }
+        let mut counts = std::collections::HashMap::new();
+        'ticket: for t in &self.board.tickets {
+            let mut count = Count::default();
+            for meta in t.own_notes() {
+                let Some(rows) = self
+                    .summaries
+                    .get(&meta.id)
+                    .filter(|n| n.current(meta.rev))
+                    .and_then(|n| n.rows.as_ref())
+                else {
+                    continue 'ticket;
+                };
+                for row in rows {
+                    if row.child == Some(SummaryChild::Pending) {
+                        continue 'ticket;
+                    }
+                    count.total += 1;
+                    count.done += usize::from(row.done);
+                }
+            }
+            if count.total > 0 {
+                counts.insert(t.id, (count.done, count.total));
+            }
+        }
+        for note in self.summaries.values_mut().filter(|s| !s.children.is_empty()) {
+            let Some(rows) = &mut note.rows else { continue };
+            note.layout = 0;
+            for &i in &note.children {
+                let row = &mut rows[i];
+                if let Some(SummaryChild::Linked { id, nested, .. }) = &mut row.child {
+                    *nested = counts.get(id).copied();
+                }
+                note.layout = crate::text::hash64((note.layout, row.done, &row.child));
+            }
+        }
+    }
+
+    pub(crate) fn note_subtasks(&self, id: ulid::Ulid, rev: u64) -> (u64, &[SummaryRow]) {
+        self.summaries
+            .get(&id)
+            .filter(|s| s.rev == rev && !s.children.is_empty())
+            .map(|s| (s.layout, s.rows.as_deref().unwrap_or_default()))
+            .unwrap_or_default()
     }
 
     /// The links in one body that can lead somewhere, the `^k` dialog's
@@ -355,7 +465,7 @@ impl App {
         let t = self.board.ticket(ticket)?;
         let mut rows: Vec<SummaryRow> = Vec::new();
         for meta in t.own_notes() {
-            let Some(s) = self.summaries.get(&meta.id).filter(|s| s.rev == meta.rev) else {
+            let Some(s) = self.summaries.get(&meta.id).filter(|s| s.current(meta.rev)) else {
                 continue;
             };
             let Some(parsed) = &s.rows else { continue };
@@ -378,7 +488,7 @@ impl App {
     fn summary_fresh(&self, id: ulid::Ulid, rev: u64) -> bool {
         self.summaries
             .get(&id)
-            .is_some_and(|s| s.rev == rev && (s.rows.is_some() || s.tried.elapsed() < NOTE_RETRY))
+            .is_some_and(|s| s.current(rev) && (s.rows.is_some() || s.tried.elapsed() < NOTE_RETRY))
     }
 
     /// Fetch one note's body for its summary, through `remember_note` so the
@@ -470,6 +580,9 @@ impl App {
     /// cache is a parse, not the text — and a line that no longer holds a
     /// box means the note moved on since the dialog was drawn.
     pub(crate) fn summary_tick(&mut self) -> Result<()> {
+        if self.summary_cursor().is_some_and(|(_, r)| r.child.is_some()) {
+            return Ok(());
+        }
         // The row and its note's revision are read off the board (T-812
         // re-review): a second tick before the first's board lands would
         // send the old revision and be refused.
@@ -486,6 +599,9 @@ impl App {
         let Some((ticket, row)) = self.summary_cursor() else {
             return Ok(());
         };
+        if row.child.is_some() {
+            return Ok(());
+        }
         let rev = self.board.ticket(ticket).and_then(|t| t.note(row.note)).map(|n| n.rev);
         let body = match self.req(Command::ReadNote { ticket, note: row.note }) {
             Response::Note { text, .. } => text,
@@ -495,6 +611,14 @@ impl App {
             }
             _ => return Ok(()),
         };
+        if self.subtasks == Subtasks::On
+            && !summary::extract(&body)
+                .iter()
+                .any(|r| r.line == row.line && self.subtasks.key(r).is_none())
+        {
+            self.status = "the note changed ∙ reopen".into();
+            return Ok(());
+        }
         let Some(text) = summary::toggle(&body, row.line) else {
             self.status = "the note changed ∙ reopen".into();
             self.remember_note(row.note, rev.unwrap_or(0), Some(crate::peek::sanitize(&body)));
@@ -526,10 +650,13 @@ impl App {
     /// exists in the line, prioritise URL"): the row's words through the
     /// links recogniser and the same resolution the links dialog does — a
     /// URL first, else the first other target that leads somewhere.
-    pub(crate) fn summary_link(&self, ticket: ulid::Ulid, text: &str) -> Option<TicketLink> {
+    pub(crate) fn summary_link(&self, ticket: ulid::Ulid, row: &SummaryRow) -> Option<TicketLink> {
+        if row.child.is_some() {
+            return None;
+        }
         let dir = self.link_dir(ticket);
         let mut found = Vec::new();
-        self.push_links(ticket, &dir, text, &mut found);
+        self.push_links(ticket, &dir, &row.text, &mut found);
         let url = found.iter().position(|l| matches!(l.target, LinkTarget::Url(_)));
         let at = url.or_else(|| (!found.is_empty()).then_some(0))?;
         Some(found.swap_remove(at))
@@ -544,7 +671,11 @@ impl App {
             return;
         };
         self.mode = Mode::Normal;
-        if let Some(link) = self.summary_link(ticket, &row.text) {
+        if let Some(SummaryChild::Linked { id, .. }) = row.child {
+            self.open_page(id);
+            return;
+        }
+        if let Some(link) = self.summary_link(ticket, &row) {
             self.open_link(link);
             return;
         }

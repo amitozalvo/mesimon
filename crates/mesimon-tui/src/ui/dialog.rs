@@ -279,6 +279,18 @@ pub(super) fn list(
     idx: usize,
     rows: &[ListRow],
 ) {
+    list_rows(f, app, name, count, scope, idx, (rows, None));
+}
+
+fn list_rows(
+    f: &mut Frame,
+    app: &App,
+    name: &str,
+    count: bool,
+    scope: Scope,
+    idx: usize,
+    (rows, summary): (&[ListRow], Option<&crate::app::TicketSummary>),
+) {
     let theme = &app.theme;
     if rows.is_empty() {
         return;
@@ -311,19 +323,22 @@ pub(super) fn list(
         name.to_string()
     };
     let inner_w = area.width.saturating_sub(2) as usize;
-    let inner = frame(
-        f,
-        app,
-        area,
-        None,
-        &theme.rest,
-        Edges {
-            title: title(&theme.rest, name),
-            tail: keys(app, scope, &theme.rest, inner_w.saturating_sub(4)),
-        },
-    );
+    let mut budget = inner_w.saturating_sub(4);
+    let mut tail = Vec::new();
+    if let Some(child) = summary.and_then(|s| s.rows[idx].child.as_ref()) {
+        let state = mesimon_core::text::scrub_cells(child.state(), false);
+        let label = format!("automatic {}  ", truncate(&state, budget.saturating_sub(44)));
+        budget = budget.saturating_sub(label.width());
+        tail.push(Span::styled(label, theme.dim2()));
+    }
+    tail.extend(keys(app, scope, &theme.rest, budget));
+    let inner =
+        frame(f, app, area, None, &theme.rest, Edges { title: title(&theme.rest, name), tail });
     if matches!(scope, Scope::Links | Scope::Summary) {
         notch(f, app, area);
+    }
+    if let (Some(s), crate::app::Mode::Summary { ticket, .. }) = (summary, &app.mode) {
+        app.tip_area.replace(super::TipArea::summary(inner, *ticket, s));
     }
     // The right edge keeps one cell of margin after it.
     let edge = |row: &ListRow| if row.right.is_empty() { 0 } else { row.right.width() + 1 };
@@ -371,6 +386,15 @@ pub(super) fn list(
         // title's way (T-702); a two-line list reveals its detail instead,
         // since the two would share one clock.
         let budget = inner_w.saturating_sub(row.lead.width() + edge);
+        if let Some(child) = summary
+            .and_then(|s| super::card::child_row(s, &s.rows[i], theme.glyph_tier(), budget, style))
+        {
+            let mut spans = vec![Span::raw(" ")];
+            spans.extend(child);
+            spans.push(Span::raw(" ".repeat(inner_w.saturating_sub(super::spans_width(&spans)))));
+            lines.push(Line::from(spans).style(row_style));
+            continue;
+        }
         let head = if selected && !tall {
             reveal(app, &row.head, budget)
         } else {
@@ -610,7 +634,7 @@ pub(super) fn draw_summary(f: &mut Frame, app: &App, ticket: ulid::Ulid, idx: us
         })
         .collect();
     let idx = idx.min(rows.len().saturating_sub(1));
-    list(f, app, &format!("SUMMARY ∙ {key}"), true, Scope::Summary, idx, &rows);
+    list_rows(f, app, &format!("SUMMARY ∙ {key}"), true, Scope::Summary, idx, (&rows, Some(&s)));
 }
 
 /// The merge dialog (T-431). Two rows under a `MERGE ∙ T-n` title: what the

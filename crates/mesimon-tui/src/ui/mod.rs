@@ -126,12 +126,45 @@ pub fn draw(f: &mut Frame, app: &App) {
     app.page_doc_stale.set(false);
     // A picked link's look (T-1192), over whichever surface drew it.
     let marks = pick::paint(f, app);
+    if !marks.keys.is_empty()
+        && app.prefs.mouse
+        && matches!(app.mode, Mode::Normal)
+        && matches!(app.screen, Screen::Board)
+    {
+        if let Some(t) = app.selected_ticket() {
+            app.tip_area.replace(
+                app.ticket_summary(t.id).and_then(|s| TipArea::summary(f.area(), t.id, &s)),
+            );
+        }
+    }
     // The mouse's half (T-716): the hints the frame left whole are what a
     // click presses, and the hover lights what the pointer is over.
     let mut hits = app.hits.borrow_mut();
     // Only where a pointer can press one (T-838).
     if app.prefs.mouse {
         crate::mouse::scrape_hints(f.buffer_mut(), &mut hits);
+        if app.tip_surface()
+            && !matches!(app.mode, Mode::Input { .. })
+            && !app.help
+            && app.merge_dialog.is_none()
+            && app.tag_armed.is_none()
+        {
+            if let Some(area) = app.tip_area.borrow().as_ref() {
+                for &(pos, place) in &marks.keys {
+                    if !area.rect.contains(pos) {
+                        continue;
+                    }
+                    if let Some(crate::rich::MarkedLink::Subtask(_, id)) =
+                        area.keys.get(place as usize)
+                    {
+                        hits.record(
+                            Rect::new(pos.x, pos.y, 1, 1),
+                            crate::mouse::Target::Subtask(*id),
+                        );
+                    }
+                }
+            }
+        }
     }
     match (app.prefs.mouse, app.selection.get(), app.pointer.get()) {
         // A drag is selecting text: what it covers is what the release

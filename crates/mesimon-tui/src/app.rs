@@ -25,7 +25,7 @@ mod search;
 mod summary;
 mod tiers;
 
-pub use summary::{NoteSummary, SummaryPulse, SummaryRow, TicketSummary};
+pub use summary::{NoteSummary, SummaryChild, SummaryPulse, SummaryRow, TicketSummary};
 pub use tiers::{ModelHomes, TierField, TierRow};
 
 use std::cell::Cell;
@@ -4497,6 +4497,9 @@ impl App {
         }
         match (&self.mode, &self.screen) {
             (Mode::Normal, Screen::Ticket { .. }) => true,
+            (Mode::Normal, Screen::Board) | (Mode::Summary { .. }, _) => {
+                self.tip_area.borrow().is_some()
+            }
             (
                 Mode::Input {
                     purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. },
@@ -7270,6 +7273,10 @@ impl App {
                     && self.pointed_link(at).is_some() =>
             {
                 self.pointer.set(Some(at));
+                if matches!(self.hits.borrow().at(at.0, at.1), crate::mouse::Hit::Spot(s) if matches!(s.target, crate::mouse::Target::Subtask(_)))
+                {
+                    return self.click(at);
+                }
                 let link = self.pointed_link(at).expect("checked above");
                 self.person(|app| {
                     app.open_pointed(link);
@@ -7425,6 +7432,11 @@ impl App {
             }),
             Target::HandPill(up) => self.point_hand_pill(up),
             Target::Row(i) => self.point_row(i),
+            Target::Subtask(id) => self.person(|app| {
+                app.mode = Mode::Normal;
+                app.open_page(id);
+                Ok(())
+            }),
             Target::Section(i) => self.point_section(i),
             Target::Card(id) => self.point_card(id),
             Target::Prs(id) => self.point_prs(id),
@@ -12292,6 +12304,7 @@ impl App {
     /// footer, the `?` overlay and the key dispatch cannot disagree.
     pub fn ctx(&self) -> Ctx {
         let subject = self.subject();
+        let summary = self.summary_cursor();
         let menu = self.ask_menu();
         let sessions: Vec<&mesimon_core::board::SessionRecord> =
             subject.map(|t| self.rail_sessions(t)).unwrap_or_default();
@@ -12563,10 +12576,12 @@ impl App {
             ticket_note_links: subject.is_some_and(|t| self.ticket_note_links(t)),
             ticket_summarised: subject.is_some_and(|t| self.ticket_summarised(t)),
             has_prs: subject.is_some_and(|t| self.all_prs().any(|p| p.ticket == t)),
-            summary_on_task: self.summary_cursor().is_some(),
-            summary_on_link: self
-                .summary_cursor()
-                .is_some_and(|(t, r)| self.summary_link(t, &r.text).is_some()),
+            summary_on_task: summary.as_ref().is_some_and(|(_, r)| r.child.is_none()),
+            summary_on_link: summary
+                .as_ref()
+                .is_some_and(|(t, r)| self.summary_link(*t, r).is_some()),
+            summary_on_child: summary
+                .is_some_and(|(_, r)| matches!(r.child, Some(SummaryChild::Linked { .. }))),
             sel_sleeping: selected.is_some_and(|s| matches!(s.state, SessionState::Sleeping)),
             sel_dead: selected.is_some_and(|s| !s.state.is_live()),
             sel_shell: selected.is_some_and(|s| s.kind == SessionKind::Bash && s.state.has_pane()),
@@ -19650,6 +19665,7 @@ impl App {
                         })
                     })
                     .unwrap_or((0, false));
+                ed.opened_rev = Some(rev);
                 self.remember_note(id, rev, Some(crate::peek::sanitize(&body)));
                 self.status = if first { "saved as the description" } else { "saved" }.into();
                 Ok(Some(id))
@@ -19845,10 +19861,14 @@ impl App {
     fn note_editor(&mut self, ticket: ulid::Ulid, note: Option<ulid::Ulid>) -> Option<Editor> {
         let t = self.board.ticket(ticket)?;
         let title = EditBuffer::from_text(t.title.clone(), mesimon_core::board::TITLE_MAX_BYTES);
-        let opened_rev = note.and_then(|id| t.note(id)).map(|n| n.rev);
+        let mut opened_rev = note.and_then(|id| t.note(id)).map(|n| n.rev);
         let body = match note {
             Some(id) => match self.req(Command::ReadNote { ticket, note: id }) {
-                Response::Note { text, .. } => {
+                Response::Note { text, meta } => {
+                    if self.subtasks == mesimon_core::summary::Subtasks::On {
+                        opened_rev = Some(meta.rev);
+                        self.remember_note(id, meta.rev, Some(crate::peek::sanitize(&text)));
+                    }
                     TextArea::from_text(&text, mesimon_core::board::NOTE_MAX_BYTES)
                 }
                 Response::Err { message } => {
@@ -24792,6 +24812,10 @@ pub(crate) mod test_support {
 
         pub(crate) fn for_test(board: Board, theme: Theme) -> App {
             Self::for_test_logged(board, theme, false).0
+        }
+
+        pub(crate) fn enable_subtasks(&mut self) {
+            self.subtasks = mesimon_core::summary::Subtasks::On;
         }
 
         /// `for_test` with note bodies the fake daemon serves and takes

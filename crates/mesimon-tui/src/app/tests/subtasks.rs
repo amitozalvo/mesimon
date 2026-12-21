@@ -315,3 +315,55 @@ fn reconnect_drops_inflight_answers_even_if_both_daemons_have_the_same_token() {
     assert!(app.key_cache.is_empty());
     assert_eq!(first(&app).child, Some(SummaryChild::Pending));
 }
+
+#[test]
+fn manual_tick_in_a_mixed_story_keeps_the_child_and_pulses_before_the_snapshot() {
+    let (mut app, sent) =
+        app_with_notes_state(None, &[(90, "## Summary\n- [ ] T-3\n- [ ] Approve T-3")]);
+    app.subtasks = Subtasks::On;
+    app.poll_summaries();
+    app.open_summary();
+    app.summary_pulses.clear();
+    sent.borrow_mut().clear();
+    press(&mut app, ' ');
+    app.summary_tick().unwrap();
+    assert!(sent.borrow().is_empty(), "automatic tick must not even read the note");
+    press(&mut app, 'j');
+    let hold = slow(&mut app);
+    press(&mut app, ' ');
+    let writes: Vec<_> =
+        sent.borrow().iter().filter(|s| s.contains("WriteNote")).cloned().collect();
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].contains("- [ ] T-3\\n- [x] Approve T-3"), "{writes:?}");
+    assert_eq!(app.ticket_summary(Ulid(1)).unwrap().count.done, 2);
+    assert!(!app.poll_summaries());
+    assert_eq!(app.summary_pulses[&Ulid(1)].from.unwrap().done, 1);
+    release(&hold);
+    app.poll_snapshot().unwrap();
+    assert_eq!(app.ticket_summary(Ulid(1)).unwrap().count.done, 2);
+}
+
+#[test]
+fn a_manual_row_rewritten_as_a_child_before_space_cannot_be_ticked() {
+    let (mut app, sent) = app_with_notes_state(None, &[(90, "## Summary\n- [ ] T-2")]);
+    app.subtasks = Subtasks::On;
+    app.remember_note(Ulid(90), 1, Some("## Summary\n- [ ] check T-2".into()));
+    app.open_summary();
+    assert!(app.ctx().summary_on_task);
+    press(&mut app, ' ');
+    assert!(sent.borrow().iter().any(|s| s.contains("ReadNote")));
+    assert!(!sent.borrow().iter().any(|s| s.contains("WriteNote")));
+}
+
+#[test]
+fn asking_about_a_child_quotes_only_its_key() {
+    let (mut app, _) =
+        app_with_notes_state(Some(SessionState::Running), &[(90, "## Summary\n- [ ] T-2")]);
+    app.enable_subtasks();
+    app.poll_summaries();
+    app.open_summary();
+    press(&mut app, 'a');
+    assert!(
+        matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "about \"T-2\": ")
+    );
+}

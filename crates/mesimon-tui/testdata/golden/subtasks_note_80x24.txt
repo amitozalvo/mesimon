@@ -1,0 +1,24 @@
+ NOTE   mesimon › kanban-tui
+
+  TODO  2
+▋ Decay treatments                           ↗ claude            1/3        >1y
+▋ [ ] T-2  Prepare launch  1/1
+▋ Prepare launch                               claude            1/1        >1y
+     ╭─ DESCRIPTION ────────────────────┴─────────────────────────────────╮
+  IN │  edited by you >1y ago                                             │
+▋ Fix│                                                                    │ >1y
+▋ Ado│  Summary                                                           │ >1y
+     │  [ ] T-2 Prepare launch 1/1                                        │
+  REV│  [✓] T-7 Doctor T-4 **plain** https://example.org/long-path with   │
+▋ Gra│      a long title to wrap on a narrow screen archived              │ >1y
+▋ Fla│  [ ] Approve T-2                                                   │ >1y
+     │                                                                    │
+  DON│                                                                    │
+     │                                                                    │
+     │                                                                    │
+     │                                                                    │
+     │                                                                    │
+     │                                                                    │
+     ╰────────────────────────────────── enter edit ∙ ^n link ∙ w unwrap ─╯
+
+ enter edit ∙ ^n link ∙ w unwrap ∙ esc close                             ? keys

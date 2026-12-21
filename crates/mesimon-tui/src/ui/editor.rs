@@ -908,6 +908,12 @@ fn reader_lines(
     }
     let unwrapped = app.reader_unwrapped;
     let key = crate::app::reader_key(ed);
+    let (layout, children) = match (&ed.purpose, ed.opened_rev) {
+        (EditorPurpose::Note { note: Some(id), .. }, Some(rev)) if !ed.dirty() => {
+            app.note_subtasks(*id, rev)
+        }
+        _ => Default::default(),
+    };
     let selected = app.reader_cursor_source(ed);
     // Unwrapped, as wide as the longest source line plus room for the
     // indents a list or a quote adds, never narrower than the window; the
@@ -930,7 +936,7 @@ fn reader_lines(
     let (rows, widest, keys) = {
         let mut slot = r.rows.borrow_mut();
         let fresh = slot.as_ref().is_some_and(|c| {
-            c.key == key
+            c.key == key ^ layout
                 && c.width == lay
                 && c.unwrapped == unwrapped
                 && c.flavor == theme.flavor
@@ -941,12 +947,19 @@ fn reader_lines(
             // A note's words are a person's or an agent's: scrubbed as the
             // ticket page's preview scrubs them before they are drawn.
             let text = crate::peek::sanitize(ed.body.as_str());
-            let rows =
-                crate::rich::render_all_on(&text, lay, theme, surface, newline, selected.as_ref());
+            let rows = crate::rich::render_note(
+                &text,
+                children,
+                lay,
+                theme,
+                surface,
+                newline,
+                selected.as_ref(),
+            );
             let keys = std::rc::Rc::new(crate::rich::take_marked());
             let widest = rows.iter().map(|l| super::spans_width(&l.spans)).max().unwrap_or(0);
             *slot = Some(crate::app::ReaderRows {
-                key,
+                key: key ^ layout,
                 width: lay,
                 unwrapped,
                 flavor: theme.flavor,

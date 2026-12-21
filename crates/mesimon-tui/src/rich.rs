@@ -130,11 +130,11 @@ pub(crate) fn render_on(
     surface: Surface,
     newline: Newline,
 ) -> Vec<Line<'static>> {
-    render_with(src, width, max_lines, theme, surface, newline, None)
+    render_with((src, &[]), width, max_lines, theme, surface, newline, None)
 }
 
 fn render_with(
-    src: &str,
+    (src, rows): (&str, &[crate::app::SummaryRow]),
     width: usize,
     max_lines: usize,
     theme: &Theme,
@@ -152,7 +152,7 @@ fn render_with(
     let paint = Paint::of(theme, surface);
     let mut out =
         Out { lines: Vec::new(), max: max_lines, width, theme, paint, cut: false, selected };
-    out.blocks(blocks(src, newline, selected));
+    out.blocks(blocks(src, newline, selected, rows));
     if !outer {
         stop_marking();
     }
@@ -319,7 +319,7 @@ pub(crate) fn render_wake(
                     cut: false,
                     selected,
                 };
-                inner.blocks(blocks(quote, Newline::Space, selected));
+                inner.blocks(blocks(quote, Newline::Space, selected, &[]));
                 while inner.lines.last().is_some_and(is_blank) {
                     inner.lines.pop();
                 }
@@ -367,20 +367,21 @@ pub(crate) fn render_all_with_link(
     newline: Newline,
     selected: &mesimon_core::links::Found,
 ) -> Vec<Line<'static>> {
-    render_with(src, width, usize::MAX, theme, Surface::Ground, newline, Some(selected))
+    render_with((src, &[]), width, usize::MAX, theme, Surface::Ground, newline, Some(selected))
 }
 
 /// `render_all` or `render_all_with_link` on a chosen surface: the note
 /// reader's dialog stands on the card's elevated surface (T-1152).
-pub(crate) fn render_all_on(
+pub(crate) fn render_note(
     src: &str,
+    rows: &[crate::app::SummaryRow],
     width: usize,
     theme: &Theme,
     surface: Surface,
     newline: Newline,
     selected: Option<&mesimon_core::links::Found>,
 ) -> Vec<Line<'static>> {
-    render_with(src, width, usize::MAX, theme, surface, newline, selected)
+    render_with((src, rows), width, usize::MAX, theme, surface, newline, selected)
 }
 
 /// End `lines` in the `~` cut marker — the same mark `render` leaves when it
@@ -404,7 +405,7 @@ pub(crate) fn mark_cut(lines: &mut [Line<'static>], width: usize, theme: &Theme)
 /// card it is the board's mark for the person's own words (`> {prompt}`).
 /// One line per block, so `peek::wrap` reads each as a word break.
 pub(crate) fn plain(src: &str) -> String {
-    plain_of(&blocks(src, Newline::Space, None))
+    plain_of(&blocks(src, Newline::Space, None, &[]))
 }
 
 /// One line's words with its inline markdown taken off — `plain` for a
@@ -474,6 +475,7 @@ fn plain_blocks(bs: &[Block], out: &mut String) {
 /// theme decides last.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 struct Emph {
+    generated: bool,
     strong: bool,
     em: bool,
     code: bool,
@@ -527,6 +529,7 @@ const MARK_PLACES: u32 = 1 << 17;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum MarkedLink {
+    Subtask(String, ulid::Ulid),
     Ticket(String),
     Forge { reference: mesimon_core::links::ForgeRef, scope_key: Option<String> },
     PrUrl(String),
@@ -554,7 +557,10 @@ fn mark_link(found: &mesimon_core::links::Found) -> Option<u32> {
     if !MARKING.with(std::cell::Cell::get) {
         return None;
     }
-    let link = MarkedLink::from_found(found)?;
+    mark_target(MarkedLink::from_found(found)?)
+}
+
+fn mark_target(link: MarkedLink) -> Option<u32> {
     MARKED.with(|m| {
         let mut m = m.borrow_mut();
         let n = m.len() as u32;
@@ -692,17 +698,24 @@ enum Align {
 /// What is still being accumulated when the next line arrives. A quote
 /// keeps its lines as written (one `>` off, trailing spaces kept — they may
 /// be a hard break) for the parse it gets of its own.
-enum Pending {
+enum Pending<'a> {
     None,
     Para(Vec<String>),
     Quote(Vec<String>),
-    Item { marker: Option<String>, indent: usize, task: Option<bool>, lines: Vec<String> },
+    Item {
+        marker: Option<String>,
+        indent: usize,
+        task: Option<bool>,
+        lines: Vec<String>,
+        child: Option<&'a crate::app::SummaryChild>,
+    },
 }
 
 fn blocks(
     src: &str,
     newline: Newline,
     selected: Option<&mesimon_core::links::Found>,
+    summary: &[crate::app::SummaryRow],
 ) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut pending = Pending::None;
@@ -781,7 +794,12 @@ fn blocks(
             out.push(Block::Raw { text: body.to_string() });
             continue;
         }
-        if let Some((marker, text)) = list_marker(body) {
+        let row = summary
+            .binary_search_by_key(&(at - 1), |r| r.line)
+            .ok()
+            .map(|i| &summary[i])
+            .filter(|r| r.child.is_some());
+        if let Some((marker, text)) = list_marker(body, row.is_some()) {
             flush(&mut pending, &mut out, newline, selected);
             // Two source spaces per level, capped: a deep tree would spend
             // the whole column on indent.
@@ -790,7 +808,8 @@ fn blocks(
             pending = Pending::Item {
                 marker,
                 indent: depth * 2,
-                task,
+                task: row.map(|r| r.done).or(task),
+                child: row.and_then(|r| r.child.as_ref()),
                 lines: vec![line_text(raw, text)],
             };
             continue;
@@ -828,7 +847,7 @@ fn blocks(
 }
 
 fn flush(
-    pending: &mut Pending,
+    pending: &mut Pending<'_>,
     out: &mut Vec<Block>,
     newline: Newline,
     selected: Option<&mesimon_core::links::Found>,
@@ -845,10 +864,34 @@ fn flush(
             if let Some(kind) = lines.first().and_then(|l| alert(l)) {
                 lines[0] = format!("**{kind}**\\");
             }
-            out.push(Block::Quote { blocks: blocks(&lines.join("\n"), newline, selected) })
+            out.push(Block::Quote { blocks: blocks(&lines.join("\n"), newline, selected, &[]) })
         }
-        Pending::Item { marker, indent, task, lines } => {
-            let mut runs = inline(&joined(&lines, newline), selected);
+        Pending::Item { marker, indent, task, lines, child } => {
+            let mut runs = if let Some(child) = child {
+                // The key alone is a target. The title is a literal run, never Markdown.
+                let key = lines[0].trim();
+                let target = mesimon_core::links::Found::Ticket(key.into());
+                let mut emph = Emph::default();
+                if let crate::app::SummaryChild::Linked { id, .. } = child {
+                    emph.occ = fresh_occ();
+                    emph.selected = selected == Some(&target);
+                    if !emph.selected {
+                        emph.ticket = mark_target(MarkedLink::Subtask(key.into(), *id));
+                    }
+                }
+                let mut runs = vec![
+                    Run { text: key.into(), emph },
+                    Run {
+                        text: format!(" {}", child.caption(usize::MAX)),
+                        emph: Emph { generated: true, ..Default::default() },
+                    },
+                ];
+                let rest = joined(&lines, newline);
+                runs.extend(inline(&rest[lines[0].trim_end().len()..], selected));
+                runs
+            } else {
+                inline(&joined(&lines, newline), selected)
+            };
             if task == Some(true) {
                 // A ticked item is read last: the de-emphasis token, like
                 // struck text, so what is left to do is what stands out.
@@ -984,7 +1027,7 @@ fn quote_line(body: &str) -> Option<&str> {
 }
 
 /// `- x`, `* x`, `+ x`, `1. x`, `2) x` → (marker as rendered, the text).
-fn list_marker(body: &str) -> Option<(Option<String>, &str)> {
+fn list_marker(body: &str, child: bool) -> Option<(Option<String>, &str)> {
     for m in ['-', '*', '+'] {
         if let Some(rest) = body.strip_prefix(m) {
             if let Some(text) = rest.strip_prefix(' ') {
@@ -993,7 +1036,7 @@ fn list_marker(body: &str) -> Option<(Option<String>, &str)> {
         }
     }
     let digits = body.chars().take_while(char::is_ascii_digit).count();
-    if (1..=3).contains(&digits) {
+    if (1..=if child { 9 } else { 3 }).contains(&digits) {
         let rest = &body[digits..];
         for sep in ['.', ')'] {
             if let Some(text) = rest.strip_prefix(sep).and_then(|r| r.strip_prefix(' ')) {
@@ -1516,7 +1559,9 @@ pub(crate) const PICK_MARK: ratatui::style::Color = ratatui::style::Color::Rgb(1
 
 /// `style` with a run's link mark: the pick's, else its ticket place's.
 fn marked(style: Style, e: Emph) -> Style {
-    if e.selected {
+    if e.generated {
+        style.underline_color(GENERATED)
+    } else if e.selected {
         picked_at(style, e.occ)
     } else if let Some(n) = e.ticket {
         ticket_marked(style, n)
@@ -1620,6 +1665,9 @@ const EIGHTH_BLOCK_SLOT: &str = "一\u{fe00}";
 const QUARTER_BLOCK_SLOT: &str = "二\u{fe00}";
 const BLOCK_WIDTH: NonZeroU16 = NonZeroU16::new(2).unwrap();
 
+/// Display-only cells. Removed after mouse selection and before the terminal diff.
+pub(crate) const GENERATED: ratatui::style::Color = ratatui::style::Color::Rgb(1, 2, 6);
+
 /// The literal symbol in a reserved slot, scoping the exception to layout.
 pub(crate) fn block_symbol(slot: &str) -> Option<&'static str> {
     match slot {
@@ -1637,6 +1685,9 @@ pub(crate) fn finish_block_refs(buf: &mut Buffer) {
     }
     for row in buf.content.chunks_exact_mut(width) {
         for x in 0..row.len() {
+            if row[x].underline_color == GENERATED {
+                row[x].underline_color = ratatui::style::Color::Reset;
+            }
             let Some(symbol) = block_symbol(row[x].symbol()) else { continue };
             if row.get(x + 1).is_some_and(|next| next.symbol() == " ") {
                 row[x].set_symbol(symbol).set_diff_option(CellDiffOption::ForcedWidth(BLOCK_WIDTH));

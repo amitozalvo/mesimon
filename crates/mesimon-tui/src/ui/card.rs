@@ -1709,11 +1709,17 @@ pub(super) fn render(
                     })
                 })
                 .or_else(|| wt.and_then(|w| w.detail.as_deref()).map(|w| (flat(w), dim)));
-            if let Some((words, style)) = words {
-                let words = truncate(&words, t_cells.saturating_sub(glyph_cells + brief_room));
+            let room = t_cells.saturating_sub(glyph_cells + brief_room);
+            let detail =
+                words.map(|(w, ink)| vec![Span::styled(truncate(&w, room), ink)]).or_else(|| {
+                    let s = summary.filter(|_| selected)?;
+                    let r = s.rows.iter().filter(|r| r.child.is_some()).min_by_key(|r| r.done)?;
+                    child_row(s, r, tier, room, if r.done { faint } else { dim })
+                });
+            if let Some(detail) = detail {
                 let mut row = bar_spans();
                 row.push(Span::raw(" ".repeat(1 + glyph_cells)));
-                row.push(Span::styled(words, style));
+                row.extend(detail);
                 let used = super::spans_width(&row);
                 row.push(Span::raw(
                     " ".repeat((ctx.width as usize).saturating_sub(used + brief_w + 1)),
@@ -1932,6 +1938,11 @@ pub(super) fn render(
         if let Some(s) = summary.filter(|_| rows_shown) {
             let (shown, fold) = s.card_rows(SUMMARY_ROWS);
             for r in shown {
+                if let Some(row) = child_row(s, r, tier, t_cells, if r.done { faint } else { dim })
+                {
+                    push(row);
+                    continue;
+                }
                 let words =
                     mesimon_core::text::scrub_cells(&crate::rich::plain_inline(&r.text), false);
                 let row = format!("{} {words}", box_mark(tier, Some(r.done)));
@@ -2107,6 +2118,40 @@ pub(super) fn render(
 /// How many rows the open card gives the summary's boxes, the fold row
 /// included (T-696, T-829).
 const SUMMARY_ROWS: usize = 3;
+
+/// Only the original key can be copied or pointed at. Reserve the archive
+/// label before clipping a long title on a card, in the table or in Ctrl-J.
+pub(super) fn child_row(
+    summary: &crate::app::TicketSummary,
+    row: &crate::app::SummaryRow,
+    tier: Tier,
+    width: usize,
+    ink: Style,
+) -> Option<Vec<Span<'static>>> {
+    let child = row.child.as_ref()?;
+    let mark = format!("{} ", box_mark(tier, Some(row.done)));
+    let reserve = if matches!(child, crate::app::SummaryChild::Linked { archived: true, .. }) {
+        " archived".len()
+    } else {
+        0
+    };
+    let key = truncate(&row.text, width.saturating_sub(mark.width() + reserve));
+    let room = width.saturating_sub(mark.width() + key.width());
+    let key_ink = summary
+        .linked_keys()
+        .position(|(k, _)| k == key)
+        .map_or(ink, |i| crate::rich::ticket_marked(ink, i as u32));
+    let mut spans = vec![Span::styled(mark, ink), Span::styled(key, key_ink)];
+    let gap = if room < 10 { 1 } else { 2 };
+    if room > gap {
+        let caption = truncate(&child.caption(room - gap), room - gap);
+        spans.push(Span::styled(
+            format!("{}{caption}", " ".repeat(gap)),
+            ink.underline_color(crate::rich::GENERATED),
+        ));
+    }
+    Some(spans)
+}
 
 /// How many rows of the agent's reply an open card shows (T-829: two, the
 /// author's pick).

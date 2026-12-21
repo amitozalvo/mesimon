@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   6 tickets
+
+  TODO  2
+▋ Decay treatments                           ↗ claude            1/3        >1y
+▋ [ ] T-2  Prepare launch  1/1
+▋ Prepare launch                               claude            1/1        >1y
+       ╭─ SUMMARY ∙ T-1 ∙ 3 ────────────┴───────────────────────────────╮
+  IN PR│ [ ] T-2  Prepare launch  1/1                                   │
+▋ Fix O│ [✓] T-7  Doctor T-4 **plain** https://example.org/lo~  archived│   >1y
+▋ Adopt│ [ ] Approve T-2                                                │   >1y
+       ╰─── automatic archived  jk select ∙ enter ticket ∙ a ask agent ─╯
+  REVIEW  2
+▋ Grapheme truncation                          claude                       >1y
+▋ Flaky e2e on runner                          claude                       >1y
+
+  DONE  0
+
+
+
+
+
+
+ [✓] T-7
+ SUMMARY  jk select ∙ enter ticket ∙ a ask agent ∙ c copy ∙ esc close    ? keys

@@ -1,0 +1,30 @@
+ BOARD   mesimon › kanban-tui   6 tickets
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    0
+
+   Decay treatments       >1y    Fix OSC-11 detection   >1y    Grapheme truncation    >1y
+   [ ] T-2  Prepare lau~  1/1
+   [ ] Approve T-2               Adopt drawer import    >1y    Flaky e2e on runner    >1y
+   [✓] T-7  Doctor~  archived
+                       ↗  T-1
+
+   Prepare launch         >1y
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ T-1 Decay treatments ∙ created >1y ago
+ enter ticket ∙ alt+enter start + ask agent ∙ ^k ↗ links ∙ ^j summary ∙ HJKL move card                esc menu ∙ ? keys

@@ -30,6 +30,7 @@ mod rail_shin;
 mod screen_ground;
 #[path = "tests/stacked.rs"]
 mod stacked;
+mod subtasks;
 #[path = "tests/terminal_comparison.rs"]
 mod terminal_comparison;
 #[path = "tests/tip.rs"]

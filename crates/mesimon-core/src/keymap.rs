@@ -1650,6 +1650,8 @@ pub struct Ctx {
     /// list — a URL first, else a ticket key, a file, a picture — so Enter
     /// opens that rather than the note's line.
     pub summary_on_link: bool,
+    /// Enter follows a resolved automatic checklist row.
+    pub summary_on_child: bool,
     // ---- ticket screen ----
     /// The rail has a selected session.
     pub sel_session: bool,
@@ -9058,7 +9060,15 @@ static SUMMARY: &[Binding] = &[
         keys: &[Key::Enter],
         verb: Verb::Act,
         show: "enter",
-        hint: |c| if c.summary_on_link { "link" } else { "note" },
+        hint: |c| {
+            if c.summary_on_child {
+                "ticket"
+            } else if c.summary_on_link {
+                "link"
+            } else {
+                "note"
+            }
+        },
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,

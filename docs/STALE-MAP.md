@@ -68934,3 +68934,24 @@ board. On exit, discard only rows supplied by an archive with an older
 or unknown generation. Refresh PR links and settle the key cache so
 the next poll asks for the missing children. A matching generation
 keeps the tick and PR link without another lookup.
+
+## Story checklists, slice 4 desktop views (T-2017, 2026-12-21)
+
+The open card and Ctrl-J show the child key, title, effective tick and
+archive label. The table keeps its bar and count. Its selected row can
+show a child in the single preview line when that line is free. The note
+preview and reader wrap the title as literal text. Only the key gets a
+link. A display mark keeps generated text out of drag-copy and mouse
+hints and is stripped before the terminal diff.
+
+A note revision alone cannot identify its rendered layout. The child
+title, state or direct checklist count can change without a note edit.
+Include those facts in the layout key and keep the pager on the note.
+Only complete cached checklists supply nested counts. Never follow the
+children recursively.
+
+Space checks the selected row and the freshly read line. A successful
+manual tick in a mixed note can put the cache one revision ahead of the
+board. Requiring equality there erased the existing automatic marks
+from the pulse calculation. The mixed rows now survive that interval.
+The eight new frames enable the feature in tests. Production stays off.

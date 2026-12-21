@@ -1656,7 +1656,19 @@ fn draw_preview(
                 // conversation is: the pane's marks stand out to its left.
                 let width = (area.width as usize).saturating_sub(3);
                 let key = note_key(meta);
-                let rows = rendered(app, key, width, || text, Newline::of_note(meta));
+                let (layout, children) = app.note_subtasks(meta.id, meta.rev);
+                let render = |src: &str| {
+                    crate::rich::render_note(
+                        src,
+                        children,
+                        width,
+                        &app.theme,
+                        crate::rich::Surface::Ground,
+                        Newline::of_note(meta),
+                        None,
+                    )
+                };
+                let rows = rendered_custom(app, key ^ layout, width, None, |_| render(text));
                 // Enter in the summary dialog (T-696) asked for one of this
                 // note's lines: the rows above it are what the text before
                 // the line renders to at this width, so that is the window's
@@ -1664,13 +1676,7 @@ fn draw_preview(
                 if let Some((note, line)) = app.summary_jump.get() {
                     if note == meta.id {
                         let at = text.split_inclusive('\n').take(line).map(str::len).sum::<usize>();
-                        let above = crate::rich::render_all(
-                            &text[..at],
-                            width,
-                            &app.theme,
-                            Newline::of_note(meta),
-                        )
-                        .len();
+                        let above = render(&text[..at]).len();
                         app.preview.request.set(Some((key, above)));
                         app.summary_jump.set(None);
                     }
