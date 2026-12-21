@@ -119,6 +119,8 @@ fn check_dismissed_ask(native: bool) {
     open_ticket(&mut app);
     key(&mut app, KeyCode::Down);
     assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == stopped));
+    // Dismissing a corpse takes two presses (T-2015).
+    key(&mut app, KeyCode::Char('x'));
     key(&mut app, KeyCode::Char('x'));
     assert!(sent.borrow().contains(&format!("{:?}", Command::KillSession { id: stopped })));
     // The fake logs the dismissal; supply the daemon's resulting session record.

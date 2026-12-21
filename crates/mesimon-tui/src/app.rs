@@ -2804,6 +2804,11 @@ pub struct App {
     /// Two presses because adoption grows a session record that the archive
     /// gate and the workspace lock will then count.
     adopt_armed: Option<ulid::Ulid>,
+    /// `x` on a corpse's rail row armed its dismissal (T-2015): the next
+    /// `x` on the same row dismisses, any other key stands down. Two
+    /// presses, as archive and delete take, because a dismissed corpse no
+    /// longer resumes.
+    dismiss_armed: Option<uuid::Uuid>,
     shell_close_armed: Option<(uuid::Uuid, uuid::Uuid)>,
     /// The m flow's last delivery to the agent (rebase request or merged
     /// notice) — what keeps the identity line from offering the same ask
@@ -3641,6 +3646,7 @@ impl App {
             collect: Default::default(),
             merge_dialog: None,
             adopt_armed: None,
+            dismiss_armed: None,
             shell_close_armed: None,
             merge_sent: None,
             train_pushed_at: None,
@@ -12388,6 +12394,8 @@ impl App {
                 .is_some_and(|(t, r)| self.summary_link(t, &r.text).is_some()),
             sel_sleeping: selected.is_some_and(|s| matches!(s.state, SessionState::Sleeping)),
             sel_dead: selected.is_some_and(|s| !s.state.is_live()),
+            dismiss_armed: selected
+                .is_some_and(|s| !s.state.is_live() && self.dismiss_armed == Some(s.id)),
             shell_close_armed: self.shell_close_armed.is_some(),
             sel_shell: selected.is_some_and(|s| s.kind == SessionKind::Bash && s.state.has_pane()),
             has_worktree: wt.is_some_and(|w| !w.branch.is_empty()),
@@ -13191,6 +13199,11 @@ impl App {
         // A terminal adoption is confirmed by the next Enter (T-366).
         if !matches!(key, Key::Enter) {
             self.adopt_armed = None;
+        }
+        // A corpse's dismissal is confirmed by the next `x` (T-2015); any
+        // other key keeps the row, and says so, as a cancelled chord does.
+        if key != Key::Char('x') && self.dismiss_armed.take().is_some() {
+            self.status = "dismiss cancelled".into();
         }
         let Some(verb) = keymap::resolve(scope, key, &ctx) else {
             // Unbound here, or bound but unavailable. Inside a chord tail that
@@ -17673,6 +17686,16 @@ impl App {
             // sessions sleep", which is true and useless.
             let ticket = self.board.sessions.iter().find(|s| s.id == sid).map(|s| s.ticket);
             if ctx.sel_dead {
+                // Two presses (T-2015), as archive (`a a`) and delete
+                // (`d d`) take: a dismissed corpse no longer resumes, so the
+                // first `x` only arms and the second, on the same row,
+                // dismisses.
+                if self.dismiss_armed != Some(sid) {
+                    self.dismiss_armed = Some(sid);
+                    self.status = "x again dismisses ∙ it will no longer resume".into();
+                    return Ok(());
+                }
+                self.dismiss_armed = None;
                 let resp = self.req(Command::KillSession { id: sid });
                 match resp {
                     // NOT "still in the drawer": the drawer is a transcript
@@ -30070,8 +30093,10 @@ mod tests {
             assert!(!sent_contains(&sent, "SpawnSession"));
         }
 
+        // Dismissing takes `x x` (T-2015).
         let (mut app, sent, _) = app_with_claude(crashed, false);
         app.open_page(ticket);
+        press(&mut app, 'x');
         press(&mut app, 'x');
         app.refresh().unwrap();
         assert!(matches!(app.rail_row(), Some(RailRow::NewAgent)));
@@ -37372,6 +37397,63 @@ mod tests {
             assert!(app.pending_attach.is_some());
             assert_eq!(app.screen, Screen::Board);
         }
+    }
+
+    /// One `x` on a crashed agent's rail row only arms its dismissal
+    /// (T-2015): a dismissed corpse no longer resumes, so a slip must leave
+    /// the row resumable. Any other key stands the arm down, and moving off
+    /// the row and back needs two presses again.
+    #[test]
+    fn one_x_on_a_crashed_agent_keeps_it_resumable() {
+        let ticket = ulid::Ulid(1);
+        let (mut app, sent, sid) =
+            app_with_claude(SessionState::Exited { reason: ExitReason::Crashed }, false);
+        app.open_page(ticket);
+        assert_eq!(app.selected_session(), Some(sid));
+        assert_eq!(keymap::hint_for(Scope::Ticket, Verb::Sleep, &app.ctx()), Some(("x", "dismiss")));
+
+        press(&mut app, 'x');
+        assert!(!sent_contains(&sent, "KillSession"), "{:?}", sent.borrow());
+        assert!(app.status.starts_with("x again dismisses"), "{}", app.status);
+        assert_eq!(
+            keymap::hint_for(Scope::Ticket, Verb::Sleep, &app.ctx()),
+            Some(("x", "again dismisses"))
+        );
+        assert_eq!(app.board.rail_corpse(ticket).map(|s| s.id), Some(sid));
+
+        // A stray key keeps the row, and the next `x` arms afresh.
+        app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
+        assert!(!app.ctx().dismiss_armed);
+        press(&mut app, 'x');
+        assert!(!sent_contains(&sent, "KillSession"), "{:?}", sent.borrow());
+
+        // Enter after the slip resumes the conversation.
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(!sent_contains(&sent, "KillSession"), "{:?}", sent.borrow());
+        assert!(sent_contains(&sent, "ResumeSession"), "{:?}", sent.borrow());
+    }
+
+    /// `x x` on a crashed agent's row is the deliberate dismissal (T-2015):
+    /// the record is dismissed and the rail offers the agent start row.
+    #[test]
+    fn x_twice_on_a_crashed_agent_dismisses_it() {
+        let ticket = ulid::Ulid(1);
+        let (mut app, sent, sid) =
+            app_with_claude(SessionState::Exited { reason: ExitReason::Crashed }, false);
+        app.open_page(ticket);
+        assert_eq!(app.selected_session(), Some(sid));
+        press(&mut app, 'x');
+        assert!(!sent_contains(&sent, "KillSession"), "the first press only arms");
+        press(&mut app, 'x');
+        assert!(
+            sent_contains(&sent, &format!("{:?}", Command::KillSession { id: sid })),
+            "{:?}",
+            sent.borrow()
+        );
+        assert_eq!(app.status, "dismissed ∙ the conversation is untouched");
+        assert!(app.board.rail_corpse(ticket).is_none());
+        app.refresh().unwrap();
+        assert!(app.rail_rows(ticket).iter().any(|r| matches!(r, RailRow::NewAgent)));
     }
 
     #[test]

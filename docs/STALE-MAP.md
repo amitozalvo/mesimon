@@ -68283,3 +68283,21 @@ before choosing the conversation row so the old note cannot flash back.
   bucketed bars, and the repeated-asks line on a card (`ui/board.rs`) keeps `~$N all time` beside
   a period's corner so the two figures on one card do not contradict each other.
 - **Checks:** `cargo ut` (including updated pump assertions, `narrow_board_header_keeps_attention_count_and_drops_overflowing_workflow`, and 16 reminted goldens), `git diff --check`.
+## `x x` dismisses a crashed agent's row; one `x` only arms (T-2015, 2026-12-21)
+
+After a macOS restart the person pressed `x` once on a crashed reviewer's rail
+row and lost it: `KillSession` on a dead record mints `Dismissed`, and a
+dismissed corpse no longer resumes. The ticket page's `x` on a corpse now takes
+two presses, as archive (`a a`) and delete (`d d`) do. The first arms it: the
+row's hint reads `x again dismisses`, and the status line adds that it will not
+resume afterwards. The second `x` on the same row dismisses. Any other key
+stands the arm down with `dismiss cancelled`, so Enter after a slip resumes as
+before. The arm is the TUI's `dismiss_armed` beside `adopt_armed`, plus
+`Ctx::dismiss_armed` for the hint. No wire command changed.
+
+Refuted: an undo like archive's. Restoring a `Dismissed` record to its earlier
+exit reason needs a new daemon command (core `command.rs`), and the brief kept
+that for a crown-reviewed plan. Archive and delete guard the press itself with
+the two-press chord, so this applies the same guard and nothing new. The phone
+has no session kill or dismiss op, so it has no equivalent one-tap loss. Hands
+keep T-1962's `X`.

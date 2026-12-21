@@ -1662,6 +1662,10 @@ pub struct Ctx {
     pub ticket_rail_rows: usize,
     pub sel_sleeping: bool,
     pub sel_dead: bool,
+    /// The first `x` on the selected corpse armed its dismissal (T-2015):
+    /// the next `x` dismisses, any other key keeps the row. A dismissed
+    /// corpse no longer resumes, so one slip must not cost a conversation.
+    pub dismiss_armed: bool,
     /// The selected rail session is a live shell (T-366): `x` closes it
     /// rather than parking it, and says so.
     pub sel_shell: bool,
@@ -4044,7 +4048,9 @@ static TICKET: &[Binding] = &[
         // the same row already reads "wake" and `c` under the rail "wake
         // claude", so a third spelling of one act was noise in the trailer.
         hint: |c| {
-            if c.sel_dead {
+            if c.sel_dead && c.dismiss_armed {
+                "again dismisses"
+            } else if c.sel_dead {
                 "dismiss"
             } else if c.sel_sleeping {
                 ""
