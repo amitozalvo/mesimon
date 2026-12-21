@@ -68035,3 +68035,17 @@ board by hand.
   is five columns: at 120 the board folds PRODUCTION to a spine, the column the clip ends on.
 - **The long Reddit take (`prs`) keeps its crown in IN PROGRESS and its TODO collapsed.**
   Its clip is not in the repository; it was not recorded again here.
+- **`pull-requests.gif` has the board's default peek (2026-12-21).** `record.sh` wrote
+  `"peek":"all"` for it, the `P` peek, so every card stood open with its tag chips and
+  summary: not how a pull-request board opens. Its prefs now carry `crown_offer` alone, and
+  the two Reddit takes keep `P`. The cursor starts on the ticket whose pipeline fails, the
+  one open card. Two things the frames then showed, both the stand-in forge's clock: with
+  3 s between the two deploys the card could pass STAGING in one read, and the older card
+  on staging was carried to production by the same deploy and landed above or below it by
+  chance, so `^h` listed the wrong pull request in one take of two. The deploys are 5 s
+  apart, the older card is in production before the take opens, and the tape waits for the
+  status line to name the card before `^h`. 27.6 s.
+- **Every take that opens a ticket page is 121 cells wide (2026-12-21).** At 120 the page
+  draws the small shin; `WIDE_PAGE_MIN_W` is 121. `demo`, `hands-on`, `agent`, `cost` and
+  `ticket-page` go from 120 to 121, and `needs-you` and `crown-page` from 126 to 121, the
+  smallest width that does it. The board-only takes stay at 120 (`pull-requests` at 136).

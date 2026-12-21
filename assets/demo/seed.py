@@ -189,9 +189,16 @@ PRS = {
 PR_URL = "https://github.com/demo/shortlink/pull/{}"
 # pull-requests.tape, the README's take of the same board in a third of the
 # time: Admin login's pipeline passes 3 s in, a teammate merges it 3 s
-# later, and it is on staging and in production 3 s and 6 s after that.
+# later, and it is on staging and in production 2 s and 7 s after that.
+# The five seconds between are more than two of the board's reads of the
+# forge: with three, a slow read took both deploys at once and the card
+# went past STAGING without stopping. "Export as CSV" is in production
+# before the take opens, 6 s after the forge is seeded: left on staging it is
+# carried by Admin login's production deploy, the two land in PRODUCTION
+# in one read, and which of them is on top differs from take to take.
 PRS_SHORT = {"Admin login": dict(run_s=5, merge_after=3,
-                                 deploy={"staging": 3, "production": 6})}
+                                 deploy={"staging": 2, "production": 7}),
+             "Export as CSV": dict(deploy={"staging": 2, "production": 120})}
 # The takes on that board, and on the stand-in forge.
 FORGE = {"prs", "pull-requests"}
 

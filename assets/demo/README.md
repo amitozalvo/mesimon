@@ -13,7 +13,7 @@ assets/demo/record.sh hands-on      # hands-on.gif, about 28 seconds
 assets/demo/record.sh crown         # crown.gif, about 13 seconds
 assets/demo/record.sh crown-page    # crown-page.gif, about 20 seconds
 assets/demo/record.sh cost          # cost.gif, about 16 seconds
-assets/demo/record.sh pull-requests # pull-requests.gif, about 27 seconds
+assets/demo/record.sh pull-requests # pull-requests.gif, about 28 seconds
 assets/demo/record.sh columns       # columns.gif, about 19 seconds
 assets/demo/record.sh tiers         # tiers.png, a still
 assets/demo/record.sh search        # search.gif, about 8 seconds
@@ -58,17 +58,18 @@ What each file does:
 - **`record.sh`** builds a throwaway sandbox under `/tmp`: its own `HOME`, and a small git repo
   copied from `project/`. It starts the release binary's daemon there, seeds the tape's board,
   runs the tape, then stops the daemon and removes everything, including the daemon's private
-  tmux. Its prefs turn the merge train off, so a finished branch waits for the take's `m`, and
-  for the demo, agent, hands-on and crown takes turn the `p` peek on, so the cursor's card shows what its
-  agent asked or did without opening the ticket page. The crown take's prefs also say the
+  tmux. Its prefs turn the merge train off, so a finished branch waits for the take's `m`.
+  The peek is the board's default, `p`: the cursor's card alone is open, with its tags and
+  what its agent asked or did, and every other card is closed. The crown take's prefs also say the
   starter playbook was declined (`crown_offer`): a first `^o` on a machine offers one, in a
   dialog the take would have to answer. It
   also sets one timing seam: the worktree flags refresh every 2 s instead of every
   10 s, so the merge offer appears soon after the agent finishes. The link opener is `true`,
   so a link a take opens reads `opening …` on the board and starts no browser. The two Reddit
   takes and `pull-requests` keep the merge train (the `reddit` take's ending is its merge; a
-  pull-request board merges on its forge) and run with the `P` peek on, so every card shows its
-  agent's latest words. What the stand-ins read (`DEMO_TAPE`, `DEMO_GO`, `DEMO_WAKES`,
+  pull-request board merges on its forge). The two Reddit takes alone run with the `P` peek
+  on, so every card shows its tags and its agent's latest words: a feed clip, not how a
+  board opens. What the stand-ins read (`DEMO_TAPE`, `DEMO_GO`, `DEMO_WAKES`,
   `DEMO_PACED`, a forge take's PATH, `MSMN_FORGE` and `MSMN_FORGE_RUN_S`) goes through the
   sandbox's `.profile`: a pane's environment is the login shell's, not the script's. For `prs`
   and `pull-requests` it also gives the repo a github.com remote, puts `forge.py` on PATH as
@@ -158,7 +159,8 @@ What each file does:
 - **`needs-you.tape`** is an ordinary ticket with no crown. Its agent raises a question and
   then a decision and ends its turn, so its card lights in REVIEW. `enter` opens its page; `k`
   reaches the decision and two Enters pick a choice; `k` again reaches the question and its
-  answer is typed; the agent works on. 126 cells wide, as every take on a ticket page is.
+  answer is typed; the agent works on. 121 cells wide, as every take that opens a ticket page is: from 121 the page has its
+  wider rail and the larger shin.
 - **`agent.tape`** is the agent's own terminal: `enter` on a working agent's card opens its
   ticket page, `enter` on its session steps into the agent's terminal, a line is typed to it,
   and `ctrl-]` steps back to the page. It waits on the shape of the
@@ -170,9 +172,13 @@ What each file does:
   and `tab` to days and weeks.
 - **`pull-requests.tape`** is the README's pull-request clip: `prs.tape`'s board and forge in
   half the time, with the crown in its CROWN column under TODO. It is 136 cells wide, not
-  120: five open columns need 136. A pipeline fails and the crown sends its worker
-  back, another card is merged and deployed to STAGING and PRODUCTION, and `^h` lists that
-  card's pull request.
+  120: five open columns need 136. One `l` before the take opens puts the cursor on the
+  ticket whose pipeline fails, so the one open card is the one that says so. A pipeline fails
+  and the crown sends its worker back, another card is merged and deployed to STAGING and
+  then PRODUCTION, and `^h` lists that card's pull request. Its forge clock (`PRS_SHORT`)
+  leaves five seconds between the two deploys, and has the card seeded on staging in
+  production before the take opens, so the followed card arrives last and on top; the tape
+  waits for the status line to name it before `^h`.
 - **`columns.tape`** adds a column and gives one a rule: `O` on REVIEW's heading adds QA after
   it and opens its settings, `enter` on IN PROGRESS's heading opens that column's settings,
   eleven `j` reach "Turn end or plan" and `enter` steps it from REVIEW to QA. The agent then
@@ -204,7 +210,7 @@ What each file does:
   corner counts the news and a bolt runs down to the shin. The crown asks that worker for a
   test, and a bolt runs out from the shin to the crown's newest row. `k` and two Enters answer
   the hand from NEEDS YOU, and `j` goes back to the session for the crown's reply. The other
-  worker stays out past the take's end. It is 126 cells wide, not 120: from 121 the page has
+  worker stays out past the take's end. It is 121 cells wide, not 120: from 121 the page has
   its wider rail and the larger shin.
 - **`reddit.tape`** is the first clip for a Reddit post (T-1125): you and the crown on one
   board, all of it on the board. Shift+Enter on a TODO card starts an agent with your words;

@@ -119,16 +119,18 @@ mkdir -p "$HOME/.local/state/mesimon" \
 # take's `m` does; the takes show the person merging. The Reddit clips
 # (reddit.tape, prs.tape) and the README's pull-request take keep the
 # train, since the first one's ending is the train's own merge and a
-# pull-request board merges on its forge, and show every card's latest
-# reply (the `P` peek), so a viewer can read what each agent is doing. The
-# demo, agent, hands-on and crown takes start on the board: the cursor card's reply
-# (the `p` peek) says there what its agent asked or did. Every take keeps
+# pull-request board merges on its forge. The two Reddit clips also show
+# every card's latest reply (the `P` peek), so a feed viewer can read what
+# each agent is doing. Every other take has the board's default, the `p`
+# peek: the cursor's card alone is open, with its tags and what its agent
+# asked or did, and the rest are closed. Every take keeps
 # the default Enter, which opens a card's ticket page. A take that crowns
 # a ticket with ^o says the starter playbook was declined (`crown_offer`):
 # the first crown on a machine is offered one, in a dialog that takes the
 # take's next keys.
 case $TAPE in
-    reddit | prs | pull-requests) echo '{"schema_version":1,"peek":"all","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    reddit | prs) echo '{"schema_version":1,"peek":"all","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    pull-requests) echo '{"schema_version":1,"crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
     demo | agent | hands-on) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
     crown) echo '{"schema_version":1,"merge_train":false,"peek":"cursor","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
     *) echo '{"schema_version":1,"merge_train":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;

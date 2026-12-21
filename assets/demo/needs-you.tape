@@ -10,9 +10,9 @@ Output needs-you.gif
 Set Shell "bash"
 Set FontFamily "JetBrains Mono,JetBrainsMono Nerd Font Mono,Menlo,monospace"
 Set FontSize 14
-# 126 x 30 cells: a ticket page of 121 columns or more has the wider rail
+# 121 x 30 cells: a ticket page of 121 columns or more has the wider rail
 # and the larger shin. The clips that stay on the board are 120 wide.
-Set Width 1188
+Set Width 1142
 Set Height 590
 Set Padding 12
 Set Framerate 24
