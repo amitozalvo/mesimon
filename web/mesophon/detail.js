@@ -421,9 +421,11 @@ function Composer({ store, ticket, entry, live, agentRow }) {
   // An empty field trades Send for Stop while a turn runs, on every layout
   // (T-1996: the phone's Stop left its bar). Stop is keyed by session:
   // guardPresses rejects a release on the replacement node, and a Stop just
-  // shown in Send's place waits until it has sat still.
+  // shown in Send's place waits until it has sat still. The field as shown
+  // decides: words in flight leave it empty while their backing draft is
+  // kept for a refusal to restore, and Stop is there meanwhile.
   const running = ["working", "starting"].includes(agent?.state);
-  const stops = running && !entry?.draft.trim() && store.keysReach(ticket);
+  const stops = running && !draft.trim() && store.keysReach(ticket);
   // A picture with the words (T-853): offered wherever the words can go,
   // to a host that keeps it with the ticket.
   const pictures = !!entry && !fieldOff && store.offersAskPictures;

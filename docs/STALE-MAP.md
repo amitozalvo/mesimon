@@ -67507,3 +67507,24 @@ first run. Web only: no cargo, no post-merge suite, no rig run.
   lifts 80 px (13 to 94 clear the band in that box). Reruns, named: the phone matrix on both
   engines, 84/84, and the decision flow at desktop on both engines, 2/2 (the walk runs there
   too). So 214/214. Walk frames: `walk-frames/T-1996/thin/`.
+
+### T-1996 Stop while words are in flight (delta cold read `HOLD`, 2026-12-21; the crown chose a narrow fix)
+
+- **What changed.** The empty-field Send-or-Stop test in `detail.js` read the backing
+  `entry.draft`, which a send in flight keeps for a refusal to restore while the field shows
+  empty (`maskedBy`: a held receipt, a photo still uploading). So during that window the only
+  control was a disabled Send, and a press on Stop's spot sent nothing. The test now reads the
+  displayed draft (`draft`, empty while masked); the backing draft is kept, so a refusal still
+  restores the words, under Send. Stop appears as the field clears, so its 500 ms stillness wait
+  starts at the send, not at the receipt.
+- **Refuted.** Hiding Stop until the receipt lands (the old behaviour) was the defect: on a slow
+  network it is a window with no way to stop the agent.
+- **Tests.** `ux.test.js` send-once `stop in flight receipt` and `stop in flight upload` (photo
+  upload held for 700 ms): a raw press 120 ms after Send sends no key (the press guard), one at
+  about 640 ms, still in flight, sends exactly one Escape, and a refusal brings the words back
+  with Send shown and Stop hidden. Both fail in all six cells against `2030b520`'s `detail.js`
+  (`keys.length > 0` times out) and pass with the fix. The `activity` flow's early press now
+  probes right after the send instead of waiting for Stop to show.
+- **Checks.** `node --test state.test.js assets.test.js` 487. `ux.test.js` flows activity,
+  send-once, terminal and hand-keys on Chromium and WebKit at phone, tablet and desktop: 20/20,
+  first run, no reruns.

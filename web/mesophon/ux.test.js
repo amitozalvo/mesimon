@@ -4435,6 +4435,49 @@ async function sendOnceFlow(browser, engine, size, viewport) {
     });
   }
 
+  // Words in flight leave the field empty, so Stop takes Send's place at
+  // once (T-1996), while the receipt or the photo's upload is still held: a
+  // press 120 ms after Send stops nothing (the press guard), a deliberate one
+  // stops the turn once, and a refusal brings the words back under Send.
+  for (const held of ["receipt", "upload"]) {
+    await check("stop in flight " + held, async ({ page, box, send, photo, release }) => {
+      await box.fill("Look at the flaky test");
+      if (held === "upload") {
+        await photo();
+        await page.evaluate(() => (fixture.holdUploads = true));
+      }
+      const r = await send.boundingBox();
+      const x = r.x + r.width / 2, y = r.y + r.height / 2;
+      const tap = () => size === "phone" ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+      await send.click();
+      const sent = Date.now();
+      await page.waitForTimeout(120);
+      await tap();
+      await page.waitForTimeout(80);
+      assert.equal(await page.evaluate(() => fixture.keys.length), 0, "a press 120 ms after Send stops nothing");
+      await page.waitForTimeout(Math.max(0, 640 - (Date.now() - sent)));
+      assert.equal(await box.inputValue(), "");
+      assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.heldUploads.length]),
+        held === "upload" ? [0, 1] : [1, 0], "still in flight");
+      await tap();
+      await until(page, () => fixture.keys.length > 0);
+      assert(Date.now() - sent < 1000, `Stop pressed while in flight: ${Date.now() - sent} ms`);
+      await page.waitForTimeout(150);
+      assert.deepEqual(await page.evaluate(() => fixture.keys.map(k => k.key)), ["escape"], "one Escape");
+      if (held === "upload") {
+        await page.waitForTimeout(Math.max(0, 700 - (Date.now() - sent)));
+        await page.evaluate(() => { fixture.holdUploads = false; fixture.heldUploads.shift()(); });
+        await until(page, () => fixture.prompts.length === 1);
+      }
+      assert(await send.isHidden(), "Stop, not Send, while in flight");
+      await release("rejected");
+      await until(page, () => document.querySelector("#prompt").value.includes("Look at the flaky test"));
+      assert(await send.isVisible(), "the refused words are back under Send");
+      assert(await page.locator("#stop").isHidden(), "no Stop beside the refused words");
+      assert.deepEqual(await page.evaluate(() => [fixture.prompts.length, fixture.keys.length]), [1, 1]);
+    });
+  }
+
   await check("keyboard drop", async ({ page, box, send }) => {
     await box.fill("Send once by keyboard");
     await box.press("Control+Enter");
@@ -6155,15 +6198,15 @@ async function activityFlow(browser, engineName, size, viewport) {
     assert(await page.locator("#stop").isHidden(), "words typed: no Stop");
     const at = await send.evaluate(centre);
     await send.click();
+    await page.mouse.click(at.x, at.y);
     await until(page, () => fixture.prompts.length === 1);
     assert.deepEqual(await page.evaluate(() => [fixture.prompts[0].text, fixture.prompts[0].queued]),
       ["Also check the narrow width", false], "Send steers");
-    await until(page, () => { const n = document.querySelector("#stop"); return !!n && !n.hidden && n.getClientRects().length > 0; });
-    const stopAt = await page.locator("#stop").evaluate(centre);
-    assert(Math.abs(stopAt.x - at.x) <= 1 && Math.abs(stopAt.y - at.y) <= 1, `Stop in Send's place: ${JSON.stringify([at, stopAt])}`);
-    await page.mouse.click(at.x, at.y);
     await page.waitForTimeout(150);
     assert.equal(await page.evaluate(() => fixture.keys.length), 0, "a press right after the send stops nothing");
+    assert(await page.locator("#stop").isVisible(), "the field empty: Stop");
+    const stopAt = await page.locator("#stop").evaluate(centre);
+    assert(Math.abs(stopAt.x - at.x) <= 1 && Math.abs(stopAt.y - at.y) <= 1, `Stop in Send's place: ${JSON.stringify([at, stopAt])}`);
     await page.waitForTimeout(510);
     await page.mouse.click(at.x, at.y);
     await until(page, () => fixture.keys.length === 1);
