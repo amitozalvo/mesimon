@@ -8245,7 +8245,7 @@ pub(in crate::server) mod tests {
             b.d.board.sessions[0].state = state;
             observe_notice(&mut b.d, at(600_001), None, Some(reason));
             observe_notice(&mut b.d, at(600_001), Some(at(600_001)), Some(reason));
-            assert_eq!(b.d.board.needs_you_count(now_ms()), 1);
+            assert_eq!(b.d.board.needs_you_count(), 1);
         }
         b.d.board.sessions[0].kind = SessionKind::Agy;
         b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
@@ -8263,7 +8263,7 @@ pub(in crate::server) mod tests {
         b.d.owed.clear();
         b.d.crown_wakes.remove(0);
         observe_notice(&mut b.d, at(600_004), None, None);
-        assert_eq!(b.d.board.needs_you_count(now_ms()), 1, "the permission alone still counts");
+        assert_eq!(b.d.board.needs_you_count(), 1, "the permission alone still counts");
         b.d.board.sessions.clear();
         observe_notice(&mut b.d, at(1_199_999), None, None);
         observe_notice(&mut b.d, at(1_200_000), None, Some(NoAgent));

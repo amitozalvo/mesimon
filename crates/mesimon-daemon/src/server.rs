@@ -25,7 +25,7 @@ use mesimon_core::command::{
     AgentMergeView, AgentNeedsYouView, AgentQuestionView, AgentRepoView, AgentStateView,
     AgentTagView, AgentTicketRow, AgentTicketView, AskRoad, AskWake, Command, CrownTouch, Deliver,
     DiffTarget, Envelope, Event, ExternalItem, GraceItem, MergeOutcome, Notice, Pending,
-    PendingAction, PromotionOutcome, Resources, Response, StartPrompt, TerminalItem, WorktreeItem,
+    PendingAction, PromotionOutcome, Resources, Response, StartPrompt, WorktreeItem,
     WorktreeRepoItem, PROMPT_WAITING, PROTOCOL_VERSION,
 };
 use mesimon_core::crown;
@@ -277,17 +277,6 @@ fn terminal_ticket_of(name: &str) -> Option<Option<ulid::Ulid>> {
     ulid::Ulid::from_string(rest).ok().map(Some)
 }
 
-/// The `!` terminals alive in a pane snapshot, foreground unknown — the
-/// seed at startup, before the first poll has read a command.
-fn terminals_in(
-    snap: &[mesimon_core::reconcile::PaneSnapshot],
-) -> std::collections::BTreeMap<Option<ulid::Ulid>, Option<String>> {
-    snap.iter()
-        .filter(|p| !p.pane_dead)
-        .filter_map(|p| terminal_ticket_of(&p.session_name))
-        .map(|t| (t, None))
-        .collect()
-}
 /// How many panes a seat has left `Daemon::left_panes` keeps (T-1418): a
 /// late hook comes from the pane just left, never eight wakes back.
 const LEFT_PANES_KEPT: usize = 8;
@@ -650,7 +639,8 @@ enum Msg {
     TeardownChecked(Teardown, gate_reads::BranchQuery, Vec<gate_reads::LegRead>),
     PeerAnswered(ulid::Ulid, Box<Result<Response, peer::PeerFault>>),
     Reaped(Vec<(String, Instant, bool)>, Duration),
-    TerminalOpened(Result<UnixStream, String>, Vec<(&'static str, Duration)>),
+    /// The peer that asked, and the key of the pane it opened.
+    TerminalOpened(Result<(UnixStream, Option<String>), String>, Vec<(&'static str, Duration)>),
     StatusWritten(String, bool),
     SessionsSaved(Result<(), String>),
     Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>),
@@ -995,11 +985,7 @@ pub struct Daemon {
     bash_mode: bash_mode::Tracker,
     /// Like foregrounds, pane observations reach the snapshot and stay off disk.
     agy_thoughts: HashMap<uuid::Uuid, (crate::panes::AgyPaneTarget, mesimon_core::board::Said)>,
-    /// The `!` terminals alive on the private server, by directory (`None`
-    /// the checkout's), with the command each is running. Seeded from the
-    /// startup snapshot, kept by the poll bucket, entered by `open_terminal`
-    /// so the ghost row is on the rail the moment the user is back.
-    terminals: std::collections::BTreeMap<Option<ulid::Ulid>, Option<String>>,
+    terminals: shells::Terminals,
     /// The panes a tmux client has open (`#{session_attached}`, T-918), by
     /// session name, from the same fork as the titles: a person may be in
     /// there, idle or not (a Codex wake's box is theirs once one came,
@@ -2016,7 +2002,7 @@ pub fn run(paths: Paths) -> Result<()> {
         columns_barred: columns_write_barred,
         sessions_barred: sessions_write_barred,
         sessions_written,
-        terminals: terminals_in(&snap),
+        terminals: shells::Terminals::seeded(&snap),
         tx: tx.clone(),
         self_exe: hook_bin.clone(),
     });
@@ -2645,7 +2631,7 @@ struct Seed {
     columns_barred: bool,
     sessions_barred: bool,
     sessions_written: String,
-    terminals: std::collections::BTreeMap<Option<ulid::Ulid>, Option<String>>,
+    terminals: shells::Terminals,
     tx: Sender<Msg>,
     self_exe: std::path::PathBuf,
 }
@@ -4610,9 +4596,8 @@ impl Daemon {
         match command {
             Command::ImportTicket { column, .. } | Command::CreateTicketWithNote { column, .. } => Resource::Column { name: column.clone() },
             Command::ReadAttachment { ticket, .. } | Command::SaveNoteWithAttachments { ticket, .. } => Resource::Ticket { id: *ticket },
-            Command::ReviewPlan { session, .. } | Command::ShareShell { session, .. }
+            Command::ReviewPlan { session, .. }
             | Command::ShellCapture { session }
-            | Command::ConfirmCloseShell { session, .. }
             | Command::PaneTail { session, .. } => Resource::Session { id: *session },
             // Same rule as the line above, for the pane the user is inside
             // (T-299). `Board` where nothing is focused: there is no session
@@ -4641,8 +4626,8 @@ impl Daemon {
             | Command::ReadNote { ticket, .. }
             | Command::WriteNote { ticket, .. }
             | Command::NoteToAgent { ticket, .. }
-            // Growing a ticket a shell is changing the ticket (T-366).
-            | Command::AdoptTerminal { ticket, .. }
+            // The terminal is named by its ticket (T-2030).
+            | Command::CloseTerminal { ticket, .. }
             // A hand lowered is one ticket's (phase 1).
             | Command::SendHandAnswers {ticket,..} | Command::CancelUndeliveredHandAnswers {ticket,..} | Command::ResendHandAnswers {ticket,..} | Command::LowerHandById { ticket, .. } => Resource::Ticket { id: *ticket },
             // Queued words are one ticket's (T-1952). Only the person at
@@ -5214,6 +5199,9 @@ impl Daemon {
                 if matches!(self.focus_held(), Some(Focus::Terminal { .. })) {
                     self.focus = None;
                 }
+                // The person may have typed `exit` in it: read the panes at
+                // the next tick, or it holds its ticket for a poll longer.
+                self.pane_due.facts = true;
                 Response::Ok
             }
             Command::GateStatus => self.gate_status(),
@@ -5238,7 +5226,7 @@ impl Daemon {
             },
             Command::PaneTail { session, lines } => self.pane_tail(session, lines),
             Command::TerminalTail { ticket, lines } => self.terminal_tail(ticket, lines),
-            Command::AdoptTerminal { ticket, pane_key } => self.adopt_terminal(ticket, pane_key),
+            Command::CloseTerminal { ticket, pane_key } => self.close_terminal(ticket, &pane_key),
             Command::TerminalCapture { ticket } => self.local_terminal_capture(ticket),
             Command::FocusQuiet => self.focus_quiet(),
             Command::AttachExternal { claude_session_id, ticket } => {
@@ -5284,9 +5272,7 @@ impl Daemon {
                 let accept = accept.unwrap_or(feedback.is_empty());
                 self.review_agy_plan(ticket, session, &request, accept, feedback)
             }
-            Command::ShareShell { session, shared } => self.share_shell(session, shared),
             Command::ShellCapture { session } => self.local_shell_capture(session),
-            Command::ConfirmCloseShell { session, request, close } => self.confirm_close_shell(session, request, close),
             Command::SleepSession { id } => match self.sleep_one(id, false, Park::Deliberate) {
                 Ok(()) => {
                     self.persist_and_notify();
@@ -5929,11 +5915,10 @@ impl Daemon {
         self.tail_of(&rec.sid16(), lines)
     }
 
-    /// `pane_tail` for the `!` terminal (T-366): the ticket page previews
-    /// the terminal before it is adopted. Only a terminal the poll (or
+    /// `pane_tail` for the `!` terminal (T-366). Only a terminal the poll (or
     /// `open_terminal`) has listed — a name nobody opened is not captured.
     fn terminal_tail(&self, ticket: Option<ulid::Ulid>, lines: u16) -> Response {
-        if !self.terminals.contains_key(&ticket) {
+        if !self.terminals.is_open(ticket) {
             return Response::Err { message: "no terminal".into() };
         }
         self.tail_of(&terminal_name(ticket), lines)
@@ -6074,15 +6059,9 @@ impl Daemon {
         for (id, shell) in &self.bash_mode.active {
             foregrounds.insert(*id, shell.label.clone());
         }
-        let shell = self.shell.clone();
-        let terminals: std::collections::BTreeMap<_, _> = facts
-            .iter()
-            .filter(|f| !f.pane_dead)
-            .filter_map(|f| {
-                let t = terminal_ticket_of(&f.session_name)?;
-                Some((t, foreground_of(&f.current_command, &shell)))
-            })
-            .collect();
+        let terminals_changed = self.terminals.sampled(facts, &self.shell, at);
+        // An open terminal keeps its ticket off the archive offer.
+        self.archive_due |= terminals_changed;
         // Who has a pane open (T-918).
         let attached: std::collections::HashSet<String> = facts
             .iter()
@@ -6114,12 +6093,11 @@ impl Daemon {
             }
         }
         let repaint = foregrounds != self.foregrounds
-            || terminals != self.terminals
+            || terminals_changed
             || attached != self.attached
             || active_clients != self.active_clients;
         if repaint {
             self.foregrounds = foregrounds;
-            self.terminals = terminals;
             self.attached = attached;
             self.active_clients = active_clients;
         }
@@ -6278,11 +6256,11 @@ impl Daemon {
     /// The Esc menu's `Restart the private tmux server` (T-690).
     ///
     /// Every paned session parks by the road `x` takes — the conversation
-    /// snapshotted, the record `Sleeping`, SIGTERM then the reaper. An adopted
+    /// snapshotted, the record `Sleeping`, SIGTERM then the reaper. A saved
     /// shell refuses the restart until the person closes it; the server goes in
     /// `finish_server_restart` once the panes are reaped, so no agent is
     /// SIGHUP'd mid-exit. Refused whole, before anything parks, when any
-    /// session is not parkable: an agent mid-turn or any adopted shell.
+    /// session is not parkable: an agent mid-turn or any saved shell.
     /// Automatic restart was not built: the measured safe moment is "no pane
     /// mid-turn", which is this gate, and the person is the one
     /// who knows whether a turn is about to start.
@@ -6344,10 +6322,10 @@ impl Daemon {
             return false;
         }
         self.server_restart = None;
-        // A shell may have been adopted during the reaper's grace period.
+        // A shell may have been started during the reaper's grace period.
         // The tick reads board state only and never kills that new shell.
         if self.board.sessions.iter().any(|r| r.kind == SessionKind::Bash && r.state.has_pane()) {
-            self.journal.line("server restart cancelled: an adopted shell is awake");
+            self.journal.line("server restart cancelled: a shell is awake");
             return true;
         }
 
@@ -11585,8 +11563,8 @@ impl Daemon {
     }
 
     /// The crown comes off its ticket, to another or to none: its owed
-    /// wakes go, its train holds stand as the person's, its sends wait, its
-    /// shell close asks are revoked and its rules are said again to the next.
+    /// wakes go, its train holds stand as the person's, its sends wait
+    /// and its rules are said again to the next.
     fn crown_leaves(&mut self) {
         for r in &mut self.pending_resumes {
             if matches!(r.cause, ResumeCause::CrownTakeover(_)) {
@@ -11596,7 +11574,6 @@ impl Daemon {
         self.drop_crown_wakes();
         self.release_crown_holds();
         self.hold_crown_sends();
-        self.revoke_shell_close_requests();
         self.withdraw_crown_proposals();
         self.crown_rules.forget(None);
     }
@@ -11673,7 +11650,6 @@ impl Daemon {
             };
         }
 
-        let logged = cmd.meta().logged;
         let keyed_self = match &cmd {
             Command::AgentReadTicket { key, plan, full }
                 if self.board.ticket_by_key(key).is_some_and(|t| t.id == ticket) =>
@@ -11979,22 +11955,6 @@ impl Daemon {
                     return Response::Err { message: format!("denied: {reason}") };
                 }
                 self.read_attachment(target, attachment, offset, limit)
-            }
-            Command::AgentReadShell { shell, key } => {
-                let response = self.agent_read_shell(session, ticket, shell, key);
-                if logged {
-                    let target = self.board.session(shell).map(|s| s.ticket);
-                    self.feed.shell_read(
-                        session,
-                        shell,
-                        target,
-                        matches!(&response, Response::ShellOutput { .. }),
-                    );
-                }
-                response
-            }
-            Command::AgentRequestCloseShell { shell, key } => {
-                self.request_close_shell(session, ticket, shell, &key)
             }
             // The crown's sample (T-973): its refusals, then a read off this
             // thread whose reply waits for it.
@@ -13311,10 +13271,18 @@ impl Daemon {
     /// the crown's own words (T-539): the generic gate's "sleep them first"
     /// is a person's instruction, and the crown has one road for a seat it
     /// started or a ticket it watches (T-1104), and none for any other
-    /// person's. `None` when nothing is awake, or a shell is — the generic
-    /// gate then answers as before.
+    /// person's. An open `!` terminal is the person's to close alone
+    /// (T-2030). `None` when nothing holds it, or a saved shell does — the
+    /// generic gate then answers as before.
     fn crown_archive_refusal(&self, target: ulid::Ulid, key: &str) -> Option<String> {
-        let rec = self.board.live_agent(target).filter(|r| r.state.has_pane())?;
+        let Some(rec) = self.board.live_agent(target).filter(|r| r.state.has_pane()) else {
+            return self.terminal_holds(target).then(|| {
+                format!(
+                    "{key}'s terminal is open; the person closes it (x on its row, on the \
+                     ticket's page) before the ticket can be archived"
+                )
+            });
+        };
         Some(if rec.started_by.is_some() || self.crown_watched.contains(&target) {
             format!(
                 "{key}'s agent is still awake ({}); sleep_agent parks it, then archive_ticket",
@@ -15708,17 +15676,8 @@ impl Daemon {
                 mesimon_core::mcp::describe(&text, n.id, mesimon_core::mcp::DESCRIPTION_MAX_BYTES)
             })
         });
-        let shells = self.agent_shells(id);
-        let terminal_open = self.terminals.contains_key(&Some(id));
-        let shells_about = if terminal_open || !shells.is_empty() {
-            "Shift+Enter on a shell row previews frozen output for an existing agent. Sending adopts the terminal if needed and delivers the capture; Esc discards it without adopting. Capture grants no live reads and starts no agent. Live sharing has no TUI key. Shared shells are readable by this ticket’s agent and the crown. The board tools provide no terminal input. Foreground names do not prove completion or success.".into()
-        } else {
-            String::new()
-        };
         Some(AgentTicketView {
-            terminal_open,
-            shells,
-            shells_about,
+            terminal_open: self.terminals.is_open(Some(id)),
             key: t.short_key.clone(),
             key_about: None,
             title: t.title.clone(),
@@ -16091,10 +16050,7 @@ impl Daemon {
                         queued: waiting.get(&t.id).copied(),
                         in_flight: crowned.then(|| self.blocking_asks(t.id)).filter(|&n| n > 0),
                         shells: (t.id == own || crowned)
-                            .then(|| {
-                                self.agent_shell_count(t.id)
-                                    + usize::from(self.terminals.contains_key(&Some(t.id)))
-                            })
+                            .then(|| self.agent_shell_count(t.id))
                             .filter(|count| *count > 0),
                         key: t.short_key.clone(),
                         title: t.title.clone(),
@@ -16711,20 +16667,12 @@ impl Daemon {
         for rec in &mut board.sessions {
             self.decorate(rec);
         }
-        let terminals = self
-            .terminals
-            .iter()
-            .map(|(ticket, foreground)| TerminalItem {
-                ticket: *ticket,
-                foreground: foreground.clone(),
-            })
-            .collect();
         Response::Board {
             team: self.team_info(),
             mesophon: self.control_info(),
             board,
             archived,
-            terminals,
+            terminals: self.terminals.items(),
             grace,
             external: self.external.clone(),
             external_scanning: self.external_scanning,
@@ -17538,6 +17486,7 @@ impl Daemon {
             .tickets
             .iter()
             .filter(|t| !t.is_archived() && reclaim.contains(t.column.as_str()))
+            .filter(|t| !self.terminal_holds(t.id))
             .filter(|t| archive_offer_old_enough(&self.board, t.id, &t.created_at, now, threshold))
             // Last, so only a ticket the cheap gates passed costs a read.
             .filter(|t| !self.archive_held(t))
@@ -17609,7 +17558,7 @@ impl Daemon {
         let mut archived = 0;
         let mut skipped = 0;
         for id in ids {
-            if self.board.ticket_awake_sessions(id) > 0 {
+            if self.board.ticket_awake_sessions(id) > 0 || self.terminal_holds(id) {
                 skipped += 1;
                 continue;
             }
@@ -18137,6 +18086,9 @@ impl Daemon {
         let Some(pos) = self.board.tickets.iter().position(|t| t.id == id) else {
             return no_such_ticket();
         };
+        if self.terminal_holds(id) {
+            return Response::Err { message: mesimon_core::quiet::TERMINAL_OPEN.into() };
+        }
         let attachments =
             match crate::attachments::collect(&self.paths, &self.board.tickets[pos].short_key) {
                 Ok(images) => images,
@@ -20103,11 +20055,6 @@ impl Daemon {
                 && (rec.pending_submit || self.agy_prefills.contains_key(&rec.id)))
         {
             rec.unsent = None;
-        }
-        if rec.shell_close_request.as_ref().is_some_and(|q| {
-            q.expires_ms <= now_ms() || self.board.crown_holder().map(|t| t.id) != Some(q.crown)
-        }) {
-            rec.shell_close_request = None;
         }
         rec.foreground = self.foregrounds.get(&rec.id).cloned();
         rec.agy_thought = self
@@ -23183,6 +23130,9 @@ impl Daemon {
         if self.board.ticket_awake_sessions(id) > 0 {
             return Response::Err { message: "sessions still awake — sleep them first".into() };
         }
+        if self.terminal_holds(id) {
+            return Response::Err { message: mesimon_core::quiet::TERMINAL_OPEN.into() };
+        }
         let column = self.board.ticket(id).map(|t| t.column.clone()).unwrap_or_default();
         if self.board.column(&column).is_some_and(|c| c.settings.requires_ticked) {
             let what = format!("to archive from {column}");
@@ -23340,7 +23290,7 @@ impl Daemon {
     /// the bulk sweep's age floor, since a `z` is as deliberate as an `x` —
     /// and it is all-or-nothing: every pane on the ticket is judged BEFORE
     /// any is signalled, so a claude still working (or waiting on the user,
-    /// or an adopted shell) holds the ticket on
+    /// or a shell) holds the ticket on
     /// the board with nothing on it touched, in words that name it.
     /// `wake_snoozed` on the tick wheel is the other half; the sessions
     /// stay asleep when the ticket returns, and `c` wakes them.
@@ -23357,6 +23307,10 @@ impl Daemon {
         }
         if until <= now_secs() {
             return Response::Err { message: "snooze deadline is already past".into() };
+        }
+        // Before any session is put to sleep: a refusal touches nothing.
+        if self.terminal_holds(id) {
+            return Response::Err { message: mesimon_core::quiet::TERMINAL_OPEN.into() };
         }
         let now = now_ms();
         let awake: Vec<(uuid::Uuid, SessionKind)> = self
@@ -24067,7 +24021,7 @@ impl Daemon {
         if self.board.column(column).is_none() {
             return Response::Err { message: format!("no such column: {column}") };
         }
-        let needs_you = self.board.needs_you_tickets(mesimon_core::clock::now_ms());
+        let needs_you = self.board.needs_you_tickets();
         let touched = self.board.sort_column(column, by, &needs_you);
         for id in touched {
             if let Some(t) = self.board.ticket(id) {
@@ -27840,8 +27794,8 @@ impl Daemon {
         self.sleep_eligible(rec, now, enforce_floor, park)?;
         let sid = rec.sid16();
 
-        // A shell's pane IS its record (T-366, the user: "sleep of an adopted
-        // shell kills it, remove it from the records"). There is no
+        // A shell's pane IS its record (T-366, the user: "sleep of [a] shell
+        // kills it, remove it from the records"). There is no
         // conversation to park and a woken one would be a different shell
         // wearing the same row, so `x` on a shell CLOSES it: the pane goes
         // through the same kill ladder as a parked agent's, and the record
@@ -28445,7 +28399,7 @@ impl Daemon {
         let queue = mesimon_core::attention::attention_queue(&self.board);
         // Sessions in the attention set plus tickets a snooze woke lit —
         // the header chip's number, so the two never disagree.
-        let needs_you = self.board.needs_you_count(mesimon_core::clock::now_ms());
+        let needs_you = self.board.needs_you_count();
         // The user is looking at this pane: a `!1` that means "the session
         // you're inside" is noise, so the chip only shows when somewhere
         // ELSE needs them too.
@@ -28519,88 +28473,6 @@ impl Daemon {
             },
         };
         self.begin_terminal_open(ticket, by, cwd, vars)
-    }
-
-    /// `Command::AdoptTerminal` (T-366): the ticket's `!` terminal becomes a
-    /// shell session of the ticket. The pane is RENAMED to the new record's
-    /// `sid16` — the shell keeps its history and its processes, and from
-    /// here every session road (`pane_tail`, sleep, wake, the reaper, the
-    /// pane-died hook, reconcile) finds it by that name with no other
-    /// change. The record is what a `SpawnSession { Bash }` would have made:
-    /// `[$SHELL]` in the same directory, `Running`, provenance `Spawned`
-    /// (the pane WAS spawned by this daemon through `launch`; `Adopted` is
-    /// the external drawer's word and badges `external`).
-    fn adopt_terminal(&mut self, ticket: ulid::Ulid, pane_key: Option<String>) -> Response {
-        if self.terminal_opening(ticket) {
-            return Response::Err { message: "terminal is still opening".into() };
-        }
-        if let Err(message) = self.open_ticket(ticket) {
-            return Response::Err { message: message.into() };
-        }
-        if self.team_content_only() {
-            return Response::Err {
-                message: "this board has no repository on this machine — open it where the code is"
-                    .into(),
-            };
-        }
-        // A provisional key is never a session's (T-1619).
-        if let Some(message) = self.team_key_refusal(ticket) {
-            return Response::Err { message };
-        }
-        // The user is inside it: adopting under their feet would change the
-        // token's target while a client holds it.
-        if self.focus_held() == Some(Focus::Terminal { ticket: Some(ticket) }) {
-            return Response::Err {
-                message: "terminal is attached — return to the board first".into(),
-            };
-        }
-        // Exact name, alive, in a fresh snapshot — `rename-session -t`
-        // prefix-matches on a miss, so the check is the guard.
-        let name = terminal_name(Some(ticket));
-        if let Some(expected) = pane_key {
-            if self.backend.pane_key(&format!("={name}:0.0")).ok().as_ref() != Some(&expected) {
-                return Response::Err { message: "terminal changed; capture it again".into() };
-            }
-        }
-        let alive = self
-            .backend
-            .snapshot()
-            .map(|s| s.iter().any(|p| p.session_name == name && !p.pane_dead))
-            .unwrap_or(false);
-        if !alive {
-            self.terminals.remove(&Some(ticket));
-            return Response::Err {
-                message: "no terminal to adopt — open one with ! first".into(),
-            };
-        }
-        let cwd = match self.worktrees.get(&ticket) {
-            Some(b) if b.status == BindingStatus::Attached => b.path.clone(),
-            _ => self.paths.repo_root.clone(),
-        };
-        let shell = self.shell.clone();
-        let id = uuid::Uuid::new_v4();
-        let now = now_ms();
-        let mut rec = SessionRecord::new(
-            id,
-            SessionKind::Bash,
-            ticket,
-            vec![shell],
-            cwd.display().to_string(),
-            SessionState::Running,
-        );
-        rec.state_changed_at = Some(now);
-        if let Err(e) = self.backend.rename_session(&name, &rec.sid16()) {
-            return Response::Err { message: format!("terminal adopt failed: {e}") };
-        }
-        rec.pane_key = self.backend.pane_key(&rec.sid16()).ok();
-        if let Some(fg) = self.terminals.remove(&Some(ticket)).flatten() {
-            self.foregrounds.insert(id, fg);
-        }
-        self.machines.insert(id, Machine::new(SessionState::Running, now));
-        self.board.sessions.push(rec);
-        self.lock_worktree(ticket, id);
-        self.persist_and_notify();
-        Response::Spawned { id, fresh: false }
     }
 
     fn gate_status(&mut self) -> Response {
@@ -29590,6 +29462,7 @@ mod queued_person_push_tests {
             pane_dead: false,
             reaped: false,
             server_pid: 1,
+            pane_id: "%1".into(),
             current_command: "claude".into(),
             attached: true,
             activity: Some(at / 1000 - 3600),
@@ -31675,7 +31548,7 @@ mod crown_refusal_tests {
     /// the crown copies what is needed onto this ticket, and that a raised
     /// hand is the road — to the crown too where the crown hears this
     /// ticket. Every keyed road (`read_note`, `get_ticket`,
-    /// `read_attachment`, `read_shell`, the keyed writes) passes
+    /// `read_attachment`, the keyed writes) passes
     /// `crown_target`'s one `what`; `ask_board` passes its own.
     #[test]
     fn the_refusal_names_the_road() {
@@ -34328,7 +34201,7 @@ mod crown_checkout_tests {
             d.board.session(id).unwrap().detail.as_deref(),
             Some("Codex asks to review hooks")
         );
-        assert!(d.board.needs_you_tickets(t0 + 1_000).contains(&worker_t));
+        assert!(d.board.needs_you_tickets().contains(&worker_t));
         assert!(d.crown_wakes.is_empty(), "Reason::Trust remains person-only");
         assert_eq!(d.queued.len(), 1, "queued crown ask stays held behind Trust");
 

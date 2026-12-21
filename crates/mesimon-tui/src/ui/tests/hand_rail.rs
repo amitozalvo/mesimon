@@ -297,8 +297,11 @@ fn after_the_hands_down_visits_shell_terminal_offer_and_note() {
     b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().kind = SessionKind::Bash;
     let mut app = app_graphite(b);
     let ticket = ulid_n(5);
-    app.terminals
-        .push(mesimon_core::command::TerminalItem { ticket: Some(ticket), foreground: None });
+    app.terminals.push(mesimon_core::command::TerminalItem {
+        ticket: Some(ticket),
+        foreground: None,
+        pane_key: None,
+    });
     open_ticket(&mut app);
     select_first_session(&mut app);
     key(&mut app, KeyCode::Up);

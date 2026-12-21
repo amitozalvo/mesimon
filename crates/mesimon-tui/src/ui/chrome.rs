@@ -46,11 +46,7 @@ pub(super) fn breadcrumb(app: &App, ink: &Ramp) -> Vec<Span<'static>> {
 
 fn attention_mark(app: &App) -> Vec<Span<'static>> {
     let theme = &app.theme;
-    let now = mesimon_core::clock::now_ms();
-    for ask in app.board.sessions.iter().filter_map(|s| s.close_asked(now)) {
-        crate::frame_clock::before(now, ask.expires_ms);
-    }
-    let needs_you = app.board.needs_you_count_by(now, app.needs_here());
+    let needs_you = app.board.needs_you_count_by(app.needs_here());
     let mut spans = Vec::new();
     if needs_you > 0 {
         // Inverted chip (06 §2.4b treatment): attn ground, attn_ink text.

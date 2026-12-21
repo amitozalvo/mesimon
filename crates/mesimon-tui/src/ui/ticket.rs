@@ -921,9 +921,9 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         let shell = match row {
             Some(RailRow::Session(s)) => tail_for(TailKey::Session(s.id))
                 .map(|lines| ShellView { key: doc_key(s.id, None), lines: Some(lines) }),
-            // The ticket's terminal (T-366): the same pane story, before
-            // adoption. A zone with no capture yet says so rather than
-            // standing empty for the one poll it takes.
+            // The ticket's terminal (T-366): the same pane story. A zone with
+            // no capture yet says so rather than standing empty for the one
+            // poll it takes.
             Some(RailRow::Terminal(t)) => t.ticket.map(|ticket| ShellView {
                 key: terminal_key(ticket),
                 lines: tail_for(TailKey::Terminal(ticket)),
@@ -5410,7 +5410,7 @@ fn doc_key(session: uuid::Uuid, reply: Option<&str>) -> u64 {
     crate::text::hash64((session, reply))
 }
 
-/// The unadopted terminal's document key (T-366): the ticket, with a
+/// The `!` terminal's document key (T-366): the ticket, with a
 /// discriminant of its own so it collides with neither a session's nor a
 /// note's.
 fn terminal_key(ticket: ulid::Ulid) -> u64 {
@@ -6118,11 +6118,6 @@ fn draw_rail(
             if s.observe_only() {
                 badges.push("external");
             }
-            if s.close_asked(now).is_some() {
-                badges.push("crown asks to close");
-            } else if s.kind == SessionKind::Bash && s.state.has_pane() && s.shell_shared {
-                badges.push("agent + crown can read");
-            }
             if matches!(s.state, SessionState::Exited { .. }) {
                 if let Some(why) = s.resume_failure() {
                     badges.push(why);
@@ -6147,12 +6142,10 @@ fn draw_rail(
         owners.push((at, lines.len(), sessions_start + i));
     }
 
-    // The ticket's `!` terminal, alive and not yet adopted (T-366): a ghost
-    // row under the sessions — the shell the ticket already has, dimmed
-    // because the board does not manage it yet. It wears the shell's mark
-    // and the command running in it (the spinner while one runs, which is
-    // the same busy the card shows), and its second line says what Enter
-    // does: adopt it, on the second press.
+    // The ticket's `!` terminal, alive (T-366): a ghost row under the
+    // sessions — the person's own shell, dimmed because the board does not
+    // manage it. It wears the shell's mark and the command running in it
+    // (the spinner while one runs, which is the same busy the card shows).
     if let Some(t) = ghost {
         let selected = ghost_at == rail_idx;
         let at = lines.len();
@@ -6181,13 +6174,6 @@ fn draw_rail(
                 Span::raw(" ".repeat(pad)),
             ])
             .style(row_style),
-        );
-        let badge = if ctx.adopt_armed && selected { "enter again adopts" } else { "enter adopts" };
-        let text = format!("    {}", truncate(badge, w.saturating_sub(4)));
-        let pad = w.saturating_sub(text.width());
-        lines.push(
-            Line::from(vec![Span::styled(text, theme.dim2()), Span::raw(" ".repeat(pad))])
-                .style(row_style),
         );
         owners.push((at, lines.len(), ghost_at));
     }
@@ -6232,9 +6218,8 @@ fn draw_rail(
         lines.push(Line::from(spans).style(row_style));
     }
 
-    // What is left of the sessions' own keys: `s` only where a ticket may
-    // still grow a shell (T-300), `x` only on a selected row. Both can stand
-    // down, and then the rail carries no trailer at all. (`c` woke a parked
+    // What is left of the sessions' own keys: `x`, only on a selected row.
+    // It can stand down, and then the rail carries no trailer at all. (`c` woke a parked
     // claude here until T-674; `enter` on its row does that.)
     // Under notes its row is kept when no key stands in it (T-975): `x`
     // shows on a session row alone, and the notes slid up a row under the
@@ -6242,9 +6227,9 @@ fn draw_rail(
     // `^r` first (T-1589), right under the offer whose tier it steps: live
     // only on an unstarted ticket (T-1535).
     let keys = if matches!(seat, Some(RailRow::RemoteSeat)) {
-        trailer(&[keymap::Verb::Shell, keymap::Verb::Sleep])
+        trailer(&[keymap::Verb::Sleep])
     } else {
-        trailer(&[keymap::Verb::TierNext, keymap::Verb::Shell, keymap::Verb::Sleep])
+        trailer(&[keymap::Verb::TierNext, keymap::Verb::Sleep])
     };
     // The empty trailer's row keeps what is under it from sliding up as
     // the cursor leaves a session (T-975).

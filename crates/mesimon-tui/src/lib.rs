@@ -90,26 +90,6 @@ pub(crate) fn snooze_words(
     mesimon_core::snooze::hint_for_label(p.label(week_start))
 }
 
-/// May a ticket grow its own shell session (T-300)? Off by default, and the
-/// two keys that start one (`s` and `S` on the ticket page, `s` on the
-/// board) are inert and unhinted while it is — the feature is whole
-/// underneath, and this is the door. Read here and handed to `App` in `run`,
-/// never in `App::new`, so no test app and no golden reads a developer's
-/// environment.
-pub(crate) fn ticket_shells() -> bool {
-    std::env::var_os("MESIMON_TICKET_SHELLS").is_some_and(|v| v == "1")
-}
-
-/// What `mesimon doctor` says about that gate — a user who remembers the key
-/// and finds it dead has one place to look.
-pub fn ticket_shells_status() -> String {
-    if ticket_shells() {
-        "on ∙ MESIMON_TICKET_SHELLS=1 ∙ s and S start a shell on a ticket".into()
-    } else {
-        "off ∙ s and S are inert ∙ MESIMON_TICKET_SHELLS=1 offers them again".into()
-    }
-}
-
 /// What `mesimon doctor` says about holding the machine awake (T-288):
 /// whether it is on, and which rung would hold it — named even while it is
 /// off, and named plainly when nothing here can.
@@ -311,8 +291,6 @@ pub fn run(repo_root: &Path) -> Result<()> {
     // The zone a quota's reset time is told in (T-327) — same rule: a test
     // app tells it in UTC, so no golden reads a developer's clock.
     app.clock = localtime::at;
-    // Whether a ticket may grow its own shell (T-300) — same rule again.
-    app.ticket_shells = ticket_shells();
     // This terminal's shell, for the shell-env chip (T-1201) — same rule.
     app.shell = std::env::var("SHELL").ok();
     // Where the tier page reads each provider's model list (T-951) — same

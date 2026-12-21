@@ -805,8 +805,7 @@ fn only_this_computers_hands_are_counted() {
     );
     assert!(p.lines()[0].contains("!1"), "{}", p.lines()[0]);
     assert!(row_of(&p, "NEEDS YOU").trim_end().ends_with('1'), "{}", p.text());
-    let now = mesimon_core::clock::now_ms();
-    assert_eq!(p.app.board.needs_you_count_by(now, p.app.needs_here()), 1);
+    assert_eq!(p.app.board.needs_you_count_by(p.app.needs_here()), 1);
     let t = p.app.board.ticket(ulid_n(3)).unwrap();
     assert_eq!(t.hand_more_by(p.app.needs_here()), 0, "the card counts no second hand");
     p.enter();

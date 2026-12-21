@@ -638,7 +638,7 @@ pub(crate) fn card_glyph(
     spin: usize,
 ) -> Option<(char, Register)> {
     if sessions.is_empty() {
-        // The ticket's unadopted `!` terminal (T-366) is no session, but a
+        // The ticket's `!` terminal (T-366) is no session, but a
         // command running in it is work on the ticket, at the spinner's
         // own rank: below anything an agent has to say, above a parked one.
         return terminal_busy.then(|| (spinner(tier, spin), Register::Grey));
@@ -647,9 +647,8 @@ pub(crate) fn card_glyph(
         |s: &&&SessionRecord| matches!(s.confidence, Confidence::High | Confidence::Medium);
     // Plan approval gets its own mark, but only when it is the whole story —
     // any other pending reason (permission ranks above plan) keeps the bang.
-    let now = mesimon_core::clock::now_ms();
-    let mut has_attn = sessions.iter().any(|s| s.close_asked(now).is_some());
-    let mut all_plan = !has_attn;
+    let mut has_attn = false;
+    let mut all_plan = true;
     for s in sessions.iter().filter(usable) {
         if let SessionState::RequiresAction { reason } = display_state(s) {
             has_attn = true;
@@ -1130,7 +1129,7 @@ mod tests {
     }
 
     /// A shell WITH a foreground command is working (T-366): the rail row
-    /// spins, the card spins, and the unadopted terminal's busy spins the
+    /// spins, the card spins, and the `!` terminal's busy spins the
     /// card too — below anything an agent has to say, above a parked one.
     #[test]
     fn a_busy_shell_spins() {

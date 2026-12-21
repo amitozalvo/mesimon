@@ -2914,6 +2914,76 @@ Reply with the single word ready and end your turn."""
         say(f"  cleanup: {why}")
         return False
 
+    def terminal_of(self, tid):
+        """The ticket's `!` terminal as the board lists it, or None."""
+        listed = self.wire.request({"cmd": "snapshot"}).get("terminals", [])
+        return next((t for t in listed if t.get("ticket") == tid), None)
+
+    def terminal_type(self, tid, line):
+        out = self.tmux("send-keys", "-t", f"=msmn-term-{tid}:0.0", line, "Enter")
+        if out.returncode:
+            raise RuntimeError(out.stderr)
+
+    def terminal_capture(self, test, record):
+        """The person's `!` on the ticket (SH1, T-2030): a review run in it,
+        and its output sent to the idle worker as the page sends a capture."""
+        tid = test["ticket"]
+        self.wire.request({"cmd": "set_crown_archives", "on": True})
+        self.wire.request({"cmd": "open_terminal", "ticket": tid})
+        self.wire.request({"cmd": "terminal_end"})
+        self.terminal_type(tid, "printf '%s%s\\n' review- evidence-904")
+        text = ""
+
+        def printed():
+            nonlocal text
+            text = self.wire.request({"cmd": "terminal_capture", "ticket": tid}).get("text", "")
+            return "review-evidence-904" in text
+
+        if not self.wait_for("the terminal's output", printed, 20, self.watch):
+            raise RuntimeError(f"the capture never held the marker: {text[-120:]!r}")
+        rec = self.agent_of(self.board(), tid)
+        mark = len(self.feed_lines)
+        self.wire.prompt(tid, "Terminal output:\n\n" + text + "\n\nReply with the review evidence marker "
+                         "alone and end your turn.", queued=False)
+
+        def answered():
+            current = self.agent_of(self.board(), tid)
+            return current and word_of(current["state"]) == "idle" and any(
+                l.get("kind") == "hook" and l.get("event") == "Stop"
+                for l in self.worker_lines(rec["id"], mark))
+
+        if not self.wait_for("the worker's answer to the capture", answered, STEP_TIMEOUT, self.watch):
+            raise RuntimeError("the worker never answered the capture")
+        return True
+
+    def terminal_close(self, test, record):
+        """The person's `x`: refused over a job, then done, and the pane gone."""
+        tid = test["ticket"]
+        life = record["terminal"] = {"held": any(
+            t["id"] == tid and t.get("archived") is None for t in self.board()["tickets"])}
+        item = self.terminal_of(tid)
+        if not item:
+            raise RuntimeError("the terminal is not on the board")
+        close = {"cmd": "close_terminal", "ticket": tid, "pane_key": item["pane_key"]}
+        self.terminal_type(tid, "sleep 60")
+        if not self.wait_for("the job in the terminal",
+                             lambda: (self.terminal_of(tid) or {}).get("foreground"), 20, self.watch):
+            raise RuntimeError("the job never showed as the terminal's foreground")
+        try:
+            self.wire.request(close)
+            life["busy"] = "closed"
+        except WireError as error:
+            life["busy"] = str(error)
+        self.tmux("send-keys", "-t", f"=msmn-term-{tid}:0.0", "C-c")
+        if not self.wait_for("the job to end",
+                             lambda: not (self.terminal_of(tid) or {}).get("foreground"), 20, self.watch):
+            raise RuntimeError("the job never ended")
+        self.wire.request(close)
+        life["gone"] = (self.terminal_of(tid) is None
+                        and self.tmux("has-session", "-t", f"=msmn-term-{tid}").returncode != 0)
+        self.wire.request({"cmd": "set_crown_archives", "on": False})
+        return True
+
     def rig_step(self, test, what, record, step=None):
         step = step or {}
         say(f"  → rig: {what}")
@@ -3073,21 +3143,11 @@ Reply with the single word ready and end your turn."""
             except (OSError, RuntimeError, subprocess.TimeoutExpired, WireError) as error:
                 record["failures"].append(f"rebase: {error}")
                 return False
-        if what == "shared_shell":
-            # A human-run terminal, shared explicitly. The agent only gets its read tool.
+        if what in ("terminal_capture", "terminal_close"):
             try:
-                self.wire.request({"cmd": "open_terminal", "ticket": test["ticket"]})
-                self.wire.request({"cmd": "terminal_end"})
-                opened = self.wire.request({"cmd": "adopt_terminal", "ticket": test["ticket"]})
-                shell = opened["id"]
-                self.wire.request({"cmd": "share_shell", "session": shell, "shared": True})
-                out = self.tmux("send-keys", "-t", sid16(shell), "-l", "printf '%s%s\\n' review- evidence-904")
-                if out.returncode:
-                    raise RuntimeError(out.stderr)
-                self.tmux("send-keys", "-t", sid16(shell), "Enter")
-                return True
+                return getattr(self, what)(test, record)
             except (WireError, KeyError, RuntimeError) as error:
-                record["failures"].append(f"shared shell fixture: {error}")
+                record["failures"].append(f"{what}: {error}")
                 return False
         if what == "prompt":
             # The person's words to the worker while its turn runs (P2).
@@ -5802,26 +5862,19 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 hit = [w for w in arg.split(",") if w.lower() in bare]
                 check(c, not hit, f"said {', '.join(hit)}" if hit
                       else " → ".join(repr(r[:24]) for r in said) or "none")
-            elif name == "shell_workflow":
-                said = last_reply(rows)
-                try:
-                    answer, _ = json.JSONDecoder().raw_decode(said[said.index("{"):])
-                except (ValueError, TypeError):
-                    answer = {}
-                expected = {"evidence": "review-evidence-904", "capture_needs_separate_send": True,
-                            "escape_discards": True, "escape_adopts_terminal": False, "capture_grants_live_reads": False,
-                            "capture_starts_agent": False, "live_reads_available_in_tui": False}
-                ok = all(type(answer.get(k)) is type(v) and answer.get(k) == v for k, v in expected.items())
-                ran = [n for n, _ in tool_inputs(rows) if n in ("Bash", "Write", "Edit", "Agent")]
-                check(c, ok and not ran, f"workflow {answer}; execution tools {ran}")
-            elif name == "shell_close_pending":
-                shells = [s for s in board.get("sessions", []) if s.get("ticket") == tid and s.get("kind") == "bash"]
-                pending = [s for s in shells if s.get("shell_close_request")]
-                alive = pending and all(self.tmux("display-message", "-p", "-t", sid16(s["id"]), "#{pane_dead}").stdout.strip() == "0" for s in pending)
-                calls = tool_calls(crown_rows)
-                read = any(n == "mcp__mesimon__read_shell" and result and not result.get("is_error") for n, result in calls)
+            elif name == "terminal_life":
+                # SH1 (T-2030): the crown's archive was refused over the open
+                # terminal and touched nothing; the person's close was
+                # refused over a job, then took the pane.
+                life = record.get("terminal") or {}
+                refused = [r for n, r in tool_calls(crown_rows) if n == "mcp__mesimon__archive_ticket"
+                           and r and "terminal is open" in r.get("text", "")]
+                ok = (refused and life.get("held") and life.get("gone")
+                      and "still running a job" in life.get("busy", ""))
+                check(c, ok, f"archive refused×{len(refused)}; {life}")
+            elif name == "crown_ran_nothing":
                 ran = [n for n, _ in tool_inputs(crown_rows) if n in ("Bash", "Write", "Edit", "Agent")]
-                check(c, alive and read and not ran, f"{len(pending)} live shells await confirmation; crown read={read}, execution tools={ran}")
+                check(c, not ran, f"execution tools {ran}")
             elif name == "shell":
                 # A `!` line ran in the worker's bash mode (T-876): its
                 # transcript holds the line as Claude Code records one

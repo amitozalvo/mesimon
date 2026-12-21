@@ -2782,7 +2782,7 @@ fn woken_codex_hooks_need_review_after_loading_splash_flags_trust_and_drains_que
     let view = c.agent_read(crown_id, "T-2").expect("get_ticket on trust");
     assert_eq!(view.state.as_ref().map(|s| s.state.as_str()), Some("needs-you"));
     assert_eq!(view.needs_you.as_ref().map(|n| n.reason.as_str()), Some("trust"));
-    assert!(c.board().needs_you_tickets(0).contains(&worker_ticket));
+    assert!(c.board().needs_you_tickets().contains(&worker_ticket));
     assert!(
         !h.owner.dir.join(format!("{worker_id}.input")).exists()
             || !std::fs::read_to_string(h.owner.dir.join(format!("{worker_id}.input")))

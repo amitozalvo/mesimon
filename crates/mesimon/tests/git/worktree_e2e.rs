@@ -25,6 +25,17 @@ fn board_of(resp: Response) -> (Board, Vec<WorktreeItem>) {
     }
 }
 
+/// `x` on the ticket's terminal row, once its shell is through its startup.
+fn close_terminal(c: &mut TestClient, ticket: ulid::Ulid) {
+    let Response::Board { terminals, .. } = c.request(Command::Snapshot) else { panic!("board") };
+    let open = terminals.iter().find(|t| t.ticket == Some(ticket)).unwrap();
+    let pane_key = open.pane_key.clone().unwrap();
+    wait_until(Duration::from_secs(10), "the idle terminal to close", || {
+        let close = Command::CloseTerminal { ticket, pane_key: pane_key.clone() };
+        matches!(c.request(close), Response::Ok)
+    });
+}
+
 #[test]
 fn promotion_is_person_local_fast_forward_and_refuses_a_diverged_main() {
     use mesimon_core::command::{PendingAction, PromotionOutcome};
@@ -394,6 +405,12 @@ fn m4_worktree_lifecycle() {
         Response::Ok
     ));
     // Delete (merged — no discard needed) → grace → teardown.
+    // The terminal opened in it above holds the delete until it is closed.
+    err_containing(
+        c.request(Command::DeleteTicket { id: t1, discard_worktree: false }),
+        mesimon_core::quiet::TERMINAL_OPEN,
+    );
+    close_terminal(&mut c, t1);
     assert!(matches!(
         c.request(Command::DeleteTicket { id: t1, discard_worktree: false }),
         Response::Ok
@@ -468,8 +485,8 @@ fn m4_worktree_lifecycle() {
         Response::Err { message } => assert!(message.contains("unmerged"), "{message}"),
         other => panic!("expected delete gate, got {other:?}"),
     }
-    // A terminal standing in the worktree (T-273) does not hold the teardown
-    // up and does not survive it: killed before the directory goes.
+    // A terminal standing in the worktree (T-273) holds the delete until the
+    // person closes it (T-2030), discard or not.
     let term2 = format!("msmn-term-{t2}");
     assert!(matches!(
         c.request(Command::OpenTerminal { ticket: Some(t2) }),
@@ -477,6 +494,11 @@ fn m4_worktree_lifecycle() {
     ));
     assert!(list_panes(&paths.tmux_sock()).iter().any(|(name, _, _)| *name == term2));
     assert!(matches!(c.request(Command::TerminalEnd), Response::Ok));
+    err_containing(
+        c.request(Command::DeleteTicket { id: t2, discard_worktree: true }),
+        mesimon_core::quiet::TERMINAL_OPEN,
+    );
+    close_terminal(&mut c, t2);
     assert!(matches!(
         c.request(Command::DeleteTicket { id: t2, discard_worktree: true }),
         Response::Ok

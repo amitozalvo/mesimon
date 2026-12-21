@@ -1143,11 +1143,8 @@ ticket page keeps ONE word, `wake claude`, and is otherwise silent-but-bound (`b
 an empty hint): a listed row and this row are both a second spelling of the press. `jk` gates on
 `Ctx::ticket_rail_rows > 1` now, not on sessions — a rail of notes was unwalkable before, and the
 hint says `select row` where there is no session — and one row is not a list, so the key is inert
-there. The SHELL is gated, not removed (user: "keep the feature but gate it for now"): the daemon
-still spawns `Bash`, the rail lists one, `PaneTail` previews it, `x` sleeps it, and every e2e is
-untouched — what is shut is `s`/`S` on the ticket page and the board's overlay-only `s`, on
-`Ctx::ticket_shells`, opened by `MESIMON_TICKET_SHELLS=1` (read in `lib.rs::run`, never
-`App::new`, the `editor_word`/`opener` rule) with a `doctor` line to find it by. `!` is unaffected:
+there. A ticket's own SHELL session was gated here and its keys removed in T-2030: a saved `Bash`
+record is still listed, `PaneTail` previews it and `x` closes it. `!` is unaffected:
 the project's terminal is a place to stand, not a session of the ticket. Golden
 `ticket_new_claude_120x30`. (STALE-MAP "The rail offers the session, and the ticket's shell is
 gated".)

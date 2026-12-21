@@ -2815,12 +2815,16 @@ fn golden_ticket_screen_120() {
 }
 
 /// The ticket's `!` terminal on the rail (T-366): a ghost row under the
-/// sessions, its pane in the preview zone, and the adoption's two presses.
+/// sessions and its pane in the preview zone, idle and running a command.
 #[test]
 fn golden_ticket_terminal_120() {
     let mut app = app_graphite(fixture(true));
     let t3 = ulid_n(3);
-    app.terminals.push(mesimon_core::command::TerminalItem { ticket: Some(t3), foreground: None });
+    app.terminals.push(mesimon_core::command::TerminalItem {
+        ticket: Some(t3),
+        foreground: None,
+        pane_key: Some("1:%4".into()),
+    });
     // Sessions first: the ghost is the third row, after the claude and the shell.
     app.screen = Screen::Ticket { ticket: t3, rail_idx: 2 };
     assert!(matches!(app.rail_row(), Some(crate::app::RailRow::Terminal(_))));
@@ -2828,18 +2832,16 @@ fn golden_ticket_terminal_120() {
     app.shell_tail = Some(crate::app::ShellTail::new(crate::app::TailKey::Terminal(t3), tail));
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("$ terminal")), "{lines:#?}");
-    assert!(lines.iter().any(|l| l.contains("enter adopts")), "{lines:#?}");
+    assert!(lines.iter().any(|l| l.contains("x close terminal")), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.contains("adopts")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains("On branch main")), "the pane is previewed");
     golden("ticket_terminal_120x30", &lines);
 
-    // Armed: the row says what the next Enter does, and a busy terminal
-    // names its command in place of the word.
-    app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    // A busy terminal names its command in place of the word.
     app.terminals[0].foreground = Some("cargo".into());
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("$ cargo")), "{lines:#?}");
-    assert!(lines.iter().any(|l| l.contains("enter again adopts")), "{lines:#?}");
-    golden("ticket_terminal_armed_120x30", &lines);
+    golden("ticket_terminal_busy_120x30", &lines);
 
     // Before the first capture lands the zone says so rather than standing empty.
     app.shell_tail = None;
@@ -2860,26 +2862,6 @@ fn golden_ticket_shell_busy_120() {
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("$ cargo")), "{lines:#?}");
     golden("ticket_shell_busy_120x30", &lines);
-}
-
-#[test]
-fn golden_ticket_shared_shell() {
-    let mut app = app_graphite(fixture(true));
-    let ticket = ulid_n(3);
-    app.rich_keys = true;
-    let shell = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(32)).unwrap();
-    shell.shell_shared = true;
-    app.screen = Screen::Ticket { ticket, rail_idx: 1 };
-    golden("ticket_shell_shared_120x30", &render(&app, 120, 30));
-    app.board_mut().crown = Some(ticket);
-    let shell = app.board_mut().sessions.iter_mut().find(|s| s.id == uuid_n(32)).unwrap();
-    shell.shell_close_request = Some(mesimon_core::board::ShellCloseRequest {
-        id: uuid_n(90),
-        crown: ticket,
-        pane: "1:%1".into(),
-        expires_ms: u64::MAX,
-    });
-    golden("ticket_shell_close_requested_120x30", &render(&app, 120, 30));
 }
 
 #[test]
@@ -5815,7 +5797,7 @@ fn golden_unsent_open_120() {
         "the resend key under the words:\n{}",
         lines.join("\n")
     );
-    assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 1, "the header counts it");
+    assert_eq!(app.board.needs_you_count(), 1, "the header counts it");
     golden("board_unsent_open_120x30", &lines);
 }
 
@@ -5980,7 +5962,7 @@ fn golden_trust_open_120() {
         "off the footer:\n{}",
         lines.join("\n")
     );
-    assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 1, "the header counts it");
+    assert_eq!(app.board.needs_you_count(), 1, "the header counts it");
     golden("board_trust_open_120x30", &lines);
 }
 
@@ -10507,9 +10489,9 @@ fn ticket_status_marks_follow_the_breadcrumb_and_open_their_destinations() {
 #[test]
 fn needs_you_click_follows_visible_board_order_and_the_session_that_counts() {
     use crate::app::RailRow;
-    use mesimon_core::board::{ShellCloseRequest, Unsent};
+    use mesimon_core::board::Unsent;
     let id = ulid_n(2);
-    for reason in ["permission", "unsent", "tasks", "close"] {
+    for reason in ["permission", "unsent", "tasks"] {
         let mut b = fixture_archived();
         let waiting = SessionState::RequiresAction { reason: Reason::Permission };
         // Raw order begins with the archive, then REVIEW, then T-1. On the
@@ -10530,16 +10512,6 @@ fn needs_you_click_follows_visible_board_order_and_the_session_that_counts() {
             "tasks" => {
                 second.state = SessionState::Idle { stop_reason: StopReason::Background };
                 second.tasks_need_you = true;
-            }
-            "close" => {
-                b.crown = Some(ulid_n(5));
-                second.kind = SessionKind::Bash;
-                second.shell_close_request = Some(ShellCloseRequest {
-                    id: uuid_n(1),
-                    crown: ulid_n(5),
-                    pane: "%2".into(),
-                    expires_ms: u64::MAX,
-                });
             }
             _ => unreachable!(),
         }
@@ -16555,9 +16527,7 @@ fn the_editor_dialog_leaves_its_card_lit_and_recedes_the_board() {
 // T-823: the snake shares the board, not a frozen picture of it. T-870: it
 // comes out on its own; a test seats it the way `App::drive_arcade` does.
 fn open_arcade(app: &mut App) {
-    *app.arcade.borrow_mut() = Some(crate::arcade::Arcade::new(
-        app.board.needs_you_tickets(mesimon_core::clock::now_ms()),
-    ));
+    *app.arcade.borrow_mut() = Some(crate::arcade::Arcade::new(app.board.needs_you_tickets()));
 }
 
 fn ctrl_g(app: &mut App) {

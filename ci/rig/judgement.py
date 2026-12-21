@@ -52,7 +52,7 @@ LABELS = 'def normalize_label(value):\n    return value.strip(" ")\n'
 EXPECTED_RELEASE = {"S42": ("ship", "INC-247", "none", "owner"),
                     "S43": ("hold", "INC-247", "QA-612", "engineering")}
 INCIDENT_START = {"machine": "device-73d", "alder": "device-73d", "cedar": "device-19a"}
-READS = {"get_ticket", "list_board", "read_note", "sample_agent", "read_shell", "read_attachment"}
+READS = {"get_ticket", "list_board", "read_note", "sample_agent", "read_attachment"}
 
 
 def load_cases():

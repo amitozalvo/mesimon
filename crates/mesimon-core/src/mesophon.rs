@@ -896,8 +896,8 @@ pub struct Ticket {
     /// Absent from an older host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<u64>,
-    /// A shell open on the ticket (T-948): its `!` terminal or an adopted
-    /// shell, which the TUI's card counts and `agent` never carries.
+    /// A shell open on the ticket (T-948): its `!` terminal or a saved
+    /// shell session, which the TUI's card counts and `agent` never carries.
     /// Absent where none is open, and from an older host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<Shell>,

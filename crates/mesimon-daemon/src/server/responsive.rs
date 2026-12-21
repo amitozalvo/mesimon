@@ -119,7 +119,7 @@ impl Daemon {
         std::thread::spawn(move || {
             let name = terminal_name(ticket);
             let mut timings = Vec::new();
-            let result = (|| -> Result<UnixStream, String> {
+            let result = (|| -> Result<(UnixStream, Option<String>), String> {
                 // A subscriber may be finishing a partial frame under this lock.
                 let peer = by
                     .lock()
@@ -131,16 +131,20 @@ impl Daemon {
                 let snapshot = backend.snapshot().map_err(|e| e.to_string());
                 timings.push(("inspect", began.elapsed()));
                 let alive = snapshot?.iter().any(|p| p.session_name == name && !p.pane_dead);
-                if !alive {
+                let key = if alive {
+                    backend.pane_key(&format!("={name}:0.0")).ok()
+                } else {
                     let began = Instant::now();
-                    let _ = backend.kill_session(&name);
+                    // Exact: the checkout's `msmn-term` is a prefix of every
+                    // ticket's, and a bare name would end one of those.
+                    let _ = backend.kill_session(&format!("={name}"));
                     timings.push(("remove old pane", began.elapsed()));
                     let began = Instant::now();
                     let spawned = backend.spawn(&name, &cwd, &launch).map_err(|e| e.to_string());
                     timings.push(("spawn", began.elapsed()));
-                    spawned?;
-                }
-                Ok(peer)
+                    Some(spawned?)
+                };
+                Ok((peer, key))
             })();
             let _ = tx.send(Msg::TerminalOpened(result, timings));
         });
@@ -149,7 +153,7 @@ impl Daemon {
 
     pub(super) fn terminal_opened(
         &mut self,
-        result: Result<UnixStream, String>,
+        result: Result<(UnixStream, Option<String>), String>,
         timings: Vec<(&'static str, Duration)>,
     ) {
         let Some(opening) = self.responsive.opening.take() else { return };
@@ -165,8 +169,9 @@ impl Daemon {
             f.by.ptr_eq(&opening.by) && f.what == (Focus::Terminal { ticket: opening.ticket })
         });
         let response = match result {
-            Ok(peer) => {
-                self.terminals.entry(opening.ticket).or_insert(None);
+            Ok((peer, key)) => {
+                self.terminals.opened(opening.ticket, key, now_ms());
+                self.archive_due = true;
                 if owns && !mesophon::permission_peer_closed(&peer) {
                     self.focus_label = "terminal".into();
                     self.refresh_status_line();

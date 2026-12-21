@@ -14,7 +14,7 @@ fn refused_asker_writes_preserve_the_file_memory_notifications_and_feed() {
         let original = ticket.person_hands();
         let seen = d.seen_token(t);
         let version = d.board_version;
-        let count = d.board.needs_you_count(now_ms());
+        let count = d.board.needs_you_count();
         let mut alerts = Differ::default();
         alerts.scan(&d.board, true, Hush::default());
         d.feed.flush().unwrap();
@@ -42,7 +42,7 @@ fn refused_asker_writes_preserve_the_file_memory_notifications_and_feed() {
             assert_eq!(d.board.ticket(t).unwrap().person_hands(), original);
             assert_eq!(d.board_version, version);
             assert_eq!(d.seen_token(t), seen);
-            assert_eq!(d.board.needs_you_count(now_ms()), count);
+            assert_eq!(d.board.needs_you_count(), count);
             assert!(alerts.scan(&d.board, true, Hush::default()).is_empty());
             assert!(d.crown_wakes.is_empty());
             d.feed.flush().unwrap();
@@ -154,7 +154,7 @@ fn a_second_crown_and_page_departure_take_the_mark_down_and_leave_the_persons_cl
             Response::Ok
         ));
         assert_eq!(d.board.ticket(t).unwrap().hand_reason(), Some("Review?"));
-        assert_eq!(d.board.needs_you_count(now_ms()), 1);
+        assert_eq!(d.board.needs_you_count(), 1);
         let second = ulid::Ulid(3);
         d.board.tickets.push(worker_ticket(second, "TODO", "c"));
         assert!(matches!(d.crown_ticket(second), Response::Ok));
@@ -266,13 +266,13 @@ fn a_refused_first_raise_never_lights_the_card() {
         let version = d.board_version;
         let mut differ = Differ::default();
         differ.scan(&d.board, true, Hush::default());
-        assert_eq!(d.board.needs_you_count(now_ms()), 0);
+        assert_eq!(d.board.needs_you_count(), 0);
         let response = d.handle_agent(
             s,
             Command::AgentHand { reason: "First?".into(), id: None, edit: Default::default() },
         );
         assert!(matches!(response, Response::Err { .. }));
-        assert_eq!(d.board.needs_you_count(now_ms()), 0);
+        assert_eq!(d.board.needs_you_count(), 0);
         assert!(differ.scan(&d.board, true, Hush::default()).is_empty());
         assert_eq!(d.board_version, version);
         assert_eq!(std::fs::read(&path).unwrap(), bytes);

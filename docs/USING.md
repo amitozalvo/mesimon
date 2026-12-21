@@ -274,7 +274,11 @@ worktree; that choice locks once a session exists. On the board or a ticket page
 ticket's id; press it again for the title, and a third time for the id and title together. On a
 ticket page: `enter` on `+ agent session` starts an agent session and on a sleeping one wakes it,
 `!` opens a terminal in the ticket's worktree or checkout, and `enter` steps into a live session:
-its own terminal takes over your whole screen. `ctrl-]` (or `ctrl-5`) steps back out to where you
+its own terminal takes over your whole screen. The terminal has a row under the sessions, `$ terminal`,
+while it is open: `enter` steps back into it, `shift+enter` puts its output in a message to the
+ticket's agent for you to send, and `x` closes it, unless a job is still running in it. A ticket
+cannot be archived, snoozed or deleted while its terminal is open. `!` on the board opens the
+checkout's own terminal, which holds no ticket. `ctrl-]` (or `ctrl-5`) steps back out to where you
 were. Before you step in, the page already shows the session's screen: at the foot of the
 preview, as its terminal draws it, in the agent's own colours, the input box, a question, a
 permission prompt or a plan, and above that the screen's rows going out into the page, with the

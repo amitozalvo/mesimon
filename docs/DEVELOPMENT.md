@@ -268,10 +268,14 @@ when `Board::live_agent(ticket)` finds one (a parked one holds the seat); resume
 re-enter an existing record and are not gated. Everything that picks "the" agent of a ticket —
 `pane_target`, `board_enter`, `auto_move`, `card_glyph`, the worktree lock — assumes one.
 
-**The `!` terminal is per ticket and adoptable (T-366).** A ticket page's `!` opens
+**The `!` terminal is per ticket and never a session (T-366, T-2030).** A ticket page's `!` opens
 `msmn-term-<ticket ulid>` (worktree or checkout), no record; the daemon lists live terminals in
-`Response::Board.terminals` and `AdoptTerminal` **renames** that pane to a new Bash record's
-`sid16`, so every sid16-keyed road works unchanged. A shell's `foreground` (tmux's
+`Response::Board.terminals` with the pane each is (`server/shells.rs::Terminals`). Enter on its row
+is `OpenTerminal`; `x` is `CloseTerminal`, the local person's alone, which ends the pane the row
+showed and only at its prompt. While one is open `terminal_holds` refuses the ticket's archive,
+snooze and delete: on a shared checkout no teardown would ever end it. `msmn-term` is a prefix of
+every ticket's name, so a tmux target for it is spelled `=msmn-term`. `Bash` records saved before
+T-2030 keep their own roads until closed; nothing in the TUI starts another. A shell's `foreground` (tmux's
 `pane_current_command`) lives in a daemon-side map and rides the snapshot only — never
 `sessions.json` — and `glyphs::is_working` is what makes a busy shell spin.
 

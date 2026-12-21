@@ -10891,16 +10891,16 @@ fn projected_tags(board: &Board, t: &Ticket) -> Vec<api::TagOption> {
 }
 
 /// The ticket's open shell for a phone (T-948), as the TUI's card reads it
-/// (`glyphs::card_glyph`): its unadopted `!` terminal, or a `Bash` record
+/// (`glyphs::card_glyph`): its `!` terminal, or a `Bash` record
 /// with a pane; busy while a command runs in either (`glyphs::is_working`).
 fn projected_shell(
     board: &Board,
-    terminals: &BTreeMap<Option<ulid::Ulid>, Option<String>>,
+    terminals: &shells::Terminals,
     foregrounds: &HashMap<uuid::Uuid, String>,
     ticket: ulid::Ulid,
 ) -> Option<api::Shell> {
     // `Some(busy)` once a terminal or a shell is found.
-    let mut busy = terminals.get(&Some(ticket)).map(Option::is_some);
+    let mut busy = terminals.busy(ticket);
     let shells = board
         .sessions
         .iter()
@@ -15569,14 +15569,26 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
     }
 
     /// A phone's card sees the ticket's open shell (T-948), as the TUI's
-    /// does: a `!` terminal and an adopted `Bash` record each, busy only
+    /// does: a `!` terminal and a saved `Bash` record each, busy only
     /// while a command runs; never another ticket's, the checkout's own
     /// terminal, a dead shell or an agent.
     #[test]
     fn a_phone_sees_a_ticket_s_open_shell() {
         let (a, b) = (ulid::Ulid(1), ulid::Ulid(2));
         let mut board = Board::with_default_columns();
-        let mut terminals = BTreeMap::new();
+        let mut terminals = shells::Terminals::default();
+        let pane = |ticket, command: &str| mesimon_backend_tmux::PaneFacts {
+            session_name: terminal_name(ticket),
+            pane_pid: 10,
+            pane_dead: false,
+            reaped: false,
+            server_pid: 9,
+            pane_id: "%1".into(),
+            current_command: command.into(),
+            attached: false,
+            activity: None,
+            title: String::new(),
+        };
         let mut foregrounds = HashMap::new();
         let shell = |board: &Board, terminals: &_, foregrounds: &_, t| {
             projected_shell(board, terminals, foregrounds, t)
@@ -15585,15 +15597,15 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
         let busy = Some(api::Shell { busy: true });
         // An agent, idle or working, is `agent`'s, never a shell.
         board.sessions.push(agent(a, SessionKind::Claude, SessionState::Running));
-        terminals.insert(None, Some("cargo".to_string()));
+        terminals.sampled(&[pane(None, "cargo")], "/bin/zsh", 1);
         assert_eq!(shell(&board, &terminals, &foregrounds, a), None, "the checkout's own terminal");
         // The `!` terminal, at its prompt and then running a command.
-        terminals.insert(Some(a), None);
+        terminals.sampled(&[pane(Some(a), "zsh")], "/bin/zsh", 2);
         assert_eq!(shell(&board, &terminals, &foregrounds, a), open);
         assert_eq!(shell(&board, &terminals, &foregrounds, b), None, "another ticket's");
-        terminals.insert(Some(a), Some("cargo".to_string()));
+        terminals.sampled(&[pane(Some(a), "cargo")], "/bin/zsh", 3);
         assert_eq!(shell(&board, &terminals, &foregrounds, a), busy);
-        // An adopted shell: there while its pane lives, busy on a foreground.
+        // A saved shell session: there while its pane lives, busy on a foreground.
         let rec = agent(b, SessionKind::Bash, SessionState::Running);
         let id = rec.id;
         board.sessions.push(rec);

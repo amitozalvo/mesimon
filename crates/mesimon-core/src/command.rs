@@ -1319,23 +1319,21 @@ pub enum Command {
         ticket: Option<ulid::Ulid>,
     },
     TerminalEnd,
-    /// Local owner grants or revokes live shell output sharing.
-    ShareShell {
-        session: uuid::Uuid,
-        shared: bool,
+    /// End a ticket's `!` terminal (T-2030), as `x` on its row does.
+    /// `pane_key` is the pane the board showed: the daemon reads it again
+    /// and closes nothing where another has taken its place, nor one that
+    /// is attached or still running a job. The person's, at this machine.
+    CloseTerminal {
+        ticket: ulid::Ulid,
+        pane_key: String,
     },
-    /// Local preview of the same bounded capture the shell read tool returns.
+    /// Local frozen preview of a shell session's bounded output.
     ShellCapture {
         session: uuid::Uuid,
     },
-    /// Local frozen preview of a ticket terminal, without adopting it.
+    /// The same preview of a ticket's `!` terminal.
     TerminalCapture {
         ticket: ulid::Ulid,
-    },
-    ConfirmCloseShell {
-        session: uuid::Uuid,
-        request: uuid::Uuid,
-        close: bool,
     },
     /// Has the GATE ceremony been passed on this machine?
     GateStatus,
@@ -1365,24 +1363,11 @@ pub enum Command {
     },
 
     /// `PaneTail` for the `!` terminal (T-366): the ticket page previews the
-    /// ticket's terminal before it is adopted, and the terminal has no
-    /// session id to ask by — the ticket names it, exactly as `OpenTerminal`
+    /// ticket's terminal, which has no session id to ask by — the ticket names it, exactly as `OpenTerminal`
     /// finds it. Denied to agents by the same rule as `PaneTail`.
     TerminalTail {
         ticket: Option<ulid::Ulid>,
         lines: u16,
-    },
-
-    /// Adopt the ticket's `!` terminal as a shell session of the ticket
-    /// (T-366): the daemon mints a Bash record and RENAMES the pane to the
-    /// record's `sid16`, so the shell keeps its history and every session
-    /// road (preview, sleep, wake, the reaper) reaches it from then on.
-    /// Answers `Response::Spawned`.
-    AdoptTerminal {
-        ticket: ulid::Ulid,
-        /// When sending a preview, adopt only the terminal that was captured.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        pane_key: Option<String>,
     },
 
     /// How long the person inside the FOCUSED pane has been quiet (T-299).
@@ -1427,6 +1412,9 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         full: bool,
     },
+    /// `read_shell` and `request_close_shell`, retired in T-2030. Decoded
+    /// for one release so a shim from before it is refused in words
+    /// (`server/mcpcompat.rs`); no tool sends either.
     AgentReadShell {
         shell: uuid::Uuid,
         #[serde(default)]
@@ -2073,6 +2061,7 @@ impl Command {
             | AgentGetTicket { .. }
             | AgentReadTicket { .. }
             | AgentReadAttachment { .. }
+            | AgentReadShell { .. }
             | ReadAttachment { .. }
             | ShellCapture { .. }
             | TerminalCapture { .. }
@@ -2080,7 +2069,6 @@ impl Command {
             | AgentListBoard
             // The bridge's poll: a delivery ledger, never board state.
             | ModNext { .. } => m(Read, false, None),
-            AgentReadShell { .. } => m(Read, true, None),
             // Logged by its landing (`Daemon::sample_landed`), with the outcome.
             AgentSampleTicket { .. } => m(Read, false, None),
             // A queued frame and a parked reply; nothing the board keeps.
@@ -2165,7 +2153,6 @@ impl Command {
             | SendQueuedAsk { ticket, .. }
             | DropQueuedAsk { ticket, .. }
             | SpawnSession { ticket, .. }
-            | AdoptTerminal { ticket, .. }
             | SaveNoteWithAttachments { ticket, .. }
             | WriteNote { ticket, .. }
             | NoteToAgent { ticket, .. } => m(Mutate, true, Some(*ticket)),
@@ -2225,12 +2212,11 @@ impl Command {
             | SortColumn { .. }
             | KillSession { .. }
             | ResumeSession { .. }
-            | ShareShell { .. }
-            | ConfirmCloseShell { .. }
             | SleepSession { .. }
             | WakeSession { .. }
             | ReclaimAll => m(Mutate, true, None),
             AcceptTrust { ticket, .. } | ReviewPlan { ticket, .. } => m(Mutate, true, Some(*ticket)),
+            CloseTerminal { ticket, .. } => m(Action::CloseTerminal, true, Some(*ticket)),
             // Moves are recorded by `place_ticket` itself, with the mover;
             // the rest are session plumbing the feed does not narrate.
             MoveTicket { .. }
@@ -2388,15 +2374,18 @@ mod meta_tests {
     }
 
     #[test]
-    fn routine_reads_are_unlogged_and_shell_reads_are_audited() {
+    fn routine_reads_are_unlogged() {
         assert_eq!(
             Command::Snapshot.meta(),
             Meta { action: Action::Read, logged: false, subject: None }
         );
-        assert!(Command::AgentReadShell { shell: uuid::Uuid::nil(), key: None }.meta().logged);
         assert!(!Command::ShellCapture { session: uuid::Uuid::nil() }.meta().logged);
         let id = ulid::Ulid::new();
         assert!(!Command::TerminalCapture { ticket: id }.meta().logged);
+        assert_eq!(
+            Command::CloseTerminal { ticket: id, pane_key: "1:%1".into() }.meta(),
+            Meta { action: Action::CloseTerminal, logged: true, subject: Some(id) }
+        );
         let m = Command::PromptSession {
             ticket: id,
             text: "x".into(),
@@ -2498,7 +2487,6 @@ pub enum Response {
         sample: AgentSampleView,
     },
     TerminalOutput {
-        pane_key: String,
         text: String,
         truncated: bool,
     },
@@ -3257,15 +3245,7 @@ pub struct CrownNoteView {
     pub name: String,
 }
 
-/// Output explicitly shared by a person; never an agent transcript or shell input API.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentShellView {
-    pub shell: uuid::Uuid,
-    pub shared: bool,
-    pub foreground: Option<String>,
-    pub close_requested: bool,
-}
-
+/// A shell session's frozen output, for the person's preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellOutput {
     pub shell: uuid::Uuid,
@@ -3284,7 +3264,6 @@ pub enum AgentTicketChange {
     Archive { archived: bool },
     Sleep { state: Option<AgentStateView> },
     Watch { watched: bool },
-    ShellClose { shell: uuid::Uuid, close_requested: bool },
 }
 
 impl AgentTicketView {
@@ -3322,7 +3301,6 @@ impl AgentTicketView {
         self.allowed_columns = None;
         self.column_descriptions.clear();
         self.allowed_tags = None;
-        self.shells_about.clear();
         self.prs_about = None;
         self.cost_about = None;
         if self.worktree_init.as_ref().is_some_and(|init| init.last.is_none()) {
@@ -3350,12 +3328,10 @@ impl AgentTicketView {
 /// does. Everything here is board data the agent could read off disk anyway.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTicketView {
+    /// The ticket's `!` terminal is open: the person's shell, which holds
+    /// the ticket's archive.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub terminal_open: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub shells: Vec<AgentShellView>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub shells_about: String,
     pub key: String,
     /// On a session's read of its own ticket (T-715): that the person reads
     /// the session beside this ticket, so "this ticket" names it and the
@@ -4602,6 +4578,10 @@ pub struct TerminalItem {
     pub ticket: Option<ulid::Ulid>,
     #[serde(default)]
     pub foreground: Option<String>,
+    /// Which pane it is (`<server pid>:<pane id>`), what `CloseTerminal`
+    /// names. `None` until the daemon has read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -5646,8 +5626,6 @@ mod tests {
         assert_eq!(back.repos, w.repos);
         let mut t = AgentTicketView {
             terminal_open: false,
-            shells: vec![],
-            shells_about: String::new(),
             key: "T-1".into(),
             key_about: None,
             title: "t".into(),
@@ -5706,9 +5684,7 @@ mod tests {
             seen: None,
         };
         let json = serde_json::to_value(&t).unwrap();
-        for field in ["shells", "shells_about", "terminal_open"] {
-            assert!(json.get(field).is_none(), "unused shell feature leaked {field}");
-        }
+        assert!(json.get("terminal_open").is_none(), "said only while one is open");
         assert!(!serde_json::to_string(&t).unwrap().contains("repos"));
         assert!(!serde_json::to_string(&t).unwrap().contains("merged_in"));
         // An agent at no stop says nothing about one (T-566), nor a crown

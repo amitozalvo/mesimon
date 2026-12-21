@@ -276,8 +276,6 @@ fn tool_catalog_and_both_annotate_schemas() {
             "get_ticket",
             "list_board",
             "move_ticket",
-            "read_shell",
-            "request_close_shell",
             "read_note",
             "read_attachment",
             "write_note",
@@ -378,7 +376,7 @@ fn any_open_hand_keeps_the_ticket_on_attention_and_off_both_train_lanes() {
     ] {
         let mut b = Board::with_default_columns();
         b.tickets.push(ticket_with(rows));
-        assert_eq!(b.needs_you_count(3000), count);
+        assert_eq!(b.needs_you_count(), count);
         for (needs_rebase, want) in [(false, merge), (true, rebase)] {
             let flags = WtFlags { attached: true, ahead: 1, needs_rebase, ..Default::default() };
             assert_eq!(
@@ -503,12 +501,9 @@ fn selected_hand_command_has_its_own_owner_only_ticket_authorization() {
     let target = Resource::Ticket { id: ticket };
     for owner in [&Principal::Local, &paired] {
         assert_eq!(authorize(owner, &meta.action, &target), Decision::Allow);
-        for other in [
-            Resource::Board,
-            Resource::Session { id: A },
-            Resource::Shell { ticket, id: A },
-            Resource::Column { name: "TODO".into() },
-        ] {
+        for other in
+            [Resource::Board, Resource::Session { id: A }, Resource::Column { name: "TODO".into() }]
+        {
             assert!(authorize(owner, &meta.action, &other).denied());
         }
     }

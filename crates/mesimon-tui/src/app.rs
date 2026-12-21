@@ -161,7 +161,7 @@ pub enum Screen {
 }
 
 /// Which pane a `ShellTail` is of: a shell session's, or the ticket's `!`
-/// terminal before it is adopted (T-366) — the same capture over two
+/// terminal (T-366) — the same capture over two
 /// commands (`PaneTail` by session id, `TerminalTail` by ticket).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TailKey {
@@ -1030,8 +1030,6 @@ pub struct Editor {
     pub draft_id: ulid::Ulid,
     /// A one-off shell capture is discarded on Esc, never folded into a draft.
     pub shell_capture: bool,
-    /// An unadopted preview is adopted only by the send gesture, for this pane generation.
-    pub capture_terminal: Option<(ulid::Ulid, String)>,
     /// Pre-seeded with built-in starter/stub text from `Mode::CrownPlaybook`
     /// (`T-1554`): `Esc` leaves cleanly without a discard prompt when untouched,
     /// while `^s` still writes the seeded starter to disk.
@@ -1726,7 +1724,6 @@ impl Editor {
             reader: None,
             reading: false,
             shell_capture: false,
-            capture_terminal: None,
             seeded: false,
         }
     }
@@ -1784,10 +1781,9 @@ pub enum RailRow<'a> {
     NewAgent,
     /// The seat belongs to another computer. Selecting it shows where to open it.
     RemoteSeat,
-    /// The ticket's `!` terminal, alive and not yet adopted (T-366): a ghost
-    /// row under the sessions. The preview zone reads its pane; Enter arms,
-    /// Enter again adopts it as a shell session of the ticket, and then it
-    /// is a `Session` row like any other.
+    /// The ticket's `!` terminal, alive (T-366): a ghost row under the
+    /// sessions. The preview zone reads its pane, Enter steps into it as `!`
+    /// does and `x` closes it; it never becomes a session (T-2030).
     Terminal(&'a mesimon_core::command::TerminalItem),
     /// A hand for the person (phase 1), by its place in this visit's list
     /// (`App::visit_hands`): open, or lowered since the page opened, which
@@ -2801,12 +2797,6 @@ pub struct App {
     /// second performs what it names, Esc declines, or a stray key cancels
     /// — never while a merge is running inside it.
     pub(crate) merge_dialog: Option<MergeDialog>,
-    /// Enter on the terminal's ghost row armed adoption of this ticket's
-    /// terminal (T-366): the next Enter adopts, any other key stands down.
-    /// Two presses because adoption grows a session record that the archive
-    /// gate and the workspace lock will then count.
-    adopt_armed: Option<ulid::Ulid>,
-    shell_close_armed: Option<(uuid::Uuid, uuid::Uuid)>,
     /// The m flow's last delivery to the agent (rebase request or merged
     /// notice) — what keeps the identity line from offering the same ask
     /// again the moment `merge_note` clears. See `merge_outstanding`.
@@ -3459,15 +3449,10 @@ pub struct App {
     /// The two shin PNGs for the tab icon (T-492), written by `lib.rs`'s
     /// loop on the first frame the row wants them — never here.
     pub icons: Option<crate::title::Icons>,
-    /// A ticket may grow its own shell session (T-300) — `lib.rs::run` sets
-    /// it from `MESIMON_TICKET_SHELLS`, never `App::new`, the rule
-    /// `editors` and `opener` follow, so no test and no golden reads a
-    /// developer's environment. False shuts the two doors and nothing else:
-    /// a shell already on a ticket is listed, previewed and slept as before.
-    pub ticket_shells: bool,
     /// This terminal's `$SHELL` (T-1201), read once: the shell-env chip
     /// asks it every frame. Set by `lib.rs::run`, never `App::new`, the
-    /// `ticket_shells` rule.
+    /// rule `editors` and `opener` follow, so no test and no golden reads a
+    /// developer's environment.
     pub shell: Option<String>,
     /// The OS appearance watch (T-485): a thread asking the OS, never the
     /// terminal. Armed by `arm_appearance` exactly while the two theme
@@ -3643,8 +3628,6 @@ impl App {
             copy_cycle: None,
             collect: Default::default(),
             merge_dialog: None,
-            adopt_armed: None,
-            shell_close_armed: None,
             merge_sent: None,
             train_pushed_at: None,
             status_pushed_at: None,
@@ -3869,7 +3852,6 @@ impl App {
             send_hold_ms: hand_answers::SEND_HOLD_MS,
             terminal: crate::title::Terminal::Other,
             icons: None,
-            ticket_shells: false,
             shell: None,
             appearance: None,
             appearance_probe: None,
@@ -5905,9 +5887,9 @@ impl App {
             crate::title::board(
                 &self.board_name(),
                 self.prefs.tab_title == crate::prefs::TabTitle::Mesimon,
-                self.prefs.tab_title_needs_you.then(|| {
-                    self.board.needs_you_count_by(mesimon_core::clock::now_ms(), self.needs_here())
-                }),
+                self.prefs
+                    .tab_title_needs_you
+                    .then(|| self.board.needs_you_count_by(self.needs_here())),
             )
         })
     }
@@ -5947,8 +5929,7 @@ impl App {
     /// on every other terminal, so nothing is written there at all.
     pub(crate) fn tab_frame(&self, focus: bool) -> crate::title::Frame {
         use crate::title::{Mark, Progress, Terminal};
-        let needs_you =
-            self.board.needs_you_count_by(mesimon_core::clock::now_ms(), self.needs_here());
+        let needs_you = self.board.needs_you_count_by(self.needs_here());
         let working = self.board.sessions.iter().filter(|s| crate::glyphs::is_working(s)).count();
         let iterm2 = matches!(self.terminal, Terminal::ITerm2 { .. });
         // 3.7's escapes: the dot, the subtitle, the icon.
@@ -7098,8 +7079,7 @@ impl App {
             {
                 return;
             }
-            let needs_you =
-                self.board.needs_you_tickets_by(mesimon_core::clock::now_ms(), self.needs_here());
+            let needs_you = self.board.needs_you_tickets_by(self.needs_here());
             if needs_you.is_empty() {
                 self.hover.set(None);
                 self.peeked.set(None);
@@ -7107,8 +7087,7 @@ impl App {
             }
             return;
         }
-        let needs_you =
-            self.board.needs_you_tickets_by(mesimon_core::clock::now_ms(), self.needs_here());
+        let needs_you = self.board.needs_you_tickets_by(self.needs_here());
         let calm = needs_you.is_empty() && !self.daemon_down;
         let mut slot = self.arcade.borrow_mut();
         let Some(game) = slot.as_mut() else { return };
@@ -7686,8 +7665,7 @@ impl App {
         if self.scope() != Scope::Ticket {
             return Ok(false);
         }
-        let now = mesimon_core::clock::now_ms();
-        let needs = self.board.needs_you_tickets_by(now, self.needs_here());
+        let needs = self.board.needs_you_tickets_by(self.needs_here());
         let id = self
             .ticket_page()
             .filter(|id| {
@@ -7722,7 +7700,6 @@ impl App {
                         waiting.iter().any(|w| w.id == s.id)
                             || s.unsent_words().is_some()
                             || (s.tasks_need_you && s.state.on_tasks())
-                            || s.close_asked(now).is_some_and(|q| app.board.is_crowned(q.crown))
                     })
                 })
                 .unwrap_or_else(|| app.rail_home(id));
@@ -8657,8 +8634,7 @@ impl App {
 
     /// The ticket page's selected rail session, when it is a shell with a
     /// live pane — the only session kind whose story is on a pane and not in
-    /// a transcript — or the ticket's terminal (T-366), which is that story
-    /// before adoption.
+    /// a transcript — or the ticket's terminal (T-366).
     /// The live window (T-1143) follows the rail's cursor: the agent session
     /// under it with a pane gets a reader of its own, and leaving the row,
     /// the page or the board's socket ends it (the drop undoes its fit).
@@ -9203,14 +9179,14 @@ impl App {
         }
     }
 
-    /// The ticket's `!` terminal, alive and unadopted (T-366). The checkout's
+    /// The ticket's `!` terminal, alive (T-366). The checkout's
     /// own terminal belongs to no ticket and is never a row.
     pub fn terminal_of(&self, ticket: ulid::Ulid) -> Option<&mesimon_core::command::TerminalItem> {
         self.terminals.iter().find(|t| t.ticket == Some(ticket))
     }
 
-    /// Is the ticket's unadopted terminal running a command? What lets a
-    /// `cargo build` in it spin the card the way an adopted shell's would.
+    /// Is the ticket's terminal running a command? What lets a
+    /// `cargo build` in it spin the card.
     pub fn terminal_busy(&self, ticket: ulid::Ulid) -> bool {
         self.terminal_of(ticket).is_some_and(|t| t.foreground.is_some())
     }
@@ -10093,6 +10069,9 @@ impl App {
     /// refused, in the same words the daemon would use. `None` means arm —
     /// the daemon still judges at the Enter, with what only it can see.
     fn snooze_blocked(&self, id: ulid::Ulid) -> Option<String> {
+        if self.terminal_of(id).is_some() {
+            return Some(mesimon_core::quiet::TERMINAL_OPEN.into());
+        }
         self.board.sessions.iter().filter(|s| s.ticket == id && s.state.has_pane()).find_map(|s| {
             mesimon_core::quiet::bulk_sleep_eligible(s.kind, &s.state)
                 .err()
@@ -12420,8 +12399,6 @@ impl App {
             ticket_launching: launching,
             ticket_box_held: box_held,
             sel_terminal: matches!(row, Some(RailRow::Terminal(_))),
-            adopt_armed: matches!((row, self.adopt_armed, subject), (Some(RailRow::Terminal(_)), Some(armed), Some(t)) if armed == t),
-            ticket_shells: self.ticket_shells,
             ticket_rail_rows: match self.screen {
                 Screen::Ticket { ticket, .. } => self.rail_rows(ticket).len(),
                 _ => 0,
@@ -12436,7 +12413,6 @@ impl App {
                 .is_some_and(|(t, r)| self.summary_link(t, &r.text).is_some()),
             sel_sleeping: selected.is_some_and(|s| matches!(s.state, SessionState::Sleeping)),
             sel_dead: selected.is_some_and(|s| !s.state.is_live()),
-            shell_close_armed: self.shell_close_armed.is_some(),
             sel_shell: selected.is_some_and(|s| s.kind == SessionKind::Bash && s.state.has_pane()),
             has_worktree: wt.is_some_and(|w| !w.branch.is_empty()),
             // The daemon's `set_workspace` lock, mirrored: a session or a
@@ -13223,28 +13199,8 @@ impl App {
                 return Ok(());
             }
         }
-        if let Some((session, request)) = self.shell_close_armed.take() {
-            if key == Key::Enter || key == Key::Esc {
-                let response = self.req(Command::ConfirmCloseShell {
-                    session,
-                    request,
-                    close: key == Key::Enter,
-                });
-                self.status = match response {
-                    Response::Ok if key == Key::Enter => "shell closed".into(),
-                    Response::Ok => "shell kept open".into(),
-                    Response::Err { message } => message,
-                    _ => "shell close was not confirmed".into(),
-                };
-                return self.refresh_soon();
-            }
-        }
         let scope = self.scope();
         let ctx = self.ctx();
-        // A terminal adoption is confirmed by the next Enter (T-366).
-        if !matches!(key, Key::Enter) {
-            self.adopt_armed = None;
-        }
         let Some(verb) = keymap::resolve(scope, key, &ctx) else {
             // Unbound here, or bound but unavailable. Inside a chord tail that
             // means "never mind" — and the status says so, because a chord
@@ -13673,6 +13629,10 @@ impl App {
                         self.status = format!("d again deletes the column {name}");
                         self.arm_chord(Chord::DeleteColumn(name));
                     }
+                } else if let Some(id) =
+                    self.subject().filter(|id| self.terminal_of(*id).is_some())
+                {
+                    self.refuse(id, mesimon_core::quiet::TERMINAL_OPEN);
                 } else if let Some(id) = self.subject() {
                     self.arm_chord(Chord::DeleteTicket(id));
                     // Only what the next press does. That anything else
@@ -13904,6 +13864,8 @@ impl App {
                         // Say why before asking for a second press we would
                         // only refuse.
                         self.archive_gated(id)?;
+                    } else if self.terminal_of(id).is_some() {
+                        self.refuse(id, mesimon_core::quiet::TERMINAL_OPEN);
                     } else {
                         self.arm_chord(Chord::Archive(id));
                         self.status = "a again archives".into();
@@ -14684,16 +14646,6 @@ impl App {
                 self.refresh_soon()?;
             }
             // ---- sessions --------------------------------------------------
-            Verb::Shell => {
-                if let Some(id) = self.subject() {
-                    self.focus_shell_or_spawn(id)?;
-                }
-            }
-            Verb::ShellNew => {
-                if let Some(id) = self.subject() {
-                    self.spawn_and_focus(id, SessionKind::Bash)?;
-                }
-            }
             // Opening a composer sends nothing. Existing panes use the
             // board's Queue/Steer default (Steer, `now`, since T-1185);
             // starts and wakes retain the shared-checkout timing choice.
@@ -15958,11 +15910,10 @@ impl App {
                     if matches!(self.rail_row(), Some(RailRow::NewAgent)) {
                         return self.spawn_and_focus(ticket, self.agent_kind_for(ticket));
                     }
-                    // The terminal's ghost row (T-366): Enter arms, Enter
-                    // again adopts. `handle_key` stands the arm down on any
-                    // other key, so the second press is exactly the next one.
+                    // The terminal's row (T-2030): the page's own `!`.
                     if matches!(self.rail_row(), Some(RailRow::Terminal(_))) {
-                        return self.adopt_terminal(ticket);
+                        self.open_terminal();
+                        return Ok(());
                     }
                 }
                 if let Some(sid) = self.selected_session() {
@@ -17693,6 +17644,14 @@ impl App {
     /// ticket; on the ticket page it is the selected one. One verb, one key,
     /// the target resolved by where you are.
     fn sleep_verb(&mut self, scope: Scope, _: &Ctx) -> Result<()> {
+        // The terminal's row names the pane the person is looking at, and
+        // the daemon judges that one: nothing to catch up on first (T-2030).
+        if scope == Scope::Ticket {
+            if let Some(RailRow::Terminal(t)) = self.rail_row() {
+                let (ticket, pane_key) = (t.ticket, t.pane_key.clone());
+                return self.close_terminal(ticket, pane_key);
+            }
+        }
         // Sleep or wake is read off the board (T-812 review): the key's
         // context is built again once the board is as new as the last press.
         if !self.catch_up()? {
@@ -17708,20 +17667,6 @@ impl App {
                 return Ok(());
             };
             let ticket = self.board.sessions.iter().find(|s| s.id == sid).map(|s| s.ticket);
-            if let Some(request) = self
-                .board
-                .sessions
-                .iter()
-                .find(|s| s.id == sid)
-                .and_then(|s| s.shell_close_request.as_ref())
-                .filter(|q| q.expires_ms > mesimon_core::clock::now_ms())
-            {
-                self.shell_close_armed = Some((sid, request.id));
-                self.status =
-                    "shell and terminal history will be lost ∙ esc keeps it ∙ enter again confirms"
-                        .into();
-                return Ok(());
-            }
             let cmd = if ctx.sel_sleeping {
                 Command::WakeSession { id: sid }
             } else {
@@ -17949,35 +17894,27 @@ impl App {
     /// (`Command::OpenTerminal`), so the same `!` finds the same shell from
     /// every screen and after a reload.
     fn open_terminal(&mut self) {
-        // After an adoption (T-366) the key opens a FRESH terminal on the
-        // ticket, beside the shell it just became — one that can be adopted
-        // in turn (the user: "pressing ! after adopting shell should open a
-        // new shell, to adopt as well"). The adopted shell is a rail row;
-        // Enter on it is how it is reached.
         let grant = self.grant_for(FocusTarget::Terminal);
         self.begin_focus(FocusTarget::Terminal, grant);
     }
 
-    /// Enter on the terminal's ghost row (T-366): the first press arms,
-    /// the second adopts. The cursor lands on the new session row, which
-    /// is the same shell one row up.
-    fn adopt_terminal(&mut self, ticket: ulid::Ulid) -> Result<()> {
-        if self.adopt_armed != Some(ticket) {
-            self.adopt_armed = Some(ticket);
-            self.status = "enter again adopts the terminal as this ticket's shell".into();
+    /// `x` on the terminal's row (T-2030): the daemon ends the pane the row
+    /// showed, or says why it did not (a job in it, someone attached,
+    /// another shell in its place).
+    fn close_terminal(
+        &mut self,
+        ticket: Option<ulid::Ulid>,
+        pane_key: Option<String>,
+    ) -> Result<()> {
+        let (Some(ticket), Some(pane_key)) = (ticket, pane_key) else {
+            self.status = "terminal is still opening ∙ try again".into();
             return Ok(());
-        }
-        self.adopt_armed = None;
-        match self.req(Command::AdoptTerminal { ticket, pane_key: None }) {
-            Response::Spawned { id, .. } => {
-                self.status = "terminal adopted as this ticket's shell".into();
-                self.refresh()?;
-                self.page_on_session(ticket, id);
-            }
-            Response::Err { message } => self.status = message,
-            _ => {}
-        }
-        Ok(())
+        };
+        self.status = match self.req(Command::CloseTerminal { ticket, pane_key }) {
+            Response::Err { message } => message,
+            _ => "terminal closed".into(),
+        };
+        self.refresh_soon()
     }
 
     /// The menu's `Release notes` row: the changelog this binary was built
@@ -19133,11 +19070,9 @@ impl App {
             let Some(session) = self.selected_session() else { return Ok(()) };
             Command::ShellCapture { session }
         };
-        let (text, truncated, capture_terminal) = match self.req(command) {
-            Response::ShellOutput { output } => (output.text, output.truncated, None),
-            Response::TerminalOutput { pane_key, text, truncated } => {
-                (text, truncated, Some((ticket, pane_key)))
-            }
+        let (text, truncated) = match self.req(command) {
+            Response::ShellOutput { output } => (output.text, output.truncated),
+            Response::TerminalOutput { text, truncated } => (text, truncated),
             Response::Err { message } => {
                 self.status = message;
                 return self.refresh_soon();
@@ -19153,7 +19088,6 @@ impl App {
         let mut editor =
             self.ask_room(AskTarget::Ticket(ticket), queued, false, false, false, None, &text);
         editor.shell_capture = true;
-        editor.capture_terminal = capture_terminal;
         self.mode = Mode::Editor(editor);
         self.status = "captured output ready to send ∙ esc discards".into();
         self.refresh_soon()
@@ -19314,20 +19248,6 @@ impl App {
             return Ok(());
         }
         if ed.images.iter().any(|i| i.file.is_some()) {
-            if let Some((ticket, pane_key)) = &ed.capture_terminal {
-                let answer = self.req(Command::AdoptTerminal {
-                    ticket: *ticket,
-                    pane_key: Some(pane_key.clone()),
-                });
-                if !matches!(answer, Response::Spawned { .. }) {
-                    self.status = match answer {
-                        Response::Err { message } => message,
-                        _ => "could not adopt terminal".into(),
-                    };
-                    self.mode = Mode::Editor(ed);
-                    return Ok(());
-                }
-            }
             let purpose = InputPurpose::Prompt {
                 review: None,
                 images: ed.images.clone(),
@@ -19353,24 +19273,6 @@ impl App {
                 return Ok(());
             }
         };
-        if let Some((ticket, pane_key)) = &ed.capture_terminal {
-            match self
-                .req(Command::AdoptTerminal { ticket: *ticket, pane_key: Some(pane_key.clone()) })
-            {
-                Response::Spawned { .. } => {}
-                response => {
-                    self.status = match response {
-                        Response::Err { message } => message,
-                        _ => "could not adopt terminal".into(),
-                    };
-                    if !uploads.is_empty() {
-                        let _ = self.req(Command::DiscardAttachmentUploads { uploads });
-                    }
-                    self.mode = Mode::Editor(ed);
-                    return Ok(());
-                }
-            }
-        }
         self.mode = Mode::Normal;
         let sent = self.commit_prompt(
             InputPurpose::Prompt {
@@ -21280,6 +21182,10 @@ impl App {
     /// Delete with the M4 worktree gate (author rule 2): an unmerged worktree
     /// must be dealt with first — `m` merges, `D` discards worktree + branch.
     fn delete_gated(&mut self, id: ulid::Ulid, discard: bool) -> Result<()> {
+        if self.terminal_of(id).is_some() {
+            self.refuse(id, mesimon_core::quiet::TERMINAL_OPEN);
+            return Ok(());
+        }
         if !discard {
             if let Some(w) = self.wt_item(id) {
                 if !w.branch.is_empty() && !w.merged {
@@ -21554,14 +21460,6 @@ impl App {
         Ok(true)
     }
 
-    fn focus_shell_or_spawn(&mut self, ticket: ulid::Ulid) -> Result<()> {
-        let shell = self.rail_sessions(ticket).into_iter().find(|s| s.kind == SessionKind::Bash);
-        match shell {
-            Some(s) => self.focus_session(s.id),
-            None => self.spawn_and_focus(ticket, SessionKind::Bash),
-        }
-    }
-
     /// How many agents a column ask reaches — every ticket in the column,
     /// since T-405: paned, parked, and empty seats the press starts. The
     /// ask room's context row says this number.
@@ -21618,6 +21516,10 @@ impl App {
                 .unwrap_or_default();
             self.status = format!("its sessions are awake — sleep them first{how}");
             self.shake(id);
+            return Ok(());
+        }
+        if self.terminal_of(id).is_some() {
+            self.refuse(id, mesimon_core::quiet::TERMINAL_OPEN);
             return Ok(());
         }
         let key = self.board.ticket(id).map(|t| t.short_key.clone()).unwrap_or_default();
@@ -22807,9 +22709,8 @@ impl App {
         match self.screen {
             // Every ticket page names its ticket (T-366): the terminal is
             // the TICKET's — in its worktree when one is attached, in the
-            // checkout otherwise — so the ghost row, the preview and the
-            // adoption are always about this ticket's own shell, never the
-            // checkout's shared one.
+            // checkout otherwise — so the row and the preview are always
+            // about this ticket's own shell, never the checkout's shared one.
             Screen::Ticket { ticket, .. } => Some(ticket),
             Screen::Diff => {
                 let branch =
@@ -28082,8 +27983,11 @@ mod tests {
     fn the_wheel_over_the_rail_is_not_undone_by_a_resting_pointer() {
         let (mut app, _, _) = app_with_claude(SessionState::Running, false);
         let t = ulid::Ulid(1);
-        app.terminals
-            .push(mesimon_core::command::TerminalItem { ticket: Some(t), foreground: None });
+        app.terminals.push(mesimon_core::command::TerminalItem {
+            ticket: Some(t),
+            foreground: None,
+            pane_key: Some("1:%4".into()),
+        });
         app.prefs.mouse = true;
         app.screen = Screen::Ticket { ticket: t, rail_idx: 0 };
         let mut terminal =
@@ -28119,8 +28023,11 @@ mod tests {
     fn the_page_lets_a_selected_link_go_when_the_cursor_leaves_its_session() {
         let (mut app, _, sid) = app_with_claude(SessionState::Running, false);
         let t = ulid::Ulid(1);
-        app.terminals
-            .push(mesimon_core::command::TerminalItem { ticket: Some(t), foreground: None });
+        app.terminals.push(mesimon_core::command::TerminalItem {
+            ticket: Some(t),
+            foreground: None,
+            pane_key: Some("1:%4".into()),
+        });
         app.screen = Screen::Ticket { ticket: t, rail_idx: 0 };
         assert!(matches!(app.rail_row(), Some(RailRow::Session(_))));
         let held = || Some((sid, ((0, 0), 0)));
@@ -30137,32 +30044,30 @@ mod tests {
         assert!(!app.new_agent_row(ulid::Ulid(1)));
     }
 
-    /// The two keys that start a ticket's own shell are behind the seam
-    /// (T-300): inert and unhinted until `lib.rs` sets the flag, and every
-    /// session already on a board is untouched — the rail lists it, Enter
-    /// focuses it, `x` sleeps it.
+    /// A shell session saved before T-2030 is a row like any other until it
+    /// is closed: Enter focuses it, `x` closes it. No key starts another.
     #[test]
-    fn a_ticket_shell_needs_the_seam() {
-        let (mut app, sent, _sid) =
+    fn a_saved_shell_session_still_focuses_and_closes() {
+        let (mut app, sent, sid) =
             app_with_session(SessionKind::Bash, SessionState::Running, false);
         app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
         let before = sent.borrow().len();
         press(&mut app, 's');
         press(&mut app, 'S');
         assert_eq!(sent.borrow().len(), before, "inert: {:?}", sent.borrow());
-        // The shell that is already there is a row like any other.
         assert!(matches!(app.rail_row(), Some(RailRow::Session(_))));
+        assert_eq!(
+            keymap::hint_for(Scope::Ticket, Verb::Sleep, &app.ctx()),
+            Some(("x", "close shell"))
+        );
+        press(&mut app, 'x');
+        assert!(sent_contains(&sent, &format!("SleepSession {{ id: {sid}")), "{:?}", sent.borrow());
+        assert!(!sent_contains(&sent, "CloseTerminal"));
+        let (mut app, sent, _sid) =
+            app_with_session(SessionKind::Bash, SessionState::Running, false);
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "FocusStart"), "{:?}", sent.borrow());
-        // With the seam on, both keys are back.
-        let (mut app, sent, _sid) =
-            app_with_session(SessionKind::Claude, SessionState::Running, false);
-        app.ticket_shells = true;
-        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
-        press(&mut app, 'S');
-        let log = sent.borrow().join("\n");
-        assert!(log.contains("SpawnSession"), "{log}");
-        assert!(log.contains("Bash"), "{log}");
     }
 
     /// Archiving is `a` then `a` — the chord the author asked for.
@@ -37731,8 +37636,8 @@ mod tests {
 
         // No worktree on the ticket: still the TICKET's terminal (T-366) —
         // the daemon puts it in the checkout, but it is this ticket's own,
-        // so the ghost row, the preview and the adoption are about it and
-        // never about the checkout's shared shell.
+        // so the row and the preview are about it and never about the
+        // checkout's shared shell.
         app.worktrees.clear();
         sent.borrow_mut().clear();
         press(&mut app, '!');
@@ -37758,7 +37663,6 @@ mod tests {
                             },
                         })
                     }
-                    Command::ShareShell { .. } => panic!("capture grants no live reads"),
                     _ => self.0.request(cmd),
                 }
             }
@@ -37795,146 +37699,77 @@ mod tests {
         app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(matches!(app.mode, Mode::Normal), "Esc must not fold the capture into a draft");
         assert!(app.prompt_history.is_empty());
-        assert!(!sent_contains(&sent, "ShareShell"));
         assert!(!sent_contains(&sent, "PromptSession"));
         assert!(!sent_contains(&sent, "QueueAsk"));
     }
 
+    /// The `!` terminal's capture is words and nothing more: sending it
+    /// sends the frozen text, Esc drops it, and neither touches the
+    /// terminal (T-2030).
     #[test]
-    fn unadopted_capture_adopts_only_on_send_and_checks_the_captured_pane() {
-        struct Capture {
-            inner: Box<dyn Transport>,
-            calls: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-            changed: bool,
-        }
+    fn a_terminals_capture_sends_its_frozen_text_and_leaves_the_terminal() {
+        struct Capture(Box<dyn Transport>, std::rc::Rc<std::cell::RefCell<Vec<String>>>);
         impl Transport for Capture {
             fn request(&mut self, cmd: Command) -> Result<Response> {
-                self.calls.borrow_mut().push(format!("{cmd:?}"));
+                self.1.borrow_mut().push(format!("{cmd:?}"));
                 match cmd {
                     Command::TerminalCapture { ticket } => {
                         assert_eq!(ticket, ulid::Ulid(1));
                         Ok(Response::TerminalOutput {
-                            pane_key: "123:%4".into(),
                             text: "frozen result".into(),
                             truncated: false,
                         })
                     }
-                    Command::AdoptTerminal { ticket, pane_key } => {
-                        assert_eq!(ticket, ulid::Ulid(1));
-                        assert_eq!(pane_key.as_deref(), Some("123:%4"));
-                        Ok(if self.changed {
-                            Response::Err { message: "terminal changed; capture it again".into() }
-                        } else {
-                            Response::Spawned { id: uuid::Uuid::from_u128(99), fresh: false }
-                        })
-                    }
-                    Command::ShareShell { .. } => panic!("capture grants no live reads"),
-                    _ => self.inner.request(cmd),
+                    _ => self.0.request(cmd),
                 }
             }
             fn poll_event(&mut self) -> bool {
                 false
             }
         }
-        for (send, changed) in [(false, false), (true, false), (true, true)] {
-            let (mut app, _, _) = app_with_claude(SessionState::Running, false);
-            let ticket = ulid::Ulid(1);
-            app.terminals.push(mesimon_core::command::TerminalItem {
-                ticket: Some(ticket),
-                foreground: None,
-            });
-            app.screen = Screen::Ticket { ticket, rail_idx: 1 };
+        for send in [false, true] {
+            let (mut app, _, calls) = app_with_terminal();
             app.rich_keys = true;
-            let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            calls.borrow_mut().clear();
             let inner = std::mem::replace(&mut app.client, Box::new(Dead));
-            app.client = Box::new(Capture { inner, calls: calls.clone(), changed });
+            let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+            app.client = Box::new(Capture(inner, calls.clone()));
             app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
             let Mode::Editor(ed) = &app.mode else { panic!("capture must open a preview") };
             assert!(ed.body.as_str().contains("frozen result"));
-            assert!(!calls.borrow().iter().any(|c| c.starts_with("AdoptTerminal")));
+            assert!(!calls.borrow().iter().any(|c| c.starts_with("PromptSession")));
             if send {
                 app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
-                let calls = calls.borrow();
-                let adopt = calls.iter().position(|c| c.starts_with("AdoptTerminal")).unwrap();
-                let prompt = calls.iter().position(|c| c.starts_with("PromptSession"));
-                if changed {
-                    assert!(prompt.is_none());
-                    assert!(matches!(app.mode, Mode::Editor(_)));
-                    assert!(app.status.contains("terminal changed"));
-                } else {
-                    assert!(prompt.unwrap() > adopt);
-                    assert!(calls[prompt.unwrap()].contains("frozen result"));
-                    assert!(matches!(app.mode, Mode::Normal));
-                }
             } else {
                 app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
-                assert!(matches!(app.mode, Mode::Normal));
                 assert!(app.prompt_history.is_empty());
-                for command in ["AdoptTerminal", "PromptSession", "ShareShell"] {
-                    assert!(!calls.borrow().iter().any(|c| c.starts_with(command)));
-                }
+            }
+            assert!(matches!(app.mode, Mode::Normal));
+            let calls = calls.borrow();
+            let sent: Vec<_> = calls.iter().filter(|c| c.starts_with("PromptSession")).collect();
+            assert_eq!(sent.len(), usize::from(send), "{calls:?}");
+            assert!(sent.iter().all(|c| c.contains("frozen result")));
+            for command in ["OpenTerminal", "CloseTerminal", "SpawnSession"] {
+                assert!(!calls.iter().any(|c| c.starts_with(command)), "{command}: {calls:?}");
             }
         }
     }
 
     #[test]
-    fn a_capture_without_an_agent_refuses_before_reading_or_adopting() {
+    fn a_capture_without_an_agent_refuses_before_reading() {
         let (mut app, sent, _) = app_with_shell(SessionState::Running);
         app.rich_keys = true;
         app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert!(app.status.contains("no agent on this ticket"));
         assert!(matches!(app.mode, Mode::Normal));
-        for command in ["ShellCapture", "ShareShell", "SpawnSession", "QueueAsk", "AdoptTerminal"] {
+        for command in ["ShellCapture", "SpawnSession", "QueueAsk"] {
             assert!(!sent_contains(&sent, command));
         }
     }
 
     #[test]
-    fn ctrl_s_on_a_shell_row_never_grants_live_reads() {
-        let (mut app, sent, _) = app_with_shell(SessionState::Running);
-        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
-        app.handle_key(KeyCode::Char('s'), KeyModifiers::CONTROL).unwrap();
-        assert!(!sent_contains(&sent, "ShareShell"));
-        assert!(!sent_contains(&sent, "ShellCapture"));
-    }
-
-    #[test]
-    fn crown_shell_close_requires_a_second_human_gesture() {
-        let mut board = board_three_columns();
-        let sid = uuid::Uuid::from_u128(7);
-        let mut rec = mesimon_core::board::SessionRecord::new(
-            sid,
-            SessionKind::Bash,
-            ulid::Ulid(1),
-            vec!["sh".into()],
-            "/repo".into(),
-            SessionState::Running,
-        );
-        rec.shell_close_request = Some(mesimon_core::board::ShellCloseRequest {
-            id: uuid::Uuid::from_u128(9),
-            crown: ulid::Ulid(1),
-            pane: "1:%1".into(),
-            expires_ms: u64::MAX,
-        });
-        board.sessions.push(rec);
-        let (mut app, sent) = App::for_test_logged(board, theme(), false);
-        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
-        press(&mut app, 'x');
-        assert!(app.shell_close_armed.is_some());
-        assert!(!sent_contains(&sent, "ConfirmCloseShell"));
-        assert!(!sent_contains(&sent, "SleepSession"));
-        assert_eq!(
-            keymap::hint_for(Scope::Ticket, Verb::Act, &app.ctx()).map(|(_, hint)| hint),
-            Some("enter again confirms")
-        );
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent_contains(&sent, "ConfirmCloseShell"));
-        assert!(app.shell_close_armed.is_none());
-    }
-
-    #[test]
-    fn snooze_refuses_an_idle_adopted_shell_without_closing_it() {
+    fn snooze_refuses_an_idle_shell_without_closing_it() {
         let (mut app, sent, _) = app_with_shell(SessionState::Running);
         press(&mut app, 'z');
         assert!(app.chord.is_none());
@@ -37943,51 +37778,114 @@ mod tests {
         assert!(!sent_contains(&sent, "SnoozeTicket"));
     }
 
-    /// The terminal's ghost row (T-366): Enter arms, Enter again adopts,
-    /// and any other key in between stands the arm down.
-    #[test]
-    fn enter_twice_adopts_the_terminal() {
+    /// A running agent's ticket with its `!` terminal open, the cursor on
+    /// the terminal's row.
+    fn app_with_terminal() -> (App, ulid::Ulid, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
         let (mut app, sent, _sid) = app_with_claude(SessionState::Running, false);
         let t = ulid::Ulid(1);
-        app.terminals
-            .push(mesimon_core::command::TerminalItem { ticket: Some(t), foreground: None });
+        app.terminals.push(mesimon_core::command::TerminalItem {
+            ticket: Some(t),
+            foreground: None,
+            pane_key: Some("1:%4".into()),
+        });
         app.screen = Screen::Ticket { ticket: t, rail_idx: 1 };
-        assert!(
-            matches!(app.rail_row(), Some(RailRow::Terminal(_))),
-            "the ghost row follows the session"
-        );
-        assert!(!app.terminal_busy(t));
-        let before = sent.borrow().len();
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert_eq!(sent.borrow().len(), before, "the first press only arms: {:?}", sent.borrow());
-        assert_eq!(app.adopt_armed, Some(t));
-        assert!(app.status.contains("enter again"), "{}", app.status);
-        assert_eq!(
-            keymap::hint_for(Scope::Ticket, Verb::Act, &app.ctx()).map(|(_, h)| h),
-            Some("enter again adopts")
-        );
-        // A stray key stands it down.
-        press(&mut app, 'k');
-        assert!(app.adopt_armed.is_none());
-        app.screen = Screen::Ticket { ticket: t, rail_idx: 1 };
-        assert_eq!(
-            keymap::hint_for(Scope::Ticket, Verb::Act, &app.ctx()).map(|(_, h)| h),
-            Some("adopt shell")
-        );
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        assert!(sent_contains(&sent, "AdoptTerminal"), "{:?}", sent.borrow());
-        assert!(app.adopt_armed.is_none());
-        // The card spins on a busy terminal, and the key that opens it goes
-        // to the adopted shell once one is there.
-        app.terminals[0].foreground = Some("cargo".into());
-        assert!(app.terminal_busy(t));
+        assert!(matches!(app.rail_row(), Some(RailRow::Terminal(_))), "it follows the session");
+        (app, t, sent)
     }
 
-    /// `!` on a ticket that already has a shell session opens a FRESH
-    /// terminal on the ticket (T-366, the user's rule): one more shell to
-    /// adopt in turn, never a redirect to the one that is there. The hint
-    /// keeps its word.
+    /// The terminal's row (T-2030): one Enter steps into it, as `!` does,
+    /// and the way out lands back on the page.
+    #[test]
+    fn enter_steps_into_the_terminal() {
+        let (mut app, t, sent) = app_with_terminal();
+        // The card spins on a busy terminal.
+        assert!(!app.terminal_busy(t));
+        app.terminals[0].foreground = Some("cargo".into());
+        assert!(app.terminal_busy(t));
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(sent_contains(&sent, "OpenTerminal { ticket: Some("), "{:?}", sent.borrow());
+        assert_eq!(app.focused_session_hint, Some(FocusTarget::Terminal));
+        assert!(app.pending_attach.take().is_some());
+        app.after_handover().unwrap();
+        assert!(sent_contains(&sent, "TerminalEnd"), "{:?}", sent.borrow());
+        assert_eq!(app.ticket_page(), Some(t));
+    }
+
+    /// `x` on the terminal's row (T-2030) names the pane the row showed,
+    /// says the daemon's refusal, and sends nothing for a pane not read yet.
+    #[test]
+    fn x_closes_the_terminal_the_row_showed() {
+        struct Closes(Box<dyn Transport>, Option<&'static str>);
+        impl Transport for Closes {
+            fn request(&mut self, cmd: Command) -> Result<Response> {
+                if let Command::CloseTerminal { ticket, pane_key } = &cmd {
+                    assert_eq!((*ticket, pane_key.as_str()), (ulid::Ulid(1), "1:%4"));
+                    return Ok(match self.1 {
+                        Some(why) => Response::Err { message: why.into() },
+                        None => Response::Ok,
+                    });
+                }
+                assert!(!matches!(cmd, Command::SleepSession { .. }), "the agent stays awake");
+                self.0.request(cmd)
+            }
+            fn poll_event(&mut self) -> bool {
+                false
+            }
+        }
+        for (answer, status) in
+            [(None, "terminal closed"), (Some("still running a job"), "still running a job")]
+        {
+            let (mut app, _, _) = app_with_terminal();
+            let inner = std::mem::replace(&mut app.client, Box::new(Dead));
+            app.client = Box::new(Closes(inner, answer));
+            press(&mut app, 'x');
+            assert_eq!(app.status, status);
+        }
+        let (mut app, _, sent) = app_with_terminal();
+        app.terminals[0].pane_key = None;
+        press(&mut app, 'x');
+        assert_eq!(app.status, "terminal is still opening ∙ try again");
+        assert!(!sent_contains(&sent, "CloseTerminal"));
+        assert!(!sent_contains(&sent, "SleepSession"));
+    }
+
+    /// An open terminal keeps its ticket on the board (T-2030): archive,
+    /// snooze and delete say so at the first press and arm nothing. The
+    /// checkout's own terminal holds no ticket.
+    #[test]
+    fn an_open_terminal_holds_archive_snooze_and_delete() {
+        for key in ['a', 'z', 'd'] {
+            let mut app = app_three_columns();
+            app.terminals.push(mesimon_core::command::TerminalItem {
+                ticket: None,
+                foreground: None,
+                pane_key: Some("1:%3".into()),
+            });
+            press(&mut app, key);
+            assert!(app.chord.is_some(), "{key}: the checkout's terminal holds nothing");
+            app.chord = None;
+            app.terminals[0].ticket = Some(ulid::Ulid(1));
+            press(&mut app, key);
+            assert!(app.chord.is_none(), "{key}");
+            assert_eq!(app.status, mesimon_core::quiet::TERMINAL_OPEN, "{key}");
+            assert_eq!(app.shake_dx(ulid::Ulid(1)), 1, "{key}: the card says no");
+        }
+        // One opened between the two presses is refused at the second.
+        let mut app = app_three_columns();
+        app.terminals.push(mesimon_core::command::TerminalItem {
+            ticket: Some(ulid::Ulid(1)),
+            foreground: None,
+            pane_key: None,
+        });
+        app.archive_gated(ulid::Ulid(1)).unwrap();
+        app.delete_gated(ulid::Ulid(1), true).unwrap();
+        assert_eq!(app.archived_count(), 0);
+        assert!(app.board.ticket(ulid::Ulid(1)).is_some());
+    }
+
+    /// `!` on a ticket that still holds a shell session from before T-2030
+    /// opens the ticket's terminal, never a redirect to that shell (T-366,
+    /// the user's rule). The hint keeps its word.
     #[test]
     fn bang_opens_another_terminal_beside_the_shell() {
         for state in [SessionState::Running, SessionState::Sleeping] {
@@ -39949,7 +39847,7 @@ mod tests {
                 Some("@100".into());
         }
         let mut app = App::for_test(b, theme());
-        assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 2);
+        assert_eq!(app.board.needs_you_count(), 2);
         // Drawing acks nothing.
         let _ = app.ctx();
         assert!(app.board.ticket(ulid::Ulid(1)).unwrap().is_woke());
@@ -39960,7 +39858,7 @@ mod tests {
         assert!(!app.board.ticket(ulid::Ulid(2)).unwrap().is_woke(), "landed on: seen");
         app.on_key(KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
         assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().is_woke());
-        assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 0);
+        assert_eq!(app.board.needs_you_count(), 0);
     }
 
     /// A raised hand (T-107) survives the board cursor and the page alike
@@ -39981,16 +39879,12 @@ mod tests {
                 }];
         }
         let mut app = App::for_test(b, theme());
-        assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 2);
+        assert_eq!(app.board.needs_you_count(), 2);
         // Walking the cursor over both cards lowers neither — this is the
         // whole difference from the woke mark above.
         app.on_key(KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
         app.on_key(KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
-        assert_eq!(
-            app.board.needs_you_count(mesimon_core::clock::now_ms()),
-            2,
-            "a glance is not an answer"
-        );
+        assert_eq!(app.board.needs_you_count(), 2, "a glance is not an answer");
         // Opening the page does not lower it either: the row has to be
         // readable on the frame it draws.
         app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
@@ -40001,7 +39895,7 @@ mod tests {
         assert!(matches!(app.screen, Screen::Board));
         assert!(app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "read, and still up");
         assert!(app.board.ticket(ulid::Ulid(2)).unwrap().hand_raised(), "the other is untouched");
-        assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 2);
+        assert_eq!(app.board.needs_you_count(), 2);
         // The person lowers it by its id.
         app.on_key(KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
         if app.selected_hand(ulid::Ulid(1)).is_none() {
@@ -40016,7 +39910,7 @@ mod tests {
         app.on_key(KeyCode::Char('q'), KeyModifiers::NONE).unwrap();
         assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().hand_raised(), "lowered by its id");
         assert!(app.board.ticket(ulid::Ulid(2)).unwrap().hand_raised(), "the other is untouched");
-        assert_eq!(app.board.needs_you_count(mesimon_core::clock::now_ms()), 1);
+        assert_eq!(app.board.needs_you_count(), 1);
         // The words outlive the hand on the hand row (T-888), quietly, and
         // only the lowered one's: the other is still up.
         let one = app.board.ticket(ulid::Ulid(1)).unwrap().clone();
@@ -40411,7 +40305,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_refuses_an_idle_adopted_shell_before_arming_or_sending() {
+    fn archive_refuses_an_idle_shell_before_arming_or_sending() {
         let (mut app, sent, shell) = app_with_shell(SessionState::Running);
         press(&mut app, 'a');
         assert_eq!(app.status, "its sessions are awake — sleep them first (x)");

@@ -384,11 +384,11 @@ mod task_tests {
         let due = 100 + crownwake::LINGER_MS;
         assert!(!d.route_lingering(due - 1, crownwake::LINGER_MS));
         assert!(d.route_lingering(due, crownwake::LINGER_MS));
-        assert!(d.board.needs_you_tickets(due).contains(&b.worker));
+        assert!(d.board.needs_you_tickets().contains(&b.worker));
         assert_eq!(seat(&d.board, b.worker, false), Seat::Busy);
         d.board.crown = Some(b.crown);
         assert!(d.route_lingering(due, crownwake::LINGER_MS));
-        assert!(!d.board.needs_you_tickets(due).contains(&b.worker));
+        assert!(!d.board.needs_you_tickets().contains(&b.worker));
         assert!(d.crown_wakes.iter().any(|w| w.worker == b.worker));
         assert!(!d.route_lingering(due + 1, crownwake::LINGER_MS));
         assert_eq!(seat(&d.board, b.worker, false), Seat::Busy);

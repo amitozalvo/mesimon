@@ -5,14 +5,6 @@ use crate::Principal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Read,
-    ReadShell {
-        own: ulid::Ulid,
-        crown: bool,
-    },
-    RequestCloseShell {
-        own: ulid::Ulid,
-        crown: bool,
-    },
     /// Read a bounded sample of one agent session (T-973): its turn's age,
     /// the tool in flight, its last tools and text, its pane's last rows.
     /// `crown` is the daemon's word that the asking agent wears the crown
@@ -129,13 +121,16 @@ pub enum Action {
     /// keyboard or on that device: no agent (the crown is one), teammate,
     /// peer or rule of the daemon restarts the board or replaces its binary.
     RestartHost,
+    /// Close a ticket's `!` terminal (T-2030): the person's own shell, so
+    /// the person's alone, at the keyboard. No agent (the crown is one),
+    /// phone, teammate, peer or rule of the daemon ends it.
+    CloseTerminal,
 }
 
 /// What it is being attempted on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Resource {
     Board,
-    Shell { ticket: ulid::Ulid, id: uuid::Uuid },
     Ticket { id: ulid::Ulid },
     Column { name: String },
     Session { id: uuid::Uuid },
@@ -168,9 +163,7 @@ impl Decision {
 /// * **No agent reads or changes a session, ever.** Not its own, not another's.
 ///   There is no `get_session`, no transcript, no scrollback, no cost — and
 ///   when a second principal exists (D32h), "teammates see tickets and
-///   outcomes, never sessions" is already enforced here. Explicitly shared shell
-///   output has its own `ReadShell` capability; it grants neither a Session read
-///   nor terminal input. The daemon checks kind, ticket, sharing and crown scope.
+///   outcomes, never sessions" is already enforced here.
 ///   The crown's `SampleAgent` (T-973) is the one named exception: a bounded,
 ///   read-only sample of an agent the crown itself started, behind a board
 ///   switch a person turns off.
@@ -241,15 +234,10 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
             _ => deny("sampling a session is the crown's, for an agent it started"),
         };
     }
-    if let Action::ReadShell { own, crown } | Action::RequestCloseShell { own, crown } = action {
+    if *action == Action::CloseTerminal {
         return match (principal, resource) {
-            (Principal::Local, Resource::Shell { .. }) => Decision::Allow,
-            (Principal::Agent { .. }, Resource::Shell { ticket, .. })
-                if ticket == own || *crown =>
-            {
-                Decision::Allow
-            }
-            _ => deny("shell access requires a local owner, its ticket's agent or the crown"),
+            (Principal::Local, Resource::Ticket { .. }) => Decision::Allow,
+            _ => deny("closing a ticket's terminal is the person's, at this machine"),
         };
     }
     if matches!(
@@ -371,7 +359,7 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
             ),
         },
         Principal::Agent { .. } => match (action, resource) {
-            (_, Resource::Session { .. } | Resource::Shell { .. }) => {
+            (_, Resource::Session { .. }) => {
                 deny("an agent cannot read or change a session, at any tier")
             }
             (Action::Mutate, Resource::Board) => {
@@ -386,9 +374,7 @@ pub fn authorize(principal: &Principal, action: &Action, resource: &Resource) ->
         // shape. The role check happened before the record was accepted;
         // this is the floor under it.
         Principal::Remote { .. } => match (action, resource) {
-            (_, Resource::Session { .. } | Resource::Shell { .. }) => {
-                deny("a teammate cannot read or change a session")
-            }
+            (_, Resource::Session { .. }) => deny("a teammate cannot read or change a session"),
             (Action::Mutate, Resource::Board) => {
                 deny("a teammate cannot change the board itself, only its tickets")
             }
@@ -552,7 +538,6 @@ mod tests {
             Resource::Board,
             Resource::Column { name: "TODO".into() },
             Resource::Session { id: uuid::Uuid::nil() },
-            Resource::Shell { ticket: t, id: uuid::Uuid::nil() },
         ] {
             assert_eq!(
                 authorize(&Principal::Local, &Action::ApplySetup, &non_ticket),
@@ -580,7 +565,6 @@ mod tests {
             ticket,
             Resource::Column { name: "TODO".into() },
             Resource::Session { id: uuid::Uuid::nil() },
-            Resource::Shell { ticket: t, id: uuid::Uuid::nil() },
         ] {
             for p in non_owners.iter().chain([&agent()]) {
                 assert!(
@@ -820,7 +804,6 @@ mod tests {
             Resource::Board,
             Resource::Ticket { id: ulid::Ulid::nil() },
             Resource::Column { name: "TODO".into() },
-            Resource::Shell { ticket: ulid::Ulid::nil(), id: uuid::Uuid::nil() },
         ];
         assert_eq!(authorize(&paired, &Action::PressKeys, &session), Decision::Allow);
         for resource in &elsewhere {
@@ -999,47 +982,25 @@ mod tests {
         };
         assert!(reason.contains("session"), "the reason is rendered to the agent: {reason}");
     }
-    #[test]
-    fn shell_scope_is_a_core_authorization_floor() {
-        let own = ulid::Ulid(1);
-        for crown in [false, true] {
-            for action in
-                [Action::ReadShell { own, crown }, Action::RequestCloseShell { own, crown }]
-            {
-                for ticket in [own, ulid::Ulid(2)] {
-                    let shell = Resource::Shell { ticket, id: uuid::Uuid::nil() };
-                    assert_eq!(
-                        !authorize(&agent(), &action, &shell).denied(),
-                        ticket == own || crown
-                    );
-                    assert_eq!(authorize(&Principal::Local, &action, &shell), Decision::Allow);
-                    for principal in [
-                        automation(),
-                        remote(),
-                        Principal::Paired { device: "d".into(), grant: "g".into() },
-                        Principal::Peer { board: "b".into() },
-                    ] {
-                        assert!(authorize(&principal, &action, &shell).denied());
-                    }
-                }
-            }
-        }
-    }
 
+    /// T-2030: the `!` terminal is the person's own shell, and only they, at
+    /// this machine, end it: a ticket `Mutate` an agent or a teammate has
+    /// does not reach it.
     #[test]
-    fn shell_capabilities_never_grant_session_access_or_execution() {
-        let shell = Resource::Shell { ticket: ulid::Ulid::nil(), id: uuid::Uuid::nil() };
-        let session = Resource::Session { id: uuid::Uuid::nil() };
-        for action in [
-            Action::ReadShell { own: ulid::Ulid::nil(), crown: false },
-            Action::RequestCloseShell { own: ulid::Ulid::nil(), crown: false },
+    fn only_the_person_at_the_machine_closes_a_terminal() {
+        let ticket = Resource::Ticket { id: ulid::Ulid::nil() };
+        let close = Action::CloseTerminal;
+        assert_eq!(authorize(&Principal::Local, &close, &ticket), Decision::Allow);
+        assert!(authorize(&Principal::Local, &close, &Resource::Board).denied());
+        assert_eq!(authorize(&agent(), &Action::Mutate, &ticket), Decision::Allow);
+        for principal in [
+            agent(),
+            automation(),
+            remote(),
+            Principal::Paired { device: "d".into(), grant: "g".into() },
+            Principal::Peer { board: "b".into() },
         ] {
-            assert_eq!(authorize(&agent(), &action, &shell), Decision::Allow);
-            assert!(authorize(&agent(), &action, &session).denied());
-            assert!(authorize(&automation(), &action, &shell).denied());
-        }
-        for action in [Action::Read, Action::Mutate, Action::PromptExisting] {
-            assert!(authorize(&agent(), &action, &shell).denied());
+            assert!(authorize(&principal, &close, &ticket).denied(), "{principal:?}");
         }
     }
 

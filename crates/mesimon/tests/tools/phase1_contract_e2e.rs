@@ -54,7 +54,7 @@ fn shim_receipts_duplicate_has_no_effect_and_restart_preserves_both_ids() {
     assert_eq!(receipt(replay, "Two?", "already_open", 2, &two), version);
     assert_eq!(fs::read(&file).unwrap(), before);
     assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), stamp);
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
     drop(shim);
     drop(c);
     h.restart();
@@ -132,7 +132,7 @@ fn prompt_and_stop_keep_both_hands_while_the_session_changes_state() {
                 matches!(state, SessionState::Idle { .. })
             }
         });
-        assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+        assert_eq!(c.board().needs_you_count(), 1);
         let own = shim.call_ok("get_ticket", json!({}));
         assert_eq!(
             own["open_hands"]
@@ -169,7 +169,7 @@ fn selected_local_id_survives_the_wire_and_an_agent_cannot_use_the_persons_comma
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["id"], one);
     assert_eq!(remaining[0]["reason"], "First?");
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
 }
 
 #[test]

@@ -220,11 +220,7 @@ fn a_composer_that_never_paints_is_a_failed_start() {
     assert_eq!(rec.unsent, Some(Unsent { brief: true, ..Default::default() }));
     assert!(!rec.pending_submit, "nothing is owed any more");
     assert!(!rec.ticket_read, "the brief never went in");
-    assert_eq!(
-        c.board().needs_you_count(mesimon_core::clock::now_ms()),
-        1,
-        "the card and the chip say so"
-    );
+    assert_eq!(c.board().needs_you_count(), 1, "the card and the chip say so");
     assert!(!got(&h).contains("mesimon-ready"), "nothing was pasted: {:?}", got(&h));
     match c.send(Principal::Agent { session: sid }, Command::AgentGetTicket { full: false }) {
         Response::AgentTicket { ticket: view } => {
@@ -258,7 +254,7 @@ fn a_box_holding_other_text_holds_the_brief_until_the_wait_runs_out() {
     });
     assert_eq!(feed_count(&h, "composer_held", ticket), 1, "the hold is said once");
     assert_eq!(c.record(sid).unsent, Some(Unsent { brief: true, ..Default::default() }));
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
     assert!(!got(&h).contains('\x03'), "the wait clears nothing");
     assert!(pastes(&got(&h)).is_empty(), "nothing went under the text: {:?}", got(&h));
 
@@ -294,7 +290,7 @@ fn a_box_holding_other_text_holds_the_brief_until_the_wait_runs_out() {
         let rec = c.record(sid);
         rec.unsent.is_none() && !rec.pending_submit
     });
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 0);
+    assert_eq!(c.board().needs_you_count(), 0);
     wait_until(Duration::from_secs(3), "the resend's feed line", || {
         feed_count(&h, "prompt_resent", ticket) == 1
     });
@@ -320,7 +316,7 @@ fn a_give_up_is_marked_and_the_resend_clears_the_box_once() {
         feed_count(&h, "prompt_submit_gave_up", ticket) == 1
     });
     assert_eq!(c.record(sid).unsent, Some(Unsent { brief: true, ..Default::default() }));
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
     assert!(!got(&h).contains('\x03'), "the first paste clears nothing");
     assert_eq!(pastes(&got(&h)).len(), 1, "the first paste went in: {:?}", got(&h));
     assert_eq!(feed_count(&h, "composer_held", ticket), 0, "an empty box held nothing");

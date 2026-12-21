@@ -60,20 +60,12 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
 
     // ---- the tool, through the real shim ---------------------------------
     let mut shim = Shim::ready(&sock, sid);
-    assert_eq!(
-        c.board().needs_you_count(mesimon_core::clock::now_ms()),
-        0,
-        "nothing needs anybody yet"
-    );
+    assert_eq!(c.board().needs_you_count(), 0, "nothing needs anybody yet");
 
     let r = shim.call_ok("raise_hand", json!({ "reason": "Auth0, or the session cookie?" }));
     assert_eq!(r["reason"], "Auth0, or the session cookie?");
     let board = c.board();
-    assert_eq!(
-        board.needs_you_count(mesimon_core::clock::now_ms()),
-        1,
-        "the header's count sees it"
-    );
+    assert_eq!(board.needs_you_count(), 1, "the header's count sees it");
     let t = board.ticket(ticket).unwrap();
     assert!(t.hand_raised());
     let raised = &t.open_hands[0];
@@ -126,11 +118,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
     assert!(kept.len() <= mesimon_core::board::RAISE_REASON_MAX_BYTES, "{}", kept.len());
     assert!(!kept.contains('\u{7}'), "{kept}");
     assert_eq!(open_ids(&mut c).len(), 2, "different words are a second hand");
-    assert_eq!(
-        c.board().needs_you_count(mesimon_core::clock::now_ms()),
-        1,
-        "two hands are still one ticket in the count"
-    );
+    assert_eq!(c.board().needs_you_count(), 1, "two hands are still one ticket in the count");
     // An empty reason is refused where the model can read it.
     let msg = shim.call_err("raise_hand", json!({ "reason": "   " }));
     assert!(msg.contains("reason"), "{msg}");
@@ -142,7 +130,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
     // ---- the person lowers each by its id ---------------------------------
     lower_all(&mut c);
     assert!(!c.board().ticket(ticket).unwrap().hand_raised());
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 0);
+    assert_eq!(c.board().needs_you_count(), 0);
     let file = std::fs::read_to_string(&ticket_file).unwrap();
     assert!(!file.contains("[[open_hands]]"), "{file}");
 
@@ -157,7 +145,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
             .any(|s| s.id == sid && matches!(s.state, mesimon_core::board::SessionState::Running))
     });
     assert!(c.board().ticket(ticket).unwrap().hand_raised(), "a prompt is no explicit lower");
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
     lower_all(&mut c);
 
     // ---- and so does a turn that starts without one ----------------------
@@ -193,7 +181,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
             .any(|s| s.id == sid && matches!(s.state, mesimon_core::board::SessionState::Running))
     });
     assert!(c.board().ticket(ticket).unwrap().hand_raised(), "a new turn is no explicit lower");
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
     lower_all(&mut c);
 
     // ---- the never-tier holds ---------------------------------------------
@@ -230,11 +218,7 @@ fn a_raised_hand_outlives_the_turn_and_is_lowered_by_the_person_or_the_next_turn
             .any(|s| s.id == sid && matches!(s.state, mesimon_core::board::SessionState::Sleeping))
     });
     assert!(matches!(c.request(Command::ArchiveTicket { id: ticket }), Response::Ok));
-    assert_eq!(
-        c.board().needs_you_count(mesimon_core::clock::now_ms()),
-        0,
-        "an archived ticket needs nobody"
-    );
+    assert_eq!(c.board().needs_you_count(), 0, "an archived ticket needs nobody");
     match c.send(
         Principal::Agent { session: sid },
         Command::AgentRaiseHand { reason: "hello?".into() },
@@ -322,7 +306,7 @@ fn a_raised_hand_comes_down_with_the_dialog_it_stood_for() {
         state_is(&mut c, &SessionState::Running)
     });
     assert!(raised(&mut c), "answering the dialog is no explicit lower");
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
 
     // ---- or refuses it: the agent's next own call -------------------------
     shim.call_ok("raise_hand", json!({ "reason": "which one, then?" }));
@@ -386,13 +370,13 @@ fn a_raised_hand_comes_down_when_the_person_steps_in_or_parks_the_agent() {
     // ---- stepping into the pane -------------------------------------------
     shim.call_ok("raise_hand", json!({ "reason": "Auth0, or the session cookie?" }));
     assert!(raised(&mut c));
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
     assert!(
         matches!(c.request(Command::FocusStart { session: sid }), Response::Attach { .. }),
         "the pane is handed over"
     );
     assert!(raised(&mut c), "inside the session, the hand stays up");
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
 
     // ---- a hand raised while inside comes down on the way out --------------
     shim.call_ok("raise_hand", json!({ "reason": "and the cookie's name?" }));
@@ -400,7 +384,7 @@ fn a_raised_hand_comes_down_when_the_person_steps_in_or_parks_the_agent() {
     assert!(matches!(c.request(Command::FocusEnd { session: sid }), Response::Ok));
     assert!(raised(&mut c), "coming out of the session, both hands stay up");
     assert_eq!(c.board().ticket(ticket).unwrap().open_hands.len(), 2);
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
 
     // ---- parking the agent -------------------------------------------------
     shim.call_ok("raise_hand", json!({ "reason": "still: Auth0, or the cookie?" }));
@@ -415,7 +399,7 @@ fn a_raised_hand_comes_down_when_the_person_steps_in_or_parks_the_agent() {
     assert!(matches!(c.request(Command::SleepSession { id: sid }), Response::Ok));
     assert!(raised(&mut c), "parked by the person, every hand stays up");
     assert_eq!(c.board().ticket(ticket).unwrap().open_hands.len(), 3);
-    assert_eq!(c.board().needs_you_count(mesimon_core::clock::now_ms()), 1);
+    assert_eq!(c.board().needs_you_count(), 1);
     let ticket_file = {
         let key = c.board().ticket(ticket).unwrap().short_key.clone();
         h.paths.board_dir.join("board/tickets").join(&key).join("ticket.toml")

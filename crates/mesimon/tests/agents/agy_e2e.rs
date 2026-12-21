@@ -1778,7 +1778,7 @@ fn agy_file_access_survives_silence_and_restart() {
         wait_until(Duration::from_secs(3), "permission on the closed-page board", || {
             let board = f.client.board();
             board.session(f.session).is_some_and(|s| s.state == permission)
-                && board.needs_you_tickets(mesimon_core::clock::now_ms()).contains(&f.ticket)
+                && board.needs_you_tickets().contains(&f.ticket)
         });
     };
     f.bed.cue_with("captured-screen", CAPTURE);
@@ -2738,7 +2738,7 @@ fn crown_wake_held_through_a_turn_and_plan_clears_on_one_delivery() {
         || {
             let board = c.board();
             board.crown_wake_notice == Some(Turn)
-                && board.needs_you_count(0) == 1
+                && board.needs_you_count() == 1
                 && phone_notice(&mut phone).as_deref() == Some(Turn.words())
         },
     );
@@ -2749,7 +2749,7 @@ fn crown_wake_held_through_a_turn_and_plan_clears_on_one_delivery() {
     wait_until(Duration::from_secs(15), "the plan and held wake count once", || {
         let board = c.board();
         board.crown_wake_notice == Some(Plan)
-            && board.needs_you_count(0) == 1
+            && board.needs_you_count() == 1
             && phone_notice(&mut phone).as_deref() == Some(Plan.words())
     });
     // The fixture is still at its review prompt. A stop cue only ends a

@@ -137,6 +137,8 @@ pub struct PaneFacts {
     pub reaped: bool,
     /// The server's own pid (`#{pid}`), from the same read.
     pub server_pid: i32,
+    /// `#{pane_id}` (`%4`), never given to another pane of this server.
+    pub pane_id: String,
     pub current_command: String,
     /// `#{session_attached}` is above zero: a person is in the pane (T-918).
     pub attached: bool,
@@ -151,20 +153,26 @@ pub struct PaneFacts {
 }
 
 impl PaneFacts {
+    /// The pane's key as [`TmuxBackend::pane_key`] reads it.
+    pub fn pane_key(&self) -> String {
+        format!("{}:{}", self.server_pid, self.pane_id)
+    }
+
     /// tmux saw the pane's pty close and never waited for its process.
     pub fn unreaped(&self) -> bool {
         self.pane_dead && !self.reaped
     }
 }
 
-/// `session|pid|dead|status|signal|server|command|attached|activity|title`
-/// rows. Nine splits, so the title — the one free-text field, last — keeps any
+/// `session|pid|dead|status|signal|server|pane|command|attached|activity|title`
+/// rows. Ten splits, so the title — the one free-text field, last — keeps any
 /// separator of its own.
 fn parse_facts(out: &str) -> Vec<PaneFacts> {
     out.lines()
         .filter_map(|l| {
-            let f: Vec<&str> = l.splitn(10, SEP).collect();
-            let [name, pid, dead, status, signal, server, cmd, attached, activity, title] = f[..]
+            let f: Vec<&str> = l.splitn(11, SEP).collect();
+            let [name, pid, dead, status, signal, server, pane, cmd, attached, activity, title] =
+                f[..]
             else {
                 return None;
             };
@@ -174,6 +182,7 @@ fn parse_facts(out: &str) -> Vec<PaneFacts> {
                 pane_dead: dead == "1",
                 reaped: !status.is_empty() || !signal.is_empty(),
                 server_pid: server.parse().unwrap_or(0),
+                pane_id: pane.to_string(),
                 current_command: cmd.trim().to_string(),
                 attached: attached.trim().parse::<u32>().is_ok_and(|n| n > 0),
                 activity: activity.trim().parse().ok(),
@@ -572,7 +581,7 @@ impl TmuxBackend {
     }
 
     /// The key (`conf::PANE_KEY`) of a session's pane — for a pane that
-    /// already exists (the adopt road), where `spawn`'s return is not on hand.
+    /// already exists, where `spawn`'s return is not on hand.
     pub fn pane_key(&self, sid16: &str) -> Result<String> {
         Ok(self.run(&["display-message", "-p", "-t", sid16, conf::PANE_KEY])?.trim().to_string())
     }
@@ -915,6 +924,7 @@ impl TmuxBackend {
             "pane_dead_status",
             "pane_dead_signal",
             "pid",
+            "pane_id",
             "pane_current_command",
             "session_attached",
             "session_activity",
@@ -927,19 +937,6 @@ impl TmuxBackend {
             Err(e) => return Err(e),
         };
         Ok(parse_facts(&out))
-    }
-
-    /// Give a session a new name (T-366: adopting the `!` terminal renames
-    /// its pane to the record's `sid16`, so every sid16-keyed road — capture,
-    /// kill, the pane-died hook, reconcile — finds it with no other change).
-    ///
-    /// `-t` PREFIX-matches when no session has the exact name, and
-    /// `msmn-term` is a prefix of every `msmn-term-<ulid>`: a caller must
-    /// have seen `old` exactly in a snapshot before asking, or a miss here
-    /// would rename a neighbour.
-    pub fn rename_session(&self, old: &str, new: &str) -> Result<()> {
-        self.run(&["rename-session", "-t", old, new])?;
-        Ok(())
     }
 
     /// Kill ladder rung 1: SIGTERM the pane's process group; caller escalates to
@@ -1520,9 +1517,9 @@ mod tests {
         );
 
         let facts = parse_facts(
-            "abc123|41|0|||900|cargo|0|1792850000|claude | T-12 fix\n\
-             msmn-term-x|42|1|7||900|zsh|2|soon|host\n\
-             c0dex|43|1|||900|python3|0|1|host\nkilled|44|1||9|900|sh|0|1|host\nbare\n",
+            "abc123|41|0|||900|%1|cargo|0|1792850000|claude | T-12 fix\n\
+             msmn-term-x|42|1|7||900|%2|zsh|2|soon|host\n\
+             c0dex|43|1|||900|%3|python3|0|1|host\nkilled|44|1||9|900|%4|sh|0|1|host\nbare\n",
         );
         assert_eq!(
             facts[..2],
@@ -1533,6 +1530,7 @@ mod tests {
                     pane_dead: false,
                     reaped: false,
                     server_pid: 900,
+                    pane_id: "%1".into(),
                     current_command: "cargo".into(),
                     attached: false,
                     activity: Some(1_792_850_000),
@@ -1544,6 +1542,7 @@ mod tests {
                     pane_dead: true,
                     reaped: true,
                     server_pid: 900,
+                    pane_id: "%2".into(),
                     current_command: "zsh".into(),
                     attached: true,
                     // A field that does not parse is unknown, and the row
@@ -1552,8 +1551,9 @@ mod tests {
                     title: "host".into(),
                 },
             ],
-            "nine splits: the title, last, keeps its own bar"
+            "ten splits: the title, last, keeps its own bar"
         );
+        assert_eq!(facts[1].pane_key(), "900:%2");
         // Dead with no status and no signal: tmux never waited for it
         // (T-917). A signal's death is reaped too.
         let unreaped: Vec<_> =

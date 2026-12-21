@@ -285,7 +285,7 @@ fn a_restart_reclaims_a_tree_whose_archived_work_landed_meanwhile() {
 }
 
 #[test]
-fn archive_reclaims_a_worktree_with_its_idle_terminal_open() {
+fn archive_reclaims_a_worktree_once_its_terminal_is_closed() {
     let Some(h) = Harness::boot_with_env("arch-terminal", Some(STUB), &[("SHELL", "/bin/sh")])
     else {
         return;
@@ -301,8 +301,16 @@ fn archive_reclaims_a_worktree_with_its_idle_terminal_open() {
     ));
     assert!(matches!(c.request(Command::TerminalEnd), Response::Ok));
     let terminal = format!("msmn-term-{id}");
+    err_containing(c.request(Command::ArchiveTicket { id }), mesimon_core::quiet::TERMINAL_OPEN);
+    assert!(path.exists(), "refused before anything is torn down");
+    let Response::Board { terminals, .. } = c.request(Command::Snapshot) else { panic!("board") };
+    let pane_key = terminals[0].pane_key.clone().unwrap();
+    wait_until(Duration::from_secs(10), "the idle terminal to close", || {
+        let close = Command::CloseTerminal { ticket: id, pane_key: pane_key.clone() };
+        matches!(c.request(close), Response::Ok)
+    });
     assert!(matches!(c.request(Command::ArchiveTicket { id }), Response::Ok));
-    wait_until(Duration::from_secs(20), "archive closes terminal and reclaims worktree", || {
+    wait_until(Duration::from_secs(20), "archive reclaims the worktree", || {
         !path.exists()
             && !branch_exists(&h.repo, &branch)
             && archived_worktree(&mut c, id).is_none()

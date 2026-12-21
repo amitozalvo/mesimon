@@ -7,7 +7,7 @@
     $ git status                                                                          ⠋ ✻ claude               >1y
     On branch main                                                                        ◦ $ bash                 >1y
     $                                                                                     ◦ $ terminal
-                                                                                              enter adopts
+                                                                                           x close terminal
 
 
 
@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select session ∙ enter adopt shell ∙ alt+enter adopt + capture output ∙ r rename ∙ n describe    esc board ∙ ? keys
+ jk select session ∙ enter focus ∙ alt+enter capture output ∙ r rename ∙ n describe                  esc board ∙ ? keys

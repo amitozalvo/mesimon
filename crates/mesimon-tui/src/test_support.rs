@@ -64,8 +64,27 @@ pub fn preview_then_enter(
     }
 }
 
+/// Drives Enter on the row of the ticket's `!` terminal, up to the argv the
+/// event loop hands to tmux.
+pub fn enter_terminal(
+    client: Box<dyn Transport>,
+    repo: PathBuf,
+    ticket: ulid::Ulid,
+) -> Result<Vec<String>> {
+    let mut app = App::new(client, repo, Theme::new(Flavor::Graphite, Profile::Mono))?;
+    app.refresh()?;
+    let rail_idx = app
+        .rail_rows(ticket)
+        .iter()
+        .position(|row| matches!(row, RailRow::Terminal(_)))
+        .context("terminal row missing")?;
+    app.screen = Screen::Ticket { ticket, rail_idx };
+    app.handle_key(KeyCode::Enter, KeyModifiers::NONE)?;
+    app.pending_attach.take().with_context(|| format!("Enter never attached: {}", app.status))
+}
+
 /// Drives the actual ticket-row Shift+Enter and Esc against the supplied transport.
-/// `None` selects the unadopted terminal, proving that cancellation leaves it unadopted.
+/// `None` selects the ticket's `!` terminal.
 pub fn capture_then_cancel(
     client: Box<dyn Transport>,
     repo: PathBuf,
@@ -75,7 +94,7 @@ pub fn capture_then_cancel(
     capture(client, repo, ticket, shell, false)
 }
 
-/// Drives the preview's send gesture, including deferred adoption for a terminal.
+/// Drives the preview's send gesture.
 pub fn capture_then_send(
     client: Box<dyn Transport>,
     repo: PathBuf,

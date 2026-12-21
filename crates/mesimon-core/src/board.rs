@@ -307,15 +307,6 @@ pub enum Provenance {
     Adopted,
 }
 
-/// One short-lived human confirmation, bound to an exact shell pane and crown.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShellCloseRequest {
-    pub id: uuid::Uuid,
-    pub crown: ulid::Ulid,
-    pub pane: String,
-    pub expires_ms: u64,
-}
-
 /// Which feedback writes this daemon witnessed in the current turn.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AgyArtifact {
@@ -412,12 +403,6 @@ pub struct SessionRecord {
     /// agy's live thought summary from the pane sampler, on snapshots only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agy_thought: Option<Said>,
-    /// A person explicitly shared this shell's output with this ticket's agent and crown.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shell_shared: bool,
-    /// A crown's request, never authority to close. Only a local confirmation consumes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shell_close_request: Option<ShellCloseRequest>,
     #[serde(default)]
     pub confidence: Confidence,
     #[serde(default)]
@@ -972,8 +957,6 @@ impl SessionRecord {
             started_by: None,
             foreground: None,
             agy_thought: None,
-            shell_shared: false,
-            shell_close_request: None,
             confidence: Confidence::default(),
             provenance: Provenance::default(),
             claude_session_id: None,
@@ -1052,16 +1035,6 @@ impl SessionRecord {
             compacting: false,
             said: None,
         }
-    }
-
-    /// The crown's unexpired ask to close this shell, on a Bash seat that
-    /// still has its pane: the card's bang, the badge and the board's
-    /// needs-you read it.
-    pub fn close_asked(&self, now: u64) -> Option<&ShellCloseRequest> {
-        if self.kind != SessionKind::Bash || !self.state.has_pane() {
-            return None;
-        }
-        self.shell_close_request.as_ref().filter(|q| q.expires_ms > now)
     }
 
     /// Positive evidence that an exit would cut a turn short, including a
@@ -5095,14 +5068,13 @@ impl Board {
     /// claude is also at a permission prompt is one ticket needing one
     /// person, and counting it twice made `!N` a number nothing on screen
     /// could be matched against.
-    pub fn needs_you_tickets(&self, now: u64) -> std::collections::HashSet<ulid::Ulid> {
-        self.needs_you_tickets_by(now, crate::person_hand::OpenHand::needs_person)
+    pub fn needs_you_tickets(&self) -> std::collections::HashSet<ulid::Ulid> {
+        self.needs_you_tickets_by(crate::person_hand::OpenHand::needs_person)
     }
 
     /// `needs_you_tickets`, with `needs` as in [`Ticket::hand_raised_by`].
     pub fn needs_you_tickets_by(
         &self,
-        now: u64,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
     ) -> std::collections::HashSet<ulid::Ulid> {
         crate::attention::attention_queue(self)
@@ -5118,29 +5090,22 @@ impl Board {
                     .map(|s| s.ticket),
             )
             .chain(self.unsent_tickets().iter().map(|t| t.id))
-            .chain(
-                self.sessions
-                    .iter()
-                    .filter(|s| s.close_asked(now).is_some_and(|q| self.is_crowned(q.crown)))
-                    .map(|s| s.ticket),
-            )
             .collect()
     }
 
     /// The `!N` count: tickets needing the user, counted once each. The
     /// header chip and the tmux status line both read this, so the number is
     /// one number.
-    pub fn needs_you_count(&self, now: u64) -> usize {
-        self.needs_you_tickets(now).len()
+    pub fn needs_you_count(&self) -> usize {
+        self.needs_you_tickets().len()
     }
 
     /// `needs_you_count`, with `needs` as in [`Ticket::hand_raised_by`].
     pub fn needs_you_count_by(
         &self,
-        now: u64,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
     ) -> usize {
-        self.needs_you_tickets_by(now, needs).len()
+        self.needs_you_tickets_by(needs).len()
     }
 
     /// Sessions of the ticket that hold (or should hold) a pane. The archive
@@ -5494,11 +5459,11 @@ mod tests {
         let back: SessionRecord = serde_json::from_value(wire).unwrap();
         assert_eq!(back.unsent, rec.unsent);
         board.sessions.push(rec);
-        assert_eq!(board.needs_you_count(0), 1);
+        assert_eq!(board.needs_you_count(), 1);
         assert_eq!(board.unsent_tickets().len(), 1);
         board.sessions[0].state = SessionState::Sleeping;
         assert_eq!(board.sessions[0].state_word(), "sleeping", "no pane, no resend");
-        assert_eq!(board.needs_you_count(0), 0);
+        assert_eq!(board.needs_you_count(), 0);
     }
 
     #[test]
@@ -6575,7 +6540,7 @@ mod tests {
         b.tickets.push(t);
         b.tickets.push(w);
         assert_eq!(b.woke_tickets().len(), 1, "an archived ticket never counts, a woke one does");
-        assert_eq!(b.needs_you_count(0), 1);
+        assert_eq!(b.needs_you_count(), 1);
         assert_eq!(stamp_secs("@7"), Some(7));
     }
 
@@ -6617,17 +6582,17 @@ mod tests {
         let mut b = Board::default();
         b.tickets.push(t);
         assert_eq!(b.raised_tickets().len(), 1);
-        assert_eq!(b.needs_you_count(0), 1);
+        assert_eq!(b.needs_you_count(), 1);
         b.tickets[0] = migrated.clone();
         assert_eq!(b.raised_tickets().len(), 1, "the migrated hand is one ticket");
-        assert_eq!(b.needs_you_count(0), 1);
+        assert_eq!(b.needs_you_count(), 1);
 
         // An archived ticket is off the board, so its hand is not counted —
         // `woke_tickets`' rule, and the reason `agent_raise_hand` refuses one.
         b.tickets[0].archived =
             Some(Archived { at: "@1".into(), by: "local".into(), until: None, needs_you: false });
         assert!(b.raised_tickets().is_empty());
-        assert_eq!(b.needs_you_count(0), 0);
+        assert_eq!(b.needs_you_count(), 0);
     }
 
     /// `!N` counts TICKETS, not roads to them: a ticket that is both back
@@ -6646,16 +6611,15 @@ mod tests {
         b.tickets.push(t);
         assert_eq!(b.woke_tickets().len(), 1);
         assert_eq!(b.raised_tickets().len(), 1);
-        assert_eq!(b.needs_you_count(0), 1, "one ticket, one person, one number");
+        assert_eq!(b.needs_you_count(), 1, "one ticket, one person, one number");
         assert_eq!(stamp_secs("7"), None);
     }
 
+    /// A shell's record from before T-2030 may carry the retired sharing
+    /// flag and close request: it still loads, and neither is kept.
     #[test]
-    fn shell_close_attention_expires_at_the_injected_time() {
-        let mut b = Board::default();
-        b.tickets.push(ticket(1, "TODO", "crown"));
-        b.crown = Some(ulid::Ulid(1));
-        let mut shell = SessionRecord::new(
+    fn a_shell_record_with_retired_sharing_fields_still_loads() {
+        let shell = SessionRecord::new(
             uuid::Uuid::nil(),
             SessionKind::Bash,
             ulid::Ulid(1),
@@ -6663,21 +6627,14 @@ mod tests {
             "/".into(),
             SessionState::Running,
         );
-        shell.shell_shared = true;
-        b.sessions.push(shell.clone());
-        assert_eq!(b.needs_you_count(9), 0, "sharing alone never asks for attention");
-        b.sessions.clear();
-        shell.shell_close_request = Some(ShellCloseRequest {
-            id: uuid::Uuid::nil(),
-            crown: ulid::Ulid(1),
-            pane: "1:%1".into(),
-            expires_ms: 10,
+        let mut saved = serde_json::to_value(&shell).unwrap();
+        saved["shell_shared"] = true.into();
+        saved["shell_close_request"] = serde_json::json!({
+            "id": uuid::Uuid::nil(), "crown": ulid::Ulid(1), "pane": "1:%1", "expires_ms": 10,
         });
-        b.sessions.push(shell);
-        assert_eq!(b.needs_you_count(9), 1);
-        assert_eq!(b.needs_you_count(10), 0);
-        b.crown = None;
-        assert_eq!(b.needs_you_count(9), 0);
+        let back: SessionRecord = serde_json::from_value(saved).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), serde_json::to_value(&shell).unwrap());
+        assert!(back.state.has_pane());
     }
 
     /// The registry is board-level and persisted: a group's vocabulary is

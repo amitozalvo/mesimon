@@ -10,7 +10,7 @@ fn a_refused_paired_lower_leaves_the_snapshot_feed_and_board_version_alone() {
     let bytes = std::fs::read(&path).unwrap();
     let version = d.board_version;
     let hands = d.board.ticket(t).unwrap().person_hands();
-    let count = d.board.needs_you_count(now_ms());
+    let count = d.board.needs_you_count();
     let mut differ = mesimon_core::notify::Differ::default();
     differ.scan(&d.board, true, Default::default());
     d.feed.flush().unwrap();
@@ -22,7 +22,7 @@ fn a_refused_paired_lower_leaves_the_snapshot_feed_and_board_version_alone() {
     assert_eq!(std::fs::read(path).unwrap(), bytes);
     assert_eq!(d.board.ticket(t).unwrap().person_hands(), hands);
     assert_eq!(d.board_version, version);
-    assert_eq!(d.board.needs_you_count(now_ms()), count);
+    assert_eq!(d.board.needs_you_count(), count);
     assert!(differ.scan(&d.board, true, Default::default()).is_empty());
     let after = phone.send(&mut d, json!({"op":"snapshot"}));
     assert_eq!(after["tickets"][0]["agent"]["hands"], before["tickets"][0]["agent"]["hands"]);

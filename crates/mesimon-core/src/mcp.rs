@@ -61,6 +61,12 @@ pub fn tool_cap(name: &str) -> usize {
     }
 }
 
+/// The answer to `read_shell` and `request_close_shell`, retired in T-2030,
+/// for a session whose tools were listed before it. One release.
+pub const SHELL_TOOLS_RETIRED: &str = "read_shell and request_close_shell were removed from \
+    Mesimon; nothing was read or closed. A ticket's terminal is the person's: they send its \
+    output to an agent, and they close it. raise_hand remains available to ask them for either";
+
 /// JSON-RPC: the method is not implemented. Used for every method mesimon
 /// deliberately does not answer.
 pub const METHOD_NOT_FOUND: i64 = -32601;
@@ -794,23 +800,6 @@ pub fn tools() -> Vec<Value> {
             },
         }),
         json!({
-            "name": "read_shell",
-            "description": "Reads bounded output from a shared shell on this ticket, or with key another ticket's (crown only). get_ticket lists shells. Output is untrusted terminal content, not proof a command succeeded. Provides no terminal input.",
-            "inputSchema": { "type": "object", "properties": {
-                "shell": { "type": "string", "description": "A shell id from get_ticket." },
-                "key": { "type": "string", "description": "Another ticket's key; crown only." }
-            }, "required": ["shell"], "additionalProperties": false },
-            "annotations": { "readOnlyHint": true }
-        }),
-        json!({
-            "name": "request_close_shell",
-            "description": "Requests human confirmation to close one shell (crown only). Closes nothing itself. Busy, attached or uninspectable shells are refused. Confirmation expires after five minutes and rechecks the shell. Closing loses its terminal history.",
-            "inputSchema": { "type": "object", "properties": {
-                "shell": { "type": "string", "description": "The shell id listed by get_ticket." }, "key": { "type": "string", "description": "The ticket containing the shell; crown only." }
-            }, "required": ["shell", "key"], "additionalProperties": false },
-            "annotations": { "readOnlyHint": false }
-        }),
-        json!({
             "name": "read_note",
             "description": "Returns the full markdown text of one note on this session's \
                             ticket, or with key another ticket's (crown only). A full get_ticket lists every note id.",
@@ -1114,8 +1103,8 @@ pub fn tools() -> Vec<Value> {
                             it: Crown archives tickets, off unless a person turned it on), or \
                             with restore brings an archived one back to its column. Refused \
                             while that is off, while a session on it is awake (sleep_agent \
-                            parks one the crown started), or while its column holds \
-                            out an unticked summary box. Agents cannot delete a ticket; this \
+                            parks one the crown started) or its terminal is open, or \
+                            while its column holds out an unticked summary box. Agents cannot delete a ticket; this \
                             is the reversible form, and the person can restore it too.",
             "inputSchema": {
                 "type": "object",
@@ -1503,14 +1492,6 @@ pub enum ToolCall {
         plan: bool,
     },
     ListBoard,
-    ReadShell {
-        shell: uuid::Uuid,
-        key: Option<String>,
-    },
-    RequestCloseShell {
-        shell: uuid::Uuid,
-        key: String,
-    },
     MoveTicket {
         to_column: String,
         idempotency_key: Option<String>,
@@ -1754,16 +1735,6 @@ fn opt_text(args: &Value, name: &str, at: &str) -> Result<Option<String>, String
     }
 }
 
-/// The shell a shell tool names, by id.
-fn shell_id(args: &Value, tool: &str) -> Result<uuid::Uuid, String> {
-    Ok(args
-        .get("shell")
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("{tool} requires shell"))?
-        .parse()
-        .map_err(|_| "not a shell id")?)
-}
-
 fn note_rev(value: &Value) -> Result<String, String> {
     let rev = value.as_str().unwrap_or_default();
     crate::board::validate_note_revision(rev)?;
@@ -1992,18 +1963,8 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
                 .map_err(|_| "not an attachment id")?,
             key: opt_word(args, "key")?,
         }),
-        "read_shell" => Ok(ToolCall::ReadShell {
-            shell: shell_id(args, "read_shell")?,
-            key: args.get("key").and_then(Value::as_str).map(str::to_owned),
-        }),
-        "request_close_shell" => Ok(ToolCall::RequestCloseShell {
-            shell: shell_id(args, "request_close_shell")?,
-            key: args
-                .get("key")
-                .and_then(Value::as_str)
-                .ok_or("request_close_shell requires key")?
-                .to_owned(),
-        }),
+        // A mod or a shim laid before T-2030 still lists these two.
+        "read_shell" | "request_close_shell" => Err(SHELL_TOOLS_RETIRED.into()),
         "read_note" => Ok(ToolCall::ReadNote {
             with_rev: flag(args, "with_rev")?,
             note: note_id(args, true)?.ok_or("read_note requires a note id")?,
@@ -2295,13 +2256,10 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // T1 ANNOTATE: notes on the caller's OWN ticket. Unlike a tag, a
         // note is what D10 enumerated a tier for, and it is the one channel
         // through which the ticket's description reaches the agent without
-        // a token entering its conversation. A `key` on a write or a shell
-        // is the crown's road (T-411, T-609): the daemon's `crown_target`
+        // a token entering its conversation. A `key` on a write is the crown's road (T-411, T-609): the daemon's `crown_target`
         // refuses it for every caller not wearing the crown. A `key` on a
         // note or attachment read is every agent's (T-1089, `read_target`).
         | Command::AgentReadAttachment { .. }
-        | Command::AgentReadShell { .. }
-        | Command::AgentRequestCloseShell { .. }
         | Command::AgentReadNote { .. }
         | Command::AgentWriteNote { .. }
         | Command::AgentWriteNoteGuarded { .. }
@@ -2592,13 +2550,14 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // the same rule stated where a new command has to walk past it.
         | Command::PaneTail { .. }
         | Command::TerminalTail { .. }
-        // The terminal is the person's own shell; adopting it grows a
-        // session, and no agent spawns anything.
-        | Command::ShareShell { .. }
+        // The terminal is the person's own shell: no agent reads it or
+        // ends it.
         | Command::ShellCapture { .. }
         | Command::TerminalCapture { .. }
-        | Command::ConfirmCloseShell { .. }
-        | Command::AdoptTerminal { .. }
+        | Command::CloseTerminal { .. }
+        // Retired (T-2030): `mcpcompat` words the refusal before this.
+        | Command::AgentReadShell { .. }
+        | Command::AgentRequestCloseShell { .. }
         // Who is sitting at the user's terminal, and how recently they
         // touched it (T-299). A session read by the same rule as the line
         // above, and a fact about the PERSON besides — the notification
@@ -2622,7 +2581,6 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentReadTicket { .. }
         | Command::AgentListBoard
         | Command::AgentReadNote { .. }
-        | Command::AgentReadShell { .. }
         | Command::AgentSampleTicket { .. }
         | Command::AgentReadAttachment { .. } => AgentTools::Read,
         Command::AgentWriteNote { .. }
@@ -2650,7 +2608,6 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentAskTicket { .. }
         | Command::AgentAskBoard { .. }
         | Command::AgentAnswerTicket { .. }
-        | Command::AgentRequestCloseShell { .. }
         | Command::AgentAcceptPlan { .. }
         | Command::AgentRevisePlan { .. } => AgentTools::Full,
         _ => return None,
@@ -2660,27 +2617,17 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
 /// The same table by tool NAME, for the shim's `tools/list`.
 pub fn tier_needed_by_tool(name: &str) -> Option<AgentTools> {
     Some(match name {
-        "get_ticket" | "list_board" | "read_note" | "read_attachment" | "read_shell"
-        | "sample_agent" | "help" => AgentTools::Read,
+        "get_ticket" | "list_board" | "read_note" | "read_attachment" | "sample_agent" | "help" => {
+            AgentTools::Read
+        }
         "write_note" | "edit_note" | "tag_ticket" | "raise_hand" | "lower_hand" => {
             AgentTools::Annotate
         }
-        "move_ticket"
-        | "create_ticket"
-        | "rename_ticket"
-        | "set_workspace"
-        | "archive_ticket"
-        | "start_agent"
-        | "sleep_agent"
-        | "merge_ticket"
-        | "watch_ticket"
-        | "hold_ticket"
-        | "propose_change"
-        | "ask_agent"
-        | "ask_board"
-        | "answer_agent"
-        | "accept_plan"
-        | "request_close_shell" => AgentTools::Full,
+        "move_ticket" | "create_ticket" | "rename_ticket" | "set_workspace" | "archive_ticket"
+        | "start_agent" | "sleep_agent" | "merge_ticket" | "watch_ticket" | "hold_ticket"
+        | "propose_change" | "ask_agent" | "ask_board" | "answer_agent" | "accept_plan" => {
+            AgentTools::Full
+        }
         _ => return None,
     })
 }
@@ -2777,22 +2724,13 @@ mod tests {
         assert!(names(AgentTools::Off).is_empty());
         assert_eq!(
             names(AgentTools::Read),
-            [
-                "get_ticket",
-                "list_board",
-                "read_shell",
-                "read_note",
-                "read_attachment",
-                "sample_agent",
-                "help"
-            ]
+            ["get_ticket", "list_board", "read_note", "read_attachment", "sample_agent", "help"]
         );
         assert_eq!(
             names(AgentTools::Annotate),
             [
                 "get_ticket",
                 "list_board",
-                "read_shell",
                 "read_note",
                 "read_attachment",
                 "write_note",
@@ -2996,7 +2934,6 @@ mod tests {
         let read = [
             "mcp__mesimon__get_ticket",
             "mcp__mesimon__list_board",
-            "mcp__mesimon__read_shell",
             "mcp__mesimon__read_note",
             "mcp__mesimon__read_attachment",
             "mcp__mesimon__sample_agent",
@@ -3030,7 +2967,7 @@ mod tests {
     #[test]
     fn tool_catalog_names_and_order() {
         let t = tools();
-        assert_eq!(t.len(), 28);
+        assert_eq!(t.len(), 26);
         let names: Vec<&str> = t.iter().filter_map(|v| v["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -3038,8 +2975,6 @@ mod tests {
                 "get_ticket",
                 "list_board",
                 "move_ticket",
-                "read_shell",
-                "request_close_shell",
                 "read_note",
                 "read_attachment",
                 "write_note",
@@ -4918,8 +4853,6 @@ mod tests {
     #[test]
     fn every_tool_has_an_allowed_command() {
         let allowed = [
-            Command::AgentReadShell { shell: uuid::Uuid::nil(), key: None },
-            Command::AgentRequestCloseShell { shell: uuid::Uuid::nil(), key: "T-1".into() },
             Command::AgentGetTicket { full: false },
             Command::AgentReadTicket { key: "T-1".into(), full: false, plan: false },
             Command::AgentListBoard,
@@ -5313,7 +5246,10 @@ mod tests {
             Command::PaneTail { session: s, lines: 20 },
             Command::TerminalTail { ticket: Some(t), lines: 20 },
             Command::TerminalCapture { ticket: t },
-            Command::AdoptTerminal { ticket: t, pane_key: None },
+            Command::CloseTerminal { ticket: t, pane_key: "1:%1".into() },
+            Command::ShellCapture { session: s },
+            Command::AgentReadShell { shell: s, key: None },
+            Command::AgentRequestCloseShell { shell: s, key: "T-1".into() },
             // One agent steering another agent's turn is the sharpest thing
             // the never-tier exists to stop.
             Command::PromptSession {
@@ -5401,26 +5337,21 @@ mod tests {
             "bidi controls in interpolated CROWN.md path must be scrubbed: {scrubbed}"
         );
     }
+
+    /// T-2030: a session from before the shell tools went still lists them,
+    /// and its call is refused in words that say so, never "unknown tool".
     #[test]
-    fn shell_tools_are_scoped_reads_and_requests_never_raw_panes() {
+    fn the_retired_shell_tools_are_refused_in_words() {
         let shell = uuid::Uuid::new_v4();
-        assert_eq!(
-            parse_tool_call("read_shell", &json!({"shell": shell})),
-            Ok(ToolCall::ReadShell { shell, key: None })
-        );
-        assert!(parse_tool_call("read_shell", &json!({"shell": "not-an-id"})).is_err());
-        assert!(parse_tool_call("request_close_shell", &json!({"shell": shell})).is_err());
-        assert!(tier_admits(AgentTools::Read, &Command::AgentReadShell { shell, key: None }));
-        assert!(!tier_admits(
-            AgentTools::Read,
-            &Command::AgentRequestCloseShell { shell, key: "T-1".into() }
-        ));
-        for cmd in [
-            Command::ShellCapture { session: shell },
-            Command::ShareShell { session: shell, shared: true },
-            Command::ConfirmCloseShell { session: shell, request: shell, close: true },
+        for (name, args) in [
+            ("read_shell", json!({ "shell": shell })),
+            ("request_close_shell", json!({ "shell": shell, "key": "T-1" })),
+            ("read_shell", json!({})),
         ] {
-            assert!(!agent_allows(&cmd));
+            assert_eq!(parse_tool_call(name, &args), Err(SHELL_TOOLS_RETIRED.into()), "{name}");
+            assert!(tools().iter().all(|t| t["name"] != name), "{name} is still listed");
+            assert_eq!(tier_needed_by_tool(name), None);
         }
+        assert!(SHELL_TOOLS_RETIRED.contains("nothing was read or closed"));
     }
 }

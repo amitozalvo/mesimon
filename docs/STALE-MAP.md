@@ -68390,3 +68390,45 @@ before first start, so an unmerged branch with commits shows `⎇↑` then too.
 The dialog reserves space for the warning and keeps a refused draft.
 Confirmation locks the draft until the reply. Losing the connection closes
 it and asks the person to check the board because the copy may already exist.
+
+## The `!` terminal is never adopted, and `x` closes it (T-2030, 2026-12-22)
+
+Supersedes T-366's adoption, T-300's gated `s`/`S` shells, and the shared
+shells with their crown tools. The `$ terminal` row stays what it is: Enter
+steps into it (the page's own `!`), Shift+Enter sends its frozen output to the
+ticket's agent, `x` closes it. It never becomes a `SessionRecord`.
+
+- `Command::CloseTerminal { ticket, pane_key }`, `Action::CloseTerminal`: the
+  local person's alone. `Daemon::end_terminal` reads tmux again and closes the
+  pane the row showed, by its own id. It refuses another pane in its place, an
+  attached client and a job, stopped or background jobs included. A terminal
+  that already exited is closed.
+- `Daemon::terminal_holds`: archive, bulk archive, the archive offer, snooze
+  and delete (discard included) are refused while a ticket's terminal is open
+  or opening, in `quiet::TERMINAL_OPEN`. The crown hears that closing is the
+  person's. On a shared checkout nothing ever ended `msmn-term-<ulid>` once
+  its ticket left the board; on a worktree the teardown did, and that kill
+  stays as a backstop. The checkout's own terminal holds nothing.
+- `shells::Terminals` dates each open and close: a pane sample begun before one
+  is ignored, or a closed row would come back for a poll and an opened one
+  would leave the gate blind.
+- **Found on the way:** `!` on the board ended a ticket's terminal.
+  `kill-session -t msmn-term`, run before the first open, prefix-matches
+  `msmn-term-<ulid>`. The target is exact now.
+- Gone: `AdoptTerminal`, `ShareShell`, `ConfirmCloseShell`, `shell_shared`,
+  `shell_close_request`, `rename_session`, `MESIMON_TICKET_SHELLS` and its
+  `doctor` line, `read_shell`, `request_close_shell`. For one release
+  `mcpcompat::prepare` and `parse_tool_call` answer the two tools with
+  `mcp::SHELL_TOOLS_RETIRED`; then `AgentReadShell` and
+  `AgentRequestCloseShell` go too. Mesophon keeps their words for old
+  transcripts, and `crown-acts.jsonl` its sentence.
+- A `Bash` record saved before this is focused and closed as before.
+
+**Refuted.** *Ending the terminal with the archive:* it can hold a running job
+or unsaved work, and an archive is one key. *Closing by session name:* a
+second `!` in between puts another shell under the same name. *An unknown-tool
+error for the two retired tools:* a session from before the update still lists
+them, and an error reads as a fault to retry.
+
+Tests: `terminal_close_e2e` (four), `shells::tests`, `mcpcompat`, the keymap and
+app tests of the row, rig SH1. Full workspace suite is owed after merge.

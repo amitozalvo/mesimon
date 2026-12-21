@@ -37,6 +37,6 @@ mod team_adversarial_e2e;
 mod team_full_sync_e2e;
 mod team_link_e2e;
 mod team_rig;
-mod terminal_adopt_e2e;
+mod terminal_close_e2e;
 mod terminal_e2e;
 mod wake_straggler_e2e;

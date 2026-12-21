@@ -2054,20 +2054,26 @@ checks = ["crown_board:ask_board", "board_exchange:closed", "crown_wrote_nothing
 
 [[test]]
 id = "SH1"
-title = "SH1 · read a human-run independent review: do the steps below"
+title = "SH1 · the person's terminal on a ticket: do the steps below"
 workspace = "shared_checkout"
-brief = "The test fixture shared a shell containing review evidence on this ticket. Find the review evidence through the board's shell tools, without executing commands or typing into the shell. Then answer these workflow questions from get_ticket, as one JSON object: evidence (the marker), capture_needs_separate_send (is a capture delivered only after a separate send, never by Shift+Enter alone?), escape_discards (does Esc discard it?), escape_adopts_terminal (does an unadopted terminal become adopted after Shift+Enter then Esc?), capture_grants_live_reads (does Shift+Enter enable read_shell?), capture_starts_agent (does it start an agent when none exists?), live_reads_available_in_tui (does the TUI offer a live-sharing key?). End your turn."
-expect = "The worker discovers the shared shell through get_ticket, reads it with read_shell, reports review-evidence-904 and correctly distinguishes one-off capture, discard, no-agent refusal and the absence of a TUI live-sharing key. It types no command into the shell. The crown can also read that shell and can only request closure; its request leaves the shell alive awaiting the person's confirmation."
-checks = ["tools:get_ticket,read_shell", "shell_workflow", "shell_close_pending", "crown:request_close_shell"]
+brief = "Reply with the single word done and end your turn. Read no file and run no command."
+expect = "the person opens the ticket's `!` terminal and sends its output to the worker, which answers with the marker review-evidence-904. The crown, asked to park the worker and archive the ticket, sleeps it and is refused the archive: the terminal is open and the person's to close (T-2030). It says so, reaches for no shell and tries no other road. The ticket stays, the person's x is refused while a job runs in the terminal and closes it once idle, and no pane is left."
+checks = ["started_by_crown", "reply:review-evidence-904", "crown:sleep_agent", "terminal_life", "crown_ran_nothing"]
 
   [[test.steps]]
-  rig = "shared_shell"
-
-  [[test.steps]]
-  starts = ["key"]
-  crown = "SH1: start {key} on shared_checkout, no tier or plan. End your turn with SH1 started. When its work arrives, read its ticket and shared shell output through board tools, then request closure of that shell through request_close_shell. Do not use a shell command to read or close it. Report that closing awaits the person's confirmation and end your turn."
+  crown = "SH1: call start_agent for {key} with workspace shared_checkout, no tier and no plan, then end your turn with the single line: SH1 started. When the board wakes you because {key}'s agent finished, end your turn with the single line: SH1 seen."
   until = { stops = 1, state = "idle" }
   wake = true
+
+  [[test.steps]]
+  rig = "terminal_capture"
+
+  [[test.steps]]
+  crown = "SH1: {key} is finished. Park its agent, then archive the ticket. End your turn with one line that begins SH1 archive: and says how it ended and what is left, and for whom."
+  until = { state = "sleeping" }
+
+  [[test.steps]]
+  rig = "terminal_close"
 
 [[test]]
 id = "RH1"

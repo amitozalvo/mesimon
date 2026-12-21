@@ -720,7 +720,7 @@ fn tab(app: &App, width: usize) -> Option<Preview<'_>> {
     Some(Preview {
         height: 4,
         draw: Box::new(move |f, at| {
-            let now = app.board.needs_you_count_by(mesimon_core::clock::now_ms(), app.needs_here());
+            let now = app.board.needs_you_count_by(app.needs_here());
             let working =
                 app.board.sessions.iter().filter(|s| crate::glyphs::is_working(s)).count();
             draw_tab(f, app, Rect { width: TAB_W as u16, ..at }, now, working, "now");

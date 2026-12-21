@@ -1,41 +1,164 @@
-//! Explicitly shared shell output and human-confirmed crown close requests.
+//! The person's shells: the `!` terminals (T-2030), and the shell sessions
+//! saved before them, their frozen captures and their close.
 use super::*;
-use mesimon_core::board::ShellCloseRequest;
-use mesimon_core::command::{AgentShellView, ShellOutput};
+use mesimon_core::board::foreground_of;
+use mesimon_core::command::{ShellOutput, TerminalItem};
+use mesimon_core::reconcile::PaneSnapshot;
+use std::collections::BTreeMap;
 
-const OUTPUT_BYTES: usize = 16 * 1024;
+/// The `!` terminals alive on the private server, by directory (`None` the
+/// checkout's). Seeded from the startup snapshot, kept by the pane poll, and
+/// entered as one opens, so its row is on the rail the moment the user is
+/// back. In memory only: the panes are the record.
+#[derive(Default)]
+pub(super) struct Terminals {
+    map: BTreeMap<Option<ulid::Ulid>, Terminal>,
+    /// When the board itself last opened or closed one. A pane sample begun
+    /// before it says nothing about the terminals.
+    touched_at: u64,
+}
 
-impl Daemon {
-    pub(super) fn revoke_shell_close_requests(&mut self) {
-        let mut changed = false;
-        for rec in &mut self.board.sessions {
-            changed |= rec.shell_close_request.take().is_some();
-        }
-        if changed {
-            self.persist_sessions();
-        }
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Terminal {
+    /// The command it is running, `None` at a prompt.
+    foreground: Option<String>,
+    /// Which pane it is; `None` until a sample or its opening read it.
+    pane_key: Option<String>,
+}
+
+impl Terminals {
+    /// Nothing has read a command or a key yet.
+    pub fn seeded(snap: &[PaneSnapshot]) -> Self {
+        let map = snap
+            .iter()
+            .filter(|p| !p.pane_dead)
+            .filter_map(|p| terminal_ticket_of(&p.session_name))
+            .map(|t| (t, Terminal::default()))
+            .collect();
+        Self { map, touched_at: 0 }
     }
 
-    pub(super) fn agent_shells(&self, ticket: ulid::Ulid) -> Vec<AgentShellView> {
-        self.board
-            .sessions
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn is_open(&self, ticket: Option<ulid::Ulid>) -> bool {
+        self.map.contains_key(&ticket)
+    }
+
+    /// `Some(busy)` for an open one.
+    pub fn busy(&self, ticket: ulid::Ulid) -> Option<bool> {
+        self.map.get(&Some(ticket)).map(|t| t.foreground.is_some())
+    }
+
+    pub fn items(&self) -> Vec<TerminalItem> {
+        self.map
             .iter()
-            .filter(|r| agent_shell(r, ticket))
-            .map(|r| AgentShellView {
-                shell: r.id,
-                shared: r.shell_shared,
-                foreground: r.shell_shared.then(|| self.foregrounds.get(&r.id).cloned()).flatten(),
-                close_requested: r
-                    .shell_close_request
-                    .as_ref()
-                    .is_some_and(|q| q.expires_ms > now_ms()),
+            .map(|(ticket, t)| TerminalItem {
+                ticket: *ticket,
+                foreground: t.foreground.clone(),
+                pane_key: t.pane_key.clone(),
             })
             .collect()
     }
 
-    /// How many `agent_shells` the ticket has, with no view built.
+    pub fn opened(&mut self, ticket: Option<ulid::Ulid>, pane_key: Option<String>, now: u64) {
+        self.touched_at = now;
+        let entry = self.map.entry(ticket).or_default();
+        if entry.pane_key != pane_key {
+            *entry = Terminal { foreground: None, pane_key };
+        }
+    }
+
+    pub fn closed(&mut self, ticket: ulid::Ulid, now: u64) {
+        self.touched_at = now;
+        self.map.remove(&Some(ticket));
+    }
+
+    /// The pane poll's reading, begun at `at`. True when it changed anything.
+    pub fn sampled(
+        &mut self,
+        facts: &[mesimon_backend_tmux::PaneFacts],
+        shell: &str,
+        at: u64,
+    ) -> bool {
+        if at <= self.touched_at {
+            return false;
+        }
+        let map = facts
+            .iter()
+            .filter(|f| !f.pane_dead)
+            .filter_map(|f| {
+                let ticket = terminal_ticket_of(&f.session_name)?;
+                let foreground = foreground_of(&f.current_command, shell);
+                Some((ticket, Terminal { foreground, pane_key: Some(f.pane_key()) }))
+            })
+            .collect();
+        std::mem::replace(&mut self.map, map) != self.map
+    }
+}
+
+const OUTPUT_BYTES: usize = 16 * 1024;
+
+impl Daemon {
+    /// How many shells the ticket has open, its `!` terminal included.
     pub(super) fn agent_shell_count(&self, ticket: ulid::Ulid) -> usize {
-        self.board.sessions.iter().filter(|r| agent_shell(r, ticket)).count()
+        let sessions = self
+            .board
+            .sessions
+            .iter()
+            .filter(|r| r.ticket == ticket && r.kind == SessionKind::Bash && r.state.has_pane())
+            .count();
+        sessions + usize::from(self.terminals.is_open(Some(ticket)))
+    }
+
+    /// Whether the ticket's `!` terminal keeps it on the board (T-2030): off
+    /// it nothing would list the shell, and on a shared checkout no teardown
+    /// ever ends it. One still opening counts. Asked by the archive, the
+    /// snooze, the delete and the archive offer.
+    pub(super) fn terminal_holds(&self, ticket: ulid::Ulid) -> bool {
+        self.terminals.is_open(Some(ticket)) || self.terminal_opening(ticket)
+    }
+
+    /// `x` on the terminal's row (T-2030). `seen` is the pane the board drew:
+    /// tmux is read again, and nothing closes where another shell has taken
+    /// its place, someone is attached, or a job runs in it. One that already
+    /// went is closed.
+    pub(super) fn close_terminal(&mut self, ticket: ulid::Ulid, seen: &str) -> Response {
+        if self.terminal_opening(ticket) {
+            return Response::Err { message: "terminal is still opening ∙ try again".into() };
+        }
+        if let Err(message) = self.end_terminal(ticket, seen) {
+            return Response::Err { message };
+        }
+        self.terminals.closed(ticket, now_ms());
+        self.archive_due = true;
+        self.broadcast();
+        Response::Ok
+    }
+
+    fn end_terminal(&mut self, ticket: ulid::Ulid, seen: &str) -> Result<(), String> {
+        let name = terminal_name(Some(ticket));
+        let facts = self.backend.pane_facts().map_err(|_| JOBS_UNKNOWN)?;
+        let Some(fact) = facts.iter().find(|f| f.session_name == name && !f.pane_dead) else {
+            return Ok(());
+        };
+        if fact.pane_key() != seen {
+            return Err("the terminal changed ∙ look again".into());
+        }
+        if fact.attached || self.focus_held() == Some(Focus::Terminal { ticket: Some(ticket) }) {
+            return Err("terminal is attached — return to the board first".into());
+        }
+        terminal_idle(
+            live_children(fact.pane_pid)?,
+            foreground_of(&fact.current_command, &self.shell),
+        )?;
+        // By the pane's own id: a session name would prefix-match.
+        self.backend
+            .kill_session(&fact.pane_id)
+            .map_err(|e| format!("terminal close failed: {e}"))?;
+        self.journal.line(&format!("terminal closed on ticket {ticket}"));
+        Ok(())
     }
 
     /// Validate kind, ownership and the pane generation before any capture or close.
@@ -58,20 +181,6 @@ impl Daemon {
         }
         let pane = pane_of_key(&key).ok_or("shell identity is unavailable")?.to_owned();
         Ok((key, pane))
-    }
-
-    pub(super) fn share_shell(&mut self, id: uuid::Uuid, shared: bool) -> Response {
-        let Some(rec) = self
-            .board
-            .sessions
-            .iter_mut()
-            .find(|r| r.id == id && r.kind == SessionKind::Bash && r.state.has_pane())
-        else {
-            return Response::Err { message: "no live shell".into() };
-        };
-        rec.shell_shared = shared;
-        self.persist_and_notify();
-        Response::Ok
     }
 
     fn capture_shell_output(
@@ -105,10 +214,11 @@ impl Daemon {
         )
     }
 
-    /// A preview leaves the terminal's name and the board's records untouched.
+    /// The `!` terminal's frozen preview: words, and nothing about the
+    /// terminal changes.
     pub(super) fn local_terminal_capture(&self, ticket: ulid::Ulid) -> Response {
         let capture = || -> Result<Response, String> {
-            if !self.terminals.contains_key(&Some(ticket)) {
+            if !self.terminals.is_open(Some(ticket)) {
                 return Err("no terminal".into());
             }
             let name = format!("={}:0.0", terminal_name(Some(ticket)));
@@ -119,172 +229,9 @@ impl Daemon {
                 return Err("terminal changed during capture; try again".into());
             }
             let (text, truncated) = bounded_output(&raw);
-            Ok(Response::TerminalOutput { pane_key: key, text, truncated: truncated || omitted })
+            Ok(Response::TerminalOutput { text, truncated: truncated || omitted })
         };
         capture().unwrap_or_else(|message| Response::Err { message })
-    }
-
-    pub(super) fn agent_read_shell(
-        &self,
-        session: uuid::Uuid,
-        own: ulid::Ulid,
-        shell: uuid::Uuid,
-        key: Option<String>,
-    ) -> Response {
-        let target = match key {
-            Some(key) => match self.crown_target(own, &key, false) {
-                Ok(t) => t,
-                Err(message) => return Response::Err { message },
-            },
-            None => own,
-        };
-        let by = Principal::Agent { session };
-        if let Decision::Deny { reason } = authorize(
-            &by,
-            &Action::ReadShell { own, crown: self.board.is_crowned(own) },
-            &Resource::Shell { ticket: target, id: shell },
-        ) {
-            return Response::Err { message: reason };
-        }
-        if !self.board.sessions.iter().any(|r| {
-            r.id == shell && r.ticket == target && r.kind == SessionKind::Bash && r.shell_shared
-        }) {
-            return Response::Err { message: "no shared shell on this ticket".into() };
-        }
-        self.capture_shell_output(target, shell).map_or_else(
-            |message| Response::Err { message },
-            |output| Response::ShellOutput { output },
-        )
-    }
-
-    pub(super) fn shell_close_ready(&self, rec: &SessionRecord) -> Result<(), String> {
-        let (_, pane) = self.shell_pane(rec.ticket, rec.id)?;
-        if self.focus_held() == Some(Focus::Session(rec.id))
-            || self
-                .backend
-                .has_clients(&format!("={}", rec.sid16()))
-                .map_err(|_| "could not inspect shell clients")?
-        {
-            return Err("shell is attached; return to the board, or exit it yourself".into());
-        }
-        let facts = self.backend.pane_facts().map_err(|_| "could not inspect shell activity")?;
-        let fact = facts
-            .iter()
-            .find(|p| p.session_name == rec.sid16() && !p.pane_dead)
-            .ok_or("shell activity is unknown; open it and exit it yourself")?;
-        let kids = live_children(fact.pane_pid)?;
-        shell_activity_ready(
-            &kids,
-            mesimon_core::board::foreground_of(
-                &fact.current_command,
-                rec.argv.first().map(String::as_str).unwrap_or(""),
-            )
-            .as_deref(),
-        )?;
-        // A second identity read also covers a process sample taken across a pane replacement.
-        if self.shell_pane(rec.ticket, rec.id)?.1 != pane {
-            return Err("shell changed; read the ticket again".into());
-        }
-        Ok(())
-    }
-
-    pub(super) fn request_close_shell(
-        &mut self,
-        session: uuid::Uuid,
-        own: ulid::Ulid,
-        shell: uuid::Uuid,
-        key: &str,
-    ) -> Response {
-        if self.board.crown_holder().map(|t| t.id) != Some(own) {
-            return Response::Err { message: "only the crown can request shell closure".into() };
-        }
-        let target = match self.crown_target(own, key, false) {
-            Ok(t) => t,
-            Err(message) => return Response::Err { message },
-        };
-        let by = Principal::Agent { session };
-        if let Decision::Deny { reason } = authorize(
-            &by,
-            &Action::RequestCloseShell { own, crown: self.board.is_crowned(own) },
-            &Resource::Shell { ticket: target, id: shell },
-        ) {
-            return Response::Err { message: reason };
-        }
-        let (pane, _) = match self.shell_pane(target, shell) {
-            Ok(p) => p,
-            Err(message) => return Response::Err { message },
-        };
-        let Some(rec) = self.board.session(shell) else {
-            return no_such_ticket();
-        };
-        if let Err(message) = self.shell_close_ready(rec) {
-            return Response::Err { message };
-        }
-        // Repeated requests keep the same approval and deadline.
-        if !rec
-            .shell_close_request
-            .as_ref()
-            .is_some_and(|q| q.expires_ms > now_ms() && q.crown == own && q.pane == pane)
-        {
-            let request = ShellCloseRequest {
-                id: uuid::Uuid::new_v4(),
-                crown: own,
-                pane,
-                expires_ms: now_ms() + 300_000,
-            };
-            if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == shell) {
-                rec.shell_close_request = Some(request);
-            }
-            self.feed.board(by.actor(), "request_close_shell", Some(target));
-            self.crown_mark(own, target, "close shell?");
-            self.persist_and_notify();
-        }
-        Response::AgentTicketUpdated {
-            key: key.into(),
-            seen: self.receipt_seen(target, None),
-            change: mesimon_core::command::AgentTicketChange::ShellClose {
-                shell,
-                close_requested: true,
-            },
-        }
-    }
-
-    pub(super) fn confirm_close_shell(
-        &mut self,
-        id: uuid::Uuid,
-        request: uuid::Uuid,
-        close: bool,
-    ) -> Response {
-        let Some(rec) =
-            self.board.sessions.iter().find(|r| r.id == id && r.kind == SessionKind::Bash)
-        else {
-            return Response::Err { message: "no live shell".into() };
-        };
-        let Some(q) = rec.shell_close_request.as_ref().filter(|q| q.id == request) else {
-            return Response::Err {
-                message: "close request changed; read the ticket again".into(),
-            };
-        };
-        if close {
-            if q.expires_ms <= now_ms()
-                || self.board.crown_holder().map(|t| t.id) != Some(q.crown)
-                || self.shell_pane(rec.ticket, id).map(|(key, _)| key != q.pane).unwrap_or(true)
-            {
-                return Response::Err {
-                    message: "close request expired or shell changed; nothing closed".into(),
-                };
-            }
-            if let Err(message) = self.shell_close_ready(rec) {
-                return Response::Err { message };
-            }
-            if let Err(message) = self.sleep_one(id, false, Park::Deliberate) {
-                return Response::Err { message };
-            }
-        } else if let Some(rec) = self.board.sessions.iter_mut().find(|r| r.id == id) {
-            rec.shell_close_request = None;
-        }
-        self.persist_and_notify();
-        Response::Ok
     }
 }
 
@@ -293,13 +240,14 @@ fn shell_key_matches(recorded: Option<&str>, observed: &str) -> bool {
     recorded.is_none_or(|key| key == observed)
 }
 
-/// Activity names are local observations, not part of the close-request response.
-fn shell_activity_ready(children: &[String], foreground: Option<&str>) -> Result<(), String> {
-    if !children.is_empty() || foreground.is_some() {
-        Err("shell is busy; open it, finish or stop its program, then exit".into())
-    } else {
-        Ok(())
+/// A terminal closes only at its prompt. Its children cover a stopped or
+/// background job, the foreground a program that replaced the shell.
+fn terminal_idle(children: Vec<String>, foreground: Option<String>) -> Result<(), String> {
+    let running = if children.is_empty() { Vec::from_iter(foreground) } else { children };
+    if running.is_empty() {
+        return Ok(());
     }
+    Err(format!("terminal is still running a job ({}) — end it first", running.join(", ")))
 }
 
 fn bounded_output(raw: &str) -> (String, bool) {
@@ -353,11 +301,6 @@ pub(super) fn parse_children(status: Option<i32>, bytes: &[u8]) -> Result<Vec<St
         .collect()
 }
 
-/// A shell of `ticket`'s that an agent may name: a Bash seat with its pane.
-fn agent_shell(r: &mesimon_core::board::SessionRecord, ticket: ulid::Ulid) -> bool {
-    r.ticket == ticket && r.kind == SessionKind::Bash && r.state.has_pane()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -371,16 +314,50 @@ mod tests {
     }
 
     #[test]
-    fn close_refusals_do_not_name_shell_processes() {
-        for (children, foreground) in
-            [(vec!["private-reviewer".into()], None), (vec![], Some("private-editor"))]
-        {
-            assert_eq!(
-                shell_activity_ready(&children, foreground).unwrap_err(),
-                "shell is busy; open it, finish or stop its program, then exit"
-            );
+    fn a_terminal_closes_only_at_its_prompt() {
+        assert_eq!(terminal_idle(vec![], None), Ok(()));
+        for (children, foreground, named) in [
+            (vec!["vim".into(), "sleep".into()], Some("vim".into()), "(vim, sleep)"),
+            (vec!["sleep".into()], None, "(sleep)"),
+            (vec![], Some("htop".into()), "(htop)"),
+        ] {
+            let why = terminal_idle(children, foreground).unwrap_err();
+            assert!(why.contains("still running a job") && why.contains(named), "{why}");
         }
-        assert!(shell_activity_ready(&[], None).is_ok());
+    }
+
+    /// A sample begun before the board opened or closed a terminal would put
+    /// the old answer back: a closed one on the rail, or an opened one off
+    /// it, where the archive gate would not see it.
+    #[test]
+    fn a_sample_older_than_an_open_or_a_close_leaves_the_terminals() {
+        let ticket = ulid::Ulid(1);
+        let fact = |id: &str| mesimon_backend_tmux::PaneFacts {
+            session_name: terminal_name(Some(ticket)),
+            pane_pid: 10,
+            pane_dead: false,
+            reaped: false,
+            server_pid: 9,
+            pane_id: id.into(),
+            current_command: "cargo".into(),
+            attached: false,
+            activity: None,
+            title: String::new(),
+        };
+        let mut t = Terminals::default();
+        t.opened(Some(ticket), Some("9:%4".into()), 100);
+        assert!(!t.sampled(&[], "/bin/zsh", 100));
+        assert_eq!(t.busy(ticket), Some(false));
+        assert!(t.sampled(&[fact("%4")], "/bin/zsh", 101));
+        assert_eq!(t.busy(ticket), Some(true));
+        assert_eq!(t.items()[0].pane_key.as_deref(), Some("9:%4"));
+        t.opened(Some(ticket), Some("9:%4".into()), 110);
+        assert_eq!(t.busy(ticket), Some(true), "the same pane keeps what was read of it");
+        t.closed(ticket, 120);
+        assert!(!t.sampled(&[fact("%4")], "/bin/zsh", 115));
+        assert!(!t.is_open(Some(ticket)));
+        assert!(t.sampled(&[fact("%5")], "/bin/zsh", 121), "another opened since");
+        assert!(t.is_open(Some(ticket)));
     }
 
     #[test]

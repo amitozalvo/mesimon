@@ -523,7 +523,6 @@ fn the_crown_lets_one_agent_edit_the_others() {
     let reach = |key: &str| -> Vec<Command> {
         let key = Some(key.to_string());
         vec![
-            Command::AgentReadShell { shell: uuid::Uuid::new_v4(), key: key.clone() },
             Command::AgentWriteNote { note: None, text: "x".into(), key: key.clone() },
             Command::AgentTagTicket { name: "x".into(), group: None, remove: false, key },
         ]
@@ -1367,10 +1366,10 @@ fn the_crown_lets_one_agent_edit_the_others() {
     let touch = touch.expect("the crown's filing is a touch");
     assert_eq!((touch.action.as_str(), touch.from), ("created", Some(a)));
 
-    // ---- the shim: twenty-eight tools, and `get_ticket` with a key --------------
+    // ---- the shim: twenty-six tools, and `get_ticket` with a key --------------
     let mut shim = Shim::ready(&sock, sa);
     let listed = shim.rpc("tools/list", json!({}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 28);
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 26);
     let r = shim.call("watch_ticket", json!({ "key": kb }));
     assert_eq!(r["isError"], true, "seen is required by the tool: {r}");
     let r = shim.call("merge_ticket", json!({ "key": kb }));
@@ -1522,7 +1521,7 @@ fn raise_crown_hand(c: &mut TestClient, session: uuid::Uuid) {
 fn assert_crown_hand(c: &mut TestClient, crown: ulid::Ulid, up: bool) {
     let board = c.board();
     assert_eq!(board.ticket(crown).unwrap().hand_raised(), up);
-    assert_eq!(board.needs_you_count(mesimon_core::clock::now_ms()), usize::from(up));
+    assert_eq!(board.needs_you_count(), usize::from(up));
 }
 
 /// The board wakes the crown (T-414) on what happened to a ticket, not on

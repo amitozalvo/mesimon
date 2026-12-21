@@ -248,7 +248,6 @@ fn environment(repo: &std::path::Path, verbose: bool) -> Section {
     // Whether a ticket may grow its own shell session (T-300). Off by
     // default, so the two keys that start one are inert — a line here is
     // where a finger that remembers `s` finds out why.
-    records.push(rec(Level::Note, "ticket shells", mesimon_tui::ticket_shells_status()));
     // How a snoozed ticket returns (T-74) — the third preference in the file.
     records.push(rec(Level::Note, "snooze", mesimon_tui::snooze_status()));
     // The rung the board's reply row was left on (T-365): `p`/`P` set it and

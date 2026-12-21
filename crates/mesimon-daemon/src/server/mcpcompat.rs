@@ -13,6 +13,11 @@ const HANDOVER: &str = "The running Mesimon daemon is older than this session's 
 /// A reader contract is not a permission: the ordinary agent allowlist,
 /// session binding and authorization still judge every admitted command.
 fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
+    // Retired in T-2030; whatever the reader's age, its tools still list
+    // them. One release, then the two commands go.
+    if matches!(command, Command::AgentReadShell { .. } | Command::AgentRequestCloseShell { .. }) {
+        return Err(mcp::SHELL_TOOLS_RETIRED);
+    }
     if !mcp::agent_allows(command)
         || matches!(command, Command::ModNext { .. } | Command::ModPing { .. })
     {
@@ -58,8 +63,6 @@ fn prepare(protocol: u32, command: &mut Command) -> Result<(), &'static str> {
             | Command::AgentAnswerTicket { .. }
             | Command::AgentAcceptPlan { .. }
             | Command::AgentReadAttachment { .. }
-            | Command::AgentReadShell { .. }
-            | Command::AgentRequestCloseShell { .. }
             | Command::AgentReadNote { .. }
             | Command::AgentWriteNote { .. }
             | Command::AgentCreateTicket { .. }
@@ -149,6 +152,22 @@ mod tests {
         assert!(!refusal.contains("handover"));
         assert!(prepare(1, &mut sample).is_ok());
         assert!(prepare(MCP_PROTOCOL, &mut sample).is_ok());
+    }
+
+    /// T-2030: the shim of a session from before the shell tools went sends
+    /// their commands still, and hears that they went at every protocol.
+    #[test]
+    fn the_retired_shell_commands_are_refused_in_words() {
+        let shell = uuid::Uuid::nil();
+        for wire in [
+            serde_json::json!({ "cmd": "agent_read_shell", "shell": shell }),
+            serde_json::json!({ "cmd": "agent_request_close_shell", "shell": shell, "key": "T-1" }),
+        ] {
+            for protocol in [0, 1, MCP_PROTOCOL, MCP_PROTOCOL + 1] {
+                let mut command: Command = serde_json::from_value(wire.clone()).unwrap();
+                assert_eq!(prepare(protocol, &mut command), Err(mcp::SHELL_TOOLS_RETIRED));
+            }
+        }
     }
 
     #[test]

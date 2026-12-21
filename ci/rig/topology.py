@@ -31,7 +31,7 @@ CROWN_STEPS = set("""
     crown_away crown_rest crown_compact queue_in_compaction merge_with_notice await_notice_finish
 """.split())
 BOARD_STEPS = set("""
-    person_start rebase shared_shell person_note reviewer_notes restart_drop_mod phone_allow phone_deny
+    person_start rebase terminal_capture terminal_close person_note reviewer_notes restart_drop_mod phone_allow phone_deny
     peer_board peer_stop hold_branch free_branch train_on train_off binary_moved
     block_train binary_back restart restart_old_claude restart_mods_off restart_dead_launch
     async_review restart_plain gate_pipeline gate_off doctor_mcp doctor forge_lab forge_off

@@ -707,7 +707,6 @@ pub enum Verb {
     /// cursor.
     SetupSwitch,
     // ---- sessions ----
-    Shell,
     /// Shift+Enter on the board: open a one-line field on the selected card
     /// and put what is typed there in front of the ticket's live claude,
     /// submitted, without leaving the board. The composer's
@@ -729,10 +728,6 @@ pub enum Verb {
     /// the daemon for the person, the screen read before each. The same
     /// walk a paired phone's trust card asks for. Never an automation.
     AcceptTrust,
-    /// `S` on the ticket page: a second shell beside whatever is there.
-    /// There is no Claude twin: a ticket holds ONE claude (2026-09-02), and a
-    /// second seat is a shell — see STALE-MAP "One claude per ticket".
-    ShellNew,
     Sleep,
     SleepAllDone,
     // ---- ticket lifecycle ----
@@ -1664,7 +1659,6 @@ pub struct Ctx {
     /// The selected rail session is a live shell (T-366): `x` closes it
     /// rather than parking it, and says so.
     pub sel_shell: bool,
-    pub shell_close_armed: bool,
     /// The rail cursor is on the `+ agent session` row (T-300) — the
     /// phantom row the rail carries while the ticket's claude seat is empty
     /// and it can still be filled. Enter there starts the session, which is
@@ -1680,17 +1674,9 @@ pub struct Ctx {
     /// or beside them, so the page holds it and says why.
     pub ticket_box_held: bool,
     /// The rail cursor is on the ticket's terminal (T-366): the `!` shell,
-    /// alive and not yet adopted, shown as a ghost row under the sessions.
-    /// Enter arms adoption; `adopt_armed` says the next Enter does it.
+    /// alive, a row under the sessions. Enter steps into it and `x` closes
+    /// it; it is no session of the ticket (T-2030).
     pub sel_terminal: bool,
-    pub adopt_armed: bool,
-    /// A ticket may grow its own SHELL session (T-300). Off — the default —
-    /// `s` and `S` on the ticket page and `s` on the board are inert and
-    /// unhinted; the sessions a board already has are untouched, and
-    /// `MESIMON_TICKET_SHELLS=1` opens the doors again. `!` is unaffected:
-    /// the project's terminal is a place to stand, not a session of the
-    /// ticket.
-    pub ticket_shells: bool,
     // ---- worktree ----
     pub has_worktree: bool,
     /// The SUBJECT ticket's workspace is still open to change: no session
@@ -3000,20 +2986,6 @@ static BOARD: &[Binding] = &[
     },
     COLLECT,
     Binding {
-        // Overlay-only: starting a session is the ticket page's subject,
-        // and gated with the ticket page's own two (T-300): where a ticket
-        // may not grow a shell, the board may not start one either.
-        keys: &[Key::Char('s')],
-        verb: Verb::Shell,
-        show: "s",
-        hint: |_| "shell",
-        avail: |c| c.has_ticket && c.ticket_shells,
-        class: Class::Plain,
-        group: Group::Sessions,
-        mutates: true,
-        prio: 0,
-    },
-    Binding {
         // The footer names the immediate nudge; the overlay also teaches
         // the adjacent-column move with a cancellable preview. The hint says
         // what sets it apart from `HJKL` on the next row: the cursor goes
@@ -3862,9 +3834,7 @@ static TICKET: &[Binding] = &[
         verb: Verb::Act,
         show: "enter",
         hint: |c| {
-            if c.shell_close_armed {
-                "enter again confirms"
-            } else if c.sel_new_agent {
+            if c.sel_new_agent {
                 "start agent"
             } else if c.sel_crown_ghost && c.crown_ghost_previewed {
                 "add starter"
@@ -3886,10 +3856,6 @@ static TICKET: &[Binding] = &[
                 "read note"
             } else if c.sel_note {
                 "edit note"
-            } else if c.sel_terminal && c.adopt_armed {
-                "enter again adopts"
-            } else if c.sel_terminal {
-                "adopt shell"
             } else if c.sel_dead {
                 "resume"
             } else if c.sel_sleeping {
@@ -3941,9 +3907,7 @@ static TICKET: &[Binding] = &[
         verb: Verb::Prompt,
         show: "shift+enter",
         hint: |c| {
-            if c.sel_terminal {
-                "adopt + capture output"
-            } else if c.sel_shell {
+            if c.sel_shell || c.sel_terminal {
                 "capture output"
             } else {
                 ask_hint(c).unwrap_or_default()
@@ -3984,35 +3948,6 @@ static TICKET: &[Binding] = &[
     // The board's `C`, on the page about the same ticket.
     COLLECT,
     Binding {
-        // Gated since T-300 (user: "keep the feature but gate it for now").
-        // A ticket's own shell is whole — the rail lists it, the preview
-        // reads its pane, `x` sleeps it — but a rail that offered `c` and
-        // `s` side by side asked a first-time reader to choose between two
-        // words before either had a meaning, and the shell is the one they
-        // did not want. `MESIMON_TICKET_SHELLS=1` puts both keys back.
-        keys: &[Key::Char('s')],
-        verb: Verb::Shell,
-        show: "s",
-        hint: |_| "shell",
-        avail: |c| c.ticket_shells,
-        class: Class::Plain,
-        group: Group::Sessions,
-        mutates: true,
-        // Under the rail (T-158).
-        prio: 0,
-    },
-    Binding {
-        keys: &[Key::Char('S')],
-        verb: Verb::ShellNew,
-        show: "S",
-        hint: |_| "another shell",
-        avail: |c| c.ticket_shells,
-        class: Class::Plain,
-        group: Group::Sessions,
-        mutates: true,
-        prio: 0,
-    },
-    Binding {
         // The project's terminal (T-273), from the ticket's page: in the
         // ticket's worktree when it has one — the directory that is hard to
         // reach — else the checkout. Not a session of the ticket (`s` is
@@ -4024,8 +3959,6 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Char('!')],
         verb: Verb::Terminal,
         show: "!",
-        // After an adoption (T-366) the key opens a fresh terminal beside
-        // the shell it became, adoptable in turn — so the word never changes.
         hint: |c| if c.has_worktree { "terminal in worktree" } else { "terminal" },
         avail: always,
         class: Class::Plain,
@@ -4042,6 +3975,8 @@ static TICKET: &[Binding] = &[
         hint: |c| {
             if c.sel_sleeping {
                 ""
+            } else if c.sel_terminal {
+                "close terminal"
             } else if c.sel_shell {
                 // A shell's sleep is its close (T-366): the pane is the
                 // record, and nothing is parked.
@@ -4050,7 +3985,7 @@ static TICKET: &[Binding] = &[
                 "sleep"
             }
         },
-        avail: |c| c.sel_session && !c.sel_dead,
+        avail: |c| (c.sel_session && !c.sel_dead) || c.sel_terminal,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -12599,14 +12534,10 @@ mod tests {
             merge_actionable: true,
             merge_word: "merge",
             git_repo: true,
-            // Both `s` keys are gated now (T-300); the shape they share
-            // across the two screens is what this test is about.
-            ticket_shells: true,
             ..Default::default()
         };
         for (key, verb) in [
             (Key::Char('c'), Verb::CopyTicket),
-            (Key::Char('s'), Verb::Shell),
             (Key::Char('r'), Verb::Rename),
             (Key::Char('x'), Verb::Sleep),
             (Key::Char('n'), Verb::NoteEdit),
@@ -13203,27 +13134,27 @@ mod tests {
         );
     }
 
-    /// A ticket's own shell is behind a gate (T-300, user: "keep the feature
-    /// but gate it for now"). Both keys are inert AND unhinted while it is
-    /// shut — the keymap's one invariant, applied to a feature that is still
-    /// whole underneath — and the board's `s` goes with them: where a ticket
-    /// may not grow a shell, no screen may start one. `!` never went behind
-    /// it, because the project's terminal is a place to stand and not a
-    /// session of the ticket.
+    /// T-2030: the `!` terminal's row is its own two keys, Enter in and `x`
+    /// closed, and nothing on a ticket starts a shell of its own.
     #[test]
-    fn a_ticket_shell_is_behind_the_gate() {
-        let off = Ctx { has_ticket: true, sel_session: true, ..Default::default() };
-        assert_eq!(resolve(Scope::Ticket, Key::Char('s'), &off), None);
-        assert_eq!(resolve(Scope::Ticket, Key::Char('S'), &off), None);
-        assert_eq!(resolve(Scope::Board, Key::Char('s'), &off), None);
-        assert_eq!(hint_for(Scope::Ticket, Verb::Shell, &off), None);
-        assert_eq!(hint_for(Scope::Ticket, Verb::ShellNew, &off), None);
-        assert_eq!(resolve(Scope::Ticket, Key::Char('!'), &off), Some(Verb::Terminal));
-        let on = Ctx { ticket_shells: true, ..off };
-        assert_eq!(resolve(Scope::Ticket, Key::Char('s'), &on), Some(Verb::Shell));
-        assert_eq!(resolve(Scope::Ticket, Key::Char('S'), &on), Some(Verb::ShellNew));
-        assert_eq!(resolve(Scope::Board, Key::Char('s'), &on), Some(Verb::Shell));
-        assert_eq!(hint_for(Scope::Ticket, Verb::Shell, &on), Some(("s", "shell")));
+    fn a_terminal_row_is_entered_and_closed() {
+        let on =
+            Ctx { has_ticket: true, sel_terminal: true, rich_keys: true, ..Default::default() };
+        assert_eq!(hint_for(Scope::Ticket, Verb::Act, &on), Some(("enter", "focus")));
+        assert_eq!(hint_for(Scope::Ticket, Verb::Sleep, &on), Some(("x", "close terminal")));
+        assert_eq!(
+            hint_for(Scope::Ticket, Verb::Prompt, &on),
+            Some(("shift+enter", "capture output"))
+        );
+        assert_eq!(resolve(Scope::Ticket, Key::Char('!'), &on), Some(Verb::Terminal));
+        let off = Ctx { sel_terminal: false, ..on.clone() };
+        assert_eq!(resolve(Scope::Ticket, Key::Char('x'), &off), None);
+        for ctx in [on, Ctx { sel_session: true, ..off }] {
+            for scope in [Scope::Board, Scope::Ticket] {
+                assert_eq!(resolve(scope, Key::Char('s'), &ctx), None);
+                assert_eq!(resolve(scope, Key::Char('S'), &ctx), None);
+            }
+        }
     }
 
     /// What replaced the pair of spawn hints under an empty rail (T-300): a
@@ -13255,15 +13186,13 @@ mod tests {
     /// that snoozed the ticket: two verbs on one letter (2026-09-04, user).
     #[test]
     fn shift_stays_on_one_axis() {
-        let t = Ctx { sel_session: true, ticket_shells: true, ..Default::default() };
+        let t = Ctx { sel_session: true, ..Default::default() };
         assert_eq!(resolve(Scope::Ticket, Key::Char('c'), &t), Some(Verb::CopyTicket));
         // `C` widens `c` (T-1579): the copy reaches many tickets, the
         // collection's keys, where `c` copies one.
         let on = Ctx { has_ticket: true, ..t.clone() };
         assert_eq!(resolve(Scope::Ticket, Key::Char('C'), &on), Some(Verb::CollectTicket));
         assert_eq!(resolve(Scope::Board, Key::Char('C'), &on), Some(Verb::CollectTicket));
-        assert_eq!(resolve(Scope::Ticket, Key::Char('s'), &t), Some(Verb::Shell));
-        assert_eq!(resolve(Scope::Ticket, Key::Char('S'), &t), Some(Verb::ShellNew));
         // The picker's pair is the same bargain on a motion: `hjkl` steps,
         // `HJKL` steps carrying the tag. Same axis, same cell under the
         // cursor, harder.

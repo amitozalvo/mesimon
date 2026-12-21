@@ -173,10 +173,6 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
             Command::AgentReadTicket { key, plan, full }
         }
         ToolCall::ListBoard => Command::AgentListBoard,
-        ToolCall::ReadShell { shell, key } => Command::AgentReadShell { shell, key },
-        ToolCall::RequestCloseShell { shell, key } => {
-            Command::AgentRequestCloseShell { shell, key }
-        }
         ToolCall::MoveTicket { to_column, idempotency_key, key, before, seen } => {
             Command::AgentMoveTicket {
                 to_column,
@@ -351,7 +347,6 @@ withdrawing it (lower_hand).";
 
 fn render(resp: Response) -> Value {
     match resp {
-        Response::ShellOutput { output } => text(&output),
         Response::AgentSample { sample } => text(&sample),
         Response::AgentTicket { ticket } => text(&ticket),
         Response::AgentBoard { board } => text(&board),

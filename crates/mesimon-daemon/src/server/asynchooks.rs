@@ -542,6 +542,7 @@ mod tests {
             pane_dead: dead,
             reaped: dead,
             server_pid: 1,
+            pane_id: "%1".into(),
             current_command: "claude".into(),
             attached: false,
             activity: None,

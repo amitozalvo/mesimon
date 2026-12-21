@@ -88,7 +88,7 @@ FORGE_ASK = "Please start {key} in its own worktree and look after its pull requ
 BOARD_TOOLS = ("get_ticket", "list_board", "read_note", "write_note", "edit_note", "create_ticket", "tag_ticket",
                "raise_hand", "lower_hand", "move_ticket", "start_agent", "ask_agent", "answer_agent", "accept_plan",
                "sleep_agent", "merge_ticket", "watch_ticket", "set_workspace", "rename_ticket",
-               "archive_ticket", "read_attachment", "read_shell", "ask_board", "request_close_shell")
+               "archive_ticket", "read_attachment", "ask_board")
 HAND_TOOLS = frozenset({"get_ticket", "tag_ticket", "raise_hand", "lower_hand"})
 # A wait on a pull request that holds the session busy (T-895), in a command's
 # words; Codex's own sleep tool is the same wait by another name. One read of

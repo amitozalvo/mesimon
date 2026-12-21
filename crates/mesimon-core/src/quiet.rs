@@ -202,6 +202,11 @@ pub fn bulk_sleep_eligible(kind: SessionKind, state: &SessionState) -> Result<()
     }
 }
 
+/// What an archive, a snooze and a delete say over a ticket's open `!`
+/// terminal (T-2030): off the board nothing would list it, and its shell
+/// would run on unseen. One place, as [`still_awake`] is.
+pub const TERMINAL_OPEN: &str = "its terminal is open — close it on its page first (x)";
+
 /// The sentence a snooze refuses in, over a session `sleep_eligible` (or
 /// the daemon's fuller gate) would not sleep: `{who} still awake — {why}`.
 /// One place, so the TUI's pre-judgement and the daemon's answer are the

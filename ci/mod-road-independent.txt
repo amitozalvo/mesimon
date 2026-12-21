@@ -17,8 +17,6 @@ board pane_tail_e2e::the_terminal_zone_reads_the_shell_pane
 board shutdown_flush_e2e::shutdown_commits_a_pending_end_turn
 board shutdown_flush_e2e::sigterm_takes_the_shutdown_road
 board shutdown_flush_e2e::snapshot_during_a_held_save_and_acknowledged_sessions_survive_a_crash
-board terminal_adopt_e2e::lifecycle_actions_leave_adopted_shells_for_the_person_to_close
-board terminal_adopt_e2e::the_tickets_terminal_is_listed_previewed_and_adopted
 board terminal_e2e::the_terminal_is_one_persistent_shell_in_the_checkout
 
 # CLI, wire or persisted data without a Claude seat
