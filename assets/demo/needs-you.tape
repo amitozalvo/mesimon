@@ -10,10 +10,12 @@ Output needs-you.gif
 Set Shell "bash"
 Set FontFamily "JetBrains Mono,JetBrainsMono Nerd Font Mono,Menlo,monospace"
 Set FontSize 14
-# 121 x 30 cells: a ticket page of 121 columns or more has the wider rail
-# and the larger shin. The clips that stay on the board are 120 wide.
+# 121 x 34 cells. A ticket page of 121 columns or more has the wider rail
+# and the larger shin, and the shin stands under the rail's last row: with
+# NEEDS YOU on the rail, 30 rows leave the larger one no room and the page
+# draws the small one. The clips that stay on the board are 120 x 30.
 Set Width 1142
-Set Height 590
+Set Height 647
 Set Padding 12
 Set Framerate 24
 Set TypingSpeed 55ms

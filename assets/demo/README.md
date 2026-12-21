@@ -17,7 +17,7 @@ assets/demo/record.sh pull-requests # pull-requests.gif, about 28 seconds
 assets/demo/record.sh columns       # columns.gif, about 19 seconds
 assets/demo/record.sh tiers         # tiers.png, a still
 assets/demo/record.sh search        # search.gif, about 8 seconds
-assets/demo/record.sh ticket-page   # ticket-page.gif, about 11 seconds
+assets/demo/record.sh ticket-page   # ticket-page.gif, about 12 seconds
 assets/demo/record.sh reddit        # reddit.mp4 and reddit.gif, about 70 seconds, not in the repo
 assets/demo/record.sh prs           # prs.mp4 and prs.gif, about 60 seconds, not in the repo
 ```
@@ -160,7 +160,11 @@ What each file does:
   then a decision and ends its turn, so its card lights in REVIEW. `enter` opens its page; `k`
   reaches the decision and two Enters pick a choice; `k` again reaches the question and its
   answer is typed; the agent works on. 121 cells wide, as every take that opens a ticket page is: from 121 the page has its
-  wider rail and the larger shin.
+  wider rail and the larger shin. It is also 34 rows tall, not 30, as `demo`, `hands-on`
+  and `crown-page` are: the shin stands under the rail's last row, and with NEEDS YOU on
+  the rail 30 rows leave the larger one no room, so the page draws the small one. The
+  crown's page, with four rows under NOTES, needs 33; 34 leaves a row to spare. `agent`,
+  `cost` and `ticket-page` have no NEEDS YOU on their page and keep 30 rows.
 - **`agent.tape`** is the agent's own terminal: `enter` on a working agent's card opens its
   ticket page, `enter` on its session steps into the agent's terminal, a line is typed to it,
   and `ctrl-]` steps back to the page. It waits on the shape of the
@@ -210,7 +214,7 @@ What each file does:
   corner counts the news and a bolt runs down to the shin. The crown asks that worker for a
   test, and a bolt runs out from the shin to the crown's newest row. `k` and two Enters answer
   the hand from NEEDS YOU, and `j` goes back to the session for the crown's reply. The other
-  worker stays out past the take's end. It is 121 cells wide, not 120: from 121 the page has
+  worker stays out past the take's end. It is 121 cells wide and 34 rows tall, not 120 by 30: from 121 the page has
   its wider rail and the larger shin.
 - **`reddit.tape`** is the first clip for a Reddit post (T-1125): you and the crown on one
   board, all of it on the board. Shift+Enter on a TODO card starts an agent with your words;

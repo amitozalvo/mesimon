@@ -68049,3 +68049,16 @@ board by hand.
   draws the small shin; `WIDE_PAGE_MIN_W` is 121. `demo`, `hands-on`, `agent`, `cost` and
   `ticket-page` go from 120 to 121, and `needs-you` and `crown-page` from 126 to 121, the
   smallest width that does it. The board-only takes stay at 120 (`pull-requests` at 136).
+- **The four takes whose page has NEEDS YOU are 34 rows tall (2026-12-21).** At 121 by 30
+  they still drew the small shin: width gives the wider rail, but the shin stands under the
+  rail's last row and steps down a size when the rows left are too few
+  (`draw_two_zone`'s `sizes`, `shin_cap`). NEEDS YOU's rows on the rail take that room.
+  `demo`, `hands-on`, `needs-you` and `crown-page` are 121 by 34 (647 px); the crown's
+  page, the tallest rail, needs 33. `agent`, `cost` and `ticket-page` drew the larger shin
+  at 30 rows and are not recorded again. Refuted: "121 cells is enough for the larger
+  shin", which the block's line above says and the previous delivery reported as checked;
+  the check looked at the rail's width, not the shin's rows. Left as the product draws
+  them: the phone conversation's strip above the message field carries the small sprite
+  by its own rule (`web/mesophon/detail.js`, one thin line), and the phone's header
+  already draws the medium one. No board, search, Settings or pull-request screen draws a
+  shin.
