@@ -337,29 +337,16 @@ function NeedsSheet({ store }) {
   </div>`;
 }
 
-// The clock belongs to the host's state, not the step. A different tool
-// in the same turn keeps the time. Only this small child ticks each second.
-function Elapsed({ since }) {
-  const [, tick] = useState(0);
-  useLayoutEffect(() => {
-    const timer = setInterval(() => tick(n => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const seconds = Math.max(0, Math.floor((Date.now() - since) / 1000));
-  return html`<time datetime=${`PT${seconds}S`}>${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}</time>`;
-}
-
-// Key both Stop buttons by session. guardPresses rejects a release on
-// the replacement node and still sees the composer scope for Send.
-// A working turn's words (T-1996) are what it is on: the words it is
-// writing, the call running, the words it wrote last, else Thinking…, a slow
-// crest crossing them while the host is live.
+// The phone chat's one thin line above the field (T-1996): the mascot and
+// what the turn is on, the words it is writing, the call running, the words
+// it wrote last, else Thinking…, a slow crest crossing them while the host
+// is live. One height in every state; Stop is the field's (`Composer`).
 function AgentRow({ store, ticket, entry, running }) {
   const agent = ticket.agent;
-  const { state, doing, since } = agent;
+  const { state, doing } = agent;
   const live = store.hostLive(ticket) && !store.board.cached;
   // A hand can stay open while the agent carries on. The running turn
-  // keeps Stop, and the hand bar still takes you to the question.
+  // keeps its words, and the hand bar still takes you to the question.
   const waiting = !running && (waitsOnYou(agent) ||
     (state === "idle" && store.handStops.some(h => !h.closed_by)));
   const anim = waiting ? "needs" : state === "working" && doing === "thinking" ? "thinking" : animOf(agent);
@@ -373,14 +360,9 @@ function AgentRow({ store, ticket, entry, running }) {
     : state === "exited" ? "Stopped"
     : state === "stopping" ? "Stopping…"
     : state ? state.charAt(0).toUpperCase() + state.slice(1) : "";
-  return html`<div class=${running ? "agent-row running" : "agent-row"}>
+  return html`<div class="agent-row">
     <${Shin} scale=${2} anim=${live ? anim : "stale"} />
     <span key=${words} class=${turn ? "agent-activity agent-activity-live" : "agent-activity"} dir="auto">${words}</span>
-    ${running && live && Number.isFinite(since) && html`<${Elapsed} since=${since} />`}
-    <button key=${agent.session} id="stop" type="button" class="btn" aria-label="Stop the turn" hidden=${!running}
-      disabled=${!live || !store.keysReach(ticket)} onClick=${() => store.stopTurn()}>
-      <${Icon} name="stop" size=${12} />Stop
-    </button>
   </div>`;
 }
 
@@ -436,9 +418,12 @@ function Composer({ store, ticket, entry, live, agentRow }) {
       : !live || !agent?.promptable || !!entry?.review || !!entry?.receipt?.waiting ||
         !!entry?.answer?.waiting || !entry?.draft.trim());
   const fieldOff = sending || (starts ? startOff : !agent);
-  // Outside phone chat an empty field still trades Send for Stop.
+  // An empty field trades Send for Stop while a turn runs, on every layout
+  // (T-1996: the phone's Stop left its bar). Stop is keyed by session:
+  // guardPresses rejects a release on the replacement node, and a Stop just
+  // shown in Send's place waits until it has sat still.
   const running = ["working", "starting"].includes(agent?.state);
-  const stops = !agentRow && running && !entry?.draft.trim() && store.keysReach(ticket);
+  const stops = running && !entry?.draft.trim() && store.keysReach(ticket);
   // A picture with the words (T-853): offered wherever the words can go,
   // to a host that keeps it with the ticket.
   const pictures = !!entry && !fieldOff && store.offersAskPictures;
@@ -612,8 +597,8 @@ function Composer({ store, ticket, entry, live, agentRow }) {
             </select></label>`}
           ${!starts && !mails && !waitStatus && html`<p class="mode-help">${modeHelp(mode, agent)}</p>`}
           ${hands && html`<${HandChip} store=${store} />`}
-          ${!agentRow && html`<button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
-            onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>`}
+          <button key=${agent?.session} id="stop" type="button" class="send send-stop" hidden=${!stops} aria-label="Stop the turn"
+            onClick=${() => store.stopTurn()}><${Icon} name="stop" size=${16} /></button>
           <button id="send" type="submit" class="send" hidden=${stops} disabled=${sendOff}
             aria-label=${starts ? startLabel(store, ticket, asleep, stopped, !!draft.trim()) : mails ? "Queue for when your terminal is back" : shell ? (mode === "steer" ? "Run shell command" : "Queue shell command") : mode === "steer" ? "Send prompt" : "Queue prompt"}>${starts
             ? html`<${Icon} name="play" size=${16} />`

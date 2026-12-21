@@ -5935,7 +5935,7 @@ async function activityFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "no-preference", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
-    window.fixture.features.push("transcript", "hand_decision_v1");
+    window.fixture.features.push("transcript", "hand_decision_v1", "keys");
     localStorage.setItem("mesophon-view", "chat");
     window.violations = [];
     document.addEventListener("securitypolicyviolation", (e) => window.violations.push(e.violatedDirective));
@@ -6003,32 +6003,81 @@ async function activityFlow(browser, engineName, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await until(page, () => document.querySelector("#chat")?.getClientRects().length && document.querySelector("#chat").textContent.includes("Row 7."));
     await until(page, () => { const n = document.querySelector("#chat"); return n.scrollHeight - n.clientHeight - n.scrollTop < 2; });
-    // Before the first thought: the newest row is an earlier turn's reply.
-    await saying("Thinking…");
-    await frames();
-    const base = await geometry();
-    assert(base.rows.length >= 4, `rows to measure: ${base.rows.length}`);
-    assert.equal(base.end, 0, "a follower, at the end");
-    if (phone) assert(base.bar.endsWith("+48"), `the bar's one height: ${base.bar}`);
-
-    // The first thought, alone: said where the turn's words are; no block
-    // opens, nothing moves.
-    await push([{ kind: "thought", text: "Old lead. Checking bar." }]);
-    await agent({ doing: "thinking" });
-    await saying("Checking bar.");
-    await still(base, "the first thought moves no row");
-    assert.equal(await shown("Old lead."), 0, "one sentence, said once");
-    if (await page.evaluate(() => matchMedia("(prefers-reduced-motion: no-preference)").matches)) {
+    // The handoffs from rest through the next turn, with the keyboard down
+    // and then up: the phone's thin bar or the wide page's live line changes
+    // its words in place, and no chat row moves.
+    const keyboard = (up) => page.evaluate((up) => {
+      const prompt = document.querySelector("#prompt");
+      if (up) prompt.focus();
+      else prompt.blur();
+      Object.defineProperty(visualViewport, "height", { configurable: true, value: up ? Math.round(innerHeight * 0.55) : innerHeight });
+      visualViewport.dispatchEvent(new Event("resize"));
+    }, up);
+    const atEnd = () => until(page, () => { const n = document.querySelector("#chat"); return n.scrollHeight - n.clientHeight - n.scrollTop < 2; });
+    const crested = async () => {
+      if (!(await page.evaluate(() => matchMedia("(prefers-reduced-motion: no-preference)").matches))) return;
       const crest = await page.locator(phone ? ".agent-row .agent-activity" : "#chat .chat-doing .said-words")
         .evaluate((n) => getComputedStyle(n).animationName);
       assert(crest.includes("thought-crest"), `the words wear the crest: ${crest}`);
-    }
-
-    // Thought to call: the step, in the same room.
-    await agent({ doing: "Read foo.rs" });
-    await saying("Read foo.rs");
-    await still(base, "a call after the thought moves no row");
-    const stepLine = phone ? null : await chat.locator(".chat-doing").evaluate((n) => n.getBoundingClientRect().height);
+    };
+    const resting = async () => {
+      await until(page, () => !document.querySelector(".agent-row .agent-activity-live, #chat .chat-doing:not(.chat-doing-held)"));
+      if (phone) await saying("Idle");
+    };
+    let stepLine;
+    const handoffs = async (pass, up) => {
+      await keyboard(up);
+      await until(page, (up) => (document.documentElement.dataset.keyboard === "up") === up, up);
+      // Rest: the newest row an earlier turn's reply.
+      await agent({ state: "idle", doing: undefined, since: Date.now() });
+      await resting();
+      await atEnd();
+      await page.waitForTimeout(350);
+      await frames();
+      const base = await geometry();
+      assert(base.rows.length >= 4, `${pass}: rows to measure: ${base.rows.length}`);
+      assert.equal(base.end, 0, `${pass}: a follower, at the end`);
+      if (phone) assert(base.bar.endsWith("+28"), `${pass}: the bar is one thin line: ${base.bar}`);
+      // Working, before any words of the turn.
+      await agent({ state: "working", doing: "thinking", since: Date.now() });
+      await saying("Thinking…");
+      await still(base, `${pass}: the turn's start moves no row`);
+      // A call.
+      await agent({ doing: "Read foo.rs" });
+      await saying("Read foo.rs");
+      await still(base, `${pass}: a call moves no row`);
+      if (!phone) stepLine = await chat.locator(".chat-doing").evaluate((n) => n.getBoundingClientRect().height);
+      // A thought after it, the call ended: said where the turn's words
+      // are; no block opens.
+      await push([{ kind: "thought", text: `Old lead. Checking bar ${pass}.` }]);
+      await agent({ doing: "thinking" });
+      await saying(`Checking bar ${pass}.`);
+      await still(base, `${pass}: the thought moves no row`);
+      assert.equal(await shown("Old lead."), 0, "one sentence, said once");
+      await crested();
+      // The turn ends: nothing says or shimmers its words.
+      await agent({ state: "idle", doing: undefined, since: Date.now() });
+      await resting();
+      await still(base, `${pass}: the turn's end moves no row`);
+      assert.equal(await page.evaluate(() => [...document.querySelectorAll("#detail *")]
+        .filter((n) => getComputedStyle(n).visibility !== "hidden" && n.getClientRects().length && getComputedStyle(n).animationName.includes("thought-crest")).length), 0,
+        `${pass}: nothing shimmers at idle`);
+      // A new turn 150 ms later, before the transcript moves: its own step,
+      // never the earlier turn's thought (round 1, 4).
+      await page.waitForTimeout(150);
+      await agent({ state: "working", doing: "Read fresh.rs", since: Date.now() });
+      await saying("Read fresh.rs");
+      await still(base, `${pass}: a new turn moves no row`);
+      assert.equal(await shown(`Checking bar ${pass}`), 0, `${pass}: the finished turn's thought is gone`);
+    };
+    await handoffs("keyboard down", false);
+    await handoffs("keyboard up", true);
+    await keyboard(false);
+    await until(page, () => document.documentElement.dataset.keyboard !== "up");
+    await atEnd();
+    await page.waitForTimeout(350);
+    await frames();
+    const base = await geometry();
 
     // A thought comes while the host still names the call, then the call
     // ends (round 1's agy input): the thought's last sentence, longer than
@@ -6036,34 +6085,17 @@ async function activityFlow(browser, engineName, size, viewport) {
     const lead = `I have a lead. ${"Checking a line too long to fit in the available space ".repeat(5).trim()}.`;
     await push([{ kind: "thought", text: lead }]);
     await page.waitForTimeout(300);
-    assert.equal(await says(), "Read foo.rs", "the call still running is the step");
+    assert.equal(await says(), "Read fresh.rs", "the call still running is the step");
     await agent({ doing: "thinking" });
     await saying(lead.slice("I have a lead. ".length));
     await still(base, "the call handed to the thought moves no row");
+    await crested();
     if (!phone) {
       const line = await chat.locator(".chat-doing").evaluate((n) => ({ height: n.getBoundingClientRect().height,
         dot: n.querySelector(".dot").getBoundingClientRect().top, words: n.querySelector(".said-words").getBoundingClientRect().top }));
       assert(Math.abs(line.height - stepLine) <= 0.5, `one line, the step's height: ${line.height} vs ${stepLine}`);
       assert(Math.abs(line.dot - line.words) < 12, `the dot beside the words: ${line.dot} vs ${line.words}`);
     }
-
-    // The turn ends: nothing says or shimmers the finished turn's words,
-    // and the room stays.
-    await agent({ state: "idle", doing: undefined, since: Date.now() });
-    await until(page, () => !document.querySelector(".agent-row .agent-activity-live, #chat .chat-doing:not(.chat-doing-held)"));
-    if (phone) await saying("Idle");
-    await still(base, "the turn's end moves no row");
-    assert.equal(await page.evaluate(() => [...document.querySelectorAll("#detail *")]
-      .filter((n) => getComputedStyle(n).visibility !== "hidden" && n.getClientRects().length && getComputedStyle(n).animationName.includes("thought-crest")).length), 0,
-      "nothing shimmers at idle");
-
-    // A new turn 150 ms later, before the transcript moves: its own step,
-    // never the earlier turn's thought (round 1, 4).
-    await page.waitForTimeout(150);
-    await agent({ state: "working", doing: "Read fresh.rs", since: Date.now() });
-    await saying("Read fresh.rs");
-    await still(base, "a new turn moves no row");
-    assert.equal(await shown("Checking a line too long"), 0, "the finished turn's thought is gone");
 
     // An earlier turn's thought inside agy's second (round 2, 4): dated
     // 2000, idle at 2200, working at 2350 with no new transcript. It was
@@ -6110,6 +6142,32 @@ async function activityFlow(browser, engineName, size, viewport) {
     await page.evaluate(() => { fixture.transcriptHold = false; fixture.releaseTranscript(); });
     await saying("Already finished.");
     assert.equal(await shown("Checking stale files."), 0);
+
+    // Words typed: the field's round button is Send, which steers. Once the
+    // words go, the field is empty and Stop takes Send's place (T-1996): a
+    // second press on that spot right after the send stops nothing, as Stop
+    // has not sat still (the press guard); a deliberate press once it has
+    // stops the turn.
+    const centre = (n) => { const r = n.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+    await page.locator("#prompt").fill("Also check the narrow width");
+    const send = page.locator("#send");
+    assert(await send.isVisible(), "words typed: Send");
+    assert(await page.locator("#stop").isHidden(), "words typed: no Stop");
+    const at = await send.evaluate(centre);
+    await send.click();
+    await until(page, () => fixture.prompts.length === 1);
+    assert.deepEqual(await page.evaluate(() => [fixture.prompts[0].text, fixture.prompts[0].queued]),
+      ["Also check the narrow width", false], "Send steers");
+    await until(page, () => { const n = document.querySelector("#stop"); return !!n && !n.hidden && n.getClientRects().length > 0; });
+    const stopAt = await page.locator("#stop").evaluate(centre);
+    assert(Math.abs(stopAt.x - at.x) <= 1 && Math.abs(stopAt.y - at.y) <= 1, `Stop in Send's place: ${JSON.stringify([at, stopAt])}`);
+    await page.mouse.click(at.x, at.y);
+    await page.waitForTimeout(150);
+    assert.equal(await page.evaluate(() => fixture.keys.length), 0, "a press right after the send stops nothing");
+    await page.waitForTimeout(510);
+    await page.mouse.click(at.x, at.y);
+    await until(page, () => fixture.keys.length === 1);
+    assert.equal(await page.evaluate(() => fixture.keys[0].key), "escape", "a deliberate press stops the turn");
 
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.violations), [], "no CSP report");
@@ -8040,19 +8098,18 @@ async function terminalFlow(browser, engineName, size, viewport) {
     });
     await until(page, () => !document.querySelector("#keys-asks"));
 
-    // On the phone Stop has its own row, even with a draft. The wider
-    // layouts still trade the empty field's Send for Stop.
+    // Every layout trades the empty field's Send for Stop while a turn
+    // runs (T-1996: the phone's thin bar holds only the mascot and words).
     await page.locator("#tab-chat").click();
     await page.locator("#stop").waitFor();
     const phone = size === "phone";
-    assert.equal(await page.locator("#send").isVisible(), phone);
+    assert.equal(await page.locator("#send").isVisible(), false);
     assert.equal(await page.locator(".detail-shin .shin").isVisible(), !phone);
-    assert.equal(await page.locator(".composer #stop").isVisible(), !phone);
+    assert(await page.locator(".composer #stop").isVisible());
+    assert.equal(await page.locator(".agent-row #stop, .agent-row button, .agent-row time").count(), 0, "the bar holds no Stop and no clock");
     if (phone) {
-      assert(await page.locator("#send").isDisabled());
       const activity = page.locator(".agent-activity");
       const shin = page.locator(".agent-row .shin");
-      const elapsed = page.locator(".agent-row time");
       for (const doing of [undefined, "thinking"]) {
         await page.evaluate((doing) => {
           Object.assign(fixture.tickets[0].agent, { doing, since: undefined });
@@ -8060,24 +8117,24 @@ async function terminalFlow(browser, engineName, size, viewport) {
         }, doing);
         await until(page, () => document.querySelector(".agent-activity")?.textContent === "Thinking…");
         assert.equal(await shin.getAttribute("data-anim"), "thinking");
-        assert.equal(await elapsed.count(), 0);
       }
       await page.evaluate(() => {
         Object.assign(fixture.tickets[0].agent, { doing: "מריץ את הבדיקות עבור test.js", since: Date.now() - 62000 });
         fixture.update();
       });
-      await until(page, () => document.querySelector(".agent-row time")?.textContent.startsWith("1:0"));
+      await until(page, () => document.querySelector(".agent-activity")?.textContent === "מריץ את הבדיקות עבור test.js");
       assert.equal(await shin.getAttribute("data-anim"), "working");
       assert.equal(await activity.evaluate(n => getComputedStyle(n).direction), "rtl");
-      assert.equal(await activity.textContent(), "מריץ את הבדיקות עבור test.js");
-      const first = await elapsed.textContent();
-      await until(page, first => document.querySelector(".agent-row time").textContent !== first, first);
-      await page.locator("#prompt").fill("Keep this draft");
-      assert(await page.locator("#send").isEnabled());
     }
+    // Words in the field: the round button is Send, which steers; Stop
+    // returns once the field is empty again.
+    await page.locator("#prompt").fill("Keep this draft");
+    assert(await page.locator("#send").isVisible());
+    assert(await page.locator("#send").isEnabled());
+    assert(await page.locator("#stop").isHidden());
+    await page.locator("#prompt").fill("");
     await page.locator("#stop").click();
     await until(page, () => fixture.keys.length === 7);
-    if (phone) assert.equal(await page.locator("#prompt").inputValue(), "Keep this draft");
     assert.deepEqual((await keys()).at(-1), { ...pane, key: "escape" });
     // T-1245: the news is a line in the conversation on screen, with its
     // time, and no pill over the words; what the agent writes after it
@@ -8095,7 +8152,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
     }), "the agent's words after the line read under it");
     await shot("conversation-news");
     await page.locator("#prompt").fill("Words instead");
-    assert.equal(await page.locator("#stop").isVisible(), phone);
+    assert(await page.locator("#stop").isHidden());
     assert(await page.locator("#send").isVisible());
     await page.locator("#prompt").fill("");
     assert(await page.locator("#stop").isVisible());
@@ -8111,15 +8168,12 @@ async function terminalFlow(browser, engineName, size, viewport) {
     assert((await page.locator("#chat").textContent()).includes("interrupted-canary"));
     // A press belongs to the session it started on. Changing a step
     // in that session must keep the press, even while starting up.
-    if (phone) {
-      await page.setViewportSize({ width: 393, height: 851 });
-      await page.locator("#prompt").fill("Keep");
-    }
+    if (phone) await page.setViewportSize({ width: 393, height: 851 });
     const change = (state, session, doing) => page.evaluate(patch => {
       Object.assign(fixture.tickets[0].agent, patch);
       fixture.update();
     }, { state, session, doing });
-    const stop = page.locator(phone ? ".agent-row #stop" : ".composer #stop");
+    const stop = page.locator(".composer #stop");
     await change("starting", "s1");
     await stop.waitFor();
     await page.waitForTimeout(510); // The previous Stop was for another session.
@@ -8137,7 +8191,6 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(510);
     assert.deepEqual(await heldStop("s1", "Testing"), [esc, esc], "a new step keeps Stop");
     assert.deepEqual(await heldStop("s2", "Building"), [esc, esc], "a replacement must not inherit Stop");
-    if (phone) assert.equal(await page.locator("#prompt").inputValue(), "Keep");
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the agent's terminal keys, Stop, a crashed agent resumed and the terminal's theme`);
   } catch (error) {
@@ -10878,11 +10931,8 @@ async function tapWalk(browser, engine, size, viewport) {
     });
     const cases = ["wheel","Shift","delayed","reply","wide"];
     if (engine === "chromium") cases.push("pen");
-    // 590: a 320×568 phone's conversation height before the resting row
-    // took a running row's room, 22 px more (T-1996), so the walk's Send
-    // points land where they did.
     for (const between of cases) await check("Send → " + between, async () => {
-      await page.setViewportSize(between === "wide" ? {width:393,height:851} : {width:320,height:590});
+      await page.setViewportSize(between === "wide" ? {width:393,height:851} : {width:320,height:568});
       await openPair("decision","step");
       if (between !== "reply") await button("reviewer","I’ve done it").press("Enter");
       if (between === "delayed") await page.evaluate(() => fixture.holdHand = "lane");
@@ -13343,8 +13393,6 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
           // bar, the Chat tab's count and the header's mark on the page.
           '<div class="hand-bar" id="p-bar"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span><span class="hand-bar-state">x</span></div>' +
           '<div class="hand-bar hand-bar-quiet" id="p-quiet"><span class="hand-bar-count">1/3</span><span class="hand-bar-words">x</span></div>' +
-          '<div class="agent-row running"><span class="agent-activity">Checking</span><time>1:02</time><button class="btn">Stop</button></div>' +
-          '<div class="agent-row running"><button class="btn" disabled>Stop</button></div>' +
           '<div class="agent-row"><span class="agent-activity">Waiting for you</span></div>' +
           '<span class="tab-count tab-count-hand">2</span><span class="needs-mark"><span class="needs-mark-pill">!2</span></span>' +
           '<div class="needs-sheet"><div class="needs-row" id="p-need-row"><span class="needs-row-why">x</span><span class="needs-why">x</span></div></div>' +
@@ -13366,10 +13414,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
         const bar = probe.querySelector("#p-bar"), quiet = probe.querySelector("#p-quiet"), row = probe.querySelector("#p-need-row");
         const composer = probe.querySelector("#p-composer"), noteRest = probe.querySelector("#p-note-rest");
         if (matchMedia("(max-width: 700px)").matches) {
-          const running = probe.querySelector(".agent-row.running"), stop = running.querySelector(".btn");
-          const off = probe.querySelector(".agent-row button:disabled");
-          livePairs.push([running.querySelector(".agent-activity"), running], [running.querySelector("time"), running],
-            [stop, stop], [off, off], [probe.querySelector(".agent-row:not(.running) .agent-activity"), document.body]);
+          livePairs.push([probe.querySelector(".agent-row .agent-activity"), document.body]);
         }
         const pairs = [
           ...livePairs,
@@ -15600,17 +15645,22 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     await page.screenshot({ path: path.join(output, `${engineName}-hand-keys-stop-320.png`), clip: { x: 0, y: 0, width: 320, height: 280 } });
     assert(kb280.chipW >= 44 && kb280.chipH >= 44 && kb280.chipOwned, `single #hand-chip >= 44x44 and hit-owned: ${JSON.stringify(kb280)}`);
     assert.deepEqual(kb280.barSmall, [], `320x280 keyboard-up composer-bar controls >= 44x44: ${JSON.stringify(kb280)}`);
+    // The field's round button (T-1996): Stop on an empty field while the
+    // turn runs, Send with words. Either owns a full press within the
+    // visual viewport.
     const checkStop = async () => {
-      const stop = page.locator(".agent-row #stop");
-      assert(await stop.isEnabled());
-      assert(await stop.evaluate(n => {
-        const r = n.getBoundingClientRect(), row = n.parentElement.getBoundingClientRect();
-        const prompt = document.querySelector("#prompt").getBoundingClientRect();
+      const typed = !!(await page.locator("#prompt").inputValue()).trim();
+      assert.equal(await page.locator("#stop").isVisible(), !typed, `Stop shows on an empty field only (typed ${typed})`);
+      assert.equal(await page.locator("#send").isVisible(), typed, `Send shows with words only (typed ${typed})`);
+      const press = page.locator(typed ? "#send" : "#stop");
+      if (!typed) assert(await press.isEnabled());
+      assert(await press.evaluate(n => {
+        const r = n.getBoundingClientRect();
         return r.height >= 44 && r.width >= 44 && r.top >= 0 && r.bottom <= visualViewport.height &&
-          r.left >= 0 && r.right <= innerWidth && row.bottom <= prompt.top &&
+          r.left >= 0 && r.right <= innerWidth &&
           n.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)) &&
-          n.parentElement.scrollWidth <= n.parentElement.clientWidth && document.documentElement.scrollWidth <= innerWidth;
-      }), "Stop owns a full press above the draft, within the visual viewport");
+          document.documentElement.scrollWidth <= innerWidth;
+      }), "the field's button owns a full press within the visual viewport");
     };
     await checkStop();
     await page.locator("#prompt").fill("Hello\nA second line\nA third line");
@@ -15618,12 +15668,12 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     const multiline = await probeAnswer();
     assert(multiline.exposedH >= 44 && multiline.ownsMid && multiline.ownsTop && multiline.ownsBot && multiline.questionVisible,
       `a multiline draft leaves Answer exposed: ${JSON.stringify(multiline)}`);
-    await page.locator("#prompt").fill("Hello");
-    await page.waitForTimeout(510);
+    await page.locator("#prompt").fill("");
+    await checkStop();
     await page.locator("#stop").tap();
     await until(page, () => fixture.keys.length > 0);
     assert.deepEqual(await page.evaluate(() => fixture.keys.map(k => k.key)), ["escape"]);
-    assert.equal(await page.locator("#prompt").inputValue(), "Hello");
+    await page.locator("#prompt").fill("Hello");
     assert(
       kb280.exposedH >= 44 && kb280.ownsMid && kb280.ownsTop && kb280.ownsBot && kb280.questionVisible && kb280.draft === "Hello",
       `320x280 keyboard-up Answer and question fully reachable: ${JSON.stringify(kb280)}`,
@@ -16167,7 +16217,8 @@ async function layoutBatch1Flow(browser, engineName) {
       Object.assign(fixture.tickets.find(t => t.id === "t-sleep").agent, { state: "working", doing: "Testing" });
       fixture.update();
     });
-    await checkEdges(".agent-row.running", ["14px", "2px", null]);
+    await until(page, () => document.querySelector(".agent-activity")?.textContent === "Testing");
+    await checkEdges(".agent-row", ["8px", "0px", null]);
 
     assert.deepEqual(errors, []);
     console.log(`${engineName}: Batch 1 card-hand clamp, container queries, header grid, tier fallback, offline tabs, and 15-theme sweep passed`);
@@ -16675,10 +16726,9 @@ async function pinnedBurstWalk(context, size) {
 }
 
 // These two walks need exactly the old conversation height: the last
-// control fits but lies in the Jump strip. The resting shin's row adds
-// 48 + 8 (one height at rest and running, T-1996), the compact header and
-// tab padding take 64 + 6 in place of 88.
-const fitHandViewport = { width: 390, height: 844 + 48 + 8 + 64 + 6 - 88 };
+// control fits but lies in the Jump strip. The resting shin adds 28 + 6,
+// the compact header and tab padding take 64 + 6 in place of 88.
+const fitHandViewport = { width: 390, height: 844 + 28 + 6 + 64 + 6 - 88 };
 
 // The fade is what is below (T-1888 review): the keyboard closed under a
 // reader at the top of a conversation that now fits leaves nothing below,
@@ -17963,7 +18013,9 @@ async function handFadeWalk(context, engine, size) {
       await settle();
       assert((await controlsInBand()).includes("Send"), `${where}: Send is in the band`);
       assert(await pillShown() && !(await fade()), `${where}: Send in the band with a page waiting keeps pill and drops fade`);
-      await assertUnmaskedContrast("Send with page waiting", sendSel, "above-pill");
+      // Send's slice starts 70 px above the box's foot: 80 px clears the band
+      // and keeps it in a 162 px box (393×851, 380 visible, the thin bar, T-1996).
+      await assertUnmaskedContrast("Send with page waiting", sendSel, "above-pill", 80);
 
       // (d) Close in the band with a page waiting: both alone at the top of the
       // band and at the foot beside "New words" (the cold review's 2.3–3.0 case).

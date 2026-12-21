@@ -7931,7 +7931,7 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 
 /* ---- end slice 3 ---------------------------------------------------------- */
 
-/* ==== T-1890 slice 4: Phone chat: the mascot's row with Stop =============== */
+/* ==== T-1890 slice 4: Phone chat: the mascot's row ========================= */
 @media (max-width: 700px) {
   /* Below the crash panel, let Chat own the scroll to the last line. */
   .stopped-line ~ .output,
@@ -7941,20 +7941,15 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     flex: none;
     align-items: center;
     gap: 9px;
-    /* One height at rest and running (T-1996): a turn starting or ending
-       never moves the conversation above. */
-    min-height: 48px;
-    padding-block: 2px;
+    /* One thin line in every state, the keyboard up or down (T-1996): a
+       turn starting or ending never moves the conversation above, and no
+       room is kept for it. Stop is the field's button, in Send's place. */
+    min-height: 28px;
+    line-height: 20px;
     padding-inline-start: 8px;
-    margin-bottom: -2px;
+    margin-bottom: -4px;
     font-size: 0.875rem;
     color: var(--ink2);
-  }
-  .agent-row.running {
-    padding-inline: 14px 2px;
-    border-radius: var(--r-pill);
-    background: var(--s1);
-    font-size: 0.9375rem;
   }
   .agent-activity {
     flex: 1;
@@ -7962,38 +7957,19 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .agent-row time {
-    flex: none;
-    font: 0.8125rem var(--mono);
-  }
-  .agent-row .btn {
-    flex: none;
-    gap: 7px;
-    padding-inline: 15px;
-    background: var(--s3);
-    font-size: 0.90625rem;
-  }
-  .agent-row .icon { fill: currentColor; }
-  .agent-row .btn:disabled { opacity: 1; color: var(--ink2); background: var(--s2); }
   .agent-row :is([data-anim="stale"], [data-anim="failed"]) .sh-eyes { animation: none; }
   .agent-row .shin-z { inset-inline-start: auto; inset-inline-end: -5px; top: 0; font-size: 0.625rem; }
   .agent-row .shin-z2 { display: none; }
 
-  /* With the keyboard up, keep the resting row as tall as its shin.
-     At 320×280, give the tabs' space to Stop and scroll long drafts
-     inside the field, keeping the hand's question and Answer in view. */
-  :root[data-keyboard="up"] .agent-row:not(.running) {
-    min-height: 20px;
-    padding-block: 0;
-    line-height: 20px;
-  }
+  /* At 320×280 with the keyboard up, give the tabs' space to the field and
+     scroll long drafts inside it, keeping the hand's question and Answer in
+     view. */
   :root[data-keyboard="up"] #detail:has(.agent-row) { container: chat-page / size; }
   @container chat-page (max-height: 340px) {
     .ticket-tabs { display: none; }
     #prompt { max-height: 44px; }
     .composer-area { gap: 4px; }
     .composer-area .agent-row { margin-bottom: 0; }
-    .agent-row { min-height: 44px; padding-block: 0; }
   }
 }
 

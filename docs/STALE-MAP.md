@@ -67444,10 +67444,22 @@ first run. Web only: no cargo, no post-merge suite, no rig run.
 - **One room in every state.** The live line is drawn whenever the page has no bar (or the
   phone's field is hidden): with a turn running it says the words, the step or Thinking…; with no
   turn or no connection it keeps its line, empty and still (`.chat-doing-held`, a no-break space,
-  `aria-hidden`). The phone's bar (`.agent-row`) is 48 px at rest as well as running (it was
-  28 px at rest, so a turn's start or end moved a follower's rows by 20 px). Left as they were:
-  with the keyboard up the resting row is still 20 px (T-1890's space at 320×280), and while the
-  connection is down the conversation still adds its "As of" edge at the foot (T-698).
+  `aria-hidden`). The phone's bar (`.agent-row`) is one 28 px line in every state, the keyboard
+  up or down: the mascot and the turn's words, below. Left as it was: while the connection is
+  down the conversation still adds its "As of" edge at the foot (T-698).
+- **The phone's bar is one thin line; Send becomes Stop** (the person's choice after a
+  before/after/mock comparison, 2026-12-21). The bar holds the mascot and the turn's words
+  (shimmering while working, "Idle" at rest); Stop, its elapsed clock and the running pill's
+  ground left it. The phone now has the wide pages' rule: while a turn runs and the field is
+  empty, the round Send becomes a square Stop in the same place; with words typed it is Send,
+  which steers. **Refuted:** the 48 px resting bar this redesign first built ("a waste of
+  vertical room": 22 px of conversation kept for a Stop that only shows while working), and
+  T-1890's 48 → 20 px keyboard-up row and 44 px short-screen row. A Stop shown under the finger
+  right after a send is refused twice over: the composer's send guard (`store.sendGuard`, 500 ms
+  from the Send press, `app.js`) and the seat guard (`TAP_WAIT_MS`, a control not yet still).
+  Where the keyboard is up in a hand's note field the composer area hides, bar and Stop with it,
+  as the bar's Stop did before: dismissing the keyboard brings Stop back, and the Terminal tab's
+  `esc` key reaches the agent.
 - **One fresh source.** `turnWords(store, entry, agent)` is the bar's and the live line's one
   reading: `nowWords` over `turnRows` (the newest tail, nothing read before a reconnect). It marks
   where each turn was seen to begin (`entry.turnMark`): when a turn starts after another state or
@@ -67473,14 +67485,25 @@ first run. Web only: no cargo, no post-merge suite, no rig run.
   thought is never a row nor a block"; the theme sweep's thinking-block ink probe went with it.
   `state.test.js`: `turnWords` (the review inputs, a mark seen without rest, a first sight
   mid-turn, another session, nothing read, the connection down) and the `nowWords` floor.
-- **Geometry the change cost.** Two walks were sized to the old 28 px resting row and now
-  overflow by its 22 px: the decision walks' `fitHandViewport` and the tap walk's 320×568 Send
-  cases (their Send point fell under Jump's strip). Both keep their old conversation height
-  (`+22`); they test hands and press guards, not room. On a 320×568 phone at rest the
-  conversation is 22 px shorter than before: the price of no movement when a turn starts or ends.
+  With the thin bar the `activity` flow (now offering `keys`, as a paired computer does) first
+  walks rest → working → call → thought → ended → a new turn twice, the keyboard down and then
+  up, asserting no row moves and the bar stays 28 px; then words typed show Send, which steers
+  (`queued: false`), Stop takes Send's place once they go, a press by coordinates on that spot
+  150 ms later sends no key, and one 510 ms later sends Escape. With both guards off (the send
+  guard and `TAP_WAIT_MS` 0) the early press stops the turn and the test fails; with either one
+  on it passes. The terminal flow's Stop, the hand-keys flow's 320×280 press check (now the
+  field's round button, Stop on an empty field, Send with words), the layout batch's edges and
+  the theme sweep's bar probe follow the bar's new parts.
+- **Geometry.** With the thin bar the conversation keeps main's resting height (586 px at
+  390×844, 310 px at 320×568) and gains 22 px while a turn runs (564 → 586 at 390×844): nothing
+  moves and no room is kept. The decision walks' `fitHandViewport` and the tap walk's 320×568
+  Send cases, widened by 22 px for the 48 px bar, are back at main's sizes.
 - **Checks.** `cargo ut` 5,584 passed (7 binaries); no e2e reaches the Codex delta path
-  (`codex_startup_recovery_e2e` covers startup alone). `node --test state.test.js
-  assets.test.js` 485. Full `ux.test.js` matrix on the tip rebased onto T-1997 (`ef4733f1`):
-  tablet and desktop 126/126 on both engines in the first run; both phone cells stopped at the
-  tap walk's Send cases (the 22 px above), and after that fix the phone matrix passed 82/82, so
-  208/208, no reruns of a passing case. Walk frames on the rebased tip: `walk-frames/T-1996/`.
+  (`codex_startup_recovery_e2e` covers startup alone). The thin bar changed web files alone:
+  `node --test state.test.js assets.test.js` 487. Full `ux.test.js` matrix: tablet and desktop
+  130/130 on both engines in the first run; both phone cells stopped in the decision flow's
+  hand-fade walk at 393×851 with 380 visible, where the keyboard-up bar's 8 px more (28 against
+  T-1890's 20) left a 162 px box and the Send slice's 96 px lift crossed its top. That case now
+  lifts 80 px (13 to 94 clear the band in that box). Reruns, named: the phone matrix on both
+  engines, 84/84, and the decision flow at desktop on both engines, 2/2 (the walk runs there
+  too). So 214/214. Walk frames: `walk-frames/T-1996/thin/`.
