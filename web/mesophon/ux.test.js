@@ -15124,16 +15124,20 @@ async function editorScrollWalk(page) {
   await page.waitForTimeout(510);
   await page.locator('.ticket[data-id="ticket-0"]').first().click();
   const answer = hand.getByRole("button", { name: "Answer", exact: true });
-  await answer.waitFor();
+  const field = hand.locator("textarea");
+  const send = hand.getByRole("button", { name: "Send answer" });
+  await hand.locator('textarea, [data-press="open"]').first().waitFor();
   await scroll(300);
   await page.locator("#latest").click();
   await settle();
-  assert(await gap() < 2 && await inView(answer, "#chat"), "Jump shows the collapsed question");
-  await answer.click();
-  const field = hand.locator("textarea");
-  await field.waitFor();
-  await settle();
-  const send = hand.getByRole("button", { name: "Send answer" });
+  if (await answer.count()) {
+    assert(await gap() < 2 && await inView(answer, "#chat"), "Jump shows the collapsed question");
+    await answer.click();
+    await field.waitFor();
+    await settle();
+  } else {
+    assert(await gap() < 2 && await inView(send, "#chat"), "Jump shows the open question card");
+  }
   const opened = await inView(send, "#chat");
   await field.focus();
   await settle();
@@ -18301,7 +18305,7 @@ async function handFadeWalk(context, engine, size) {
       // (b) Note field alone in the band (options above the band; Send and Close/Clarify… below the box, even at 380 visible).
       await chat.evaluate((n, [sel, phone]) => {
         const t = n.querySelector(sel).getBoundingClientRect(), box = n.getBoundingClientRect();
-        n.scrollTop = Math.round(n.scrollTop + t.top - (box.bottom - (phone ? 58 : 34)));
+        n.scrollTop = (phone ? Math.ceil : Math.round)(n.scrollTop + t.top - (box.bottom - (phone ? 57 : 34)));
         n.dispatchEvent(new WheelEvent("wheel"));
         n.dispatchEvent(new Event("scroll"));
       }, [noteSel, size === "phone"]);
@@ -19750,6 +19754,8 @@ async function slice5CardWalk(context, engine, size) {
       await decNote.pressSequentially("Wait for QA");
       await settle();
       assert.equal(await dec.evaluate(el => Math.round(el.getBoundingClientRect().top * 2) / 2), topBeforeNote, `${tag}: card moves 0 px while typing note`);
+      // Add a note just left the glass; let its 500 ms gone box clear before scrolling option 1 into view at 320x568.
+      await page.waitForTimeout(510);
       await dec.getByRole("radio", { name: "release/1.4", exact: true }).check();
       assert.equal(await decNote.inputValue(), "Wait for QA", `${tag} (B1): picking the first option keeps an already-typed note`);
       // Valid neighbour: switching from one picked option to another still clears the note.
@@ -19812,7 +19818,7 @@ async function slice5CardWalk(context, engine, size) {
       // (1) Another client answers h-dec above h-step:
       await page.evaluate(() => {
         const h = fixture.tickets[0].person_hands.find(x => x.id === "h-dec");
-        Object.assign(h, { status: "delivered", closed_by: "answered", closed_ms: Date.now(), waits: false, action: "", actions: [], option: "main" });
+        Object.assign(h, { revision: h.revision + 1, status: "delivered", closed_by: "answered", closed_ms: Date.now(), waits: false, action: "", actions: [], option: "main" });
         fixture.update();
       });
       await dec.getByText("Answered", { exact: true }).waitFor();
@@ -19864,9 +19870,6 @@ async function slice5CardWalk(context, engine, size) {
       await step.getByText("Queued", { exact: true }).waitFor();
       assert.equal(await page.evaluate(() => fixture.handWrites.at(-1).input.kind), "done", `${tag}: I’ve done it sends directly`);
 
-      // Wait past cross-hand tap guard before testing B1, B9, Clarify preview Close, and B8.
-      await page.waitForTimeout(420);
-
       // B1 end-to-end wire check on a fresh open decision: Add a note -> "Wait for QA" -> pick first option -> Send answer -> 1 write with note!
       await page.evaluate(() => {
         const t = fixture.tickets[0];
@@ -19880,7 +19883,7 @@ async function slice5CardWalk(context, engine, size) {
       await b1.getByRole("radio", { name: "Ship now", exact: true }).waitFor();
       await b1.getByRole("button", { name: "Add a note", exact: true }).click();
       await b1.getByRole("textbox", { name: "Optional note" }).fill("Wait for QA");
-      await page.evaluate(() => document.querySelector("#chat")?.dispatchEvent(new WheelEvent("wheel")));
+      await page.waitForTimeout(510);
       await b1.getByRole("radio", { name: "Ship now", exact: true }).check();
       assert.equal(await b1.getByRole("textbox", { name: "Optional note" }).inputValue(), "Wait for QA", `${tag} (B1): first pick keeps note`);
       const writesBeforeB1 = await page.evaluate(() => fixture.handWrites.length);
@@ -19889,13 +19892,13 @@ async function slice5CardWalk(context, engine, size) {
       const b1Writes = await page.evaluate((n) => fixture.handWrites.slice(n), writesBeforeB1);
       assert.equal(b1Writes.length, 1, `${tag} (B1): exactly one wire write`);
       assert.deepEqual([b1Writes[0].input.kind, b1Writes[0].input.text, b1Writes[0].input.note], ["answer", "Ship now", "Wait for QA"], `${tag} (B1): wire input carries note`);
-      await page.waitForTimeout(420);
 
       // B9: Real double tap on Lower (touchscreen.tap twice at the same point) sends lower_hand_by_id once;
       // neighbour: another plain hand's Lower still works afterwards.
       const arrived = page.locator('#chat [data-hand="h-arrived"]');
       await arrived.scrollIntoViewIfNeeded();
       await settle();
+      await page.waitForTimeout(510);
       const editsBeforeB9 = await page.evaluate(() => fixture.edits.length);
       const lowerBox = await arrived.getByRole("button", { name: "Lower", exact: true }).boundingBox();
       await page.touchscreen.tap(lowerBox.x + lowerBox.width / 2, lowerBox.y + lowerBox.height / 2);
@@ -19903,9 +19906,8 @@ async function slice5CardWalk(context, engine, size) {
       await settle();
       const b9Edits = await page.evaluate((n) => fixture.edits.slice(n).map(e => `${e.op}:${e.hand}`), editsBeforeB9);
       assert.deepEqual(b9Edits, ["lower_hand_by_id:h-arrived"], `${tag} (B9): double tap on Lower sends once`);
-      await page.waitForTimeout(420);
 
-      // Keyboard up reachability on plain Clarify… at BOTH 393x440 and 320x280, plus Close on a Clarify draft preview and its reopen neighbour:
+      // Keyboard up reachability on plain Clarify… at BOTH 393x440 and 320x280, plus Close (single and double-tap) on a Clarify draft preview and its reopen neighbour:
       await plain.scrollIntoViewIfNeeded();
       await plain.getByRole("button", { name: "Clarify…", exact: true }).click();
       const plainAsk = plain.getByRole("textbox", { name: "Ask codex" });
@@ -19927,16 +19929,40 @@ async function slice5CardWalk(context, engine, size) {
       assert.equal(await plainAsk.inputValue(), "When can I go?", `${tag}: reopening Clarify… after Back preserves the draft`);
       await plain.getByRole("button", { name: "Back", exact: true }).click();
       await plainDraft.getByText("When can I go?", { exact: true }).waitFor();
-      // Close dismisses the preview (Your draft, its text, and Close), while keeping the draft when reopened.
+      // Double-tapping Close (at horizontal centre, 4 px below its top, 120 ms apart) dismisses the preview and MUST NOT lower h-plain
+      // even though Lower moves directly into Close's spot; reopening keeps "When can I go?" intact.
+      for (const closeHow of vp.width === 320 ? ["touch", "mouse"] : ["touch"]) {
+        await plain.scrollIntoViewIfNeeded();
+        await settle();
+        await page.waitForTimeout(510);
+        const editsBeforeClose = await page.evaluate(() => fixture.edits.length);
+        const closeBox = await plainDraft.getByRole("button", { name: "Close", exact: true }).boundingBox();
+        const closeX = closeBox.x + closeBox.width / 2, closeY = closeBox.y + 4;
+        const fireClose = async () => {
+          if (closeHow === "touch") await page.touchscreen.tap(closeX, closeY);
+          else await page.mouse.click(closeX, closeY);
+        };
+        await fireClose();
+        await page.waitForTimeout(120);
+        const hitUnderSecondClose = await page.evaluate(([x, y]) => {
+          const lower = document.querySelector('#chat [data-hand="h-plain"] [data-press="lower"]');
+          const hit = document.elementFromPoint(x, y);
+          return { isPlainLower: !!lower && (hit === lower || lower.contains(hit)), hitText: hit?.textContent?.trim(), x, y };
+        }, [closeX, closeY]);
+        assert.equal(hitUnderSecondClose.isPlainLower, true, `${tag} (double Close ${closeHow}): Lower moved under second press (${JSON.stringify(hitUnderSecondClose)})`);
+        await fireClose();
+        await settle();
+        assert.equal(await plainDraft.count(), 0, `${tag} (double Close ${closeHow}): Close dismisses Your draft preview`);
+        assert.equal(await plain.getByText("When can I go?", { exact: true }).count(), 0, `${tag}: Close hides preview text`);
+        assert.equal(await plain.getByRole("button", { name: "Close", exact: true }).count(), 0, `${tag}: Close button disappears with preview`);
+        assert.deepEqual(await page.evaluate((n) => fixture.edits.slice(n), editsBeforeClose), [], `${tag} (double Close ${closeHow}): second press on Lower does not lower the hand`);
+        await plain.getByRole("button", { name: "Clarify…", exact: true }).click();
+        assert.equal(await plainAsk.inputValue(), "When can I go?", `${tag} (double Close ${closeHow}): Clarify draft words remain intact`);
+        await plain.getByRole("button", { name: "Back", exact: true }).click();
+        await plainDraft.getByRole("button", { name: "Close", exact: true }).waitFor();
+      }
       await plainDraft.getByRole("button", { name: "Close", exact: true }).click();
-      assert.equal(await plainDraft.count(), 0, `${tag}: Close dismisses Your draft preview`);
-      assert.equal(await plain.getByText("When can I go?", { exact: true }).count(), 0, `${tag}: Close hides preview text`);
-      assert.equal(await plain.getByRole("button", { name: "Close", exact: true }).count(), 0, `${tag}: Close button disappears with preview`);
-      await plain.getByRole("button", { name: "Clarify…", exact: true }).click();
-      assert.equal(await plainAsk.inputValue(), "When can I go?", `${tag}: Close on preview keeps the Clarify draft for reopening`);
-      await plain.getByRole("button", { name: "Back", exact: true }).click();
-      await plainDraft.getByRole("button", { name: "Close", exact: true }).click();
-      assert.equal(await plainDraft.count(), 0, `${tag}: preview dismisses cleanly a second time`);
+      assert.equal(await plainDraft.count(), 0, `${tag}: single Close dismisses preview cleanly`);
 
       // Hebrew RTL + LTR code/command isolation at BOTH 393x851 and 320x568, with keyboard down AND keyboard up, plus 15-theme contrast >= 4.5:1.
       await page.evaluate(() => {
@@ -19951,6 +19977,7 @@ async function slice5CardWalk(context, engine, size) {
       });
       const heb = page.locator('#chat [data-hand="h-heb"]');
       await heb.getByRole("radio", { name: "למזג לענף release/1.4 עכשיו", exact: true }).waitFor();
+      await heb.scrollIntoViewIfNeeded();
       await settle();
       const probeRtl = () => page.evaluate(() => {
         const body = document.querySelector('#chat [data-hand="h-heb"] .chat-hand-body');
@@ -19964,6 +19991,7 @@ async function slice5CardWalk(context, engine, size) {
         };
       });
       assert.deepEqual(await probeRtl(), { spill: false, bodyRtl: true, optRtl: true, codeLtr: true }, `${tag}: Hebrew reads RTL with LTR code and 0 spill (keyboard down)`);
+      await page.waitForTimeout(510);
       await heb.getByRole("button", { name: "Clarify…", exact: true }).click();
       const hebAsk = heb.getByRole("textbox", { name: "Ask codex" });
       await hebAsk.fill("האם להריץ `cargo ut` עכשיו?");
@@ -20011,18 +20039,22 @@ async function slice5CardWalk(context, engine, size) {
       // B9 neighbour: single tap on another plain hand's Lower afterwards works once (with zero buttons left on the closed row).
       await plain.scrollIntoViewIfNeeded();
       await settle();
+      await page.waitForTimeout(510);
       await plain.getByRole("button", { name: "Lower", exact: true }).tap();
       await plain.getByText("Closed", { exact: true }).waitFor();
       assert.equal(await plain.locator("button").count(), 0, `${tag}: lowered plain hand has zero buttons`);
       assert.deepEqual(await page.evaluate((n) => fixture.edits.slice(n).map(e => `${e.op}:${e.hand}`), editsBeforeB9),
         ["lower_hand_by_id:h-arrived", "lower_hand_by_id:h-plain"], `${tag} (B9 neighbour): single tap on sibling plain hand lowers once`);
-      await page.waitForTimeout(420);
 
-      // B8 & Item 4: In the card walk setup, keep the three closed rows and drop the trailing plain hand; revise h-dec to 3
-      // and h-step to 2 with two options, short reasons, and no command or extra detail. Tap (and at 320, also mouse-click)
-      // at Send's horizontal centre, 5 px below its top, twice, 120 ms apart: elementFromPoint before the second press is
-      // the step's I’ve done it, only the decision writes, and a later intentional Done press succeeds.
-      for (const how of vp.width === 320 ? ["touch", "mouse"] : ["touch"]) {
+      // B8 & shared sit-still guard: In the card walk setup, keep the three closed rows and drop the trailing plain hand; revise h-dec to 3
+      // and h-step to 2 with two options, short reasons, and no command or extra detail. Tap (and at 320, also mouse-click, plus an
+      // intervening wheel(0, 1) or Shift keydown between the two presses) at Send's horizontal centre, 5 px below its top:
+      // elementFromPoint before the second press is the step's I’ve done it, only the decision writes, and a later intentional Done succeeds.
+      const b8Cases = vp.width === 320
+        ? [["touch", null], ["mouse", null], ["touch", "wheel"], ["mouse", "wheel"], ["touch", "keydown"]]
+        : [["touch", null]];
+      for (const [how, between] of b8Cases) {
+        const caseTag = `${tag} (B8 ${how}${between ? "+" + between : ""})`;
         const b8Page = await context.newPage();
         b8Page.setDefaultTimeout(8000);
         const settleB8 = () => b8Page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 60)))));
@@ -20079,7 +20111,7 @@ async function slice5CardWalk(context, engine, size) {
             const chat = el.closest("#chat");
             const cr = chat.getBoundingClientRect();
             const compact = chat.clientWidth <= 340;
-            const maxAfter = Math.max(0, chat.scrollHeight - (compact ? 195 : 235) - chat.clientHeight);
+            const maxAfter = Math.max(0, chat.scrollHeight - (compact ? 195 : 205) - chat.clientHeight);
             let want = chat.scrollTop + el.getBoundingClientRect().top - cr.top - 14;
             const srBottomAfterWant = el.querySelector('[data-press="send"]').getBoundingClientRect().bottom - (want - chat.scrollTop);
             const floor = cr.bottom - (compact ? 56 : 8);
@@ -20088,6 +20120,7 @@ async function slice5CardWalk(context, engine, size) {
             chat.dispatchEvent(new Event("scroll"));
           });
           await settleB8();
+          await b8Page.waitForTimeout(510);
           const sendBoxB8 = await b8Dec.getByRole("button", { name: "Send answer", exact: true }).boundingBox();
           const tapX = sendBoxB8.x + sendBoxB8.width / 2, tapY = sendBoxB8.y + 5;
           const fire = async (x, y) => {
@@ -20096,26 +20129,79 @@ async function slice5CardWalk(context, engine, size) {
           };
           await fire(tapX, tapY);
           await b8Page.waitForTimeout(120);
+          if (between === "wheel") {
+            await b8Page.mouse.move(tapX, tapY);
+            await b8Page.mouse.wheel(0, 1);
+            await b8Page.waitForTimeout(38);
+          } else if (between === "keydown") {
+            await b8Page.keyboard.press("Shift");
+            await b8Page.waitForTimeout(38);
+          }
           const hitBeforeSecondTap = await b8Page.evaluate(([x, y]) => {
             const done = document.querySelector('#chat [data-hand="h-step"] [data-press="done"]');
             const hit = document.elementFromPoint(x, y);
             return { isStepDone: !!done && (hit === done || done.contains(hit)), hitText: hit?.textContent?.trim(), doneRect: done?.getBoundingClientRect(), x, y };
           }, [tapX, tapY]);
-          assert.equal(hitBeforeSecondTap.isStepDone, true, `${tag} (B8 ${how}): elementFromPoint before second ${how} press is step Done (${JSON.stringify(hitBeforeSecondTap)})`);
+          assert.equal(hitBeforeSecondTap.isStepDone, true, `${caseTag}: elementFromPoint before second ${how} press is step Done (${JSON.stringify(hitBeforeSecondTap)})`);
           await fire(tapX, tapY);
           await settleB8();
           const b8AfterDouble = await b8Page.evaluate(() => (fixture.handWrites || []).map(w => `${w.input.id}:${w.input.kind}:${w.input.text}`));
-          assert.deepEqual(b8AfterDouble, ["h-dec:answer:main"], `${tag} (B8 ${how}): double ${how} press 120 ms apart sends only the decision`);
-          assert(await b8Step.getByRole("button", { name: "I’ve done it", exact: true }).isVisible(), `${tag} (B8 ${how}): step card below stays open`);
-          await b8Page.waitForTimeout(380);
+          assert.deepEqual(b8AfterDouble, ["h-dec:answer:main"], `${caseTag}: second ${how} press does not report Done`);
+          assert(await b8Step.getByRole("button", { name: "I’ve done it", exact: true }).isVisible(), `${caseTag}: step card below stays open`);
+          await b8Page.waitForTimeout(510);
           if (how === "touch") await b8Step.getByRole("button", { name: "I’ve done it", exact: true }).tap();
           else await b8Step.getByRole("button", { name: "I’ve done it", exact: true }).click();
           await b8Step.getByText("Queued", { exact: true }).waitFor();
           const b8AfterStep = await b8Page.evaluate(() => (fixture.handWrites || []).map(w => `${w.input.id}:${w.input.kind}:${w.input.text}`));
-          assert.deepEqual(b8AfterStep, ["h-dec:answer:main", "h-step:done:I’ve done it"], `${tag} (B8 ${how} neighbour): deliberate later ${how} press on step works`);
+          assert.deepEqual(b8AfterStep, ["h-dec:answer:main", "h-step:done:I’ve done it"], `${caseTag} neighbour: deliberate later ${how} press on step works`);
         } finally { await b8Page.close(); }
       }
     } finally { await page.close(); }
+  }
+}
+
+async function delayedReceiptSendWalk(context, size) {
+  if (size !== "desktop") return;
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(origin);
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const lane = page.locator('#chat [data-hand="lane"]');
+    const reviewer = page.locator('#chat [data-hand="reviewer"]');
+    await lane.getByRole("button", { name: "Answer", exact: true }).click();
+    await reviewer.getByRole("button", { name: "Answer", exact: true }).click();
+    await lane.getByRole("radio", { name: "QA", exact: true }).check();
+    await reviewer.getByRole("radio", { name: "QA", exact: true }).check();
+    const laneNote = lane.getByRole("textbox", { name: "Optional note" });
+    const reviewerNote = reviewer.getByRole("textbox", { name: "Optional note" });
+    await laneNote.fill("A note");
+    await reviewerNote.fill("B note");
+    await page.evaluate(() => { fixture.holdHand = "reviewer"; });
+    await reviewer.getByRole("button", { name: "Send", exact: true }).click();
+    await until(page, () => typeof fixture.settleHand === "function");
+    await laneNote.evaluate((el) => { el.focus(); el.setSelectionRange(el.value.length, el.value.length); });
+    await laneNote.pressSequentially("x");
+    assert.equal(await laneNote.inputValue(), "A notex");
+    await page.waitForTimeout(400);
+    const laneSend = lane.getByRole("button", { name: "Send", exact: true });
+    const sb = await laneSend.boundingBox();
+    await page.mouse.move(sb.x + sb.width / 2, sb.y + sb.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => {
+      const fn = fixture.settleHand;
+      fixture.holdHand = null;
+      fixture.settleHand = null;
+      fn();
+    });
+    await page.waitForTimeout(65);
+    await page.mouse.up();
+    await reviewer.getByText("Queued", { exact: true }).waitFor();
+    await lane.getByText("Queued", { exact: true }).waitFor();
+    const writes = await page.evaluate(() => (fixture.decisionWrites || []).map(w => `${w.hand}:${w.option}:${w.note}`));
+    assert.deepEqual(writes, ["reviewer:QA:B note", "lane:QA:A notex"], "delayed sibling receipt never cancels a deliberate desktop Send already in progress");
+  } finally {
+    await page.close();
   }
 }
 
@@ -20417,6 +20503,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await revisedHandDraftWalk(context, size);
     await reviewedHandWalk(context, size);
     await slowAndFailedReadWalk(context, size);
+    await delayedReceiptSendWalk(context, size);
     await slice5CardWalk(context, engine, size);
     await page.locator('button[data-mode="board"]:visible').first().click();
     const col=page.locator('button.column-tab[data-column="REVIEW"]:visible');

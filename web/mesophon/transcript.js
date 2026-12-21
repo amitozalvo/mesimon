@@ -842,31 +842,6 @@ function usePhone() {
   return phone;
 }
 
-const HAND_TEXTS = new Map();
-function useHandText(store, ticket, hand, want) {
-  const rev = hand?.revision ?? 0;
-  const key = ticket && hand?.id ? `${store.active?.pin?.board || ""}/${ticket.hand_board || ""}/${ticket.id}/${hand.id}@${rev}` : "";
-  const [, bump] = useState(0);
-  const conn = ticket && (store.decisionConnection(ticket) || store.via?.(ticket.id));
-  const gen = conn?.generation ?? 0;
-  const ready = !!(want && key && hand?.has_detail && store.live && conn?.online && !conn.nowhere && conn.features?.includes("hand_text_v1"));
-  useLayoutEffect(() => {
-    if (!ready) return;
-    const cached = HAND_TEXTS.get(key);
-    if (cached?.done || (cached?.conn === conn && cached?.gen === gen)) return;
-    if (HAND_TEXTS.size > 128) HAND_TEXTS.delete(HAND_TEXTS.keys().next().value);
-    HAND_TEXTS.set(key, { conn, gen, done: false });
-    const sent = conn.request({ op: "hand_text", ticket: ticket.id, hand: hand.id, revision: rev }, (reply) => {
-      if (reply?.result === "hand_text" && reply.hand === hand.id && reply.revision === rev)
-        HAND_TEXTS.set(key, { done: true, data: reply });
-      else HAND_TEXTS.delete(key);
-      bump((n) => n + 1);
-    });
-    if (sent == null) HAND_TEXTS.delete(key);
-  }, [ready, key, conn, gen]);
-  return hand?.has_detail && key ? HAND_TEXTS.get(key)?.data : undefined;
-}
-
 function HandCode({ command }) {
   const ref = useRef();
   const [copied, setCopied] = useState(false);
@@ -986,16 +961,6 @@ export function handDraftContent(draft) {
   }
 }
 
-let focusIntent = 0, focusTracked = false;
-function claimFocus(mode) {
-  if (!focusTracked && typeof window !== "undefined") {
-    focusTracked = true;
-    for (const ev of ["pointerdown", "mousedown", "click", "focusin", "keydown"])
-      window.addEventListener(ev, () => { focusIntent++; }, true);
-  }
-  return { mode, token: ++focusIntent };
-}
-
 function Decision({ store, ticket, hand, questionShown, phone = false, lowers = false }) {
   const draft = store.handDraft(ticket,hand);
   const actions = store.handActions(ticket, hand);
@@ -1025,7 +990,27 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   const current = detail?.revision === (hand.revision ?? 0) &&
     detail.review?.action === hand.review?.action && detail.review?.previous === hand.review?.previous;
   const rev = hand.revision ?? 0;
-  const text = useHandText(store, ticket, hand, phone ? (hand.waits || hand.status === "waiting") : open);
+  const textWant = phone ? (hand.waits || hand.status === "waiting") : open;
+  const textKey = ticket && hand?.id ? `${store.active?.pin?.board || ""}/${ticket.hand_board || ""}/${ticket.id}/${hand.id}@${rev}` : "";
+  const textConn = ticket && (store.decisionConnection(ticket) || store.via?.(ticket.id));
+  const textGen = textConn?.generation ?? 0;
+  const textReady = !!(textWant && textKey && hand?.has_detail && store.live && textConn?.online && !textConn.nowhere && textConn.features?.includes("hand_text_v1"));
+  const handTexts = (store.handTexts ||= new Map());
+  useLayoutEffect(() => {
+    if (!textReady) return;
+    const cached = handTexts.get(textKey);
+    if (cached?.done || (cached?.conn === textConn && cached?.gen === textGen)) return;
+    if (handTexts.size > 128) handTexts.delete(handTexts.keys().next().value);
+    handTexts.set(textKey, { conn: textConn, gen: textGen, done: false });
+    const sent = textConn.request({ op: "hand_text", ticket: ticket.id, hand: hand.id, revision: rev }, (reply) => {
+      if (reply?.result === "hand_text" && reply.hand === hand.id && reply.revision === rev)
+        handTexts.set(textKey, { done: true, data: reply });
+      else handTexts.delete(textKey);
+      store.emit();
+    });
+    if (sent == null) handTexts.delete(textKey);
+  }, [textReady, textKey, textConn, textGen]);
+  const text = hand?.has_detail && textKey ? handTexts.get(textKey)?.data : undefined;
   useLayoutEffect(() => {
     if (!phone || !connected || !can || review || current) return;
     const conn = store.decisionConnection(ticket);
@@ -1113,7 +1098,10 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     delete d.wantFocus;
     delete d.hidePreview;
     Object.assign(d, { open: true, choice: option, ...(hadChoice && { note: "" }), operation: undefined, error: "" });
-    if (phone && store.entry) store.entry.handAt = store.entry.handTarget = hand.id;
+    if (phone && store.entry) {
+      store.entry.handAt = store.entry.handTarget = hand.id;
+      store.entry.chatFollowing = false;
+    }
     store.emit();
   };
   const fold = () => {
@@ -1141,7 +1129,10 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
       if (!current && d.detail) d.nextMode = target;
       else d.mode = target;
       d.open = true;
-      if (store.entry) store.entry.handAt = hand.id;
+      if (store.entry) {
+        store.entry.handAt = store.entry.handTarget = hand.id;
+        store.entry.chatFollowing = false;
+      }
       store.emit();
       return;
     }
@@ -1152,7 +1143,10 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     if (!d) return;
     delete d.hidePreview;
     Object.assign(d, { open: true, noteOpen: true, wantFocus: claimFocus("note") });
-    if (store.entry) store.entry.handAt = store.entry.handTarget = hand.id;
+    if (store.entry) {
+      store.entry.handAt = store.entry.handTarget = hand.id;
+      store.entry.chatFollowing = false;
+    }
     store.emit();
   };
   const backFromWrite = () => {
@@ -1185,9 +1179,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
   const close = button("Close", fold, "btn btn-quiet decision-close", draft?.pending, "close");
   // Jump and reader scrolls can leave the field focused while releasing the hand.
   const resumeAnswer = () => {
-    if (phone) {
-      if (store.entry && store.entry.handTarget !== hand.id) { store.entry.handAt = store.entry.handTarget = hand.id; store.emit(); }
-    } else if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
+    if (store.entry?.handTarget !== hand.id) store.showHand(hand.id, "answer");
   };
   const send = () => { const d = ensureDraft(); if (d) d.open = true; store.sendDecision(ticket, hand); };
   const sendDone = () => {
@@ -1240,7 +1232,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
         // click. A press that moved the focus onto a button (Chromium does)
         // held the editor in view (`holdEditor`) and scrolled the button
         // from under the press, so the click missed it (T-1888).
-        if (e.target.closest("button, .decision-radio")) e.preventDefault();
+        if (e.target.closest("button, .decision-radio, .hand-actions")) e.preventDefault();
       }} onFocusIn=${resumeAnswer} onInput=${resumeAnswer} onKeyDown=${e => {
         const t = e.target;
         if (phone && t?.tagName === "TEXTAREA" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "Home" || e.key === "End")) {
@@ -1326,6 +1318,16 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
         ? !current && !draft?.loading && (detail || draft?.error) && html`<div class="hand-actions">${button(detail ? "See the new ask" : "Try again", () => openMode(detail ? undefined : activeMode), "btn", false, detail ? "reopen" : "retry")}${(review || !autoOpen) && close}</div>`
         : (!current || decision || report) && html`<div class="hand-actions">${current && clarify}${!current && !draft?.loading && (detail || draft?.error) && button(detail ? "See the new ask" : "Try again", () => openMode(detail ? undefined : activeMode), "btn btn-quiet", false, detail ? "reopen" : "retry")}${close}</div>`}
     </section>`}`;
+}
+
+let focusIntent = 0, focusTracked = false;
+function claimFocus(mode) {
+  if (!focusTracked && typeof window !== "undefined") {
+    focusTracked = true;
+    for (const ev of ["pointerdown", "mousedown", "click", "focusin", "keydown"])
+      window.addEventListener(ev, () => { focusIntent++; }, true);
+  }
+  return { mode, token: ++focusIntent };
 }
 
 function ProposalOutcomeActions({ store, ticket, hand }) {
@@ -1572,12 +1574,11 @@ function Doing({ doing, said, scope, given, held }) {
 
 function editorGeometry(chat, controls, note, stepBottom) {
   const row = controls.closest(".chat-hand");
-  const open = controls.closest(".decision-open");
   return chatGeometry({ ...chatBox(chat), editor: {
     hand: row.getBoundingClientRect(), first: row === chat.querySelector("[data-row-key]"), stepBottom,
     question: row.querySelector(".chat-hand-body").getBoundingClientRect(),
     controls: controls.getBoundingClientRect(),
-    editorFoot: (phoneMedia()?.matches ? row : open).getBoundingClientRect().bottom,
+    editorFoot: controls.closest(".decision-open").getBoundingClientRect().bottom,
     // Use the same fractional border box as controls. offsetHeight rounds
     // before subtraction and can grow the cap by 1 px on the next render.
     noteOffsetHeight: note?.getBoundingClientRect().height,

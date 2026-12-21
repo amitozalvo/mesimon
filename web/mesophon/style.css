@@ -8039,12 +8039,14 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   :root[data-keyboard="up"] .output-body { min-height: 60px; }
   :root[data-keyboard="up"] .detail-head .ticket-line:not(:has(.chips-edit)) { display: none; }
   :root[data-keyboard="up"] .ticket-tabs { padding-bottom: 0; }
-  :root[data-keyboard="up"] .chat-hand-body { line-height: 1.25rem; }
-  :root[data-keyboard="up"] .chat-hand-det:not(:has(+ .hand-more[aria-expanded="true"])) { margin-top: 1px; line-height: 1.1875rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+  :root[data-keyboard="up"] .chat-hand-up .chat-hand-body { line-height: 1.25rem; }
+  :root[data-keyboard="up"] .chat-hand-up .chat-hand-det:not(:has(+ .hand-more[aria-expanded="true"])) { margin-top: 1px; line-height: 1.1875rem; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
   :root[data-keyboard="up"] .chat-hand .decision-radios { margin-top: 2px; }
   :root[data-keyboard="up"] .chat-hand .decision-radio { min-height: 44px; padding: 11px 14px; flex-wrap: nowrap; }
   :root[data-keyboard="up"] .chat-hand .hand-write textarea { min-height: 52px; height: 52px; }
   :root[data-keyboard="up"] .chat-hand .hand-write .hand-status { display: none; }
+  :root[data-keyboard="up"] .chat-hand .field-bytes { margin-top: 1px; line-height: 0.875rem; }
+  :root[data-keyboard="up"] .chat-hand .hand-note:has(.field-bytes) + .hand-actions { margin-top: 8px; }
   .chat-hand-up .hand-note .line-field, .chat-hand-up .hand-write textarea { background: var(--bg); }
   .chat-hand :is(.hand-note .line-field, .hand-write textarea)[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--err); }
   .chat-hand .field-bytes { margin-top: 3px; text-align: end; color: var(--ink2); }
