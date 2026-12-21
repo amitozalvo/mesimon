@@ -68268,9 +68268,12 @@ before choosing the conversation row so the old note cannot flash back.
 ## Remove redundant cost hints from board title and ticket page (T-2018, 2026-12-21)
 
 - **Board title (`ui/chrome.rs`, `app.rs`):** Removed the `∙ costs <period>` / `∙ $ <period>`
-  header hint (and its narrow-row repo-name reservation and workflow-dropping fallback), along
-  with `App::cost_label`. The cards already show the chosen period's cost, the `$` status line
-  names it on toggle, and Settings › Appearance › Cost covers shows the setting.
+  header hint for settled periods, along with `App::cost_label`. When the cost corner is on for a
+  narrower chosen period (`today`, `this week`, `this month`) and cards fall back to lifetime
+  figures (pending first answer, rollover, refusal, or an older daemon), `App::cost_fallback`
+  draws one plain `∙ all time` mark so lifetime prices never read as the chosen period. Width
+  reservation for attention (`!N`), the ticket count, and any fallback mark now runs independently
+  of the cost corner, and a workflow chip that still overflows after shortening drops whole.
 - **Ticket page (`ui/ticket.rs`):** Removed the redundant second `∙ all time …` clause beside a
   chosen period. The facts line now shows one figure for the active period (`∙ this month $10.40`,
   `∙ this week $9.40`, `∙ today $3.20`, `∙ $12.10` for all time, or `∙ all time $12.10` while
@@ -68279,4 +68282,4 @@ before choosing the conversation row so the old note cannot flash back.
 - **Unchanged:** The cost chart (`ui/cost.rs`) keeps its `all time` summary header above the
   bucketed bars, and the repeated-asks line on a card (`ui/board.rs`) keeps `~$N all time` beside
   a period's corner so the two figures on one card do not contradict each other.
-- **Checks:** `cargo ut` (including updated TUI unit tests and 16 reminted goldens), `git diff --check`.
+- **Checks:** `cargo ut` (including updated pump assertions, `narrow_board_header_keeps_attention_count_and_drops_overflowing_workflow`, and 16 reminted goldens), `git diff --check`.

@@ -10176,6 +10176,15 @@ impl App {
         self.periods.counted(self.prefs.cost_period)
     }
 
+    /// True while the cards fall back to lifetime costs for a narrower chosen
+    /// period (pending first answer, rollover, refusal, or an older daemon)
+    /// (T-2018 review).
+    pub(crate) fn cost_fallback(&self) -> bool {
+        self.prefs.card_corner == crate::prefs::CardCorner::Cost
+            && self.prefs.cost_period != crate::prefs::CostPeriod::All
+            && self.cost_counted() == crate::prefs::CostPeriod::All
+    }
+
     /// Where the chosen period begins in local time when that is not
     /// midnight (T-1894): `00:30` in a half-hour zone, whose day turns with
     /// the first whole UTC hour after it. Worked out from the bound itself.
@@ -25479,42 +25488,61 @@ mod tests {
             let mut t =
                 ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 30)).unwrap();
             t.draw(|f| crate::ui::draw(f, app)).unwrap();
-            t.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>()
+            let buf = t.backend().buffer();
+            let row0: String = (0..120).map(|x| buf[(x, 0)].symbol()).collect();
+            let all: String = buf.content().iter().map(|c| c.symbol()).collect();
+            (row0, all)
         };
         let corner = |app: &App| app.card_corner(ulid::Ulid(1)).unwrap();
         let (today, tomorrow) = (day * 24, day * 24 + 24);
 
-        // Before the answer: all time, without a redundant board title hint.
+        // Before the answer: lifetime fallback is marked `∙ all time` in the
+        // board header beside the lifetime amount; settled periods show no
+        // board title cost label.
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, 1);
+        assert!(app.cost_fallback());
         assert_eq!(app.cost_counted(), CostPeriod::All);
         assert_eq!(corner(&app), "$12");
-        assert!(!draw(&app).contains("∙ costs "));
+        let (head, frame) = draw(&app);
+        assert!(head.contains("∙ all time") && !head.contains("∙ costs "), "{head}");
+        assert!(frame.contains("$12"), "{frame}");
         answer(&hold, windows(today, 3.2));
         assert!(app.pump().unwrap());
+        assert!(!app.cost_fallback());
         assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::Today, "$3"));
         assert_eq!(app.card_corner(ulid::Ulid(2)).as_deref(), Some(""), "nothing counted: blank");
-        assert!(!draw(&app).contains("∙ costs "));
+        let (head, frame) = draw(&app);
+        assert!(!head.contains("all time") && !head.contains("∙ costs "), "{head}");
+        assert!(frame.contains("$3"), "{frame}");
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, 1, "a settled period is not asked again");
 
         // Midnight passes with no key pressed: the pump asks the new day,
-        // and until it answers yesterday's $3 is not today's.
+        // and until it answers yesterday's $3 is not today's — lifetime is
+        // drawn with the fallback `∙ all time` mark in the header.
         NOW_MS.store((midnight + 60) * 1000, SeqCst);
         assert!(app.pump().unwrap());
         assert_eq!(hold.borrow().asks, 2);
+        assert!(app.cost_fallback());
         assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::All, "$12"));
-        assert!(!draw(&app).contains("∙ costs "));
+        let (head, frame) = draw(&app);
+        assert!(head.contains("∙ all time") && frame.contains("$12"), "{head}");
         // Yesterday's hours answering now are stale and change nothing.
         answer(&hold, windows(today, 9.0));
         app.pump().unwrap();
         assert_eq!(corner(&app), "$12");
-        // A refusal is no empty day: all time, and asked again after a wait.
+        let (head, frame) = draw(&app);
+        assert!(head.contains("∙ all time") && frame.contains("$12"), "{head}");
+        // A refusal is no empty day: all time, marked, and asked again after a wait.
         app.pump().unwrap();
         let busy = Ok(Response::Err { message: "cost windows out of bounds".into() });
         answer(&hold, busy);
         app.pump().unwrap();
+        assert!(app.cost_fallback());
         assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::All, "$12"));
+        let (head, frame) = draw(&app);
+        assert!(head.contains("∙ all time") && frame.contains("$12"), "{head}");
         let asks = hold.borrow().asks;
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, asks, "not at once");
@@ -25523,7 +25551,10 @@ mod tests {
         assert_eq!(hold.borrow().asks, asks + 1, "after the wait");
         answer(&hold, windows(tomorrow, 0.4));
         assert!(app.pump().unwrap());
+        assert!(!app.cost_fallback());
         assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::Today, "<$1"));
+        let (head, frame) = draw(&app);
+        assert!(!head.contains("all time") && frame.contains("<$1"), "{head}");
 
         // A daemon from before T-1894 refuses the command as unknown.
         let ctx = app.ctx();
@@ -25537,7 +25568,10 @@ mod tests {
         };
         answer(&hold, old());
         assert!(app.pump().unwrap());
+        assert!(app.cost_fallback());
         assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::All, "$12"));
+        let (head, frame) = draw(&app);
+        assert!(head.contains("∙ all time") && frame.contains("$12"), "{head}");
         let words = "costs count all time ∙ this daemon can't count this week";
         assert_eq!(app.status, words);
         // Choosing again says what is shown each time, never "saved" over
@@ -25546,9 +25580,12 @@ mod tests {
         app.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(app.prefs.cost_period, CostPeriod::Month);
         assert_eq!(app.status, "costs count all time ∙ this daemon can't count this month");
+        assert!(draw(&app).0.contains("∙ all time"));
         let ctx = app.ctx();
         app.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(app.prefs.cost_period, CostPeriod::All);
+        assert!(!app.cost_fallback());
+        assert!(!draw(&app).0.contains("all time"), "explicit all time needs no fallback mark");
         let ctx = app.ctx();
         app.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(app.prefs.cost_period, CostPeriod::Today);
@@ -25556,6 +25593,7 @@ mod tests {
         answer(&hold, old());
         app.pump().unwrap();
         assert_eq!(app.status, "costs count all time ∙ this daemon can't count today");
+        assert!(draw(&app).0.contains("∙ all time"));
         let ctx = app.ctx();
         app.dispatch(Verb::CostCovers, Key::Enter, Scope::Menu, &ctx).unwrap();
         assert_eq!(app.status, words, "known at once while this daemon runs");
@@ -25565,8 +25603,10 @@ mod tests {
         let asks = hold.borrow().asks;
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, asks);
+        assert!(!app.cost_fallback());
         assert_eq!(app.cost_counted(), CostPeriod::All);
-        assert!(!draw(&app).contains("∙ costs "));
+        let (head, _) = draw(&app);
+        assert!(!head.contains("all time") && !head.contains("∙ costs "), "{head}");
     }
 
     #[test]

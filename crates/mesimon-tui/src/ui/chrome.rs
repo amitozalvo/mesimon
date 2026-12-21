@@ -118,7 +118,24 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
             spans.push(Span::raw("   ".to_string()));
         }
     }
+    let repo_at = spans.len() + 2;
     spans.extend(breadcrumb(app, ink));
+    let n_tickets = (word == "BOARD")
+        .then(|| app.board.tickets.iter().filter(|t| !t.is_archived()).count());
+    let cost_fallback = word == "BOARD" && app.cost_fallback();
+    // Keep room for attention (!N, already in `spans`), the ticket count, and
+    // any fallback all-time mark by giving up the repository name's tail on a
+    // narrow row (T-2018 review).
+    if let Some(n) = n_tickets {
+        let noun = if n == 1 { "ticket" } else { "tickets" };
+        let fallback_w = if cost_fallback { " ∙ all time".width() } else { 0 };
+        let reserve = format!("   {n} {noun}").width() + fallback_w + 1;
+        let over = (super::spans_width(&spans) + reserve).saturating_sub(area.width as usize);
+        if let Some(repo) = spans.get_mut(repo_at).filter(|_| over > 0) {
+            let keep = repo.content.width().saturating_sub(over).max(4);
+            repo.content = truncate(&repo.content, keep).into();
+        }
+    }
     let mut awake = awake_mark(app);
     // Where the awake chip ends and Remote Control's mark begins.
     let awake_w = super::spans_width(&awake);
@@ -152,9 +169,15 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
         // Board contents, not process stats (author 2026-08-30): the count is
         // tickets on the board. Grace-band deletions are already out of
         // `board.tickets`; archived tickets stay in it but are off the board.
-        let n_tickets = app.board.tickets.iter().filter(|t| !t.is_archived()).count();
+        let n_tickets = n_tickets.unwrap_or(0);
         let noun = if n_tickets == 1 { "ticket" } else { "tickets" };
         spans.push(Span::styled(format!("   {n_tickets} {noun}"), theme.dim2()));
+        // Only when cards fall back to lifetime costs for a narrower chosen
+        // period (pending, rollover, refusal, older daemon), mark it plainly
+        // so lifetime figures never read as the chosen period (T-2018 review).
+        if cost_fallback {
+            spans.push(Span::styled(" ∙ all time".to_string(), theme.dim2()));
+        }
         let awake_at = super::spans_width(&spans);
         let marks_w = super::spans_width(&awake);
         spans.append(&mut awake);
@@ -164,7 +187,7 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
         let flow_at = spans.len();
         let flow = workflow_mark(app, false);
         let mut flow_w = super::spans_width(&flow);
-        let flow_n = flow.len();
+        let mut flow_n = flow.len();
         spans.extend(flow);
         // The boards this one reaches (T-733), after the workflow: their
         // count, or what words just did with one of them (T-878).
@@ -204,9 +227,18 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
         if flow_n > 0 && used + 1 > area.width as usize {
             let short = workflow_mark(app, true);
             let short_w = super::spans_width(&short);
+            let short_n = short.len();
             used = used - flow_w + short_w;
             flow_w = short_w;
             spans.splice(flow_at..flow_at + flow_n, short);
+            flow_n = short_n;
+        }
+        // Still over: drop the workflow chip whole rather than clipping it or
+        // the ticket count at the right edge (T-2018 review).
+        if flow_n > 0 && used + 1 > area.width as usize {
+            spans.splice(flow_at..flow_at + flow_n, []);
+            used -= flow_w;
+            flow_w = 0;
         }
         // One cell of page padding at the right edge (06 §5.5), and never
         // less than a three-cell gap — a chip touching the state text reads

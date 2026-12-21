@@ -14719,7 +14719,11 @@ fn golden_cards_show_their_cost() {
     assert_eq!(app.prefs.card_corner, crate::prefs::CardCorner::Cost);
     assert!(app.status.contains("estimate this month's cost at API prices"), "{}", app.status);
     let rows = render(&app, 120, 30);
-    assert!(!rows[0].contains("∙ costs "), "no redundant board title cost hint: {}", rows[0]);
+    assert!(
+        rows[0].contains("7 tickets ∙ all time") && !rows[0].contains("∙ costs "),
+        "fallback all-time mark while waiting for this month's answer: {}",
+        rows[0]
+    );
     let all = rows.join("\n");
     assert!(all.contains("Fix OSC-11 detection $12"), "{all}");
     assert!(all.contains("Decay treatments       <$1"), "{all}");
@@ -14802,7 +14806,10 @@ fn golden_cards_and_page_count_a_period() {
         rows
     };
     let no_board_hint = |row: &str| {
-        assert!(!row.contains("∙ costs ") && !row.contains("∙ $ "), "{row}");
+        assert!(
+            !row.contains("∙ costs ") && !row.contains("∙ $ ") && !row.contains("all time"),
+            "{row}"
+        );
     };
     // Today: T-3 $3.20, T-5 unpriced, T-1 nothing.
     answer_period(&mut app, &[(3, 3.2, 900_000, 0), (5, 0.0, 300_000, 300_000)], None);
@@ -14837,25 +14844,58 @@ fn golden_cards_and_page_count_a_period() {
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$11+"));
     answer_period(&mut app, &[], Some("bad envelope: unknown variant `ticket_cost_windows`"));
     let rows = shot(&app, "board_old_daemon", 120, 30);
-    no_board_hint(&rows[0]);
+    assert!(
+        rows[0].contains("7 tickets ∙ all time") && !rows[0].contains("∙ costs "),
+        "{}",
+        rows[0]
+    );
     assert_eq!(app.status, "costs count all time ∙ this daemon can't count today");
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$12"));
-    // Narrow widths stay free of a board title cost hint too.
+    // Narrow widths stay free of a board title cost hint when settled, keep
+    // room for the count and fallback mark, and drop an overflowing train.
     choose_period(&mut app, Today);
     answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
     let rows = shot(&app, "board_today", 60, 20);
     no_board_hint(&rows[0]);
     let rows = shot(&app, "board_today", 80, 24);
     no_board_hint(&rows[0]);
-    // Without the cost hint, merge train keeps its room at 60 and 80.
+    // Long repository name at 60 and 80, with the merge train on and off.
+    let root = std::mem::replace(
+        &mut app.repo_root,
+        std::path::PathBuf::from("/repo/a-very-long-repository-name"),
+    );
+    let row = render(&app, 60, 20)[0].clone();
+    no_board_hint(&row);
+    assert!(row.trim_end().ends_with("7 tickets"), "{row}");
+    let row = render(&app, 80, 24)[0].clone();
+    no_board_hint(&row);
+    assert!(row.contains("a-very-long-repository-name") && row.contains("7 tickets"), "{row}");
     app.automation.merge_train = true;
     let row = render(&app, 60, 20)[0].clone();
     no_board_hint(&row);
-    assert!(row.trim_end().ends_with("7 tickets ∙ merge train"), "{row}");
+    assert!(row.trim_end().ends_with("7 tickets"), "overflowing train drops whole: {row}");
     let row = render(&app, 80, 24)[0].clone();
     no_board_hint(&row);
-    assert!(row.contains("7 tickets ∙ merge train"), "{row}");
+    assert!(
+        row.contains("a-very-long-repository-name") && row.contains("7 tickets ∙ merge train"),
+        "{row}"
+    );
+    // Fallback `∙ all time` reserves its room at 60 and drops an overflowing train.
+    app.periods.clear();
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.trim_end().ends_with("7 tickets ∙ all time"), "{row}");
+    assert!(row.contains("a-very-long-repo"), "{row}");
+    let row = render(&app, 80, 24)[0].clone();
+    assert!(row.trim_end().ends_with("7 tickets ∙ all time"), "{row}");
+    // Short repo name fits both fallback and train at 60.
+    app.repo_root = std::path::PathBuf::from("/repo/r");
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.trim_end().ends_with("7 tickets ∙ all time ∙ merge train"), "{row}");
+    app.repo_root = root;
+    let row = render(&app, 80, 24)[0].clone();
+    assert!(row.contains("7 tickets ∙ all time ∙ merge train"), "{row}");
     app.automation.merge_train = false;
+    answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
 
     // The page: a single figure for the chosen period, never duplicated with
     // `all time` beside it.
@@ -14905,6 +14945,62 @@ fn golden_cards_and_page_count_a_period() {
         assert!(facts.trim_end().ends_with("∙ this week $9.40"), "{facts}");
         assert!(!facts.contains("all time"), "{facts}");
     }
+}
+
+/// A narrow board header reserves room for attention (`!N`), the ticket count
+/// and any fallback `∙ all time` mark independently of the cost corner, and
+/// drops an overflowing workflow chip whole instead of clipping mid-word
+/// (T-2018 review).
+#[test]
+fn narrow_board_header_keeps_attention_count_and_drops_overflowing_workflow() {
+    use crate::prefs::{CardCorner, CostPeriod};
+    let mut app = app_graphite(fixture(true));
+    app.repo_root = std::path::PathBuf::from("/repo/a-very-long-repository-name");
+    assert_eq!(app.prefs.card_corner, CardCorner::Age, "independent of cost text");
+
+    // Failing inputs at 60 cols: long repo + `!1` previously clipped to `7 t`,
+    // and with the train armed clipped to `7 tickets ∙`.
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.contains("!1"), "{row}");
+    assert!(row.trim_end().ends_with("7 tickets"), "{row}");
+    assert!(!row.trim_end().ends_with('∙'), "{row}");
+
+    app.automation.merge_train = true;
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.contains("!1"), "{row}");
+    assert!(row.trim_end().ends_with("7 tickets"), "overflowing train drops whole: {row}");
+    assert!(!row.contains("merge"), "{row}");
+    assert!(
+        !app.spots
+            .borrow()
+            .chips
+            .iter()
+            .any(|(c, _, _)| *c == mesimon_core::keymap::HeaderChip::Workflow),
+        "dropped workflow chip has no hitbox"
+    );
+
+    // Valid neighbours at 80 cols: full repo name, attention and merge train fit.
+    let row = render(&app, 80, 24)[0].clone();
+    assert!(row.contains("a-very-long-repository-name"), "{row}");
+    assert!(row.contains("!1"), "{row}");
+    assert!(row.contains("7 tickets ∙ merge train"), "{row}");
+    app.automation.merge_train = false;
+    let row = render(&app, 80, 24)[0].clone();
+    assert!(row.contains("a-very-long-repository-name"), "{row}");
+    assert!(row.contains("!1") && row.trim_end().ends_with("7 tickets"), "{row}");
+
+    // Fallback `∙ all time` beside `!1` at 60 cols keeps all three intact,
+    // while an explicit `CostPeriod::All` shows no fallback mark.
+    app.seed_pref(|p| {
+        p.card_corner = CardCorner::Cost;
+        p.cost_period = CostPeriod::Month;
+    });
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.contains("!1") && row.trim_end().ends_with("7 tickets ∙ all time"), "{row}");
+    app.seed_pref(|p| p.cost_period = CostPeriod::All);
+    let row = render(&app, 60, 20)[0].clone();
+    assert!(row.contains("!1") && row.trim_end().ends_with("7 tickets"), "{row}");
+    assert!(!row.contains("all time"), "{row}");
 }
 
 /// A period is never drawn above its all time, on the page or the card
