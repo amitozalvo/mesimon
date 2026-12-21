@@ -1109,9 +1109,8 @@ you change it.
 This month covers the full local calendar month, ending when the next month begins.
 As in the cost chart, each UTC hour counts toward the local date when it began. The day
 turns at local midnight (00:30 in a half-hour zone) and the week starts on the day set in
-Settings › Week starts on. The board's title row names the period (`∙ costs this month`).
-A card with no costs in that period has a blank corner. The ticket page shows the period
-and, where space permits, the all-time total (`∙ this month $6.00 ∙ all time $12.00`).
+Settings › Week starts on. A card with no costs in that period has a blank corner, and
+the ticket page shows that period's figure (`∙ this month $6.00`).
 A corner of `$11+` is at least $11 plus usage with no known price; `?` is usage with no known
 price and under $1 priced. **Settings › Usage** shows the board's
 last 24 hours, 7 days and 30 days, and its **Details** row the costliest tickets (Enter opens one). A Codex ticket is

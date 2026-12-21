@@ -10176,15 +10176,6 @@ impl App {
         self.periods.counted(self.prefs.cost_period)
     }
 
-    /// The board's period label (T-1894), shown while the corner shows a
-    /// cost and a period other than all time is chosen: the period drawn,
-    /// or all time where the answer is not in or the daemon cannot count.
-    pub(crate) fn cost_label(&self) -> Option<&'static str> {
-        (self.prefs.card_corner == crate::prefs::CardCorner::Cost
-            && self.prefs.cost_period != crate::prefs::CostPeriod::All)
-            .then(|| self.cost_counted().name())
-    }
-
     /// Where the chosen period begins in local time when that is not
     /// midnight (T-1894): `00:30` in a half-hour zone, whose day turns with
     /// the first whole UTC hour after it. Worked out from the bound itself.
@@ -25493,17 +25484,17 @@ mod tests {
         let corner = |app: &App| app.card_corner(ulid::Ulid(1)).unwrap();
         let (today, tomorrow) = (day * 24, day * 24 + 24);
 
-        // Before the answer: all time, said so.
+        // Before the answer: all time, without a redundant board title hint.
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, 1);
-        assert_eq!(app.cost_label(), Some("all time"));
+        assert_eq!(app.cost_counted(), CostPeriod::All);
         assert_eq!(corner(&app), "$12");
-        assert!(draw(&app).contains("∙ costs all time"));
+        assert!(!draw(&app).contains("∙ costs "));
         answer(&hold, windows(today, 3.2));
         assert!(app.pump().unwrap());
-        assert_eq!((app.cost_label(), corner(&app).as_str()), (Some("today"), "$3"));
+        assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::Today, "$3"));
         assert_eq!(app.card_corner(ulid::Ulid(2)).as_deref(), Some(""), "nothing counted: blank");
-        assert!(draw(&app).contains("∙ costs today"));
+        assert!(!draw(&app).contains("∙ costs "));
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, 1, "a settled period is not asked again");
 
@@ -25512,8 +25503,8 @@ mod tests {
         NOW_MS.store((midnight + 60) * 1000, SeqCst);
         assert!(app.pump().unwrap());
         assert_eq!(hold.borrow().asks, 2);
-        assert_eq!((app.cost_label(), corner(&app).as_str()), (Some("all time"), "$12"));
-        assert!(draw(&app).contains("∙ costs all time"));
+        assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::All, "$12"));
+        assert!(!draw(&app).contains("∙ costs "));
         // Yesterday's hours answering now are stale and change nothing.
         answer(&hold, windows(today, 9.0));
         app.pump().unwrap();
@@ -25523,7 +25514,7 @@ mod tests {
         let busy = Ok(Response::Err { message: "cost windows out of bounds".into() });
         answer(&hold, busy);
         app.pump().unwrap();
-        assert_eq!((app.cost_label(), corner(&app).as_str()), (Some("all time"), "$12"));
+        assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::All, "$12"));
         let asks = hold.borrow().asks;
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, asks, "not at once");
@@ -25532,7 +25523,7 @@ mod tests {
         assert_eq!(hold.borrow().asks, asks + 1, "after the wait");
         answer(&hold, windows(tomorrow, 0.4));
         assert!(app.pump().unwrap());
-        assert_eq!((app.cost_label(), corner(&app).as_str()), (Some("today"), "<$1"));
+        assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::Today, "<$1"));
 
         // A daemon from before T-1894 refuses the command as unknown.
         let ctx = app.ctx();
@@ -25546,7 +25537,7 @@ mod tests {
         };
         answer(&hold, old());
         assert!(app.pump().unwrap());
-        assert_eq!((app.cost_label(), corner(&app).as_str()), (Some("all time"), "$12"));
+        assert_eq!((app.cost_counted(), corner(&app).as_str()), (CostPeriod::All, "$12"));
         let words = "costs count all time ∙ this daemon can't count this week";
         assert_eq!(app.status, words);
         // Choosing again says what is shown each time, never "saved" over
@@ -25574,7 +25565,7 @@ mod tests {
         let asks = hold.borrow().asks;
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, asks);
-        assert_eq!(app.cost_label(), None);
+        assert_eq!(app.cost_counted(), CostPeriod::All);
         assert!(!draw(&app).contains("∙ costs "));
     }
 
@@ -25610,7 +25601,7 @@ mod tests {
         app.pump().unwrap();
         assert_eq!(hold.borrow().asks, 1, "no second read at 11:00");
         assert_eq!(app.periods.current_span(CostPeriod::Month), Some(span));
-        assert_eq!(app.cost_label(), Some("this month"));
+        assert_eq!(app.cost_counted(), CostPeriod::Month);
         assert_eq!(app.card_corner(ticket).as_deref(), Some("$6"));
     }
 

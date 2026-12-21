@@ -14719,7 +14719,7 @@ fn golden_cards_show_their_cost() {
     assert_eq!(app.prefs.card_corner, crate::prefs::CardCorner::Cost);
     assert!(app.status.contains("estimate this month's cost at API prices"), "{}", app.status);
     let rows = render(&app, 120, 30);
-    assert!(rows[0].contains("∙ costs all time"), "waiting for the month's answer");
+    assert!(!rows[0].contains("∙ costs "), "no redundant board title cost hint: {}", rows[0]);
     let all = rows.join("\n");
     assert!(all.contains("Fix OSC-11 detection $12"), "{all}");
     assert!(all.contains("Decay treatments       <$1"), "{all}");
@@ -14775,12 +14775,11 @@ fn answer_period(app: &mut App, rows: &[(u128, f64, u64, u64)], refused: Option<
     app.take_period_answer(want, answer, 0);
 }
 
-/// The chosen period's cost on the cards, the title row and
-/// the page, against the proposal's frames: the period named once on the
-/// title row, a card with nothing counted blank, `$11+` for a floor with
-/// unpriced usage, and the page's period then its all-time total, the
-/// total given up first. Every status line is the one its own press or
-/// answer writes, and none is cut.
+/// The chosen period's cost on the cards and the page: no redundant
+/// `∙ costs <period>` hint on the board title row, a card with nothing
+/// counted blank, `$11+` for a floor with unpriced usage, and a single
+/// period cost clause on the page (no duplicate `∙ all time`). Every
+/// status line is the one its own press or answer writes, and none is cut.
 #[test]
 fn golden_cards_and_page_count_a_period() {
     use crate::prefs::CostPeriod::{Month, Today, Week};
@@ -14802,10 +14801,13 @@ fn golden_cards_and_page_count_a_period() {
         assert!(last.trim_end().width() < w as usize - 1 || last.ends_with("keys"), "{last}");
         rows
     };
+    let no_board_hint = |row: &str| {
+        assert!(!row.contains("∙ costs ") && !row.contains("∙ $ "), "{row}");
+    };
     // Today: T-3 $3.20, T-5 unpriced, T-1 nothing.
     answer_period(&mut app, &[(3, 3.2, 900_000, 0), (5, 0.0, 300_000, 300_000)], None);
     let rows = shot(&app, "board_today", 120, 30);
-    assert!(rows[0].contains("∙ costs today"), "{}", rows[0]);
+    no_board_hint(&rows[0]);
     assert_eq!(app.card_corner(ulid_n(1)).as_deref(), Some(""));
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$3"));
     assert_eq!(app.card_corner(ulid_n(5)).as_deref(), Some("?"));
@@ -14817,105 +14819,82 @@ fn golden_cards_and_page_count_a_period() {
         None,
     );
     let rows = shot(&app, "board_week", 120, 30);
-    assert!(rows[0].contains("∙ costs this week"), "{}", rows[0]);
+    no_board_hint(&rows[0]);
     choose_period(&mut app, Month);
     assert_eq!(app.status, "cards estimate this month's cost at API prices ∙ saved");
     answer_period(&mut app, &[(3, 10.4, 3_500_000, 0)], None);
     for (w, h) in [(80, 24), (120, 40)] {
         let rows = shot(&app, "board_month", w, h);
-        assert!(rows[0].contains("∙ costs this month"), "{}", rows[0]);
+        no_board_hint(&rows[0]);
         assert!(rows[4].contains("$10"), "{}", rows[4]);
     }
     choose_period(&mut app, Today);
     answer_period(&mut app, &[], None);
     let rows = shot(&app, "board_empty", 120, 30);
-    assert!(rows[0].contains("∙ costs today"), "the label stays when every corner is blank");
+    no_board_hint(&rows[0]);
     answer_period(&mut app, &[(3, 11.8, 340_000, 40_000), (5, 0.0, 300_000, 300_000)], None);
     shot(&app, "board_unpriced", 120, 30);
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$11+"));
     answer_period(&mut app, &[], Some("bad envelope: unknown variant `ticket_cost_windows`"));
     let rows = shot(&app, "board_old_daemon", 120, 30);
-    assert!(rows[0].contains("∙ costs all time"), "{}", rows[0]);
+    no_board_hint(&rows[0]);
     assert_eq!(app.status, "costs count all time ∙ this daemon can't count today");
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$12"));
-    // The title row at 60: the label never drops.
+    // Narrow widths stay free of a board title cost hint too.
     choose_period(&mut app, Today);
     answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
     let rows = shot(&app, "board_today", 60, 20);
-    assert!(rows[0].contains("costs today") || rows[0].contains("∙ $ today"), "{}", rows[0]);
-    shot(&app, "board_today", 80, 24);
-    // A full row at 60: the label shortens, and stays.
-    app.resources.pty_total = 10;
-    app.resources.pty_used = 9;
-    let row = render(&app, 60, 20)[0].clone();
-    assert!(row.contains("7 tickets ∙ $ today   ptys"), "{row}");
-    app.resources.pty_used = 0;
-    // A 29-character repository name at 60 gives up its tail to the label.
-    let root = std::mem::replace(
-        &mut app.repo_root,
-        std::path::PathBuf::from("/repo/a-very-long-repository-name"),
-    );
-    let row = render(&app, 60, 20)[0].clone();
-    assert!(row.contains("7 tickets ∙ $ today"), "{row}");
-    assert!(row.contains("a-very-long-repo"), "{row}");
-    app.repo_root = root.clone();
-    // The merge train's word gives way whole to the period at 60, never
-    // ending the row mid-word ("∙ merge tr"); at 80 both fit.
+    no_board_hint(&rows[0]);
+    let rows = shot(&app, "board_today", 80, 24);
+    no_board_hint(&rows[0]);
+    // Without the cost hint, merge train keeps its room at 60 and 80.
     app.automation.merge_train = true;
     let row = render(&app, 60, 20)[0].clone();
-    assert!(row.trim_end().ends_with("7 tickets ∙ $ today"), "{row}");
-    app.periods.clear();
-    let row = render(&app, 60, 20)[0].clone();
-    assert!(row.trim_end().ends_with("7 tickets ∙ $ all time"), "{row}");
-    app.repo_root = std::path::PathBuf::from("/repo/r");
-    let row = render(&app, 60, 20)[0].clone();
-    assert!(row.trim_end().ends_with("7 tickets ∙ $ all time ∙ merge train"), "{row}");
-    app.repo_root = root.clone();
+    no_board_hint(&row);
+    assert!(row.trim_end().ends_with("7 tickets ∙ merge train"), "{row}");
     let row = render(&app, 80, 24)[0].clone();
-    assert!(row.contains("7 tickets ∙ costs all time ∙ merge train"), "{row}");
-    app.prefs.cost_period = Today;
+    no_board_hint(&row);
+    assert!(row.contains("7 tickets ∙ merge train"), "{row}");
     app.automation.merge_train = false;
-    answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
 
-    // The page: the period, then all time.
+    // The page: a single figure for the chosen period, never duplicated with
+    // `all time` beside it.
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
     answer_period(&mut app, &[(3, 3.2, 900_000, 0)], None);
     let rows = shot(&app, "page_today", 120, 40);
-    assert!(rows[2].contains("∙ today $3.20 ∙ all time $12.10"), "{}", rows[2]);
+    assert!(rows[2].trim_end().ends_with("∙ today $3.20"), "{}", rows[2]);
+    assert!(!rows[2].contains("all time"), "{}", rows[2]);
     choose_period(&mut app, Week);
     answer_period(&mut app, &[(3, 9.4, 3_000_000, 0)], None);
     let rows = shot(&app, "page_week", 120, 40);
-    assert!(rows[2].contains("∙ this week $9.40 ∙ all time $12.10"), "{}", rows[2]);
-    // Unpriced usage last month makes the all-time clause too long at 80.
+    assert!(rows[2].trim_end().ends_with("∙ this week $9.40"), "{}", rows[2]);
+    assert!(!rows[2].contains("all time"), "{}", rows[2]);
+    // Unpriced usage last month does not bleed into this month's figure.
     let lifetime = app.costs.iter_mut().find(|c| c.ticket == ulid_n(3)).unwrap();
     lifetime.unpriced = 40_000;
     lifetime.tokens += 40_000;
     choose_period(&mut app, Month);
     answer_period(&mut app, &[(3, 10.4, 3_500_000, 0)], None);
-    let rows = shot(&app, "page_month", 80, 24);
-    assert!(rows[2].ends_with("∙ this month $10.40"), "{}", rows[2]);
-    let rows = shot(&app, "page_month", 120, 40);
-    assert!(rows[2].ends_with("∙ this month $10.40 ∙ all time $12.10 + 40k tokens unpriced"));
-    // Mixed: the lifetime account has unpriced usage too, worded as the
-    // period is, by the same function.
+    for (w, h) in [(80, 24), (120, 40)] {
+        let rows = shot(&app, "page_month", w, h);
+        assert!(rows[2].trim_end().ends_with("∙ this month $10.40"), "{}", rows[2]);
+        assert!(!rows[2].contains("all time"), "{}", rows[2]);
+    }
+    // Mixed: the period's own unpriced usage stays on the single figure.
     choose_period(&mut app, Today);
     answer_period(&mut app, &[(3, 11.8, 340_000, 40_000)], None);
     let rows = shot(&app, "page_unpriced", 120, 40);
-    assert!(
-        rows[2].contains(
-            "∙ today $11.80 + 40k tokens unpriced ∙ all time $12.10 + 40k tokens unpriced"
-        ),
-        "{}",
-        rows[2]
-    );
+    assert!(rows[2].trim_end().ends_with("∙ today $11.80 + 40k tokens unpriced"), "{}", rows[2]);
+    assert!(!rows[2].contains("all time"), "{}", rows[2]);
     app.costs = cost_fixture();
     answer_period(&mut app, &[], None);
     let rows = shot(&app, "page_empty", 80, 24);
-    assert!(rows[2].contains("∙ today nothing counted"), "{}", rows[2]);
-    // Until the period's answer is in, the page's figure says all time.
+    assert!(rows[2].trim_end().ends_with("∙ today nothing counted"), "{}", rows[2]);
+    assert!(!rows[2].contains("all time"), "{}", rows[2]);
+    // Until the period's answer is in, the page's single figure says all time.
     app.periods.clear();
     let rows = render(&app, 120, 40);
-    assert!(rows[2].contains("∙ all time $12.10"), "{}", rows[2]);
+    assert!(rows[2].trim_end().ends_with("∙ all time $12.10"), "{}", rows[2]);
     choose_period(&mut app, Week);
     for (w, h) in [(80, 24), (60, 20)] {
         answer_period(&mut app, &[(3, 9.4, 3_000_000, 0)], None);
@@ -14923,13 +14902,13 @@ fn golden_cards_and_page_count_a_period() {
         let facts = &rows[2];
         // Whole or absent: never a cut amount.
         assert!(!facts.contains('~') || !facts.contains('$'), "{facts}");
-        assert!(facts.contains("this week $9.40") || !facts.contains("all time"), "{facts}");
+        assert!(facts.trim_end().ends_with("∙ this week $9.40"), "{facts}");
+        assert!(!facts.contains("all time"), "{facts}");
     }
 }
 
-/// One page never contradicts itself (T-1894 review): the period and all
-/// time are worded by one function at every width, and a period is never
-/// drawn above its all time, on the page or the card.
+/// A period is never drawn above its all time, on the page or the card
+/// (T-1894 review), and the page shows only the chosen period's figure.
 #[test]
 fn a_period_is_never_drawn_above_its_all_time() {
     use crate::prefs::CostPeriod::Today;
@@ -14948,18 +14927,15 @@ fn a_period_is_never_drawn_above_its_all_time() {
     let facts = |app: &App, w, h| render(app, w, h)[2].clone();
 
     // The verifier's T-8: $1,000.75 and a thousand unpriced tokens, all of
-    // it today. One figure, one wording, rounded down, at 120 and at 80.
+    // it today. Rounded down, single figure, at 120 and at 80.
     app.costs = vec![lifetime(1000.75, 5_000, 1_000)];
     answer_period(&mut app, &[(3, 1000.75, 5_000, 1_000)], None);
-    let wide = facts(&app, 120, 40);
-    assert!(
-        wide.contains("∙ today $1,000 + 1k tokens unpriced ∙ all time $1,000 + 1k tokens unpriced"),
-        "{wide}"
-    );
-    assert!(!wide.contains("1,001"), "{wide}");
-    let narrow = facts(&app, 80, 24);
-    assert!(narrow.contains("∙ today $1,000 + 1k tokens unpriced"), "{narrow}");
-    assert!(!narrow.contains("1,001"), "{narrow}");
+    for (w, h) in [(120, 40), (80, 24)] {
+        let line = facts(&app, w, h);
+        assert!(line.trim_end().ends_with("∙ today $1,000 + 1k tokens unpriced"), "{line}");
+        assert!(!line.contains("all time"), "{line}");
+        assert!(!line.contains("1,001"), "{line}");
+    }
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$1.0k+"));
 
     // Astra's pair: an answer a hair above the snapshot's lifetime (two
@@ -14967,13 +14943,15 @@ fn a_period_is_never_drawn_above_its_all_time() {
     app.costs = vec![lifetime(0.054_999_999_999_999_99, 8_250, 0)];
     answer_period(&mut app, &[(3, 0.055, 8_250, 0)], None);
     let wide = facts(&app, 120, 40);
-    assert!(wide.contains("∙ today $0.05 ∙ all time $0.05"), "{wide}");
+    assert!(wide.trim_end().ends_with("∙ today $0.05"), "{wide}");
+    assert!(!wide.contains("all time"), "{wide}");
 
     // The neighbour stays as it is: a smaller period, drawn as answered.
     app.costs = vec![lifetime(12.1, 900_000, 0)];
     answer_period(&mut app, &[(3, 3.2, 300_000, 0)], None);
     let wide = facts(&app, 120, 40);
-    assert!(wide.contains("∙ today $3.20 ∙ all time $12.10"), "{wide}");
+    assert!(wide.trim_end().ends_with("∙ today $3.20"), "{wide}");
+    assert!(!wide.contains("all time"), "{wide}");
     app.screen = Screen::Board;
     assert_eq!(app.card_corner(ulid_n(3)).as_deref(), Some("$3"));
 }

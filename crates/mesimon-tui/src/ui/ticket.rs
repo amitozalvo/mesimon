@@ -448,10 +448,9 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     // only while the cards wear their cost instead of their age (T-572) — the
     // person who chose `$` is the one who reads it. A model with no published
     // price here is counted in tokens instead.
-    // A chosen period (T-1894) leads, named, and the all-time total follows
-    // it; each is one whole clause, dropped whole (the total first) rather
-    // than cut where the row runs out (`CostClauses`).
-    let mut clauses = CostClauses::default();
+    // A single clause matching the chosen period (T-2018), dropped whole
+    // rather than cut where the row runs out (`CostClause`).
+    let mut cost_clause = CostClause::default();
     let lifetime =
         app.cost_of(ticket.id).filter(|_| app.prefs.card_corner == crate::prefs::CardCorner::Cost);
     if let Some(total) = lifetime {
@@ -462,27 +461,17 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         let (amount, tail) = page_words(&shown);
         let start = ident_spans.len();
         ident_spans.push(Span::styled(" ∙ ".to_string(), app.theme.dim3()));
-        // A period chosen and not yet (or not here) counted: the lifetime
-        // figure says it is all time, as the title row does.
-        if !all || app.cost_label().is_some() {
+        // When a period is chosen, name what the figure counts (including
+        // `all time` while waiting for the period's answer or against an
+        // older daemon).
+        if !all || app.prefs.cost_period != crate::prefs::CostPeriod::All {
             ident_spans.push(Span::styled(format!("{} ", counted.name()), app.theme.dim3()));
         }
         ident_spans.push(Span::styled(amount, d2));
         if let Some(t) = tail {
             ident_spans.push(Span::styled(t, app.theme.dim3()));
         }
-        clauses.period = Some(start..ident_spans.len());
-        if !all {
-            let start = ident_spans.len();
-            // Worded as the period is, by the same function (T-1894).
-            let (amount, tail) = page_words(&WindowCost::of(total));
-            ident_spans.push(Span::styled(" ∙ all time ".to_string(), app.theme.dim3()));
-            ident_spans.push(Span::styled(amount, d2));
-            if let Some(t) = tail {
-                ident_spans.push(Span::styled(t, app.theme.dim3()));
-            }
-            clauses.total = Some(start..ident_spans.len());
-        }
+        cost_clause.range = Some(start..ident_spans.len());
     }
     // The agent tier (T-443) is the SESSIONS rail's since T-1589: each
     // session row names the tier it runs on and any switch owed, and the
@@ -622,7 +611,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     };
     // A wake the top-right corner already counts is not said again here
     // (T-1589, `App::page_owed_row`).
-    clauses.fit(&mut ident_spans, usize::from(area.width).saturating_sub(1));
+    cost_clause.fit(&mut ident_spans, usize::from(area.width).saturating_sub(1));
     if let Some((row, keys)) = app.page_owed_row(ticket.id).filter(|_| ask_boxed.is_none()) {
         // A partial pane redraw can lose the composer for one capture. With no
         // workspace row, use the subtitle so the pane keeps its dimensions.
@@ -639,7 +628,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         }
         if in_subtitle {
             let room = usize::from(area.width).saturating_sub(super::spans_width(&spans));
-            clauses.fit(&mut ident_spans, room);
+            cost_clause.fit(&mut ident_spans, room);
             clip_plain_spans(&mut ident_spans, room);
             ident_spans.extend(spans);
         } else {
@@ -5169,26 +5158,21 @@ pub(super) fn cause_row(
     Some(Line::from(spans))
 }
 
-/// The facts line's cost clauses (T-1894), as span ranges: the period's
-/// (or the lifetime cost) and the all-time total beside a period. The
-/// total is pushed after the period, so it drops first and leaves the
-/// period's range where it was.
+/// The facts line's cost clause (T-1894, T-2018), as a span range, dropped
+/// whole rather than cut where the row runs out.
 #[derive(Default)]
-struct CostClauses {
-    period: Option<std::ops::Range<usize>>,
-    total: Option<std::ops::Range<usize>>,
+struct CostClause {
+    range: Option<std::ops::Range<usize>>,
 }
 
-impl CostClauses {
-    /// Drop whole clauses, the total first, until the line fits `room`.
+impl CostClause {
+    /// Drop the clause whole if the line does not fit `room`.
     fn fit(&mut self, spans: &mut Vec<Span<'static>>, room: usize) {
-        for slot in [&mut self.total, &mut self.period] {
-            if super::spans_width(spans) <= room {
-                return;
-            }
-            if let Some(range) = slot.take() {
-                spans.drain(range);
-            }
+        if super::spans_width(spans) <= room {
+            return;
+        }
+        if let Some(range) = self.range.take() {
+            spans.drain(range);
         }
     }
 }

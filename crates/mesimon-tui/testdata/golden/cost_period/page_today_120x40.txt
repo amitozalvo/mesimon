@@ -1,6 +1,6 @@
  TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
 
- IN PROGRESS for >1y ∙ created >1y ago ∙ today $3.20 ∙ all time $12.10
+ IN PROGRESS for >1y ∙ created >1y ago ∙ today $3.20
 
   PREVIEW                                                                                  SESSIONS                  2
 
