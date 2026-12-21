@@ -36,6 +36,59 @@ use serde_json::json;
 use crate::common;
 use common::*;
 
+/// T-2004: watching does not release an earlier ask. A real restart
+/// reports that loss to the same crown without replaying the worker prompt.
+#[test]
+fn a_rewatched_held_ask_reports_its_drop_to_the_crown_on_restart() {
+    let Some(h) = Harness::boot("rewatched-ask", Some(RECORDING_STUB_PER_TICKET)) else { return };
+    let mut c = h.client("rewatched-ask");
+    let crown = c.create_ticket("coordinate");
+    let worker = c.create_ticket("worker");
+    let sa = h.crown_idle(&mut c, crown);
+    let sw = c.spawn_claude(worker);
+    wait_composer(&h, sw);
+    h.one_turn(&mut c, sw);
+    let key = c.key_of(worker);
+    let words = "mesimon-probe-2004 unsent";
+    let Response::AgentAsked {
+        held_for_person: true,
+        held_because: Some(why),
+        asked: Some(ask),
+        ..
+    } = c.crown_ask(sa, &key, words, Deliver::Idle, None)
+    else {
+        panic!("expected the unwatched ask to wait for a person")
+    };
+    assert_eq!(ask.why, why);
+    assert!(why.contains("even after watch_ticket") && why.contains("new ask_agent"), "{why}");
+    let seen = c.agent_read(sa, &key).unwrap().seen;
+    assert!(matches!(
+        c.send(
+            Principal::Agent { session: sa },
+            Command::AgentWatchTicket { key: key.clone(), unwatch: false, seen }
+        ),
+        Response::AgentTicketUpdated { .. }
+    ));
+    let held = c.agent_read(sa, &key).unwrap().asked.unwrap();
+    assert_eq!(held.ask, ask.ask);
+    assert!(held.why.contains("^y"));
+    h.restart_after(|| {
+        let ledger = std::fs::read_to_string(h.paths.crown_file()).unwrap();
+        assert!(ledger.contains(&ask.ask) && !ledger.contains(words));
+    });
+    let mut c = h.client("rewatched-ask-restored");
+    let lost = c.agent_read(sa, &key).unwrap().asked.unwrap();
+    assert_eq!(lost.ask, ask.ask);
+    assert_eq!(lost.status, "dropped");
+    let part = format!("ask {}: dropped — {}", ask.ask, lost.why);
+    wait_until(std::time::Duration::from_secs(20), "the drop in the crown's pane", || {
+        h.got().contains(&part)
+    });
+    assert_eq!(h.got().matches(&part).count(), 1);
+    assert!(!h.got().contains(words));
+    assert!(pending_of(&mut c, Some(worker)).is_empty());
+}
+
 #[test]
 fn confirmed_crown_ask_waits_for_the_worker_and_its_shared_checkout() {
     let Some(h) = Harness::boot("confirmed-crown-ask", Some(RECORDING_STUB)) else { return };
@@ -77,6 +130,7 @@ fn confirmed_crown_ask_waits_for_the_worker_and_its_shared_checkout() {
         assert_eq!(row.by.as_deref(), Some(crown_key.as_str()));
         let receipt = c.agent_read(sa, &key).unwrap().asked.unwrap();
         assert_eq!((receipt.ask, receipt.status.as_str()), (ask.ask.clone(), "queued"));
+        assert!(receipt.why.is_empty(), "confirmation releases the hold");
         assert!(!h.got().contains(words));
     };
     check_queue(&mut c, true);

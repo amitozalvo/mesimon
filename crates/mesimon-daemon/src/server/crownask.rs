@@ -54,7 +54,8 @@
 //! brings each back at its own word, fenced by the seat, pane and frame it
 //! went to, and the restart's look owns its next end. An ask a turn rode
 //! but no kept record names (a ledger an older build wrote) comes back
-//! `unknown`, as before.
+//! `unknown`, as before. A queued identity survives without its words:
+//! the first restart drops it and owes the sending crown one wake.
 //!
 //! **A person's Esc does not drop the words (T-1025).** Claude Code holds a
 //! mod's `submit` behind the running turn, and the person's interrupt
@@ -407,11 +408,16 @@ pub(super) fn removed_from_queue(reason: &str) -> bool {
     r.contains("removed") && r.contains("queue")
 }
 
-/// An ask still out, as `crown.json` keeps it (T-974): what its receipts
-/// and its turn's end are fenced by, and whether a receipt handed it. Only
-/// `sent` and `handed` are kept; the rest settle nothing after a restart.
+const RESTART_DROP: &str = "the board restarted before sending the words";
+
+/// An outstanding ask or the receipt of an unsent ask lost at restart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct KeptAsk {
+    /// T-2004: true while queued, false once the restart reported the drop.
+    /// Absent for dispatched asks and old ledgers. An older reader treats
+    /// an ordinary queued identity as sent, then settles it unknown and wakes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) queued: Option<bool>,
     pub(super) id: ulid::Ulid,
     pub(super) crown: ulid::Ulid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -446,20 +452,18 @@ pub(super) struct KeptAsk {
 impl KeptAsk {
     /// The record as the ledger keeps it, if it is out.
     pub(super) fn of(a: &CrownAsk) -> Option<KeptAsk> {
-        let handed = match a.stage {
-            Stage::Queued | Stage::Dropped { .. }
-                if matches!(a.codex, Some(CodexDelivery::Armed | CodexDelivery::Waiting)) =>
-            {
-                false
-            }
+        let queued = match &a.stage {
+            Stage::Queued => Some(true),
+            Stage::Sent if a.codex == Some(CodexDelivery::Armed) => Some(true),
+            Stage::Dropped { by: "board", why } if why == RESTART_DROP => Some(false),
             Stage::Unknown { .. } if a.codex == Some(CodexDelivery::UnconfirmedAfterRestart) => {
-                false
+                None
             }
-            Stage::Sent => false,
-            Stage::Handed => true,
+            Stage::Sent | Stage::Handed => None,
             _ => return None,
         };
         Some(KeptAsk {
+            queued,
             id: a.id,
             crown: a.crown,
             session: a.session,
@@ -469,17 +473,27 @@ impl KeptAsk {
             own_turn: a.own_turn,
             agy_queued: a.agy_queued,
             released: a.released,
-            handed,
+            handed: a.stage == Stage::Handed,
             since_ms: a.since_ms,
-            text: a.text.clone(),
+            // Even a requeued Claude submit or Codex retry is memory-only.
+            text: if queued.is_some() { None } else { a.text.clone() },
             compact_turn: a.compact_turn.clone(),
             again: a.again,
             codex: a.codex.clone(),
         })
     }
 
+    /// Old ledgers identified unsent Codex retries only by their phase.
+    pub(super) fn unsent(&self) -> Option<bool> {
+        self.queued.or_else(|| {
+            matches!(self.codex, Some(CodexDelivery::Waiting | CodexDelivery::Armed))
+                .then_some(true)
+        })
+    }
+
     /// The record back, at the word it was kept at.
     pub(super) fn record(self) -> CrownAsk {
+        let unsent = self.unsent().is_some();
         CrownAsk {
             id: self.id,
             crown: self.crown,
@@ -490,14 +504,11 @@ impl KeptAsk {
             own_turn: self.own_turn,
             agy_queued: self.agy_queued,
             released: self.released,
-            text: self.text,
+            text: if unsent { None } else { self.text },
             compact_turn: self.compact_turn,
             again: self.again,
-            stage: if matches!(self.codex, Some(CodexDelivery::Waiting | CodexDelivery::Armed)) {
-                Stage::Dropped {
-                    by: "board",
-                    why: "the board restarted before sending the words".into(),
-                }
+            stage: if unsent {
+                Stage::Dropped { by: "board", why: RESTART_DROP.into() }
             } else if self.codex == Some(CodexDelivery::UnconfirmedAfterRestart) {
                 Stage::Unknown { why: super::codex_retry::HANDOVER_UNKNOWN.into() }
             } else if self.handed {
@@ -1386,9 +1397,15 @@ impl Daemon {
     ) {
         let now = now_ms();
         let worn = self.board.crown;
-        for (worker, list) in kept {
-            let list: Vec<CrownAsk> =
-                list.into_iter().filter(|k| Some(k.crown) == worn).map(KeptAsk::record).collect();
+        let mut dropped = Vec::new();
+        for (worker, records) in kept {
+            let mut list = Vec::new();
+            for kept in records.into_iter().filter(|k| Some(k.crown) == worn) {
+                if kept.unsent() == Some(true) {
+                    dropped.push((kept.crown, worker, kept.id));
+                }
+                list.push(kept.record());
+            }
             // Older sessions.json files lacked the slash-Enter mark. Only a
             // single outstanding own-turn command in its original pane can
             // identify the orphaned paste. The next snapshot owns readiness.
@@ -1420,6 +1437,9 @@ impl Daemon {
             if !list.is_empty() {
                 self.crown_asks.insert(worker, list);
             }
+        }
+        for (crown, worker, id) in dropped {
+            self.enter_unconfirmed(crown, worker, id, RESTART_DROP);
         }
         self.reconcile_codex_asks_after_restart();
         let asks: Vec<(ulid::Ulid, ulid::Ulid, ulid::Ulid)> = self
@@ -1465,6 +1485,22 @@ impl Daemon {
         if latest.codex == Some(CodexDelivery::Waiting) && latest.stage == Stage::Queued {
             if let Some(why) = self.codex_retry_hold(target, latest) {
                 view.why = format!("{} {why}", super::codex_retry::TURN_MISSED);
+            }
+        }
+        // A watch can end after the receipt. Reading a new watch must
+        // never turn the old queue entry into a promise of delivery.
+        if latest.stage == Stage::Queued {
+            if let Some(q) = self
+                .queued
+                .iter()
+                .find(|q| q.ticket == target && q.by == Some(latest.crown) && q.held_for_person())
+            {
+                view.why = if q.held.is_some() {
+                    QUESTION_HOLD.into()
+                } else {
+                    self.crown_ask_hold(latest.crown, target, &q.seat).unwrap_or_else(||
+                        "these words still wait for a person's send (^y on its card) or the crown's replacement ask".into())
+                };
             }
         }
         view.earlier = earlier.iter().map(|a| a.view(now)).collect();
@@ -2279,6 +2315,181 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(b.d.queued[0].text, "new diff");
     }
 
+    fn personal_worker() -> (Bed, uuid::Uuid) {
+        let mut b = bed("held");
+        let mut crown = b.d.board.sessions[0].clone();
+        crown.ticket = b.crown;
+        crown.id = uuid::Uuid::new_v4();
+        let sid = crown.id;
+        b.d.board.sessions.push(crown);
+        (b, sid)
+    }
+
+    impl Bed {
+        fn watch(&mut self, sid: uuid::Uuid) {
+            let cmd = Command::AgentWatchTicket {
+                key: "T-2".into(),
+                unwatch: false,
+                seen: Some(self.d.seen_token(self.worker)),
+            };
+            let reply = self.d.handle_agent(sid, cmd);
+            assert!(matches!(reply, Response::AgentTicketUpdated { .. }), "{reply:?}");
+        }
+
+        fn merge(&mut self) {
+            self.d.worktrees.insert(
+                self.worker,
+                Binding::new(
+                    self.d.paths.repo_root.join("wt"),
+                    "msmn/worker".into(),
+                    "base".into(),
+                    "a".into(),
+                    BindingStatus::Attached,
+                ),
+            );
+            self.d.wt_agg.insert(
+                self.worker,
+                crate::worktree::Aggregate { merged: true, tip: "a".into(), ..Default::default() },
+            );
+            self.d.crown_observed_merge(self.worker);
+            assert!(!self.d.crown_watched.contains(&self.worker));
+        }
+
+        fn queue(&mut self, sid: uuid::Uuid, held: bool) -> mesimon_core::command::AgentAskedView {
+            let cmd = Command::AgentAskTicket {
+                key: "T-2".into(),
+                text: "private unsent words".into(),
+                seen: Some(self.d.seen_token(self.worker)),
+                plan: false,
+                deliver: Deliver::Idle,
+                expect_secs: None,
+            };
+            let reply = self.d.handle_agent(sid, cmd);
+            let Response::AgentAsked { held_for_person, asked: Some(ask), .. } = reply else {
+                panic!("{reply:?}")
+            };
+            assert_eq!(held_for_person, held);
+            assert_eq!(ask.status, "queued");
+            ask
+        }
+
+        fn read_ask(&mut self, sid: uuid::Uuid) -> mesimon_core::command::AgentAskedView {
+            let reply = self.d.handle_agent(
+                sid,
+                Command::AgentReadTicket { key: "T-2".into(), plan: false, full: false },
+            );
+            let Response::AgentTicket { ticket } = reply else { panic!("{reply:?}") };
+            ticket.asked.expect("the crown must still see its ask")
+        }
+
+        fn restart(&self) -> Bed {
+            let saved = serde_json::to_string(&self.d.ledger()).unwrap();
+            assert!(!saved.contains("private unsent words"));
+            let mut next = bed("restored");
+            next.d.board.sessions = self.d.board.sessions.clone();
+            next.d.restore_crown(serde_json::from_str(&saved).unwrap());
+            next
+        }
+
+        fn check_restart(&self, sid: uuid::Uuid, id: &str) {
+            let mut next = self.restart();
+            let dropped = next.read_ask(sid);
+            assert_eq!(dropped.ask, id);
+            assert_eq!((dropped.status.as_str(), dropped.by.as_str()), ("dropped", "board"));
+            assert_eq!(dropped.why, "the board restarted before sending the words");
+            assert!(next.d.queued.is_empty());
+            let text = next.d.crown_wake_text();
+            assert!(text.contains(&format!("ask {id}: dropped — {}", dropped.why)), "{text}");
+            assert!(mesimon_core::crownact::parse_wake(&text, Some("T-1")).is_some());
+            next.d.crown_wakes.clear();
+            let mut again = next.restart();
+            assert!(again.d.crown_wakes.is_empty());
+            assert_eq!(again.read_ask(sid).ask, id);
+        }
+    }
+
+    #[test]
+    fn restart_after_merge_ask_and_rewatch() {
+        let (mut b, sid) = personal_worker();
+        b.watch(sid);
+        b.merge();
+        b.d.await_notice_turn(b.worker);
+        let receipt = b.queue(sid, true);
+        b.watch(sid);
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        assert!(b.d.hear_stepped());
+        b.d.drain_queue();
+        let held = b.read_ask(sid);
+        assert_eq!(held.ask, receipt.ask);
+        assert_eq!(held.status, "queued");
+        assert!(receipt.why.contains("watch_ticket"), "{receipt:?}");
+        assert!(held.why.contains("^y"), "{held:?}");
+        b.check_restart(sid, &receipt.ask);
+    }
+
+    #[test]
+    fn watched_first_ask_can_be_dispatched_and_taken_once() {
+        let (mut b, sid) = personal_worker();
+        b.watch(sid);
+        let ask = b.queue(sid, false);
+        let entry = b.d.queued.remove(0);
+        assert!(entry.sends && !entry.held_for_person());
+        b.d.crown_ask_sent(b.worker, b.seat, false, Some(entry.text));
+        let id = b.d.crown_ask_sent_id(b.worker).unwrap();
+        assert_eq!(id.to_string(), ask.ask);
+        assert!(b.d.crown_ask_handed(b.worker, id));
+        let turn = b.d.turn_asks.remove(&b.worker);
+        b.d.crown_ask_turn_ended(b.worker, turn);
+        assert_eq!(b.read_ask(sid).status, "taken");
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1);
+        assert!(b.restart().d.crown_wakes.is_empty());
+    }
+
+    #[test]
+    fn restart_while_watched_ask_waits_for_idle() {
+        let (mut b, sid) = personal_worker();
+        b.watch(sid);
+        let ask = b.queue(sid, false);
+        assert!(ask.why.is_empty());
+        b.check_restart(sid, &ask.ask);
+    }
+
+    #[test]
+    fn live_hold_reason_follows_merge_or_question() {
+        for question in [false, true] {
+            let (mut b, sid) = personal_worker();
+            b.watch(sid);
+            let ask = b.queue(sid, false);
+            if question {
+                b.d.hold_queued_on_question(b.seat);
+            } else {
+                b.merge();
+            }
+            let held = b.read_ask(sid);
+            assert_eq!(held.ask, ask.ask);
+            assert!(
+                held.why.contains(if question { "question" } else { "watch_ticket" }),
+                "{held:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn held_pane_ask_is_dropped_when_the_worker_parks_or_exits() {
+        for state in [SessionState::Sleeping, SessionState::Exited { reason: ExitReason::Crashed }]
+        {
+            let (mut b, sid) = personal_worker();
+            let ask = b.queue(sid, true);
+            b.d.board.sessions[0].state = state;
+            assert!(b.d.sweep_queue());
+            let dropped = b.read_ask(sid);
+            assert_eq!(dropped.ask, ask.ask);
+            assert_eq!(dropped.status, "dropped");
+            assert!(!dropped.why.is_empty());
+            assert!(b.restart().d.crown_wakes.is_empty());
+        }
+    }
+
     #[test]
     fn crown_board_seat_facts_on_120_tickets() {
         let mut b = bed("board-bytes");
@@ -2840,11 +3051,12 @@ pub(in crate::server) mod ledger_tests {
         assert!(b.d.crown_watched.contains(&b.worker), "nothing merged since");
     }
 
-    /// A settled record is not kept; a queued one is the queue's.
     #[test]
-    fn only_an_ask_out_is_kept() {
+    fn queued_identity_and_dispatched_receipts_survive_but_taken_and_unknown_expire() {
         let mut a = CrownAsk::queued(ulid::Ulid::new(), 7);
-        assert_eq!(KeptAsk::of(&a), None);
+        let queued = KeptAsk::of(&a).unwrap();
+        assert_eq!(queued.queued, Some(true));
+        assert!(matches!(queued.record().stage, Stage::Dropped { by: "board", .. }));
         a.stage = Stage::Handed;
         a.frame = Some("F1".into());
         a.submit = true;
@@ -2954,7 +3166,9 @@ pub(in crate::server) mod ledger_tests {
             (v.ask.as_str(), v.status.as_str(), v.why.as_str()),
             (held.to_string().as_str(), "queued", REQUEUED_WHY)
         );
-        assert_eq!(KeptAsk::of(a), None, "a queued ask is the queue's, not the ledger's");
+        let kept = KeptAsk::of(a).unwrap();
+        assert_eq!(kept.id, held);
+        assert_eq!(kept.text, None, "the requeued words stay off disk");
         // Sent again by the queue, into the seat, then removed a second time.
         {
             let a = b.d.crown_asks.get_mut(&b.worker).unwrap().last_mut().unwrap();

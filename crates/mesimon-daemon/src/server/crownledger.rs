@@ -122,7 +122,8 @@ pub(super) struct Ledger {
     /// re-owe on a later refusal or a pane gone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     taken: Vec<Entering>,
-    /// `Daemon::crown_asks` (T-974): the crown's asks still out, `sent` or
+    /// Unsent identities record a restart drop without replay (T-2004).
+    /// Dispatched asks (T-974) remain `sent` or
     /// `handed`, each with the seat, pane and frame its receipts are fenced
     /// by, so a restart keeps their word and the turn's end still settles
     /// them. Same schema, no bump: a build that drops the field reads an
@@ -394,7 +395,10 @@ impl Daemon {
             .turns_open
             .iter()
             .chain(self.turn_asks.keys())
-            .chain(out_asks.keys())
+            // A queued or dropped identity alone has no turn to probe.
+            .chain(out_asks.iter().filter_map(|(worker, asks)| {
+                asks.iter().any(|a| a.unsent().is_none()).then_some(worker)
+            }))
             .copied()
             .collect();
         for worker in open.into_iter().filter(|w| *w != crown) {
@@ -652,6 +656,7 @@ mod tests {
         ledger.out_asks.insert(
             w,
             vec![KeptAsk {
+                queued: None,
                 id: ulid::Ulid::from_parts(1, 12),
                 crown: ulid::Ulid::from_parts(1, 1),
                 session: Some(uuid::Uuid::from_u128(5)),

@@ -4088,6 +4088,9 @@ fn crown_archive_off(key: &str, restore: bool) -> String {
     }
 }
 
+const QUESTION_HOLD: &str =
+    "its agent stopped on a question. A person answers it, then sends the words (^y on its card)";
+
 /// The crown's watch while the row is off (T-712): the row, and the road
 /// that stays — a person's own word when the ticket is done.
 fn crown_watch_off(key: &str) -> String {
@@ -12301,13 +12304,8 @@ impl Daemon {
                     // answer, which may change them.
                     held_for_person = q.held_for_person();
                 }
-                let held_because = held_because.or_else(|| {
-                    held_for_person.then(|| {
-                        "its agent stopped on a question; a person answers it, then sends the \
-                         words (^y on its card)"
-                            .to_string()
-                    })
-                });
+                let held_because =
+                    held_because.or_else(|| held_for_person.then(|| QUESTION_HOLD.to_string()));
                 let road = match (held_for_person, deliver) {
                     (true, _) => AskRoad::HeldForPerson,
                     (false, _) if self.recutting(target) => AskRoad::Queued,
@@ -13201,8 +13199,8 @@ impl Daemon {
             && !self.crown_watched.contains(&target)
         {
             return Some(
-                "a person started this agent, and a person sends it words (^y on its card) \
-                 unless the crown watches its ticket (watch_ticket)"
+                "a person started this agent. These words wait for a person's send (^y on its card) \
+                 even after watch_ticket. A new ask_agent after watching replaces these words and goes to the agent"
                     .into(),
             );
         }

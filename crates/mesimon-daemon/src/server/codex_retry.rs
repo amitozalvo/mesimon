@@ -715,7 +715,16 @@ mod tests {
             }
             b.d.restore_crown_asks(kept);
             match phase {
-                "waiting" => assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "dropped"),
+                "waiting" => {
+                    assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "dropped");
+                    let text = b.d.crown_wake_text();
+                    assert!(
+                        text.contains(&format!(
+                            "ask {ask}: dropped — the board restarted before sending the words"
+                        )),
+                        "{text}"
+                    );
+                }
                 "started" | "accepted" => {
                     let id = delivery.unwrap();
                     assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
@@ -739,7 +748,7 @@ mod tests {
             assert_eq!(restored.in_flight, usize::from(matches!(phase, "started" | "accepted")));
             if !matches!(phase, "started" | "accepted") {
                 let before = b.d.crown_asked_view(b.worker).unwrap();
-                let wakes = b.d.crown_wakes.len();
+                b.d.crown_wakes.clear();
                 let kept = b.d.kept_crown_asks();
                 b.d.crown_asks.clear();
                 b.d.restore_crown_asks(kept);
@@ -748,7 +757,7 @@ mod tests {
                     (before.ask, before.status, before.why),
                     (after.ask, after.status, after.why)
                 );
-                assert_eq!(b.d.crown_wakes.len(), wakes);
+                assert!(b.d.crown_wakes.is_empty());
             }
             assert!(!b.d.drain_queue() && !mailbox(&b).exists());
             assert!(b.d.board.sessions[0].unsent.is_none());

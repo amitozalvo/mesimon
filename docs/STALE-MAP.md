@@ -67528,3 +67528,33 @@ first run. Web only: no cargo, no post-merge suite, no rig run.
 - **Checks.** `node --test state.test.js assets.test.js` 487. `ux.test.js` flows activity,
   send-once, terminal and hand-keys on Chromium and WebKit at phone, tablet and desktop: 20/20,
   first run, no reruns.
+
+## A held crown ask across a merge, a new watch and a restart (T-2004, 2026-12-21)
+
+The crown's T-1996 receipt at 02:53:51 IST said `held_for_person` and
+suggested the watch would free the words. The watch at 02:54:01 granted
+future sends. It left the original entry waiting for the person's send
+or a replacement. The 02:54:15 finish belonged to the merge notice
+(T-1203). Its separate wake can run with that entry still held. Neither
+the watch nor the notice consumed it. The worker's session had no send
+for that ask.
+
+The paired-device restart at 10:15:19 explains the later empty read.
+T-550 keeps queued crown words out of the saved queue and the old crown
+ledger omitted the queued identity too. At 81e4b398 the regression read
+an empty reason across the watch and lost even an ordinary sending ask
+waiting for idle across a serialized restart.
+
+The receipt now says which words a watch allows. `asked.why` follows the
+live hold, including a question or a watch ending at the crown's own
+merge. The queue still requires the person's send or a replacement.
+A parked or exited pane loses its waiting entry with a board drop, as
+before. A restart keeps only metadata for unsent asks. It reports each
+new loss once through the existing unconfirmed wake, including a Codex
+retry. The bracket and feed say `dropped` for a known loss and `unknown`
+for an uncertain dispatch. A second restart keeps the drop without
+another wake. Earlier ledgers cannot recover an identity they omitted.
+
+Blind W5 on Claude Opus 5.5 received the hold, watched, and replaced the
+ask. The worker received exactly one follow-up. The notice and forge
+news rules and the number of crown senders are unchanged.

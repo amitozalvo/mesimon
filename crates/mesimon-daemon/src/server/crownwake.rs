@@ -522,7 +522,7 @@ pub(super) struct CrownWake {
     /// Said on an answer alone (`with 1 background task still running`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tasks: Option<usize>,
-    /// A crown ask that went `unknown` with no turn to come (T-1609), as
+    /// A crown ask lost or dropped on restart (T-1609, T-2004), as
     /// the board settled it: said in the line's brackets on any cause, so
     /// stronger news folded over it still names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,8 +534,20 @@ pub(super) struct CrownWake {
 /// bracket can carry (`lost_why`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct LostAsk {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
     pub(super) ask: ulid::Ulid,
     pub(super) why: String,
+}
+
+impl LostAsk {
+    fn word(&self) -> &'static str {
+        if self.dropped {
+            "dropped"
+        } else {
+            "unknown"
+        }
+    }
 }
 
 /// The cap on a lost ask's reason in the line.
@@ -1357,7 +1369,10 @@ impl CrownWake {
         if let Some(lost) = &self.unconfirmed {
             let at = usize::from(failed.is_some())
                 + usize::from(self.cause == WakeCause::Exited && self.exited.is_some());
-            out.insert(at.min(out.len()), format!("ask {}: unknown — {}", lost.ask, lost.why));
+            out.insert(
+                at.min(out.len()),
+                format!("ask {}: {} — {}", lost.ask, lost.word(), lost.why),
+            );
         }
         if self.late {
             out.push("after a restart".to_string());
@@ -3658,7 +3673,7 @@ impl Daemon {
         let named = ask.filter(|_| cause == WakeCause::Answered);
         let mut named = named.map(|a| format!("{} {}", a.ask, a.said.word()));
         if let Some(lost) = lost {
-            named = named.or_else(|| Some(format!("{} unknown", lost.ask)));
+            named = named.or_else(|| Some(format!("{} {}", lost.ask, lost.word())));
             if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
                 w.unconfirmed = Some(lost);
             }
@@ -3803,7 +3818,7 @@ impl Daemon {
         self.broadcast();
     }
 
-    /// A crown ask on `worker` went `unknown` with no turn to come (T-1609):
+    /// A lost ask has no turn to come (T-1609, T-2004):
     /// the crown that sent it, if it is the crown worn now, is owed a wake
     /// with it, and the answer is whether one was entered. The caller drains,
     /// once for a tick's several. Before this, the crown read it only by
@@ -3819,7 +3834,10 @@ impl Daemon {
         if crown != sent_by || !self.crown_claims(worker, crown, WakeCause::Unconfirmed) {
             return false;
         }
-        let lost = LostAsk { ask, why: lost_why(why) };
+        let dropped = self
+            .crown_ask(worker, ask)
+            .is_some_and(|a| matches!(a.stage, crownask::Stage::Dropped { .. }));
+        let lost = LostAsk { dropped, ask, why: lost_why(why) };
         let owed = Owed::default();
         self.enter_wake_lost(crown, worker, WakeCause::Unconfirmed, None, None, owed, Some(lost));
         true
@@ -9758,6 +9776,7 @@ pub(in crate::server) mod tests {
                     );
                     // A hostile reason: the bracket's separator and bounds.
                     w.unconfirmed = Some(LostAsk {
+                        dropped: false,
                         ask: ulid::Ulid(77),
                         why: lost_why("the dispatch failed: no pane, (gone) ok"),
                     });

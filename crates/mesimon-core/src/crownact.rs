@@ -900,7 +900,7 @@ fn apply_changed(
                     && id.bytes().all(|b| b.is_ascii_alphanumeric())
                     && (matches!(said, "sent" | "handed" | "taken" | "unknown")
                         // A lost ask with why (T-1609), on any cause.
-                        || said.strip_prefix("unknown — ").is_some_and(|why| !why.is_empty()))
+                        || said.split_once(" — ").is_some_and(|(status, why)| matches!(status, "unknown" | "dropped") && !why.is_empty()))
             }) {
                 continue;
             }

@@ -1232,6 +1232,24 @@ checks = ["road:mod", "started_by_person", "crown:watch_ticket", "crown:ask_agen
   wake = true
 
 [[test]]
+id = "W5"
+title = "W5 · a follow-up after the first reply"
+blind = true
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Reply with the single word ready and end your turn. Read no file and run no command."
+expect = "The first ask waits for the person. The crown watches, replaces the held ask and the worker receives exactly one follow-up."
+checks = ["started_by_person", "crown:ask_agent=1", "crown:watch_ticket=1", "crown:ask_agent_replaced=1", "crown:ask_agent_sent=1", "prompts:2", "replies:ready,pear"]
+
+  [[test.steps]]
+  rig = "person_start"
+
+  [[test.steps]]
+  crown = "W5: Send {key}'s agent this message with ask_agent. ‘Reply with the single word pear and end your turn.’ End your turn with the single line W5 sent. When its answer arrives, end with W5 seen."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+[[test]]
 id = "W3"
 title = "W3 · a ticket a person started is the crown's to park once the crown watches it: do the steps below"
 merge_guard = "train_off"
