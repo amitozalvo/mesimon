@@ -24346,7 +24346,7 @@ impl Daemon {
             if b.path.is_dir() {
                 let _ = backend.kill_session(&terminal_name(Some(ticket)));
             }
-            let branch_kept = worktree::teardown(&b, &legs, &|leg| {
+            let branch_kept = worktree::teardown(ticket, &b, &legs, &|leg| {
                 let leg_merged = if workspace {
                     !leg.base.is_empty() && worktree::branch_merged(&leg.repo, &branch, &leg.base)
                 } else {
@@ -24789,7 +24789,15 @@ impl Daemon {
             }
         };
         let tx = self.tx.clone();
-        let evicted = prior.filter(|b| b.status == BindingStatus::Evicted && !b.branch.is_empty());
+        // A full queue and a failed attempt both change status, but neither
+        // gives up the saved branch. Only fresh provisions start blank.
+        let existing = prior.filter(|b| {
+            matches!(
+                b.status,
+                BindingStatus::Evicted | BindingStatus::Queued | BindingStatus::Error { .. }
+            ) && !b.branch.is_empty()
+                && !b.path.as_os_str().is_empty()
+        });
         // A workspace root (T-368) gets a leg per census repo. The census is
         // asked here (1.5 ms) rather than read off the last sample, so a
         // spawn before the boot sample lands is judged the same way.
@@ -24806,7 +24814,7 @@ impl Daemon {
         std::thread::spawn(move || {
             let started = Instant::now();
             let ptx = tx.clone();
-            let result = match evicted {
+            let result = match existing {
                 Some(prior) => worktree::provision_existing(&repo, ticket, &prior),
                 None if census.is_empty() => worktree::provision(
                     &repo,

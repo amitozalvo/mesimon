@@ -184,6 +184,216 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testrepo;
+
+    // Seed the branch-only binding directly until the durable command is wired.
+    fn branch_only_copy(d: &mut Daemon, workspace: bool) -> (ulid::Ulid, ulid::Ulid) {
+        d.wt_inflight = true; // Keep unrelated flag samples out of the test channel.
+        let repo = d.paths.repo_root.clone();
+        testrepo::init(&repo, ".gitignore", "api/\n.mesimon/\n");
+        let root = worktree::ensure_root(&d.paths).unwrap();
+        let Response::Created { id } = d.create_ticket(
+            &Principal::Local,
+            "TODO".into(),
+            "Source".into(),
+            Some(WorkspaceStrategy::Worktree),
+            None,
+        ) else {
+            panic!("source")
+        };
+        let ticket = d.board.ticket(id).unwrap().clone();
+        let binding = if workspace {
+            testrepo::init(&repo.join("api"), "file", "A");
+            worktree::provision_workspace(
+                &repo,
+                &root,
+                &["api".into()],
+                true,
+                id,
+                &ticket.short_key,
+                &ticket.title,
+                false,
+                None,
+                &mut |_, _| {},
+            )
+        } else {
+            worktree::provision(&repo, &root, id, &ticket.short_key, &ticket.title, false, None)
+        }
+        .unwrap();
+        let leg = binding.legs(&repo, "main").pop().unwrap();
+        testrepo::commit(&leg.path, "file", "B", "work");
+        d.worktrees.insert(id, binding);
+        let Response::Created { id: copy } = d.duplicate_ticket(&Principal::Local, id) else {
+            panic!("copy")
+        };
+        let t = d.board.ticket(copy).unwrap();
+        let saved = d
+            .duplicate_source(&ticket)
+            .unwrap()
+            .capture(&repo, &root, &t.short_key, &t.title)
+            .unwrap();
+        worktree::duplicate::create_refs(&repo, &saved).unwrap();
+        d.worktrees.insert(copy, saved);
+        (id, copy)
+    }
+
+    fn finish_provision(d: &mut Daemon, rx: &std::sync::mpsc::Receiver<Msg>, id: ulid::Ulid) {
+        loop {
+            if let Msg::Provisioned(ticket, result, took, inits) =
+                rx.recv_timeout(Duration::from_secs(10)).unwrap()
+            {
+                assert_eq!(ticket, id);
+                d.on_provisioned(ticket, result, took, inits);
+                return;
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_first_start_replays_saved_legs_after_waiting_for_a_slot() {
+        for workspace in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+            let (_, copy) = branch_only_copy(&mut d, workspace);
+            let saved = d.worktrees[&copy].clone();
+            let blockers = [ulid::Ulid::new(), ulid::Ulid::new()];
+            for id in blockers {
+                d.worktrees.insert(
+                    id,
+                    Binding::new(
+                        Default::default(),
+                        String::new(),
+                        String::new(),
+                        String::new(),
+                        BindingStatus::Provisioning,
+                    ),
+                );
+            }
+            assert_eq!(d.resolve_spawn_cwd(copy).unwrap(), None);
+            assert_eq!(
+                worktree::load_bindings(&d.paths).unwrap()[&copy].status,
+                BindingStatus::Queued
+            );
+            assert!(!saved.path.exists());
+            d.on_provisioned(
+                blockers[0],
+                Err(("add".into(), "busy".into())),
+                Duration::ZERO,
+                vec![],
+            );
+            finish_provision(&mut d, &rx, copy);
+            let attached = &d.worktrees[&copy];
+            assert_eq!(attached.status, BindingStatus::Attached);
+            assert_eq!(attached.branch, saved.branch);
+            assert!(worktree::verify_on_disk(copy, attached, &d.paths.repo_root));
+            let legs = saved.legs(&d.paths.repo_root, "main");
+            assert_eq!(legs.len(), if workspace { 2 } else { 1 });
+            assert!(legs.iter().any(|leg| leg.branch_oid != leg.base_oid));
+            for leg in legs {
+                assert_eq!(
+                    testrepo::read(&leg.path, &["rev-parse", "HEAD"]).trim(),
+                    leg.branch_oid
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn duplicate_first_start_retries_a_real_provision_error_on_the_same_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+        let (_, copy) = branch_only_copy(&mut d, false);
+        let saved = d.worktrees[&copy].clone();
+        std::fs::create_dir(&saved.path).unwrap();
+        assert_eq!(d.resolve_spawn_cwd(copy).unwrap(), None);
+        finish_provision(&mut d, &rx, copy);
+        assert!(matches!(d.worktrees[&copy].status, BindingStatus::Error { .. }));
+        std::fs::remove_dir(&saved.path).unwrap();
+        d.board.ticket_mut(copy).unwrap().title = "Renamed".into();
+        assert_eq!(d.resolve_spawn_cwd(copy).unwrap(), None);
+        finish_provision(&mut d, &rx, copy);
+        let b = &d.worktrees[&copy];
+        assert_eq!(b.status, BindingStatus::Attached);
+        assert_eq!(b.branch, saved.branch);
+        assert_eq!(testrepo::read(&b.path, &["rev-parse", "HEAD"]).trim(), saved.branch_oid);
+    }
+
+    #[test]
+    fn duplicate_unstarted_archive_and_discard_only_reclaim_the_copy() {
+        for landed in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+            let (source, copy) = branch_only_copy(&mut d, true);
+            let repo = d.paths.repo_root.clone();
+            let original = d.worktrees[&source].clone();
+            let saved = d.worktrees[&copy].clone();
+            assert_eq!(saved.status, BindingStatus::Evicted);
+            assert!(!saved.path.exists() && saved.init.is_none() && !saved.locked);
+            assert!(!d.wt_init.contains(&copy));
+            assert!(!d.board.sessions.iter().any(|s| s.ticket == copy));
+            assert!(!d.train_flags()[&copy].attached);
+            d.board.ticket_mut(copy).unwrap().column = "DONE".into();
+            d.seed_column_evictions();
+            assert!(!d.column_evictions.contains_key(&copy));
+
+            if landed {
+                testrepo::run(&repo.join("api"), &["merge", "--ff-only", &saved.branch]);
+                // A reserved name alone does not give archive ownership of
+                // a directory that appeared after capture.
+                std::fs::create_dir(&saved.path).unwrap();
+                std::fs::write(saved.path.join("unrelated"), "keep").unwrap();
+            }
+            let check = |d: &mut Daemon| {
+                d.process_teardowns();
+                loop {
+                    if let Msg::TeardownChecked(job, query, reads) =
+                        rx.recv_timeout(Duration::from_secs(10)).unwrap()
+                    {
+                        assert_eq!(job.ticket, copy);
+                        d.teardown_checked(job, query, reads);
+                        return;
+                    }
+                }
+            };
+            assert!(matches!(d.archive_ticket(copy, &Principal::Local), Response::Ok));
+            check(&mut d);
+            if !landed {
+                assert!(!d.tearing_down.contains(&copy));
+                d.reclaim_archived();
+                assert!(d.pending_teardown.is_empty());
+                for leg in saved.legs(&repo, "") {
+                    assert_eq!(worktree::branch_tip(&leg.repo, &saved.branch), leg.branch_oid);
+                }
+                assert!(matches!(d.delete_ticket(copy, false), Response::Err { .. }));
+                assert!(matches!(d.delete_ticket(copy, true), Response::Ok));
+                d.grace.get_mut(&copy).unwrap().expires = Instant::now();
+                d.expire_grace();
+                check(&mut d);
+            }
+            loop {
+                if let Msg::TornDown { ticket, archived, branch_kept, took } =
+                    rx.recv_timeout(Duration::from_secs(10)).unwrap()
+                {
+                    assert_eq!(ticket, copy);
+                    assert_eq!(archived, landed);
+                    assert!(!branch_kept);
+                    d.on_torn_down(ticket, archived, branch_kept, took);
+                    break;
+                }
+            }
+            assert!(!d.worktrees.contains_key(&copy));
+            if landed {
+                assert_eq!(std::fs::read_to_string(saved.path.join("unrelated")).unwrap(), "keep");
+            } else {
+                assert!(!saved.path.exists());
+            }
+            assert!(worktree::verify_on_disk(source, &d.worktrees[&source], &repo));
+            for leg in saved.legs(&repo, "") {
+                assert!(worktree::branch_tip(&leg.repo, &saved.branch).is_empty());
+                assert_eq!(worktree::branch_tip(&leg.repo, &original.branch), leg.branch_oid);
+            }
+        }
+    }
 
     #[test]
     fn duplicate_worktree_admission_needs_a_stable_managed_tree_and_permanent_key() {

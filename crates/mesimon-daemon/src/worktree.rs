@@ -813,13 +813,27 @@ fn add_leg(
     let wt_s = wt.to_string_lossy().into_owned();
     match start {
         Some(oid) => git(repo, &["worktree", "add", "--quiet", &wt_s, "-b", branch, oid]),
-        None => git(repo, &["worktree", "add", "--quiet", &wt_s, branch]),
+        None => git(repo, &["--git-dir=.git", "worktree", "add", "--quiet", &wt_s, branch]),
     }
     .map_err(|e| ("add".into(), e.to_string()))?;
 
+    let result = mark_and_include(repo, wt, ticket_id);
+    if start.is_none() && result.is_err() {
+        // The add succeeded in this attempt. Undo only that checkout so
+        // the saved branch can be retried, even if writing its marker failed.
+        let _ = remove(repo, wt);
+    }
+    result
+}
+
+fn mark_and_include(
+    repo: &Path,
+    wt: &Path,
+    ticket_id: ulid::Ulid,
+) -> std::result::Result<(), (String, String)> {
     // Stage 1b — ownership marker inside the admin dir (survives clean -xfd,
     // dies with worktree remove/prune, needs no shared-config write).
-    let marker = git_read(wt, &["rev-parse", "--git-path", "mesimon-ticket"])
+    let marker = git_read(wt, &["--git-dir=.git", "rev-parse", "--git-path", "mesimon-ticket"])
         .map_err(|e| ("mark".into(), e.to_string()))?;
     let marker_path = {
         let p = PathBuf::from(marker.trim());
@@ -849,6 +863,18 @@ fn checked_out(repo: &Path) -> std::result::Result<(String, String), String> {
         .map(|s| s.trim().to_string())
         .map_err(|_| format!("has {}", no_commits_yet(&name)))?;
     Ok((name, oid))
+}
+
+/// A folder workspace has no root checkout to supply its instructions.
+/// A partial replay may already have a locally edited copy.
+fn prepare_folder(root: &Path, dir: &Path) -> std::result::Result<(), (String, String)> {
+    std::fs::create_dir_all(dir).map_err(|e| ("add".into(), e.to_string()))?;
+    let claude = root.join("CLAUDE.md");
+    let dest = dir.join("CLAUDE.md");
+    if claude.is_file() && !dest.exists() && !dest.is_symlink() {
+        let _ = std::fs::copy(claude, dest);
+    }
+    Ok(())
 }
 
 /// Provision a WORKSPACE worktree (T-368): the container under
@@ -936,13 +962,7 @@ pub fn provision_workspace(
 
     // The container.
     if !is_meta {
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return Err(("add".into(), e.to_string()));
-        }
-        let claude = root.join("CLAUDE.md");
-        if claude.is_file() {
-            let _ = std::fs::copy(&claude, dir.join("CLAUDE.md"));
-        }
+        prepare_folder(root, &dir)?;
     }
 
     let mut repos = Vec::with_capacity(plan.len());
@@ -1001,12 +1021,10 @@ pub fn marker_ticket(dir: &Path) -> Option<ulid::Ulid> {
 /// `Provisioning` are thread-backed states; loaded from disk they have no
 /// thread behind them, and `resolve_spawn_cwd` would park every future spawn
 /// behind them forever ("session starts when ready" that never comes).
-/// Resolve each from what actually landed on disk:
-/// dir + our marker → `Attached`; dir without marker → fail closed (D26);
-/// branch only → `Evicted` (`provision_existing` replays); nothing → drop the
-/// binding, the next spawn provisions fresh. A fresh provision's binding is
-/// blank until it reports, so a tree it cut reads as nothing here; `provision`
-/// adopts it by its marker (T-793). Returns whether anything changed.
+/// A fresh provision persists a blank placeholder. Drop it and let the
+/// next provision adopt its marked tree (T-793). A replay already has its
+/// branches, including any untouched workspace legs. Keep every cut and
+/// leave completed legs in place for the next start to finish the set.
 pub fn reconcile_interrupted(repo: &Path, bindings: &mut Bindings) -> bool {
     let mut changed = false;
     bindings.retain(|ticket, b| {
@@ -1014,159 +1032,107 @@ pub fn reconcile_interrupted(repo: &Path, bindings: &mut Bindings) -> bool {
             return true;
         }
         changed = true;
-        if b.is_workspace() {
-            // A workspace binding (T-368): whole, or not at all. Every leg on
-            // disk with our marker → `Attached`. Anything partial is taken
-            // down — the legs that landed are removed, and a leg's branch
-            // goes only where it never left its base (an interrupted replay
-            // of an evicted binding has branches carrying work). A surviving
-            // branch keeps the binding as `Evicted`; none drops it.
-            if verify_on_disk(*ticket, b, repo) {
-                b.status = BindingStatus::Attached;
-                return true;
-            }
-            let legs = b.legs(repo, "");
-            for leg in legs.iter().rev() {
-                if leg.path.is_dir() {
-                    let _ = remove(&leg.repo, &leg.path);
-                }
-                let tip = branch_tip(&leg.repo, &b.branch);
-                if !tip.is_empty() && !leg.touched(&tip) {
-                    let _ = delete_branch(&leg.repo, &b.branch, true);
-                }
-            }
-            if !b.has_root_leg() {
-                std::fs::remove_dir_all(&b.path).ok();
-            }
-            let kept = legs.iter().any(|leg| !branch_tip(&leg.repo, &b.branch).is_empty());
-            if kept {
-                b.status = BindingStatus::Evicted;
-                b.locked = false;
-            }
-            return kept;
+        if b.branch.is_empty() && b.path.as_os_str().is_empty() {
+            return false;
         }
-        if b.path.is_dir() {
-            if marker_ticket(&b.path) == Some(*ticket) {
-                b.status = BindingStatus::Attached;
-            } else {
+        let mut whole = true;
+        for leg in b.legs(repo, "") {
+            if !leg.path.exists() {
+                whole = false;
+            } else if !owns_checkout(&leg, *ticket, &b.branch) {
                 b.status = BindingStatus::Error {
                     stage: "reconcile".into(),
                     message: format!(
                         "interrupted provision left {} — remove it, then retry",
-                        b.path.display()
+                        leg.path.display()
                     ),
                 };
+                return true;
             }
-            return true;
         }
-        let branch_exists = !b.branch.is_empty()
-            && git_read(
-                repo,
-                &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", b.branch)],
-            )
-            .is_ok();
-        if branch_exists {
-            b.status = BindingStatus::Evicted;
-            true
-        } else {
-            false
-        }
+        b.status = if whole { BindingStatus::Attached } else { BindingStatus::Evicted };
+        b.locked = false;
+        true
     });
     changed
 }
 
-/// Recreate an evicted worktree: the branch already exists, so `add` without
-/// `-b`, then re-mark and re-include. Commits made on the branch survive
-/// eviction — this restores the working directory only.
-pub fn provision_existing(
-    repo: &Path,
-    ticket_id: ulid::Ulid,
-    prior: &Binding,
-) -> std::result::Result<Binding, (String, String)> {
-    if prior.is_workspace() {
-        return provision_existing_workspace(repo, ticket_id, prior);
-    }
-    let branch_ref = format!("refs/heads/{}", prior.branch);
-    if git_read(repo, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_err() {
-        return Err(("precheck".into(), format!("branch {} no longer exists", prior.branch)));
-    }
-    if prior.path.exists() {
-        return Err(("precheck".into(), format!("{} already exists", prior.path.display())));
-    }
-    let dir_s = prior.path.to_string_lossy().into_owned();
-    git(repo, &["worktree", "add", "--quiet", &dir_s, &prior.branch])
-        .map_err(|e| ("add".into(), e.to_string()))?;
-    let marker = git_read(&prior.path, &["rev-parse", "--git-path", "mesimon-ticket"])
-        .map_err(|e| ("mark".into(), e.to_string()))?;
-    let mp = PathBuf::from(marker.trim());
-    let mp = if mp.is_absolute() { mp } else { prior.path.join(mp) };
-    std::fs::write(mp, format!("{ticket_id}\n{}\n1\n", repo.display()))
-        .map_err(|e| ("mark".into(), e.to_string()))?;
-    if let Err(e) = copy_worktreeinclude(repo, &prior.path) {
-        return Err(("include".into(), e.to_string()));
-    }
-    let branch_oid = git_read(repo, &["rev-parse", "--verify", "--quiet", &branch_ref])
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default();
-    let mut b = prior.clone();
-    b.path = b.path.canonicalize().unwrap_or(b.path);
-    b.branch_oid = branch_oid;
-    b.status = BindingStatus::Attached;
-    b.locked = false;
-    Ok(b)
+/// A marker alone cannot identify the leg. Siblings share the ticket and
+/// branch, and a checkout may have switched branches since the last attempt.
+fn owns_checkout(leg: &Leg, ticket: ulid::Ulid, branch: &str) -> bool {
+    let Ok(path) = leg.path.canonicalize() else { return false };
+    !leg.path.is_symlink()
+        && leg.path.join(".git").is_file()
+        && leg.repo.join(".git").exists()
+        && marker_ticket(&leg.path) == Some(ticket)
+        && list_worktrees(&leg.repo).is_ok_and(|rows| {
+            rows.iter().any(|row| {
+                !row.prunable
+                    && row.branch.as_deref() == Some(branch)
+                    && row.path.canonicalize().is_ok_and(|p| p == path)
+            })
+        })
 }
 
-/// The evicted road for a workspace binding: every leg whose tree is gone
-/// is re-added on its existing branch; a leg still standing with our marker
-/// (a half-evicted container) is kept. Rollback removes only the legs THIS
-/// call added and never a branch — the branches carry the work eviction
-/// preserved.
-fn provision_existing_workspace(
+/// Recreate an evicted binding on its saved branches. A single repository
+/// is one root leg. Keep already restored checkouts and roll back only the
+/// ones added by this attempt. Never remove a branch during replay.
+pub fn provision_existing(
     repo_root: &Path,
     ticket_id: ulid::Ulid,
     prior: &Binding,
 ) -> std::result::Result<Binding, (String, String)> {
     let legs = prior.legs(repo_root, "");
+    if prior.path.is_symlink() {
+        return Err(("precheck".into(), format!("{} already exists", prior.path.display())));
+    }
     let branch_ref = format!("refs/heads/{}", prior.branch);
+    let mut missing = Vec::new();
     for leg in &legs {
-        if git_read(&leg.repo, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_err() {
-            return Err((
-                "precheck".into(),
-                format!("branch {} no longer exists in {}", prior.branch, leg_word(&leg.name)),
-            ));
+        if git_read(&leg.repo, &["--git-dir=.git", "rev-parse", "--verify", "--quiet", &branch_ref])
+            .is_err()
+        {
+            let mut message = format!("branch {} no longer exists", prior.branch);
+            if prior.is_workspace() {
+                message.push_str(&format!(" in {}", leg_word(&leg.name)));
+            }
+            return Err(("precheck".into(), message));
         }
-        if leg.path.exists() && marker_ticket(&leg.path) != Some(ticket_id) {
+        if !leg.path.exists() {
+            missing.push(leg);
+        } else if !owns_checkout(leg, ticket_id, &prior.branch) {
             return Err(("precheck".into(), format!("{} already exists", leg.path.display())));
         }
     }
     if !prior.has_root_leg() {
-        if let Err(e) = std::fs::create_dir_all(&prior.path) {
-            return Err(("add".into(), e.to_string()));
-        }
+        prepare_folder(repo_root, &prior.path)?;
     }
-    let mut added: Vec<&Leg> = Vec::new();
-    for leg in &legs {
-        if leg.path.is_dir() {
-            continue;
-        }
+    for (i, leg) in missing.iter().enumerate() {
         if let Err((stage, message)) = add_leg(&leg.repo, &leg.path, &prior.branch, None, ticket_id)
         {
-            for done in added.iter().rev() {
+            for done in missing[..i].iter().rev() {
                 let _ = remove(&done.repo, &done.path);
             }
-            return Err((stage, format!("{}: {message}", leg_word(&leg.name))));
+            return Err((
+                stage,
+                if prior.is_workspace() {
+                    format!("{}: {message}", leg_word(&leg.name))
+                } else {
+                    message
+                },
+            ));
         }
-        added.push(leg);
     }
     let mut b = prior.clone();
     b.path = b.path.canonicalize().unwrap_or(b.path);
-    for r in &mut b.repos {
-        let leg_repo =
-            if r.name.is_empty() { repo_root.to_path_buf() } else { repo_root.join(&r.name) };
-        r.branch_oid = branch_tip(&leg_repo, &prior.branch);
-    }
-    if let Some(root) = b.repos.iter().find(|r| r.name.is_empty()) {
-        b.branch_oid = root.branch_oid.clone();
+    for (index, leg) in legs.iter().enumerate() {
+        let tip = branch_tip(&leg.repo, &prior.branch);
+        if let Some(r) = b.repos.get_mut(index) {
+            r.branch_oid.clone_from(&tip);
+        }
+        if leg.name.is_empty() {
+            b.branch_oid = tip;
+        }
     }
     b.status = BindingStatus::Attached;
     b.locked = false;
@@ -2361,10 +2327,22 @@ pub fn delete_branch(repo: &Path, branch: &str, force: bool) -> Result<()> {
 /// and a folder container is a plain directory removed last. Returns
 /// whether any leg's branch survived. Callers kill the sessions first
 /// (step 0) and never call this while a live process has a leg as cwd.
-pub fn teardown(b: &Binding, legs: &[Leg], delete: &dyn Fn(&Leg) -> Option<bool>) -> bool {
+pub fn teardown(
+    ticket: ulid::Ulid,
+    b: &Binding,
+    legs: &[Leg],
+    delete: &dyn Fn(&Leg) -> Option<bool>,
+) -> bool {
+    // Before first start the binding reserves a path but owns only refs.
+    // An interrupted replay can also have some marked checkouts already.
+    // Check all of them before removing a parent that contains its children.
+    let attached = b.status == BindingStatus::Attached;
+    let remove_trees = attached
+        || (!b.path.is_symlink()
+            && legs.iter().all(|leg| !leg.path.exists() || owns_checkout(leg, ticket, &b.branch)));
     let mut kept = false;
     for leg in legs.iter().rev() {
-        if leg.path.is_dir() {
+        if remove_trees && leg.path.is_dir() {
             let _ = remove(&leg.repo, &leg.path);
         }
         if !b.branch.is_empty() {
@@ -2374,7 +2352,7 @@ pub fn teardown(b: &Binding, legs: &[Leg], delete: &dyn Fn(&Leg) -> Option<bool>
             kept |= !branch_tip(&leg.repo, &b.branch).is_empty();
         }
     }
-    if b.is_workspace() && !b.has_root_leg() && b.path.is_dir() {
+    if attached && !b.has_root_leg() && b.path.is_dir() {
         std::fs::remove_dir_all(&b.path).ok();
     }
     kept
@@ -4983,28 +4961,30 @@ mod tests {
         assert!(reconcile_interrupted(&root, &mut bindings));
         assert_eq!(bindings[&ulid::Ulid(1)].status, BindingStatus::Attached);
 
-        // `web`'s leg gone, no work anywhere → everything is taken down and
-        // the binding drops.
+        // Even a leg at its cut is part of a saved workspace. Losing one
+        // directory mid-replay must not cost any of the branches.
         remove(&root.join("web"), &b.path.join("web")).unwrap();
         bindings
             .insert(ulid::Ulid(1), Binding { status: BindingStatus::Provisioning, ..b.clone() });
         assert!(reconcile_interrupted(&root, &mut bindings));
-        assert!(!bindings.contains_key(&ulid::Ulid(1)));
-        assert!(!b.path.exists(), "the container went with the legs");
-        for leg in ["", "api", "web"] {
-            assert!(branch_tip(&root.join(leg), &b.branch).is_empty(), "{leg} branch deleted");
+        let prior = &bindings[&ulid::Ulid(1)];
+        assert_eq!(prior.status, BindingStatus::Evicted);
+        for leg in prior.legs(&root, "") {
+            assert_eq!(branch_tip(&leg.repo, &b.branch), leg.base_oid);
         }
+        let b = provision_existing(&root, ulid::Ulid(1), prior).unwrap();
+        assert!(verify_on_disk(ulid::Ulid(1), &b, &root));
 
-        // Provision again, commit on `api`'s leg, lose `web`'s tree: the
-        // legs go but `api`'s branch carries work and stays → Evicted.
-        let b = ws_provision(&root, true, &mut |_, _| {}).unwrap();
+        // A restart while still queued has no directories at all. The
+        // committed leg and its untouched siblings must all replay.
         testrepo::commit(&b.path.join("api"), "new.ts", "x\n", "work");
-        remove(&root.join("web"), &b.path.join("web")).unwrap();
+        assert!(teardown(ulid::Ulid(1), &b, &b.legs(&root, ""), &|_| None));
         bindings.insert(ulid::Ulid(1), Binding { status: BindingStatus::Queued, ..b.clone() });
         assert!(reconcile_interrupted(&root, &mut bindings));
         assert_eq!(bindings[&ulid::Ulid(1)].status, BindingStatus::Evicted);
-        assert!(!branch_tip(&root.join("api"), &b.branch).is_empty(), "api's work survives");
-        assert!(branch_tip(&root.join("web"), &b.branch).is_empty());
+        let again = provision_existing(&root, ulid::Ulid(1), &bindings[&ulid::Ulid(1)]).unwrap();
+        assert!(verify_on_disk(ulid::Ulid(1), &again, &root));
+        assert!(again.path.join("api/new.ts").is_file());
         std::fs::remove_dir_all(&root).ok();
     }
 
@@ -5013,7 +4993,7 @@ mod tests {
         let Some(root) = workspace_scratch("wsreplay") else { return };
         let b = ws_provision(&root, true, &mut |_, _| {}).unwrap();
         testrepo::commit(&b.path.join("api"), "new.ts", "x\n", "work");
-        let kept = teardown(&b, &b.legs(&root, ""), &|_| None);
+        let kept = teardown(ulid::Ulid(1), &b, &b.legs(&root, ""), &|_| None);
         assert!(kept, "no branch deleted");
         assert!(!b.path.exists());
         let again = provision_existing(&root, ulid::Ulid(1), &b).unwrap();
@@ -5036,7 +5016,7 @@ mod tests {
         let b = ws_provision(&root, true, &mut |_, _| {}).unwrap();
         testrepo::commit(&b.path.join("api"), "new.ts", "x\n", "work");
         ff_merge(&root.join("api"), &b.branch, "main").unwrap();
-        let kept = teardown(&b, &b.legs(&root, ""), &|leg| {
+        let kept = teardown(ulid::Ulid(1), &b, &b.legs(&root, ""), &|leg| {
             Some(!(leg.name == "api" || branch_tip(&leg.repo, "msmn/T-1-fix") == leg.base_oid))
         });
         assert!(!kept);
@@ -5052,7 +5032,7 @@ mod tests {
         // A folder container is a plain directory, removed last.
         std::fs::remove_dir_all(root.join(".git")).unwrap();
         let b = ws_provision(&root, false, &mut |_, _| {}).unwrap();
-        assert!(!teardown(&b, &b.legs(&root, ""), &|_| Some(true)));
+        assert!(!teardown(ulid::Ulid(1), &b, &b.legs(&root, ""), &|_| Some(true)));
         assert!(!b.path.exists());
         std::fs::remove_dir_all(&root).ok();
     }
@@ -5430,6 +5410,52 @@ mod eviction_tests {
     }
 
     #[test]
+    fn provision_existing_rolls_back_mark_and_include_and_reuses_only_its_own_tree() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let (_dir, repo, _, id, mut b, _) = evictable(".gitignore", ".env\n");
+        testrepo::commit(&b.path, "work", "B", "work");
+        let tip = branch_tip(&repo, &b.branch);
+        remove(&repo, &b.path).unwrap();
+        b.status = BindingStatus::Evicted;
+
+        // Leave a directory where the marker file should go, after add.
+        let hooks = repo.join("hooks");
+        fs::create_dir(&hooks).unwrap();
+        testrepo::run(&repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        let hook = hooks.join("post-checkout");
+        fs::write(&hook, "#!/bin/sh\nmkdir \"$(git rev-parse --git-path mesimon-ticket)\"\n")
+            .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let fails = |stage: &str| {
+            assert_eq!(provision_existing(&repo, id, &b).unwrap_err().0, stage);
+            assert!(!b.path.exists());
+            assert_eq!(branch_tip(&repo, &b.branch), tip);
+        };
+        fails("mark");
+        fs::remove_file(hook).unwrap();
+
+        fs::write(repo.join(".worktreeinclude"), ".env\n").unwrap();
+        symlink("absent", repo.join(".env")).unwrap();
+        fails("include");
+        fs::remove_file(repo.join(".env")).unwrap();
+        fs::write(repo.join(".env"), "local").unwrap();
+        let restored = provision_existing(&repo, id, &b).unwrap();
+        assert_eq!(fs::read_to_string(restored.path.join(".env")).unwrap(), "local");
+        assert_eq!(restored.branch_oid, tip);
+        assert_eq!(restored.base_oid, b.base_oid);
+
+        // Retry after losing the successful reply. Keep local edits.
+        fs::write(b.path.join(".env"), "edited").unwrap();
+        assert!(provision_existing(&repo, ulid::Ulid(2), &b).is_err());
+        assert_eq!(provision_existing(&repo, id, &b).unwrap().status, BindingStatus::Attached);
+        testrepo::run(&b.path, &["checkout", "-qb", "other"]);
+        assert!(provision_existing(&repo, id, &b).is_err());
+        assert_eq!(fs::read_to_string(b.path.join(".env")).unwrap(), "edited");
+    }
+
+    #[test]
     fn eviction_preserves_untracked_and_modified_files_but_frees_ignored_builds() {
         let (_dir, repo, root, id, b, legs) = evictable(".gitignore", "target/\n");
         std::fs::create_dir_all(b.path.join("stray/nested")).unwrap();
@@ -5504,6 +5530,9 @@ mod eviction_tests {
             }
             testrepo::init(&repo.join("api"), "file", "api");
             testrepo::init(&repo.join("web"), "file", "web");
+            if !meta {
+                std::fs::write(repo.join("CLAUDE.md"), "folder instructions").unwrap();
+            }
             let root = dir.path().join("worktrees");
             std::fs::create_dir(&root).unwrap();
             let id = ulid::Ulid(1);
@@ -5540,6 +5569,12 @@ mod eviction_tests {
                 provision_existing(&repo, id, &Binding { status: BindingStatus::Evicted, ..b })
                     .unwrap();
             assert!(verify_on_disk(id, &again, &repo));
+            if !meta {
+                assert_eq!(
+                    std::fs::read_to_string(again.path.join("CLAUDE.md")).unwrap(),
+                    "folder instructions"
+                );
+            }
         }
     }
 }
