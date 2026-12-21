@@ -110,7 +110,7 @@ impl SummaryLookup<'_> {
                 if self.held.is_some_and(|a| {
                     a.stale
                         && a.inserted.contains(&ticket.id)
-                        && (a.generation.is_none() || a.generation != self.generation)
+                        && !a.matches_generation(self.generation)
                 }) {
                     return (SummaryChild::Pending, false);
                 }

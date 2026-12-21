@@ -68924,3 +68924,13 @@ snapshot, and fence earlier reads with the connection epoch. A held
 archive page can remain on screen during refresh, but stale rows cannot
 supply a tick. Production stays off until the views and gates activate
 together.
+
+## Story checklists, slice 3 archive exit (T-2017, 2026-12-21)
+
+Closing the last archive view can leave no further snapshot or full
+archive read to settle a pending child. Esc after a sibling's restore
+and q after archiving the open ticket both reproduced this on an idle
+board. On exit, discard only rows supplied by an archive with an older
+or unknown generation. Refresh PR links and settle the key cache so
+the next poll asks for the missing children. A matching generation
+keeps the tick and PR link without another lookup.

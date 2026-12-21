@@ -933,6 +933,12 @@ pub(crate) struct HeldArchive {
     stale: bool,
 }
 
+impl HeldArchive {
+    fn matches_generation(&self, generation: Option<u64>) -> bool {
+        self.generation.is_some() && self.generation == generation
+    }
+}
+
 /// How long the page waits for a conversation it starts opening (T-1837):
 /// a newest page of 32 KiB reads in a few milliseconds, so the key's own
 /// frame has it; a cold multi-MB file past it fills in on a later frame
@@ -11952,8 +11958,17 @@ impl App {
     /// keystroke, never two (T-1293).
     fn ask_archive_now(&mut self) -> bool {
         if !self.wants_archive(&self.board) {
-            // The inserted tickets remain in this board until the next snapshot.
-            // Keep their ownership if the picker reopens before then.
+            // No full archive will land after exit. Drop outdated placeholders
+            // so pending Summary rows can ask by key even on an idle board.
+            if let Some(old) =
+                self.archive.take_if(|a| !a.matches_generation(self.archive_generation))
+            {
+                Arc::make_mut(&mut self.board).tickets.retain(|t| !old.inserted.contains(&t.id));
+                self.refresh_pr_links();
+                self.settle_key_cache();
+                return true;
+            }
+            // Keep current rows until the next snapshot, refreshing on reopen.
             if let Some(archive) = &mut self.archive {
                 archive.stale = true;
             }

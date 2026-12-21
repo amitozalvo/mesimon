@@ -177,6 +177,85 @@ fn held_archive_rows_only_supply_facts_from_the_current_generation() {
 }
 
 #[test]
+fn leaving_the_archive_after_a_restore_resolves_the_remaining_child() {
+    let mut app = story("## Summary\n- [ ] T-2\n- [ ] T-3");
+    change(&mut app, Command::ArchiveTicket { id: Ulid(2) });
+    change(&mut app, Command::ArchiveTicket { id: Ulid(3) });
+    app.mode = Mode::Archived { idx: 0 };
+    assert!(app.poll_archive());
+    assert_eq!(app.ticket_summary(Ulid(1)).unwrap().count.done, 2);
+
+    let hold = hold_background(&mut app);
+    change(&mut app, Command::UnarchiveTicket { id: Ulid(3) });
+    assert_ne!(app.archive.as_ref().unwrap().generation, app.archive_generation);
+    assert!(!app.poll_archive());
+    assert_eq!(first(&app).child, Some(SummaryChild::Pending));
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.mode, Mode::Normal));
+    settle_after_exit(&mut app, &hold);
+    assert!(!app.board.ticket(Ulid(3)).unwrap().is_archived(), "keep the restored ticket");
+}
+
+#[test]
+fn leaving_a_newly_archived_page_resolves_the_retained_child() {
+    let mut app = story("## Summary\n- [ ] T-2");
+    let id = Ulid(2);
+    app.screen = Screen::Ticket { ticket: id, rail_idx: 0 };
+    let hold = hold_background(&mut app);
+    change(&mut app, Command::ArchiveTicket { id });
+    let held = app.archive.as_ref().unwrap();
+    assert!(held.stale && held.generation.is_none() && held.inserted.contains(&id));
+    assert_eq!(first(&app).child, Some(SummaryChild::Pending));
+    press(&mut app, 'q');
+    assert!(matches!(app.screen, Screen::Board));
+    settle_after_exit(&mut app, &hold);
+}
+
+fn settle_after_exit(app: &mut App, hold: &std::rc::Rc<std::cell::RefCell<Hold>>) {
+    release(hold); // The full archive arrived after closing the view.
+    for _ in 0..3 {
+        app.poll_archive();
+        app.poll_key_resolve();
+        if !hold.borrow().replies.is_empty() {
+            release(hold);
+        }
+    }
+    let row = first(app);
+    assert!(
+        row.done && matches!(row.child, Some(SummaryChild::Linked { archived: true, .. })),
+        "idle board left T-2 at {row:?}"
+    );
+    assert!(app.board.ticket(Ulid(2)).is_none());
+    assert!(app.key_cache.contains_key("T-2"));
+    assert_eq!(hold.borrow().asks, 2, "one full archive and one key lookup");
+}
+
+#[test]
+fn leaving_a_fresh_archive_keeps_the_tick_and_pr_link_without_a_lookup() {
+    let mut app = story("## Summary\n- [ ] T-2");
+    let id = Ulid(2);
+    change(&mut app, Command::ArchiveTicket { id });
+    app.mode = Mode::Archived { idx: 0 };
+    assert!(app.poll_archive());
+    let url = "https://github.com/org/repo/pull/42";
+    app.archive.as_mut().unwrap().prs.push(mesimon_core::command::PrItem {
+        ticket: id,
+        url: url.into(),
+        ..Default::default()
+    });
+    app.refresh_pr_links();
+    let hold = hold_background(&mut app);
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    for _ in 0..3 {
+        assert!(!app.poll_archive());
+        assert!(!app.poll_key_resolve());
+        assert!(first(&app).done);
+        assert_eq!(app.page_links(id, "see #42")[0].1.target, LinkTarget::Url(url.into()));
+    }
+    assert_eq!(hold.borrow().asks, 0);
+}
+
+#[test]
 fn late_hits_and_misses_are_discarded_and_only_current_rows_retry() {
     let mut app = story("## Summary\n- [ ] T-2\n- [ ] T-404");
     let id = Ulid(2);
