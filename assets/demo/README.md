@@ -5,7 +5,7 @@ after a change it shows:
 
 ```sh
 cargo build --release -p mesimon
-assets/demo/record.sh               # ../demo.gif, about 28 seconds
+assets/demo/record.sh               # ../demo.gif, about 24 seconds
 MESIMON_DEMO_KEY_FILE=~/.config/mesimon-demo.key \
   assets/demo/record.sh agent       # agent.gif, the real claude, about 13 seconds
 assets/demo/record.sh needs-you     # needs-you.gif, about 23 seconds
@@ -157,8 +157,9 @@ What each file does:
   of no rows and refuse to draw.
 - **`demo.tape`** is the README's main take: Shift+Enter on a TODO card starts an agent with
   your words, its card lights with a decision, `enter` opens its ticket page, `k` and two
-  Enters pick a choice under NEEDS YOU, the agent finishes and its card moves to REVIEW, and
-  `m` twice merges its branch into DONE.
+  Enters pick a choice under NEEDS YOU, and the agent finishes and its card moves to REVIEW,
+  where the take ends: it shows no merge. On its board REVIEW's own auto merge is off
+  (`seed.py`), so the header does not offer to turn auto merge on for the finished card.
   Wherever the agent's timing matters, the tape waits for the screen to change instead of
   sleeping for a fixed time.
 - **`needs-you.tape`** is an ordinary ticket with no crown. Its agent raises a question and

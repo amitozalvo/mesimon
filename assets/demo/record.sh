@@ -118,7 +118,8 @@ export MESIMON_CLAUDE_HOME=$HOME/.claude
 mkdir -p "$HOME/.local/state/mesimon" \
   && echo "skipped board demo" >"$HOME/.local/state/mesimon/welcomed"
 # The merge train (on by default) would land a finished branch before the
-# take's `m` does; the takes show the person merging. The Reddit clips
+# take's `m` does; the takes show the person merging, and the hero ends on
+# a finished card in REVIEW with no merge at all. The Reddit clips
 # (reddit.tape, prs.tape) and the README's pull-request take keep the
 # train, since the first one's ending is the train's own merge and a
 # pull-request board merges on its forge. The two Reddit clips also show

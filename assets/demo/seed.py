@@ -420,6 +420,14 @@ def board(repo, tape="demo", start=True):
             w.ask({"cmd": "save_tier", "scope": "machine",
                    "tier": {"id": ulid(), "name": name, "provider": provider,
                             "model": model, "effort": effort, "description": words}})
+    if tape == "demo":
+        # The hero ends on a finished card in REVIEW, and shows no merge.
+        # With auto merge off (record.sh's prefs) the header would offer to
+        # turn it on for that card, so on this board REVIEW's own auto
+        # merge is off and there is nothing to offer.
+        review = column_settings(w)["REVIEW"]
+        review["train"] = "off"
+        w.ask({"cmd": "set_column_settings", "name": "REVIEW", "settings": review})
     if tape == "reddit":
         # DONE reclaims nothing: a person's worker stays in its worktree
         # after the merge, and the card would say the worktree is kept.

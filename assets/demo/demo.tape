@@ -1,7 +1,8 @@
 # The README's first clip: start an agent from a card, answer the hand it
-# raises on its ticket's page, and merge its branch. The card moves by the
-# columns' own rules: to IN PROGRESS when its agent starts, to REVIEW when
-# its turn ends. Run through record.sh, never alone: it builds the sandbox
+# raises on its ticket's page, and see its card reach REVIEW, done. The take
+# ends there and shows no merge. The card moves by the columns' own rules:
+# to IN PROGRESS when its agent starts, to REVIEW when its turn ends. Run
+# through record.sh, never alone: it builds the sandbox
 # this tape expects in DEMO_* and MESIMON_*.
 #
 # Alt+Enter below is Shift+Enter: kitty-term.py delivers it as the kitty
@@ -57,18 +58,9 @@ Enter
 Wait+Screen@20s /answered/
 Sleep 1.2s
 
-# Back on the board the agent is at work again, then done: its card ticks.
+# Back on the board the agent is at work again, then done: its card ticks
+# and goes to REVIEW, beside the one already there. The take ends on it.
 Escape
 Wait+Screen@30s /✓ Stats as JSON/
-Sleep 1.5s
-
-# `m` opens the merge dialog and `m` merges: the branch is fast-forwarded
-# into main and the card moves to DONE.
-Type "m"
-Sleep 1.5s
-Type "m"
-Wait+Screen@15s /DONE +2/
-Sleep 1.5s
-# The dialog offers to tell the agent it landed; Esc leaves the board.
-Escape
-Sleep 3s
+Wait+Screen@10s /REVIEW +2/
+Sleep 3.5s

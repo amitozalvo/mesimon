@@ -68082,3 +68082,10 @@ board by hand.
   the seed had production's newest older than staging's. "Export as CSV" is now seeded in
   PRODUCTION with a production deploy three seconds after its staging one (`PULL_BOARD`,
   `PRS_SHORT`), which also drops the wait for it to arrive before the take opens.
+- **The hero ends when the card reaches REVIEW (2026-12-21).** The person: "don't show the
+  merge part of the first video, stop when it reaches review". `demo.tape` ends on the
+  ticked card in REVIEW, 24 s instead of 28, and the alt text says so. The first take's last
+  frame still carried a merge prompt: with auto merge off, the header offers "turn on auto
+  merge?" for a finished branch in a column the train reaches. The hero's board has
+  REVIEW's own auto merge off (`seed.py`), so nothing is offered. `hands-on.gif` is where
+  the README shows a merge from the board.

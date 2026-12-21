@@ -12,7 +12,7 @@
 By default, each ticket gets its own agent and git worktree. Works with Claude Code, Codex and
 Antigravity CLI (agy).
 
-![The mesimon board, four columns. An agent is started on a ticket from its card. The card lights with a question, and its ticket page opens: the question waits under NEEDS YOU and a choice is picked there. The agent finishes, and its branch is merged from the board into DONE](assets/demo.gif)
+![The mesimon board, four columns. An agent is started on a ticket from its card. The card lights with a question, and its ticket page opens: the question waits under NEEDS YOU and a choice is picked there. The agent finishes, and its card moves to REVIEW with a tick](assets/demo.gif)
 
 ```sh
 curl -fsSL https://mesimon.dev/install.sh | sh
