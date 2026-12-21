@@ -61,6 +61,8 @@ mod update;
 mod viewshift;
 
 use std::path::Path;
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ratatui::crossterm::cursor::SetCursorStyle;
@@ -71,7 +73,8 @@ use ratatui::crossterm::event::{
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+    disable_raw_mode, enable_raw_mode, supports_keyboard_enhancement, EnterAlternateScreen,
+    LeaveAlternateScreen,
 };
 
 use app::App;
@@ -220,7 +223,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
         }
     };
     let inherited = matches!(mode, loader::Mode::Reload { .. });
-    let mut terminal = init_terminal_with(!inherited)?;
+    let (mut terminal, rich_keys) = init_terminal(!inherited)?;
     let inks = loader::Inks::of(&theme);
     // After a `U` the old image's muted board stays around the dialog
     // (T-1120). A screen that cannot keep one (mono) is cleared instead: a
@@ -280,10 +283,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     // The veil the board's first frames lift, when the wait was seen.
     let (mut terminal, veil) =
         show.finish(if connected { loader::End::Ready } else { loader::End::Failed })?;
-    // Set AFTER init_terminal, which is what runs (and caches) the probe —
-    // asking before raw mode is on gets a false negative. This is the single
-    // gate on extended keys; Escape + Return is supported independently.
-    app.rich_keys = kitty_keyboard_supported();
+    app.rich_keys = rich_keys;
     app.legacy_shift_enter = term_program.as_deref() == Some("Apple_Terminal");
     app.apple_terminal = app.legacy_shift_enter;
     // The intro (T-869): a machine that never saw it, the installer's or
@@ -476,10 +476,17 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
     let mut mouse = Capture::default();
     let mut dirty = true;
     let mut deadline = None;
+    let mut retry_at =
+        keyboard().supported.is_none().then(|| Instant::now() + Duration::from_secs(3));
     loop {
-        if dirty || deadline.is_some_and(|at| std::time::Instant::now() >= at) {
+        if retry_at.is_some_and(|at| Instant::now() >= at) {
+            retry_at = None;
+            app.rich_keys = enable_keyboard()?;
+            dirty |= app.rich_keys;
+        }
+        if dirty || deadline.is_some_and(|at| Instant::now() >= at) {
             let _held = console.as_deref().map(crate::notify::Console::drawing);
-            let start = std::time::Instant::now();
+            let start = Instant::now();
             let (result, delay) = frame_clock::collect(|| {
                 if app.fast_frames() {
                     frame_clock::after_ms(16);
@@ -538,7 +545,7 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
                 libc::raise(libc::SIGTSTP);
             }
             dirty = true;
-            *terminal = init_terminal()?;
+            (*terminal, app.rich_keys) = init_terminal(true)?;
             mouse = Capture::default();
             app.saw_board(true);
             quiet::clear(terminal)?;
@@ -566,7 +573,7 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
             // Alt screen back up FIRST — the drain's settle sleep must not
             // leave the primary screen (stale logs) on display.
             dirty = true;
-            *terminal = init_terminal()?;
+            (*terminal, app.rich_keys) = init_terminal(true)?;
             mouse = Capture::default();
             app.saw_board(true);
             handover::drain_stdin();
@@ -596,7 +603,7 @@ fn event_loop(terminal: &mut Term, app: &mut App, mut veil: Option<loader::Veil>
             }
             let out = external::edit_dir(&app.repo_root).and_then(|d| external::run(&req, &d));
             dirty = true;
-            *terminal = init_terminal()?;
+            (*terminal, app.rich_keys) = init_terminal(true)?;
             mouse = Capture::default();
             app.saw_board(true);
             handover::drain_stdin();
@@ -641,14 +648,10 @@ impl Capture {
     }
 }
 
-fn init_terminal() -> Result<Term> {
-    init_terminal_with(true)
-}
-
 /// `fresh`: enter the alternate screen and clear it. A `U`'s new image
 /// passes false: the screen is already up, and its last frame stays on it
 /// until the first draw replaces it (T-1102).
-fn init_terminal_with(fresh: bool) -> Result<Term> {
+fn init_terminal(fresh: bool) -> Result<(Term, bool)> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
     // No EnableMouseCapture here: the Mouse setting decides, and the loop's
@@ -667,22 +670,12 @@ fn init_terminal_with(fresh: bool) -> Result<Term> {
     execute!(stdout, SetCursorStyle::SteadyBar, EnableBracketedPaste, EnableFocusChange)?;
     // Kitty keyboard protocol distinguishes Shift+Enter and reports key
     // releases/repeats, so a fresh Up can leave the first ticket immediately.
-    // The support probe is a terminal query, so it runs once per
-    // process (query hygiene, 06 §2.9) — handovers reuse the cached answer.
-    if kitty_keyboard_supported() {
-        execute!(
-            stdout,
-            PushKeyboardEnhancementFlags(
-                KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-                    | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
-            )
-        )?;
-    }
+    let rich_keys = enable_keyboard()?;
     let mut t = ratatui::Terminal::new(quiet::Quiet::new(stdout))?;
     if fresh {
         quiet::clear(&mut t)?;
     }
-    Ok(t)
+    Ok((t, rich_keys))
 }
 
 /// `restore_terminal` short of leaving the alternate screen, before a `U`'s
@@ -690,8 +683,7 @@ fn init_terminal_with(fresh: bool) -> Result<Term> {
 /// next image's `enable_raw_mode` would keep it as the terminal's own
 /// state), and the reports the next image turns back on for itself.
 fn leave_for_exec() -> Result<()> {
-    if kitty_keyboard_supported() {
-        execute!(std::io::stdout(), PopKeyboardEnhancementFlags)?;
+    if keyboard().pop(&mut std::io::stdout())? {
         settle_key_reports();
     }
     disable_raw_mode()?;
@@ -699,33 +691,65 @@ fn leave_for_exec() -> Result<()> {
     Ok(())
 }
 
-/// Cached kitty-protocol probe (crossterm writes CSI ? u and reads the reply,
-/// so it needs raw mode — call only between enable/disable_raw_mode).
-fn kitty_keyboard_supported() -> bool {
-    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *SUPPORTED.get_or_init(|| {
-        ratatui::crossterm::terminal::supports_keyboard_enhancement().unwrap_or(false)
-    })
+// The loader can restore on its own thread. Only a successful push belongs to us.
+#[derive(Default)]
+struct Keyboard {
+    supported: Option<bool>,
+    attempts: u8,
+    pushed: bool,
+}
+
+fn keyboard() -> MutexGuard<'static, Keyboard> {
+    static KEYS: LazyLock<Mutex<Keyboard>> = LazyLock::new(Mutex::default);
+    KEYS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn enable_keyboard() -> Result<bool> {
+    keyboard().enable(&mut std::io::stdout(), supports_keyboard_enhancement)
+}
+
+impl Keyboard {
+    // DA1 alone settles support as false. Only silence earns another raw-mode
+    // query, at most twice across the timer and all terminal returns.
+    fn kitty_keyboard_supported(&mut self, probe: impl FnOnce() -> std::io::Result<bool>) -> bool {
+        if self.supported.is_none() && self.attempts < 3 {
+            self.attempts += 1;
+            self.supported = probe().ok();
+        }
+        self.supported == Some(true)
+    }
+
+    fn enable(
+        &mut self,
+        out: &mut impl std::io::Write,
+        probe: impl FnOnce() -> std::io::Result<bool>,
+    ) -> Result<bool> {
+        if !self.pushed && self.kitty_keyboard_supported(probe) {
+            execute!(
+                out,
+                PushKeyboardEnhancementFlags(
+                    KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
+                        | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
+                )
+            )?;
+            self.pushed = true;
+        }
+        Ok(self.pushed)
+    }
+
+    fn pop(&mut self, out: &mut impl std::io::Write) -> Result<bool> {
+        if self.pushed {
+            execute!(out, PopKeyboardEnhancementFlags)?;
+        }
+        Ok(std::mem::take(&mut self.pushed))
+    }
 }
 
 /// Staged restore (05 §13 baseline): reverse order of init, idempotent enough
 /// to call around every handover.
 fn restore_terminal() -> Result<()> {
-    // Pop before leaving raw mode; terminals without the protocol ignore the
-    // sequence, and a pop with nothing pushed is defined as a no-op.
-    if kitty_keyboard_supported() {
-        execute!(std::io::stdout(), PopKeyboardEnhancementFlags)?;
-        settle_key_reports();
-    }
-    disable_raw_mode()?;
-    execute!(
-        std::io::stdout(),
-        DisableBracketedPaste,
-        DisableFocusChange,
-        DisableMouseCapture,
-        LeaveAlternateScreen,
-        SetCursorStyle::DefaultUserShape
-    )?;
+    leave_for_exec()?;
+    execute!(std::io::stdout(), LeaveAlternateScreen, SetCursorStyle::DefaultUserShape)?;
     Ok(())
 }
 
@@ -782,4 +806,79 @@ pub(crate) fn arm_first_run(app: &mut App, walk: crate::boards::Scanner, probes:
     app.setup_armed = true;
     app.setup_probes = probes;
     app.open_setup();
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use super::Keyboard;
+    use std::io;
+
+    fn timeout() -> io::Result<bool> {
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
+    #[test]
+    fn a_retry_enables_rich_keys_just_like_an_immediate_answer() {
+        for missed in 0..=2 {
+            let mut keys = Keyboard::default();
+            let mut out = Vec::new();
+            for _ in 0..missed {
+                assert!(!keys.enable(&mut out, timeout).unwrap());
+                assert!(!keys.pop(&mut out).unwrap());
+            }
+            let rich_keys = keys.enable(&mut out, || Ok(true)).unwrap();
+            assert!(rich_keys);
+            assert_eq!(out, b"\x1b[>3u");
+        }
+    }
+
+    #[test]
+    fn da1_alone_is_final_even_after_a_timeout() {
+        for missed in [false, true] {
+            let mut keys = Keyboard::default();
+            let mut out = Vec::new();
+            if missed {
+                assert!(!keys.enable(&mut out, timeout).unwrap());
+            }
+            assert!(!keys.enable(&mut out, || Ok(false)).unwrap());
+            assert!(!keys.enable(&mut out, || panic!("queried after DA1")).unwrap());
+            assert!(!keys.pop(&mut out).unwrap());
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn the_timer_and_handovers_share_two_retries() {
+        let mut keys = Keyboard::default();
+        let mut probes = 0;
+        for _ in 0..5 {
+            assert!(!keys
+                .enable(&mut io::sink(), || {
+                    probes += 1;
+                    timeout()
+                })
+                .unwrap());
+        }
+        assert_eq!(probes, 3);
+    }
+
+    #[test]
+    fn handover_reuses_support_and_each_push_has_one_pop() {
+        let mut keys = Keyboard::default();
+        let mut out = Vec::new();
+        assert!(keys.enable(&mut out, || Ok(true)).unwrap());
+        assert!(keys.enable(&mut out, || panic!("duplicate query")).unwrap());
+        assert!(keys.pop(&mut out).unwrap());
+        assert!(!keys.pop(&mut out).unwrap());
+        assert!(keys.enable(&mut out, || panic!("queried on return")).unwrap());
+        assert!(keys.pop(&mut out).unwrap());
+        assert_eq!(out, b"\x1b[>3u\x1b[<1u\x1b[>3u\x1b[<1u");
+    }
+
+    #[test]
+    fn a_failed_push_leaves_nothing_to_pop() {
+        let mut keys = Keyboard::default();
+        assert!(keys.enable(&mut &mut [][..], || Ok(true)).is_err());
+        assert!(!keys.pop(&mut io::sink()).unwrap());
+    }
 }

@@ -49,6 +49,9 @@ def pump():
     if select.select([master], [], [], 0.02)[0]:
         chunk = os.read(master, 65536)
         output.extend(chunk)
+        # DA1 alone tells crossterm this PTY has no enhanced keyboard.
+        if b'\x1b[c' in chunk:
+            os.write(master, b'\x1b[?1;2c')
         # Answer the cursor fence used when giving the terminal to tmux.
         if b'\x1b[6n' in chunk:
             os.write(master, b'\x1b[1;1R')

@@ -68166,3 +68166,20 @@ empty prompt stayed in the conversation. Both `/bg` and `/background` were unkno
 A subagent could still run in the background. With it running, `/exit` offered only
 “Exit and stop tasks” and “Stay”. Exiting and waking resumed the original ID, with no
 `continued-in` record or job under `~/.claude/jobs`. The Walk note records the run.
+
+## Shift+Enter recovers after a missed startup probe (T-2011, 2026-12-21)
+
+The old cache treated silence as a permanent negative. Crossterm distinguishes
+a DA1-only answer (`Ok(false)`) from a timeout (`Err`). Either successful
+answer is final. After an error the board can ask once three seconds into its
+event loop and on terminal re-entry, with two retries total. A silent terminal
+can cost another two seconds per retry. The preview PTY now answers DA1.
+
+A second input parser left a query outstanding when the board handed stdin
+to a pane. The board now uses crossterm synchronously in raw mode throughout.
+A successful flag push enables `rich_keys`. Restore and reload pop and fence
+only that push (T-383). The Escape+Return path stays independent.
+
+On the walk-buddy PTY a first reply delayed past two seconds was still read
+on the timed retry. With both probes unanswered, a pane return could recover
+on the last try. An extra reply between `aa` and `bb` left only `aabb` in ASK.
