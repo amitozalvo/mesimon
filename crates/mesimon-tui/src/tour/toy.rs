@@ -243,13 +243,14 @@ impl World {
     /// What the board would draw after this world: the snapshot.
     fn snapshot(&self) -> Response {
         // As the daemon's: archived tickets stay home (T-842), asked for.
-        let (board, archived) = self.board.for_snapshot();
+        let (board, archived, archive_generation) = self.board.for_snapshot();
         let kept = |id| board.ticket(id).is_some();
         let worktrees = self.worktrees.iter().filter(|w| kept(w.ticket)).cloned().collect();
         let prs = self.prs.iter().filter(|p| kept(p.ticket)).cloned().collect();
         Response::Board {
             board,
             archived,
+            archive_generation: Some(archive_generation),
             grace: Vec::new(),
             external: self.external.clone(),
             external_scanning: false,
@@ -315,19 +316,9 @@ impl World {
             Command::ReadPrPreview { .. } => {
                 Response::PrPreview { preview: mesimon_core::command::PrPreview::Unavailable }
             }
-            Command::ResolveTicketKeys { keys } => Response::TicketKeys {
-                found: keys
-                    .iter()
-                    .take(mesimon_core::command::RESOLVE_KEYS_MAX)
-                    .filter_map(|k| self.board.ticket_by_key(k))
-                    .filter(|t| t.is_archived())
-                    .map(|t| mesimon_core::command::KeyedTicket {
-                        key: t.short_key.clone(),
-                        id: t.id,
-                        title: t.title.clone(),
-                    })
-                    .collect(),
-            },
+            Command::ResolveTicketKeys { keys } => {
+                Response::resolve_ticket_keys(&self.board, &keys)
+            }
             Command::ArchivedTickets => Response::Tickets {
                 prs: self
                     .prs

@@ -629,6 +629,7 @@ mod tests {
             Ok(Response::Board {
                 board: self.board.lock().expect("the board").clone(),
                 archived: 0,
+                archive_generation: None,
                 grace: Vec::new(),
                 external: Vec::new(),
                 external_scanning: false,

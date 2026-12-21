@@ -2624,6 +2624,10 @@ pub enum Response {
         /// an open pane. Older daemons omit the count and carry every ticket.
         #[serde(default)]
         archived: usize,
+        /// Equality token for archived key lookups, including misses. Older
+        /// daemons supply no token. Never compare across connections.
+        #[serde(default)]
+        archive_generation: Option<u64>,
         grace: Vec<GraceItem>,
         #[serde(default)]
         external: Vec<ExternalItem>,
@@ -2884,6 +2888,10 @@ pub enum Response {
     /// ResolveTicketKeys' answer (T-1584): the archived tickets found.
     TicketKeys {
         found: Vec<KeyedTicket>,
+        /// Stamp even an empty reply. A lookup can see a temporary
+        /// restore between two snapshots of the same archive.
+        #[serde(default)]
+        archive_generation: Option<u64>,
     },
     /// ReadNote / AgentReadNote's answer: the body and its metadata.
     Note {
@@ -4671,14 +4679,49 @@ impl WorktreeItem {
 /// worth and then some, never an unbounded read.
 pub const RESOLVE_KEYS_MAX: usize = 256;
 
-/// An archived ticket found by its key (T-1584): what a key's link and tip
-/// need, no more.
+/// An archived ticket found by its key (T-1584, T-2017). The desktop
+/// evaluates the retained column against its current column settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyedTicket {
+    /// Current short key, as on the original wire.
     pub key: String,
     pub id: ulid::Ulid,
     #[serde(default)]
     pub title: String,
+    /// A provisional key can still name a promoted ticket. Only present
+    /// when the lookup spelling differs from the current key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_key: Option<String>,
+    #[serde(default)]
+    pub column: Option<String>,
+    /// All hits are in the archive. False means a real archive, true a
+    /// snooze. An old reply leaves this unknown and cannot imply a tick.
+    #[serde(default)]
+    pub snoozed: Option<bool>,
+}
+
+impl Response {
+    /// Apply the limit to the request, before filtering out misses or
+    /// tickets the ordinary snapshot already carries.
+    pub fn resolve_ticket_keys(board: &Board, keys: &[String]) -> Self {
+        let found = keys
+            .iter()
+            .take(RESOLVE_KEYS_MAX)
+            .filter_map(|key| {
+                let ticket = board.ticket_by_key(key)?;
+                let archive = ticket.archived.as_ref()?;
+                Some(KeyedTicket {
+                    key: ticket.short_key.clone(),
+                    id: ticket.id,
+                    title: ticket.title.clone(),
+                    requested_key: (key != &ticket.short_key).then(|| key.clone()),
+                    column: Some(ticket.column.clone()),
+                    snoozed: Some(archive.until.is_some()),
+                })
+            })
+            .collect();
+        Self::TicketKeys { found, archive_generation: Some(board.visit_archived(|_| {})) }
+    }
 }
 
 /// One pull request of a ticket, as the forge last said it (T-739). Words,
@@ -5476,7 +5519,8 @@ mod tests {
             "next_key":0},"grace":[]}"#;
         let r: Response = serde_json::from_str(old).unwrap();
         match r {
-            Response::Board { notices, worktrees, external, git, .. } => {
+            Response::Board { notices, worktrees, external, git, archive_generation, .. } => {
+                assert_eq!(archive_generation, None);
                 assert!(notices.is_empty());
                 assert!(worktrees.is_empty());
                 assert!(external.is_empty());
@@ -5485,6 +5529,72 @@ mod tests {
             }
             other => panic!("expected board, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn archive_wire_old_reply_has_no_completion_evidence() {
+        let old = serde_json::json!({
+            "resp":"ticket_keys",
+            "found":[{"key":"T-7", "id":ulid::Ulid(7), "title":"old title"}]
+        });
+        let Response::TicketKeys { found, archive_generation } =
+            serde_json::from_value(old).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(archive_generation, None);
+        assert_eq!(
+            found,
+            vec![KeyedTicket {
+                key: "T-7".into(),
+                id: ulid::Ulid(7),
+                title: "old title".into(),
+                ..Default::default()
+            }]
+        );
+    }
+
+    #[test]
+    fn archive_wire_old_reader_keeps_the_original_fields() {
+        #[derive(Deserialize)]
+        #[serde(tag = "resp", rename_all = "snake_case")]
+        enum OldResponse {
+            Board { board: Board, archived: usize },
+            TicketKeys { found: Vec<OldHit> },
+        }
+        #[derive(Deserialize)]
+        struct OldHit {
+            key: String,
+            id: ulid::Ulid,
+            title: String,
+        }
+        let mut board = Board::default();
+        board.tickets.push(
+            serde_json::from_value(serde_json::json!({
+                "id":ulid::Ulid(7), "short_key":"T-7", "title":"old title",
+                "column":"RETIRED", "order":"a", "created_at":"@0", "archived":{"at":"@1"}
+            }))
+            .unwrap(),
+        );
+        let keys = vec![crate::team::provisional_key_wide(ulid::Ulid(7), 8)];
+        let reply = Response::resolve_ticket_keys(&board, &keys);
+        let OldResponse::TicketKeys { found } =
+            serde_json::from_slice(&serde_json::to_vec(&reply).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(found.len(), 1);
+        let hit = &found[0];
+        assert_eq!((&*hit.key, hit.id, &*hit.title), ("T-7", ulid::Ulid(7), "old title"));
+        let (snapshot, archived, generation) = board.for_snapshot();
+        let OldResponse::Board { board, archived } = serde_json::from_value(serde_json::json!({
+            "resp":"board", "board":snapshot, "archived":archived, "archive_generation":generation
+        }))
+        .unwrap() else {
+            panic!()
+        };
+        assert!(board.tickets.is_empty());
+        assert_eq!(archived, 1);
     }
 
     /// T-1279: the crown's routine keyed read names a clean leg and counts

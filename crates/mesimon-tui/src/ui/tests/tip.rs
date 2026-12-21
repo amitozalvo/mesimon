@@ -1663,6 +1663,7 @@ fn crown_wake_renders_concise_rows_inks_and_deleted_titles_at_120x30_and_80x24()
             key: "T-7".into(),
             id: ulid_n(7),
             title: "Painted accent bar".into(),
+            ..Default::default()
         }),
     );
     app.key_cache.insert("T-999".into(), None);

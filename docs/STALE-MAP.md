@@ -68882,3 +68882,23 @@ A worker reads startup notes and parses saved bodies, and the writer accepts
 results only for the current request and revision. Undo can restore the same
 revision. Tests cover late results, shared children, alias promotion, gates,
 archive and snooze, fallback ordering, cycles and the off switch.
+
+## Story checklists, slice 2 (T-2017, 2026-12-21)
+
+The desktop's existing `ResolveTicketKeys` read still answers at most the
+first 256 requested keys. Each archived hit keeps its canonical key, id and
+title. It adds the requested spelling for an alias, the retained column and
+whether the archive has a snooze deadline. An older daemon leaves the new
+facts unknown. This does not change the stored ticket or the protocol version.
+
+The archive count alone misses a rename, a promotion or one child replacing
+another. `Response::Board` carries a 64-bit fingerprint of the archived
+lookup facts, computed while indexing archived tickets for the snapshot.
+Each key batch also hashes those borrowed fields once, even for a miss.
+A restore between matching snapshots can otherwise leave an undetectably
+stale miss after re-archive. Compare for equality within one connection.
+The token carries no history. Full archives and note bodies stay off the
+routine snapshot, with the existing T-842 open-pane exception for tickets.
+
+The desktop stores the snapshot token. Refreshing referenced keys belongs
+to slice 3. Checklists still use their literal marks until activation.

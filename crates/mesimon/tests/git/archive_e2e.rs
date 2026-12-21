@@ -17,6 +17,76 @@ use mesimon_core::board::{ColumnOffers, SessionKind, SessionState, StopReason};
 use mesimon_core::command::{Command, Response};
 
 #[test]
+fn archived_key_answers_and_snapshot_share_a_generation() {
+    let Some(h) = Harness::boot("archive-key", None) else { return };
+    let mut c = h.client("archive-key");
+    let Response::Created { id } = c.request(Command::CreateTicket {
+        column: "TODO".into(),
+        title: "referenced child".into(),
+        workspace: None,
+        tier: None,
+    }) else {
+        panic!("create")
+    };
+    let key = c.board().ticket(id).unwrap().short_key.clone();
+    assert!(matches!(
+        c.request(Command::WriteNote {
+            ticket: id,
+            note: None,
+            text: "private note body".into(),
+            rev: None,
+        }),
+        Response::NoteWritten { .. }
+    ));
+    let lookup = |c: &mut TestClient| {
+        let reply = c.request(Command::ResolveTicketKeys { keys: vec![key.clone()] });
+        let json = serde_json::to_string(&reply).unwrap();
+        assert!(!json.contains("private note body") && !json.contains("\"notes\""));
+        let Response::TicketKeys { found, archive_generation: Some(generation) } = reply else {
+            panic!("key read")
+        };
+        (found, generation)
+    };
+    let snapshot = |c: &mut TestClient| {
+        let Response::Board { board, archived: 1, archive_generation: Some(generation), .. } =
+            c.request(Command::Snapshot)
+        else {
+            panic!("one archived ticket")
+        };
+        assert!(board.ticket(id).is_none());
+        generation
+    };
+    let (live, before) = lookup(&mut c);
+    assert!(live.is_empty());
+    assert!(matches!(c.request(Command::ArchiveTicket { id }), Response::Ok));
+    let archived = snapshot(&mut c);
+    assert_ne!(archived, before);
+    let (hits, generation) = lookup(&mut c);
+    assert_eq!(generation, archived);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "referenced child");
+    assert_eq!(hits[0].column.as_deref(), Some("TODO"));
+    assert_eq!(hits[0].snoozed, Some(false));
+
+    // A miss can arrive late, after an intervening restore and re-archive.
+    assert!(matches!(c.request(Command::UnarchiveTicket { id }), Response::Ok));
+    let (missing, transient) = lookup(&mut c);
+    assert!(missing.is_empty());
+    assert!(matches!(c.request(Command::ArchiveTicket { id }), Response::Ok));
+    assert_ne!(transient, snapshot(&mut c));
+    assert!(matches!(c.request(Command::UnarchiveTicket { id }), Response::Ok));
+    let until = mesimon_core::clock::now_ms() / 1000 + 600;
+    assert!(matches!(
+        c.request(Command::SnoozeTicket { id, until, needs_you: false }),
+        Response::Ok
+    ));
+    let (hits, snooze) = lookup(&mut c);
+    assert_eq!(snooze, snapshot(&mut c));
+    assert_ne!(snooze, archived);
+    assert_eq!(hits[0].snoozed, Some(true));
+}
+
+#[test]
 fn archive_gates_suggests_and_restores() {
     if !common::require_tmux() {
         return;

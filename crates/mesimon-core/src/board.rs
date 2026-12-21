@@ -5381,6 +5381,23 @@ impl Board {
             .collect()
     }
 
+    /// Stamp the facts a desktop key lookup can return, in board order
+    /// (the provisional alias tie-break). The snapshot builds its existing
+    /// pane index in this same pass. No note, session or archive copy.
+    pub(crate) fn visit_archived(&self, mut visit: impl FnMut(&Ticket)) -> u64 {
+        use std::hash::{Hash, Hasher};
+
+        let mut generation = std::collections::hash_map::DefaultHasher::new();
+        for t in &self.tickets {
+            if let Some(archive) = &t.archived {
+                (t.id, &t.short_key, &t.title, &t.column, archive.until.is_some())
+                    .hash(&mut generation);
+                visit(t);
+            }
+        }
+        generation.finish()
+    }
+
     /// The board as the snapshot sends it, without an archived ticket
     /// (T-842) or a record with no pane on one (T-804). On a board months
     /// old the records were 614 of 629 and two thirds of every snapshot, and
@@ -5391,12 +5408,16 @@ impl Board {
     /// records. Only the kept tickets and records are cloned (T-838): the
     /// daemon took the copy whole — 641 parked records, over a megabyte of
     /// launch argv — and dropped them. Every other field is cloned whole.
-    /// The count beside it is how many tickets are archived, kept or not.
-    pub fn for_snapshot(&self) -> (Board, usize) {
+    /// The count includes every archive, kept or not. The generation
+    /// changes with the facts ResolveTicketKeys can answer, even if a
+    /// restore and another archive leave that count unchanged (T-2017).
+    pub fn for_snapshot(&self) -> (Board, usize, u64) {
         // Index the archive once. The same pass that copies the kept sessions
         // marks archived tickets with an open pane, regardless of session order.
-        let mut archived: std::collections::HashMap<_, _> =
-            self.tickets.iter().filter(|t| t.is_archived()).map(|t| (t.id, false)).collect();
+        let mut archived = std::collections::HashMap::new();
+        let generation = self.visit_archived(|t| {
+            archived.insert(t.id, false);
+        });
         let sessions = self
             .sessions
             .iter()
@@ -5448,7 +5469,7 @@ impl Board {
             setup_pending: self.setup_pending,
             workspace: self.workspace,
         };
-        (board, archived.len())
+        (board, archived.len(), generation)
     }
 
     pub fn ticket_awake_sessions(&self, id: ulid::Ulid) -> usize {
@@ -6593,6 +6614,47 @@ mod tests {
         assert!(prev.len() > MAX_LEN, "appending alone overflows ({} bytes)", prev.len());
     }
 
+    #[test]
+    fn archive_generation_tracks_lookup_facts_even_at_the_same_count() {
+        let mut board = Board {
+            tickets: vec![ticket(1, "TODO", "a"), ticket(2, "RETIRED", "b")],
+            ..Default::default()
+        };
+        let stamp = |board: &Board| board.for_snapshot().2;
+        let live = stamp(&board);
+        let archive =
+            Archived { at: "@1".into(), by: "local".into(), until: None, needs_you: false };
+        board.tickets[1].archived = Some(archive.clone());
+        let original = stamp(&board);
+        assert_ne!(live, original);
+        board.tickets[0].title = "unrelated".into();
+        board.tickets[1].notes.push(
+            serde_json::from_value(serde_json::json!({
+                "id":ulid::Ulid(99), "created_at":"@0", "name":"private note"
+            }))
+            .unwrap(),
+        );
+        assert_eq!(stamp(&board), original, "idle snapshots and unrelated edits");
+        for change in [
+            (|t: &mut Ticket| t.id = ulid::Ulid(3)) as fn(&mut Ticket),
+            |t| t.short_key = "T-9".into(),
+            |t| t.title = "renamed".into(),
+            |t| t.column = "REVIEW".into(),
+            |t| t.archived.as_mut().unwrap().until = Some("@5".into()),
+        ] {
+            let mut changed = board.clone();
+            change(&mut changed.tickets[1]);
+            assert_ne!(stamp(&changed), original);
+        }
+        let deleted = board.tickets.pop().unwrap();
+        assert_eq!(stamp(&board), live);
+        board.tickets[0].archived = Some(archive);
+        assert_ne!(stamp(&board), original, "one hit became a miss and another a hit");
+        board.tickets[0].archived = None;
+        board.tickets.push(deleted);
+        assert_eq!(stamp(&board), original, "undo returns to the same facts");
+    }
+
     /// T-804: the snapshot leaves out a parked or gone record of an
     /// archived ticket, and nothing else — a record with a pane rides
     /// whatever its ticket, and a live ticket keeps its parked ones. T-842:
@@ -6625,7 +6687,7 @@ mod tests {
             rec(3, 2, SessionState::Running),
             rec(4, 2, gone),
         ];
-        let (copy, counted) = board.for_snapshot();
+        let (copy, counted, _) = board.for_snapshot();
         let kept: Vec<u128> = copy.sessions.iter().map(|s| s.id.as_u128()).collect();
         assert_eq!(kept, vec![1, 3]);
         // Ticket 2 rides for its open pane, ticket 3 stays home; both count.

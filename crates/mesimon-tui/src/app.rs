@@ -3236,6 +3236,8 @@ pub struct App {
     /// How many tickets the daemon holds archived (T-842), off the snapshot;
     /// 0 from an older daemon, whose board carries them (`archived_count`).
     pub(crate) archived: usize,
+    /// Opaque fingerprint for the next round of archived key reads (T-2017).
+    archive_generation: Option<u64>,
     /// The archived tickets the reading surfaces name, found by key
     /// (T-1584): `ResolveTicketKeys`' answers, apart from `board.tickets`,
     /// so the snapshot's board stays the snapshot's. `None` is a key asked
@@ -3854,6 +3856,7 @@ impl App {
             needs_you_bottom: std::cell::Cell::new(None),
             archive: None,
             archived: snap.archived,
+            archive_generation: snap.archive_generation,
             key_cache: KeyCache::new(),
             key_wanted: std::cell::RefCell::new(std::collections::BTreeSet::new()),
             key_asking: None,
@@ -5534,6 +5537,7 @@ impl App {
         let Snapshot {
             board,
             archived,
+            archive_generation,
             grace,
             external,
             external_scanning,
@@ -5660,6 +5664,7 @@ impl App {
         let retiring_tag = self.retiring_tag();
         self.check_chord_snapshot(&board);
         self.archived = archived;
+        self.archive_generation = archive_generation;
         let archive_changed = self.lay_archive(&mut board);
         self.lay_held(&mut board);
         self.note_lowered_hands(&board);
@@ -11751,7 +11756,7 @@ impl App {
         };
         self.key_asking = None;
         let found = match response {
-            Response::TicketKeys { found } => found,
+            Response::TicketKeys { found, .. } => found,
             _ => Vec::new(),
         };
         for key in &asked {
@@ -23275,6 +23280,7 @@ struct Snapshot {
     board: Board,
     /// How many tickets are archived, none of them on `board` (T-842).
     archived: usize,
+    archive_generation: Option<u64>,
     grace: Vec<GraceItem>,
     external: Vec<ExternalItem>,
     external_scanning: bool,
@@ -23320,6 +23326,7 @@ impl Snapshot {
             Response::Board {
                 board,
                 archived,
+                archive_generation,
                 grace,
                 external,
                 external_scanning,
@@ -23353,6 +23360,7 @@ impl Snapshot {
             } => Some(Self {
                 board,
                 archived,
+                archive_generation,
                 grace,
                 external,
                 external_scanning,
@@ -23812,18 +23820,7 @@ pub(crate) mod test_support {
                     return Ok(Response::Tickets { tickets, prs: Vec::new() });
                 }
                 Command::ResolveTicketKeys { keys } => {
-                    let found = keys
-                        .iter()
-                        .take(mesimon_core::command::RESOLVE_KEYS_MAX)
-                        .filter_map(|k| self.board.ticket_by_key(k))
-                        .filter(|t| t.is_archived())
-                        .map(|t| mesimon_core::command::KeyedTicket {
-                            key: t.short_key.clone(),
-                            id: t.id,
-                            title: t.title.clone(),
-                        })
-                        .collect();
-                    return Ok(Response::TicketKeys { found });
+                    return Ok(Response::resolve_ticket_keys(&self.board, &keys));
                 }
                 Command::ReadNote { ticket, note } => {
                     let known = self.board.ticket(ticket).and_then(|t| t.note(note)).cloned();
@@ -24259,10 +24256,11 @@ pub(crate) mod test_support {
             }
             match command {
                 Command::Snapshot => Ok({
-                    let (board, archived) = self.board.for_snapshot();
+                    let (board, archived, archive_generation) = self.board.for_snapshot();
                     Response::Board {
                         board,
                         archived,
+                        archive_generation: Some(archive_generation),
                         grace: self.grace.clone(),
                         external: self.external.clone(),
                         external_scanning: false,
@@ -27033,10 +27031,11 @@ mod tests {
         let (_, tx) = hold.borrow_mut().replies.pop_front().unwrap();
         let mut old = board_three_columns();
         old.tickets.retain(|t| t.short_key != "T-999");
-        let (board, archived) = old.for_snapshot();
+        let (board, archived, archive_generation) = old.for_snapshot();
         let stale = Response::Board {
             board,
             archived,
+            archive_generation: Some(archive_generation),
             grace: Vec::new(),
             external: Vec::new(),
             external_scanning: false,
@@ -40503,7 +40502,9 @@ mod tests {
     #[test]
     fn archive_key_removes_ticket_from_board() {
         let mut app = app_three_columns();
+        let before = app.archive_generation.expect("initial snapshot");
         archive(&mut app); // ticket 1 selected, no sessions — gate passes
+        assert_ne!(app.archive_generation.expect("refresh"), before);
         let todo: Vec<_> = app.board.column_tickets("todo").iter().map(|t| t.id).collect();
         assert_eq!(todo, vec![ulid::Ulid(2)]);
         assert_eq!(app.archived_count(), 1);

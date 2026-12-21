@@ -16809,7 +16809,7 @@ impl Daemon {
         // of one (T-804): the archived list and the picker ask
         // `ArchivedTickets` for them, the ticket page and the picker's
         // preview `TicketSessions` for the one archived ticket they show.
-        let (mut board, archived) = self.board.for_snapshot();
+        let (mut board, archived, archive_generation) = self.board.for_snapshot();
         let visible: std::collections::HashSet<_> = board.tickets.iter().map(|t| t.id).collect();
         let worktrees = self
             .worktrees
@@ -16848,6 +16848,7 @@ impl Daemon {
             mesophon: self.control_info(),
             board,
             archived,
+            archive_generation: Some(archive_generation),
             terminals: self.terminals.items(),
             grace,
             external: self.external.clone(),
@@ -20331,15 +20332,7 @@ impl Daemon {
     /// the first `RESOLVE_KEYS_MAX` of `keys`; a live or unknown key is left
     /// out, as the snapshot already answers the one and nothing the other.
     fn resolve_ticket_keys(&self, keys: &[String]) -> Response {
-        use mesimon_core::command::{KeyedTicket, RESOLVE_KEYS_MAX};
-        let found = keys
-            .iter()
-            .take(RESOLVE_KEYS_MAX)
-            .filter_map(|key| self.board.ticket_by_key(key))
-            .filter(|t| t.is_archived())
-            .map(|t| KeyedTicket { key: t.short_key.clone(), id: t.id, title: t.title.clone() })
-            .collect();
-        Response::TicketKeys { found }
+        Response::resolve_ticket_keys(&self.board, keys)
     }
 
     /// `Command::TicketSessions` (T-804): one ticket's records, as the
@@ -33161,15 +33154,46 @@ mod done_gate_leg_tests {
         d.board.tickets.push(ticket("T-801", true));
         d.board.tickets.push(ticket("T-802", false));
         let keys = vec!["T-801".to_string(), "T-802".into(), "T-01".into()];
-        let Response::TicketKeys { found } = d.resolve_ticket_keys(&keys) else { panic!() };
+        let Response::TicketKeys { found, archive_generation } = d.resolve_ticket_keys(&keys)
+        else {
+            panic!()
+        };
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].key.as_str(), found[0].title.as_str()), ("T-801", "about T-801"));
+        assert_eq!(found[0].column.as_deref(), Some("TODO"));
+        assert_eq!(found[0].snoozed, Some(false));
+        assert_eq!(found[0].requested_key, None);
+        let Response::Board { archive_generation: snapshot, .. } = d.snapshot() else { panic!() };
+        assert!(snapshot.is_some());
+        assert_eq!(archive_generation, snapshot);
 
         // Past the cap the rest go unanswered, the archived one among them.
         let mut long: Vec<String> = (0..RESOLVE_KEYS_MAX).map(|n| format!("T-9{n}")).collect();
         long.push("T-801".into());
-        let Response::TicketKeys { found } = d.resolve_ticket_keys(&long) else { panic!() };
+        let Response::TicketKeys { found, archive_generation } = d.resolve_ticket_keys(&long)
+        else {
+            panic!()
+        };
         assert!(found.is_empty());
+        assert_eq!(archive_generation, snapshot);
+
+        let child = &mut d.board.tickets[0];
+        child.column = "GONE".into();
+        child.archived.as_mut().unwrap().until = Some("@1".into());
+        let alias = mesimon_core::team::provisional_key_wide(child.id, 12).to_ascii_uppercase();
+        let repeated = vec![alias.clone(); RESOLVE_KEYS_MAX + 1];
+        let Response::TicketKeys { found, archive_generation } = d.resolve_ticket_keys(&repeated)
+        else {
+            panic!()
+        };
+        assert_ne!(archive_generation, snapshot);
+        assert_eq!(found.len(), RESOLVE_KEYS_MAX);
+        for hit in found {
+            assert_eq!(hit.requested_key.as_ref(), Some(&alias));
+            assert_eq!(hit.key, "T-801");
+            assert_eq!(hit.column.as_deref(), Some("GONE"));
+            assert_eq!(hit.snoozed, Some(true), "only the daemon's restore ends a snooze");
+        }
     }
 
     /// T-1301 (the simbly board's T-381, automations MR !4): the one

@@ -338,6 +338,7 @@ mod tests {
         Response::Board {
             board,
             archived: 0,
+            archive_generation: None,
             crown_touches: Vec::new(),
             crown_said: Vec::new(),
             machine_tiers: Default::default(),
