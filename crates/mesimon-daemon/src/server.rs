@@ -2082,6 +2082,9 @@ pub fn run(paths: Paths) -> Result<()> {
         parked |= d.park_on_exit(id);
     }
     d.hear_restart_exits(found_exited_between_turns);
+    // Reconciliation already saved the exits. Save their wakes before
+    // delivery can start, without waiting for the first tick.
+    d.persist_crown();
     for id in found_exited_mid_turn {
         d.hear_turn_exit(id);
     }

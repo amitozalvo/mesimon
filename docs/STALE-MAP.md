@@ -68221,3 +68221,14 @@ The pre-fix restart fixture delivered only the mid-turn crash. EX2 initially
 tried to end the worker while its Stop was still settling. Waiting for the
 finished wake and the crown's reply put the death in the intended downtime.
 The live Opus crown then received one restart report and identified the crash.
+
+### Startup persistence and mixed wake text (T-2012 review)
+
+Startup saves the crown ledger immediately after entering the idle exits,
+before a mid-turn wake can drain them. This removes the wait for the first
+tick. A crash after saving sessions and before entering those exits can still
+lose the report. The two files remain separate by design.
+
+The parser reads a task clause only after a list of ticket keys and matches
+the outer parentheses around exit details. A quoted title can mention tasks
+and a lost ask can contain `(hook); retry` without splitting the report.

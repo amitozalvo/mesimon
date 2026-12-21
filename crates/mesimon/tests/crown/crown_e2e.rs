@@ -38,6 +38,16 @@ use common::*;
 
 // Simulate a reboot by leaving saved worker records with no corresponding
 // panes. Only the crown needs a live composer to receive the restart news.
+fn restart_without_workers(h: &Harness, rows: &[mesimon_core::board::SessionRecord]) {
+    h.restart_after(|| {
+        let path = h.paths.sessions_file();
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        saved["sessions"].as_array_mut().unwrap().extend(rows.iter().map(|r| json!(r)));
+        std::fs::write(path, saved.to_string()).unwrap();
+    });
+}
+
 #[test]
 fn a_restart_groups_missing_workers_and_only_reports_them_once() {
     use mesimon_core::board::{ExitReason, SessionRecord, StopReason};
@@ -71,13 +81,7 @@ fn a_restart_groups_missing_workers_and_only_reports_them_once() {
         worker(SessionState::Exited { reason: ExitReason::Killed }, Some(crown)),
         worker(SessionState::Exited { reason: ExitReason::Dismissed }, Some(crown)),
     ];
-    h.restart_after(|| {
-        let path = h.paths.sessions_file();
-        let mut saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        saved["sessions"].as_array_mut().unwrap().extend(rows.iter().map(|r| json!(r)));
-        std::fs::write(path, saved.to_string()).unwrap();
-    });
+    restart_without_workers(&h, &rows);
     let mut c = h.client("restart-exits-restored");
     let board = c.board();
     assert!(matches!(
@@ -95,7 +99,14 @@ fn a_restart_groups_missing_workers_and_only_reports_them_once() {
     for key in [a, b, bg.clone()] {
         assert!(line.contains(&key), "{line}");
     }
-    assert!(line.contains(&format!("{bg} had background tasks running")), "{line}");
+    let task_lists: Vec<_> = line
+        .split(" ∙ ")
+        .next()
+        .unwrap()
+        .split("; ")
+        .filter_map(|clause| clause.strip_suffix(" had background tasks running"))
+        .collect();
+    assert_eq!(task_lists, [bg.as_str()], "only the background worker: {line}");
     assert!(got.contains(&format!("{running} \"worker\" exited mid-turn (crashed")), "{got}");
     for key in excluded {
         assert!(!got.contains(&key), "{got}");
@@ -106,6 +117,48 @@ fn a_restart_groups_missing_workers_and_only_reports_them_once() {
     h.client("restart-exits-again").board();
     h.restart_after(|| assert_eq!(count(), 4, "second startup re-entered an exit"));
     assert_eq!(h.got().matches(found).count(), 1);
+}
+
+// No mid-turn neighbour to trigger an early drain. Once the crown has
+// received this idle exit, another normal startup must have nothing to send.
+#[test]
+fn a_second_restart_does_not_repeat_a_delivered_idle_exit() {
+    use mesimon_core::board::{SessionRecord, StopReason};
+    let Some(h) = Harness::boot("idle-exit-once", Some(RECORDING_STUB)) else { return };
+    let mut c = h.client("idle-exit-once");
+    let crown = c.create_ticket("coordinate");
+    let seat = h.crown_idle(&mut c, crown);
+    h.submit_stub_line(seat);
+    let worker = c.create_ticket("worker");
+    let mut rec = SessionRecord::new(
+        uuid::Uuid::new_v4(),
+        SessionKind::Claude,
+        worker,
+        vec!["claude".into()],
+        h.repo.display().to_string(),
+        SessionState::Idle { stop_reason: StopReason::EndTurn },
+    );
+    rec.started_by = Some(crown);
+    let report = format!("{} found exited at a restart (crashed)", c.key_of(worker));
+    restart_without_workers(&h, &[rec]);
+    let mut c = h.client("idle-exit-restored");
+    wait_until(std::time::Duration::from_secs(12), "idle exit in the crown's pane", || {
+        h.got().contains(&report)
+    });
+    // The recording stub reads the words but emits no submit or stop hooks.
+    let got = h.got();
+    let prompt = got.lines().find(|line| line.contains(&report)).unwrap();
+    h.prompt_turn_with(&mut c, seat, prompt);
+    h.end_turn(&mut c, seat);
+    assert!(wake_rows(&mut c, crown).is_empty());
+    h.restart();
+    let mut c = h.client("idle-exit-again");
+    assert!(wake_rows(&mut c, crown).is_empty());
+    // Flush the second daemon's feed before checking for another dispatch.
+    h.restart_after(|| {
+        assert_eq!(feed_count(&h, "crown_wake_sent", crown), 1);
+        assert_eq!(h.got().matches(&report).count(), 1);
+    });
 }
 
 /// T-2004: watching does not release an earlier ask. A real restart

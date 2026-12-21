@@ -251,32 +251,51 @@ pub struct WakeEvent {
 const WAKE_TRAILER_PREFIX: &str = " ∙ get_ticket key=";
 const WAKE_TRAILER_SUFFIX: &str = " for state and notes";
 
+/// Read a clause only immediately after one or more comma-separated keys.
+/// A quoted title following a key belongs to the ordinary wake parser.
+fn restart_clause<'a>(mut text: &'a str, clause: &str) -> Option<(Vec<&'a str>, &'a str)> {
+    let mut keys = Vec::new();
+    loop {
+        let (word, tail) = text.split_once(' ')?;
+        let key = word.strip_suffix(',').unwrap_or(word);
+        if !crate::links::is_ticket_key(key) {
+            return None;
+        }
+        if !word.ends_with(',') {
+            let rest = tail.strip_prefix(clause)?;
+            keys.push(key);
+            return Some((keys, rest));
+        }
+        keys.push(key);
+        text = tail;
+    }
+}
+
 /// A reboot can take a whole board down. The restart prefix lists keys
 /// without titles, with a second list for the subset that had tasks.
 fn restart_prefix(mut text: &str) -> Option<(Vec<WakeEvent>, &str)> {
     let mut events = Vec::new();
-    while let Some((keys, tail)) = text.split_once(" found exited at a restart (") {
-        if !keys.split(", ").all(crate::links::is_ticket_key) {
-            break;
-        }
-        let (changed, rest) = match tail.split_once("); ") {
-            Some(pair) => pair,
-            None => (tail.strip_suffix(')')?, ""),
-        };
+    while let Some((keys, tail)) = restart_clause(text, "found exited at a restart (") {
+        let end = closing_paren(tail)?;
+        let changed = &tail[..end];
         if !matches!(changed.split(", ").next(), Some("crashed" | "quit")) {
             return None;
         }
-        text = rest;
-        let (next, after) = rest.split_once("; ").unwrap_or((rest, ""));
-        let mut tasks = Vec::new();
-        if let Some(list) = next.strip_suffix(" had background tasks running") {
-            tasks.extend(list.split(", "));
-            if !tasks.iter().all(|t| keys.split(", ").any(|k| k == *t)) {
-                return None;
-            }
-            text = after;
+        text = &tail[end + 1..];
+        if !text.is_empty() {
+            text = text.strip_prefix("; ")?;
         }
-        for key in keys.split(", ") {
+        let tasks =
+            if let Some((list, after)) = restart_clause(text, "had background tasks running") {
+                if !list.iter().all(|t| keys.contains(t)) {
+                    return None;
+                }
+                text = if after.is_empty() { after } else { after.strip_prefix("; ")? };
+                list
+            } else {
+                Vec::new()
+            };
+        for key in keys {
             let mut qualifiers = Vec::new();
             let mut summary = "found exited at a restart".to_string();
             apply_changed(ParsedCause::Exited, changed, &mut summary, &mut qualifiers)?;
@@ -772,26 +791,30 @@ fn parse_outer_parens(rest: &str) -> Option<Option<String>> {
     Some(Some(inner.to_string()))
 }
 
+/// Byte offset of the matching close, starting just after the opening '('.
+fn closing_paren(inner: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, b) in inner.bytes().enumerate() {
+        match b {
+            b'(' => depth += 1,
+            b')' if depth == 0 => return Some(i),
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Match `""` or `" (<changed>)"` up to the final byte, rejecting any early `)`
-/// (`depth < 0`) that would span across two separate parenthesized groups while
-/// allowing a trailing unclosed `(` from `cap_bytes` truncation inside `job_word`.
+/// that would span across two separate parenthesized groups while allowing
+/// a trailing unclosed `(` from `cap_bytes` truncation inside `job_word`.
 fn parse_simple_parens(rest: &str) -> Option<Option<String>> {
     if rest.is_empty() {
         return Some(None);
     }
     let inner = rest.strip_prefix(" (")?.strip_suffix(')')?;
-    let mut depth = 0i32;
-    for b in inner.bytes() {
-        match b {
-            b'(' => depth += 1,
-            b')' => {
-                depth -= 1;
-                if depth < 0 {
-                    return None;
-                }
-            }
-            _ => {}
-        }
+    if closing_paren(inner).is_some() {
+        return None;
     }
     Some(Some(inner.to_string()))
 }
@@ -1421,6 +1444,34 @@ mod tests {
         let events = parse_wake(raw, None).unwrap();
         assert!(events[0].qualifiers.contains(&"3 rounds · 2 reopens".into()));
         assert!(events[1].qualifiers.contains(&"2 reopens".into()));
+    }
+
+    #[test]
+    fn restart_prefix_stops_before_a_title_that_looks_like_a_task_note() {
+        let line = concat!(
+            "T-10 found exited at a restart (crashed); ",
+            r#"T-20 "job had background tasks running; retry" exited mid-turn (crashed)"#,
+            " ∙ get_ticket key=T-10, T-20 for state and notes",
+        );
+        let events = parse_wake(line, None).unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].qualifiers, ["crashed"]);
+        assert_eq!(events[1].title.as_deref(), Some("job had background tasks running; retry"));
+        assert_eq!(events[1].summary, "exited mid-turn");
+    }
+
+    #[test]
+    fn restart_prefix_keeps_the_separator_inside_a_lost_ask_reason() {
+        let detail = concat!(
+            "T-10 found exited at a restart (crashed, ask 01J00000000000000000000000: ",
+            "dropped — refused (hook); retry); T-10 had background tasks running",
+        );
+        let line = format!("{detail} ∙ get_ticket key=T-10 for state and notes");
+        let events = parse_wake(&line, None).unwrap();
+        assert_eq!(events, parse_wake_detail(detail, None).unwrap());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].qualifiers, ["crashed", "had background tasks running"]);
+        assert!(parse_wake(&line.replace("retry)", "retry"), None).is_none());
     }
 
     #[test]
