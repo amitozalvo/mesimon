@@ -6039,8 +6039,13 @@ async function activityFlow(browser, engineName, size, viewport) {
     }, { provider, preview });
     await crowded("claude", { doing: "thinking", live: "I checked the code. Reading the statistics module." });
     await waitForStep(page, "Reading the statistics module.");
+    if (size === "tablet") {
+      await page.locator('button[data-mode="board"]:visible').first().click();
+      assert(await activity.isVisible(), "tablet Board keeps Chat on screen");
+    }
     await crowded("claude", { doing: "Read stats.py" });
     await waitForStep(page, "Read stats.py");
+    if (size === "tablet") await page.locator('button[data-mode="agents"]:visible').first().click();
     await crowded("codex", { doing: "Run sleep 8" });
     await waitForStep(page, "Run sleep 8");
     await agent({ provider: "agy", doing: "thinking" });

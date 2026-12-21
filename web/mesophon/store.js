@@ -21,6 +21,9 @@ import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
 const narrow = () => matchMedia("(max-width: 700px)").matches;
+// Full ticket reads are expensive. Board pushes can arrive far more
+// often than the two-second tick, including on a turn with no words yet.
+const PREVIEW_INTERVAL_MS = 5000;
 // A crowded snapshot sheds all three previews together, independently of
 // detail_omitted. Only a running turn can need them back (T-2005).
 function missingPreview(agent) {
@@ -688,6 +691,7 @@ export class Store {
     this.board.mode = mode;
     // Wide screens show the board as columns; a card opens the side panel.
     if (!narrow()) this.detailOpen = false;
+    this.loadTicketDetail();
     this.sync();
   }
   setSearch(value) {
@@ -847,23 +851,41 @@ export class Store {
   get canLoadTicketDetail() {
     return this.live && !!this.connection?.features?.includes("ticket_detail");
   }
+  clearPreview(keepLimit = false) {
+    // Retire even an in-flight read. Its answer can still supply ordinary
+    // stamped detail, but its activity belongs to the previous Chat visit.
+    if (this.detailAsked?.nextPreview) {
+      // A board can cross the preview budget in either direction on each
+      // push. Receiving a step cancels the fallback without buying a read.
+      if (keepLimit) this.detailAsked.preview = false;
+      else this.detailAsked = undefined;
+    }
+    if (this.ticketDetail?.preview) {
+      this.ticketDetail.preview = false;
+      this.ticketDetail.card = undefined;
+    }
+  }
   loadTicketDetail(refreshPreview = true) {
     const board = this.active?.pin.board;
     const card = this.board?.current;
     const c = card ? this.via(card.id) : this.connection;
-    if (!board || !this.canLoadTicketDetail || !card || document.hidden ||
-        (narrow() && !this.detailOpen) || c.has("ticket_detail")) return;
-    // Refresh on the board's cadence, never in response to detail itself.
-    // A single read also fills in any omitted card details.
-    const preview = refreshPreview && missingPreview(card.agent) && this.chatOnScreen(board, card.id) &&
-      c.features?.includes("ticket_detail");
+    const open = board && this.canLoadTicketDetail && card && !document.hidden && (!narrow() || this.detailOpen);
+    const chat = open && card.agent?.state === "working" && c.features?.includes("ticket_detail") &&
+      this.chatOnScreen(board, card.id);
+    const activity = chat && missingPreview(card.agent);
+    if (!activity) this.clearPreview(chat);
+    if (!open || c.has("ticket_detail")) return;
+    // Read immediately on entry, then at most once per interval. A new
+    // detail stamp can still require a read for the card's own fields.
+    const preview = activity && refreshPreview && Date.now() >= (this.detailAsked?.nextPreview ?? 0);
     if (!preview && !card.detail_omitted) return;
     const key = ticketDetailKey(card);
     if (!preview) {
       if (this.detailAsked?.board === board && this.detailAsked.key === key) return;
       if (this.ticketDetail?.board === board && this.ticketDetail.key === key) return;
     }
-    const context = { board, key, preview };
+    const context = { board, key, preview: activity };
+    if (activity) context.nextPreview = Date.now() + PREVIEW_INTERVAL_MS;
     if (c.request({ op: "ticket_detail", ticket: card.id }, context) !== undefined)
       this.detailAsked = context;
   }
@@ -930,6 +952,7 @@ export class Store {
     if (this.outputView === view) return;
     this.outputView = view;
     remember("mesophon-view", view);
+    this.loadTicketDetail();
     this.sync();
     this.preview();
   }
@@ -3421,7 +3444,9 @@ export class Store {
   paneOnScreen(board, id) {
     const ticket = this.board?.current;
     if (board !== this.active?.pin.board || ticket?.id !== id) return false;
-    const open = narrow() ? this.detailOpen : this.board.mode !== "board" || this.detailOpen;
+    // Board hides the detail pane behind a drawer only above 1100px.
+    const open = narrow() ? this.detailOpen
+      : this.board.mode !== "board" || this.detailOpen || matchMedia("(max-width: 1100px)").matches;
     return open && !this.viewOf(ticket) && this.paneAt(ticket) === 0;
   }
   // And whether that pane draws the conversation, where its lines read.
@@ -3745,6 +3770,7 @@ export class Store {
     this.reading = undefined;
     this.editError = "";
     if (name === "notes") this.loadNotes();
+    this.loadTicketDetail();
     this.emit();
   }
   // A Summary box ticked from the Notes list (T-1208), the desk's SUMMARY
@@ -3779,6 +3805,7 @@ export class Store {
     this.reading = pane.kind === "note" ? { ticket: ticketId, note: pane.row.id } : undefined;
     this.focus = at === 0 ? "selection" : "note";
     this.loadNotes();
+    this.loadTicketDetail();
     this.emit();
   }
   // A note opened by id: its pane.
@@ -5231,7 +5258,9 @@ export class Store {
         this.ticketDetail.card = undefined;
         this.emit();
       }
-      this.loadTicketDetail(false);
+      // A read from an earlier visit may have blocked the first request
+      // for the newly visible Chat. Never poll on our own reply.
+      this.loadTicketDetail(this.detailAsked !== original.context);
       return;
     }
     if (typeof original?.context === "function") return original.context(reply);
@@ -6263,6 +6292,7 @@ export class Store {
     location.reload();
   }
   visibility() {
+    if (document.hidden) this.clearPreview();
     this.foreground();
     if (!document.hidden) this.readBuild();
     if (!document.hidden && this.connection) {

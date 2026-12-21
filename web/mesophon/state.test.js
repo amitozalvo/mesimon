@@ -612,7 +612,9 @@ test("detail survives an intervening snapshot and is read again only when its st
   assert.equal(requests.length, 3);
   assert.equal(store.currentTicket.workspace.branch, "msmn/current");
 });
-test("a visible chat recovers missing activity only for its own turn (T-2005)", t => {
+
+function crowdedChat(t) {
+  t.mock.timers.enable({ apis: ["Date"], now: 10000 });
   const { store, base, last } = phoneWrites(t);
   base.features.push("ticket_detail");
   const seat = { ...working("s"), since: 1000 };
@@ -621,6 +623,108 @@ test("a visible chat recovers missing activity only for its own turn (T-2005)", 
     result: "ticket_detail", ticket: card("x", { ...seat, ...overrides, promptable: false }),
   });
   const reads = () => base.sent.filter(r => r.op === "ticket_detail").length;
+  return { store, base, last, snapshot, answer, reads };
+}
+
+for (const empty of [false, true]) test(`Chat bounds detail reads with ${empty ? "no transcript" : "shed previews"} (T-2005)`, t => {
+  const { store, base, snapshot, answer, reads } = crowdedChat(t);
+  const update = () => {
+    snapshot();
+    if (base.has("ticket_detail")) answer(empty ? {} : { doing: "Read stats.py" });
+  };
+  for (let i = 0; i < 5; i++) {
+    update();
+    t.mock.timers.tick(2000);
+  }
+  assert.equal(reads(), 2, "five answered snapshots at the normal tick rate");
+  for (let i = 0; i < 50; i++) {
+    for (let push = 0; push < 4; push++) update();
+    t.mock.timers.tick(1000);
+  }
+  assert.equal(reads(), 12, "extra pushes cannot lift the per-minute limit");
+  assert.equal(store.currentTicket.agent.doing, empty ? undefined : "Read stats.py");
+  t.mock.timers.tick(1000); // the last push that read was at 56 s
+  snapshot();
+  answer({ live: "Checking the totals." });
+  assert.equal(store.currentTicket.agent.live, "Checking the totals.");
+});
+
+test("a board crossing the preview budget keeps the same read limit (T-2005)", t => {
+  const { snapshot, answer, reads, store } = crowdedChat(t);
+  snapshot();
+  answer({ doing: "Earlier step" });
+  snapshot({ doing: "Fresh step" });
+  assert.equal(store.currentTicket.agent.doing, "Fresh step");
+  snapshot();
+  assert.equal(store.currentTicket.agent.doing, undefined);
+  assert.equal(reads(), 1);
+  t.mock.timers.tick(5000);
+  snapshot();
+  answer({ doing: "New step" });
+  assert.equal(store.currentTicket.agent.doing, "New step");
+});
+
+for (const [name, leave, back] of [
+  ["Terminal", s => s.setOutputView("raw"), s => s.setOutputView("chat")],
+  ["Details", s => s.showView("x", "details"), s => s.showPane("x", 0)],
+  ["Notes", s => s.showView("x", "notes"), s => s.showPane("x", 0)],
+  ["a note", s => s.showPane("x", 1), s => s.showPane("x", 0)],
+  ["desktop Board", s => s.setMode("board"), s => s.select("x")],
+]) test(`Chat drops the old preview across ${name} and refreshes on return (T-2005)`, t => {
+  const { store, snapshot, answer, reads } = crowdedChat(t);
+  globalThis.history = {};
+  t.after(() => delete globalThis.history);
+  store.noteBook().listed("x", { notes: [{ id: "n", name: "note", rev: 1 }] }, "one");
+  snapshot();
+  answer({ doing: "Read stats.py" });
+  assert.equal(store.currentTicket.agent.doing, "Read stats.py");
+  leave(store);
+  assert.equal(store.currentTicket.agent.doing, undefined);
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(5000);
+    snapshot();
+  }
+  assert.equal(reads(), 1);
+  back(store);
+  assert.equal(store.currentTicket.agent.doing, undefined, "no stale frame on return");
+  assert.equal(reads(), 2, "refresh before another snapshot");
+  answer({ doing: "Cargo test" });
+  assert.equal(store.currentTicket.agent.doing, "Cargo test");
+});
+
+test("tablet Board keeps the visible Chat preview current (T-2005)", t => {
+  const { store, snapshot, answer } = crowdedChat(t);
+  globalThis.matchMedia = query => ({ matches: query === "(max-width: 1100px)" });
+  snapshot();
+  answer({ doing: "Read stats.py" });
+  store.setMode("board");
+  assert.equal(store.detailOpen, false);
+  assert.equal(store.currentTicket.agent.doing, "Read stats.py");
+  t.mock.timers.tick(6000);
+  snapshot();
+  answer({ doing: "Edit stats.py" });
+  assert.equal(store.currentTicket.agent.doing, "Edit stats.py");
+});
+
+test("a delayed preview from a previous Chat visit cannot answer a new one (T-2005)", t => {
+  const { store, snapshot, answer, reads } = crowdedChat(t);
+  snapshot();
+  store.setOutputView("raw");
+  store.setOutputView("chat");
+  answer({ doing: "Old step" });
+  assert.equal(store.currentTicket.agent.doing, undefined);
+  assert.equal(reads(), 2, "the old read freed the connection for the current visit");
+  answer({ doing: "New step" });
+  assert.equal(store.currentTicket.agent.doing, "New step");
+  assert.equal(reads(), 2);
+});
+
+test("a visible chat recovers missing activity only for its own turn (T-2005)", t => {
+  const { store, last, snapshot, answer, reads } = crowdedChat(t);
+  const refresh = () => {
+    t.mock.timers.tick(6000);
+    snapshot();
+  };
   snapshot({ doing: "thinking" });
   store.outputView = "raw";
   snapshot();
@@ -634,22 +738,22 @@ test("a visible chat recovers missing activity only for its own turn (T-2005)", 
   assert.equal(store.currentTicket.agent.promptable, true, "no controls from the preview");
   assert.equal(store.board.current.agent.doing, undefined, "the board card is unchanged");
   assert.equal(reads(), 1, "no self-poll");
-  snapshot();
+  refresh();
   answer({ live: "Checking the totals." });
   assert.equal(store.currentTicket.agent.live, "Checking the totals.");
-  snapshot();
+  refresh();
   last("ticket_detail").reply({ result: "rejected" });
   assert.equal(store.currentTicket.agent.live, undefined);
   for (const stale of [{ session: "other" }, { state: "idle" }, { since: 900 }]) {
-    snapshot();
+    refresh();
     answer({ ...stale, doing: "Old step" });
     assert.equal(store.currentTicket.agent.doing, undefined);
   }
-  snapshot();
+  refresh();
   snapshot({ doing: "Fresh step" });
   answer({ doing: "Slow step" });
   assert.equal(store.currentTicket.agent.doing, "Fresh step");
-  snapshot();
+  refresh();
   snapshot({ since: 2000 });
   answer({ doing: "Last turn" });
   assert.equal(store.currentTicket.agent.doing, undefined, "a new turn began during the read");

@@ -67598,3 +67598,19 @@ infer a running call from a historical tool, cross a prompt or borrow
 the previous turn's words. T-2002's thought timing and other follow-ups
 are separate. The Walk note indexes real turns before and after the
 client change in `walk-frames/T-2005/`.
+
+### T-2005 cold review · preview reads and Chat visibility (2026-12-21)
+
+One request in flight still allowed a full `ticket_detail` read on every
+snapshot, including pushes between ticks. During a minute of the same
+Claude turn on a 267-ticket board, two phone clients sent 37 reads before
+the limit and 10 with it. A visible working Chat now asks for missing
+activity at most once every five seconds on board updates. A snapshot
+with words supersedes the fallback and keeps the deadline, so crossing
+the words budget repeatedly cannot restart the clock. Changed stamps
+can still fetch omitted card details.
+
+Leaving Chat clears both the cached step and any pending read's claim
+to supply it. Returning asks immediately, or when the old read frees
+the connection. Board closes the desktop drawer, but at 701–1100 px the
+tablet pane stays visible and continues to refresh.
