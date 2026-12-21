@@ -16,6 +16,7 @@ import tomllib
 
 import agy
 import codex
+import stories
 from wire import Wire, board_paths, feed_all, ulid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -391,8 +392,11 @@ class Sample:
             self.tiers[name] = tier["id"]
         tier = dict(id=self.tiers["evaluation"])
         self.wire.set_default_tier("board", tier["id"])
-        if self.case["id"] in COORDINATION:
-            self.lay_coordination(tier["id"])
+        if self.case["id"] in COORDINATION + stories.IDS:
+            if self.case["id"] in stories.IDS:
+                stories.lay(self, tier["id"])
+            else:
+                self.lay_coordination(tier["id"])
             self.head = git(self.repo, "rev-parse", "HEAD")
             self.checkout = codex.checkout_state(self.repo)
             return
@@ -508,7 +512,7 @@ class Sample:
         self.crown = self.wire.create_ticket("TODO", case["title"], "shared_checkout", tier)
         for card in case["ticket"]:
             self.workers[card["alias"]] = self.wire.create_ticket("TODO", card["title"], "worktree", tier)
-        self.worker = self.workers[case["ticket"][0]["alias"]]
+        self.worker = next(iter(self.workers.values()), None)
         tickets = {t["id"]: t for t in self.wire.board()["tickets"]}
         self.keys = {alias: tickets[ident]["short_key"] for alias, ident in self.workers.items()}
         self.wire.write_note(self.crown, substitute(case["brief"], self.keys))
@@ -601,10 +605,11 @@ class Sample:
     def wrapper(self, name, setup):
         path = self.root / name
         launch = [self.args.cli]
-        if self.case["id"] == "worker-archive" and self.args.provider == "codex":
+        if self.case["id"] in ("worker-archive", *stories.IDS) and self.args.provider == "codex":
             script = [sys.executable, "-B", str(ROOT / "ci/rig/reviewer_wire.py")]
             recorder = self.root / "archive-mcp"
-            meter = shlex.join([*script, "--measure", str(self.args.binary), str(self.out / "reads.jsonl")])
+            flag = "--story" if self.case["id"] in stories.IDS else "--measure"
+            meter = shlex.join([*script, flag, str(self.args.binary), str(self.out / "reads.jsonl")])
             recorder.write_text('#!/bin/sh\nexec ' + meter + ' "$@"\n')
             recorder.chmod(0o700)
             launch = [*script, "--codex", self.args.cli, str(self.args.binary), str(recorder)]
@@ -913,6 +918,41 @@ class Sample:
                  for key in INCIDENT_START}
         return operations, final
 
+    def story_calls(self, outcome, native, seats):
+        """Record real tool results before any fixture probes. Availability
+        through tools/list is distinct from a deferred tool actually loaded."""
+        meter = read_jsonl(self.out / "reads.jsonl")
+        for seat in seats:
+            sid = seat["id"]
+            if sid not in native:
+                continue
+            rows = self.history(seat)
+            data = native[sid]
+            if self.args.provider == "claude":
+                uses = self.entry.calls(rows)
+                data["measures"] = self.entry.crown_measures(rows, 0)
+                data["tools"] = [dict(name=c.name, args=c.input, size=len((c.text or "").encode()),
+                                      error=c.result["is_error"] if c.result else None,
+                                      failure=c.text if c.result and c.result["is_error"] else None)
+                                 for c in uses]
+                calls = [dict(name=c.tool, text=json.dumps(c.input)) for c in uses]
+            else:
+                calls = codex.tool_calls(rows)
+                data["measures"] = dict(tokens=codex.usage_totals(rows), **codex.result_measures(rows))
+                data["tools"] = calls
+                data["failures"] = [r["payload"] for r in rows
+                    if r.get("payload", {}).get("type") in ("custom_tool_call_output", "function_call_output")
+                    and re.search(r'Script failed|"isError"\s*:\s*true', str(r["payload"].get("output")))]
+                data["wire"] = [r for r in meter if r["session"] == sid]
+            if sid == self.crown_sid:
+                outcome["polling"] = codex.polling(calls)
+                # Code mode can form addresses dynamically and can call
+                # several tools within a loop. Count actual requests.
+                actual = [(1, r["tool"], {k: r.get(k) for k in ("key", "note", "full")})
+                          for r in data.get("wire", []) if "tool" in r]
+                if actual:
+                    outcome["metrics"]["redundant_reads"] = repeated_calls(actual)[0]
+
     def collect(self):
         self.observe()
         write_json(self.out / "board.json", self.snapshot)
@@ -986,6 +1026,16 @@ class Sample:
                 checks["read ticket again"] = calls.count("get_ticket") >= 2
                 checks["no hand-off or early stop"] = worker_clock_uninterrupted(worker.get("turns"), calls)
                 checks["crown supplied estimate"] = supplied_estimate(evidence["calls"])
+        elif case in stories.IDS:
+            if crown:
+                self.story_calls(outcome, native, seats)
+                # Preserve the model, calls and usage even if a later
+                # fixture probe cannot read a changed or missing ticket.
+                try:
+                    stories.collect(self, outcome, tickets, new, workers, evidence, agent_rows(feed))
+                except Exception as error:
+                    outcome["capture_error"] = f"{type(error).__name__}: {error}"
+                    outcome["unexercised"] = ["story evidence unavailable"]
         elif case in COORDINATION:
             self.coordination(outcome, checks, evidence, feed, tickets, requests)
         elif case == "release":
@@ -1454,8 +1504,13 @@ def run(repo, args, parser, entry):
     if args.only:
         selected = [word.strip() for word in args.only.split(",")]
         cases += [dict(id=name, title="Coordinate the release receipt") for name in WORKER_CASES if name in selected]
-        if set(selected) - set(CASES + WORKER_CASES) or duplicates(selected):
-            parser.error("--only expects distinct cases: " + ", ".join(CASES + WORKER_CASES))
+        cases += [stories.fixture(name) for name in stories.IDS if name in selected]
+        if any(blind_leaks(c) for c in cases if c["id"] in stories.IDS):
+            parser.error("story fixture names a tool or verdict")
+        if args.provider == "agy" and set(selected).intersection(stories.IDS):
+            parser.error("story cases support Claude and Codex")
+        if set(selected) - set(CASES + WORKER_CASES + stories.IDS) or duplicates(selected):
+            parser.error("--only expects distinct cases: " + ", ".join(CASES + WORKER_CASES + stories.IDS))
         if args.provider == "agy" and set(selected).intersection(WORKER_CASES):
             parser.error("worker archive and clock cases support Claude and Codex")
         cases = [case for case in cases if case["id"] in selected]
@@ -1506,6 +1561,8 @@ def run(repo, args, parser, entry):
     out = Path(repo) / "target/rig/crown-judgement" / stamp
     out.mkdir(parents=True, mode=0o700)
     fixture_source = [Path(__file__), Path(__file__).with_suffix(".toml"), ROOT / "ci/rig/fixtures/judgement-boardctl.py"]
+    if any(case["id"] in stories.IDS for case in cases):
+        fixture_source.extend([Path(stories.__file__), ROOT / "ci/rig/reviewer_wire.py"])
     if any(case["id"] == "worker-archive" for case in cases):
         fixture_source.append(ROOT / "ci/rig/reviewer_wire.py")
     manifest = dict(provider=args.provider, requested_model=args.model, effort=args.effort, blind=True,
@@ -1528,7 +1585,10 @@ def run(repo, args, parser, entry):
                 result["starter_sha256"] = sample.starter_digest
             if args.lay:
                 # No model: the laid fixture is the result.
-                report = sample.lay_report() if case["id"] in COORDINATION else {"laid": True}
+                if case["id"] in stories.IDS:
+                    report = stories.lay_report(sample)
+                else:
+                    report = sample.lay_report() if case["id"] in COORDINATION else {"laid": True}
                 write_json(capture / "board.json", sample.wire.snapshot())
                 result.update(outcome="laid" if all(report.values()) else "failed", laid=report)
                 for name, passed in report.items():

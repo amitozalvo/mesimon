@@ -69011,3 +69011,27 @@ Title text gets 256 UTF-8 bytes per child and 4 KiB per read. Open rows
 get first claim so rows omitted by compaction cannot crowd them out.
 These optional fields stay absent with the switch off. The tool registry
 and `summary.about` retain their current wording until activation.
+
+## Story checklists, slice 8 blind crown comparison (T-2017, 2026-12-22)
+
+**Hold activation. Leave the crown line out.** Three enabled exports of
+`ceeebba3` compared old text (A), note tool and full summary (B), and
+those two plus the role addition (C). Production stays off. The six
+opt-in cases, candidate words and decision rule live under `ci/rig`.
+The ticket note records every attempt, including failed setup.
+
+For a requested launch card B and C each scored 2/3 on Astra and 0/3
+on Opus at high effort. All twelve used the right bare keys and manual
+approval. Eight kept the list on the crown ticket instead of making
+the requested new card. The four new cards followed 0/3 → 1/3 → 0/3
+and a rename with no source revision. More role text did not fix the
+destination. On three unrelated defects, Opus A delegated all three
+without a tracker. Both B and C added an unrequested checklist on
+Opus. C did so on Astra too. B remains the no-line candidate for
+further investigation. Neither met the gate to ship.
+
+The defects need three worker slots, and a report in a ticket note so
+the crown encounters the board. Two slots rejected the third start.
+A prompt containing all the code fixes could bypass the board entirely.
+Inspect the native answers as well as the machine verdicts. An open
+screenshot approval can coexist with a finished copy ticket.

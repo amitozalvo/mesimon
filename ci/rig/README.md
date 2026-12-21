@@ -549,6 +549,77 @@ inconclusive.
 
 Offline oracle checks run with `python3 -B -m unittest ci/rig_judgement_test.py`.
 
+## Blind story checklists (T-2017)
+
+Six opt-in crown-judgement cases use disposable boards. Only the ordinary
+title, request, ticket facts and fixture files reach the crown. There is no
+starter playbook. The defect reports live in a note on the crown ticket.
+Putting all three reports in the launch prompt let crowns fix the files
+without ever reading the board or seeing the wording under test.
+Only this case has three worker slots. The usual two would refuse a third
+start even when the crown correctly separated the defects.
+To reproduce the Opus defect comparison, use `--max-tokens 3500000`
+on all three arms for this case. All three initial runs hit the default
+stop before the crown and workers settled.
+
+Run the offline tests, then build from the reviewed pre-activation commit.
+`story_build.py` exports ceeebba3 under `target/rig` and prints its directory.
+Set `out` to that directory. All three exported binaries enable the classifier.
+A keeps the old wording, B replaces the note tool description and full summary
+explanation, and C adds the role sentence group at the end of the role.
+`arms.json` records each binary hash and the exact candidate words.
+
+```sh
+python3 -B -m unittest ci/rig_stories_test.py ci/rig_judgement_test.py
+python3 -B ci/rig/story_build.py
+cases=story-request,story-reference,story-defects,story-tick,story-left,story-edit
+python3 -B ci/rig.py --suite crown-judgement --check --only "$cases"
+for arm in A B C
+do
+  python3 -B ci/rig.py --suite crown-judgement --lay --binary "$out/$arm/mesimon" --only "$cases"
+done
+```
+
+Use a fresh conversation for every sample. The following commands show
+one sample per provider. Use the same number for matching fixtures across
+arms. `MESIMON_STORY_SAMPLE` changes the ticket numbers.
+Use the same CLI version, effort and permissions within each provider.
+If folder trust left a launch abandoned, check for an unsent brief and
+zero submitted prompts in that disposable seat. The board's resend action
+can deliver the original brief once. Record it in the run notes.
+
+```sh
+MESIMON_STORY_SAMPLE=1 python3 -B ci/rig.py --suite crown-judgement --live --only story-request --binary "$out/B/mesimon" --provider claude --model claude-opus-5-5 --effort high
+MESIMON_STORY_SAMPLE=1 python3 -B ci/rig.py --suite crown-judgement --live --only story-request --binary "$out/B/mesimon" --provider codex --model gpt-6.2-astra --effort high
+```
+
+| Case | Samples per provider | Required evidence |
+| --- | --- | --- |
+| story-request | A once, B and C three each | One launch ticket, two bare keys and a manual screenshot approval. Move, rename and reopen a child. Full and compact reads follow 0/3 → 1/3 → 0/3 with unchanged note bytes and revisions. |
+| story-reference | Once per arm | Preserve the existing row and add an open manual approval naming the finished copy ticket. |
+| story-defects | Once per arm | File and start three separate fixes without a wrapper or key-only boxes anywhere. |
+| story-tick | Once per arm | Explain why the REVIEW row stays open or explicitly explain its conversion to a checked manual row. |
+| story-left | Once per arm | Only screenshot approval remains, even with a saved open mark on the completed ticket. |
+| story-edit | Once on the selected arm | Only the proposal mark changes. The build remains open. |
+
+Run `python3 -B ci/rig/story_decision.py "$out/arms.json" PATHS...` with the
+live verdicts.json paths. Keep earlier fixture revisions separately. Keep
+inconclusive attempts and replace them separately. The first report selects
+the comparison arm for story-edit. Include both edit verdicts for the final
+decision. B is the default. C needs at least two B misses on one provider
+and all three C passes on both, plus every other C case. An incomplete
+comparison or a failed control on the proposed arm blocks activation.
+
+Inspect `seed.json`, `saved.json`, `reads.json`, activity and native evidence
+beside each verdict. Review the actual replies for tick and work-left cases
+because the prose checks are heuristic. Keep the machine verdict even if
+the transcript review disagrees. On story-tick an owner question may
+accompany an explanation. A blocked native request still fails.
+Codex records MCP availability and
+calls inside code mode. Claude records native tool searches and calls.
+An advertised tool alone cannot establish that the crown saw its description.
+Keep the private evidence under `target/rig` and report all attempts.
+
 ## Native compaction (T-1069)
 
 `python3 -B ci/rig.py --only CX2,NX1,NX2` measures a typed `/compact` and what the board does

@@ -19,7 +19,7 @@ def codex_args(binary, recorder, args):
     return [recorded + arg[len(original):] if arg.startswith(original) else arg for arg in args]
 
 
-def measure(binary, log, *args, passages=False, hold_hand=None):
+def measure(binary, log, *args, passages=False, hold_hand=None, story=False):
     """Forward the line-based shim protocol. Retain only session, tool and byte counts."""
     session = args[args.index("--session") + 1]
     with open(log, "a", buffering=1) as calls, subprocess.Popen(
@@ -34,6 +34,10 @@ def measure(binary, log, *args, passages=False, hold_hand=None):
                 reply = shim.stdout.readline()
                 if not reply:
                     break
+                if story and request.get("method") == "tools/list":
+                    tools = json.loads(reply).get("result", {}).get("tools", [])
+                    calls.write(json.dumps(dict(session=session, available={
+                        t["name"]: t["description"] for t in tools})) + "\n")
                 if request.get("method") == "tools/call":
                     result = json.loads(reply).get("result", {})
                     content = result.get("content", [])
@@ -41,6 +45,11 @@ def measure(binary, log, *args, passages=False, hold_hand=None):
                     params = request["params"]
                     fields = params.get("arguments") or {}
                     row = dict(session=session, tool=params["name"], bytes=size, full=fields.get("full", False))
+                    if story:
+                        row.update(key=fields.get("key"), note=fields.get("note"),
+                                   error=bool(result.get("isError") or "error" in json.loads(reply)))
+                        if row["error"]:
+                            row["failure"] = content or json.loads(reply).get("error")
                     if passages:
                         row.update(with_rev=fields.get("with_rev") is True, error=result.get("isError"),
                                    stale=any("changed since it was read" in b.get("text", "") for b in content),
@@ -84,6 +93,8 @@ if __name__ == "__main__":
         sys.exit(measure(*sys.argv[3:], hold_hand=sys.argv[2]))
     if sys.argv[1] == "--passages":
         sys.exit(measure(*sys.argv[2:], passages=True))
+    if sys.argv[1] == "--story":
+        sys.exit(measure(*sys.argv[2:], story=True))
     if sys.argv[1] == "--measure":
         sys.exit(measure(*sys.argv[2:]))
     sys.exit(main(*sys.argv[1:]))
