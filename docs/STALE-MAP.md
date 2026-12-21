@@ -68190,3 +68190,11 @@ The isolated test passed on hooks and timed out on mod even though shell capture
 finished in 35 ms. The mod harness wrapped the missing Claude path in an executable,
 so `installed_agents` correctly counted Claude. Only the Codex-only boot now uses
 hooks to keep that path missing. Restoring the Claude stub restores the selected road.
+
+## Prepare v0.1.0-beta.30 (T-2013, 2026-12-21)
+
+The cut includes T-2011 and the intro test fixes through `6abc4160`.
+Pre-bump clippy rejected `d8979658` on two intro test lints. T-1979
+fixed both without changing the animation. The mod failure at `f3716de0`
+repeated alone, so the release includes T-2014 at `f6d13914` and needs
+a fresh two-road stamp. T-2012 remains outside this cut.

@@ -10,6 +10,61 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.30 — 2026-12-21
+
+### Added
+
+- **Update mesimon from your phone.** In Remote Control, open
+  **Settings › About** to restart the board on a newer version already
+  on your computer or install an available update and restart. If you
+  installed with Homebrew, update through Homebrew.
+- **Review Codex trust requests from the board.** When you see
+  **trust folder and hooks**, press `w` to trust the folder and **all**
+  listed hooks, including those from other sources. Open the agent’s
+  terminal to inspect the list before deciding.
+- **`mesimon doctor` ends with a summary of failures and warnings.**
+  It also tells you when it found an agent but hasn’t checked sign-in.
+
+### Changed
+
+- **A card shows how far a pull request has made it.** Once it merges,
+  **merged** replaces **approved**. After deployment you see the
+  environment, such as **in production**. The ticket page still shows
+  the review and all environments.
+- **On your phone, each raised hand has its own card.** Answer it and
+  it folds into a single row. Tap **Clarify…** to start typing right away.
+  Tags now show their colours wherever the text stays readable.
+- **Remote Control shows one thin activity bar on phones and wide screens.**
+  You can read the agent’s own words as it works. When the message field
+  clears, **Send** becomes **Stop**, even while a picture is uploading.
+- **On the ticket page, a renewed hand moves to the bottom of NEEDS YOU.**
+  Press `X` to dismiss a decided proposal. For other hands, open the hand
+  to see your options.
+- **The board shows the start keys on first use.** If Claude Code is
+  missing and you haven’t picked a default, new tickets start with an
+  installed agent when one is available.
+- **The opening animation plays in English** unless your Mac’s clock
+  is set to Israel’s time zone, when it plays in Hebrew.
+- **The README and mesimon.dev now lead with highlights** and new clips
+  of the board in use.
+
+### Fixed
+
+- **Shift+Enter recovers without a restart** if the terminal answers
+  mesimon’s startup check late, for example after a reboot or an update.
+- **Remote Control stays connected** when the board takes a while to
+  reply. The connection could previously drop every minute. Pictures
+  you picked also survive a brief disconnect.
+- **Inbox guards against accidental taps** when a new card appears or
+  a button moves under your finger.
+- **A Claude Code crown stays in one conversation.** The board turns
+  off Claude Code’s background sessions for its agents.
+- **The crown hears when a worker finishes** after raising a hand and
+  continuing to work. If a restart drops an unsent request, the crown
+  learns which one was lost.
+- **Cards only show an auto-merge hold where the merge train can act.**
+  You no longer see **auto-merge off** when the train itself is off.
+
 ## v0.1.0-beta.29 — 2026-12-19
 
 ### Added
