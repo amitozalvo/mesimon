@@ -69035,3 +69035,21 @@ the crown encounters the board. Two slots rejected the third start.
 A prompt containing all the code fixes could bypass the board entirely.
 Inspect the native answers as well as the machine verdicts. An open
 screenshot approval can coexist with a finished copy ticket.
+
+## Story checklists, Arm B2 retest (T-2017, 2026-12-22)
+
+**HOLD.** Only the isolated B build used the revised `write_note` and
+full `summary.about`. The crown addition is retired. The original A/B/C
+wording comparison is at `97fe097b`. Production stays off.
+
+Explaining that a new card is a new ticket and that worker results
+already reach the crown did not prevent Opus adding a three-key list
+to its own ticket on the unrelated defects. It also used its own ticket
+for two of three requested launch cards. The third followed both tickets
+correctly. The rig scored 0/3 because it missed the manual wording
+“Screenshots signed off”. Crediting that row still gives just 1/3.
+
+Astra made three correct cards and delegated without a checklist, but
+on the REVIEW tick request it changed the mark and restored it. The
+final bytes hid the two edits. The revision check caught them. The
+ticket note records the 14 samples and failed calls for owner review.
