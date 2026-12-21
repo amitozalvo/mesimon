@@ -1142,7 +1142,7 @@ mod tests {
             let Hero::Flip { size: (w, h), aloft, .. } = b.hero else { continue };
             let ox = (LETTER_W - w) / 2;
             assert!(
-                ox >= 1 - GAP && ox + w <= LETTER_W + GAP - 1,
+                ox >= 1 - GAP && ox + w < LETTER_W + GAP,
                 "{w} wide leaves no clear column"
             );
             let bottom =
@@ -1885,6 +1885,10 @@ mod tests {
         (screens, story)
     }
 
+    /// A distinct screen of the header: its paths, and the (from, to)
+    /// moments it is up in the story and in the cycle.
+    type HeaderGroup = (String, Vec<(u64, u64)>, Vec<(u64, u64)>);
+
     /// CSS keyframes that show a group over `on` (from, to) moments of a
     /// `total` long play and hide it otherwise.
     fn keyframes(name: &str, on: &[(u64, u64)], total: u64) -> String {
@@ -1923,7 +1927,7 @@ mod tests {
         let (y0, y1) = (ys.clone().min().expect("pixels"), ys.max().expect("pixels"));
         let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
         // Distinct screens, and when each is up in the story and the cycle.
-        let mut groups: Vec<(String, Vec<(u64, u64)>, Vec<(u64, u64)>)> = Vec::new();
+        let mut groups: Vec<HeaderGroup> = Vec::new();
         let (mut t, mut phase_start) = (0u64, 0u64);
         let mut index = Vec::new();
         for (i, (d, (_, ms))) in decoded.iter().zip(&screens).enumerate() {
