@@ -170,15 +170,19 @@ pub(super) fn pr_state_clauses(p: &mesimon_core::command::PrItem, card: bool) ->
     if p.state == "closed" {
         return words;
     }
-    if p.conflict {
-        words.push("conflicts".into());
-    }
-    match p.review.as_str() {
-        _ if card && !p.deployed.is_empty() => {}
-        _ if card && p.state == "merged" => words.push("merged".into()),
-        "approved" => words.push("approved".into()),
-        "changes_requested" => words.push("changes requested".into()),
-        _ => {}
+    if card && p.state == "merged" {
+        if p.deployed.is_empty() {
+            words.push("merged".into());
+        }
+    } else {
+        if p.conflict {
+            words.push("conflicts".into());
+        }
+        match p.review.as_str() {
+            "approved" => words.push("approved".into()),
+            "changes_requested" => words.push("changes requested".into()),
+            _ => {}
+        }
     }
     // Someone else's PR the agent reviewed (T-859): it holds no merge, so
     // the page says whose it is.

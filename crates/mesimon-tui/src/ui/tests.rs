@@ -11509,19 +11509,21 @@ fn a_cards_pr_line_says_what_the_newest_pr_is_at() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+fn card_pr_words(pr: &mesimon_core::command::PrItem) -> String {
+    super::card::pr_words(&[pr], |_| false).unwrap().0
+}
+
 #[test]
 fn a_cards_pr_line_names_only_the_furthest_stage() {
-    let words =
-        |p: &mesimon_core::command::PrItem| super::card::pr_words(&[p], |_| false).unwrap().0;
     let mut pr = pr_on(ulid_n(5));
     pr.review = "approved".into();
-    assert_eq!(words(&pr), "approved");
+    assert_eq!(card_pr_words(&pr), "approved");
     pr.state = "merged".into();
-    assert_eq!(words(&pr), "merged");
+    assert_eq!(card_pr_words(&pr), "merged");
     pr.deployed.push("staging".into());
-    assert_eq!(words(&pr), "in staging");
+    assert_eq!(card_pr_words(&pr), "in staging");
     pr.deployed.push("production".into());
-    assert_eq!(words(&pr), "in production");
+    assert_eq!(card_pr_words(&pr), "in production");
     assert_eq!(
         super::ticket::pr_clauses(&pr),
         ["pipeline passed", "approved", "in staging, production"]
@@ -11530,7 +11532,37 @@ fn a_cards_pr_line_names_only_the_furthest_stage() {
     // The verdict is past, but whose PR the ticket reviewed still matters.
     pr.review = "changes_requested".into();
     pr.reviewed = true;
-    assert_eq!(words(&pr), "reviewed here ∙ in production");
+    assert_eq!(card_pr_words(&pr), "reviewed here ∙ in production");
+}
+
+#[test]
+fn a_cards_pr_line_keeps_the_review_beside_a_review_app() {
+    let mut pr = pr_on(ulid_n(5));
+    pr.review = "approved".into();
+    assert_eq!(card_pr_words(&pr), "approved");
+    pr.deployed.push("review-42".into());
+    assert_eq!(card_pr_words(&pr), "approved ∙ in review-42");
+    pr.review = "changes_requested".into();
+    assert_eq!(card_pr_words(&pr), "changes requested ∙ in review-42");
+    pr.state = "draft".into();
+    pr.review = "approved".into();
+    assert_eq!(card_pr_words(&pr), "approved ∙ in review-42 ∙ draft");
+}
+
+#[test]
+fn a_cards_pr_line_drops_conflicts_only_after_merge() {
+    let mut pr = pr_on(ulid_n(5));
+    pr.conflict = true;
+    assert_eq!(card_pr_words(&pr), "conflicts");
+    pr.review = "approved".into();
+    pr.state = "merged".into();
+    assert_eq!(card_pr_words(&pr), "merged");
+    pr.deployed.push("production".into());
+    assert_eq!(card_pr_words(&pr), "in production");
+    assert_eq!(
+        super::ticket::pr_clauses(&pr),
+        ["pipeline passed", "conflicts", "approved", "in production"]
+    );
 }
 
 #[test]
