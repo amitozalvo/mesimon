@@ -141,7 +141,7 @@ const PR_ROWS: usize = 3;
 /// One pull request's words after its number and state (T-739): the
 /// pipeline and the job it is about, conflicts, the review, and every
 /// environment the merge reached, `in staging, production` (T-803) — what
-/// the page's rows and the pull requests dialog (T-759) both say. The forge's words — a job's name, an
+/// the page's rows say. The forge's words — a job's name, an
 /// environment's — are untrusted text and cross `scrub_cells` here. A PR
 /// closed unmerged says nothing past `closed` (T-797).
 pub(super) fn pr_clauses(p: &mesimon_core::command::PrItem) -> Vec<String> {
@@ -161,11 +161,10 @@ pub(super) fn pr_clauses(p: &mesimon_core::command::PrItem) -> Vec<String> {
     pipeline.into_iter().chain(pr_state_clauses(p, false)).collect()
 }
 
-/// `pr_clauses` past the pipeline's: conflicts, the review, and the
-/// environments the merge reached — every one, or with `last` the one it
-/// reached last (`deployed` is in the order it happened), as the card says.
-/// None for a closed PR (T-797).
-pub(super) fn pr_state_clauses(p: &mesimon_core::command::PrItem, last: bool) -> Vec<String> {
+/// Past the pipeline, the page keeps the review and every environment.
+/// On the card a merge replaces the review verdict, and the last deployment
+/// replaces the merge (`deployed` is in the order it happened).
+pub(super) fn pr_state_clauses(p: &mesimon_core::command::PrItem, card: bool) -> Vec<String> {
     use mesimon_core::text::scrub_cells;
     let mut words = Vec::new();
     if p.state == "closed" {
@@ -175,6 +174,8 @@ pub(super) fn pr_state_clauses(p: &mesimon_core::command::PrItem, last: bool) ->
         words.push("conflicts".into());
     }
     match p.review.as_str() {
+        _ if card && !p.deployed.is_empty() => {}
+        _ if card && p.state == "merged" => words.push("merged".into()),
         "approved" => words.push("approved".into()),
         "changes_requested" => words.push("changes requested".into()),
         _ => {}
@@ -185,7 +186,7 @@ pub(super) fn pr_state_clauses(p: &mesimon_core::command::PrItem, last: bool) ->
         words.push("reviewed here".into());
     }
     let reached =
-        if last { p.deployed.last().map(std::slice::from_ref) } else { Some(&p.deployed[..]) };
+        if card { p.deployed.last().map(std::slice::from_ref) } else { Some(&p.deployed[..]) };
     if let Some(envs) = reached.filter(|e| !e.is_empty()) {
         let names: Vec<String> = envs.iter().map(|d| scrub_cells(d, false)).collect();
         words.push(format!("in {}", names.join(", ")));

@@ -67558,3 +67558,15 @@ another wake. Earlier ledgers cannot recover an identity they omitted.
 Blind W5 on Claude Opus 5.5 received the hold, watched, and replaced the
 ask. The worker received exactly one follow-up. The notice and forge
 news rules and the number of crown senders are unchanged.
+
+## T-2006 — The card names only the furthest PR stage (2026-12-21)
+
+The PR clip showed `approved ∙ in production` because the forge keeps the
+review verdict after merge. On the card, `merged` replaces `approved` or
+`changes requested`, then the last deployment replaces `merged`. The
+earlier choice to let the mark alone say merged (T-794) left a past
+verdict as the only words. Pipeline news keeps its place. `reviewed here`
+still identifies the ticket's role in someone else's PR (T-859).
+
+The ticket page keeps the verdict and all environments. The `^h` list
+renders its own fields. Mesophon has no corresponding card line.

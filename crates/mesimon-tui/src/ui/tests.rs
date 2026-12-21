@@ -11509,6 +11509,42 @@ fn a_cards_pr_line_says_what_the_newest_pr_is_at() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+#[test]
+fn a_cards_pr_line_names_only_the_furthest_stage() {
+    let words =
+        |p: &mesimon_core::command::PrItem| super::card::pr_words(&[p], |_| false).unwrap().0;
+    let mut pr = pr_on(ulid_n(5));
+    pr.review = "approved".into();
+    assert_eq!(words(&pr), "approved");
+    pr.state = "merged".into();
+    assert_eq!(words(&pr), "merged");
+    pr.deployed.push("staging".into());
+    assert_eq!(words(&pr), "in staging");
+    pr.deployed.push("production".into());
+    assert_eq!(words(&pr), "in production");
+    assert_eq!(
+        super::ticket::pr_clauses(&pr),
+        ["pipeline passed", "approved", "in staging, production"]
+    );
+
+    // The verdict is past, but whose PR the ticket reviewed still matters.
+    pr.review = "changes_requested".into();
+    pr.reviewed = true;
+    assert_eq!(words(&pr), "reviewed here ∙ in production");
+}
+
+#[test]
+fn a_cards_pr_line_keeps_a_failed_job_beside_an_open_approval() {
+    let mut pr = pr_on(ulid_n(5));
+    pr.review = "approved".into();
+    pr.pipeline = "failed".into();
+    pr.job = Some("test-linux".into());
+    assert_eq!(
+        super::card::pr_words(&[&pr], |_| false),
+        Some(("failed: test-linux ∙ approved".into(), false))
+    );
+}
+
 /// T-803: a passed pipeline is news for a few seconds after the board saw
 /// it turn, then only its mark says it; one already passed when the board
 /// first saw it never says it; a failure stays. The card names the last

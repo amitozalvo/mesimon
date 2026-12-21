@@ -771,8 +771,8 @@ pub(super) fn brief_spans(
 /// mark spells. A running pipeline is its job's name alone, or `running`,
 /// and the flag says so: the line shimmers for it. `passed` is said only
 /// while `passed_news` holds (T-803): a few seconds after it turned, then
-/// the mark says it alone. The merge's environments are the last it
-/// reached, `in production`. A card whose PRs are all closed
+/// the mark says it alone. Only the furthest stage is named: the review,
+/// `merged`, or the last environment reached. A card whose PRs are all closed
 /// (`App::card_prs`, T-797) says `closed`. `None` with nothing to say.
 pub(super) fn pr_words(
     prs: &[&mesimon_core::command::PrItem],
