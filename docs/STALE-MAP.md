@@ -68073,3 +68073,12 @@ board by hand.
   cards' marks are GitLab's (`!40`); the header's "pull requests" and the dialog's "PR
   merged on forge" are the board's own words on any forge. Gone: the QA column, the "Turn
   end or plan" rule and `stub-claude.py`'s `ruled` flow.
+- **`pull-requests.gif` and `columns.gif` are recorded on T-2006's card line (2026-12-21).**
+  A card now names its furthest stage alone, so the PRODUCTION cards read "in production"
+  with no "approved", and the columns clip's card in REVIEW reads "merged" before it moves.
+  The first take on that build showed two cards seeded in PRODUCTION reading "in staging":
+  the old line had cut those words to "in st~" and nobody saw. A merge first seen in both
+  environments is ordered by each environment's newest deployment (`deployed_after`), and
+  the seed had production's newest older than staging's. "Export as CSV" is now seeded in
+  PRODUCTION with a production deploy three seconds after its staging one (`PULL_BOARD`,
+  `PRS_SHORT`), which also drops the wait for it to arrive before the take opens.

@@ -164,10 +164,12 @@ PRS_BOARD = [
     ("PRODUCTION", "QR code per link", "FEATURE", "An SVG QR code at /<slug>.svg."),
     ("PRODUCTION", "Set up CI", None, "Run the tests on every push."),
 ]
-# pull-requests.tape: the same board with the crown in its own column. The
-# long take keeps its crown in IN PROGRESS: its TODO is collapsed to fit its
-# cells, and a column stacked under a collapsed one folds with it.
-PULL_BOARD = [(CROWNS if t == PRS_CROWN else c, t, g, d) for c, t, g, d in PRS_BOARD]
+# pull-requests.tape: the same board with the crown in its own column, and
+# "Export as CSV" already in PRODUCTION. The long take keeps its crown in
+# IN PROGRESS: its TODO is collapsed to fit its cells, and a column stacked
+# under a collapsed one folds with it.
+PULL_BOARD = [(CROWNS if t == PRS_CROWN else "PRODUCTION" if t == "Export as CSV" else c, t, g, d)
+              for c, t, g, d in PRS_BOARD]
 # Each card's pull request on the stand-in forge (forge.py): `ago` is the
 # seconds since its last push when the take opens, `run_s` how long
 # its pipeline runs, `merge_after` the seconds from green to a teammate's
@@ -192,13 +194,18 @@ PR_URL = "https://github.com/demo/shortlink/pull/{}"
 # later, and it is on staging and in production 2 s and 7 s after that.
 # The five seconds between are more than two of the board's reads of the
 # forge: with three, a slow read took both deploys at once and the card
-# went past STAGING without stopping. "Export as CSV" is in production
-# before the take opens, 6 s after the forge is seeded: left on staging it is
-# carried by Admin login's production deploy, the two land in PRODUCTION
-# in one read, and which of them is on top differs from take to take.
+# went past STAGING without stopping. "Export as CSV" was in production
+# long before the take, and is seeded there (`PULL_BOARD`): left on staging
+# it is carried by Admin login's production deploy, the two land in
+# PRODUCTION in one read, and which of them is on top differs from take to
+# take. Its production deploy is also the newest one when the board first
+# reads the forge, after staging's newest. A card names the environment its
+# merge reached last, and for a merge first seen in both the board orders
+# them by each environment's newest deployment: with production's the
+# older, the cards seeded in PRODUCTION read "in staging".
 PRS_SHORT = {"Admin login": dict(run_s=5, merge_after=3,
                                  deploy={"staging": 2, "production": 7}),
-             "Export as CSV": dict(deploy={"staging": 2, "production": 120})}
+             "Export as CSV": dict(deploy={"staging": 2, "production": 5})}
 # columns.tape: a board that merges through merge requests, on a GitLab
 # project that is forge.py again (a stand-in `glab`), whose columns end at
 # REVIEW. "Admin login" was merged before the take and waits there; "Bulk

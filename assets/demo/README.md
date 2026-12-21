@@ -185,9 +185,10 @@ What each file does:
   ticket whose pipeline fails, so the one open card is the one that says so. A pipeline fails
   and the crown sends its worker back, another card is merged and deployed to STAGING and
   then PRODUCTION, and `^h` lists that card's pull request. Its forge clock (`PRS_SHORT`)
-  leaves five seconds between the two deploys, and has the card seeded on staging in
-  production before the take opens, so the followed card arrives last and on top; the tape
-  waits for the status line to name it before `^h`.
+  leaves five seconds between the two deploys. "Export as CSV" is seeded in PRODUCTION, its
+  production deploy older than the take, so the followed card arrives last and on top and
+  the cards seeded there read "in production"; the tape waits for the status line to name
+  the followed card before `^h`.
 - **`columns.tape`** adds a column and says what brings a card into it. Its board merges
   through merge requests on a GitLab project and ends at REVIEW, where "Admin login" waits,
   merged. `O` on REVIEW's heading adds PRODUCTION after it and opens its settings, six `j`

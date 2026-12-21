@@ -89,7 +89,7 @@ in on its own (a pull request opened, merged or deployed), what a card needs bef
 enter, how far auto merge goes, and what agents started there may do. Tags are yours too, and a
 new board can copy another board's setup.
 
-![A board whose last column is REVIEW. A PRODUCTION column is added from REVIEW's heading, and its settings open. "Moves in when" is set to deployed to production. A card in REVIEW then moves to PRODUCTION and reads "in production"](assets/demo/columns.gif)
+![A board whose last column is REVIEW. A PRODUCTION column is added from REVIEW's heading, and its settings open. "Moves in when" is set to deployed to production. A card in REVIEW that reads "merged" then moves to PRODUCTION and reads "in production"](assets/demo/columns.gif)
 
 ## A tier for each ticket
 
