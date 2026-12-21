@@ -535,6 +535,86 @@ pub const SUMMARY_ABOUT: &str = "A note section headed `Summary` is what the tic
      its work opened in another repository, or one it reviewed; the board reads it from the \
      forge and shows it beside the ticket's own.";
 
+/// Generated title text only. Never cut source rows or their resolved marks.
+const CHILD_TITLE_BYTES: usize = 256;
+const SUMMARY_TITLE_BYTES: usize = 4096;
+
+/// Project all notes before the crown's compact read counts and drops done
+/// rows. Resolve against the same board for the entire answer, independently
+/// of the background index used for phone refreshes.
+pub fn agent_summary(
+    board: &crate::board::Board,
+    story: &crate::board::Ticket,
+    mode: crate::summary::Subtasks,
+    notes: impl Iterator<Item = (ulid::Ulid, String)>,
+) -> crate::command::AgentSummaryView {
+    use crate::command::{AgentSummaryRow, AgentSummaryView};
+    use crate::summary::{extract, Subtask};
+    use std::collections::{HashMap, HashSet};
+
+    let mut rows = Vec::new();
+    let mut resolved = HashMap::new();
+    let mut named = HashSet::new();
+    let mut titles = Vec::new();
+    for (note, body) in notes {
+        for item in extract(&body) {
+            let (done, child_key, child_state) = if let Some(key) = mode.key(&item) {
+                let child = resolved
+                    .entry(key.to_owned())
+                    .or_insert_with(|| Subtask::resolve(board, story.id, key));
+                let (current, state) = match &*child {
+                    Subtask::Missing => (key, "missing"),
+                    Subtask::ThisTicket => (story.short_key.as_str(), "this_ticket"),
+                    Subtask::Linked { ticket, archived, .. } => {
+                        if named.insert(ticket.id) {
+                            titles.push((rows.len(), ticket.title.as_str()));
+                        }
+                        let state = if *archived {
+                            "archived"
+                        } else if ticket.is_archived() {
+                            "snoozed"
+                        } else {
+                            "live"
+                        };
+                        (ticket.short_key.as_str(), state)
+                    }
+                };
+                (child.done(), Some(current.to_owned()), Some(state.to_owned()))
+            } else {
+                (item.done, None, None)
+            };
+            rows.push(AgentSummaryRow {
+                note,
+                text: item.text,
+                done,
+                child_key,
+                child_title: None,
+                child_state,
+            });
+        }
+    }
+    // Completed rows can disappear in compact reads. Give open rows first
+    // claim on the title budget without changing the order of the answer.
+    let mut left = SUMMARY_TITLE_BYTES;
+    for done in [false, true] {
+        for &(index, title) in &titles {
+            let row = &mut rows[index];
+            if row.done != done || left < "…".len() {
+                continue;
+            }
+            let mut title = crate::text::scrub_text(title);
+            let limit = left.min(CHILD_TITLE_BYTES);
+            if title.len() > limit {
+                title.truncate(crate::text::cap_bytes(&title, limit - "…".len()).len());
+                title.push('…');
+            }
+            left -= title.len();
+            row.child_title = Some(title);
+        }
+    }
+    AgentSummaryView { about: SUMMARY_ABOUT.into(), rows, ticked: 0 }
+}
+
 /// How much of the description rides `get_ticket` (T-896): four times what
 /// the crown's longest brief has run to. The whole of it
 /// is one `read_note` away, and [`describe`] says so when it cuts; 4 KiB
@@ -2787,6 +2867,50 @@ pub fn registered_for(set: impl Into<ToolSet>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_summary_bounds_titles_without_losing_progress_or_crowding_out_open_work() {
+        use crate::summary::Subtasks;
+
+        let mut board = crate::board::Board::with_default_columns();
+        let mut body = String::from("# Summary\n");
+        let count = SUMMARY_TITLE_BYTES / CHILD_TITLE_BYTES + 5;
+        for n in 0..=count {
+            let key = format!("T-{n}");
+            board.tickets.push(
+                serde_json::from_value(json!({
+                    "id":ulid::Ulid::new(), "short_key":key, "title":"🦀".repeat(100),
+                    "column":if n == count { "TODO" } else { "DONE" },
+                    "order":"a", "created_at":"@0"
+                }))
+                .unwrap(),
+            );
+            if n != 0 {
+                body.push_str(&format!("- [ ] {key}\n"));
+            }
+        }
+        let notes = std::iter::once((ulid::Ulid::new(), body));
+        let rows = agent_summary(&board, &board.tickets[0], Subtasks::On, notes).rows;
+        assert_eq!(rows.len(), count);
+        assert!(rows[..count - 1].iter().all(|r| r.done));
+        assert!(rows.iter().all(|r| r.child_state.as_deref() == Some("live")));
+        let last = rows.last().unwrap();
+        assert!(!last.done);
+        assert!(last.child_title.as_ref().unwrap().ends_with('…'));
+        let mut total = 0;
+        for title in rows.iter().filter_map(|row| row.child_title.as_ref()) {
+            assert!(title.len() <= CHILD_TITLE_BYTES);
+            total += title.len();
+        }
+        assert!(total <= SUMMARY_TITLE_BYTES);
+    }
+
+    #[test]
+    fn agent_summary_old_rows_round_trip_without_new_fields() {
+        let old = json!({"note":ulid::Ulid::new(), "text":"T-12", "done":false});
+        let row: crate::command::AgentSummaryRow = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(row).unwrap(), old);
+    }
 
     /// T-577: the mod registers exactly what the shim lists, tier by tier,
     /// word for word; only the annotation the shim carried for plan mode is

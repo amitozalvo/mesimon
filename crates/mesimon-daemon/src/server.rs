@@ -15979,29 +15979,16 @@ impl Daemon {
                 })
                 .collect(),
             notes_omitted: None,
-            // The summary (T-710), on every read: the rows under every
-            // note's `Summary` heading as the card counts them, and the one
-            // line that says what the heading does. The bodies are read
-            // again here, as the description's is; the parse is the TUI's.
-            summary: Some(mesimon_core::command::AgentSummaryView {
-                about: mesimon_core::mcp::SUMMARY_ABOUT.into(),
-                rows: t
-                    .own_notes()
-                    .flat_map(|n| {
-                        let body =
-                            store::read_note(&self.paths, &t.short_key, n.id).unwrap_or_default();
-                        mesimon_core::summary::extract(&body)
-                            .into_iter()
-                            .map(|r| mesimon_core::command::AgentSummaryRow {
-                                note: n.id,
-                                text: r.text,
-                                done: r.done,
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect(),
-                ticked: 0,
-            }),
+            // Read every saved Summary before compacting, including notes
+            // outside the agent's recent index window (T-710, T-2017).
+            summary: Some(mcp::agent_summary(
+                &self.board,
+                t,
+                self.subtasks.mode,
+                t.own_notes().filter_map(|n| {
+                    store::read_note(&self.paths, &t.short_key, n.id).ok().map(|body| (n.id, body))
+                }),
+            )),
             // On the crowned ticket alone; a session's read of its own
             // ticket says it either way (`AgentGetTicket`), and the crown's
             // view of another leaves it out (T-916).

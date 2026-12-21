@@ -68995,3 +68995,19 @@ the revision and re-read the row before writing. A pending edit has no
 answers of its own. Older hosts keep ordinary boxes. A cached client can
 still edit a literal mark that an enabled host ignores. The production
 switch remains off.
+
+## Story checklists, slice 7 agent reads (T-2017, 2026-12-22)
+
+With sub-tasks enabled, `get_ticket` resolves each distinct written key
+against the current board before the crown's compact read drops ticked
+rows. Compacting the saved marks first would hide an open `[x] T-13`
+and report a finished `[ ] T-12` as work left. Every row still counts.
+The description, `read_note` and row text keep their original spelling.
+`child_key` follows promotion and `child_state` distinguishes a snooze
+from a real archive. Missing and self keys remain open.
+
+Repeated keys and aliases share one scrubbed `child_title` per child.
+Title text gets 256 UTF-8 bytes per child and 4 KiB per read. Open rows
+get first claim so rows omitted by compaction cannot crowd them out.
+These optional fields stay absent with the switch off. The tool registry
+and `summary.about` retain their current wording until activation.

@@ -4076,9 +4076,20 @@ pub struct AgentSummaryView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSummaryRow {
     pub note: ulid::Ulid,
+    /// Literal item text, including the spelling of a provisional key.
     pub text: String,
+    /// Effective progress. The saved mark is inert for sub-tasks.
     #[serde(default)]
     pub done: bool,
+    /// Current key after promotion, or the written key for a missing ticket.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_key: Option<String>,
+    /// Bounded and sent at most once per child in this answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_title: Option<String>,
+    /// live | archived | snoozed | missing | this_ticket
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_state: Option<String>,
 }
 
 /// One note as an agent lists it. No body: that is `read_note`'s answer.
@@ -5615,6 +5626,9 @@ mod tests {
             note: ulid::Ulid::nil(),
             text: text.into(),
             done,
+            child_key: None,
+            child_title: None,
+            child_state: None,
         };
         let json = serde_json::json!({"key": "T-1", "title": "t", "column": "PRODUCTION",
             "workspace": "worktree"});

@@ -280,6 +280,117 @@ mod tests {
     }
 
     #[test]
+    fn agent_reads_resolve_before_compacting_and_never_rewrite_the_description() {
+        use serde_json::json;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
+        let (session, crown) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+        let mut seat = worker_ticket(crown, "IN PROGRESS", "a");
+        seat.short_key = "T-900".into();
+        d.board.tickets.push(seat);
+        d.board.crown = Some(crown);
+        let story = add(&mut d, "T-1", "TODO");
+        let copy = add(&mut d, "T-12", "DONE");
+        let doctor = add(&mut d, "T-13", "REVIEW");
+        d.board.ticket_mut(copy).unwrap().title = "Launch copy".into();
+        d.board.ticket_mut(doctor).unwrap().title = "Doc\x1b[31mtor\n\u{202e}".into();
+        let body = "Launch\n\n## Summary\n- [ ] T-12\n- [x] T-13\n- [ ] Approve T-12";
+        let note = write(&mut d, story, None, body).unwrap();
+        let read = |d: &mut Daemon, full| {
+            let cmd = Command::AgentReadTicket { key: "T-1".into(), plan: false, full };
+            let response = d.handle_agent_for_reader(session, cmd, 6);
+            let Response::AgentTicket { ticket } = response else { panic!("{response:?}") };
+            serde_json::to_value(ticket).unwrap()
+        };
+        d.subtasks.mode = Subtasks::Off;
+        let manual = json!({"note":note, "text":"Approve T-12", "done":false});
+        assert_eq!(
+            read(&mut d, true)["summary"],
+            json!({
+                "about":mcp::SUMMARY_ABOUT,
+                "rows":[{"note":note, "text":"T-12", "done":false},
+                        {"note":note, "text":"T-13", "done":true}, manual]
+            })
+        );
+
+        // No index results yet. Both marks disagree with current progress.
+        d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
+        let full = read(&mut d, true);
+        let done = json!({"note":note, "text":"T-12", "done":true, "child_key":"T-12",
+                          "child_title":"Launch copy", "child_state":"live"});
+        let open = json!({"note":note, "text":"T-13", "done":false, "child_key":"T-13",
+                          "child_title":"Doc[31mtor", "child_state":"live"});
+        assert_eq!(full["description"], body);
+        assert_eq!(full["summary"]["rows"], json!([done, open, manual]));
+        assert_eq!(read(&mut d, false)["summary"], json!({"ticked":1, "rows":[open, manual]}));
+
+        let child = d.board.ticket_mut(copy).unwrap();
+        child.column = "REVIEW".into();
+        child.title = "New copy".into();
+        assert_eq!(read(&mut d, false)["summary"]["rows"][0]["child_title"], "New copy");
+        assert!(matches!(d.archive_ticket(copy, &Principal::Local), Response::Ok));
+        let archived = read(&mut d, true);
+        assert_eq!(archived["summary"]["rows"][0]["child_state"], "archived");
+        assert_eq!(archived["summary"]["rows"][0]["done"], true);
+        assert_eq!(archived["description"], body);
+        assert_eq!(read(&mut d, false)["summary"], json!({"ticked":1, "rows":[open, manual]}));
+        let cmd = Command::AgentReadNote { note, key: Some("T-1".into()) };
+        let response = d.handle_agent(session, cmd);
+        let Response::Note { text, meta } = response else { panic!("{response:?}") };
+        assert_eq!(text, body);
+        assert_eq!(meta.rev, 1);
+    }
+
+    #[test]
+    fn agent_reads_keep_aliases_literal_and_count_each_row_once_across_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = daemon(dir.path());
+        let (session, story) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
+        d.board.tickets.push(worker_ticket(story, "IN PROGRESS", "a"));
+        d.board.crown = Some(story);
+        let child = add(&mut d, "T-2", "TODO");
+        let alias = mesimon_core::team::provisional_key_wide(child, 12);
+        let first = format!("## Summary\n- [x] T-1\n- [x] T-77\n- [x] {alias}");
+        write(&mut d, story, None, &first);
+        let second = write(&mut d, story, None, "## Summary\n- [ ] T-2").unwrap();
+        d.board.ticket_mut(child).unwrap().archived = Some(mesimon_core::board::Archived {
+            at: "@0".into(),
+            until: Some("@4102444800".into()),
+            by: "local".into(),
+            needs_you: false,
+        });
+        d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
+        let read = |d: &mut Daemon| {
+            let response =
+                d.handle_agent_for_reader(session, Command::AgentGetTicket { full: false }, 6);
+            let Response::AgentTicket { ticket } = response else { panic!("{response:?}") };
+            ticket.summary.unwrap()
+        };
+        let summary = read(&mut d);
+        let rows = &summary.rows;
+        assert_eq!(summary.ticked, 0);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].child_state.as_deref(), Some("this_ticket"));
+        assert_eq!(rows[1].child_state.as_deref(), Some("missing"));
+        assert_eq!(rows[1].child_key.as_deref(), Some("T-77"));
+        assert!(rows[..2].iter().all(|r| r.child_title.is_none()));
+        assert_eq!(rows[2].text, alias);
+        assert_eq!(rows[2].child_title.as_deref(), Some("worker"));
+        assert_eq!(rows[3].note, second);
+        assert_eq!(rows[3].text, "T-2");
+        assert!(rows[3].child_title.is_none());
+        for row in &rows[2..] {
+            assert_eq!(row.child_key.as_deref(), Some("T-2"));
+            assert_eq!(row.child_state.as_deref(), Some("snoozed"));
+        }
+        d.board.ticket_mut(child).unwrap().column = "DONE".into();
+        let moved = read(&mut d);
+        assert_eq!(moved.ticked, 2);
+        assert_eq!(moved.rows, rows[..2]);
+    }
+
+    #[test]
     fn gates_read_disk_before_index_ready_and_offer_resolves_the_child_again() {
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _, _rx) = daemon(dir.path());
