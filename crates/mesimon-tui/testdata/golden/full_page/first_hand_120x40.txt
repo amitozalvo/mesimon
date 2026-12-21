@@ -1,0 +1,40 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  ✓ ᐱ agy                                                                                  tab back ∙ { } page preview
+
+
+   agy  >1y
+   Proof 0-11 is on the wall.
+
+   agy  >1y
+   Proof 0-12 is on the wall.
+
+   agy  >1y                                                                                        1 step ∙ raise_hand
+   Proof 0-13 is on the wall.
+
+ ▎ ! agy raised a hand  >1y ∙ 2 choices                                                                   enter answer
+ ▎ Which paper for the winter catalogue?
+ ▎ Recycled matte is 42 cents a copy, silk 58; both include tax.
+
+   agy  >1y
+   Part 1. The spring sheet came back with the margins one millimetre short on the left, so I moved every plate and
+   measured the whole signature again before writing this down for the printer.
+
+   agy  >1y
+   Proof 1-0 is on the wall.
+
+   agy  >1y
+   Proof 1-1 is on the wall.
+
+   agy  >1y
+   Proof 1-2 is on the wall.
+
+   agy  >1y
+   Proof 1-3 is on the wall.
+
+   agy  >1y
+   Proof 1-4 is on the wall.
+                                                    2 raised hands ↓
+ enter answer ∙ shift+enter ask agent ∙ ↑↓ raised hands ∙ jk scroll ∙ r rename ∙ n describe           esc back ∙ ? keys

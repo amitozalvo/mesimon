@@ -284,9 +284,9 @@ fn another_computers_proposal_is_faded_and_opens_nothing() {
     p.enter();
     p.key(KeyCode::Enter, KeyModifiers::SHIFT);
     assert!(p.app.answers.sheet.is_none(), "it opens nothing");
-    // Nor does `tab`, on the whole screen or in the reader (T-1931).
+    // Nor does `tab`, the conversation's full screen (T-2029).
     p.press(KeyCode::Tab);
-    assert!(p.app.answers.sheet.is_none(), "tab opens nothing");
+    assert!(p.app.answers.sheet.is_none() && p.app.page_full(), "tab opens nothing");
     assert!(matches!(p.app.mode, crate::app::Mode::Normal), "and no reader");
     p.untouched();
 }
@@ -1148,7 +1148,7 @@ fn narrow_review_shows_the_removed_tail() {
 // ---------------------------------------------------------------- S5: undo
 
 /// The QA lane applied, its answer delivered to the crown: what `u` undoes.
-fn applied_hand(status: &str) -> Value {
+pub(super) fn applied_hand(status: &str) -> Value {
     let mut hand = change_hand(HAND, REASON, 2);
     hand["status"] = json!(status);
     hand["responses"] = json!([{"kind":"applied","revision":1,"operation":uuid_n(9),"position":0,
@@ -1158,13 +1158,18 @@ fn applied_hand(status: &str) -> Value {
 }
 
 fn applied_page(status: &str, size: (u16, u16)) -> Page {
-    let b = crowned();
+    applied_on(crowned(), applied_hand(status), size)
+}
+
+/// `hand`, the lane applied, on `b`: the crowned board, its conversation
+/// the caller's.
+pub(super) fn applied_on(b: Board, hand: Value, size: (u16, u16)) -> Page {
     let p = built(&b, PLAYBOOK, &qa_changes(PLAYBOOK), REASON);
     let daemon = serving(Some(&p), PLAYBOOK);
     if let Some(Response::Proposal { revision, .. }) = daemon.proposal.borrow_mut().as_mut() {
         *revision = 2;
     }
-    Page::served(with_hands(b, vec![applied_hand(status)]), size, Profile::TrueColor, daemon)
+    Page::served(with_hands(b, vec![hand]), size, Profile::TrueColor, daemon)
 }
 
 #[test]
@@ -1286,8 +1291,10 @@ fn terminal_undelivered_proposals_dismiss_but_unknown_delivery_can_be_recovered(
     for status in ["asker_unavailable", "stale"] {
         let mut page = applied_page(status, (80, 24));
         assert!(page.text().contains("undelivered"), "{}", page.text());
+        // Enter opens it to read alone (T-2029).
         page.enter();
-        assert!(page.app.answers.sheet.is_none());
+        assert!(page.app.answers.sheet.as_ref().is_some_and(|s| s.read));
+        page.press(KeyCode::Esc);
         page.press(KeyCode::Char('X'));
         assert_eq!(sent_of(&page, "dismiss_proposal").len(), 1);
     }
@@ -1562,14 +1569,14 @@ fn the_samples_80x24_frames() {
     assert!(rows[said + 1].contains("asking you."), "the sentence whole:\n{}", rows.join("\n"));
 }
 
-/// A setup proposal opens on the whole screen on `tab` too (T-1931): its
+/// A setup proposal goes onto the whole screen too (T-1931): its
 /// changes where a hand's answer rows go, the cursor on the first, and an
 /// Approve from there sends the whole proposal, as in place.
 #[test]
 fn a_proposal_opens_on_the_whole_screen_and_approves_from_there() {
     for size in [(80, 24), (120, 40)] {
         let (mut p, prop) = qa_page(size);
-        p.press(KeyCode::Tab);
+        super::hand_open::onto_whole_screen(&mut p);
         super::hand_detail::still(&p);
         assert!(p.app.hand_full(), "{size:?}");
         let text = p.text();

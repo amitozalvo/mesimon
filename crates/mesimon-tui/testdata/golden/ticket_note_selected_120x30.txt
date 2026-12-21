@@ -2,7 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-  NOTE                                                                                     SESSIONS                  2
+  NOTE                                                                  tab full screen    SESSIONS                  2
 
    Repro steps                                                                            ⠋ ✻ claude               >1y
                                                                                           ◦ $ bash                 >1y

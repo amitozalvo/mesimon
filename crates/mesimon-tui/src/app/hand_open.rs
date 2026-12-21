@@ -166,6 +166,7 @@ impl App {
         self.answers.open.motion.as_ref().is_some_and(|m| !m.done((self.now)()))
             || self.command_ack_ms().is_some()
             || self.full_fraction().is_some()
+            || self.full_slide().is_some()
     }
 
     /// The hand gone onto the whole screen since the last look begins its

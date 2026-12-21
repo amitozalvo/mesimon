@@ -137,9 +137,9 @@ pub(crate) struct Sheet {
     /// A crown's setup proposal, once its body is read (T-1573 S3): its
     /// groups, skips and plan. The cursor walks its items.
     pub change: Option<super::change_sheet::ChangeSheet>,
-    /// Open on the whole screen (T-1931, `tab`): `Some(true)` where it came
-    /// from the hand open in place, which `tab` or `esc` returns to.
-    pub full: Option<bool>,
+    /// Alone on the whole screen (T-1931, `tab`): the hand open in place,
+    /// which `tab` or `esc` returns to.
+    pub full: bool,
 }
 
 impl Sheet {
@@ -165,7 +165,7 @@ impl Sheet {
             opened_by: None,
             read: false,
             change: None,
-            full: None,
+            full: false,
         }
     }
 
@@ -756,7 +756,7 @@ impl App {
         c.answer_stale = Self::sheet_stale(s, h);
         c.answer_scrolls = self.answers.open.windowed.get() && !c.answer_typing;
         c.answer_pages = self.answers.open.windowed.get() && c.answer_typing;
-        c.answer_full = s.full.is_some();
+        c.answer_full = s.full;
         c.answer_reading = s.read;
         c.answer_said = Self::read_answer(s, h).is_some();
         c.answer_links = !self.sheet_stops(h).is_empty();
@@ -832,7 +832,7 @@ impl App {
         s.pictures.editing.clear();
         s.link = None;
         s.armed = false;
-        s.full = None;
+        s.full = false;
         self.answers.drafts.retain(|d| !(d.ticket == s.ticket && d.id == s.id));
         self.answers.drafts.push(s);
     }
@@ -1193,8 +1193,8 @@ impl App {
         let folds = matches!(sh.step, Step::Clarify(Back::Page) | Step::Choose)
             || (matches!(sh.step, Step::Write) && !step_reply);
         // Whole-screen from the hand open in place (T-1931): back to it.
-        if folds && sh.full == Some(true) {
-            sh.full = None;
+        if folds && sh.full {
+            sh.full = false;
             return;
         }
         match sh.step {
@@ -1225,8 +1225,7 @@ impl App {
     /// Whether the open hand is on the whole screen (T-1931).
     /// Not while the page is drawn under its motion in.
     pub(crate) fn hand_full(&self) -> bool {
-        self.sheet_hand().is_some_and(|(s, _)| s.full.is_some())
-            && !self.answers.open.underlay.get()
+        self.sheet_hand().is_some_and(|(s, _)| s.full) && !self.answers.open.underlay.get()
     }
 
     /// Whether the keys go into one of the open hand's fields.
@@ -1348,40 +1347,18 @@ impl App {
         }
         // No key reaches a hand whose question is not the cursor's (T-1884).
         self.fold_off_cursor();
-        // `tab` opens the hand on the whole screen (T-1931): the hand open
-        // in place goes there as it stands, its draft and step kept, and
-        // comes back on `tab` or `esc`; a closed one opens there, an
-        // answered one to read. A hand that cannot open here keeps the
-        // reader on its whole words (T-1786).
+        // `tab` takes the hand open in place to the whole screen as it
+        // stands, its draft and step kept, and comes back on `tab` or `esc`
+        // (T-1931). With none open the key is the page's own (T-2029).
         if code == KeyCode::Tab && mods.is_empty() {
             if let Some(full) = self.sheet_hand().map(|(s, _)| s.full) {
                 // No pick crosses the trip, either way (T-1786).
                 self.let_go_hand_picks();
-                match full {
-                    Some(true) => self.answers.sheet.as_mut().expect("open").full = None,
-                    Some(false) => self.sheet_back_to_page(),
-                    None => self.answers.sheet.as_mut().expect("open").full = Some(true),
+                if let Some(s) = self.answers.sheet.as_mut() {
+                    s.full = !full;
                 }
                 self.ctx_dirty();
                 return Ok(true);
-            }
-            if let Some(id) = self.reading_hand(ticket) {
-                self.let_go_hand_picks();
-                // The page under it stays where it stood: the hand is
-                // brought into view only where it opens on the page.
-                let kept = (self.hand_reveal.get(), self.hand_restore.get());
-                if self.open_whole(ticket, &id) {
-                    if let Some(s) = self.answers.sheet.as_mut() {
-                        s.full = Some(false);
-                    }
-                    self.hand_reveal.set(kept.0);
-                    self.hand_restore.set(kept.1);
-                    self.ctx_dirty();
-                    return Ok(true);
-                }
-                if self.open_hand_reader(ticket, id) {
-                    return Ok(true);
-                }
             }
         }
         if self.answers.sheet.is_some() {
@@ -1413,12 +1390,11 @@ impl App {
             return Ok(true);
         }
         let shift_enter = code == KeyCode::Enter && mods == KeyModifiers::SHIFT;
-        // Enter on an answered hand with a detail opens it to read (T-1884).
+        // Enter on a hand with nothing left to answer opens it to read
+        // (T-1884), its detail or no (T-2029: `tab` there is the page's).
         if code == KeyCode::Enter && mods.is_empty() && self.selected_hand(ticket).is_none() {
-            if let Some(id) = self.lit_answered().map(|c| c.hand.id.clone()) {
-                if self.open_with_detail(ticket, &id) {
-                    return Ok(true);
-                }
+            if let Some(id) = self.reading_hand(ticket) {
+                return Ok(self.open_whole(ticket, &id) || self.open_hand_reader(ticket, id));
             }
         }
         let Some(id) = self.selected_hand(ticket).map(str::to_string) else {
@@ -1433,12 +1409,12 @@ impl App {
                 if Self::opens(&h)
                     && !self.proposal_elsewhere(&h.id)
                     && h.ask.is_none()
-                    && !self.hand_visible(ticket)
+                    && !self.hand_shows(ticket)
                 {
                     return Ok(false);
                 }
-                if self.opens_in_place(ticket, &h) {
-                    self.open_in_place(&h);
+                if !self.open_whole(ticket, &id) {
+                    self.open_hand_reader(ticket, id);
                 }
                 Ok(true)
             }
@@ -1470,33 +1446,33 @@ impl App {
         // A stranded hand opens to be lowered there (T-1962).
         (Self::opens(h) || self.can_lower_hand(ticket, h))
             && !self.proposal_elsewhere(&h.id)
-            && !(h.ask.is_none() && !self.hand_visible(ticket))
+            && !(h.ask.is_none() && !self.hand_shows(ticket))
     }
 
-    /// Hand `id` opened where it is with its detail (T-1884): an open hand
-    /// to answer, or the answered hand the cursor is on, to read. False
-    /// where it has none this computer can show.
-    fn open_with_detail(&mut self, ticket: Ulid, id: &str) -> bool {
-        let detailed = |h: &OpenHand| has_detail(h);
-        self.open_hand_where(ticket, id, &detailed)
+    /// Whether Enter may open the selected hand: it is on screen, or the
+    /// full-screen page (T-2029) is about to bring it there.
+    fn hand_shows(&self, ticket: Ulid) -> bool {
+        self.page_full() || self.hand_visible(ticket)
     }
 
-    /// Hand `id` opened, to go on the whole screen (T-1931): any hand that
-    /// opens in place, an answered one to read with or without a detail.
-    /// True with nothing opened for another computer's proposal, as Enter
-    /// (T-1573 N9). False sends a hand whose record or detail is gone to
-    /// the reader.
+    /// Hand `id` opened where it is: one that takes an answer to answer,
+    /// any other to read. True with nothing opened for another computer's
+    /// proposal (T-1573 N9); false where its record or detail is gone, whose
+    /// words are the reader's.
     fn open_whole(&mut self, ticket: Ulid, id: &str) -> bool {
-        if self.proposal_elsewhere(id) || self.open_hand_where(ticket, id, &|_| true) {
+        if self.proposal_elsewhere(id) {
             return true;
         }
-        // A hand no longer to answer here reads there: answered or lowered
-        // and on its way to its agent, or closed by anyone, its record kept.
-        if let Some(h) =
-            self.open_hand(id).filter(|h| !Self::answerable(h) && !Self::recovery(h)).cloned()
-        {
-            self.open_to_read(ticket, &h);
-            return true;
+        if let Some(h) = self.open_hand(id).cloned() {
+            if self.opens_in_place(ticket, &h) {
+                self.open_in_place(&h);
+                return true;
+            }
+            // Answered or lowered, and on its way to its agent.
+            if !Self::answerable(&h) && !Self::recovery(&h) {
+                self.open_to_read(ticket, &h);
+                return true;
+            }
         }
         let closed = self.board.ticket(ticket).and_then(|t| {
             t.closed_hands.iter().rev().find(|c| c.hand.id == id).map(|c| c.hand.clone())
@@ -1506,29 +1482,6 @@ impl App {
             return false;
         }
         self.open_to_read(ticket, &h);
-        true
-    }
-
-    fn open_hand_where(
-        &mut self,
-        ticket: Ulid,
-        id: &str,
-        wants: &dyn Fn(&OpenHand) -> bool,
-    ) -> bool {
-        if let Some(h) = self.open_hand(id).filter(|h| wants(h)).cloned() {
-            if !self.opens_in_place(ticket, &h) {
-                return false;
-            }
-            self.open_in_place(&h);
-            return true;
-        }
-        let Some(c) = self.lit_answered().filter(|c| c.hand.id == id).cloned() else {
-            return false;
-        };
-        if !wants(&c.hand) || (has_detail(&c.hand) && self.detail_gone(ticket, id).is_some()) {
-            return false;
-        }
-        self.open_to_read(ticket, &c.hand);
         true
     }
 

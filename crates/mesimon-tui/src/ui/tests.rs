@@ -3011,8 +3011,11 @@ fn a_crashed_rows_help_and_click_offer_resume_at_both_widths() {
         SessionState::Exited { reason: ExitReason::Crashed },
     ));
     for (w, h) in [(120, 30), (80, 24)] {
-        let (mut app, sent) =
-            App::for_test_logged(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), false);
+        let (mut app, sent) = App::for_test_logged(
+            b.clone(),
+            Theme::new(Flavor::Graphite, Profile::TrueColor),
+            false,
+        );
         app.open_page(ticket);
         app.handle_key(KeyCode::Char('?'), KeyModifiers::NONE).unwrap();
         let help = render(&app, w, h).join("\n");
@@ -3024,7 +3027,9 @@ fn a_crashed_rows_help_and_click_offer_resume_at_both_widths() {
             let hits = app.hits.borrow();
             (0..h)
                 .flat_map(|y| (0..w).map(move |x| (x, y)))
-                .find(|&(x, y)| matches!(hits.at(x, y), Hit::Spot(s) if s.target == Target::Rail(0)))
+                .find(
+                    |&(x, y)| matches!(hits.at(x, y), Hit::Spot(s) if s.target == Target::Rail(0)),
+                )
                 .expect("the crashed row is clickable")
         };
         click(&mut app, at);
@@ -10547,6 +10552,11 @@ fn description_uses_the_content_surface_only_when_selected() {
         app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
         let session = render(&app, width, 30);
         assert!(!session.iter().any(|l| l.contains("What changed")));
+        // `tab` is the conversation's full screen, and `tab` the page again
+        // as it was (T-2029).
+        app.prefs.card_moves = false;
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert!(!render(&app, width, 30)[4].contains("SESSIONS"));
         app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
         assert_eq!(render(&app, width, 30), session);
         app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 2 };
@@ -20418,6 +20428,13 @@ fn a_draft_in_the_box_holds_shift_enter_and_the_title_does_not() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+/// A page row less the `tab` its heading offers (T-2029), which an open
+/// field's keys do not: its cells left blank.
+fn less_tab(row: &str) -> String {
+    let blank = |s: &str| " ".repeat(s.chars().count());
+    ["tab full screen ∙", "tab full screen"].iter().fold(row.into(), |r, w| r.replace(w, &blank(w)))
+}
+
 /// The empty seat's box (T-1156) opens in place: Shift+Enter turns the
 /// closed picture into the field on the same rows, the words typed where
 /// the title stood, the cursor on them, and nothing above moves.
@@ -20445,7 +20462,7 @@ fn the_seats_box_opens_in_place() {
     assert_eq!(column(&open[at], "measure it"), Some(5), "typed under the rule: {open:#?}");
     assert!(open[at + 1].contains("now  shift+tab"), "the delivery row under: {open:#?}");
     for y in 0..at - 1 {
-        assert_eq!(open[y], closed[y], "row {y} moved");
+        assert_eq!(open[y], less_tab(&closed[y]), "row {y} moved");
     }
 
     // A zone too short for the box (a description takes the rows): the
@@ -20515,7 +20532,7 @@ fn golden_ticket_live_queued_120() {
     ask_field_on(&mut app, ulid_n(3), "commit it and push the branch", true, false);
     let open = render(&app, 120, 30);
     assert!(open[y].starts_with(" ❯  commit it and push the branch"), "same row: {open:#?}");
-    let zone = |l: &String| l.chars().take(84).collect::<String>();
+    let zone = |l: &String| less_tab(l).chars().take(84).collect::<String>();
     let above: Vec<String> = closed[..y - 1].iter().map(zone).collect();
     let above_open: Vec<String> = open[..y - 1].iter().map(zone).collect();
     assert_eq!(above, above_open, "nothing over the box moved");

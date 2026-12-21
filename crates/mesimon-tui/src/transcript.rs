@@ -188,7 +188,7 @@ pub(crate) struct AskParts {
     /// says it has one, the open one draws it under a rule.
     pub detail: u64,
     /// The row saying the detail cannot be shown here, once read (T-1884):
-    /// it takes the place of `+ detail ∙ tab more`.
+    /// it takes the place of `+ detail ∙ enter more`.
     pub gone: Option<String>,
 }
 

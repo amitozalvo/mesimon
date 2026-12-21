@@ -100,7 +100,8 @@ pub(super) fn latest_row(theme: &crate::theme::Theme, picked: bool) -> Line<'sta
     } else {
         theme.dim1().add_modifier(Modifier::UNDERLINED)
     };
-    Line::from(vec![Span::raw(GUTTER), Span::styled(format!("{arrow} {LATEST_WORDS}"), style)])
+    let words = Span::styled(format!("{arrow} {LATEST_WORDS}"), style);
+    super::hand_words::chrome(Line::from(vec![Span::raw(GUTTER), words]))
 }
 
 /// Whether the open hand is `id`'s: its rows unfold under its head.
@@ -478,11 +479,14 @@ fn recede(
 ) {
     let theme = &app.theme;
     let buf = f.buffer_mut();
+    let pills = app.full_page.pills.get();
+    let on_pill =
+        |x, y| pills.iter().flatten().any(|r| r.contains(ratatui::layout::Position { x, y }));
     for y in area.y..area.bottom() {
         if keep.contains(&y) {
             continue;
         }
-        for x in area.x..area.right() {
+        for x in (area.x..area.right()).filter(|&x| !on_pill(x, y)) {
             let cell = &mut buf[(x, y)];
             cell.fg = theme.recede(cell.fg);
             if cell.bg != ratatui::style::Color::Reset && Some(cell.bg) != theme.bg {
@@ -1756,11 +1760,11 @@ pub(super) fn opens_whole(app: &App, id: &str, below: impl Fn() -> usize) -> boo
 }
 
 /// Whether `line` is a closed hand's last row naming its detail or the
-/// rows it folds (`+ detail ∙ tab more`): the open hand's rule takes its
+/// rows it folds (`+ detail ∙ enter more`): the open hand's rule takes its
 /// place (T-1884).
 fn is_anchor(line: &Line<'static>) -> bool {
     let words: String = line.spans.iter().skip(1).map(|s| s.content.as_ref()).collect();
-    words.starts_with("+ ") && words.ends_with("∙ tab more")
+    words.starts_with("+ ") && (words.ends_with("∙ tab more") || words.ends_with("∙ enter more"))
         || words.starts_with(crate::app::hand_texts::GONE_PREFIX)
 }
 

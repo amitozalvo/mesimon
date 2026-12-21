@@ -302,6 +302,9 @@ mod hand_detail;
 #[path = "hand_open.rs"]
 mod hand_open;
 
+#[path = "full_page.rs"]
+mod full_page;
+
 #[path = "hand_at_once.rs"]
 mod hand_at_once;
 

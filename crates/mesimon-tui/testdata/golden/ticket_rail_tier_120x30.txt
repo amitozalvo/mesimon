@@ -2,7 +2,7 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  PREVIEW                                                                                  SESSIONS                  5
+  PREVIEW                                                               tab full screen    SESSIONS                  5
 
     done                                                                                  ✓ ✻ claude ∙ quick       >1y
     it left no transcript                                                                     next launch → coder

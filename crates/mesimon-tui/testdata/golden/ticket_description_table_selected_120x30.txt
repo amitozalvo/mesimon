@@ -2,7 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-  DESCRIPTION                                                                              SESSIONS                  2
+  DESCRIPTION                                                           tab full screen    SESSIONS                  2
 
    Tables render in columns now.                                                          ⠋ ✻ claude               >1y
                                                                                           ◦ $ bash                 >1y

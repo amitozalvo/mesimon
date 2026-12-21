@@ -2,7 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  PREVIEW                                                              { } page preview    SESSIONS                  2
+  PREVIEW                                            tab full screen ∙ { } page preview    SESSIONS                  2
  ❯ Research the hybrid view and write it up.
                                                                                           ⠋ ✻ claude               >1y
    claude                                                                                 ◦ $ bash                 >1y

@@ -17,7 +17,7 @@
  ▎ One plain line per change, then Approve or Reject with an optional note. The
  ▎ closed sheet is below; all six frames are behind the link.
  ▎ https://claude.ai/artifact/Pq7sample
- ▎ + detail ∙ tab more
+ ▎ + detail ∙ enter more
 
 
 

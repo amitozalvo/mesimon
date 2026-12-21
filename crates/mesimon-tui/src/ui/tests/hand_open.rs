@@ -10,19 +10,19 @@ use super::*;
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use serde_json::Value;
 
-const BIG: (u16, u16) = (120, 40);
-const SMALL: (u16, u16) = (80, 24);
-const T0: u64 = 1_800_000_000_000;
+pub(super) const BIG: (u16, u16) = (120, 40);
+pub(super) const SMALL: (u16, u16) = (80, 24);
+pub(super) const T0: u64 = 1_800_000_000_000;
 
 thread_local! {
     static CLOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(T0) };
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     CLOCK.with(std::cell::Cell::get)
 }
 
-fn set_clock(ms: u64) {
+pub(super) fn set_clock(ms: u64) {
     CLOCK.with(|c| c.set(T0 + ms));
 }
 
@@ -183,17 +183,17 @@ fn answered(mut p: Page, kind: &str) -> Page {
 }
 
 /// The page's lines at `ms` on the clock.
-fn at(p: &Page, ms: u64) -> Vec<String> {
+pub(super) fn at(p: &Page, ms: u64) -> Vec<String> {
     set_clock(ms);
     p.lines()
 }
 
-fn holds(lines: &[String], words: &str) -> bool {
+pub(super) fn holds(lines: &[String], words: &str) -> bool {
     lines.iter().any(|l| l.contains(words))
 }
 
 /// Takes the clock past any motion and draws a frame.
-fn settle(p: &Page, ms: u64) -> Vec<String> {
+pub(super) fn settle(p: &Page, ms: u64) -> Vec<String> {
     at(p, ms + crate::app::hand_open::HAND_GROW_MS)
 }
 
@@ -202,7 +202,7 @@ fn the_hand_unfolds_in_place_and_esc_folds_it_back_as_it_was() {
     for size in [BIG, SMALL] {
         let mut p = page("decision", size);
         let closed = at(&p, 0);
-        let anchor = row(&closed, "+ detail ∙ tab more");
+        let anchor = row(&closed, "+ detail ∙ enter more");
         let head = row(&closed, "raised a hand");
         assert!(!holds(&closed, "Gate at"), "{size:?}: the detail is folded");
         p.enter();
@@ -266,7 +266,7 @@ fn an_answer_key_mid_unfold_answers_and_the_hand_folds_by_itself() {
             let m = p.app.answers.open.motion.clone().unwrap();
             assert!(!m.opening && (m.from - reached).abs() < 1e-6, "{size:?}: from where it was");
             let done = settle(&p, at);
-            assert!(!holds(&done, "─ detail") && holds(&done, "+ detail ∙ tab more"), "{size:?}");
+            assert!(!holds(&done, "─ detail") && holds(&done, "+ detail ∙ enter more"), "{size:?}");
             // Once: nothing more goes out as the fold finishes.
             assert_eq!(p.writes().len(), 1, "{size:?} {at}: sent once");
         }
@@ -296,7 +296,7 @@ fn with_card_moves_off_or_unfocused_it_opens_and_folds_in_one_frame() {
             assert!(holds(&at(&p, 0), "Gate at 5f92faf2"), "{still} {size:?}: open at once");
             p.press(KeyCode::Esc);
             assert!(!p.app.animating(), "{still} {size:?}");
-            assert!(holds(&at(&p, 0), "+ detail ∙ tab more"), "{still} {size:?}: closed at once");
+            assert!(holds(&at(&p, 0), "+ detail ∙ enter more"), "{still} {size:?}: closed at once");
         }
     }
 }
@@ -315,7 +315,7 @@ fn a_resize_mid_motion_lands_where_an_open_at_the_new_size_does() {
     assert_eq!(landed, at(&q, 0));
 }
 
-fn mouse(p: &mut Page, kind: MouseEventKind, at: (u16, u16)) {
+pub(super) fn mouse(p: &mut Page, kind: MouseEventKind, at: (u16, u16)) {
     let ev = MouseEvent { kind, column: at.0, row: at.1, modifiers: KeyModifiers::NONE };
     p.app.on_mouse(ev).expect("mouse");
 }
@@ -555,84 +555,79 @@ fn at_80x24_the_detail_is_in_view_however_many_hands_ask() {
         assert!(open[head + 1].contains(SHIP), "{n}: the question under the head\n{shown}");
         p.press(KeyCode::Esc);
         let folded = settle(&p, 400);
-        assert!(holds(&folded, "tab more") && !holds(&folded, "─ detail"), "{n}: folded");
+        assert!(holds(&folded, "enter more") && !holds(&folded, "─ detail"), "{n}: folded");
     }
 }
 
-/// WALK FAIL 2: an answered hand's `+ detail ∙ tab more` opens it where it
-/// is, to read: its detail, and a step's command a stop `c` copies whole.
+/// WALK FAIL 2: an answered hand's `+ detail ∙ enter more` opens it where it
+/// is on Enter, to read: its detail, and a step's command a stop `c` copies whole.
 /// Nothing in it sends; Esc folds it.
 #[test]
 fn an_answered_hand_opens_in_place_to_read_its_detail() {
     for size in [BIG, SMALL] {
-        for key in [KeyCode::Tab, KeyCode::Enter] {
-            let p = page("step", size);
-            let mut p = answered(p, "step");
-            let closed = settle(&p, 0);
-            assert!(holds(&closed, "+ detail ∙ tab more"), "{size:?}\n{}", closed.join("\n"));
-            assert!(holds(&closed, "answered"), "{size:?}");
-            assert!(holds(&closed, "Your report"), "{size:?} closed\n{}", closed.join("\n"));
-            p.press(key);
-            assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{size:?} {key:?}: no reader");
-            let open = settle(&p, 200);
-            let shown = open.join("\n");
-            assert!(
-                holds(&open, "─ detail") && holds(&open, "Run in any terminal:"),
-                "{size:?}\n{shown}"
-            );
-            assert!(holds(&open, "answered"), "{size:?}: its head says so");
-            assert!(!holds(&open, "Clarify") && !holds(&open, "❯"), "no answer rows");
-            // Its report stays in view while it is open (T-1884).
-            assert!(
-                holds(&open, "Your report") && holds(&open, "I’ve done it"),
-                "{size:?}\n{shown}"
-            );
-            assert_eq!(sheet_walk(&mut p), [TRIAL], "{size:?}: the command, whole");
-            p.app.status.clear();
-            let foot = p.lines().last().unwrap().clone();
-            assert!(foot.contains("esc close") && !foot.contains("enter"), "{foot}");
-            assert!(!foot.contains("choose"), "{size:?}: nothing to choose: {foot}");
-            for k in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Char('n')] {
-                p.press(k);
-            }
-            p.untouched();
-            assert!(p.app.answers.sheet.is_some(), "{size:?}: nothing in it acts");
-            p.press(KeyCode::Esc);
-            assert!(p.app.answers.sheet.is_none(), "{size:?}: Esc folds it");
-            let folded = settle(&p, 600);
-            assert!(
-                holds(&folded, "+ detail ∙ tab more") && !holds(&folded, "─ detail"),
-                "{}",
-                folded.join("\n")
-            );
-            p.untouched();
+        let p = page("step", size);
+        let mut p = answered(p, "step");
+        let closed = settle(&p, 0);
+        assert!(holds(&closed, "+ detail ∙ enter more"), "{size:?}\n{}", closed.join("\n"));
+        assert!(holds(&closed, "answered"), "{size:?}");
+        assert!(holds(&closed, "Your report"), "{size:?} closed\n{}", closed.join("\n"));
+        p.enter();
+        assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{size:?}: no reader");
+        let open = settle(&p, 200);
+        let shown = open.join("\n");
+        assert!(
+            holds(&open, "─ detail") && holds(&open, "Run in any terminal:"),
+            "{size:?}\n{shown}"
+        );
+        assert!(holds(&open, "answered"), "{size:?}: its head says so");
+        assert!(!holds(&open, "Clarify") && !holds(&open, "❯"), "no answer rows");
+        // Its report stays in view while it is open (T-1884).
+        assert!(holds(&open, "Your report") && holds(&open, "I’ve done it"), "{size:?}\n{shown}");
+        assert_eq!(sheet_walk(&mut p), [TRIAL], "{size:?}: the command, whole");
+        p.app.status.clear();
+        let foot = p.lines().last().unwrap().clone();
+        assert!(foot.contains("esc close") && !foot.contains("enter"), "{foot}");
+        assert!(!foot.contains("choose"), "{size:?}: nothing to choose: {foot}");
+        for k in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Char('n')] {
+            p.press(k);
         }
+        p.untouched();
+        assert!(p.app.answers.sheet.is_some(), "{size:?}: nothing in it acts");
+        p.press(KeyCode::Esc);
+        assert!(p.app.answers.sheet.is_none(), "{size:?}: Esc folds it");
+        let folded = settle(&p, 600);
+        assert!(
+            holds(&folded, "+ detail ∙ enter more") && !holds(&folded, "─ detail"),
+            "{}",
+            folded.join("\n")
+        );
+        p.untouched();
     }
 }
 
 /// ... and where this computer no longer keeps its body, its row promises
-/// nothing and says so; `tab` reads the hand as before.
+/// nothing and says so; Enter reads the hand's words.
 #[test]
 fn an_answered_hand_whose_detail_is_gone_says_so_and_opens_nothing() {
     let p = page_kept("decision", BIG, false);
     let mut p = answered(p, "decision");
     let closed = settle(&p, 0);
-    assert!(!holds(&closed, "tab more"), "{}", closed.join("\n"));
+    assert!(!holds(&closed, "enter more"), "{}", closed.join("\n"));
     assert!(holds(&closed, "+ the detail is no longer on this computer"));
-    p.press(KeyCode::Tab);
+    p.enter();
     assert!(p.app.answers.sheet.is_none());
     assert!(matches!(p.app.mode, crate::app::Mode::Editor(_)), "the reader, as before");
 }
 
-/// WALK FAIL 3, T-1931: a hand without a detail opens on `tab` on the
-/// whole screen, as one with a detail does, and Enter opens it in place
+/// WALK FAIL 3, T-1931: a hand without a detail goes onto the
+/// whole screen as one with a detail does, and Enter opens it in place
 /// as before (`hand_detail.rs`).
 #[test]
-fn tab_on_a_hand_without_a_detail_opens_it_on_the_whole_screen() {
+fn a_hand_without_a_detail_goes_onto_the_whole_screen() {
     let mut h = hand_of("decision");
     h["detail_bytes"] = json!(0);
     let mut p = page_of(vec![h], Vec::new(), BIG);
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     assert!(p.app.hand_full(), "on the whole screen");
     assert!(matches!(p.app.mode, crate::app::Mode::Normal));
 }
@@ -903,7 +898,7 @@ fn a_drag_begun_in_the_rail_copies_nothing_of_the_detail() {
 }
 
 /// Carbon R2-B1: `}` leaves a hand whose asker is off the rail in place;
-/// Tab then opens it. The open hand is the lit, selected hand, drawn under
+/// Enter then opens it. The open hand is the lit, selected hand, drawn under
 /// its own head, and only words the person saw go on the wire.
 #[test]
 fn a_hand_left_with_its_asker_off_the_rail_opens_lit_and_sends_only_what_is_drawn() {
@@ -915,7 +910,7 @@ fn a_hand_left_with_its_asker_off_the_rail_opens_lit_and_sends_only_what_is_draw
             let mut p = page_of(vec![h], vec![(kind, detail, command, true)], size);
             p.press(KeyCode::Char('}'));
             assert_eq!(p.app.hand_left.borrow().as_deref(), Some(kind), "{kind} {size:?}: left");
-            p.press(KeyCode::Tab);
+            p.enter();
             let open = settle(&p, 0);
             let drawn = holds(&open, "─ detail");
             if kind == "question" {
@@ -1365,10 +1360,10 @@ fn preview_rows(lines: &[String]) -> Vec<String> {
 #[test]
 fn an_answer_is_sent_only_from_a_frame_that_shows_its_hand() {
     for kind in ["decision", "question"] {
-        for opener in [KeyCode::Enter, KeyCode::Tab] {
+        for whole in [false, true] {
             for ms in [16, 200] {
                 let mut p = tail_page(kind, &format!("{kind}-{ms}"));
-                let what = format!("{kind} {opener:?} {ms} ms");
+                let what = format!("{kind} whole {whole} {ms} ms");
                 assert!(
                     holds(&preview_rows(&settle(&p, 0)), "raised a hand"),
                     "{what}: the ask on the page"
@@ -1378,11 +1373,14 @@ fn an_answer_is_sent_only_from_a_frame_that_shows_its_hand() {
                 assert!(!holds(&away, "raised a hand"), "{what}: End left it\n{}", away.join("\n"));
                 assert!(holds(&away, "Ordinary row 40"), "{what}\n{}", away.join("\n"));
                 let t = now() - T0;
-                p.press(opener);
+                p.enter();
+                if whole {
+                    p.press(KeyCode::Tab);
+                }
                 assert!(p.app.answers.sheet.is_some(), "{what}: open");
                 // On the whole screen (T-1931) the screen is the hand's.
                 let frame = at(&p, t + ms);
-                let seen = if opener == KeyCode::Tab { frame } else { preview_rows(&frame) };
+                let seen = if whole { frame } else { preview_rows(&frame) };
                 if kind == "question" {
                     p.app.on_paste("Send it as written").unwrap();
                     p.enter();
@@ -1403,7 +1401,16 @@ fn an_answer_is_sent_only_from_a_frame_that_shows_its_hand() {
     }
 }
 
-// ---- T-1931: `tab` opens the hand on the whole screen ----------------------
+// ---- T-1931, T-2029: Enter, then `tab`: the hand on the whole screen --------
+
+/// The cursor's hand taken onto the whole screen: open in place, then `tab`
+/// (T-2029: on a closed hand `tab` is the conversation's full screen).
+pub(super) fn onto_whole_screen(p: &mut Page) {
+    if p.app.answers.sheet.is_none() {
+        p.enter();
+    }
+    p.press(KeyCode::Tab);
+}
 
 /// The whole screen's rows: the HAND header, and nothing of the page's
 /// rail, its headings or the shin's rows beside the hand.
@@ -1417,16 +1424,16 @@ fn whole_screen(p: &Page) -> Vec<String> {
     lines
 }
 
-/// Every kind of hand opens on the whole screen on `tab` (T-1931), with or
+/// Every kind of hand goes onto the whole screen (T-1931), with or
 /// without a detail, an answered one to read: its head, its question
 /// barless, its detail under the rule where it has one, a step's command a
 /// stop copied whole, the answer rows docked under it.
 #[test]
-fn tab_opens_every_hand_on_the_whole_screen() {
+fn every_hand_goes_onto_the_whole_screen() {
     for size in [BIG, SMALL] {
         for kind in ["decision", "step", "question", "notice", "link"] {
             let mut p = page(kind, size);
-            p.press(KeyCode::Tab);
+            onto_whole_screen(&mut p);
             let lines = whole_screen(&p);
             let lead: String = reason(kind).chars().take(24).collect();
             let at = row(&lines, &lead);
@@ -1442,7 +1449,7 @@ fn tab_opens_every_hand_on_the_whole_screen() {
         let mut h = hand_of("decision");
         h["detail_bytes"] = json!(0);
         let mut p = page_of(vec![h], Vec::new(), size);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
         assert!(
             !holds(&lines, "─ detail") && holds(&lines, "fixing it first costs"),
@@ -1452,7 +1459,7 @@ fn tab_opens_every_hand_on_the_whole_screen() {
         assert!(holds(&lines, "Ship now, track the hint"), "{size:?}");
         // An answered hand, to read: its answer docked, nothing to send.
         let mut p = answered(page("decision", size), "decision");
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
         assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}");
         assert!(holds(&lines, "Your answer") && holds(&lines, "Gate at"), "{size:?}");
@@ -1462,7 +1469,7 @@ fn tab_opens_every_hand_on_the_whole_screen() {
 }
 
 /// An answer sent from the whole screen is the hand's it shows (T-1931):
-/// the cursor on the second of two hands, `tab`, then `2`; the screen goes
+/// the cursor on the second of two hands, Enter, `tab`, then `2`; the screen goes
 /// back to the page with it.
 #[test]
 fn an_answer_from_the_whole_screen_lands_on_its_hand() {
@@ -1477,7 +1484,7 @@ fn an_answer_from_the_whole_screen_lands_on_its_hand() {
         let mut p = page_of(vec![hand_of("decision"), b], texts, size);
         p.press(KeyCode::Char('j'));
         assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("b".to_string()), "{size:?}");
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
         assert!(holds(&lines, "Pick the paper") && !holds(&lines, SHIP), "{size:?}: B alone");
         p.press(KeyCode::Char('2'));
@@ -1490,13 +1497,13 @@ fn an_answer_from_the_whole_screen_lands_on_its_hand() {
 }
 
 /// `tab` or Esc from the whole screen leaves the page where it was (T-1931):
-/// the cursor's row and the page's window, from a closed hand and from one
-/// open in place, whose step and draft come back with it.
+/// the cursor's row and the page's window, the hand open in place with its
+/// step and draft; Esc then folds it to the page before it opened.
 #[test]
 fn leaving_the_whole_screen_leaves_the_page_where_it_was() {
     for size in [BIG, SMALL] {
         for back in [KeyCode::Esc, KeyCode::Tab] {
-            for in_place in [false, true] {
+            for stepped in [false, true] {
                 let b = hand(
                     "b",
                     "Pick the paper",
@@ -1506,23 +1513,25 @@ fn leaving_the_whole_screen_leaves_the_page_where_it_was() {
                 let texts = vec![("decision", SHIP_DETAIL, "", true)];
                 let mut p = page_of(vec![hand_of("decision"), b], texts, size);
                 p.press(KeyCode::Char('j'));
-                if in_place {
-                    p.enter();
+                let closed = settle(&p, 0);
+                p.enter();
+                if stepped {
                     p.press(KeyCode::Down);
                 }
-                let what = format!("{size:?} {back:?} in place {in_place}");
-                let before = settle(&p, 0);
+                let what = format!("{size:?} {back:?} stepped {stepped}");
+                let before = settle(&p, now() - T0);
                 let rail = p.app.rail_hand().map(|(r, _)| r.id);
                 let sheet = format!("{:?}", p.app.answers.sheet);
-                p.press(KeyCode::Tab);
+                onto_whole_screen(&mut p);
                 whole_screen(&p);
                 p.press(back);
                 assert!(!p.app.hand_full(), "{what}");
-                assert_eq!(settle(&p, 1000), before, "{what}: the page as it was");
+                assert_eq!(settle(&p, now() - T0), before, "{what}: the page as it was");
                 assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), rail, "{what}: the cursor row");
-                if in_place {
-                    assert_eq!(format!("{:?}", p.app.answers.sheet), sheet, "{what}: its step");
-                }
+                assert_eq!(format!("{:?}", p.app.answers.sheet), sheet, "{what}: its step");
+                p.press(KeyCode::Esc);
+                assert!(p.app.answers.sheet.is_none(), "{what}: folded");
+                assert_eq!(settle(&p, now() - T0), closed, "{what}: as before it opened");
                 p.untouched();
             }
         }
@@ -1537,7 +1546,7 @@ fn a_drag_on_the_whole_screen_copies_the_hands_words_alone() {
     let why = "The release gate is green and stamped. One cosmetic hint is wrong on a remote-held ticket; fixing it first costs a re-stamp.";
     for size in [BIG, SMALL] {
         let mut p = page("decision", size);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         whole_screen(&p);
         assert_eq!(dragged(&mut p, SHIP, "re-stamp."), format!("{SHIP}\n{why}"), "{size:?}");
         let both = dragged(&mut p, SHIP, "• hooks");
@@ -1559,10 +1568,11 @@ fn the_hand_rises_to_the_whole_screen_and_back() {
     let head = |lines: &[String]| row(lines, "raised a hand");
     for size in [BIG, SMALL] {
         let mut p = page("decision", size);
+        p.enter();
         let before = settle(&p, 0);
         let on_page = head(&before);
         let t = now() - T0;
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         at(&p, t);
         let early = at(&p, t + 48);
         assert!(
@@ -1576,9 +1586,8 @@ fn the_hand_rises_to_the_whole_screen_and_back() {
         assert!(head(&late) <= head(&early), "{size:?}");
         let up = settle(&p, t + 112);
         assert_eq!(head(&up), 2, "{size:?}: at the top");
-        // The way back is the page as it stands, the hand folding on it as
-        // T-1884's does, SESSIONS stepping back at 80x24 (Plan frame e): no
-        // screen of the hand's sinks.
+        // The way back is the page as it stands, the hand open on it (Plan
+        // frame e): no screen of the hand's sinks.
         let t = now() - T0;
         p.press(KeyCode::Esc);
         let mut was = 0;
@@ -1595,52 +1604,43 @@ fn the_hand_rises_to_the_whole_screen_and_back() {
         assert_eq!(settle(&p, t + 1000), before, "{size:?}: the page as it was");
         // A key mid-rise answers at once.
         let t = now() - T0;
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         at(&p, t + 16);
         p.press(KeyCode::Char('1'));
         assert!(p.writes().iter().any(|w| w["cmd"] == "send_hand_answers"), "{size:?}");
         // Card moves off: there in one frame.
         let mut p = page("decision", size);
         p.app.prefs.card_moves = false;
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let t = now() - T0;
         assert_eq!(head(&at(&p, t + 1)), 2, "{size:?}: one frame");
     }
 }
 
 /// A plain hand of words alone leaves the whole screen on Esc and `tab`
-/// as an ask does (T-1931), from the page and from its sheet open in place.
+/// as an ask does (T-1931), back to its sheet open in place.
 #[test]
 fn a_plain_hand_leaves_the_whole_screen_on_esc_and_tab() {
     for size in [BIG, SMALL] {
         for back in [KeyCode::Esc, KeyCode::Tab] {
-            for in_place in [false, true] {
-                let plain = hand(
-                    "plain",
-                    "The proofs are back from the printer.",
-                    Value::Null,
-                    1730973600000,
-                );
-                let mut p = page_of(vec![plain], Vec::new(), size);
-                if in_place {
-                    p.enter();
-                }
-                let what = format!("{size:?} {back:?} in place {in_place}");
-                let before = settle(&p, now() - T0);
-                p.press(KeyCode::Tab);
-                assert!(holds(&whole_screen(&p), "The proofs are back"), "{what}");
-                p.press(back);
-                assert!(!p.app.hand_full(), "{what}: back on the page");
-                assert_eq!(p.app.answers.sheet.is_some(), in_place, "{what}");
-                assert_eq!(settle(&p, now() - T0), before, "{what}: the page as it was");
-                p.untouched();
-            }
+            let plain =
+                hand("plain", "The proofs are back from the printer.", Value::Null, 1730973600000);
+            let mut p = page_of(vec![plain], Vec::new(), size);
+            p.enter();
+            let what = format!("{size:?} {back:?}");
+            let before = settle(&p, now() - T0);
+            onto_whole_screen(&mut p);
+            assert!(holds(&whole_screen(&p), "The proofs are back"), "{what}");
+            p.press(back);
+            assert!(!p.app.hand_full() && p.app.answers.sheet.is_some(), "{what}: back in place");
+            assert_eq!(settle(&p, now() - T0), before, "{what}: the page as it was");
+            p.untouched();
         }
     }
 }
 
 /// A hand answered and still on its way to its agent opens on the whole
-/// screen to read on `tab` (T-1931): its answer under it, nothing to send,
+/// screen to read (T-1931): its answer under it, nothing to send,
 /// and Esc back to the page as it was.
 #[test]
 fn a_hand_answered_on_its_way_reads_on_the_whole_screen() {
@@ -1656,7 +1656,7 @@ fn a_hand_answered_on_its_way_reads_on_the_whole_screen() {
             "position":0,"queued_ms":1730973800000u64}]);
         let mut p = page_of(vec![h], Vec::new(), size);
         let before = settle(&p, now() - T0);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
         let shown = lines.join("\n");
         assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}\n{shown}");
@@ -1672,6 +1672,7 @@ fn a_hand_answered_on_its_way_reads_on_the_whole_screen() {
             p.press(k);
         }
         p.untouched();
+        p.press(KeyCode::Esc);
         p.press(KeyCode::Esc);
         assert!(!p.app.hand_full() && p.app.answers.sheet.is_none(), "{size:?}");
         assert_eq!(settle(&p, now() - T0), before, "{size:?}: the page as it was");
@@ -1698,7 +1699,7 @@ fn a_click_mid_rise_sends_nothing_and_one_at_rest_sends_its_choice() {
         p.press(KeyCode::Char('j'));
         assert_eq!(p.app.rail_hand().map(|(r, _)| r.id), Some("decision".to_string()), "{size:?}");
         let t = now() - T0;
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         // The first frame whose hand stands one row below its rest.
         let low = (0..180).step_by(2).find_map(|ms| {
             let lines = at(&p, t + ms);
@@ -1734,9 +1735,12 @@ fn leaving_the_whole_screen_has_nothing_saturated_and_no_old_screen() {
         [BIG, SMALL].into_iter().flat_map(|s| [(s, KeyCode::Char('1')), (s, KeyCode::Esc)])
     {
         let mut p = page("decision", size);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         whole_screen(&p);
         p.press(leave);
+        if leave == KeyCode::Esc {
+            p.press(leave);
+        }
         assert!(p.app.answers.sheet.is_none() && !p.app.hand_full(), "{size:?} {leave:?}");
         let mut done = hand_of("decision");
         done["status"] = json!("delivered");
@@ -1773,17 +1777,18 @@ fn leaving_the_whole_screen_has_nothing_saturated_and_no_old_screen() {
 }
 
 /// B2: the hand's screen never follows the person to another page (T-1931):
-/// Esc, Esc, `j`, Space within the 180 ms, and the page opened is drawn as
+/// Esc three times, `j`, Space within the 180 ms, and the page opened is drawn as
 /// it is.
 #[test]
 fn another_page_opened_mid_motion_draws_none_of_the_hand() {
     let mut p = page("decision", BIG);
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     let t = now() - T0;
     whole_screen(&p);
     set_clock(t + 180);
     p.press(KeyCode::Esc);
     p.frame();
+    p.press(KeyCode::Esc);
     p.press(KeyCode::Esc);
     p.press(KeyCode::Char('j'));
     p.press(KeyCode::Char(' '));
@@ -1814,15 +1819,15 @@ fn closed_step(closed_by: &str) -> Page {
 }
 
 /// B3: a hand lowered by the person or withdrawn by its agent, its detail
-/// and command kept, opens on the whole screen on `tab` to read (T-1931),
+/// and command kept, opens on Enter to read, `tab` its whole screen (T-1931),
 /// never the reader: its detail and its command, nothing to send. An
 /// answered one opens as before.
 #[test]
-fn tab_on_a_lowered_or_withdrawn_hand_reads_it_on_the_whole_screen() {
+fn a_lowered_or_withdrawn_hand_reads_on_the_whole_screen() {
     let agent = format!("agent:{}", uuid_n(51));
     for by in ["local", agent.as_str(), mesimon_core::person_hand::ANSWERED] {
         let mut p = closed_step(by);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         assert!(matches!(p.app.mode, crate::app::Mode::Normal), "{by}: no reader");
         let lines = whole_screen(&p);
         let shown = lines.join("\n");
@@ -1842,18 +1847,19 @@ fn tab_on_a_lowered_or_withdrawn_hand_reads_it_on_the_whole_screen() {
         assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{by}: to read");
         assert_eq!(sheet_walk(&mut p).last().map(String::as_str), Some(TRIAL), "{by}: the command");
         p.press(KeyCode::Esc);
+        p.press(KeyCode::Esc);
         assert!(p.app.answers.sheet.is_none() && !p.app.hand_full(), "{by}");
     }
 }
 
 /// B3: a hand whose lower is still on its way opens on the whole screen to
-/// read on `tab` (T-1931), as an answer on its way does.
+/// read (T-1931), as an answer on its way does.
 #[test]
-fn tab_on_a_hand_whose_lower_is_on_its_way_reads_it() {
+fn a_hand_whose_lower_is_on_its_way_reads_on_the_whole_screen() {
     let mut h = hand_of("step");
     h["status"] = json!("queued");
     let mut p = page_of(vec![h], vec![("step", TRY_DETAIL, TRIAL, true)], BIG);
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     assert!(matches!(p.app.mode, crate::app::Mode::Normal), "no reader");
     let lines = whole_screen(&p);
     assert!(holds(&lines, "Run in any terminal:"), "{}", lines.join("\n"));
@@ -1875,19 +1881,19 @@ fn a_drag_on_the_whole_screen_copies_words_as_written() {
         Vec::new(),
         SMALL,
     );
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     whole_screen(&p);
     assert_eq!(dragged(&mut p, "The form:", "rtfolio"), format!("The form: {url}"));
     // A question that fills its row, the why on the next.
     let q = "Ship unstable from 5f92faf2 right now, or fix the remote-held footer first?";
     let why = "The release gate is green and stamped.";
     let mut p = page_of(vec![hand("h", q, ask(why), 1730973600000)], Vec::new(), SMALL);
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     whole_screen(&p);
     assert_eq!(dragged(&mut p, "Ship unstable", "and stamped."), format!("{q}\n{why}"));
     // A list item wrapped under its number, and the item after it.
     let mut p = page_of(vec![super::hand_detail::uploaded()], Vec::new(), SMALL);
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     whole_screen(&p);
     assert_eq!(
         dragged(&mut p, "1. Release Desk", "2. If it shows"),
@@ -1901,7 +1907,7 @@ fn a_drag_on_the_whole_screen_copies_words_as_written() {
 fn c_copies_your_answer_on_a_hand_opened_to_read() {
     for size in [BIG, SMALL] {
         let mut p = answered(page("decision", size), "decision");
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
         let foot = lines.last().unwrap();
         assert!(
@@ -1922,7 +1928,10 @@ fn c_copies_your_answer_on_a_hand_opened_to_read() {
 fn question_mark_shows_the_keys_on_the_whole_screen_and_in_place() {
     for full in [true, false] {
         let mut p = page("decision", BIG);
-        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        p.enter();
+        if full {
+            p.press(KeyCode::Tab);
+        }
         settle(&p, now() - T0);
         p.press(KeyCode::Char('?'));
         assert!(p.app.help, "full {full}: the keys\n{}", p.lines().join("\n"));
@@ -1933,7 +1942,10 @@ fn question_mark_shows_the_keys_on_the_whole_screen_and_in_place() {
         );
         // Neighbour: in the answer field `?` is a character.
         let mut p = page("step", BIG);
-        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        p.enter();
+        if full {
+            p.press(KeyCode::Tab);
+        }
         settle(&p, now() - T0);
         p.press(KeyCode::Down);
         p.press(KeyCode::Enter);
@@ -1954,7 +1966,10 @@ fn question_mark_shows_the_keys_on_the_whole_screen_and_in_place() {
 fn the_row_above_the_answers_wears_no_bar() {
     for (size, full) in [(BIG, true), (SMALL, true), (BIG, false), (SMALL, false)] {
         let mut p = page("decision", size);
-        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        p.enter();
+        if full {
+            p.press(KeyCode::Tab);
+        }
         let lines = settle(&p, now() - T0);
         let first = row(&lines, "❯ 1  Ship now");
         let shown = lines.join("\n");
@@ -2006,7 +2021,10 @@ fn a_key_after_question_mark_on_an_open_hand_only_shuts_the_keys() {
             let what = format!("full {full} {key:?}");
             let mut p = scrolling_decision(&format!("t1931-b6-{full}-{key:?}"), SMALL);
             assert_eq!(p.app.rail_hand().map(|(r, _)| r.id).as_deref(), Some("decision"), "{what}");
-            p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+            p.enter();
+            if full {
+                p.press(KeyCode::Tab);
+            }
             settle(&p, now() - T0);
             if !full {
                 assert!(p.app.ctx().answer_scrolls, "{what}: the detail scrolls in place");
@@ -2046,7 +2064,10 @@ fn a_key_after_question_mark_on_an_open_hand_only_shuts_the_keys() {
 fn question_mark_shows_the_keys_on_a_hand_reworded_under_its_field() {
     for full in [true, false] {
         let mut p = page("step", BIG);
-        p.press(if full { KeyCode::Tab } else { KeyCode::Enter });
+        p.enter();
+        if full {
+            p.press(KeyCode::Tab);
+        }
         settle(&p, now() - T0);
         p.press(KeyCode::Down);
         p.press(KeyCode::Enter);
@@ -2127,7 +2148,7 @@ fn c_copies_only_the_answer_the_view_draws() {
                 mesimon_core::person_hand::ANSWERED,
                 responses.clone(),
             );
-            p.press(KeyCode::Tab);
+            onto_whole_screen(&mut p);
             let lines = whole_screen(&p);
             let shown = lines.join("\n");
             assert!(holds(&lines, "Ship now, track the hint"), "{i} {size:?}\n{shown}");
@@ -2152,7 +2173,7 @@ fn a_hand_lowered_after_its_renewal_offers_no_answer_to_copy() {
     for size in [BIG, SMALL] {
         let responses = json!([response("clarify", "Is the silk heavier?", 1, 9)]);
         let mut p = renewed(page("decision", size), "decision", "local", responses);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
         let shown = lines.join("\n");
         assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{size:?}\n{shown}");
@@ -2170,7 +2191,7 @@ fn a_hand_lowered_after_its_renewal_offers_no_answer_to_copy() {
 #[test]
 fn c_on_a_hand_opened_to_read_copies_a_picked_link_first() {
     let mut p = answered(page("link", BIG), "link");
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     whole_screen(&p);
     p.app.handle_key(KeyCode::Char('n'), KeyModifiers::CONTROL).unwrap();
     assert_eq!(
@@ -2197,7 +2218,7 @@ fn a_hand_with_stops_offers_ctrl_n_in_its_footer_and_keys() {
                 if read {
                     p = answered(p, kind);
                 }
-                p.press(KeyCode::Tab);
+                onto_whole_screen(&mut p);
                 let lines = whole_screen(&p);
                 let foot = lines.last().unwrap();
                 if read || size == BIG {
@@ -2219,14 +2240,14 @@ fn a_hand_with_stops_offers_ctrl_n_in_its_footer_and_keys() {
             1730973600000,
         );
         let mut p = page_of(vec![h], Vec::new(), size);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let lines = whole_screen(&p);
         assert!(!lines.last().unwrap().contains("^n"), "{size:?}: {}", lines.last().unwrap());
     }
 }
 
 /// Carbon's guard note: a plain hand still to answer, its row undrawn,
-/// never opens to read on `tab` (T-1931): it goes to the reader, as a hand
+/// never opens to read on Enter (T-1931): it goes to the reader, as a hand
 /// that cannot open here always has. Neighbour: drawn, it opens on the
 /// whole screen to answer.
 #[test]
@@ -2241,9 +2262,9 @@ fn an_undrawn_plain_hand_to_answer_never_opens_to_read() {
             // known to be on screen until one is.
             p.app.handle_key(KeyCode::F(12), KeyModifiers::NONE).unwrap();
             assert!(!p.app.hand_visible(ulid_n(5)), "undrawn");
-            p.app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            p.app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         } else {
-            p.press(KeyCode::Tab);
+            onto_whole_screen(&mut p);
         }
         let read = p.app.answers.sheet.as_ref().map(|s| s.read);
         if drawn {

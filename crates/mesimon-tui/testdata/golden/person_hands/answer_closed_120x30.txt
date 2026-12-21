@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- ANSWER  ↑↓ choose ∙ enter select ∙ c copy ∙ esc close                                                           ? keys
+ ANSWER  ↑↓ choose ∙ enter select ∙ c copy ∙ esc close ∙ tab hand alone                                          ? keys

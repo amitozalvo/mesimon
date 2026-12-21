@@ -3,7 +3,7 @@
  TODO for >1y ∙ created >1y ago
  ⎇ worktree
 
-  PREVIEW                                                                                  SESSIONS                  0
+  PREVIEW                                                               tab full screen    SESSIONS                  0
 
     no agent yet                                                                           + agent session   on claude
                                                                                            ^r agent/tier

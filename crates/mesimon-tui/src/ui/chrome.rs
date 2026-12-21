@@ -116,8 +116,8 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
     }
     let repo_at = spans.len() + 2;
     spans.extend(breadcrumb(app, ink));
-    let n_tickets = (word == "BOARD")
-        .then(|| app.board.tickets.iter().filter(|t| !t.is_archived()).count());
+    let n_tickets =
+        (word == "BOARD").then(|| app.board.tickets.iter().filter(|t| !t.is_archived()).count());
     let cost_fallback = word == "BOARD" && app.cost_fallback();
     // Keep room for attention (!N, already in `spans`), the ticket count, and
     // any fallback all-time mark by giving up the repository name's tail on a
@@ -1260,6 +1260,7 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
         // and the ticket's rename; `n` is the `?` sheet's there.
         let narrow_hand = matches!(app.screen, Screen::Ticket { .. })
             && width < super::ticket::TWO_ZONE_MIN_W as usize
+            && !app.page_full()
             && app.rail_hand().is_some();
         app.hand_hints()
             .into_iter()

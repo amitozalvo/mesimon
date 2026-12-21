@@ -2,14 +2,15 @@
 //! lights and copies the detail's words alone, never the bar, the rule, the
 //! answer rows, the rail or the shin. A row the board wrapped joins the row
 //! above with a space; a row cut with `~` (a command, a fence row) comes
-//! whole once the drag reaches its end. Anywhere else, a drag is today's.
+//! whole once the drag reaches its end. Full screen the conversation's rows
+//! are such rows too (T-2029). Anywhere else, a drag is today's.
 use crate::app::hand_open::ScreenRow;
 use crate::theme::Theme;
 use ratatui::buffer::Buffer;
 use unicode_width::UnicodeWidthChar;
 
 /// The words a drag from `a` to `b` copies, painted as selected, when it
-/// starts on one of the detail's `rows`; `None` when it starts elsewhere.
+/// starts on one of `rows`; `None` when it starts elsewhere.
 pub(crate) fn paint(
     buf: &mut Buffer,
     rows: &[ScreenRow],
@@ -21,7 +22,6 @@ pub(crate) fn paint(
     let (from, to) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
     let style = theme.selection();
     let mut out = String::new();
-    let mut first = true;
     for r in rows.iter().filter(|r| (from.1..=to.1).contains(&r.y)) {
         let start = r.x + r.row.x;
         let cells: Vec<(char, u16)> = {
@@ -56,7 +56,8 @@ pub(crate) fn paint(
                 buf[(x, r.y)].set_style(style);
             }
         }
-        if !first {
+        // The first words begin the copy, whatever blank rows it began on.
+        if !out.is_empty() {
             match (r.row.joins, r.row.in_word) {
                 // A word the board broke comes out whole.
                 (true, true) => {}
@@ -64,10 +65,9 @@ pub(crate) fn paint(
                 _ => out.push('\n'),
             }
         }
-        first = false;
         out.push_str(words.trim_end());
     }
-    Some(out)
+    Some(out.trim_end().to_string())
 }
 
 #[cfg(test)]

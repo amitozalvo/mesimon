@@ -2708,6 +2708,13 @@ pub(crate) struct Drawn {
 }
 
 impl Drawn {
+    /// The same picture `by` columns to the right, as a sliding rail
+    /// carries it (T-2029).
+    pub(crate) fn moved(mut self, by: u16) -> Self {
+        self.rect.x += by;
+        self
+    }
+
     /// The glyph this draw put at (x, y), or `None` off the stage.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn glyph(&self, x: u16, y: u16) -> Option<char> {

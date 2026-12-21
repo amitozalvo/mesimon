@@ -3,7 +3,7 @@
  IN PROGRESS for >1y ∙ created >1y ago
  simbly asks ∙ you send ∙ ^y send ∙ ^u drop
 
-  PREVIEW                                                              { } page preview    SESSIONS                  2
+  PREVIEW                                            tab full screen ∙ { } page preview    SESSIONS                  2
 
    claude                                                                                 ⠋ ✻ claude               >1y
    Starting from the research note at https://mesimon.dev/research and the layout.        ◦ $ bash                 >1y

@@ -9,6 +9,7 @@ pub(crate) mod boards;
 pub(crate) mod change_sheet;
 mod chord;
 pub(crate) mod duplicate;
+pub(crate) mod full_page;
 pub(crate) mod hand_answers;
 pub(crate) mod hand_open;
 pub(crate) mod hand_texts;
@@ -1426,6 +1427,9 @@ pub struct Pager {
     /// a brace that cannot move (the window at its edge) is no move; an
     /// explicit jump always is.
     pub moved: Cell<bool>,
+    /// A window was drawn since the page last began a frame (T-2029): what
+    /// `drawn_rows` says is on screen, not left from a page before it.
+    pub fresh: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -1600,6 +1604,7 @@ impl Pager {
         let first = position - usize::from(expanded && position > 1);
         let end = total.min(first + capacity + usize::from(expanded));
         self.drawn.set(key.map(|key| DrawnWindow { key, first, end, budget, reclaim_gap }));
+        self.fresh.set(true);
         self.view.set(View {
             key,
             offset,
@@ -2069,6 +2074,43 @@ impl Composed {
             return Some(self.rows.len() + (row - previous.rows.len()));
         }
         self.row(previous.place(row)?)
+    }
+
+    /// `row` of `previous`, the same messages wrapped at another width: the
+    /// row its first words are on now, counted in the characters before
+    /// them, which no wrap adds or drops.
+    fn rewrapped_row(&self, previous: &Self, row: usize) -> Option<usize> {
+        if row >= previous.rows.len() {
+            return self.restored_row(previous, row);
+        }
+        let (message, into) = previous.place(row)?;
+        let start = self.row((message, 0))?;
+        // Past the gutter, whose marks are not the message's words.
+        let chars = |line: &ratatui::text::Line<'static>| -> usize {
+            let words = line.spans.iter().skip(1).flat_map(|s| s.content.chars());
+            words.filter(|c| !c.is_whitespace()).count()
+        };
+        if into == 0 {
+            return Some(start);
+        }
+        let mut before: usize = previous.rows[row + 1 - into..row].iter().map(chars).sum();
+        let end = self.row((message, usize::MAX))?;
+        for (i, line) in self.rows[start + 1..=end].iter().enumerate() {
+            let n = chars(line);
+            if before < n {
+                return Some(start + 1 + i);
+            }
+            before -= n;
+        }
+        Some(end)
+    }
+
+    /// The reader's place kept where a new width wraps the conversation.
+    pub(crate) fn rewrap_window(&self, previous: &Self, pager: &Pager) {
+        let key = self.doc.key;
+        if let Some((_, at)) = pager.request.get().filter(|(k, _)| *k == key) {
+            pager.request.set(Some((key, self.rewrapped_row(previous, at).unwrap_or(at))));
+        }
     }
 
     /// An insertion inside the history shifts the document coordinates of
@@ -3051,6 +3093,8 @@ pub struct App {
     /// Whether the last ticket page drew its two zones (the terminal wide
     /// enough): the live window has nowhere to stand otherwise.
     pub page_zone: std::cell::Cell<bool>,
+    /// The ticket page's preview full screen (T-2029).
+    pub(crate) full_page: full_page::FullPage,
     /// The zone's picked link (`^n`): the session it belongs to and the
     /// link's place, so a conversation that grows under it keeps it.
     pub page_link: std::cell::RefCell<Option<(uuid::Uuid, LinkAt)>>,
@@ -3729,6 +3773,7 @@ impl App {
             drawn_terminal: Default::default(),
             link_ack: None,
             page_zone: std::cell::Cell::new(true),
+            full_page: Default::default(),
             terminals: Vec::new(),
             crown_touches: Vec::new(),
             links: Vec::new(),
@@ -6395,6 +6440,7 @@ impl App {
     fn to_board(&mut self) {
         self.marquee.set(None);
         self.rail_marquee.set(None);
+        self.full_page.on = None;
         self.set_screen(Screen::Board);
     }
 
@@ -6689,7 +6735,10 @@ impl App {
                 // nobody is pointing at.
                 self.hover.set(None);
                 self.peeked.set(None);
-                return Ok(self.pointer.take().is_some() || self.arcade.borrow().is_some());
+                // Nobody watches the rail slide (T-2029): it is there.
+                let slid = self.end_full_slide();
+                let pointed = self.pointer.take().is_some();
+                return Ok(slid || pointed || self.arcade.borrow().is_some());
             }
             TermEvent::Resize(..) => return Ok(true),
         };
@@ -7140,9 +7189,11 @@ impl App {
     }
 
     fn on_mouse_event(&mut self, ev: MouseEvent) -> Result<bool> {
-        // Mid-rise the hand is drawn where its spots are not yet: the mouse
-        // waits out its 180 ms (T-1931).
-        if !self.prefs.mouse || self.view_shifting() || self.full_fraction().is_some() {
+        // Mid-rise the hand is drawn where its spots are not yet, as is the
+        // page while its rail slides: the mouse waits out their 180 ms
+        // (T-1931, T-2029).
+        let moving = self.full_fraction().is_some() || self.full_slide().is_some();
+        if !self.prefs.mouse || self.view_shifting() || moving {
             return Ok(false);
         }
         if self.arcade.borrow().is_some()
@@ -7340,6 +7391,7 @@ impl App {
                 let ctx = app.ctx();
                 app.dispatch(Verb::Foot, Key::End, Scope::Ticket, &ctx)
             }),
+            Target::HandPill(up) => self.point_hand_pill(up),
             Target::Row(i) => self.point_row(i),
             Target::Section(i) => self.point_section(i),
             Target::Card(id) => self.point_card(id),
@@ -8686,17 +8738,16 @@ impl App {
     /// is not held at a size) and the board has its tmux socket. The one
     /// rule `poll_live` starts a window by and `live_pending` waits by: a
     /// hand row shows its asker's conversation, never its pane, so the zone
-    /// never waits there for a window nobody starts (T-1837).
+    /// never waits there for a window nobody starts (T-1837). Full screen
+    /// (T-2029) the arrows go between the two and the pane's rows stay.
     fn live_row(&self) -> Option<&mesimon_core::board::SessionRecord> {
         self.tmux_sock.as_ref()?;
-        match self.rail_row()? {
-            RailRow::Session(s)
-                if s.kind.is_agent() && s.state.has_pane() && self.page_zone.get() =>
-            {
-                Some(s)
-            }
-            _ => None,
-        }
+        let s = match self.rail_row()? {
+            RailRow::Session(s) => s,
+            RailRow::Hand(_) if self.page_full() => self.preview_session()?,
+            _ => return None,
+        };
+        (s.kind.is_agent() && s.state.has_pane() && self.page_zone.get()).then_some(s)
     }
 
     /// The page's zone waits for `rec`'s pane (T-1156): an agent with a
@@ -8705,7 +8756,11 @@ impl App {
     /// Drawing the conversation first and the pane under it a frame later
     /// moved every row; the zone holds instead, ~100 ms.
     pub(crate) fn live_pending(&self, rec: &mesimon_core::board::SessionRecord) -> bool {
-        if !(rec.kind.is_agent() && rec.state.has_pane()) || self.live_shot(rec.id).is_some() {
+        if !(rec.kind.is_agent() && rec.state.has_pane())
+            || self.live_shot(rec.id).is_some()
+            // A hand is read at once; its asker's pane joins it.
+            || self.rail_hand().is_some()
+        {
             return false;
         }
         match &self.live {
@@ -12541,6 +12596,9 @@ impl App {
             answer_said: false,
             answer_links: false,
             hand_focused: false,
+            page_full: self.page_full(),
+            page_full_hands: self.page_full() && !self.preview_hands().is_empty(),
+            page_narrow: self.full_page.narrow.get(),
             change_enter: "",
             shift_enter_native: false,
             ask_accepts_plan_words: self.accepting_plan_with_words(),
@@ -13339,6 +13397,17 @@ impl App {
             }
             Verb::Back if scope == Scope::Arcade => {
                 self.arcade.borrow_mut().take();
+            }
+            // Full screen the page has no rail to walk (T-2029): the arrows
+            // go between the raised hands, `j` and `k` by rows.
+            Verb::CursorUp | Verb::CursorDown if scope == Scope::Ticket && self.page_full() => {
+                let up = verb == Verb::CursorUp;
+                if matches!(key, Key::Up | Key::Down) {
+                    self.walk_hands(up);
+                } else {
+                    let row = if up { Verb::ScrollUp } else { Verb::ScrollDown };
+                    return self.dispatch(row, key, scope, ctx);
+                }
             }
             Verb::CursorLeft | Verb::CursorRight | Verb::CursorUp | Verb::CursorDown => {
                 self.nav(verb, scope)
@@ -15256,6 +15325,7 @@ impl App {
             | Verb::AnswerNote
             | Verb::AnswerCopy
             | Verb::HandRead => {}
+            Verb::FullPage => self.toggle_full_page(),
         }
         Ok(())
     }
@@ -16111,6 +16181,8 @@ impl App {
     /// `q` / `esc`: pop exactly one level.
     fn back(&mut self, scope: Scope) {
         match scope {
+            // The full-screen preview goes back to its page first (T-2029).
+            Scope::Ticket if self.page_full() => self.toggle_full_page(),
             Scope::Ticket => self.to_board(),
             // Back to whatever opened it: the ticket page for a branch diff,
             // the board for the checkout's, the push / pull list for a
@@ -22361,6 +22433,7 @@ impl App {
 
     /// Opens `ticket`'s page on its home row (`rail_home`).
     pub(crate) fn open_page(&mut self, ticket: ulid::Ulid) {
+        self.full_page.on = None;
         self.set_screen(Screen::Ticket { ticket, rail_idx: 0 });
         let home = self.rail_home(ticket);
         self.set_screen(Screen::Ticket { ticket, rail_idx: home });

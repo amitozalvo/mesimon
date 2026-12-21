@@ -16,7 +16,7 @@
  ▎ Ship unstable from 5f92faf2 now, or fix one hint first?
  ▎ The release gate is green and stamped. One cosmetic hint is wrong on a
  ▎ remote-held ticket; fixing it first costs a re-stamp.
- ▎ + detail ∙ tab more
+ ▎ + detail ∙ enter more
 
 
 

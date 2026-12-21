@@ -1971,11 +1971,11 @@ fn a_delivered_answer_reads_as_the_persons_words() {
 const RENEWED: &str = "Which paper, now that the silk is 300 gsm?";
 const ASKED: &str = "Is the silk heavier?";
 /// The paper ask's first raise, the question back, the renewal.
-const T1: u64 = 1730973600000;
+pub(super) const T1: u64 = 1730973600000;
 const T_ASKED: u64 = 1730973660000;
 const T2: u64 = 1730973720000;
 
-fn iso(ms: u64) -> String {
+pub(super) fn iso(ms: u64) -> String {
     let secs = (ms / 1000) as i64;
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil from days (Howard Hinnant's), for the fixture's ISO stamps.
@@ -1991,13 +1991,13 @@ fn iso(ms: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-fn agy_call(step: usize, ms: u64, reason: &str) -> Value {
+pub(super) fn agy_call(step: usize, ms: u64, reason: &str) -> Value {
     json!({"step_index":step,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
         "created_at":iso(ms),"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"mesimon",
         "ToolName":"raise_hand","Arguments":{"reason":reason}}}]})
 }
 
-fn agy_prompt(step: usize, ms: u64, words: &str) -> Value {
+pub(super) fn agy_prompt(step: usize, ms: u64, words: &str) -> Value {
     json!({"step_index":step,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",
         "created_at":iso(ms),"content":format!("<USER_REQUEST>\n{words}\n</USER_REQUEST>")})
 }
@@ -2385,9 +2385,10 @@ fn an_ask_answered_this_visit_is_lit_under_the_cursor() {
         assert_eq!(f[(wx, wy)].fg, theme.rest.dim1, "{place}: the answer keeps its ink");
         let (ox, oy) = spot_of(&lines, RUN);
         assert_eq!(f[(ox, oy)].fg, theme.recede(theme.attn), "{place}: {lines:#?}");
-        // Answered: Enter opens nothing, and nothing is sent.
+        // Answered: Enter opens it to read (T-2029), and nothing is sent.
         p.enter();
-        assert!(p.app.answers.sheet.is_none(), "{place}");
+        assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "{place}");
+        p.enter();
         p.untouched();
     }
 }

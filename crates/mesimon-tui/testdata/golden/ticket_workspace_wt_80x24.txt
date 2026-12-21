@@ -21,4 +21,4 @@
 
 
 
- enter focus ∙ alt+enter ask agent ∙ v diff                  esc board ∙ ? keys
+ enter focus ∙ tab full screen ∙ alt+enter ask agent         esc board ∙ ? keys

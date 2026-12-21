@@ -3,7 +3,7 @@
  TODO for >1y ∙ created >1y ago
  ⎇ msmn/T-2-keymap-validator ∙ init failed ∙ exit 2
 
-  PREVIEW                                                                                  SESSIONS                  1
+  PREVIEW                                                               tab full screen    SESSIONS                  1
 
     starting the agent                                                                    ⠋ ✻ claude               >1y
                                                                                            x sleep

@@ -21,4 +21,4 @@
 
 
 
- jk select row ∙ u undo settings ∙ r rename                  esc board ∙ ? keys
+ jk select row ∙ u undo settings ∙ tab full screen           esc board ∙ ? keys

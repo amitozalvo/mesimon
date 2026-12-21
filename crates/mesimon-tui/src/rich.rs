@@ -305,7 +305,7 @@ pub(crate) fn render_wake(
             runs.extend(target_runs(q, Emph { qual: true, ..Emph::default() }, selected, "", true));
         }
         for row in wrap(&runs, lead, hang, Role::Wake, width, &paint) {
-            lines.push(Line::from(row));
+            lines.push(row);
         }
 
         if let Some(quote) = &ev.quote {
@@ -1726,8 +1726,10 @@ fn wrap(
     role: Role,
     width: usize,
     paint: &Paint,
-) -> Vec<Vec<Span<'static>>> {
-    let mut out = Vec::new();
+) -> Vec<Line<'static>> {
+    let mut out: Vec<Line<'static>> = Vec::new();
+    // How the row being filled meets the one above (`RowMeets`).
+    let mut meets = None;
     let ws = words(runs, paint);
     if ws.is_empty() {
         return out;
@@ -1744,7 +1746,8 @@ fn wrap(
     let mut prev: Option<Emph> = None;
     for word in ws {
         if word.brk {
-            out.push(std::mem::replace(&mut cur, indent_spans(hang)));
+            out.push(met(std::mem::replace(&mut cur, indent_spans(hang)), meets));
+            meets = None;
             first = false;
             w = hang;
             prev = None;
@@ -1755,7 +1758,8 @@ fn wrap(
             // Flush unless the line is still empty — an over-wide word on a
             // fresh line hard-splits below instead of looping.
             if w > if first { start } else { hang } {
-                out.push(std::mem::take(&mut cur));
+                out.push(met(std::mem::take(&mut cur), meets));
+                meets = Some(RowMeets::Wrapped);
                 first = false;
                 cur = indent_spans(hang);
                 w = hang;
@@ -1764,7 +1768,8 @@ fn wrap(
                 for (text, emph) in &word.parts {
                     for g in text.graphemes(true) {
                         if w + g.width() > width {
-                            out.push(std::mem::take(&mut cur));
+                            out.push(met(std::mem::take(&mut cur), meets));
+                            meets = Some(RowMeets::Broken);
                             first = false;
                             cur = indent_spans(hang);
                             w = hang;
@@ -1793,9 +1798,85 @@ fn wrap(
         prev = word.parts.last().map(|(_, e)| *e);
     }
     if cur.iter().any(|s| !s.content.trim().is_empty()) {
-        out.push(cur);
+        out.push(met(cur, meets));
     }
     out
+}
+
+/// What a drawn row is to the row above it, where they are not two lines
+/// of the source: what copying the full-screen conversation reads (T-2029).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowMeets {
+    /// The same line, wrapped at a space.
+    Wrapped,
+    /// The same word, broken where the row ended.
+    Broken,
+    /// A message's head: who and when, and at its right what the page adds.
+    Head,
+    /// The page's own words among the conversation's: a key, a label.
+    Chrome,
+    /// A line of its own the page sets in: its words are from its first.
+    Inset,
+}
+
+impl RowMeets {
+    /// Carried on the line itself, so it goes wherever the row does: an
+    /// attribute the row's style takes away, which no row here ever has.
+    fn mark(self) -> Modifier {
+        match self {
+            RowMeets::Wrapped => Modifier::SLOW_BLINK,
+            RowMeets::Broken => Modifier::RAPID_BLINK,
+            RowMeets::Head => Modifier::HIDDEN,
+            RowMeets::Chrome => Modifier::HIDDEN.union(Modifier::SLOW_BLINK),
+            RowMeets::Inset => Modifier::HIDDEN.union(Modifier::RAPID_BLINK),
+        }
+    }
+
+    pub(crate) fn of(line: &Line<'static>) -> Option<Self> {
+        // The two that have the marks of two others first.
+        [RowMeets::Chrome, RowMeets::Inset, RowMeets::Wrapped, RowMeets::Broken, RowMeets::Head]
+            .into_iter()
+            .find(|m| line.style.sub_modifier.contains(m.mark()))
+    }
+
+    pub(crate) fn on(self, line: &mut Line<'static>) {
+        line.style = line.style.remove_modifier(self.mark());
+    }
+}
+
+/// `peek::wrap`'s rows of `words`, all of them, each with what it is to the
+/// row above it.
+pub(crate) fn wrap_met(words: &str, width: usize) -> Vec<(String, Option<RowMeets>)> {
+    // Where each word ends, in letters from the first.
+    let mut letters = 0;
+    let ends: Vec<usize> = words
+        .split_whitespace()
+        .map(|w| {
+            letters += w.chars().count();
+            letters
+        })
+        .collect();
+    let mut drawn = 0;
+    crate::peek::wrap(words, width, usize::MAX)
+        .into_iter()
+        .map(|row| {
+            let meets = match drawn {
+                0 => None,
+                n if ends.binary_search(&n).is_ok() => Some(RowMeets::Wrapped),
+                _ => Some(RowMeets::Broken),
+            };
+            drawn += row.chars().filter(|c| !c.is_whitespace()).count();
+            (row, meets)
+        })
+        .collect()
+}
+
+pub(crate) fn met(spans: Vec<Span<'static>>, meets: Option<RowMeets>) -> Line<'static> {
+    let mut line = Line::from(spans);
+    if let Some(m) = meets {
+        m.on(&mut line);
+    }
+    line
 }
 
 /// The narrowest a squeezed table column may be. Below it a column of prose
@@ -1855,12 +1936,12 @@ impl Out<'_> {
         self.lines.len() >= self.max
     }
 
-    fn line(&mut self, spans: Vec<Span<'static>>) -> bool {
+    fn line(&mut self, spans: impl Into<Line<'static>>) -> bool {
         if self.full() {
             self.cut = true;
             return false;
         }
-        self.lines.push(Line::from(spans));
+        self.lines.push(spans.into());
         true
     }
 
@@ -2045,7 +2126,7 @@ impl Out<'_> {
         let Some((widths, gutter)) = columns(&want, self.width) else {
             return self.records(head, rows);
         };
-        let laid: Vec<Vec<Vec<Vec<Span<'static>>>>> = all()
+        let laid: Vec<Vec<Vec<Line<'static>>>> = all()
             .enumerate()
             .map(|(k, row)| {
                 let role = if k == 0 { Role::Head(1) } else { Role::Body };
@@ -2064,7 +2145,7 @@ impl Out<'_> {
             for y in 0..height {
                 let mut spans: Vec<Span<'static>> = Vec::new();
                 for (c, cell) in row.iter().enumerate() {
-                    let text = cell.get(y).cloned().unwrap_or_default();
+                    let text = cell.get(y).cloned().unwrap_or_default().spans;
                     let room = widths[c].saturating_sub(crate::ui::spans_width(&text));
                     let (before, after) = match align[c] {
                         Align::Left => (0, room),

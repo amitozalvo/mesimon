@@ -34,6 +34,8 @@ pub(crate) enum Target {
     Key(Key),
     /// The ticket preview's End action, even while End edits a draft.
     PreviewEnd,
+    /// The full-screen preview's `raised hand` pill, up or down (T-2029).
+    HandPill(bool),
     /// A dialog row, by list index or Duplicate field (Name, Notes, Worktree).
     Row(usize),
     /// A section in the Settings dialog's list, by its place in

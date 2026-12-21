@@ -78,7 +78,7 @@ impl App {
     }
 
     /// The row a hand shows for a detail this computer cannot show (T-1884),
-    /// once it has been read: in place of `+ detail ∙ tab more`.
+    /// once it has been read: in place of `+ detail ∙ enter more`.
     pub(crate) fn detail_gone(&self, ticket: Ulid, hand: &str) -> Option<String> {
         let e =
             self.hand_texts.entries.iter().rev().find(|e| e.ticket == ticket && e.hand == hand)?;

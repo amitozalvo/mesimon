@@ -15,8 +15,14 @@ pub(crate) const WHY_ROWS: usize = 4;
 pub(crate) enum Fold {
     /// Its reason alone: a hand the person is not on (D3).
     Reason,
-    /// Its reason, at most this many `why` rows, and its link.
+    /// Its reason, at most this many `why` rows, and its link: the hand the
+    /// person is on. `Sheet` while its answer rows are open under it, where
+    /// Enter is theirs and `tab` is what opens the rest.
     Open(usize),
+    Sheet(usize),
+    /// Its reason, its whole `why` and its link, no key named: a hand the
+    /// person is not on, in the full-screen conversation (T-2029).
+    Words,
     /// The hand open in place (T-1884): its reason, its whole `why` and its
     /// link. Its detail is the open hand's, under a rule (`answers::splice`).
     Whole,
@@ -64,22 +70,24 @@ pub(crate) fn is_page_stop(
 ) -> bool {
     let holds =
         |s: &str| mesimon_core::links::extract(&norm(s)).iter().any(|l| l.target == *target);
-    let open = matches!(fold, Fold::Open(_) | Fold::Whole);
+    let open = fold != Fold::Reason;
     let url = parts.url.as_deref().is_some_and(holds);
-    let shown = holds(&parts.reason) || open && url;
+    // Full screen the `why` is on the page whole (T-2029).
+    let why = matches!(fold, Fold::Words | Fold::Open(usize::MAX));
+    let shown = holds(&parts.reason) || open && url || why && holds(&parts.why);
     let hidden = holds(&parts.why) || !open && url;
     shown || !hidden
 }
 
 /// The `why` rows `room` leaves an open hand under its head, its reason, its
 /// link, the hint row and `below` rows of its own (the open sheet): at
-/// most `WHY_ROWS`, none where the room holds only those, so the link row is
+/// most `most`, none where the room holds only those, so the link row is
 /// never cut off under the hint. A room not measured yet (0) gives the most.
-pub(crate) fn fit(room: usize, fixed: usize, below: usize) -> usize {
+pub(crate) fn fit(room: usize, fixed: usize, below: usize, most: usize) -> usize {
     if room == 0 {
-        return WHY_ROWS;
+        return most;
     }
-    room.saturating_sub(1 + fixed + 1 + below).min(WHY_ROWS)
+    room.saturating_sub(1 + fixed + 1 + below).min(most)
 }
 
 /// `parts` laid at `width` for `fold`, unguttered: the reason and the link
@@ -99,12 +107,12 @@ pub(crate) fn lay(
     let mut rows = main(&parts.reason);
     let most = match fold {
         Fold::Reason => return rows,
-        Fold::Open(most) => most,
-        Fold::Whole => usize::MAX,
+        Fold::Open(most) | Fold::Sheet(most) => most,
+        Fold::Whole | Fold::Words => usize::MAX,
     };
     let mut why = render(&parts.why, width, theme, selected);
     let total = why.len();
-    if fold != Fold::Whole && total > (most + 1).clamp(1, WHY_ROWS) {
+    if total > (most.saturating_add(1)).clamp(1, WHY_ROWS.max(most)) {
         why.truncate(most);
         // The cut mark ends words, never a blank between paragraphs.
         while why.last().is_some_and(blank) {
@@ -114,26 +122,33 @@ pub(crate) fn lay(
     }
     let hidden = total - why.len();
     rows.extend(why);
-    let detail = parts.detail > 0 && parts.gone.is_none() && fold != Fold::Whole;
+    let named = !matches!(fold, Fold::Whole | Fold::Words);
+    let detail = parts.detail > 0 && parts.gone.is_none() && named;
+    // Enter opens a closed hand with its detail; `tab` shows the rest of a
+    // `why`, and of a hand already open.
+    let key = if detail && !matches!(fold, Fold::Sheet(_)) { "enter" } else { "tab" };
     if hidden > 0 {
-        rows.push(Line::from(Span::styled(more_words(hidden, detail), theme.dim2())));
+        rows.push(chrome(Line::from(Span::styled(more_words(hidden, detail, key), theme.dim2()))));
     }
     if let Some(url) = parts.url.as_deref() {
         rows.extend(main(url));
     }
-    // The hand has a detail (T-1884): the row that becomes its rule.
+    // The hand has a detail (T-1884): the row that becomes its rule, its `+`
+    // the first stroke of it.
     if detail && hidden == 0 {
-        rows.push(hint_row(DETAIL_WORDS, theme));
+        rows.push(chrome(hint_row(&format!("+ detail ∙ {key} more"), theme)));
     }
-    if let Some(gone) = parts.gone.as_deref().filter(|_| fold != Fold::Whole) {
-        rows.push(Line::from(Span::styled(gone.to_string(), theme.dim2())));
+    if let Some(gone) = parts.gone.as_deref().filter(|_| named) {
+        rows.push(chrome(Line::from(Span::styled(gone.to_string(), theme.dim2()))));
     }
     rows
 }
 
-/// The closed hand's row naming its detail (T-1884), its `+` the rule's
-/// first stroke once open.
-pub(crate) const DETAIL_WORDS: &str = "+ detail ∙ tab more";
+/// `line` as the page's own words, which no drag copies (T-2029).
+pub(super) fn chrome(mut line: Line<'static>) -> Line<'static> {
+    crate::rich::RowMeets::Chrome.on(&mut line);
+    line
+}
 
 /// A hint row: its words in `dim2`, the `∙` and `more` dimmer, as the
 /// footer spells a key.
@@ -144,7 +159,7 @@ fn hint_row(words: &str, theme: &crate::theme::Theme) -> Line<'static> {
             spans.push(Span::styled(" ∙ ", theme.dim3()));
         }
         match part.strip_suffix(" more") {
-            Some(key) if part.starts_with("tab") => {
+            Some(key) if matches!(key, "tab" | "enter") => {
                 spans.push(Span::styled(key.to_string(), theme.dim2()));
                 spans.push(Span::styled(" more", theme.dim3()));
             }
@@ -160,10 +175,10 @@ fn blank(line: &Line<'static>) -> bool {
 
 /// The hint under a folded `why`, naming the hand's detail where it has one
 /// (T-1884).
-pub(crate) fn more_words(hidden: usize, detail: bool) -> String {
+pub(crate) fn more_words(hidden: usize, detail: bool, key: &str) -> String {
     let rows = if hidden == 1 { "row" } else { "rows" };
     let detail = if detail { " ∙ detail" } else { "" };
-    format!("+ {hidden} more {rows}{detail} ∙ tab more")
+    format!("+ {hidden} more {rows}{detail} ∙ {key} more")
 }
 
 #[cfg(test)]
@@ -234,13 +249,13 @@ mod tests {
 
     #[test]
     fn the_room_fits_the_why_between_none_and_four_rows() {
-        assert_eq!(fit(0, 2, 5), WHY_ROWS, "unmeasured");
-        assert_eq!(fit(30, 2, 5), WHY_ROWS);
+        assert_eq!(fit(0, 2, 5, WHY_ROWS), WHY_ROWS, "unmeasured");
+        assert_eq!(fit(30, 2, 5, WHY_ROWS), WHY_ROWS);
         // 80×24 with the sheet open: 12 rows, head 1, reason 2, hint 1, sheet 5.
-        assert_eq!(fit(12, 2, 5), 3);
-        assert_eq!(fit(6, 2, 0), 2);
-        assert_eq!(fit(4, 2, 0), 0, "the hint and the link row before any why row");
-        assert_eq!(fit(3, 2, 5), 0);
+        assert_eq!(fit(12, 2, 5, WHY_ROWS), 3);
+        assert_eq!(fit(6, 2, 0, WHY_ROWS), 2);
+        assert_eq!(fit(4, 2, 0, WHY_ROWS), 0, "the hint and the link row before any why row");
+        assert_eq!(fit(3, 2, 5, WHY_ROWS), 0);
     }
 
     #[test]

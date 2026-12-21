@@ -68453,3 +68453,65 @@ Tests: `terminal_close_e2e` (five), `slow_tmux_e2e`'s close behind a barrier,
 `shells::tests`, `responsive::tests`, `teamglue_tests`, the backend's failed
 listing and guarded kill, `mcpcompat`, the keymap and app tests of the row, rig
 SH1 (it restores `crown_archives` and ends its pane however it stops). Full workspace suite is owed after merge.
+## Tab makes the ticket page's preview full screen (T-2029, 2026-12-22)
+
+The person asked for the conversation alone at the whole width, so a drag marks its words and
+nothing of the rail, and approved a playable simulation ("Go, as in the simulation"). `tab`
+slides the rail and the shin off to the right; `tab` or Esc brings them back. The ticket's
+header rows and the footer stay. On the narrow page `tab` shows the conversation in place of
+the rail.
+
+**This supersedes T-1931's "Tab on a closed hand opens it alone".** `tab` with no hand open is
+always the conversation's full screen, a lit hand still lit in it. The hand alone on the whole
+screen is Enter, then `tab`, and `tab` or Esc there returns to the hand open in place.
+`Sheet.full` is a `bool` for that reason: there is no way in from a closed hand. Reading moved
+with it: Enter on an answered, lowered or withdrawn hand opens it to read, detail or no, where
+it opened nothing without a detail. What is folded names the key that shows it: `enter more`
+for a detail, `tab more` for a `why` alone, which full screen shows whole.
+
+- **Keys.** `Verb::FullPage`. Full screen `↑` `↓` go between the hands that wait in the
+  conversation read, never another session's; past the last one no hand is lit and the page is
+  at its foot; with none they do nothing. `j` `k` scroll. The two pairs are two bindings of
+  `Verb::CursorDown`, told apart by the key in `App::dispatch`, because a scope may bind a key
+  once (`no_key_bound_twice_in_a_chain`). The rail's cursor stays the page's one cursor, so
+  every key of a hand or a session works as beside the rail.
+- **Pills.** `raised hand ↑` on the blank row under the heading and `raised hand ↓` on the foot's
+  control row count the hands out of sight and take a click. No word is ever under one, so full
+  screen never reclaims the heading's gap. They keep the needs-you ink while a lit hand's page
+  recedes (`FullPage.pills`).
+- **The slide** is 180 ms (`HAND_GROW_MS`). The words are laid once, at the width they are going
+  to, from the first frame; the rail is drawn over them. Its clock starts after its first frame,
+  so the time a long conversation takes to wrap is not lost to it. The layout being left is drawn
+  once under that frame and kept (`FullPage.shot`). The mouse is dropped until it stands, a key
+  is not, and a press mid-way turns it round where it is. Card moves off or unfocused: one frame.
+- **The place** is kept by words, not rows: `Composed::rewrap_window` counts the characters
+  before the window's top row and finds them in the other width's rows.
+- **Copying.** Full screen the conversation's rows register as the open hand's do (T-1884), so a
+  drag takes their words without the gutter and joins wrapped rows. `rich::wrap` marks a wrapped
+  row on its own `Line` (`RowMeets`, in `sub_modifier`, which is never drawn), which refuted
+  matching the drawn rows against the source. A drag may begin on a margin or a blank row. With a
+  hand open in place the drag is that hand's, as on the page.
+- **Hint.** The preview's heading says `tab full screen`, so the footer keeps its room; the
+  narrow page has no such heading at 80×24, so its footer says it, before `ask agent`, which no
+  longer fits there (it is on `?`, and on the ask box full screen).
+  With a hand open `tab` reads `hand alone`, and has a place in the footer after `esc close`
+  where there is room (T-1931 kept it to `?`): that screen is two keys from the page now.
+- **Review before the merge** found six faults, each now with its test:
+  - `HandShown` was the selected hand, seen or not, so End then `X` dismissed an applied proposal
+    nobody could see. Full screen it is read off the window just drawn (`App::hand_on_screen`).
+    Enter still opens a hand out of sight, as opening it brings it there (`hand_shows`).
+  - `↑` and the pill did nothing for a hand already selected and scrolled away. A lit hand out of
+    the window no longer counts as where the walk stands, and landing on a hand always reveals it.
+    End still keeps the selection.
+  - With no transcript the hands were clipped to the zone, so there was nothing to scroll and no
+    pill. Full screen they are paged as a conversation is, live pane or none, under one key
+    (`hands_key`), their rows in `FullPage.laid`. Beside the rail nothing changed.
+  - A drag took the page's own words: `RowMeets::Chrome` marks an answer's label, the `+ detail`
+    and `+ N more rows` hints, a proposal's closing line and the link to the latest ask, and none
+    is copied. Answers, notes and plain hands say where they wrap (`rich::wrap_met`).
+  - `tab` lets go of a press or a drag; a dialog over the page takes the page's copy rows away;
+    losing focus ends the slide.
+  - The shin's `Drawn` record moves with the sliding rail, so L1 holds on every frame.
+- Tests: `ui/tests/full_page.rs` and its frames in `testdata/golden/full_page/`. The T-1931
+  tests in `hand_open.rs` and `hand_detail.rs` reach the whole screen through
+  `onto_whole_screen`.

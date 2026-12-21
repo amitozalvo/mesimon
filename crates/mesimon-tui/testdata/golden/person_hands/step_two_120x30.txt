@@ -2,7 +2,7 @@
 
  REVIEW for >1y ∙ created >1y ago
 
-  PREVIEW                                                              { } page preview    NEEDS YOU                 3
+  PREVIEW                                            tab full screen ∙ { } page preview    NEEDS YOU                 3
    • Header sample 20: invoice, date, net, tax.
    • Header sample 21: invoice, date, net, tax.                                            ! Step 1: Confirm the CSV ~
    • Header sample 22: invoice, date, net, tax.                                            ! Step 2: Confirm integer ~

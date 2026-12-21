@@ -2,7 +2,7 @@
 
   FTR  ∙ TODO for >1y ∙ created >1y ago
 
-  BOARD CROWN.MD ∙ .mesimon/CROWN.md                                                       SESSIONS                  0
+  BOARD CROWN.MD ∙ .mesimon/CROWN.md                                    tab full screen    SESSIONS                  0
 
    No board playbook yet.                                                                  + agent session   on claude
                                                                                            ^r agent/tier

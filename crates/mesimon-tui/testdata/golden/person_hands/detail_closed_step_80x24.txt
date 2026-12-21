@@ -16,7 +16,7 @@
  ▎ Try the held ticket-page build, then mark it done
  ▎ It opens a practice board on the held build; your real board is untouched.
  ▎ The layout decision comes after.
- ▎ + detail ∙ tab more
+ ▎ + detail ∙ enter more
 
 
 

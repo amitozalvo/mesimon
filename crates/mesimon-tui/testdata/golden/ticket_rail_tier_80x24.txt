@@ -21,4 +21,4 @@
 
 
 
- jk select session ∙ enter focus ∙ alt+enter ask agent       esc board ∙ ? keys
+ jk select session ∙ enter focus ∙ tab full screen           esc board ∙ ? keys

@@ -1,5 +1,5 @@
 Top
-  PREVIEW
+  PREVIEW                                            tab full screen ∙
 
    you
  ❯ 01 Review T-101
@@ -15,7 +15,7 @@ Top
    11 Review T-111   [faded]
 
 First scroll step
-  PREVIEW
+  PREVIEW                                            tab full screen ∙
  ❯ 01 Review T-101   [faded]
    02 Review T-102
 
@@ -31,7 +31,7 @@ First scroll step
    13 Review T-113   [faded]
 
 Middle
-  PREVIEW
+  PREVIEW                                            tab full screen ∙
    06 Review T-106   [faded]
    07 Review T-107
    08 Review T-108
@@ -47,7 +47,7 @@ Middle
    18 Review T-118   [faded]
 
 Bottom
-  PREVIEW
+  PREVIEW                                            tab full screen ∙
    11 Review T-111   [faded]
    12 Review T-112
    13 Review T-113
@@ -80,7 +80,7 @@ Short transcript fits
    11 Review T-111
 
 One row too long · top
-  PREVIEW
+  PREVIEW                                            tab full screen ∙
 
    you
  ❯ 01 Review T-101
@@ -96,7 +96,7 @@ One row too long · top
    11 Review T-111   [faded]
 
 One row too long · first step
-  PREVIEW
+  PREVIEW                                            tab full screen ∙
  ❯ 01 Review T-101   [faded]
    02 Review T-102
 

@@ -2,7 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  PREVIEW                                                                                  SESSIONS                  2
+  PREVIEW                                                               tab full screen    SESSIONS                  2
 
    you  >1y                                                                               ⠋ ✻ claude               >1y
  ❯ Fix the login redirect loop.                                                           ◦ $ bash                 >1y

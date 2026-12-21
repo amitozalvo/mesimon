@@ -1122,9 +1122,12 @@ pub enum Verb {
     /// ticket's description. In the ask field (T-380): the same room on the
     /// prompt, cursor at its end, where Enter is a line break and `^s` sends.
     Describe,
-    /// `Tab` on a raised hand (T-1786): its whole words in the reader, over
-    /// the page; its open sheet and draft stay as they are.
+    /// `Tab` on a hand open in place (T-1931): that hand alone on the whole
+    /// screen, and back; its sheet and draft stay as they are.
     HandRead,
+    /// `Tab` on the ticket page (T-2029): the preview full screen, the rail
+    /// gone, and back.
+    FullPage,
     // ---- editor ----
     /// `^s`: save. Composing, the description is kept and the dialog folds
     /// back into the one-line composer it grew out of, where Enter mints. In
@@ -1797,6 +1800,13 @@ pub struct Ctx {
     /// The open hand has stops, its links or a step's command: `^n` walks
     /// them (T-1931, Plan frame d).
     pub answer_links: bool,
+    /// The ticket page's preview is full screen (T-2029), and the session it
+    /// shows has raised hands for `↑` `↓`.
+    pub page_full: bool,
+    pub page_full_hands: bool,
+    /// The ticket page has no preview beside its rail (a narrow terminal),
+    /// so no heading of the preview's says `tab full screen` (T-2029).
+    pub page_narrow: bool,
     /// The cursor is on a NEEDS YOU row (T-1633): Shift+Enter there is the
     /// hand's, never the agent's ask field.
     pub hand_focused: bool,
@@ -3688,17 +3698,18 @@ static TICKET: &[Binding] = &[
         prio: 0,
     },
     Binding {
-        // The whole hand on the whole screen (T-1931); the hand's own row
-        // says `tab more`, so the footer keeps its room.
+        // The preview full screen, the rail gone, and back (T-2029). Said
+        // on the preview's own heading, so the footer keeps its room; it
+        // says it where a narrow page has no preview (`footer_items`).
         keys: &[Key::Tab],
-        verb: Verb::HandRead,
+        verb: Verb::FullPage,
         show: "tab",
-        hint: |_| "full screen",
-        avail: |c| c.hand_focused,
+        hint: |c| if c.page_full { "back" } else { "full screen" },
+        avail: always,
         class: Class::Plain,
-        group: Group::Ticket,
+        group: Group::View,
         mutates: false,
-        prio: 0,
+        prio: 21,
     },
     // `,` opens Settings (T-717), the shortcut many apps give their
     // preferences; overlay-only, since the menu's row names it already.
@@ -3742,21 +3753,38 @@ static TICKET: &[Binding] = &[
         // then the hands for the person (phase 1), then the notes, and a ticket with no session at all still holds
         // two rows to walk. One row is not a list, and the key is inert
         // there — which is what keeps the hint honest.
-        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        // Full screen there is no rail (T-2029): the rows are the
+        // conversation's.
+        keys: &[Key::Char('j'), Key::Char('k')],
         verb: Verb::CursorDown,
         show: "jk",
         hint: |c| {
-            if c.ticket_has_sessions && !c.ticket_has_hands {
+            if c.page_full {
+                "scroll"
+            } else if c.ticket_has_sessions && !c.ticket_has_hands {
                 "select session"
             } else {
                 "select row"
             }
         },
-        avail: |c| c.ticket_rail_rows > 1,
+        avail: |c| if c.page_full { c.preview_scrolls } else { c.ticket_rail_rows > 1 },
         class: Class::Plain,
         group: Group::Navigate,
         mutates: false,
         prio: 10,
+    },
+    Binding {
+        // The same walk, unhinted beside `jk`; full screen (T-2029) the
+        // raised hands of the session read.
+        keys: &[Key::Up, Key::Down],
+        verb: Verb::CursorDown,
+        show: "↑↓",
+        hint: |c| if c.page_full { "raised hands" } else { "" },
+        avail: |c| if c.page_full { c.page_full_hands } else { c.ticket_rail_rows > 1 },
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 9,
     },
     Binding {
         // The diff's page keys, on the preview zone: a long reply is read
@@ -4248,7 +4276,7 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Char('q'), Key::Ctrl(']'), Key::Ctrl('5')],
         verb: Verb::Back,
         show: "q",
-        hint: |_| "board",
+        hint: |c| if c.page_full { "back" } else { "board" },
         avail: always,
         class: Class::Plain,
         group: Group::Navigate,
@@ -4259,7 +4287,7 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Esc],
         verb: Verb::Back,
         show: "esc",
-        hint: |_| "board",
+        hint: |c| if c.page_full { "back" } else { "board" },
         avail: always,
         class: Class::Plain,
         group: Group::App,
@@ -8563,16 +8591,16 @@ static LINKS: &[Binding] = &[
 static ANSWER: &[Binding] = &[
     Binding {
         // The open hand on the whole screen and back (T-1931), its step
-        // and draft as they stand; the footer keeps its room.
+        // and draft as they stand; in the footer where it has room.
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |c| if c.answer_full { "back" } else { "full screen" },
+        hint: |c| if c.answer_full { "back" } else { "hand alone" },
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
-        prio: 0,
+        prio: 251,
     },
     Binding {
         // A detail longer than the room scrolls under the hand's head
@@ -8730,7 +8758,7 @@ static CHANGE: &[Binding] = &[
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |c| if c.answer_full { "back" } else { "full screen" },
+        hint: |c| if c.answer_full { "back" } else { "hand alone" },
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -8818,7 +8846,7 @@ static CLARIFY: &[Binding] = &[
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |c| if c.answer_full { "back" } else { "full screen" },
+        hint: |c| if c.answer_full { "back" } else { "hand alone" },
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -8906,7 +8934,7 @@ static ANSWER_NOTE: &[Binding] = &[
         keys: &[Key::Tab],
         verb: Verb::HandRead,
         show: "tab",
-        hint: |c| if c.answer_full { "back" } else { "full screen" },
+        hint: |c| if c.answer_full { "back" } else { "hand alone" },
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -10469,6 +10497,8 @@ pub fn footer_items(scope: Scope, ctx: &Ctx) -> Vec<&'static Binding> {
         for b in bindings(s) {
             let prio = if board && b.prio == 0 {
                 ticket_fact(b, ctx).unwrap_or(0)
+            } else if b.verb == Verb::FullPage && (ctx.page_full || !ctx.page_narrow) {
+                0
             } else if scope == Scope::Ticket && ctx.sel_note {
                 // Keep the note actions together at 80 columns, even with
                 // undo, links or a queued prompt. Only artifacts need n.
@@ -12195,20 +12225,30 @@ mod tests {
         assert_eq!(resolve(Scope::Board, Key::Tab, &card), Some(Verb::Describe));
         assert_eq!(hint_for(Scope::Board, Verb::Describe, &card), Some(("tab", "description")));
         assert_eq!(resolve(Scope::Board, Key::Tab, &Ctx::default()), None, "no card, no tab");
-        for scope in [Scope::Ticket, Scope::Diff, Scope::Global] {
+        for scope in [Scope::Diff, Scope::Global] {
             assert_eq!(resolve(scope, Key::Tab, &card), None, "{scope:?}");
         }
-        // On a raised hand, and in its open sheet whatever it holds, `tab`
-        // opens the hand on the whole screen (T-1931) and, there, goes back;
-        // the hand's own row says so, never the footer.
-        let hand = Ctx { hand_focused: true, ..card.clone() };
-        assert_eq!(resolve(Scope::Ticket, Key::Tab, &hand), Some(Verb::HandRead));
-        assert!(!footer_items(Scope::Ticket, &hand).iter().any(|b| b.verb == Verb::HandRead));
-        assert_eq!(hint_for(Scope::Ticket, Verb::HandRead, &hand), Some(("tab", "full screen")));
+        // On the ticket page `tab` is the preview's full screen (T-2029),
+        // on a hand's row as on any other: said on the preview's heading,
+        // or by the footer where the page is too narrow to have one.
+        let on_footer =
+            |c: &Ctx| footer_items(Scope::Ticket, c).iter().any(|b| b.verb == Verb::FullPage);
+        for hand_focused in [false, true] {
+            let page = Ctx { hand_focused, ..card.clone() };
+            let narrow = Ctx { page_narrow: true, ..page.clone() };
+            let full = Ctx { page_full: true, ..narrow.clone() };
+            for (c, word) in [(&page, "full screen"), (&narrow, "full screen"), (&full, "back")] {
+                assert_eq!(resolve(Scope::Ticket, Key::Tab, c), Some(Verb::FullPage));
+                assert_eq!(hint_for(Scope::Ticket, Verb::FullPage, c), Some(("tab", word)));
+            }
+            assert_eq!([&page, &narrow, &full].map(on_footer), [false, true, false]);
+        }
+        // In a hand open in place, whatever it holds, `tab` opens it on the
+        // whole screen (T-1931) and, there, goes back.
         let full = Ctx { answer_full: true, ..card.clone() };
         for scope in [Scope::Answer, Scope::AnswerNote, Scope::Clarify, Scope::Change] {
             assert_eq!(resolve(scope, Key::Tab, &card), Some(Verb::HandRead), "{scope:?}");
-            assert_eq!(hint_for(scope, Verb::HandRead, &card), Some(("tab", "full screen")));
+            assert_eq!(hint_for(scope, Verb::HandRead, &card), Some(("tab", "hand alone")));
             assert_eq!(hint_for(scope, Verb::HandRead, &full), Some(("tab", "back")), "{scope:?}");
         }
         // `j`/`k` scroll a detail longer than the room; the arrows choose;
@@ -12323,6 +12363,30 @@ mod tests {
         for key in [Key::Char('{'), Key::Char('}')] {
             assert_eq!(resolve(Scope::Editor, key, &editing), None, "braces remain text");
         }
+    }
+
+    /// T-2029: with the preview full screen there is no rail to walk, so
+    /// the arrows are the raised hands and `jk` the rows, and Esc says it
+    /// goes back to the page, not to the board.
+    #[test]
+    fn a_full_screen_preview_walks_hands_on_the_arrows_and_scrolls_on_jk() {
+        let page = Ctx { ticket_rail_rows: 4, preview_scrolls: true, ..Default::default() };
+        let full = Ctx { page_full: true, page_full_hands: true, ..page.clone() };
+        let bare = Ctx { page_full_hands: false, ..full.clone() };
+        let says = |c: &Ctx| footer(Scope::Ticket, c, 200);
+        assert!(says(&page).starts_with("jk select row"), "{}", says(&page));
+        assert!(says(&full).starts_with("↑↓ raised hands ∙ jk scroll"), "{}", says(&full));
+        assert!(says(&bare).starts_with("jk scroll"), "{}", says(&bare));
+        let on = |c: &Ctx| {
+            [Key::Char('j'), Key::Char('k'), Key::Down, Key::Up]
+                .map(|k| resolve(Scope::Ticket, k, c).is_some())
+        };
+        assert_eq!(
+            [&page, &full, &bare].map(on),
+            [[true; 4], [true; 4], [true, true, false, false]]
+        );
+        assert_eq!(hint_for(Scope::Ticket, Verb::Back, &page).map(|h| h.1), Some("board"));
+        assert_eq!(hint_for(Scope::Ticket, Verb::Back, &full).map(|h| h.1), Some("back"));
     }
 
     #[test]

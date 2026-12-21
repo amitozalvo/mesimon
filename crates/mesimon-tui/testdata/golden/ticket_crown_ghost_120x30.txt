@@ -2,7 +2,7 @@
 
   FTR  ∙ TODO for >1y ∙ created >1y ago
 
-  GLOBAL CROWN.MD ∙ ~/.local/state/mesimon/CROWN.md                    { } page preview    SESSIONS                  0
+  GLOBAL CROWN.MD ∙ ~/.local/state/mesimon/CROWN.md  tab full screen ∙ { } page preview    SESSIONS                  0
 
    No global playbook yet.                                                                 + agent session   on claude
                                                                                            ^r agent/tier

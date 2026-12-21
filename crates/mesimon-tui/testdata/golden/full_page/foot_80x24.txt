@@ -1,0 +1,24 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  ✓ ᐱ agy                                          tab back ∙ { } page preview
+                                3 raised hands ↑
+
+   agy  >1y
+   Proof 3-10 is on the wall.
+
+   agy  >1y
+   Proof 3-11 is on the wall.
+
+   agy  >1y
+   Proof 3-12 is on the wall.
+
+   agy  >1y
+   Proof 3-13 is on the wall.
+
+   agy  >1y
+   The sheet:
+   https://portal.example.com/vendors/forms/submissions/quarterly/2026/spring-
+   portfolio/plates/left-margin/measurements/second-pass/signature-04
+ ↑↓ raised hands ∙ jk scroll ∙ ^n link ∙ enter focus          esc back ∙ ? keys

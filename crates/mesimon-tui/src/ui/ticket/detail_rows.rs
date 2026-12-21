@@ -276,8 +276,9 @@ pub(super) fn rule(
     spans.push(Span::styled(stroke.repeat(n), theme.dim3()));
     // Past the closed row's words a lighter stroke leads it; over them,
     // their last moment of fading still shows behind it (the approved
-    // motion's anchor: "∙ tab more" gives way in the first frame).
-    const CLOSED: [(&str, bool); 4] = [("∙ ", false), ("tab", true), (" ", false), ("more", false)];
+    // motion's anchor: "∙ enter more" gives way in the first frame).
+    const CLOSED: [(&str, bool); 4] =
+        [("∙ ", false), ("enter", true), (" ", false), ("more", false)];
     let words: usize = CLOSED.iter().map(|(w, _)| w.chars().count()).sum();
     if n >= words {
         spans.push(Span::styled(if stroke == "─" { "╌" } else { stroke }, theme.dim3()));

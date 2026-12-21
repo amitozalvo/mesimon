@@ -1,0 +1,40 @@
+ TICKET (T-5) - Print the winter catalogue  mesimon › kanban-tui  !1
+
+ REVIEW for >1y ∙ created >1y ago
+
+  ✓ ᐱ agy                                                                                             { } page preview
+
+
+   agy  >1y
+   Proof 1-11 is on the wall.
+
+   agy  >1y
+   Proof 1-12 is on the wall.
+
+   agy  >1y                                                                                        1 step ∙ raise_hand
+   Proof 1-13 is on the wall.
+
+ ▎ ! agy raised a hand  >1y                                                                                     2 of 4
+ ▎ How many copies should we print?
+ ▎ A short run costs 5 cents more a copy.
+
+ ▎ ❯ 1  400 copies                                                                                             n note
+ ▎   2  200 copies
+ ▎
+ ▎   Clarify…  ask agy a question first                                                                   shift+enter
+
+   agy  >1y
+   Part 2. The spring sheet came back with the margins one millimetre short on the left, so I moved every plate and
+   measured the whole signature again before writing this down for the printer.
+
+   agy  >1y
+   Proof 2-0 is on the wall.
+
+   agy  >1y
+   Proof 2-1 is on the wall.
+
+   agy  >1y
+   Proof 2-2 is on the wall.
+
+
+ ANSWER  ↑↓ choose ∙ 1-9 send that ∙ enter send ∙ n note ∙ shift+enter ask agent ∙ esc close ∙ tab hand alone    ? keys

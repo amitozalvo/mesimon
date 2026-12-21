@@ -2,7 +2,7 @@
 
  DONE for >1y ∙ created >1y ago ∙ archived
 
-  PREVIEW                                                                                  SESSIONS                  1
+  PREVIEW                                                               tab full screen    SESSIONS                  1
 
     sleeping                                                                              z $ bash                 >1y
     its pane is gone, and the pane was the record

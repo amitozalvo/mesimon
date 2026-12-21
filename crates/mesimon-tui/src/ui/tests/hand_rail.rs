@@ -96,11 +96,13 @@ fn ticket_footer_keeps_the_way_back_beside_the_live_session_keys() {
     for (w, h) in SIZES {
         let lines = render(&app, w, h);
         let footer = lines.last().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
-        let edits = if w == 80 { "" } else { " ∙ r rename ∙ n describe" };
-        assert_eq!(
-            footer,
-            format!("jk select row ∙ enter focus ∙ alt+enter ask agent{edits} esc board ∙ ? keys")
-        );
+        // The narrow page has no preview heading to offer `tab` (T-2029).
+        let keys = if w == 80 {
+            "tab full screen"
+        } else {
+            "alt+enter ask agent ∙ r rename ∙ n describe"
+        };
+        assert_eq!(footer, format!("jk select row ∙ enter focus ∙ {keys} esc board ∙ ? keys"));
     }
     key(&mut app, KeyCode::Esc);
     assert_eq!(app.screen, Screen::Board);
@@ -403,8 +405,11 @@ fn lower_by_id_keeps_cursor_rows_and_reading_position() {
             assert_eq!(row(&before_lines), row(&after_lines), "reading position of {context}");
         }
         assert!(!after_lines.last().unwrap().contains("enter answer"));
-        // The faded row opens nothing, and `X` there lowers nothing.
+        // The faded row opens to read alone (T-2029), and `X` lowers nothing.
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(app.answers.sheet.as_ref().is_some_and(|s| s.read));
+        press(&mut app, 'X');
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(app.answers.sheet.is_none());
         press(&mut app, 'X');
         assert_eq!(app.open_hand_ids(ulid_n(5)), ["h1", "h3"]);

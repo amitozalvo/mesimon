@@ -1,15 +1,17 @@
-# Every hand on the whole screen (T-1931): a decision with its detail, a
+# The page's preview full screen (T-2029) and every hand on the whole screen
+# (T-1931): a decision with its detail, a
 # plain hand of words alone, a step with the command the person runs, and a
 # paper choice the person answers first so the page also has an answered
-# hand. Enter opens a hand in place beside the rail, as before; Tab opens it
-# on the whole screen, where a drag copies the hand's words and nothing of
-# the page. Scripted agents, offline: `--check` asserts the four asks landed.
+# hand. Tab gives the conversation the whole width, its arrows walking the
+# raised hands; Enter opens a hand in place, and Tab from there is that hand
+# alone. In both a drag copies the words and nothing of the page. Scripted agents, offline: `--check` asserts the four asks landed.
 
 title = "Hands on the whole screen"
 start_here = [
     "Space on the release ticket opens its page. NEEDS YOU lists four asks: the up arrow from the session enters them. First answer the paper ask (Enter, then 1): it stays on the page, answered.",
-    "On any hand, Enter opens it in place beside the rail, as before, and Tab opens it on the whole screen: no rail, no page, its words without the bar. Tab or Esc comes back to the page as it was. Tab from a hand open in place goes to the whole screen with what you typed kept, and back.",
-    "On the whole screen, drag over the words: only the hand's words are copied. The answered paper ask opens there to read. To quit: Esc back to the board, then q stops the test board and removes everything.",
+    "Tab slides the right-hand list away: the conversation has the whole width. Up and down go between its raised hands, j and k scroll, and a pill at the top or bottom says when a hand is out of sight. Drag over the words: only they are copied. Tab or Esc brings the list back.",
+    "On any hand, Enter opens it in place, and Tab from there opens it alone on the whole screen, with what you typed kept. Tab or Esc comes back.",
+    "The answered paper ask opens on Enter too, to read. To quit: Esc back to the board, then q stops the test board and removes everything.",
 ]
 
 [[ticket]]

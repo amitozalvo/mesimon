@@ -2,7 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
 
-  DESCRIPTION                                                                              SESSIONS                  3
+  DESCRIPTION                                                           tab full screen    SESSIONS                  3
 
    The rail cuts a long notes list at its height.                                         ⠋ ✻ claude               >1y
                                                                                           ◦ $ bash                 >1y

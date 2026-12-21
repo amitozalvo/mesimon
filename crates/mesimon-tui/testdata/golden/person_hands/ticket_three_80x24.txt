@@ -21,4 +21,4 @@
 
 
 
- enter answer ∙ jk select row ∙ r rename                     esc board ∙ ? keys
+ enter answer ∙ jk select row ∙ tab full screen ∙ r rename   esc board ∙ ? keys

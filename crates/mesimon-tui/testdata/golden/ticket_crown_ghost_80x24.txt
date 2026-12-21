@@ -21,4 +21,4 @@
 
 
 
- jk select row ∙ enter edit starter                          esc board ∙ ? keys
+ jk select row ∙ enter edit starter ∙ tab full screen        esc board ∙ ? keys

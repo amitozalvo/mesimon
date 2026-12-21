@@ -2,22 +2,22 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  PREVIEW                                                                                  SESSIONS                  2
+  PREVIEW                                                               tab full screen    SESSIONS                  2
 
     ● working                                                                             ⠋ ✻ claude               >1y
     nothing said yet ∙ the first words land when the turn does                            ◦ $ bash                 >1y
                                                                                            x sleep
-
-    ╭─ KEYS ∙ ticket ─────────────────────────────────────────────────────────────────────────────────────────────╮
-    │ MOVE AROUND                   TICKETS                 SESSIONS                  APP                         │
-    │   jk        select session      c         copy id       enter     focus           ,         settings        │
-    │   q         board               C         collect       alt+enter ask agent       esc       board           │
-    │                                 ^o        crown         !         terminal        ?         keys            │
-    │                                 r         rename        x         sleep           ^L        redraw          │
-    │                                 n         describe                                ^Z        suspend mesimon │
-    │                                 N         new note    VIEW                                                  │
-    │                                 ^t        tags          $         cost graph                                │
-    ╰───────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+    ╭─ KEYS ∙ ticket ──────────────────────────────────────────────────────────────────────────────────────────────╮
+    │ MOVE AROUND                   TICKETS                 SESSIONS                   APP                         │
+    │   jk        select session      c         copy id       enter     focus            ,         settings        │
+    │   q         board               C         collect       alt+enter ask agent        esc       board           │
+    │                                 ^o        crown         !         terminal         ?         keys            │
+    │                                 r         rename        x         sleep            ^L        redraw          │
+    │                                 n         describe                                 ^Z        suspend mesimon │
+    │                                 N         new note    VIEW                                                   │
+    │                                 ^t        tags          $         cost graph                                 │
+    │                                                         tab       full screen                                │
+    ╰────────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
 
 
 

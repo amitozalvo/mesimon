@@ -2,7 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  PREVIEW                                                                                  SESSIONS                  3
+  PREVIEW                                                               tab full screen    SESSIONS                  3
 
     FAILED                                                                                ⠋ ✻ claude               >1y
     it left no transcript                                                                 ◦ $ bash                 >1y

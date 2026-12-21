@@ -15,7 +15,7 @@
  ▎ ! agy raised a hand  >1y ∙ a notice                             enter answer
  ▎ One test failed once in the full suite and passed alone
  ▎ Nothing to do; this is for your record. The rerun is named in the delivery.
- ▎ + detail ∙ tab more
+ ▎ + detail ∙ enter more
 
 
 

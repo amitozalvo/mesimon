@@ -2,7 +2,7 @@
 
  TODO for >1y ∙ created >1y ago
 
-  PREVIEW                                                                                  SESSIONS                  1
+  PREVIEW                                                               tab full screen    SESSIONS                  1
 
     starting the agent                                                                    ⠋ ✻ claude               >1y
                                                                                            x sleep

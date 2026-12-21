@@ -219,8 +219,17 @@ fn draw_screen(f: &mut Frame, app: &App) {
     let shifting = app.view_shifting();
     if let (Screen::Ticket { ticket, rail_idx }, false) = (&app.screen, shifting) {
         ticket::draw(f, app, *ticket, *rail_idx);
+        // A dialog over the page has the pointer: a drag on it reads the
+        // screen, never the page's rows it covers (T-2029).
+        let page_frames = app.frames.borrow().len();
+        let covered = || {
+            if app.help || app.frames.borrow().len() > page_frames {
+                app.answers.open.rows.borrow_mut().clear();
+            }
+        };
         if let Some(name) = app.deleting_note() {
             dialog::draw_delete_note(f, app, name);
+            covered();
             return;
         }
         // `^t` is bound on this screen too, so the panel has to reach it.
@@ -232,6 +241,7 @@ fn draw_screen(f: &mut Frame, app: &App) {
         if app.help {
             help::draw(f, app);
         }
+        covered();
         return;
     }
     // The layout preview can temporarily show the board from a ticket page.

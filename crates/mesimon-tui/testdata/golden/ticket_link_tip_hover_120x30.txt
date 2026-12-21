@@ -2,7 +2,7 @@
 
  IN PROGRESS for >1y ∙ created >1y ago
 
-  PREVIEW                                                              { } page preview    SESSIONS                  2
+  PREVIEW                                            tab full screen ∙ { } page preview    SESSIONS                  2
 
    claude                                                                                 ⠋ ✻ claude               >1y
    The research is at https://mesimon.dev/research for the long version.                  ◦ $ bash                 >1y

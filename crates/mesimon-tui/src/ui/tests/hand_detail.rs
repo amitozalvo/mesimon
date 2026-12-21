@@ -1,6 +1,8 @@
 //! A typed ask's words on the ticket page (T-1786): the reason in the
 //! needs-you ink, the `why` as Markdown folded to the room, and the whole of
-//! it on the whole screen on Tab (T-1931), the open sheet and its draft kept.
+//! it on the whole screen on Enter, then Tab (T-1931, T-2029), the open sheet
+//! and its draft kept.
+use super::hand_open::onto_whole_screen;
 use super::phase2_answers::*;
 use super::*;
 use ratatui::style::Modifier;
@@ -76,7 +78,7 @@ pub(super) fn ink_of(buf: &ratatui::buffer::Buffer, needle: &str) -> ratatui::st
 /// The selected hand's `why` rows: between its reason's last row and the
 /// hint under them.
 fn why_rows(lines: &[String], reason_end: &str) -> usize {
-    row(lines, "tab more") - row(lines, reason_end) - 1
+    row(lines, "more rows ∙") - row(lines, reason_end) - 1
 }
 
 /// R4 (E5, E8, E9): the owner's hand, selected, is its reason and as many
@@ -151,7 +153,12 @@ fn a_short_why_is_whole_with_no_hint() {
         let p = Page::new(snapshot(vec![step()]), size);
         let text = p.text();
         assert!(text.contains("They print once it is approved."), "{text}");
-        assert!(!text.contains("tab more") && !text.contains("approved.~"), "{text}");
+        assert!(
+            !text.contains("enter more")
+                && !text.contains("tab more")
+                && !text.contains("approved.~"),
+            "{text}"
+        );
     }
 }
 
@@ -209,7 +216,7 @@ pub(super) fn full_text(p: &Page) -> String {
 }
 
 /// R5 (E11), T-1931: `tab` opens the whole hand on the whole screen from
-/// the page and from every step of its open sheet, and `tab` comes back to
+/// every step of its open sheet, and `tab` comes back to
 /// the page as it was: the sheet, its step, the cursor and the words typed.
 /// Esc does too where its step would fold the hand; in a field it leaves
 /// the field first, as it does in place.
@@ -217,7 +224,7 @@ pub(super) fn full_text(p: &Page) -> String {
 fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
     type Step = (&'static str, fn() -> Value, fn(&mut Page));
     let steps: [Step; 5] = [
-        ("page", uploaded, |_| {}),
+        ("opened", uploaded, |p| p.enter()),
         ("choosing", uploaded, |p| {
             p.enter();
             p.press(KeyCode::Down);
@@ -244,7 +251,7 @@ fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
             setup(&mut p);
             let before = p.text();
             let sheet = format!("{:?}", p.app.answers.sheet);
-            p.press(KeyCode::Tab);
+            onto_whole_screen(&mut p);
             let words = full_text(&p);
             let h = p.app.board.ticket(ulid_n(5)).unwrap().open_hands[0].clone();
             let lead: String = h.reason.chars().take(30).collect();
@@ -272,9 +279,9 @@ fn tab_reads_the_whole_hand_and_comes_back_to_the_sheet_as_it_was() {
     }
 }
 
-/// R5 (E12): an answered hand reads its words on `tab` too.
+/// R5 (E12): an answered hand reads its words on Enter, then `tab`, too.
 #[test]
-fn tab_reads_an_answered_hand() {
+fn enter_then_tab_reads_an_answered_hand() {
     let mut p = Page::new(snapshot(vec![uploaded(), paper()]), (120, 30));
     let mut closed = uploaded();
     closed["closed_by"] = json!(mesimon_core::person_hand::ANSWERED);
@@ -284,7 +291,7 @@ fn tab_reads_an_answered_hand() {
         serde_json::from_value(json!([closed])).unwrap();
     p.refresh(b);
     assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("desk"));
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     assert!(full_text(&p).contains("Not verified: the store's processing"));
     assert!(p.app.answers.sheet.as_ref().is_some_and(|s| s.read), "to read");
 }
@@ -306,7 +313,7 @@ fn a_folded_link_is_walked_in_the_reader_never_on_the_page() {
         assert!(!p.text().contains("example.com/hidden"));
         p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(p.app.picked_link(), None, "{size:?}: nothing on the page to walk");
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         full_text(&p);
         let walked = sheet_walk(&mut p);
         assert!(walked.iter().any(|t| t.contains("example.com/hidden")), "{walked:?}");
@@ -321,7 +328,7 @@ fn opening_the_reader_lets_the_picked_link_go() {
     let mut p = Page::new(snapshot(vec![step()]), (120, 30));
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert!(p.app.picked_link().is_some_and(|l| l.text.contains("example.com/proofs")));
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     still(&p);
     p.press(KeyCode::Esc);
     assert_eq!(p.app.picked_link(), None);
@@ -340,7 +347,7 @@ fn owners_hand_frames() {
         golden_at("folded_selected", &p);
         p.enter();
         golden_at("folded_answer", &p);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         still(&p);
         golden_at("folded_full", &p);
     }
@@ -373,7 +380,7 @@ fn an_unbroken_step_folds_and_the_reader_wraps_it_whole() {
         p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(p.app.picked_link(), None, "{size:?}: the hidden link is not walked");
         golden_at("unbroken_step", &p);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         let text = full_text(&p);
         assert!(text.contains("~/exports/vendor-q4.csv") && text.contains("the portal said."));
         let lines = p.lines();
@@ -398,7 +405,7 @@ fn a_listed_step_reads_its_first_words_and_its_steps_on_their_rows() {
         assert_eq!(row(&lines, "Nothing to do yet"), row(&lines, "needs now") + 1, "{size:?}");
         row(&lines, "tab more");
         golden_at("listed_step", &p);
-        p.press(KeyCode::Tab);
+        onto_whole_screen(&mut p);
         still(&p);
         let lines = p.lines();
         for step in ["1. Settings › Vendors", "2. Quarterly terms", "3. Check that build"] {
@@ -465,7 +472,7 @@ fn the_hint_takes_a_row_only_where_rows_are_cut() {
 #[test]
 fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
     let mut p = Page::new(snapshot(vec![tail_links()]), (120, 30));
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     still(&p);
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     let link = || p.app.answers.sheet.as_ref().and_then(|s| s.link);
@@ -474,7 +481,7 @@ fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
     assert_eq!(p.app.answers.sheet.as_ref().and_then(|s| s.link), None, "the first Esc lets it go");
     full_text(&p);
     p.press(KeyCode::Esc);
-    assert!(!p.app.hand_full() && p.app.answers.sheet.is_none(), "the second leaves");
+    assert!(!p.app.hand_full() && p.app.answers.sheet.is_some(), "the second leaves");
 
     // A decision of before the target was its own: two addresses, the
     // second never drawn, both walked in the sheet.
@@ -486,7 +493,7 @@ fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
     assert!(p.app.answers.sheet.as_ref().unwrap().link.is_some());
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     still(&p);
     p.press(KeyCode::Esc);
     assert_eq!(p.app.answers.sheet.as_ref().unwrap().link, None, "no pick survives the trip");
@@ -495,22 +502,22 @@ fn the_readers_link_and_the_reader_go_on_esc_and_no_pick_survives_the_trip() {
 }
 
 /// Blocker 6: a row lowered elsewhere that the board no longer keeps a
-/// record of still reads on `tab`: the reader opens on the words the row
+/// record of still reads on Enter: the reader opens on the words the row
 /// holds. (`X` takes its own row away, T-1962.)
 #[test]
 fn a_kept_row_with_no_record_reads_its_words() {
     let mut p = Page::new(snapshot(vec![legacy()]), (120, 30));
     p.refresh(snapshot(vec![]));
     assert_eq!(p.app.reading_hand(ulid_n(5)).as_deref(), Some("paper"), "the row stays");
-    p.press(KeyCode::Tab);
+    p.enter();
     assert_eq!(reader_words(&p), PAPER);
 }
 
 // ---- round 3 (T-1786): the page's stops, the sheet's window, the reason ---
 
-/// The whole screen's walk, from the page: Tab, then `^n` to its end.
+/// The whole screen's walk, from the page: Enter, Tab, then `^n` to its end.
 fn reader_walk(p: &mut Page) -> Vec<String> {
-    p.press(KeyCode::Tab);
+    onto_whole_screen(p);
     full_text(p);
     sheet_walk(p)
 }
@@ -697,7 +704,7 @@ fn a_reason_of_a_rule_is_its_text_on_the_page_and_in_the_reader() {
     let h = hand("rule", "---", json!({"kind":"step","why":"---\n\nA body under a rule."}), 1);
     let mut p = Page::new(snapshot(vec![h]), (120, 30));
     assert!(p.lines().iter().any(|l| l.contains("▎ ---")), "{}", p.text());
-    p.press(KeyCode::Tab);
+    onto_whole_screen(&mut p);
     full_text(&p);
     let lines = p.lines();
     let first = lines.iter().position(|l| l.contains("raised a hand")).unwrap();
@@ -758,7 +765,7 @@ pub(super) fn sheet_walk(p: &mut Page) -> Vec<String> {
 }
 
 /// B5 (T-1931): `End` lets the page go of the cursor's hand on a long
-/// conversation; `tab` and back leave the page where `End` put it. Enter
+/// conversation; the full screen and back leave the page where `End` put it. Enter
 /// still brings the hand into view, as opening it in place always has
 /// (T-1884).
 #[test]
@@ -774,7 +781,8 @@ fn tab_and_back_keep_a_page_end_let_go_of_the_hand() {
             assert_eq!(p.app.selected_hand(ulid_n(5)), Some("paper"));
             let before = p.text();
             p.press(KeyCode::Tab);
-            full_text(&p);
+            p.frame();
+            assert!(p.app.page_full() && !p.app.hand_full(), "{size:?}: the conversation");
             p.press(back);
             still(&p);
             assert_eq!(p.text(), before, "{size:?} {back:?}: the page where End put it");
