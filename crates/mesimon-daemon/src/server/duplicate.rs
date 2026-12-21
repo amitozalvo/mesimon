@@ -2,6 +2,46 @@
 use super::*;
 
 impl Daemon {
+    /// Writer-side eligibility only. An active seat can keep working. It is a
+    /// change to the tree itself that would race capture.
+    fn duplicate_source(&self, ticket: &Ticket) -> Result<worktree::duplicate::Source, String> {
+        let id = ticket.id;
+        if self.worktrees_barred {
+            return Err(self.barred_message("worktrees"));
+        }
+        if self.team_content_only() || self.team_mints_provisional() {
+            return Err("worktree duplication needs a local repository and a permanent key".into());
+        }
+        if ticket.workspace_strategy() != WorkspaceStrategy::Worktree {
+            return Err("worktree duplication needs a managed worktree".into());
+        }
+        let Some(binding) = self.worktrees.get(&id) else {
+            return Err("worktree duplication needs a branch".into());
+        };
+        if self.tree_busy(&id)
+            || self.pending_teardown.iter().any(|t| t.ticket == id)
+            || !matches!(binding.status, BindingStatus::Attached | BindingStatus::Evicted)
+        {
+            return Err("worktree is busy or unavailable".into());
+        }
+        if !binding.branch.starts_with("msmn/") || self.wt_conflicts.contains(&binding.branch) {
+            return Err("worktree needs an unconflicted managed branch".into());
+        }
+        let seen = self
+            .wt_repos
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .filter_map(|leg| Some((leg.name.clone(), leg.content.clone()?)))
+            .collect();
+        Ok(worktree::duplicate::Source {
+            id,
+            binding: binding.clone(),
+            target: self.configured_worktree_base(),
+            seen,
+        })
+    }
+
     pub(super) fn duplicate_ticket(&mut self, by: &Principal, id: ulid::Ulid) -> Response {
         self.duplicate_ticket_with_options(by, id, None, true, false)
     }
@@ -23,11 +63,17 @@ impl Daemon {
         if source.archived.is_some() {
             return Response::Err { message: "cannot duplicate an archived ticket".into() };
         }
+        if self.ticket_stranded(id) {
+            return Response::Err { message: teamglue::STRANDED.into() };
+        }
         let title = mesimon_core::board::sanitize_title(title.unwrap_or(&source.title));
         if title.trim().is_empty() {
             return Response::Err { message: "a ticket needs a title".into() };
         }
         if worktree {
+            if let Err(message) = self.duplicate_source(&source) {
+                return Response::Err { message };
+            }
             return Response::Err { message: "worktree duplication is unavailable".into() };
         }
 
@@ -138,6 +184,79 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_worktree_admission_needs_a_stable_managed_tree_and_permanent_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let repo = d.paths.repo_root.clone();
+        crate::testrepo::init(&repo, "a", "hello");
+        let Response::Created { id } = d.create_ticket(
+            &Principal::Local,
+            "TODO".into(),
+            "Source".into(),
+            Some(WorkspaceStrategy::Worktree),
+            None,
+        ) else {
+            panic!("source")
+        };
+        let ticket = d.board.ticket(id).unwrap().clone();
+        let next = d.board.next_key;
+        assert!(d.duplicate_source(&ticket).is_err());
+        let root = worktree::ensure_root(&d.paths).unwrap();
+        let binding =
+            worktree::provision(&repo, &root, id, &ticket.short_key, &ticket.title, false, None)
+                .unwrap();
+        d.worktrees.insert(id, binding.clone());
+        let source = d.duplicate_source(&ticket).unwrap();
+        let copy = source.capture(&repo, &root, "T-99", "Copy").unwrap();
+        assert_eq!(copy.branch_oid, binding.base_oid);
+        let request = |d: &mut Daemon| {
+            let Response::Err { message } =
+                d.duplicate_ticket_with_options(&Principal::Local, id, Some("Copy"), false, true)
+            else {
+                panic!("worktree command must still refuse")
+            };
+            assert_eq!(d.board.next_key, next);
+            message
+        };
+        assert_eq!(request(&mut d), "worktree duplication is unavailable");
+        for workspace in [WorkspaceStrategy::SharedCheckout, WorkspaceStrategy::AdoptExisting] {
+            d.board.ticket_mut(id).unwrap().workspace = Some(workspace);
+            assert!(request(&mut d).contains("managed worktree"));
+        }
+        d.board.ticket_mut(id).unwrap().workspace = ticket.workspace;
+        d.wt_conflicts.push(binding.branch.clone());
+        assert!(request(&mut d).contains("conflict"));
+        d.wt_conflicts.clear();
+        d.tearing_down.insert(id);
+        assert!(request(&mut d).contains("busy"));
+        d.tearing_down.remove(&id);
+        d.worktrees.get_mut(&id).unwrap().status = BindingStatus::Provisioning;
+        assert!(request(&mut d).contains("busy"));
+        d.worktrees.insert(id, binding);
+        d.worktrees_barred = true;
+        assert_eq!(request(&mut d), d.barred_message("worktrees"));
+        d.worktrees_barred = false;
+
+        *d.team_state_for_test() = Some(crate::team::state::TeamState::new(
+            mesimon_team::crypto::BoardId::random(),
+            mesimon_team::wire::Role::Contributor,
+            true,
+            "Owner".into(),
+        ));
+        assert!(d.team_content_only() && !d.team_mints_provisional());
+        assert!(request(&mut d).contains("local repository"));
+        d.team_state_mut().unwrap().content_only = false;
+        d.team.sharing_on = true;
+        assert!(d.team_mints_provisional() && !d.team_content_only());
+        assert!(request(&mut d).contains("permanent key"));
+        d.team.stranded.insert(id);
+        assert_eq!(request(&mut d), teamglue::STRANDED);
+        assert!(matches!(d.duplicate_ticket(&Principal::Local, id),
+            Response::Err { message } if message == teamglue::STRANDED));
+        assert_eq!(d.board.next_key, next);
+    }
 
     #[test]
     fn duplicate_options_authorize_the_source_and_respect_the_columns_bar() {

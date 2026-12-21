@@ -53,16 +53,10 @@ impl Leg {
             .then(|| Recut { from: self.base_oid.clone(), to })
     }
 
-    pub fn recut_ready(&self, branch: &str) -> Result<bool> {
-        if !self.path.join(".git").is_file()
-            || !checked_out(&self.path)
-                .is_ok_and(|(head, tip)| head == branch && tip == self.base_oid)
-        {
-            return Ok(false);
-        }
+    pub(super) fn git_in_progress(&self) -> Result<bool> {
         let dir = git_read(&self.path, &["rev-parse", "--absolute-git-dir"])?;
         let dir = Path::new(dir.trim());
-        if [
+        Ok([
             "MERGE_HEAD",
             "CHERRY_PICK_HEAD",
             "REVERT_HEAD",
@@ -73,7 +67,14 @@ impl Leg {
             "AUTO_MERGE",
         ]
         .iter()
-        .any(|p| dir.join(p).exists())
+        .any(|p| dir.join(p).exists()))
+    }
+
+    pub fn recut_ready(&self, branch: &str) -> Result<bool> {
+        if !self.path.join(".git").is_file()
+            || !checked_out(&self.path)
+                .is_ok_and(|(head, tip)| head == branch && tip == self.base_oid)
+            || self.git_in_progress()?
         {
             return Ok(false);
         }

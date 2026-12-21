@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths::Paths;
 
+pub mod duplicate;
 mod recut;
 pub use recut::Recut;
 
