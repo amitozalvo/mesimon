@@ -24583,9 +24583,12 @@ impl Daemon {
                     SpawnSource::PhoneFresh(id) => dead.id == id,
                 };
                 if !replace {
-                    return Response::Err {
-                        message: "this ticket already has an exited agent — press Enter on its row to resume it or x to dismiss it".into(),
+                    let message = if source == SpawnSource::Ordinary {
+                        "this ticket already has an exited agent — press Enter on its row to resume it, or duplicate the ticket with yy on the board to start fresh"
+                    } else {
+                        "this ticket already has an exited agent — press Enter on its row to resume it or x to dismiss it"
                     };
+                    return Response::Err { message: message.into() };
                 }
             }
         }

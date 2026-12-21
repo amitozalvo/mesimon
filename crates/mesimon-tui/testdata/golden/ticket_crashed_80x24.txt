@@ -6,7 +6,7 @@
 
  x ✻ claude                                                                >1y
      enter resumes
-  x dismiss
+
 
 
 

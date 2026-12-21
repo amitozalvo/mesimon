@@ -68319,3 +68319,19 @@ the session is exited, not dismissed, and has the same `state_changed_at`;
 gone, resumed or exited again since means disarmed. `selected` holds while
 the ticket's page has that session selected. As in the archive chord, Enter
 after a slip cancels and the next Enter resumes.
+
+## Exited agents stay resumable on the ticket page (T-2023, 2026-12-21)
+
+Removed the ticket page's agent dismissal binding, `DismissChord`, and the
+TUI's `KillSession` sender. The selected exited row offers Enter to resume.
+A click on that row still acts as Enter. The page leaves `x` unbound there
+and checks the refreshed state before sending a sleep or wake. The page's
+row, footer and help share the binding. A refused ordinary start also points
+the person to Enter or `yy` on the board. The copy starts with an empty seat
+while the original keeps its agent.
+
+T-2015's second press guarded an action the person did not want on the page
+at all. The fresh start is a ticket copy, so it needs no seat removal. The
+wire still accepts `KillSession` for an exited record. Uppercase `X` on a
+decided proposal sends `DismissProposal` for that proposal. The crown's
+start refusal for a person-owned exited seat still describes the old key.

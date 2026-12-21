@@ -38,7 +38,8 @@ fn a_crashed_agent_blocks_a_new_spawn_and_takeover_resumes_its_record() {
             plan: false,
         });
         assert!(
-            matches!(&refused, Response::Err { message } if message.contains("dismiss")),
+            matches!(&refused, Response::Err { message }
+                if message.contains("Enter") && message.contains("duplicate the ticket with yy")),
             "{refused:?}"
         );
     }

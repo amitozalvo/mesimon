@@ -1362,7 +1362,7 @@ fn killed_codex_keeps_agent_seat_until_its_server_cleanup_is_acknowledged() {
         plan: false,
     });
     assert!(
-        matches!(&refused, Response::Err { message } if message.contains("dismiss")),
+        matches!(&refused, Response::Err { message } if message.contains("already has an exited agent")),
         "{refused:?}"
     );
     assert_eq!(c.board().dead_agent(ticket).unwrap().id, id);

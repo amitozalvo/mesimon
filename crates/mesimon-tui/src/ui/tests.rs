@@ -2971,6 +2971,7 @@ fn golden_ticket_crashed_agent_without_a_start_offer() {
     app.screen = Screen::Ticket { ticket, rail_idx: 0 };
     let rows = render(&app, 80, 24);
     assert!(!rows.iter().any(|line| line.contains("+ agent session")));
+    assert!(rows.iter().any(|line| line.contains("enter resume")));
     golden("ticket_crashed_80x24", &rows);
 }
 
@@ -2989,10 +2990,7 @@ fn golden_ticket_corpse_120() {
     golden("ticket_corpse_120x30", &render(&app, 120, 30));
 }
 
-/// ...and with the cursor ON it, which is the only place the corpse's own
-/// affordances are legible. `x` there is `dismiss`, not `sleep` — a corpse
-/// cannot be slept, and the press used to come back "only idle sessions
-/// sleep" — and `enter` is `resume`.
+/// An exited agent's selected row offers Enter to resume it.
 #[test]
 fn golden_ticket_corpse_selected_120() {
     let mut b = fixture(false);
@@ -3000,7 +2998,7 @@ fn golden_ticket_corpse_selected_120() {
         39,
         ulid_n(3),
         SessionKind::Claude,
-        SessionState::Exited { reason: ExitReason::UserQuit },
+        SessionState::Exited { reason: ExitReason::Crashed },
     ));
     let mut app = app_graphite(b);
     let idx = app
@@ -3010,6 +3008,44 @@ fn golden_ticket_corpse_selected_120() {
         .expect("the corpse is on the rail");
     app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: idx };
     golden("ticket_corpse_selected_120x30", &render(&app, 120, 30));
+}
+
+#[test]
+fn a_crashed_rows_help_and_click_offer_resume_at_both_widths() {
+    use crate::mouse::{Hit, Target};
+
+    let ticket = ulid_n(3);
+    let sid = uuid_n(39);
+    let mut b = fixture(false);
+    b.sessions.retain(|s| s.ticket != ticket);
+    b.sessions.push(session(
+        39,
+        ticket,
+        SessionKind::Claude,
+        SessionState::Exited { reason: ExitReason::Crashed },
+    ));
+    for (w, h) in [(120, 30), (80, 24)] {
+        let (mut app, sent) =
+            App::for_test_logged(b.clone(), Theme::new(Flavor::Graphite, Profile::TrueColor), false);
+        app.open_page(ticket);
+        app.handle_key(KeyCode::Char('?'), KeyModifiers::NONE).unwrap();
+        let help = render(&app, w, h).join("\n");
+        assert!(help.contains("resume") && !help.contains("dismiss"), "{help}");
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let frame = render(&app, w, h).join("\n");
+        assert!(frame.contains("enter resume") && !frame.contains("dismiss"), "{frame}");
+        let at = {
+            let hits = app.hits.borrow();
+            (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .find(|&(x, y)| matches!(hits.at(x, y), Hit::Spot(s) if s.target == Target::Rail(0)))
+                .expect("the crashed row is clickable")
+        };
+        click(&mut app, at);
+        let requests = sent.borrow().join("\n");
+        assert!(requests.contains(&format!("ResumeSession {{ id: {sid}")), "{requests}");
+        assert!(!requests.contains("KillSession"), "{requests}");
+    }
 }
 
 /// A transcript file holding one assistant reply (plus whatever else the

@@ -114,16 +114,11 @@ fn check_dismissed_ask(native: bool) {
     if !native {
         b.sessions.iter_mut().find(|s| s.id == stopped).unwrap().transcript_path = None;
     }
-    let (mut app, sent) =
-        App::for_test_logged(b, Theme::new(Flavor::Graphite, Profile::TrueColor), false);
+    let mut app = app_graphite(b);
     open_ticket(&mut app);
     key(&mut app, KeyCode::Down);
     assert!(matches!(app.rail_row(), Some(RailRow::Session(s)) if s.id == stopped));
-    // Dismissing a corpse takes two presses (T-2015).
-    key(&mut app, KeyCode::Char('x'));
-    key(&mut app, KeyCode::Char('x'));
-    assert!(sent.borrow().contains(&format!("{:?}", Command::KillSession { id: stopped })));
-    // The fake logs the dismissal; supply the daemon's resulting session record.
+    // Supply a daemon-side dismissal while the asker is selected.
     app.board_mut().sessions.iter_mut().find(|s| s.id == stopped).unwrap().state =
         SessionState::Exited { reason: ExitReason::Dismissed };
     key(&mut app, KeyCode::Up);

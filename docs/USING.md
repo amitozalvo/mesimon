@@ -248,9 +248,9 @@ anchor at the row's ends.
 <sub>Three letters narrow fifteen tickets to one, and `enter` scrolls the board to its card.</sub>
 
 **Settings › Behaviour › Enter on a card** defaults to **ticket page**. Switch to **agent** to
-focus a live agent, wake a parked one, resume an exited agent whose session has yet to be
-dismissed, or start an agent on an empty seat. On a column heading, `enter` opens the column's
-settings. On a joined board without a checkout, `enter` opens the ticket page.
+focus a live agent, wake a parked one, resume an exited agent, or start an agent on an empty
+seat. On a column heading, `enter` opens the column's settings. On a joined board without a
+checkout, `enter` opens the ticket page.
 
 A new ticket works in its own worktree, unless Setup said otherwise or its column's *Workspace*
 row chose for it. To change the default for new tickets, put the cursor on a column's heading,
@@ -848,8 +848,10 @@ stopping there. A safely sleeping agent releases it without archiving its ticket
 can wake a parked agent in its existing workspace. A crown’s explicit `start_agent` takes
 ownership when the agent launches. If you wake the agent or send it words while that launch
 is pending, you keep the seat. After a crash or machine restart, the crown can resume a
-conversation it owned. One you owned stays yours to resume with `enter` on its row or dismiss
-with `x` so the crown can start a new one. An ordinary wake resumes the conversation idle.
+conversation it owned. To resume a crashed agent you own, press `enter` on its row. To start
+fresh, press `yy` on the board to duplicate the ticket, then start an agent on the copy.
+The crashed agent stays resumable on the original ticket. An ordinary wake resumes the
+conversation idle.
 The receipt reports any queued or held words. Missing history can require a fresh conversation
 in the same seat, and a Codex seat parked before its first turn can receive its ticket brief.
 Who merges a finished worker's branch depends on the board. The merge train lands it where the

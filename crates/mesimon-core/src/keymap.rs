@@ -143,10 +143,6 @@ pub enum Scope {
     /// does NOT come through here — undoing a mistake must never be harder
     /// than making it.
     ArchiveChord,
-    /// After `x` on an exited agent's rail row (T-2015). A dismissed agent
-    /// no longer resumes, so like archive and delete it takes a deliberate
-    /// second press: `x` again dismisses, any other key keeps the row.
-    DismissChord,
     /// After `z` on the board (T-74): a chord tail you
     /// STAY in while `z` walks the preset ring — `1h`, `4h`, `tomorrow
     /// 9:00`, `next Monday 9:00` — until Enter snoozes or Esc (or any stray
@@ -332,7 +328,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 48] = [
+    pub const ALL: [Scope; 47] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -380,7 +376,6 @@ impl Scope {
         Scope::AnswerNote,
         Scope::Change,
         Scope::Cost,
-        Scope::DismissChord,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -423,7 +418,6 @@ impl Scope {
             | Scope::DuplicateChord
             | Scope::DeleteChord
             | Scope::ArchiveChord
-            | Scope::DismissChord
             | Scope::SnoozeChord
             | Scope::TagChord
             | Scope::Input
@@ -452,7 +446,6 @@ impl Scope {
             Scope::DuplicateChord => "DUPLICATE",
             Scope::DeleteChord => "DELETE",
             Scope::ArchiveChord => "ARCHIVE",
-            Scope::DismissChord => "DISMISS",
             Scope::SnoozeChord => "SNOOZE",
             Scope::MergeChord => "MERGE",
             Scope::TagChord => "TAG",
@@ -553,9 +546,6 @@ pub enum Verb {
     /// `y y` — copy the selected board card.
     DuplicatePrefix,
     Duplicate,
-    /// `x x` on an exited agent's rail row (T-2015): the second `x`, in
-    /// the dismiss chord, dismisses it. The first is `Sleep`'s.
-    DismissSession,
     /// `d` arms deletion. Only the board offers `D` to discard a branch.
     DeletePrefix,
     Delete,
@@ -4046,17 +4036,10 @@ static TICKET: &[Binding] = &[
         keys: &[Key::Char('x')],
         verb: Verb::Sleep,
         show: "x",
-        // Two words, one verb: a corpse cannot be slept and a sleeper
-        // cannot be dismissed, so the same key means the only thing it
-        // could mean for the row under the cursor. `Enter` next door
-        // switches on `sel_dead` the same way ("resume"). On a SLEEPER the
-        // key still wakes but says nothing (author 2026-09-04): `enter` on
-        // the same row already reads "wake" and `c` under the rail "wake
-        // claude", so a third spelling of one act was noise in the trailer.
+        // A sleeper's `x` still wakes it. Enter on the same row already
+        // reads "wake", so the trailer can omit the extra hint.
         hint: |c| {
-            if c.sel_dead {
-                "dismiss"
-            } else if c.sel_sleeping {
+            if c.sel_sleeping {
                 ""
             } else if c.sel_shell {
                 // A shell's sleep is its close (T-366): the pane is the
@@ -4066,7 +4049,7 @@ static TICKET: &[Binding] = &[
                 "sleep"
             }
         },
-        avail: |c| c.sel_session,
+        avail: |c| c.sel_session && !c.sel_dead,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -4757,20 +4740,6 @@ static DELETE: &[Binding] = &[
         prio: 20,
     },
 ];
-
-/// The dismiss chord's tail (T-2015). Nothing else is bound: any other key
-/// keeps the exited agent, so the only way to dismiss it is to mean it twice.
-static DISMISS: &[Binding] = &[Binding {
-    keys: &[Key::Char('x')],
-    verb: Verb::DismissSession,
-    show: "x",
-    hint: |_| "dismiss agent",
-    avail: always,
-    class: Class::Plain,
-    group: Group::Sessions,
-    mutates: true,
-    prio: 10,
-}];
 
 /// The `a` chord tail, reached only when `a` would archive. Like the delete
 /// chord, nothing else is bound here: any other key cancels.
@@ -10356,7 +10325,6 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::DuplicateChord => DUPLICATE,
         Scope::DeleteChord => DELETE,
         Scope::ArchiveChord => ARCHIVE,
-        Scope::DismissChord => DISMISS,
         Scope::SnoozeChord => SNOOZE,
         Scope::MergeChord => MERGE_CHORD,
         Scope::TagChord => TAG,
@@ -10948,7 +10916,6 @@ mod tests {
                 Scope::AnswerNote => 44,
                 Scope::Change => 45,
                 Scope::Cost => 46,
-                Scope::DismissChord => 47,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -12652,16 +12619,12 @@ mod tests {
         assert!(!b.mutates, "a diff reads and nothing else");
     }
 
-    /// `x` is one verb wearing two words (and silence on a sleeper), and the
-    /// word has to be the one the row under the cursor can actually do. The dismiss case is the one
-    /// that was missing: `x` on a corpse resolved to `Verb::Sleep`, hinted
-    /// "sleep", and came back "only idle sessions sleep".
     #[test]
     fn x_says_what_it_will_do_to_the_row_under_it() {
         let live = Ctx { sel_session: true, ..Default::default() };
         let asleep = Ctx { sel_session: true, sel_sleeping: true, ..Default::default() };
         let corpse = Ctx { sel_session: true, sel_dead: true, ..Default::default() };
-        for c in [&live, &asleep, &corpse] {
+        for c in [&live, &asleep] {
             assert_eq!(resolve(Scope::Ticket, Key::Char('x'), c), Some(Verb::Sleep));
         }
         assert_eq!(hint_for(Scope::Ticket, Verb::Sleep, &live), Some(("x", "sleep")));
@@ -12669,9 +12632,8 @@ mod tests {
         // "wake" already.
         assert_eq!(hint_for(Scope::Ticket, Verb::Sleep, &asleep), None);
         assert_eq!(hint_for(Scope::Ticket, Verb::Act, &asleep), Some(("enter", "wake")));
-        assert_eq!(hint_for(Scope::Ticket, Verb::Sleep, &corpse), Some(("x", "dismiss")));
-        // `Enter` next door reads the same flag, so the two keys never
-        // disagree about what the selected row is.
+        assert_eq!(resolve(Scope::Ticket, Key::Char('x'), &corpse), None);
+        assert_eq!(hint_for(Scope::Ticket, Verb::Sleep, &corpse), None);
         assert_eq!(hint_for(Scope::Ticket, Verb::Act, &corpse), Some(("enter", "resume")));
         // Nothing is offered when nothing is selected.
         assert_eq!(hint_for(Scope::Ticket, Verb::Sleep, &Ctx::default()), None);
@@ -13932,7 +13894,6 @@ mod tests {
                     | Scope::DuplicateChord
                     | Scope::DeleteChord
                     | Scope::ArchiveChord
-                    | Scope::DismissChord
                     | Scope::SnoozeChord
                     | Scope::MergeChord
                     | Scope::TagChord
