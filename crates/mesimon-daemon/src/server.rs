@@ -2315,7 +2315,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TerminalOpened(result, timings) => d.terminal_opened(result, timings),
             Msg::TerminalClosed(ticket, result, took) => d.terminal_closed(ticket, result, took),
             Msg::SessionsSaved(result) => d.sessions_saved(result),
-            Msg::SubtasksIndexed(batch) => d.subtasks.apply(batch),
+            Msg::SubtasksIndexed(batch) => d.subtasks_indexed(batch),
             Msg::StatusWritten(line, ok) => d.status_written(line, ok),
             Msg::Control(generation, event, ack) => {
                 d.on_control(generation, event);

@@ -68955,3 +68955,24 @@ manual tick in a mixed note can put the cache one revision ahead of the
 board. Requiring equality there erased the existing automatic marks
 from the pulse calculation. The mixed rows now survive that interval.
 The eight new frames enable the feature in tests. Production stays off.
+
+## Story checklists, slice 5 Remote Control data (T-2017, 2026-12-21)
+
+With sub-tasks enabled, a Notes reply can carry up to 128 answers within
+16 KiB and the existing reply limit. Each names its saved note, revision,
+zero-based line and exact key. Unanswered lines may still be indexing or
+past the cut. A hidden or missing child reads as unavailable without a
+tick. Only the owner's paired phone gets archived facts. A viewer's or
+contributor's pairing grants no such access. The exception adds no child
+body or action. The capability and answers remain off in production.
+
+Note revisions alone miss child changes and the first index results.
+Fold current facts through the reverse index for each reading audience,
+including missing keys. The board stamp and shelf slot then follow every
+referencing story. A fresh save retires old lines before the worker reads
+the new ones. Index results wake live readers and the shelf.
+
+The shared shelf build keeps sizes and digests, with sub-task answers
+removed. Check the digests after a delayed build and fill in each grant's
+own answers when sealing it. Keep these reads out of replay receipts.
+The existing sealed packet and shelf formats carry the optional data.

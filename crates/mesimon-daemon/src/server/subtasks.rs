@@ -3,19 +3,20 @@
 
 use super::*;
 use mesimon_core::summary::{self, Subtask, Subtasks};
+use std::collections::{BTreeMap, BTreeSet};
 use ulid::Ulid;
 
 #[derive(Default)]
 pub(super) struct Boxes {
     manual_open: usize,
-    keys: Vec<String>,
+    keys: Lines,
 }
 
 impl Boxes {
     fn add(&mut self, mode: Subtasks, body: &str) {
         for row in summary::extract(body) {
             if mode.key(&row).is_some() {
-                self.keys.push(row.text);
+                self.keys.push((row.line, row.text));
             } else if !row.done {
                 self.manual_open += 1;
             }
@@ -24,7 +25,7 @@ impl Boxes {
 
     pub(super) fn open(&self, board: &Board, story: Ulid) -> Open {
         let mut result = Open { count: self.manual_open, first: None };
-        for key in &self.keys {
+        for (_, key) in &self.keys {
             let child = Subtask::resolve(board, story, key);
             if child.done() {
                 continue;
@@ -63,6 +64,8 @@ impl Daemon {
 
 type Source = (Ulid, Ulid); // story, note
 type Stamp = (u64, u64); // revision, request (also fences undo and rekey)
+type Sources = BTreeSet<(Source, u64)>; // each note and its saved revision
+type Lines = Vec<(usize, String)>; // zero-based line, exact spelling
 
 struct Read {
     source: Source,
@@ -74,18 +77,18 @@ struct Read {
 pub(super) struct Indexed {
     source: Source,
     stamp: Stamp,
-    keys: Vec<String>,
+    keys: Lines,
 }
 
 /// Keep references by their written key even while a child is missing.
 /// A note owns its edges, so removing one of two notes cannot unlink both.
 pub(super) struct Index {
-    mode: Subtasks,
+    pub(super) mode: Subtasks,
     reads: Option<Sender<Read>>,
     serial: u64,
     pending: HashMap<Source, Stamp>,
-    by_note: HashMap<Source, Vec<String>>,
-    by_key: HashMap<String, HashSet<Source>>,
+    by_note: HashMap<Source, (u64, Lines)>,
+    by_key: BTreeMap<String, Sources>,
 }
 
 impl Index {
@@ -96,7 +99,7 @@ impl Index {
             serial: 0,
             pending: HashMap::new(),
             by_note: HashMap::new(),
-            by_key: HashMap::new(),
+            by_key: BTreeMap::new(),
         };
         if mode == Subtasks::Off {
             return index;
@@ -146,13 +149,15 @@ impl Index {
         n: &mesimon_core::board::NoteMeta,
         body: Option<&str>,
     ) {
+        let Some(reads) = self.reads.clone() else { return };
+        let source = (ticket.id, n.id);
+        // A saved edit must stop authorizing the old lines immediately,
+        // even if a rekey or undo reused their revision.
+        self.remove(source);
         if n.helper.is_some() {
-            self.remove((ticket.id, n.id));
             return;
         }
-        let Some(reads) = &self.reads else { return };
         self.serial = self.serial.wrapping_add(1);
-        let source = (ticket.id, n.id);
         let stamp = (n.rev, self.serial);
         self.pending.insert(source, stamp);
         let _ = reads.send(Read {
@@ -163,35 +168,53 @@ impl Index {
         });
     }
 
-    /// A provisional alias still names the child after promotion. Resolve
-    /// only the aliases actually referenced, using the board's tie-break.
-    #[cfg_attr(not(test), expect(dead_code, reason = "consumed by Remote Control in slice 5"))]
-    pub(super) fn stories(&self, board: &Board, child: &Ticket) -> HashSet<Ulid> {
-        let mut parents = HashSet::new();
-        let mut add = |key: &str| {
-            if let Some(sources) = self.by_key.get(key) {
-                parents.extend(sources.iter().map(|(id, _)| *id));
-            }
-        };
-        add(&child.short_key);
-        // Bound the lookup by the possible alias lengths, independent of
-        // how many different tickets the stories name.
-        for width in mesimon_core::team::PROVISIONAL_TAIL..=26 {
-            let key = mesimon_core::team::provisional_key_wide(child.id, width);
-            if self.by_key.contains_key(&key)
-                && board.ticket_by_key(&key).is_some_and(|t| t.id == child.id)
-            {
-                add(&key);
+    pub(super) fn lines(
+        &self,
+        story: Ulid,
+        note: &mesimon_core::board::NoteMeta,
+    ) -> &[(usize, String)] {
+        self.by_note
+            .get(&(story, note.id))
+            .filter(|(rev, _)| *rev == note.rev)
+            .map_or(&[], |(_, rows)| rows.as_slice())
+    }
+
+    /// Stable order allows a single digest per story. Resolve each distinct
+    /// key once, including misses, and fan it out to all referencing notes.
+    pub(super) fn references<'a>(
+        &'a self,
+        board: &'a Board,
+    ) -> impl Iterator<Item = (&'a str, Option<&'a Ticket>, &'a Sources)> {
+        // Avoid a walk of the entire archive for each numeric key.
+        let mut direct = HashMap::new();
+        if !self.by_key.is_empty() {
+            for t in &board.tickets {
+                if self.by_key.contains_key(&t.short_key) {
+                    direct.entry(t.short_key.as_str()).or_insert(t);
+                }
             }
         }
-        parents
+        self.by_key.iter().map(move |(key, sources)| {
+            let target = direct.get(key.as_str()).copied().or_else(|| {
+                mesimon_core::team::parse_provisional_key(key)?;
+                board.ticket_by_key(key)
+            });
+            (key.as_str(), target, sources)
+        })
+    }
+
+    fn canonical(key: &str) -> String {
+        mesimon_core::team::parse_provisional_key(key)
+            .map_or_else(|| key.to_owned(), |tail| format!("P-{tail}"))
     }
 
     pub(super) fn remove(&mut self, source: Source) {
         self.pending.remove(&source);
-        for key in self.by_note.remove(&source).into_iter().flatten() {
+        let Some((rev, rows)) = self.by_note.remove(&source) else { return };
+        for (_, key) in rows {
+            let key = Self::canonical(&key);
             if let Some(sources) = self.by_key.get_mut(&key) {
-                sources.remove(&source);
+                sources.remove(&(source, rev));
                 if sources.is_empty() {
                     self.by_key.remove(&key);
                 }
@@ -199,21 +222,39 @@ impl Index {
         }
     }
 
-    pub(super) fn apply(&mut self, batch: Vec<Indexed>) {
-        for Indexed { source, stamp, mut keys } in batch {
+    fn apply(&mut self, batch: Vec<Indexed>) -> bool {
+        let mut changed = false;
+        for Indexed { source, stamp, keys } in batch {
             if self.pending.get(&source) != Some(&stamp) {
                 continue;
             }
             self.remove(source);
             if !keys.is_empty() {
-                for key in &mut keys {
-                    if let Some(tail) = mesimon_core::team::parse_provisional_key(key) {
-                        *key = format!("P-{tail}");
-                    }
-                    self.by_key.entry(key.clone()).or_default().insert(source);
+                for (_, key) in &keys {
+                    self.by_key.entry(Self::canonical(key)).or_default().insert((source, stamp.0));
                 }
-                self.by_note.insert(source, keys);
+                self.by_note.insert(source, (stamp.0, keys));
+                changed = true;
             }
+        }
+        changed
+    }
+}
+
+impl Daemon {
+    #[cfg(test)]
+    pub(super) fn settle_subtasks(&mut self, rx: &std::sync::mpsc::Receiver<Msg>) {
+        while !self.subtasks.pending.is_empty() {
+            if let Msg::SubtasksIndexed(batch) = rx.recv_timeout(Duration::from_secs(3)).unwrap() {
+                self.subtasks_indexed(batch);
+            }
+        }
+    }
+
+    pub(super) fn subtasks_indexed(&mut self, batch: Vec<Indexed>) {
+        if self.subtasks.apply(batch) {
+            // A phone may already have read this note before indexing.
+            self.control_changed();
         }
     }
 }
@@ -309,13 +350,12 @@ mod tests {
         let other = write(&mut d, a, None, &body).unwrap();
         d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
         let settle = |d: &mut Daemon| {
-            while !d.subtasks.pending.is_empty() {
-                if let Msg::SubtasksIndexed(rows) = rx.recv_timeout(Duration::from_secs(3)).unwrap()
-                {
-                    d.subtasks.apply(rows);
-                }
-            }
-            d.subtasks.stories(&d.board, d.board.ticket(child).unwrap())
+            d.settle_subtasks(&rx);
+            d.subtasks
+                .references(&d.board)
+                .filter(|(_, t, _)| t.is_some_and(|t| t.id == child))
+                .flat_map(|(_, _, sources)| sources.iter().map(|((story, _), _)| *story))
+                .collect::<HashSet<_>>()
         };
         assert_eq!(settle(&mut d), HashSet::from([a]));
         d.board.ticket_mut(child).unwrap().short_key = "T-3".into();
@@ -329,7 +369,7 @@ mod tests {
         let stale = Indexed {
             source: (a, note),
             stamp: d.subtasks.pending[&(a, note)],
-            keys: vec!["T-99".into()],
+            keys: vec![(1, "T-99".into())],
         };
         assert!(matches!(d.delete_ticket(a, false), Response::Ok));
         assert_eq!(settle(&mut d), HashSet::from([b]));

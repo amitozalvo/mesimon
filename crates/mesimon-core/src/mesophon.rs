@@ -639,6 +639,34 @@ pub fn read_letter(body: serde_json::Value) -> Option<Letter> {
     }
 }
 
+/// An answer for one saved Summary line, valid only for this exact source.
+/// An unavailable child has neither a title nor a tick. The phone cannot
+/// infer a total from a partial list or from the literal marks.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SubtaskRow {
+    pub note: String,
+    pub rev: u64,
+    pub line: usize,
+    pub key: String,
+    pub state: SubtaskState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub done: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubtaskState {
+    Linked,
+    ThisTicket,
+    #[default]
+    Unavailable,
+}
+
 /// One note as the ticket page lists it (T-532).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteRow {
@@ -877,8 +905,8 @@ pub struct Ticket {
     /// How many notes the ticket has, the description included (T-532).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub notes: u32,
-    /// `notes_stamp` of them: the page asks for the notes again only when
-    /// it changes.
+    /// Digest of note revisions and any visible sub-task results. The page
+    /// asks for the notes again only when it changes.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub noted: String,
     /// The ticket wears the crown (T-623): its agent edits every ticket.
@@ -2023,6 +2051,8 @@ pub enum Reply {
         /// `notes[0]` (Description).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         crown_docs: Vec<NoteRow>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        subtasks: Vec<SubtaskRow>,
     },
     /// One note's body (T-532).
     Note {
@@ -2150,6 +2180,29 @@ mod tests {
             panic!("ready")
         };
         assert!(features.is_empty());
+    }
+
+    #[test]
+    fn subtask_results_are_additive_in_both_directions() {
+        #[derive(Deserialize, Serialize)]
+        #[serde(tag = "result", rename_all = "snake_case")]
+        enum OldReply {
+            Notes { ticket: String, notes: Vec<NoteRow>, description: Option<String> },
+        }
+        let old = serde_json::json!({
+            "result":"notes", "ticket":"t", "notes":[], "description":"# Summary\n- [ ] T-2"
+        });
+        let reply: Reply = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), old);
+        let mut new = old.clone();
+        new["subtasks"] = serde_json::json!([
+            {"note":"n", "rev":1, "line":1, "key":"T-2", "state":"linked",
+             "title":"Finish", "done":true, "archived":true}
+        ]);
+        let reply: Reply = serde_json::from_value(new.clone()).unwrap();
+        assert_eq!(serde_json::to_value(reply).unwrap(), new);
+        let old_reader: OldReply = serde_json::from_value(new).unwrap();
+        assert_eq!(serde_json::to_value(old_reader).unwrap(), old);
     }
 
     /// T-571: a batch answer names each question's answer by the same tag

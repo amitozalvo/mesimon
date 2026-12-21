@@ -172,6 +172,7 @@ const BOARD_MAX_BYTES: usize = control::SHELF_PLAIN_BYTES - 4 * 1024;
 /// A crowded board saves space for cards before it reaches the hard cap.
 const BOARD_WORDS_BUDGET: usize = BOARD_MAX_BYTES - 8 * 1024;
 const NOTES_DESCRIPTION_BUDGET: usize = 40 * 1024;
+const SUBTASK_BYTES: usize = 16 * 1024;
 const BOARD_QUEUED_BYTES: usize = 256;
 const PERMISSION_ON_DEMAND: &str =
     "This request is too large to show here. Use the ticket’s Terminal tab to answer.";
@@ -900,7 +901,11 @@ impl Control {
         // A hand's words are no receipt (T-1884), as a transcript page is
         // not: a read is asked again, and a body kept here would outlive
         // the hand's next revision.
-        if matches!(reply, Reply::HandText { .. }) {
+        // A saved row may disappear or lose archive access before a
+        // status query replays this command. Re-read it under today's grant.
+        if matches!(reply, Reply::HandText { .. })
+            || matches!(&reply, Reply::Notes { subtasks, .. } if !subtasks.is_empty())
+        {
             return;
         }
         // A receipt whose outcome is still owed is kept (T-498, T-1315): a
@@ -2009,6 +2014,11 @@ impl Daemon {
                     "crown",
                     // Notes read and written from the ticket page (T-532).
                     "notes",
+                    if self.subtasks.mode == mesimon_core::summary::Subtasks::On {
+                        "summary_subtasks"
+                    } else {
+                        ""
+                    },
                     // A batch or several-choice question answered whole,
                     // `DialogAnswer::Answers` (T-571).
                     "dialog_multi",
@@ -6903,6 +6913,98 @@ impl Daemon {
         }
     }
 
+    /// Only the owner's own paired devices get the archive exception. A
+    /// phone paired to a contributor's or viewer's machine is still restricted.
+    fn subtask_archives(&self, paired: bool) -> bool {
+        paired && (self.team_state().is_none() || self.control_seat_board().is_some())
+    }
+
+    /// Fold the reverse index into this projection, never into shared ticket
+    /// state. Include missing keys so initial indexing invalidates a pending
+    /// read. A restricted stamp cannot distinguish hidden from missing either.
+    pub(super) fn subtask_stamps(&self, paired: bool) -> HashMap<ulid::Ulid, u64> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        if self.subtasks.mode == mesimon_core::summary::Subtasks::Off {
+            return HashMap::new();
+        }
+        let mut stamps = HashMap::<_, DefaultHasher>::new();
+        let archives = self.subtask_archives(paired);
+        for (key, child, sources) in self.subtasks.references(&self.board) {
+            let facts = child.filter(|t| !t.is_archived() || archives).map(|t| {
+                (
+                    t.id,
+                    &t.title,
+                    &t.column,
+                    t.archived.as_ref().map(|a| a.until.is_some()),
+                    mesimon_core::summary::done_column(&self.board, &t.column),
+                )
+            });
+            for &((story, note), rev) in sources {
+                (note, rev, key, facts).hash(stamps.entry(story).or_default());
+            }
+        }
+        stamps.into_iter().map(|(id, hash)| (id, hash.finish())).collect()
+    }
+
+    /// Attach answers only to the saved revisions in this authorized list.
+    /// Shelf builds may have waited for an asynchronous transcript read.
+    pub(super) fn attach_subtasks(&self, by: &Principal, reply: &mut Reply) {
+        use mesimon_core::summary::{Subtask, Subtasks};
+        let Reply::Notes { subtasks, .. } = reply else { return };
+        subtasks.clear();
+        if self.subtasks.mode == Subtasks::Off {
+            return;
+        }
+        let Some(size) = measure(reply) else { return };
+        let Reply::Notes { ticket, notes, subtasks, .. } = reply else { return };
+        let Some(id) = self.control_ticket(ticket) else { return };
+        let readable = |id| !authorize(by, &Action::Read, &Resource::Ticket { id }).denied();
+        if !readable(id) {
+            return;
+        }
+        let Some(story) = self.board.ticket(id) else { return };
+        let archives = self.subtask_archives(matches!(by, Principal::Paired { .. }));
+        // Leave room for the field name and array, then count escaped
+        // JSON bytes per row. Never displace a description or reject an
+        // otherwise readable list just because a title is large.
+        let mut left = SUBTASK_BYTES.min(ANSWER_MAX_BYTES.saturating_sub(size)).saturating_sub(16);
+        for (meta, row) in story.notes.iter().zip(notes) {
+            if meta.helper.is_some() || meta.rev != row.rev || meta.id.to_string() != row.id {
+                continue;
+            }
+            for (line, key) in self.subtasks.lines(id, meta) {
+                if subtasks.len() >= 128 || key.len() > left {
+                    return;
+                }
+                let mut result = api::SubtaskRow {
+                    note: row.id.clone(),
+                    rev: row.rev,
+                    line: *line,
+                    key: key.clone(),
+                    ..Default::default()
+                };
+                match Subtask::resolve(&self.board, id, key) {
+                    Subtask::ThisTicket => {
+                        result.state = api::SubtaskState::ThisTicket;
+                        result.done = Some(false);
+                    }
+                    Subtask::Linked { ticket, archived, done }
+                        if (!ticket.is_archived() || archives) && readable(ticket.id) =>
+                    {
+                        result.state = api::SubtaskState::Linked;
+                        result.title = Some(mesimon_core::text::scrub_text(&ticket.title));
+                        result.done = Some(done);
+                        result.archived = archived;
+                    }
+                    _ => {}
+                }
+                let Some(bytes) = measure(&result).filter(|n| *n < left) else { return };
+                left -= bytes + 1;
+                subtasks.push(result);
+            }
+        }
+    }
+
     pub(super) fn control_notes(&self, by: &Principal, ticket: &str) -> Reply {
         let Some(id) = self.control_ticket(ticket) else {
             return Reply::Rejected { message: "ticket unavailable".into() };
@@ -6934,14 +7036,21 @@ impl Daemon {
             Response::Note { text, .. } => Some(mesimon_core::board::sanitize_note(&text)),
             _ => None,
         });
-        let reply = Reply::Notes { ticket: ticket.into(), notes, description, crown_docs };
+        let mut reply = Reply::Notes {
+            ticket: ticket.into(),
+            notes,
+            description,
+            crown_docs,
+            subtasks: Vec::new(),
+        };
         // A ticket with very many notes goes without the description's
         // body, which the page then asks for alone, as any other note.
         if measure(&reply).is_some_and(|n| n > NOTES_DESCRIPTION_BUDGET) {
-            if let Reply::Notes { ticket, notes, crown_docs, .. } = reply {
-                return Reply::Notes { ticket, notes, description: None, crown_docs };
+            if let Reply::Notes { description, .. } = &mut reply {
+                *description = None;
             }
         }
+        self.attach_subtasks(by, &mut reply);
         reply
     }
 
@@ -7257,6 +7366,7 @@ impl Daemon {
         proposal_decisions_v1: bool,
         legacy: Option<&Grant>,
     ) -> (Reply, Option<usize>) {
+        let stamps = self.subtask_stamps(!matches!(seat, SeatView::None));
         let columns = self.board.sorted_columns();
         let mut allowed_tags: Vec<_> = self
             .board
@@ -7307,6 +7417,9 @@ impl Daemon {
                         hand_answers_v2,
                         proposal_decisions_v1,
                     );
+                    if let Some(stamp) = stamps.get(&t.id) {
+                        row.noted.push_str(&format!("-{stamp:016x}"));
+                    }
                     if !hand_decision_v1
                         && row
                             .person_hands
@@ -7571,7 +7684,11 @@ impl Daemon {
             hand_answers_v2,
             proposal_decisions_v1,
         );
-        if matches!(by, Principal::Paired { .. }) {
+        let paired = matches!(by, Principal::Paired { .. });
+        if let Some(stamp) = self.subtask_stamps(paired).get(&t.id) {
+            row.noted.push_str(&format!("-{stamp:016x}"));
+        }
+        if paired {
             self.control_project_holder(&mut row);
         }
         if let Some(g) = legacy {
@@ -20737,6 +20854,7 @@ mod seat_control_tests {
     use mesimon_team::wire::Role;
 
     mod hand_rule_probe;
+    mod subtask_tests;
     mod write_tests;
 
     struct Bed {

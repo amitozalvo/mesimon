@@ -106,6 +106,7 @@ fn rollout(
 /// One build: the items in shelf order, with the bodies read on the writer
 /// thread; a conversation's body comes with `PageRead`.
 pub(crate) struct Build {
+    subtask_stamps: HashMap<ulid::Ulid, u64>,
     generation: u64,
     at: u64,
     items: Vec<Planned>,
@@ -182,6 +183,10 @@ fn key_of(value: &impl Hash) -> u64 {
     value.hash(&mut h);
     h.finish()
 }
+fn shelf_principal(g: &super::mesophon::Grant) -> Principal {
+    Principal::Paired { device: g.device.to_hex(), grant: g.id.to_hex() }
+}
+
 fn plain_size(at: u64, body: &Shelved) -> usize {
     serde_json::to_vec(&ShelfItem { at, held: body.clone() }).map_or(usize::MAX, |b| b.len())
 }
@@ -385,6 +390,7 @@ impl Daemon {
                 .column(&t.column)
                 .is_some_and(|c| c.settings.requires_merge || c.settings.reclaim)
         };
+        let subtask_stamps = self.subtask_stamps(true);
         let mut count = 0;
         let mut built = Vec::new();
         for t in noted {
@@ -397,8 +403,9 @@ impl Daemon {
             let authors: Vec<String> = t.notes.iter().map(|n| self.control_author(n)).collect();
             let crown_revs: Vec<(mesimon_core::command::CrownScope, u64, Option<u64>)> =
                 crown_docs.iter().map(|c| (c.scope, c.rev, c.modified_ms)).collect();
-            let key = key_of(&(crowned, &crown_revs, api::notes_stamp(&t.notes), &authors));
-            let body = if everywhere(&name, key) {
+            let base = key_of(&(crowned, &crown_revs, api::notes_stamp(&t.notes), &authors));
+            let key = subtask_stamps.get(&t.id).map_or(base, |stamp| key_of(&(base, stamp)));
+            let mut body = if everywhere(&name, key) {
                 None
             } else {
                 match self.shelf_notes(t) {
@@ -410,6 +417,11 @@ impl Daemon {
                 Some(b) => plain_size(at, b),
                 None => self.control.shelf.sizes.get(&name).copied().unwrap_or(4 * 1024),
             };
+            // Size the actual paired projection, but never hold its answers
+            // in the shared build. Each copy gets its own at seal time.
+            if let Some(Shelved::Notes { notes: Reply::Notes { subtasks, .. }, .. }) = &mut body {
+                subtasks.clear();
+            }
             if spent + size > PLAIN_TOTAL {
                 continue;
             }
@@ -423,7 +435,10 @@ impl Daemon {
         for (name, size) in built {
             self.control.shelf.sizes.insert(name, size);
         }
-        Some((Build { generation: self.control.shelf.generation, at, items }, reads))
+        Some((
+            Build { generation: self.control.shelf.generation, at, items, subtask_stamps },
+            reads,
+        ))
     }
 
     /// The board as the shelf holds it: the snapshot a phone draws, with
@@ -438,7 +453,12 @@ impl Daemon {
     /// bodies, the latest written first, while they fit one item.
     pub(super) fn shelf_notes(&self, t: &Ticket) -> Option<Shelved> {
         let ticket = t.id.to_string();
-        let principal = Principal::Local;
+        let principal = self
+            .control
+            .stored
+            .as_ref()
+            .and_then(|s| s.grants.first())
+            .map_or(Principal::Local, shelf_principal);
         let notes = self.control_notes(&principal, &ticket);
         let Reply::Notes { notes: rows, description, crown_docs, .. } = &notes else {
             return None;
@@ -471,6 +491,13 @@ impl Daemon {
     /// Seal what changed for each grant and queue its frames: every frame
     /// names the whole shelf, so a slot this build left out is emptied.
     fn shelf_finish(&mut self, mut build: Build, pages: Vec<PageRead>) {
+        // A transcript read may span an edit, role change or index result.
+        // Never pair new facts with the old board stamp and byte budget.
+        if build.subtask_stamps != self.subtask_stamps(true) {
+            self.control.shelf.dirty = true;
+            self.control.shelf.next = None;
+            return;
+        }
         for p in pages {
             let Some(item) = build.items.iter_mut().find(|i| i.name == p.name) else { continue };
             item.pending = false;
@@ -508,7 +535,10 @@ impl Daemon {
                                 .map(|board| Shelved::Board { board }),
                             _ => None,
                         };
-                        let held = held.unwrap_or_else(|| body.clone());
+                        let mut held = held.unwrap_or_else(|| body.clone());
+                        if let Shelved::Notes { notes, .. } = &mut held {
+                            self.attach_subtasks(&shelf_principal(g), notes);
+                        }
                         serde_json::to_value(ShelfItem { at: build.at, held }).ok()
                     });
                     let envelope = value
@@ -591,6 +621,9 @@ fn busy(s: &SessionRecord) -> bool {
         SessionState::Spawning | SessionState::Running | SessionState::RequiresAction { .. }
     )
 }
+
+#[cfg(test)]
+mod subtask_tests;
 
 #[cfg(test)]
 mod tests {
