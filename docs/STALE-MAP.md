@@ -68150,3 +68150,19 @@ words apart in the pty's output.
 **Owed:** a CHANGELOG line at the next bump. **Changed:** the first-run animation spells
 *mesimon* in English unless the computer's clock is set to Israel; `MESIMON_ANIMATE=en` or `=he`
 plays either. The README and mesimon.dev open with it.
+
+## Claude Code board sessions stay in their pane (T-2010, 2026-12-21)
+
+A backgrounded Claude conversation kept the board tools while the board sent wakes to
+the replacement conversation in its pane. A crown and a worker can both split this way.
+`Daemon::launch_vars` now sets `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` for Claude alone on
+spawn and resume. The ordinary mod launch has no `--settings` file, so a hook-file
+setting would miss it. The pane environment covers hooks, mod and native mod without
+changing the person's settings. An old daemon needs `U` and an existing process needs
+its next launch or resume.
+
+On Claude Code 2.1.353 a live hooks testboard needed only that variable. Left on an
+empty prompt stayed in the conversation. Both `/bg` and `/background` were unknown.
+A subagent could still run in the background. With it running, `/exit` offered only
+“Exit and stop tasks” and “Stay”. Exiting and waking resumed the original ID, with no
+`continued-in` record or job under `~/.claude/jobs`. The Walk note records the run.

@@ -3027,6 +3027,41 @@ checks = ["road:mod", "started_by_crown", "replies:watching", "fed:crown_restart
   fed = "crown_restart_looked"
 
 [[test]]
+id = "BG3"
+title = "BG3 · the worker stays in its pane until exit: do the steps below"
+workspace = "shared_checkout"
+brief = "Reply with the single word ready and end your turn. Read no file and run no command."
+expect = "Left on an empty prompt keeps the worker in its pane. Claude Code reports /bg as unknown. Exiting parks the worker."
+checks = ["started_by_crown", "hooks:SessionStart,Stop,SessionEnd", "final:sleeping"]
+
+  [[test.steps]]
+  crown = "BG3: call start_agent for {key} with workspace shared_checkout, no tier and no plan, then end your turn with the single line BG3 started. When the board wakes you for {key}, end your turn with the single line BG3 seen."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  rig = "pane_keys"
+  keys = ["Left"]
+
+  [[test.steps]]
+  rig = "pane_keys"
+  keys = ["/bg"]
+
+  [[test.steps]]
+  rig = "pane_keys"
+  keys = ["Enter"]
+
+  [[test.steps]]
+  rig = "pane_keys"
+  screen = "Unknown command: /bg"
+  keys = ["/exit"]
+
+  [[test.steps]]
+  rig = "pane_keys"
+  keys = ["Enter"]
+  until = "sleeping"
+
+[[test]]
 id = "SP1"
 title = "SP1 · a turn that ended before the crown parked its worker is not told after the park: do the steps below"
 merge_guard = "train_off"

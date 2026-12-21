@@ -2981,8 +2981,7 @@ impl Daemon {
         env
     }
 
-    /// A launch's variables: the session's own, and for a Claude launch the
-    /// mod's (T-574) — never a shell's or Codex's pane.
+    /// A launch's variables, rebuilt on both spawn and resume.
     fn launch_vars(
         &self,
         ticket: ulid::Ulid,
@@ -2993,6 +2992,11 @@ impl Daemon {
     ) -> Vec<(String, String)> {
         let road = pick.road;
         let mut env = self.session_vars(ticket, cwd);
+        if kind == SessionKind::Claude {
+            // Backgrounding leaves a second conversation with the same board
+            // tools while the board keeps addressing the pane (T-2010).
+            env.push(("CLAUDE_CODE_DISABLE_AGENT_VIEW".into(), "1".into()));
+        }
         if road == mesimon_core::road::Road::Mod {
             env.extend(self.mod_vars(session));
             // The native relays (T-658): this Claude Code keeps the classic
@@ -29209,6 +29213,32 @@ mod queued_person_tests {
         assert_eq!(AskHold::Box(BoxRead::Draft).word(), Some("after your draft"));
         assert_eq!(AskHold::Box(BoxRead::Unknown).word(), Some("box unknown ∙ leave"));
         assert_eq!(AskHold::Box(BoxRead::Unread).word(), None);
+    }
+}
+
+#[test]
+fn only_claude_launches_disable_agent_view_on_every_road() {
+    use crate::hook_settings::HookSet;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (d, _, _) = queued_person_push_tests::daemon(dir.path());
+    let seat = &d.board.sessions[0];
+    let switch = |kind, road, hook_set| {
+        let pick = bridge::Pick { road, folder: None, hook_set };
+        d.launch_vars(seat.ticket, &d.paths.repo_root, seat.id, kind, &pick)
+            .into_iter()
+            .find(|(key, _)| key == "CLAUDE_CODE_DISABLE_AGENT_VIEW")
+            .map(|(_, value)| value)
+    };
+    for (road, hooks) in [
+        (Road::Hooks, HookSet::Full),
+        (Road::Mod, HookSet::None),
+        (Road::Mod, HookSet::PermissionOnly),
+    ] {
+        assert_eq!(switch(SessionKind::Claude, road, hooks).as_deref(), Some("1"));
+    }
+    for kind in [SessionKind::Bash, SessionKind::Codex, SessionKind::Agy] {
+        assert_eq!(switch(kind, Road::Hooks, HookSet::Full), None);
     }
 }
 
