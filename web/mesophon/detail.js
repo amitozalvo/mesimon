@@ -337,7 +337,7 @@ function NeedsSheet({ store }) {
   </div>`;
 }
 
-// The phone chat's one thin line above the field (T-1996): the mascot and
+// Chat's one thin line above the field (T-1996): the mascot and
 // what the turn is on, the words it is writing, the call running, the words
 // it wrote last, else Thinking…, a slow crest crossing them while the host
 // is live. One height in every state; Stop is the field's (`Composer`).
@@ -891,7 +891,7 @@ export function Detail({ store, bp }) {
   const anim = animOf(agent);
   const view = store.viewOf(ticket);
   const phone = bp === "phone";
-  const agentRow = phone && !!agent && !view && at === 0 && store.chatShown;
+  const agentRow = !!agent && !view && at === 0 && store.chatShown;
   const details = view === "details";
   // What Details says before its choices: who holds the seat and since
   // when, its tier, and how the ticket came to be.
@@ -917,7 +917,7 @@ export function Detail({ store, bp }) {
         <${Title} store=${store} ticket=${ticket} phone=${phone} open=${open} setOpen=${setOpen} pauseRename=${pauseRename} />
         ${agent && html`<span id="agent-word" class="sr-only">${agent.provider} · ${agent.state}${since ? ` · ${since}` : ""}</span>`}
         ${ticket && !phone && html`<div class="ticket-line">
-          ${shin}
+          ${!agentRow && shin}
           <${TicketLine} store=${store} ticket=${ticket} open=${open} setOpen=${setOpen} />
         </div>`}
       </div>

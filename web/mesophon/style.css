@@ -7931,36 +7931,45 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
 
 /* ---- end slice 3 ---------------------------------------------------------- */
 
+/* Chat's thin activity bar, on every layout. */
+.agent-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  /* One thin line in every state, the keyboard up or down (T-1996): a
+     turn starting or ending never moves the conversation above, and no
+     room is kept for it. Stop is the field's button, in Send's place. */
+  min-height: 28px;
+  line-height: 20px;
+  padding-inline-start: 8px;
+  margin-bottom: -4px;
+  font-size: 0.875rem;
+  color: var(--ink2);
+}
+.agent-activity {
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.agent-row :is([data-anim="stale"], [data-anim="failed"]) .sh-eyes { animation: none; }
+.agent-row .shin-z { inset-inline-start: auto; inset-inline-end: -5px; top: 0; font-size: 0.625rem; }
+.agent-row .shin-z2 { display: none; }
+
+/* At wide sizes the bar and its gap take 34px. Use 16px of pane padding
+   and 18px of composer padding so Chat keeps its height. Keep 4px under
+   the fade so the last line disappears before the composer (T-1997). */
+@media (min-width: 701px) {
+  #detail:has(.agent-row) .pane-transcript .detail-scroll { padding-block: 4px; }
+  .composer-area:has(.agent-row) { padding-block: 0 6px; }
+}
+
 /* ==== T-1890 slice 4: Phone chat: the mascot's row ========================= */
 @media (max-width: 700px) {
   /* Below the crash panel, let Chat own the scroll to the last line. */
   .stopped-line ~ .output,
   .stopped-line ~ .output .output-body { min-height: 60px; }
-  .agent-row {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 9px;
-    /* One thin line in every state, the keyboard up or down (T-1996): a
-       turn starting or ending never moves the conversation above, and no
-       room is kept for it. Stop is the field's button, in Send's place. */
-    min-height: 28px;
-    line-height: 20px;
-    padding-inline-start: 8px;
-    margin-bottom: -4px;
-    font-size: 0.875rem;
-    color: var(--ink2);
-  }
-  .agent-activity {
-    flex: 1;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .agent-row :is([data-anim="stale"], [data-anim="failed"]) .sh-eyes { animation: none; }
-  .agent-row .shin-z { inset-inline-start: auto; inset-inline-end: -5px; top: 0; font-size: 0.625rem; }
-  .agent-row .shin-z2 { display: none; }
-
   /* At 320×280 with the keyboard up, give the tabs' space to the field and
      scroll long drafts inside it, keeping the hand's question and Answer in
      view. */

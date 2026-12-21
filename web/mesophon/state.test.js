@@ -612,6 +612,49 @@ test("detail survives an intervening snapshot and is read again only when its st
   assert.equal(requests.length, 3);
   assert.equal(store.currentTicket.workspace.branch, "msmn/current");
 });
+test("a visible chat recovers missing activity only for its own turn (T-2005)", t => {
+  const { store, base, last } = phoneWrites(t);
+  base.features.push("ticket_detail");
+  const seat = { ...working("s"), since: 1000 };
+  const snapshot = overrides => store.onReply(boardOf([card("x", { ...seat, ...overrides })]));
+  const answer = overrides => last("ticket_detail").reply({
+    result: "ticket_detail", ticket: card("x", { ...seat, ...overrides, promptable: false }),
+  });
+  const reads = () => base.sent.filter(r => r.op === "ticket_detail").length;
+  snapshot({ doing: "thinking" });
+  store.outputView = "raw";
+  snapshot();
+  store.outputView = "chat";
+  assert.equal(reads(), 0, "a complete card or the terminal needs no extra read");
+  snapshot();
+  snapshot();
+  assert.equal(reads(), 1, "one in flight");
+  answer({ doing: "Read stats.py" });
+  assert.equal(store.currentTicket.agent.doing, "Read stats.py");
+  assert.equal(store.currentTicket.agent.promptable, true, "no controls from the preview");
+  assert.equal(store.board.current.agent.doing, undefined, "the board card is unchanged");
+  assert.equal(reads(), 1, "no self-poll");
+  snapshot();
+  answer({ live: "Checking the totals." });
+  assert.equal(store.currentTicket.agent.live, "Checking the totals.");
+  snapshot();
+  last("ticket_detail").reply({ result: "rejected" });
+  assert.equal(store.currentTicket.agent.live, undefined);
+  for (const stale of [{ session: "other" }, { state: "idle" }, { since: 900 }]) {
+    snapshot();
+    answer({ ...stale, doing: "Old step" });
+    assert.equal(store.currentTicket.agent.doing, undefined);
+  }
+  snapshot();
+  snapshot({ doing: "Fresh step" });
+  answer({ doing: "Slow step" });
+  assert.equal(store.currentTicket.agent.doing, "Fresh step");
+  snapshot();
+  snapshot({ since: 2000 });
+  answer({ doing: "Last turn" });
+  assert.equal(store.currentTicket.agent.doing, undefined, "a new turn began during the read");
+});
+
 test("opening a compact card restores only matching live ticket details", () => {
   const card = { ...ticket("open", "seat"), detail_omitted: true,
     queue: {}, workspace: { kind: "worktree", state: "merged" } };
@@ -2364,9 +2407,16 @@ test("a running turn is on the words it writes, its call, or the words it wrote 
   assert.deepEqual(nowWords({ ...working, doing: "Read a.rs", live: "First this. Then the walk" }, [prompt, note], false),
     { words: "Then the walk" });
   assert.deepEqual(nowWords({ ...working, live: "   " }, [prompt, note], false)?.words, "Now the server.", "blank live words are none");
-  // A call after the words: they are no longer what the turn is on.
+  // When the call no longer has a label, the words this turn wrote
+  // before it are still its newest words (T-2005).
   const tool = { at: 2, kind: "tool", text: "read_file a.rs", ms: 3000 };
-  assert.equal(nowWords(working, [prompt, note, tool], false), null);
+  assert.deepEqual(nowWords(working, [prompt, note, tool, tool], false), { words: "Now the server." });
+  assert.equal(nowWords(working, [prompt, tool], false), null, "no words yet");
+  assert.equal(nowWords(working, [note, prompt, tool], false), null, "never past a prompt");
+  assert.equal(nowWords(working, [{ ...note, ms: undefined }, tool], false), null, "no date to prove this turn");
+  assert.equal(nowWords({ ...working, since: 2500 }, [note, tool], false), null, "earlier turn");
+  assert.equal(nowWords(working, [note, tool], true), null, "the next prompt is in flight");
+  assert.deepEqual(nowWords({ ...working, doing: "Read a.rs" }, [note, tool], false), { step: "Read a.rs" });
   // A raised hand's reason is the hand's.
   const hand = [prompt, { at: 3, kind: "tool", text: "raise_hand", ms: 4000 }, { at: 3, kind: "reply", text: "Which colour?", ms: 4000 }];
   assert.equal(nowWords(working, hand, false), null);

@@ -21,6 +21,11 @@ import { PromptMail } from "./letters.js";
 import { paintBar, wornTheme } from "./themes.js";
 
 const narrow = () => matchMedia("(max-width: 700px)").matches;
+// A crowded snapshot sheds all three previews together, independently of
+// detail_omitted. Only a running turn can need them back (T-2005).
+function missingPreview(agent) {
+  return agent?.state === "working" && !!agent.session && agent.since != null && !agent.doing && !agent.said && !agent.live;
+}
 // Older hosts that offer detail without a stamp can still use the facts
 // carried by the card. Live preview updates never invalidate a detail read.
 function ticketDetailKey(ticket) {
@@ -821,26 +826,44 @@ export class Store {
   get currentTicket() {
     const card = this.board?.current;
     const detail = this.ticketDetail;
-    if (!this.live || !card?.detail_omitted || detail?.board !== this.active?.pin.board) return card;
+    if (!this.live || !card || !detail || detail.board !== this.active?.pin.board) return card;
     if (detail.card !== card) {
       detail.card = card;
-      detail.merged = detail.key === ticketDetailKey(card) ? withTicketDetail(card, detail.ticket) : card;
+      detail.merged = card.detail_omitted && detail.key === ticketDetailKey(card)
+        ? withTicketDetail(card, detail.ticket) : card;
+      // The detail stamp deliberately excludes activity. Match the ticket,
+      // computer, session and turn independently. Never replace a board step
+      // or carry the fallback across a snapshot that supplied its own.
+      const a = card.agent, full = detail.ticket.agent;
+      if (detail.preview && missingPreview(a) && card.id === detail.ticket.id &&
+          card.holder_device === detail.ticket.holder_device && a.session === full?.session &&
+          a.since === full.since && full.state === "working") {
+        const { doing, doing_row, live } = full;
+        detail.merged = { ...detail.merged, agent: { ...detail.merged.agent, doing, doing_row, live } };
+      } else detail.preview = false;
     }
     return detail.merged;
   }
   get canLoadTicketDetail() {
     return this.live && !!this.connection?.features?.includes("ticket_detail");
   }
-  loadTicketDetail() {
+  loadTicketDetail(refreshPreview = true) {
     const board = this.active?.pin.board;
     const card = this.board?.current;
     const c = card ? this.via(card.id) : this.connection;
-    if (!board || !this.canLoadTicketDetail || !card?.detail_omitted || document.hidden ||
+    if (!board || !this.canLoadTicketDetail || !card || document.hidden ||
         (narrow() && !this.detailOpen) || c.has("ticket_detail")) return;
+    // Refresh on the board's cadence, never in response to detail itself.
+    // A single read also fills in any omitted card details.
+    const preview = refreshPreview && missingPreview(card.agent) && this.chatOnScreen(board, card.id) &&
+      c.features?.includes("ticket_detail");
+    if (!preview && !card.detail_omitted) return;
     const key = ticketDetailKey(card);
-    if (this.detailAsked?.board === board && this.detailAsked.key === key) return;
-    if (this.ticketDetail?.board === board && this.ticketDetail.key === key) return;
-    const context = { board, key };
+    if (!preview) {
+      if (this.detailAsked?.board === board && this.detailAsked.key === key) return;
+      if (this.ticketDetail?.board === board && this.ticketDetail.key === key) return;
+    }
+    const context = { board, key, preview };
     if (c.request({ op: "ticket_detail", ticket: card.id }, context) !== undefined)
       this.detailAsked = context;
   }
@@ -5197,12 +5220,18 @@ export class Store {
           reply.result === "ticket_detail" && ticket?.id === card.id) {
         const key = card.detail_stamp && ticket.detail_stamp
           ? ticketDetailKey(ticket) : original.context.key;
-        this.ticketDetail = { board, key, ticket };
+        const preview = original.context.preview && this.detailAsked === original.context;
+        this.ticketDetail = { board, key, ticket, preview };
         this.sessions.observe(board, this.currentTicket);
         this.visitHands();
         this.emit();
+      } else if (original.context?.preview && this.detailAsked === original.context && this.ticketDetail?.preview) {
+        // A refused refresh cannot keep a finished step running indefinitely.
+        this.ticketDetail.preview = false;
+        this.ticketDetail.card = undefined;
+        this.emit();
       }
-      this.loadTicketDetail();
+      this.loadTicketDetail(false);
       return;
     }
     if (typeof original?.context === "function") return original.context(reply);

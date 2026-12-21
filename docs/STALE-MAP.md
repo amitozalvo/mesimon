@@ -67570,3 +67570,31 @@ still identifies the ticket's role in someone else's PR (T-859).
 
 The ticket page keeps the verdict and all environments. The `^h` list
 renders its own fields. Mesophon has no corresponding card line.
+
+## One Chat bar at every width, including on crowded boards (T-2005, 2026-12-21)
+
+Fresh Chromium and WebKit pages on the hosted relay showed `81e4b398`.
+The four relevant client files matched main at `2cc9ffae`. T-1996 had
+explicitly kept the old transcript line above 700 px, in both the view
+and its tests. Chat now uses the same 28 px bar, shin and Send/Stop
+button everywhere. On wide screens the bar and gap take 34 px from
+existing padding. Taking all the space below the transcript left a dark
+seam on tablet in both engines. Keeping 4 px at each end of the pane
+preserves the fade and the original Chat height.
+
+On a 267-ticket test board the live bar said Thinking… even as
+`ticket_detail` gave Claude's “Read stats.py” and Codex's
+“commandExecution”. `fit_board` sheds `doing`, `said` and `live` together
+over its words budget, independently of `detail_omitted`. When all three
+are missing, visible Chat refreshes the running ticket's detail on board
+updates, one request at a time. The preview must match the board,
+ticket, holder, session and turn. A board preview wins. Only `live`,
+`doing` and `doing_row` come back this way. The reply's first line
+(`said`) has no date to establish which turn wrote it.
+
+When a call ends, trailing tool rows can still hide the latest sentence.
+Look back across those rows only for a reply dated in this turn. Never
+infer a running call from a historical tool, cross a prompt or borrow
+the previous turn's words. T-2002's thought timing and other follow-ups
+are separate. The Walk note indexes real turns before and after the
+client change in `walk-frames/T-2005/`.

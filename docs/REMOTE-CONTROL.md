@@ -204,22 +204,25 @@ browser leaves it running. A terminal older than this version offers no button.
 
 ## Reading an agent
 
-A ticket's page is two rows about the ticket and then its agent's **conversation**. The
-first row is the title, two lines of it at most, with the key at its right; a press on the
-title opens the whole of it to rename. The second row is the shin while an agent holds the
-seat, moving as the agent's state does (working, thinking, asking you, asleep), then the
-tags, the column and, once a worktree is cut, a branch glyph with one mark: `↑3` commits to
-merge, `↓` main moved, `✓` merged, `!` or `×` something wrong. A press on that row opens the
-sheet that moves and tags the ticket, where the branch and its state are spelled out.
+The ticket title appears above the agent's **conversation**. To rename a ticket,
+open **Details** on a phone or press the title on a wide screen. On a wide screen
+the second row shows the tags, column and, once a worktree is cut, a branch glyph.
+`↑3` means three commits to merge, `↓` means main moved, `✓` means merged, and
+`!` or `×` means something went wrong. Press that row to move or tag the ticket
+and see the branch and its state.
 
-Under a divider that reads **TRANSCRIPT** is the conversation: your prompts, the agent's
-replies, one line per tool call (three or more in a row fold to one line that says how
-many and which tools, and a press opens them), and where the conversation was interrupted,
-compacted or cleared. A permission, a question or a plan waiting on you is the
-conversation's last row. The newest is at the bottom; scroll up for earlier, a page at a
-time. While the agent works, its current step sits under the last row. It is read from the
-session's transcript on your Mac, so a sleeping agent's conversation reads too. After
-`/clear` or `/resume` the page follows the new conversation.
+**Chat** shows your prompts, the agent's replies, tool calls and where the
+conversation was interrupted, compacted or cleared. Consecutive calls can fold
+into one line that names the tools. Press it to see each call. A permission,
+question or plan waiting on you is the last row. Scroll up to read earlier
+messages a page at a time. Your Mac reads the session's transcript, so you can
+read a sleeping agent's conversation too. After `/clear` or `/resume` the page
+follows the new conversation.
+
+On phones, tablets and computers, a thin bar above the message field shows the shin
+and the agent's latest sentence or current tool. It reads **Thinking…** until the turn
+has words or a step to show. While the agent works, **Stop** takes the place of **Send**
+in an empty field. Type a message to bring **Send** back.
 
 Replies read as they do at your desk: headings, lists and task lists, quotes, code blocks,
 tables, bold, emphasis, struck text and links.

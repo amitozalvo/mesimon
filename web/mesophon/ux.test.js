@@ -4715,22 +4715,16 @@ async function chatFlow(browser, engineName, size, viewport) {
     });
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Bash cargo test 39"));
-    // The tail page: eight rows and one step, beside the shin on phones
-    // and under the last row elsewhere.
+    // Every layout has the same thin bar outside the transcript.
     assert.equal(await rowCount(), 8);
-    const phone = size === "phone";
-    const activity = page.locator(phone ? ".agent-row .agent-activity" : "#chat .chat-doing");
-    assert(await activity.isVisible());
+    const activity = page.locator(".agent-row .agent-activity");
+    assert(await activity.isVisible(), "one activity bar above the field");
+    assert.equal((await page.locator(".agent-row").boundingBox()).height, 28);
+    assert.equal(await chat.locator(".chat-doing").count(), 0);
     assert((await activity.textContent()).includes("Run the whole suite"));
-    if (phone) {
-      assert.equal(await chat.locator(".chat-doing").count(), 0);
-    } else {
-      assert(await chat.locator(".chat-doing .dot").isVisible());
-      assert.equal(await chat.locator(".chat-doing svg").count(), 0);
-    }
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-doing.png`) });
     // T-1476: the words the agent is writing show under the rows before the
-    // transcript has them; T-1996: the turn's live line, or the phone's bar,
+    // transcript has them; T-1996: the activity bar
     // says their newest sentence in place of Thinking…, its crest crossing it.
     const state = await page.evaluate(() => fixture.tickets[0].agent.state);
     await page.evaluate(() => {
@@ -4739,14 +4733,13 @@ async function chatFlow(browser, engineName, size, viewport) {
     });
     await until(page, () => document.querySelector("#chat .chat-live strong")?.textContent === "the code");
     await until(page, (sel) => document.querySelector(sel)?.textContent === "Then the fix.",
-      phone ? ".agent-row .agent-activity" : "#chat .chat-doing");
+      ".agent-row .agent-activity");
     assert.deepEqual(await page.locator("#chat .chat-doing, .agent-row .agent-activity").allTextContents(), ["Then the fix."]);
     assert.equal(await chat.locator(".chat-row").last().getAttribute("class"),
-      phone ? "chat-row chat-reply chat-live" : "chat-row chat-doing chat-thinking chat-doing-said");
+      "chat-row chat-reply chat-live");
     // The words are a row above already: never read out again.
     assert.equal(await page.locator("#chat .chat-doing[role=status], .agent-row [role=status]").count(), 0);
-    const crest = phone ? ".agent-row .agent-activity" : "#chat .chat-doing-said .said-words";
-    assert.equal(await page.locator(crest).evaluate((n) => getComputedStyle(n).animationName.includes("thought-crest")),
+    assert.equal(await activity.evaluate((n) => getComputedStyle(n).animationName.includes("thought-crest")),
       await page.evaluate(() => matchMedia("(prefers-reduced-motion: no-preference)").matches));
     await page.evaluate((was) => {
       Object.assign(fixture.tickets[0].agent, { doing: "Run the whole suite", state: was, live: undefined });
@@ -4894,7 +4887,7 @@ async function chatFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#chat").textContent.includes("order-canary"));
     const order = await page.locator("#chat > .chat-rows > .chat-row, .agent-activity").evaluateAll(rows =>
       rows.slice(-3).map(c => c.className.replace("chat-row chat-", "") + ":" + c.textContent.slice(0, 12)));
-    assert.deepEqual(order, ["run:Ran 8 comman", "reply:order-canary", phone ? "agent-activity agent-activity-live:Run the whol" : "doing:Run the whol"],
+    assert.deepEqual(order, ["run:Ran 8 comman", "reply:order-canary", "agent-activity agent-activity-live:Run the whol"],
       "the fold, the reply after it, then the step");
     // A run of tool calls across providers and MCP tools reads as one plain
     // line with no internal tool names and opens to today's rows; its
@@ -5723,15 +5716,10 @@ async function arriveFlow(browser, engineName, size, viewport) {
     await frames();
     assert.equal(await chat.locator(".chat-thought, .chat-thought-live").count(), 0, "a thought is never a row");
     assert.equal(await page.locator("#detail").evaluate((n) => n.textContent.includes("Checking the schema.")), false, "nor said under a call");
-    // Only the transcript's step line crosses over.
+    // The bar changes in place, with no second step inside the chat.
     await agent({ doing: "Edit live.rs" });
-    if (size === "phone") {
-      await waitForStep(page, "Edit live.rs");
-      assert.equal(await chat.locator(".chat-doing").count(), 0);
-    } else {
-      await until(page, () => document.querySelector("#chat .chat-doing .swap")?.dataset.was === "Read live.rs");
-      assert.equal((await chat.locator(".chat-doing").textContent()).trim(), "Edit live.rs");
-    }
+    await waitForStep(page, "Edit live.rs");
+    assert.equal(await chat.locator(".chat-doing").count(), 0);
     // Another working ticket's conversation, and back: its words are simply
     // there, never crossing over from the ticket left (the page keeps the
     // conversation mounted across tickets where it can).
@@ -5966,8 +5954,8 @@ async function arriveFlow(browser, engineName, size, viewport) {
   }
 }
 
-// What the turn is on (T-1996), and the room it takes: the phone's bar and
-// the wide page's live line say the newest words, the call, or Thinking…,
+// What the turn is on (T-1996), and the room it takes: every layout's bar
+// says the newest words, the call, or Thinking…,
 // from one reading of the newest tail; and no change of activity moves a
 // row under a follower. Each review input of the redesign is a step here:
 // the first thought (round 2, finding 3), a thought handed over from a call
@@ -5978,7 +5966,7 @@ async function activityFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "no-preference", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => {
-    window.fixture.features.push("transcript", "hand_decision_v1", "keys");
+    window.fixture.features.push("ticket_detail", "transcript", "hand_decision_v1", "keys");
     localStorage.setItem("mesophon-view", "chat");
     window.violations = [];
     document.addEventListener("securitypolicyviolation", (e) => window.violations.push(e.violatedDirective));
@@ -5993,7 +5981,6 @@ async function activityFlow(browser, engineName, size, viewport) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   const chat = page.locator("#chat");
-  const phone = size === "phone";
   const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
   const push = (rows) => page.evaluate((rows) => {
     const at = fixture.transcript.at(-1).at;
@@ -6003,22 +5990,18 @@ async function activityFlow(browser, engineName, size, viewport) {
     Object.assign(fixture.tickets[0].agent, fields);
     fixture.update();
   }, fields);
-  // The words the turn's surface says: the bar on a phone, the live line on
-  // a wide page (each with its words wholly visible, never hidden room).
-  const says = () => page.evaluate((phone) => {
-    const n = document.querySelector(phone ? ".agent-row .agent-activity" : "#chat .chat-doing");
-    return n && getComputedStyle(n).visibility !== "hidden" ? n.textContent.trim() : "";
-  }, phone);
-  const saying = (text) => until(page, ({ phone, text }) => {
-    const n = document.querySelector(phone ? ".agent-row .agent-activity" : "#chat .chat-doing");
+  const activity = page.locator(".agent-row .agent-activity");
+  const says = async () => (await activity.innerText()).trim();
+  const saying = (text) => until(page, text => {
+    const n = document.querySelector(".agent-row .agent-activity");
     return n && getComputedStyle(n).visibility !== "hidden" && n.textContent.trim() === text;
-  }, { phone, text });
+  }, text);
   // Every place on screen that shows the given words, unhidden.
   const shown = (text) => page.evaluate((text) => [...document.querySelectorAll("#detail *")]
     .filter((n) => n.childElementCount === 0 && n.textContent.includes(text) && n.getClientRects().length &&
       getComputedStyle(n).visibility !== "hidden").length, text);
   // Where every row sits in the conversation's box, the box itself, how far
-  // the end is, and the bar's height and top on a phone.
+  // the end is, and the bar's height and top.
   const geometry = () => page.evaluate(() => {
     const n = document.querySelector("#chat");
     const box = n.getBoundingClientRect();
@@ -6046,8 +6029,24 @@ async function activityFlow(browser, engineName, size, viewport) {
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await until(page, () => document.querySelector("#chat")?.getClientRects().length && document.querySelector("#chat").textContent.includes("Row 7."));
     await until(page, () => { const n = document.querySelector("#chat"); return n.scrollHeight - n.clientHeight - n.scrollTop < 2; });
+    // A crowded board sheds the previews even without detail_omitted.
+    // The open ticket still has the live words, and then the running call.
+    const crowded = (provider, preview) => page.evaluate(({ provider, preview }) => {
+      const t = fixture.tickets[0];
+      Object.assign(t.agent, { provider, doing: undefined, live: undefined, said: undefined });
+      fixture.ticketDetails = { [t.id]: { ...t, agent: { ...t.agent, ...preview } } };
+      fixture.update();
+    }, { provider, preview });
+    await crowded("claude", { doing: "thinking", live: "I checked the code. Reading the statistics module." });
+    await waitForStep(page, "Reading the statistics module.");
+    await crowded("claude", { doing: "Read stats.py" });
+    await waitForStep(page, "Read stats.py");
+    await crowded("codex", { doing: "Run sleep 8" });
+    await waitForStep(page, "Run sleep 8");
+    await agent({ provider: "agy", doing: "thinking" });
+    await saying("Thinking…");
     // The handoffs from rest through the next turn, with the keyboard down
-    // and then up: the phone's thin bar or the wide page's live line changes
+    // and then up: the thin bar changes
     // its words in place, and no chat row moves.
     const keyboard = (up) => page.evaluate((up) => {
       const prompt = document.querySelector("#prompt");
@@ -6059,15 +6058,14 @@ async function activityFlow(browser, engineName, size, viewport) {
     const atEnd = () => until(page, () => { const n = document.querySelector("#chat"); return n.scrollHeight - n.clientHeight - n.scrollTop < 2; });
     const crested = async () => {
       if (!(await page.evaluate(() => matchMedia("(prefers-reduced-motion: no-preference)").matches))) return;
-      const crest = await page.locator(phone ? ".agent-row .agent-activity" : "#chat .chat-doing .said-words")
+      const crest = await activity
         .evaluate((n) => getComputedStyle(n).animationName);
       assert(crest.includes("thought-crest"), `the words wear the crest: ${crest}`);
     };
     const resting = async () => {
       await until(page, () => !document.querySelector(".agent-row .agent-activity-live, #chat .chat-doing:not(.chat-doing-held)"));
-      if (phone) await saying("Idle");
+      await saying("Idle");
     };
-    let stepLine;
     const handoffs = async (pass, up) => {
       await keyboard(up);
       await until(page, (up) => (document.documentElement.dataset.keyboard === "up") === up, up);
@@ -6080,7 +6078,7 @@ async function activityFlow(browser, engineName, size, viewport) {
       const base = await geometry();
       assert(base.rows.length >= 4, `${pass}: rows to measure: ${base.rows.length}`);
       assert.equal(base.end, 0, `${pass}: a follower, at the end`);
-      if (phone) assert(base.bar.endsWith("+28"), `${pass}: the bar is one thin line: ${base.bar}`);
+      assert(base.bar?.endsWith("+28"), `${pass}: the bar is one thin line: ${base.bar}`);
       // Working, before any words of the turn.
       await agent({ state: "working", doing: "thinking", since: Date.now() });
       await saying("Thinking…");
@@ -6089,7 +6087,6 @@ async function activityFlow(browser, engineName, size, viewport) {
       await agent({ doing: "Read foo.rs" });
       await saying("Read foo.rs");
       await still(base, `${pass}: a call moves no row`);
-      if (!phone) stepLine = await chat.locator(".chat-doing").evaluate((n) => n.getBoundingClientRect().height);
       // A thought after it, the call ended: said where the turn's words
       // are; no block opens.
       await push([{ kind: "thought", text: `Old lead. Checking bar ${pass}.` }]);
@@ -6124,7 +6121,7 @@ async function activityFlow(browser, engineName, size, viewport) {
 
     // A thought comes while the host still names the call, then the call
     // ends (round 1's agy input): the thought's last sentence, longer than
-    // the line, is one line with its dot, the step's own height.
+    // the line, fits one ellipsized line.
     const lead = `I have a lead. ${"Checking a line too long to fit in the available space ".repeat(5).trim()}.`;
     await push([{ kind: "thought", text: lead }]);
     await page.waitForTimeout(300);
@@ -6133,12 +6130,8 @@ async function activityFlow(browser, engineName, size, viewport) {
     await saying(lead.slice("I have a lead. ".length));
     await still(base, "the call handed to the thought moves no row");
     await crested();
-    if (!phone) {
-      const line = await chat.locator(".chat-doing").evaluate((n) => ({ height: n.getBoundingClientRect().height,
-        dot: n.querySelector(".dot").getBoundingClientRect().top, words: n.querySelector(".said-words").getBoundingClientRect().top }));
-      assert(Math.abs(line.height - stepLine) <= 0.5, `one line, the step's height: ${line.height} vs ${stepLine}`);
-      assert(Math.abs(line.dot - line.words) < 12, `the dot beside the words: ${line.dot} vs ${line.words}`);
-    }
+    assert(await activity.evaluate(n => n.scrollWidth > n.clientWidth &&
+      getComputedStyle(n).textOverflow === "ellipsis" && n.clientHeight === 20), "one ellipsized line");
 
     // An earlier turn's thought inside agy's second (round 2, 4): dated
     // 2000, idle at 2200, working at 2350 with no new transcript. It was
@@ -6232,7 +6225,7 @@ async function activityFlow(browser, engineName, size, viewport) {
 // line, empty): no row leaves, nothing moves, the height is the unnamed
 // page's, no arrival replays. Otherwise (no name, another record named,
 // anything between them) both are drawn, as before, and the running call's
-// words are at the end of the chat. On phones the step stays beside the
+// words are at the end of the chat. The step stays beside the
 // shin even when the tool row carries the dot.
 async function oneCallFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "no-preference", serviceWorkers: "block" });
@@ -6256,8 +6249,8 @@ async function oneCallFlow(browser, engineName, size, viewport) {
   }, fields);
   // Long enough that every case's conversation overflows its box.
   const words = (i) => `Reply ${i}. ${"Words enough to wrap a line or two on a phone. ".repeat(size === "phone" ? 3 : 18)}`;
-  // A conversation of its own per case: replies, then `tail` (rows dated now,
-  // in this spell of work).
+  // A conversation of its own per case: previous turns, then `tail`
+  // (rows dated now, in this spell of work).
   let n = 0;
   const start = async (tail, replies = 6, says = "Thinking…") => {
     const name = `one-call-${++n}`;
@@ -6271,7 +6264,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
         ...tail.map((row, i) => ({ at: (replies + i) * 10, ms: now, ...row })),
       ];
       Object.assign(fixture.tickets[0].agent, { state: "working", provider: "claude", doing: "thinking", doing_row: undefined,
-        since: now - 60000, live: undefined, hands: [] });
+        since: now - 500, live: undefined, hands: [] });
       delete fixture.tickets[0].hand;
       fixture.update();
     }, { name, tail, replies, words: Array.from({ length: replies }, (_, i) => words(i)) });
@@ -6293,8 +6286,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
   // Where everything stands: every keyed row's top in the box, the live
   // row's, the distance to the end, Jump to latest, and every visible line
   // with the step's words (a row's key, `*` when it carries the dot, `live`
-  // for the separate live row, including the phone's agent row).
-  const phoneStep = size === "phone" ? ["live"] : [];
+  // for the separate live row, including the activity bar).
   const snap = (text) => chat.evaluate((n, text) => {
     const box = n.getBoundingClientRect();
     const top = (el) => Math.round((el.getBoundingClientRect().top - box.top) * 2) / 2;
@@ -6390,7 +6382,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await frames();
       const running = await snap(sleep);
       same(before, running, "the step starts");
-      assert.deepEqual(running.shown, [`${call}*`, ...phoneStep], "one row for the running call: its own, with the dot");
+      assert.deepEqual(running.shown, [`${call}*`, "live"], "one row for the running call: its own, with the dot");
       assert(await kept(call), "the row's element stayed");
       const height = await chat.evaluate((n) => n.scrollHeight);
       await agent({ doing_row: undefined });
@@ -6447,7 +6439,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${c}|tool:80.0`);
       await frames();
       const again = await snap(sleep);
-      assert.deepEqual(again.shown, [`${c}|tool:60.0`, `${c}|tool:80.0*`, ...phoneStep], "the second call's row is the running one");
+      assert.deepEqual(again.shown, [`${c}|tool:60.0`, `${c}|tool:80.0*`, "live"], "the second call's row is the running one");
       assert.deepEqual(again.rows.slice(0, second.rows.length), second.rows, "nothing above moved");
       assert(await kept(`${c}|tool:60.0`));
       await hold();
@@ -6458,7 +6450,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await release();
       await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${c}|tool:100.0`);
       await frames();
-      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:80.0`, `${c}|tool:100.0*`, ...phoneStep]);
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:80.0`, `${c}|tool:100.0*`, "live"]);
     });
 
     // Round 2's first: the same command run again in a new turn while the
@@ -6482,7 +6474,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await release();
       await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${c}|tool:90.0`);
       await frames();
-      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:90.0*`, ...phoneStep]);
+      assert.deepEqual((await snap(sleep)).shown, [`${c}|tool:60.0`, `${c}|tool:90.0*`, "live"]);
     });
 
     // After `/clear`: the new conversation's step never lights the old one's
@@ -6505,7 +6497,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await release();
       await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${fresh}|tool:20.0`);
       await frames();
-      assert.deepEqual((await snap(sleep)).shown, [`${fresh}|tool:20.0*`, ...phoneStep]);
+      assert.deepEqual((await snap(sleep)).shown, [`${fresh}|tool:20.0*`, "live"]);
     });
 
     // A reconnect with a later spell and a new call whose row has not come:
@@ -6607,7 +6599,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await frames();
       const last = await snap("Read b.rs");
       same(parallel, last, "the second of two named");
-      assert.deepEqual(last.shown, [`${c}|tool:70.1*`, ...phoneStep], "a named parallel call, the last drawn: one row");
+      assert.deepEqual(last.shown, [`${c}|tool:70.1*`, "live"], "a named parallel call, the last drawn: one row");
     });
 
     // The same, with one label for both calls: the name, never the words,
@@ -6639,7 +6631,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await frames();
       const last = await snap("Read main.rs");
       same(parallel, last, "the second named");
-      assert.deepEqual(last.shown, [`${c}|tool:70.0`, `${c}|tool:70.1*`, ...phoneStep], "the second named, the last drawn: one row");
+      assert.deepEqual(last.shown, [`${c}|tool:70.0`, `${c}|tool:70.1*`, "live"], "the second named, the last drawn: one row");
     });
 
     // Two calls of one label in two records, the fold open; B came back while
@@ -6697,7 +6689,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await until(page, (key) => document.querySelector(`#chat [data-row-key="${key}"]`), `${c}|tool:70.0`);
       await frames();
       const landed = await snap("Read b.rs");
-      assert.deepEqual(landed.shown, [`${c}|tool:70.0*`, ...phoneStep], "one row");
+      assert.deepEqual(landed.shown, [`${c}|tool:70.0*`, "live"], "one row");
       assert.equal(landed.rows.length, first.rows.length + 1, "the row came in, none left");
     });
 
@@ -6716,7 +6708,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await page.locator('.ticket[data-id="ticket-0"]').click();
       await until(page, () => document.querySelector('#chat [data-row-key="one-call-cold|tool:10.0"]'));
       await frames();
-      assert.deepEqual((await snap(sleep)).shown, ["one-call-cold|tool:10.0*", ...phoneStep], "a cold open mid-call");
+      assert.deepEqual((await snap(sleep)).shown, ["one-call-cold|tool:10.0*", "live"], "a cold open mid-call");
     });
 
     // The connection checked and back mid-call: the same row, never drawn
@@ -6728,7 +6720,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await frames();
       const call = `${c}|tool:60.0`;
       const steady = await snap(sleep);
-      assert.deepEqual(steady.shown, [`${call}*`, ...phoneStep]);
+      assert.deepEqual(steady.shown, [`${call}*`, "live"]);
       await watch();
       await page.evaluate(() => {
         window.links = new Set();
@@ -6797,7 +6789,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
       await until(page, () => document.querySelector("#chat .chat-run")?.getAttribute("aria-expanded") === "true");
       assert(await page.evaluate(() => document.querySelector("#chat .chat-run").dataset.pressed === "1"), "the fold kept its node");
       await frames();
-      assert.deepEqual((await snap("Read main.rs")).shown, [`${c}|tool:70.0*`, ...phoneStep], "opened onto the running call");
+      assert.deepEqual((await snap("Read main.rs")).shown, [`${c}|tool:70.0*`, "live"], "opened onto the running call");
       await tapAcross("#chat .chat-run", async () => {
         await agent({ doing: "thinking", doing_row: undefined });
         await stepShown("Thinking…");
@@ -8147,7 +8139,8 @@ async function terminalFlow(browser, engineName, size, viewport) {
     await page.locator("#stop").waitFor();
     const phone = size === "phone";
     assert.equal(await page.locator("#send").isVisible(), false);
-    assert.equal(await page.locator(".detail-shin .shin").isVisible(), !phone);
+    assert.equal(await page.locator(".detail-shin .shin").isVisible(), false);
+    assert(await page.locator(".agent-row .shin").isVisible());
     assert(await page.locator(".composer #stop").isVisible());
     assert.equal(await page.locator(".agent-row #stop, .agent-row button, .agent-row time").count(), 0, "the bar holds no Stop and no clock");
     if (phone) {

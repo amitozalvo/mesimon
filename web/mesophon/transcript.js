@@ -254,10 +254,10 @@ export function lastSentence(text) {
 }
 
 // What a running turn is on, in words (T-1996), for the bar above the
-// phone's field and the conversation's live line. The newest of: words being
+// field and the live line when the field hides. The newest of: words being
 // written now (`live`, newer than anything the file holds: on the mod road a
 // note reaches the file only once the call after it ends), the call running,
-// and the words the turn wrote last with nothing after them yet (a reply, a
+// and the words the turn wrote last (a reply, a
 // progress note, a thought), each as its last sentence. `null` is a turn
 // with none of them: Thinking…. A raised hand's reason is the hand's, not
 // words of the turn; an earlier turn's words, or any while the person's
@@ -270,9 +270,15 @@ export function nowWords(agent, rows, ghosts, floor) {
   const writing = live ? lastSentence(live) : "";
   if (writing) return { words: writing };
   if (doing && doing !== "thinking") return { step: doing };
-  const i = (rows?.length || 0) - 1;
-  const row = rows?.[i];
-  if (ghosts || !row || (row.kind !== "reply" && row.kind !== "thought") || isHandReason(rows, i)) return null;
+  if (ghosts || !rows?.length) return null;
+  // After a call the transcript still ends in its tool row. Without a
+  // running label, look back across calls for dated prose from this turn.
+  // Never cross a prompt or a notice, or infer a running call from history.
+  let i = rows.length - 1;
+  while (rows[i]?.kind === "tool") i--;
+  const row = rows[i];
+  if (i < rows.length - 1 && (row?.kind !== "reply" || since == null || row.ms == null || row.ms < since)) return null;
+  if (!row || (row.kind !== "reply" && row.kind !== "thought") || isHandReason(rows, i)) return null;
   // agy alone dates a step by its start in whole seconds (T-1549): a
   // Claude or Codex row dated before the turn began is an earlier turn's.
   const slack = provider === "agy" ? STALE_SLACK_MS : 0;
@@ -293,7 +299,7 @@ export function turnRows(entry, liveAt) {
   return (entry.chatPendingTail || entry.chat).rows;
 }
 
-// What a turn is on, once for the phone's bar and the live line alike
+// What a turn is on, once for the bar and the fallback live line
 // (T-1996): the same newest tail, so the two never disagree. It also marks
 // where each turn was seen to begin (`turnMark`, on the conversation's
 // entry): a row held then is never this turn's words, which agy's second
@@ -1619,7 +1625,7 @@ export function Chat({ store, entry, agent, tail, agentRow }) {
   // Away (T-698), the conversation is what this page last held or the
   // shelf's newest page: earlier pages wait for the terminal.
   const away = !store.live;
-  // What the turn is on (T-1996), from the newest tail, the phone's bar's
+  // What the turn is on (T-1996), from the newest tail, the bar's
   // words too: a thought is said there or on the live line, never as a
   // block of its own that would open and close under the reader.
   const now = turnWords(store, entry, agent);
