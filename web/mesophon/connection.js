@@ -9,6 +9,7 @@ const RECONNECTING = "Reconnecting…";
 // one that failed is often a network still waking, and the retry after it
 // is connecting, not unreachable.
 const SURE = 2;
+const SILENCE_MS = 10000;
 // The relay's `error` code for an authentication it refuses, before
 // `authenticated` (`control::DENIED`).
 const DENIED = "denied";
@@ -56,6 +57,7 @@ export class Connection {
     this.socket?.close();
     this.socket = undefined;
     this.pending.clear();
+    this.lastPacketAt = undefined;
     this.crypto?.free();
     this.crypto = undefined;
     this.onLost();
@@ -95,9 +97,14 @@ export class Connection {
     return [...this.pending.values()].some((p) => p.body.op === op);
   }
   tick() {
-    if ([...this.pending.values()].some((p) => Date.now() - p.at >= 10000)) {
-      // Ten seconds of silence on an open socket is already a reading.
-      this.misses = SURE;
+    // A large snapshot can still be in flight when a hand answer arrives
+    // (T-2007). Allow one extra window while replies arrive. A lost
+    // snapshot must still recover even if the transcript keeps updating.
+    const now = Date.now();
+    const silent = this.lastPacketAt === undefined || now - this.lastPacketAt >= SILENCE_MS;
+    const limit = silent ? SILENCE_MS : 2 * SILENCE_MS;
+    if ([...this.pending.values()].some((p) => now - p.at >= limit)) {
+      if (silent) this.misses = SURE;
       this.lost();
     }
   }
@@ -198,6 +205,9 @@ export class Connection {
             const { id, reply } = JSON.parse(this.crypto.open(event.data));
             const original = this.pending.get(id);
             this.pending.delete(id);
+            // A board change also proves the host is sending. Only a matched
+            // reply removes a request from the bounded wait above.
+            this.lastPacketAt = Date.now();
             if (reply.result === "revoked") {
               this.stop();
               this.onState(

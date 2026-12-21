@@ -388,6 +388,91 @@ test("malformed mailbox JSON retires the socket before a queued frame or delayed
   assert.equal(downs, 1);
 });
 
+async function liveConnection(t) {
+  const sockets = mockSockets(t);
+  class Browser extends FrameBrowser {
+    accept() { return JSON.stringify({ reply: { result: "ready", next: 1, features: ["hand_answers_v2"] } }); }
+    packet(body) { return body; }
+  }
+  const conn = new Connection({ Browser, identity: {}, onState() {}, onReady() {}, onLost() {}, onReply() {} });
+  await conn.connect({ pin: { board: "A" } });
+  const welcome = { kind: "welcome", welcome: {} };
+  const ws = sockets[0];
+  ws.message(welcome);
+  await conn.processing;
+  async function reply(id, result) {
+    ws.message({ kind: "packet", id, reply: { result } });
+    await conn.processing;
+  }
+  await reply(conn.request({ op: "snapshot" }), "board");
+  return { conn, sockets, ws, welcome, reply };
+}
+
+test("slow snapshots keep their socket while the host answers hands", async t => {
+  const { conn, sockets, ws, reply } = await liveConnection(t);
+  // The phone heard a hand answer five seconds into the snapshot. The
+  // next tick could beat the board by half a second, repeatedly (T-2007).
+  for (let i = 0; i < 6; i++) {
+    const read = conn.request({ op: "snapshot" });
+    const answer = conn.request({ op: "answer_hand" });
+    assert.equal(conn.pending.size, 2);
+    t.mock.timers.tick(5000);
+    await reply(answer, "hand_decision");
+    t.mock.timers.tick(5000);
+    conn.tick();
+    assert(conn.online && !ws.closed, "the host answered during the slow read");
+    t.mock.timers.tick(500);
+    await reply(read, "board");
+    assert.equal(conn.pending.size, 0);
+  }
+  assert.equal(sockets.length, 1);
+});
+
+test("a real drop after a hand answer reconnects immediately without replaying it", async t => {
+  const { conn, sockets, ws, welcome, reply } = await liveConnection(t);
+  conn.request({ op: "snapshot" });
+  const answer = conn.request({ op: "answer_hand" });
+  t.mock.timers.tick(5000);
+  await reply(answer, "hand_decision");
+  ws.onclose();
+  t.mock.timers.tick(0);
+  assert.equal(sockets.length, 2);
+  sockets[1].message(welcome);
+  await conn.processing;
+  assert(conn.online);
+  assert.equal(conn.pending.size, 0);
+  assert.deepEqual(sockets[1].sent, []);
+});
+
+test("board changes prove host activity without completing the missing snapshot", async t => {
+  const { conn, ws, reply } = await liveConnection(t);
+  conn.request({ op: "snapshot" });
+  t.mock.timers.tick(6000);
+  await reply(0, "changed");
+  t.mock.timers.tick(9999);
+  conn.tick();
+  assert(!ws.closed);
+  assert(conn.has("snapshot"));
+  t.mock.timers.tick(1);
+  conn.tick();
+  assert(ws.closed && conn.sure);
+});
+
+test("other replies cannot keep one missing request pending forever", async t => {
+  const { conn, ws, reply } = await liveConnection(t);
+  conn.request({ op: "snapshot" });
+  for (let i = 0; i < 3; i++) {
+    t.mock.timers.tick(5000);
+    await reply(conn.request({ op: "transcript" }), "transcript");
+    conn.tick();
+    assert(!ws.closed);
+  }
+  t.mock.timers.tick(5000);
+  conn.tick();
+  assert(ws.closed);
+  assert(!conn.sure, "a stalled request alone does not establish host silence");
+});
+
 for (const phase of ["handshake", "reply"]) {
   test(`${phase} deadline retires a silent socket without waiting for close`, async t => {
     const sockets = mockSockets(t);

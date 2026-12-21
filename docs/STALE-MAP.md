@@ -67614,3 +67614,23 @@ Leaving Chat clears both the cached step and any pending read's claim
 to supply it. Returning asks immediately, or when the old read frees
 the connection. Board closes the desktop drawer, but at 701–1100 px the
 tablet pane stays visible and continues to refresh.
+
+## Remote Control keeps a responding socket through a slow board read (T-2007, 2026-12-21)
+
+On a busy crown chat, two visible phones sharing a constrained link reproduced
+the reconnect loop in Chromium and WebKit. A snapshot and transcript reached
+ten seconds just five seconds after the phone received a hand answer.
+`Connection.tick` closed the socket first. The browser reported 1006 later.
+The page loaded once, the daemon stayed connected and the live relay trials
+with large boards and hand answers passed without the bandwidth constraint.
+These trials reproduce a cause without establishing the reporting phone's
+network conditions.
+
+Ten seconds with a request outstanding and no authenticated host packet
+still triggers recovery. Count board changes too. In one trace the last
+matched reply was 10.6 seconds old, a change had arrived 5 seconds ago and
+the board arrived 93 ms after the tick. Only a matching reply completes a
+request. Even with traffic, recover after twenty seconds if a request never
+completes. Thirty seconds kept the camera return waiting too long when its
+snapshot was lost while transcript polls succeeded (`tierFlow`). A real close
+still retries immediately on a stable connection. No write is replayed.
