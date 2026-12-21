@@ -76,11 +76,16 @@ impl Source {
         if source.status == BindingStatus::Attached {
             let owner = owners.next().context("source branch is not checked out")?;
             ensure!(
-                owner.path.canonicalize()? == leg.path.canonicalize()?
+                !owner.prunable
+                    && leg.path.join(".git").is_file()
+                    && owner.path.canonicalize()? == leg.path.canonicalize()?
                     && marker_ticket(&leg.path) == Some(self.id),
                 "source worktree ownership changed"
             );
-            let head = git_read(&leg.path, &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"])?;
+            let head = git_read(
+                &leg.path,
+                &["--git-dir=.git", "symbolic-ref", "--quiet", "--no-recurse", "HEAD"],
+            )?;
             ensure!(
                 head.trim() == format!("refs/heads/{}", source.branch),
                 "source branch changed"
@@ -363,6 +368,21 @@ mod tests {
         run(wt, &["checkout", "-qb", "other"]);
         assert!(f.capture().is_err());
         run(wt, &["checkout", "--detach"]);
+        assert!(f.capture().is_err());
+    }
+
+    #[test]
+    fn duplicate_attached_child_cannot_borrow_the_meta_worktrees_identity() {
+        let f = Fixture::new(Some(true));
+        let child = f.source.binding.path.join("api");
+        let admin = PathBuf::from(read(&child, &["rev-parse", "--absolute-git-dir"]).trim());
+        f.capture().unwrap();
+
+        // The meta worktree has the same ticket marker and branch name.
+        // Losing just the child's gitfile must not hide its unfinished merge.
+        fs::write(admin.join("MERGE_HEAD"), "").unwrap();
+        fs::remove_file(child.join(".git")).unwrap();
+        assert_eq!(marker_ticket(&child), None);
         assert!(f.capture().is_err());
     }
 

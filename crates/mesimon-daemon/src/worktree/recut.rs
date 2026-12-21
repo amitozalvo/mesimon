@@ -54,7 +54,7 @@ impl Leg {
     }
 
     pub(super) fn git_in_progress(&self) -> Result<bool> {
-        let dir = git_read(&self.path, &["rev-parse", "--absolute-git-dir"])?;
+        let dir = git_read(&self.path, &["--git-dir=.git", "rev-parse", "--absolute-git-dir"])?;
         let dir = Path::new(dir.trim());
         Ok([
             "MERGE_HEAD",

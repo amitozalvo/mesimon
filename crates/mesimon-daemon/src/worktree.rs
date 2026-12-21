@@ -988,7 +988,9 @@ pub fn provision_workspace(
 /// The ticket ULID a worktree's ownership marker names, if the marker exists
 /// and parses. First line of `$(git rev-parse --git-path mesimon-ticket)`.
 pub fn marker_ticket(dir: &Path) -> Option<ulid::Ulid> {
-    let marker = git_read(dir, &["rev-parse", "--git-path", "mesimon-ticket"]).ok()?;
+    // A child missing its gitfile must never inherit the meta worktree's marker.
+    let marker =
+        git_read(dir, &["--git-dir=.git", "rev-parse", "--git-path", "mesimon-ticket"]).ok()?;
     let p = PathBuf::from(marker.trim());
     let p = if p.is_absolute() { p } else { dir.join(p) };
     let body = std::fs::read_to_string(p).ok()?;
