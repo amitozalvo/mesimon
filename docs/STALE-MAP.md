@@ -68301,3 +68301,21 @@ that for a crown-reviewed plan. Archive and delete guard the press itself with
 the two-press chord, so this applies the same guard and nothing new. The phone
 has no session kill or dismiss op, so it has no equivalent one-tap loss. Hands
 keep T-1962's `X`.
+
+### The dismissal is a chord on the shared path, `Chord::Dismiss` (T-2015 review)
+
+Carbon's HOLD found that the first build's arm was a side field beside
+`adopt_armed`. A click on another row, ticket or screen did not clear it,
+and neither did a daemon snapshot, Alt+x or the keys `handle_key` returns
+early on. Esc cancelled it and also left the page. Each could leave the arm
+live so that one later `x` dismissed. After T-2016's shared chord path
+(`app/chord.rs`) landed, the dismissal became `Chord::Dismiss { ticket,
+session, since }` on `Scope::DismissChord` (`Verb::DismissSession`, footer
+`x dismiss agent`). It has no disarm logic of its own. The raw press goes
+through `chord_key` and the mouse through `chord_mouse`. `set_screen`,
+`check_chord_snapshot` and `check_chord_target` retire it like every other
+chord. What is specific to a dismissal is the target. `present` holds while
+the session is exited, not dismissed, and has the same `state_changed_at`;
+gone, resumed or exited again since means disarmed. `selected` holds while
+the ticket's page has that session selected. As in the archive chord, Enter
+after a slip cancels and the next Enter resumes.

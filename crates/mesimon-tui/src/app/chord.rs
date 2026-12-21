@@ -9,10 +9,23 @@ use ulid::Ulid;
 pub(super) enum Chord {
     DeleteTicket(Ulid),
     DeleteColumn(String),
-    DeleteNote { ticket: Ulid, id: Ulid, rev: u64, archived: bool, name: String },
+    DeleteNote {
+        ticket: Ulid,
+        id: Ulid,
+        rev: u64,
+        archived: bool,
+        name: String,
+    },
     Duplicate(Ulid),
     Archive(Ulid),
     Snooze(Ulid, Preset),
+    /// `x` on an exited agent's rail row (T-2015): the session, on its
+    /// ticket's page, as it was when the first `x` named it.
+    Dismiss {
+        ticket: Ulid,
+        session: uuid::Uuid,
+        since: Option<u64>,
+    },
 }
 
 impl Chord {
@@ -24,6 +37,7 @@ impl Chord {
             Self::Duplicate(_) => Scope::DuplicateChord,
             Self::Archive(_) => Scope::ArchiveChord,
             Self::Snooze(..) => Scope::SnoozeChord,
+            Self::Dismiss { .. } => Scope::DismissChord,
         }
     }
 
@@ -34,6 +48,7 @@ impl Chord {
             Self::Duplicate(_) => "duplicate cancelled",
             Self::Archive(_) => "archive cancelled",
             Self::Snooze(..) => "snooze cancelled",
+            Self::Dismiss { .. } => "dismiss cancelled",
         }
     }
 
@@ -45,6 +60,12 @@ impl Chord {
                 })
             }
             Self::DeleteColumn(name) => board.column(name).is_some(),
+            // Gone, resumed, dismissed elsewhere or exited again since: not
+            // the agent the first `x` named.
+            Self::Dismiss { session, since, .. } => board.session(*session).is_some_and(|s| {
+                matches!(s.state, SessionState::Exited { reason } if reason != mesimon_core::board::ExitReason::Dismissed)
+                    && s.state_changed_at == *since
+            }),
             Self::DeleteTicket(id)
             | Self::Duplicate(id)
             | Self::Archive(id)
@@ -56,6 +77,9 @@ impl Chord {
         match self {
             Self::DeleteNote { ticket, id, .. } => {
                 app.ticket_page() == Some(*ticket) && app.selected_note() == Some(*id)
+            }
+            Self::Dismiss { ticket, session, .. } => {
+                app.ticket_page() == Some(*ticket) && app.selected_session() == Some(*session)
             }
             Self::DeleteColumn(name) => {
                 app.screen == Screen::Board

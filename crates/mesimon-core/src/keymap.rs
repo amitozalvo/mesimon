@@ -143,6 +143,10 @@ pub enum Scope {
     /// does NOT come through here — undoing a mistake must never be harder
     /// than making it.
     ArchiveChord,
+    /// After `x` on an exited agent's rail row (T-2015). A dismissed agent
+    /// no longer resumes, so like archive and delete it takes a deliberate
+    /// second press: `x` again dismisses, any other key keeps the row.
+    DismissChord,
     /// After `z` on the board (T-74): a chord tail you
     /// STAY in while `z` walks the preset ring — `1h`, `4h`, `tomorrow
     /// 9:00`, `next Monday 9:00` — until Enter snoozes or Esc (or any stray
@@ -328,7 +332,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 47] = [
+    pub const ALL: [Scope; 48] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -376,6 +380,7 @@ impl Scope {
         Scope::AnswerNote,
         Scope::Change,
         Scope::Cost,
+        Scope::DismissChord,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -418,6 +423,7 @@ impl Scope {
             | Scope::DuplicateChord
             | Scope::DeleteChord
             | Scope::ArchiveChord
+            | Scope::DismissChord
             | Scope::SnoozeChord
             | Scope::TagChord
             | Scope::Input
@@ -446,6 +452,7 @@ impl Scope {
             Scope::DuplicateChord => "DUPLICATE",
             Scope::DeleteChord => "DELETE",
             Scope::ArchiveChord => "ARCHIVE",
+            Scope::DismissChord => "DISMISS",
             Scope::SnoozeChord => "SNOOZE",
             Scope::MergeChord => "MERGE",
             Scope::TagChord => "TAG",
@@ -546,6 +553,9 @@ pub enum Verb {
     /// `y y` — copy the selected board card.
     DuplicatePrefix,
     Duplicate,
+    /// `x x` on an exited agent's rail row (T-2015): the second `x`, in
+    /// the dismiss chord, dismisses it. The first is `Sleep`'s.
+    DismissSession,
     /// `d` arms deletion. Only the board offers `D` to discard a branch.
     DeletePrefix,
     Delete,
@@ -1662,10 +1672,6 @@ pub struct Ctx {
     pub ticket_rail_rows: usize,
     pub sel_sleeping: bool,
     pub sel_dead: bool,
-    /// The first `x` on the selected corpse armed its dismissal (T-2015):
-    /// the next `x` dismisses, any other key keeps the row. A dismissed
-    /// corpse no longer resumes, so one slip must not cost a conversation.
-    pub dismiss_armed: bool,
     /// The selected rail session is a live shell (T-366): `x` closes it
     /// rather than parking it, and says so.
     pub sel_shell: bool,
@@ -4048,9 +4054,7 @@ static TICKET: &[Binding] = &[
         // the same row already reads "wake" and `c` under the rail "wake
         // claude", so a third spelling of one act was noise in the trailer.
         hint: |c| {
-            if c.sel_dead && c.dismiss_armed {
-                "again dismisses"
-            } else if c.sel_dead {
+            if c.sel_dead {
                 "dismiss"
             } else if c.sel_sleeping {
                 ""
@@ -4753,6 +4757,20 @@ static DELETE: &[Binding] = &[
         prio: 20,
     },
 ];
+
+/// The dismiss chord's tail (T-2015). Nothing else is bound: any other key
+/// keeps the exited agent, so the only way to dismiss it is to mean it twice.
+static DISMISS: &[Binding] = &[Binding {
+    keys: &[Key::Char('x')],
+    verb: Verb::DismissSession,
+    show: "x",
+    hint: |_| "dismiss agent",
+    avail: always,
+    class: Class::Plain,
+    group: Group::Sessions,
+    mutates: true,
+    prio: 10,
+}];
 
 /// The `a` chord tail, reached only when `a` would archive. Like the delete
 /// chord, nothing else is bound here: any other key cancels.
@@ -10338,6 +10356,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::DuplicateChord => DUPLICATE,
         Scope::DeleteChord => DELETE,
         Scope::ArchiveChord => ARCHIVE,
+        Scope::DismissChord => DISMISS,
         Scope::SnoozeChord => SNOOZE,
         Scope::MergeChord => MERGE_CHORD,
         Scope::TagChord => TAG,
@@ -10929,6 +10948,7 @@ mod tests {
                 Scope::AnswerNote => 44,
                 Scope::Change => 45,
                 Scope::Cost => 46,
+                Scope::DismissChord => 47,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -13912,6 +13932,7 @@ mod tests {
                     | Scope::DuplicateChord
                     | Scope::DeleteChord
                     | Scope::ArchiveChord
+                    | Scope::DismissChord
                     | Scope::SnoozeChord
                     | Scope::MergeChord
                     | Scope::TagChord
