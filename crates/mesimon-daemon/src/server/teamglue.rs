@@ -3855,6 +3855,7 @@ impl Daemon {
             store::save_ticket(&self.paths, &updated)?;
             store::delete_note(&self.paths, &key, note)?;
             *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
+            self.subtasks.remove((ticket, note));
             self.team.note_revs.remove(&note);
             self.team_retire_note_attachments(note, |_| true);
             self.broadcast();
@@ -3916,6 +3917,7 @@ impl Daemon {
             }
             anyhow::bail!(e);
         }
+        self.subtasks.saved(&updated, note, &text);
         *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
         if unnamed {
             self.team.note_revs.remove(&note);
@@ -4317,6 +4319,9 @@ impl Daemon {
                     }
                     // Saved whatever the file said: the landed directory's
                     // file is the one a restart reads.
+                    if let Some(t) = &landed_ticket {
+                        self.subtasks.load(t);
+                    }
                     if let Some(t) = landed_ticket.filter(|_| tainted) {
                         if let Err(e) = store::save_ticket(&self.paths, &t) {
                             self.team.error = Some(format!("keeping a ticket owner-only: {e:#}"));
@@ -4446,6 +4451,7 @@ impl Daemon {
         for (from, t) in moved.iter().map(|i| &renamed[*i]) {
             if let Some(live) = self.board.ticket_mut(t.id) {
                 live.short_key = t.short_key.clone();
+                self.subtasks.load(live);
             }
             self.feed.board_detail(
                 "mesimon",

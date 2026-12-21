@@ -257,6 +257,7 @@ impl Daemon {
             };
         }
         let id = ticket.id;
+        self.subtasks.load(&ticket);
         self.board.tickets.push(ticket);
         self.broadcast();
         Response::Created { id }

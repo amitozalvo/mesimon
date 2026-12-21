@@ -68862,3 +68862,23 @@ Tests: `server/helper_tests/{authority,starts}.rs`, the phone's in
 `mesophon/t1527_remote_awake_tests/helpers.rs`, `tools/helper_e2e.rs` (Claude on
 both roads, Codex, agy), and rig case HL1. README and PROMISES come with Slice 5.
 Full workspace suite is owed after merge.
+## Story checklists, slice 1 (T-2017, 2026-12-21)
+
+The core resolver and daemon gates are behind `Subtasks::CURRENT`, off until
+activation. A whole Summary item can name a local ticket, including a shared
+board's provisional key after promotion. Added words leave a manual box.
+Resolution stops at the child. A missing or self key is open.
+
+The person chose a merge-gated column or a real archive. If no column has
+`requires_merge`, the last in board order counts. A snooze adds no tick.
+Column alone missed the four walks, review and proposal archived from
+REVIEW on T-1085 and 1,506 archives in a removed column. An archive can also
+mean dropped work, so the resolver carries the archive flag for the label.
+
+A child can reopen without a parent note edit. The archive offer therefore
+caches manual counts and source keys, resolving the latter anew. The gates
+still read disk. The reverse index for later phone refreshes is independent.
+A worker reads startup notes and parses saved bodies, and the writer accepts
+results only for the current request and revision. Undo can restore the same
+revision. Tests cover late results, shared children, alias promotion, gates,
+archive and snooze, fallback ordering, cycles and the off switch.

@@ -167,6 +167,7 @@ mod shells;
 mod start_guard;
 mod steer;
 mod structure;
+mod subtasks;
 mod teamglue;
 mod tiers;
 #[cfg(test)]
@@ -651,6 +652,7 @@ enum Msg {
     TerminalClosed(ulid::Ulid, Result<(), String>, Duration),
     StatusWritten(String, bool),
     SessionsSaved(Result<(), String>),
+    SubtasksIndexed(Vec<subtasks::Indexed>),
     Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>),
     Duplicate(Box<dyn FnOnce(&mut Daemon) + Send>),
     /// A reply carrying the crown's rules reached its connection (T-930).
@@ -1037,11 +1039,9 @@ pub struct Daemon {
     /// broadcast, so a move, a sleep, a ticked box or a column's offers
     /// reach the header within the second, not the minute.
     archive_due: bool,
-    /// Each ticket's unticked summary boxes as the archive offer last read
-    /// them (T-840): the offer is priced within a second of every
-    /// broadcast, and read every note of every ticket a `requires_ticked`
-    /// column held each time.
-    open_box_counts: NoteFacts<usize>,
+    /// Cache manual marks and references, never another ticket's state.
+    open_box_counts: NoteFacts<Arc<subtasks::Boxes>>,
+    subtasks: subtasks::Index,
     /// Each ticket's pull requests named under its notes' `Summary`
     /// headings (T-859): the forge's query asks every minute.
     summary_prs: NoteFacts<std::sync::Arc<[String]>>,
@@ -2236,6 +2236,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TerminalClosed(..) => "terminal closed".into(),
             Msg::StatusWritten(..) => "status written".into(),
             Msg::SessionsSaved(_) => "sessions saved".into(),
+            Msg::SubtasksIndexed(_) => "summary references".into(),
             Msg::Tick => "tick".into(),
             Msg::HostRestartReady(_) => "restart prepared".into(),
             Msg::ModHook(f) => format!("mod frame {}", f.event).into(),
@@ -2314,6 +2315,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::TerminalOpened(result, timings) => d.terminal_opened(result, timings),
             Msg::TerminalClosed(ticket, result, took) => d.terminal_closed(ticket, result, took),
             Msg::SessionsSaved(result) => d.sessions_saved(result),
+            Msg::SubtasksIndexed(batch) => d.subtasks.apply(batch),
             Msg::StatusWritten(line, ok) => d.status_written(line, ok),
             Msg::Control(generation, event, ack) => {
                 d.on_control(generation, event);
@@ -2721,6 +2723,12 @@ impl Daemon {
         let session_saves =
             session_saves::Saves::start(paths.clone(), sessions_written, tx.clone());
         Daemon {
+            subtasks: subtasks::Index::start(
+                mesimon_core::summary::Subtasks::CURRENT,
+                &paths,
+                &board,
+                &tx,
+            ),
             paths,
             board,
             backend,
@@ -16335,7 +16343,7 @@ impl Daemon {
         // the card's open box says work is left, so the column refuses it.
         if self.board.column(dest).is_some_and(|c| c.settings.requires_ticked) {
             if let Some(message) =
-                open_boxes_refusal(self.open_boxes(id), &format!("before {dest}"))
+                open_boxes_refusal(self.summary_gate(id), &format!("before {dest}"))
             {
                 return Some(message);
             }
@@ -18088,6 +18096,7 @@ impl Daemon {
                 if self.board.ticket(receipt.id).is_none() {
                     match store::imports::materialized(&self.paths, &receipt) {
                         Ok(Some(ticket)) if ticket.import_origin.as_ref() == Some(&origin) => {
+                            self.subtasks.load(&ticket);
                             self.board.tickets.push(ticket);
                             self.broadcast();
                         }
@@ -18278,6 +18287,9 @@ impl Daemon {
             return Err(format!("ticket save failed: {error:#}; cleanup: {cleanup:?}"));
         }
         let id = ticket.id;
+        if let Some((text, _)) = &note {
+            self.subtasks.queue(&ticket, &ticket.notes[0], Some(text));
+        }
         self.board.tickets.push(ticket);
         self.persist_and_notify();
         Ok(id)
@@ -18318,6 +18330,10 @@ impl Daemon {
         // (ruling A); the delete takes the terminal's one undo slot.
         self.archive_undo = None;
         let ticket = self.board.tickets.remove(pos);
+        for n in &ticket.notes {
+            self.subtasks.remove((ticket.id, n.id));
+        }
+        self.open_box_counts.forget(id);
         self.moves.forget(id);
         self.train.forget(id);
         self.persist_train();
@@ -20683,6 +20699,7 @@ impl Daemon {
                 if let Err(e) = store::delete_note(&self.paths, &key, id) {
                     self.journal.line(&format!("a deleted note's body is still on disk: {e:#}"));
                 }
+                self.subtasks.remove((ticket, id));
                 Response::NoteWritten { note: None }
             }
             (existing, false) => {
@@ -20776,6 +20793,7 @@ impl Daemon {
                     };
                     return Response::Err { message };
                 }
+                self.subtasks.saved(&staged, id, &text);
                 if let Some(t) = self.board.ticket_mut(ticket) {
                     *t = staged;
                 }
@@ -23501,6 +23519,9 @@ impl Daemon {
         let carried: Vec<ulid::Ulid> = g.notes.iter().map(|(nid, _)| *nid).collect();
         g.ticket.notes.retain(|n| carried.contains(&n.id));
         let _ = store::save_ticket(&self.paths, &g.ticket);
+        for (id, body) in &g.notes {
+            self.subtasks.saved(&g.ticket, *id, body);
+        }
         self.board.tickets.push(g.ticket);
         for session in g.sessions {
             if !self.board.sessions.iter().any(|existing| existing.id == session.id) {
@@ -23534,7 +23555,7 @@ impl Daemon {
         let column = self.board.ticket(id).map(|t| t.column.clone()).unwrap_or_default();
         if self.board.column(&column).is_some_and(|c| c.settings.requires_ticked) {
             let what = format!("to archive from {column}");
-            if let Some(message) = open_boxes_refusal(self.open_boxes(id), &what) {
+            if let Some(message) = open_boxes_refusal(self.summary_gate(id), &what) {
                 return Response::Err { message };
             }
         }
@@ -23554,7 +23575,11 @@ impl Daemon {
         if !self.board.column(&t.column).is_some_and(|c| c.settings.requires_ticked) {
             return false;
         }
-        self.open_box_counts.get_or(t.id, notes_key(&t.notes), || self.count_open_boxes(t)) > 0
+        self.open_box_counts
+            .get_or(t.id, notes_key(&t.notes), || self.read_boxes(t))
+            .open(&self.board, t.id)
+            .count
+            > 0
     }
 
     /// The boxes still unticked in the ticket's `Summary` sections (T-713),
@@ -23563,21 +23588,17 @@ impl Daemon {
     /// a ticket holding one at its door and keeps it from the archive and
     /// the offer. A snooze is a return and is not asked. A note that cannot
     /// be read counts nothing.
-    /// The gates read the disk every time; the count is kept for the offer.
+    /// The gates read the disk every time and refresh the offer's sources.
     fn open_boxes(&self, id: ulid::Ulid) -> usize {
-        let Some(t) = self.board.ticket(id) else { return 0 };
-        let open = self.count_open_boxes(t);
-        self.open_box_counts.put(id, notes_key(&t.notes), open);
-        open
+        self.summary_gate(id).count
     }
 
-    fn count_open_boxes(&self, t: &Ticket) -> usize {
-        t.own_notes()
-            .filter_map(|n| store::read_note(&self.paths, &t.short_key, n.id).ok())
-            .map(|body| {
-                mesimon_core::summary::Count::of(&mesimon_core::summary::extract(&body)).open()
-            })
-            .sum()
+    fn summary_gate(&self, id: ulid::Ulid) -> subtasks::Open {
+        let Some(t) = self.board.ticket(id) else { return subtasks::Open::default() };
+        let boxes = self.read_boxes(t);
+        let open = boxes.open(&self.board, id);
+        self.open_box_counts.put(id, notes_key(&t.notes), boxes);
+        open
     }
 
     /// One ticket off the board, whichever gesture asked — `a a` or the
@@ -29337,7 +29358,7 @@ fn notes_key(notes: &[mesimon_core::board::NoteMeta]) -> u64 {
 
 /// A fact derived from a ticket's note bodies, kept under `notes_key` of
 /// its notes when read and read again only once a write moved the key:
-/// the archive offer's open-box count (T-840), the forge's `Summary`
+/// the archive offer's summary source rows (T-840, T-2017), the forge's `Summary`
 /// addresses (T-859). `write_note` forgets the ticket's besides.
 struct NoteFacts<T>(std::cell::RefCell<HashMap<ulid::Ulid, (u64, T)>>);
 
@@ -29416,8 +29437,11 @@ impl NamedPrs {
     }
 }
 
-fn open_boxes_refusal(open: usize, what: &str) -> Option<String> {
-    match open {
+fn open_boxes_refusal(open: subtasks::Open, what: &str) -> Option<String> {
+    if let Some(first) = open.first {
+        return Some(format!("sub-task {first} is still open {what}"));
+    }
+    match open.count {
         0 => None,
         1 => Some(format!("1 summary box is unticked — tick it or take it out {what}")),
         n => Some(format!("{n} summary boxes are unticked — tick them or take them out {what}")),

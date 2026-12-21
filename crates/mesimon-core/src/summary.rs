@@ -12,11 +12,68 @@
 //!
 //! `extract` reads a body and lists the rows in document order; `toggle`
 //! flips one box in the body's text and returns the body to write back.
-//! Pure: no filesystem, no board, no wire. Derived on every read and never
+//! Only sub-task resolution needs a board. Derived on every read and never
 //! persisted, for `links.rs`'s reason: the recogniser will grow, and derived
 //! data on disk drifts from its deriver. The drawing parser in
 //! `tui/src/rich.rs` reads the same boxes to paint a note; the two agree on
 //! `[ ] ` / `[x] ` at the head of a list item and share nothing else.
+
+use crate::board::{Board, Ticket};
+
+/// One switch for all readers. Keep the stored marks authoritative until
+/// the card, phone, agents and gates can change together (T-2017).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Subtasks {
+    Off,
+    On,
+}
+
+impl Subtasks {
+    pub const CURRENT: Self = Self::Off;
+
+    /// Only the entire trimmed item, never a link found in its prose.
+    pub fn key(self, row: &Row) -> Option<&str> {
+        let text = row.text.as_str();
+        (self == Self::On
+            && (crate::links::is_ticket_key(text)
+                || crate::team::parse_provisional_key(text).is_some()))
+        .then_some(text)
+    }
+}
+
+/// The result for a key-only row. The source mark has no part in it.
+#[derive(Debug)]
+pub enum Subtask<'a> {
+    Missing,
+    ThisTicket,
+    Linked { ticket: &'a Ticket, archived: bool, done: bool },
+}
+
+impl<'a> Subtask<'a> {
+    pub fn resolve(board: &'a Board, story: ulid::Ulid, key: &str) -> Self {
+        let Some(ticket) = board.ticket_by_key(key) else { return Self::Missing };
+        if ticket.id == story {
+            return Self::ThisTicket;
+        }
+        let archived = ticket.archived.as_ref().is_some_and(|a| a.until.is_none());
+        let done = archived || done_column(board, &ticket.column);
+        Self::Linked { ticket, archived, done }
+    }
+
+    pub fn done(&self) -> bool {
+        matches!(self, Self::Linked { done: true, .. })
+    }
+}
+
+/// The last column in board order is a fallback only on boards without
+/// a merge gate. A snooze keeps exactly this column result.
+pub fn done_column(board: &Board, column: &str) -> bool {
+    if board.columns.iter().any(|c| c.settings.requires_merge) {
+        board.column(column).is_some_and(|c| c.settings.requires_merge)
+    } else {
+        board.columns.iter().max_by(|a, b| a.order.cmp(&b.order)).is_some_and(|c| c.name == column)
+    }
+}
 
 /// One row of a note's summary section, in document order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -225,6 +282,76 @@ pub fn toggle(body: &str, line: usize) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subtask_requires_the_entire_summary_item() {
+        let rows = extract(concat!(
+            "## Summary\n- [ ] T-2   \n* [X] P-3hvtrs8y\n",
+            "1. [x] T-2: title\n- [ ] Approve T-2\n- [x] T-2 T-3\n",
+            "- [ ] other/T-2\n- [ ] `T-2`\n- [ ] T-2.\n- [ ] T-\n",
+            "```\n- [ ] T-4\n```\n## More\n- [ ] T-5",
+        ));
+        assert_eq!(
+            rows.iter().filter_map(|r| Subtasks::On.key(r)).collect::<Vec<_>>(),
+            ["T-2", "P-3hvtrs8y"]
+        );
+        assert!(rows.iter().all(|r| Subtasks::CURRENT.key(r).is_none()));
+    }
+
+    #[test]
+    fn subtask_last_column_fallback_follows_display_order_and_only_without_gates() {
+        let mut board = Board::with_default_columns();
+        board.reorder_column("TODO", None).unwrap();
+        assert_eq!(board.sorted_columns().last().unwrap().name, "TODO");
+        assert!(!done_column(&board, "TODO"));
+        board.column_mut("REVIEW").unwrap().settings.requires_merge = true;
+        assert!(done_column(&board, "REVIEW"));
+        assert!(done_column(&board, "DONE"));
+        board.column_mut("DONE").unwrap().settings.requires_merge = false;
+        assert!(!done_column(&board, "TODO"));
+        board.column_mut("REVIEW").unwrap().settings.requires_merge = false;
+        board.columns.sort_by_key(|c| c.name == "REVIEW");
+        assert!(done_column(&board, "TODO"));
+        assert!(!done_column(&board, "REVIEW"));
+        board.rename_column("TODO", "END").unwrap();
+        assert!(done_column(&board, "END"));
+        assert!(!done_column(&board, "TODO"));
+        board.columns.clear();
+        assert!(!done_column(&board, "END"));
+    }
+
+    #[test]
+    fn subtask_archive_finishes_even_a_removed_column_but_snooze_keeps_column_result() {
+        let mut board = Board::with_default_columns();
+        let child = ulid::Ulid::new();
+        let story = ulid::Ulid::new();
+        let key = crate::team::provisional_key_wide(child, 12);
+        board.tickets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": child, "short_key": key, "title": "a walk", "column": "GONE",
+                "order": "a", "created_at": "@0", "archived": {"at":"@1"}
+            }))
+            .unwrap(),
+        );
+        assert!(matches!(
+            Subtask::resolve(&board, story, &key),
+            Subtask::Linked { archived: true, done: true, .. }
+        ));
+        board.tickets[0].short_key = "T-3".into();
+        assert!(Subtask::resolve(&board, story, &key).done());
+        assert!(matches!(Subtask::resolve(&board, child, &key), Subtask::ThisTicket));
+        assert!(matches!(Subtask::resolve(&board, story, "T-4"), Subtask::Missing));
+        board.tickets[0].archived.as_mut().unwrap().until = Some("@100".into());
+        assert!(!Subtask::resolve(&board, story, &key).done());
+        board.tickets[0].column = "DONE".into();
+        assert!(matches!(
+            Subtask::resolve(&board, story, &key),
+            Subtask::Linked { archived: false, done: true, .. }
+        ));
+        board.tickets[0].archived = None;
+        board.tickets[0].column = "REVIEW".into();
+        assert!(!Subtask::resolve(&board, story, "T-3").done());
+    }
 
     /// T-859: a pull request's address under `Summary` is the ticket's
     /// word, on a plain line or in a box, once; elsewhere it is a mention.
