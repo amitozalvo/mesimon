@@ -34,8 +34,10 @@ command -v vhs >/dev/null || { echo "record: vhs missing; brew install vhs" >&2;
 TAPE=${1:-demo}
 # The two takes of a board that merges through pull requests: the long one
 # for a Reddit post and the README's short one, on the same stand-in forge.
+# The columns take's board merges through merge requests, on that forge
+# answering as GitLab.
 FORGE=
-case $TAPE in prs | pull-requests) FORGE=1 ;; esac
+case $TAPE in prs | pull-requests | columns) FORGE=1 ;; esac
 [ -f "$HERE/$TAPE.tape" ] || { echo "record: no tape $HERE/$TAPE.tape" >&2; exit 1; }
 
 KEY_FILE=${MESIMON_DEMO_KEY_FILE:-}
@@ -142,9 +144,15 @@ if [ -n "$FORGE" ]; then
     # A github.com remote names the forge; forge.py answers for it as `gh`,
     # first on PATH for the daemon and, through the sandbox's login shell,
     # for every agent pane. Nothing is fetched (the fetch setting is off).
-    git -C "$REPO" remote add origin https://github.com/demo/shortlink.git
+    # The columns take's remote is gitlab.com's, and forge.py is its `glab`.
     mkdir -p "$SANDBOX/bin" "$SANDBOX/forge"
-    ln -s "$HERE/forge.py" "$SANDBOX/bin/gh"
+    if [ "$TAPE" = columns ]; then
+        git -C "$REPO" remote add origin https://gitlab.com/demo/shortlink.git
+        ln -s "$HERE/forge.py" "$SANDBOX/bin/glab"
+    else
+        git -C "$REPO" remote add origin https://github.com/demo/shortlink.git
+        ln -s "$HERE/forge.py" "$SANDBOX/bin/gh"
+    fi
     export PATH=$SANDBOX/bin:$PATH
     export MSMN_FORGE=$SANDBOX/forge
     # The forge is read every 2 s, not every minute, and 1.5 s while a

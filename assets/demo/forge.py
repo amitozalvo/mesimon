@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""A stand-in for `gh`, for the pull-request clip (prs.tape) only.
+"""A stand-in for `gh`, for the pull-request clips (prs.tape,
+pull-requests.tape), and for `glab`, for the columns clip (columns.tape).
 
 record.sh puts this on the daemon's PATH as `gh`, so the board reads a
 "forge" that exists only in one JSON file, and nothing of the network or of
@@ -20,6 +21,14 @@ merge. seed.py writes the first state (`gh __seed`), where each PR stands
 `ago` seconds after its push; those clocks hold still until the take opens
 (the DEMO_GO file kitty-term.py makes), then run, so the board the
 recording opens on is the one the seed described.
+
+Named `glab`, it is a GitLab project instead: the same file and clocks,
+answered as the daemon asks GitLab (`api` reads of the account, the merge
+requests, one of them, its commits, a commit's pipelines and an
+environment's deployments). A merge request's `deploy_ruled` names the
+seconds a merge takes to reach an environment once the board has a column
+waiting for it (`arrives_env` in the board's column file): the columns
+clip's person adds that column in the take, and the deployment follows it.
 """
 
 import fcntl
@@ -34,6 +43,9 @@ STATE = os.path.join(DIR, "state.json")
 GO = os.environ.get("DEMO_GO", "")
 OWNER = "demo/shortlink"
 HOST = "https://github.com"
+# Run as `glab`, the forge is GitLab's.
+GITLAB = os.path.basename(sys.argv[0]) == "glab"
+LAB = "https://gitlab.com"
 # The environments a merge reaches, in the pipeline's order.
 ENVS = ["staging", "production"]
 
@@ -94,13 +106,30 @@ class State:
         for at, pr in sorted(due, key=lambda d: d[0]):
             base = git(self.repo, "rev-parse", "refs/remotes/origin/main")
             tree = git(self.repo, "rev-parse", f"{pr['tip']}^{{tree}}")
+            words = (f"Merge branch '{pr['branch']}' into 'main'" if GITLAB else
+                     f"Merge pull request #{pr['number']} from {OWNER.split('/')[0]}/"
+                     f"{pr['branch']}")
             sha = git(self.repo, "commit-tree", tree, "-p", base, "-p", pr["tip"], "-m",
-                      f"Merge pull request #{pr['number']} from {OWNER.split('/')[0]}/"
-                      f"{pr['branch']}\n\n{pr['title']}")
+                      f"{words}\n\n{pr['title']}")
             git(self.repo, "update-ref", "refs/remotes/origin/main", sha)
             pr["merged"] = at
             pr["merge"] = sha
             self.dirty = True
+
+    def ruled(self, now):
+        """Note when the board's column file first names each environment
+        (`arrives_env = "production"`): a `deploy_ruled` deployment counts
+        from then."""
+        seen = self.data.setdefault("ruled", {})
+        try:
+            with open(os.path.join(self.repo, ".mesimon/board/columns.toml")) as f:
+                columns = f.read()
+        except OSError:
+            return
+        for env in ENVS:
+            if env not in seen and f'arrives_env = "{env}"' in columns:
+                seen[env] = now
+                self.dirty = True
 
 
 def pushed(pr, now):
@@ -151,16 +180,30 @@ def pr_json(pr, now):
     }
 
 
+def reaches(st, pr, env):
+    """When the PR's merge reaches `env`: its `deploy` seconds after the
+    merge, or its `deploy_ruled` seconds after the board got a column
+    waiting for that environment. None where it does not, or not yet."""
+    if not pr.get("merged"):
+        return None
+    wait = (pr.get("deploy_ruled") or {}).get(env)
+    if wait is not None:
+        ruled = st.data.get("ruled", {}).get(env)
+        return None if ruled is None else ruled + wait
+    wait = (pr.get("deploy") or {}).get(env)
+    return None if wait is None else pr["merged"] + wait
+
+
 def deployments(st, env, now):
-    """The environment's deployments, newest first, as GitHub lists them:
-    the board takes the newest and reads every merge it carries."""
+    """The environment's deployments, newest first, as the forge lists
+    them: the board takes the newest and reads every merge it carries."""
     out = []
     for pr in st.prs:
-        at = pr.get("merged")
-        wait = (pr.get("deploy") or {}).get(env)
-        if at and wait is not None and now >= at + wait:
+        at = reaches(st, pr, env) if env in ENVS else None
+        if at is not None and now >= at:
             out.append({"id": pr["number"] * 10 + ENVS.index(env), "environment": env,
-                        "sha": pr["merge"], "created_at": iso(at + wait), "_at": at + wait})
+                        "sha": pr["merge"], "status": "success", "created_at": iso(at),
+                        "finished_at": iso(at), "_at": at})
     out.sort(key=lambda d: (-d["_at"], -d["id"]))
     for d in out:
         del d["_at"]
@@ -168,13 +211,66 @@ def deployments(st, env, now):
 
 
 def deployed_at(st, dep_id):
-    """When the deployment `dep_id` names succeeded: its PR's merge plus
-    its environment's wait."""
+    """When the deployment `dep_id` names succeeded."""
     number, env = divmod(dep_id, 10)
     pr = next((p for p in st.prs if p["number"] == number), None)
-    if pr and pr.get("merged"):
-        return pr["merged"] + pr["deploy"][ENVS[env]]
-    return 0
+    return (reaches(st, pr, ENVS[env]) if pr else None) or 0
+
+
+def mr_json(pr, now):
+    """One merge request, as GitLab's list and its single read spell it."""
+    merged = pr.get("merged")
+    done = now >= pushed(pr, now) + pr["run_s"]
+    return {
+        "iid": pr["number"],
+        "title": pr["title"],
+        "web_url": f"{LAB}/{OWNER}/-/merge_requests/{pr['number']}",
+        "references": {"full": f"{OWNER}!{pr['number']}"},
+        "state": "merged" if merged else "opened",
+        "draft": False,
+        "source_branch": pr["branch"],
+        "target_branch": "main",
+        "sha": pr["tip"],
+        "merge_commit_sha": pr["merge"] if merged else None,
+        "merged_at": iso(merged) if merged else None,
+        "has_conflicts": False,
+        "detailed_merge_status": ("mergeable" if pr.get("review") == "APPROVED"
+                                  else "not_approved"),
+        "updated_at": iso(max(pushed(pr, now), merged or 0)),
+        "head_pipeline": {"id": pr["number"] * 100, "sha": pr["tip"],
+                          "status": "success" if done else "running"},
+    }
+
+
+def gitlab(st, path, now):
+    """`glab api <path>`: what the daemon reads of a GitLab project."""
+    def number(after):
+        return int(path.split(after)[1].split("/")[0].split("?")[0])
+
+    def mr(n):
+        return next((p for p in st.prs if p["number"] == n), None)
+
+    if path == "user":
+        return {"username": OWNER.split("/")[0]}
+    if "/merge_requests?" in path:
+        return [mr_json(p, now) for p in st.prs]
+    if "/merge_requests/" in path and "/commits" in path:
+        pr = mr(number("/merge_requests/"))
+        return [{"id": pr["tip"]}] if pr else []
+    if "/merge_requests/" in path:
+        pr = mr(number("/merge_requests/"))
+        return mr_json(pr, now) if pr else None
+    if "/pipelines/" in path and "/jobs" in path:
+        return [{"name": job, "status": "success"} for job in ("tests", "lint")]
+    if "/pipelines?" in path:
+        # A head's own pipeline, or a merge commit's on main: both passed.
+        sha = path.split("sha=")[1].split("&")[0]
+        on = "main" if any(p.get("merge") == sha for p in st.prs) else None
+        return [{"id": int(sha[:6], 16), "sha": sha, "status": "success", "source": "push",
+                 **({"ref": on} if on else {})}]
+    if "/deployments?" in path:
+        return deployments(st, path.split("environment=")[1].split("&")[0], now)
+    return {}
 
 
 def create(st, args, now):
@@ -226,8 +322,15 @@ def main(argv):
         return 0
     with State() as st:
         st.settle(now)
+        st.ruled(now)
         if argv[:1] == ["__seed"]:
             seed(st, now)
+        elif GITLAB and argv[:1] == ["api"]:
+            answer = gitlab(st, argv[-1], now)
+            if answer is None:
+                print("glab: 404 Not Found", file=sys.stderr)
+                return 1
+            print(json.dumps(answer))
         elif argv[:1] == ["__push"]:
             push(st, now)
         elif argv[:2] == ["pr", "create"]:
@@ -262,7 +365,7 @@ def main(argv):
             else:
                 print("{}")
         else:
-            print(f"stand-in gh: {' '.join(argv)}", file=sys.stderr)
+            print(f"stand-in {'glab' if GITLAB else 'gh'}: {' '.join(argv)}", file=sys.stderr)
             return 1
     return 0
 

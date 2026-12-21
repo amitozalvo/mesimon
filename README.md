@@ -85,11 +85,12 @@ computer.
 ## Columns and rules you set
 
 Add, rename and reorder columns from their headings. `enter` on a heading opens the column's
-settings: where a card goes when its agent starts, ends a turn or is merged, what a card needs
-before it may enter, how far auto merge goes, and what agents started there may do. Tags are
-yours too, and a new board can copy another board's setup.
+settings: where a card goes when its agent starts, ends a turn or is merged, what brings a card
+in on its own (a pull request opened, merged or deployed), what a card needs before it may
+enter, how far auto merge goes, and what agents started there may do. Tags are yours too, and a
+new board can copy another board's setup.
 
-![A QA column is added from a heading, and its settings open. In IN PROGRESS's settings, "Turn end or plan" is changed from REVIEW to QA. The working agent ends its turn and its card moves to QA](assets/demo/columns.gif)
+![A board whose last column is REVIEW. A PRODUCTION column is added from REVIEW's heading, and its settings open. "Moves in when" is set to deployed to production. A card in REVIEW then moves to PRODUCTION and reads "in production"](assets/demo/columns.gif)
 
 ## A tier for each ticket
 

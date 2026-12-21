@@ -68062,3 +68062,14 @@ board by hand.
   by its own rule (`web/mesophon/detail.js`, one thin line), and the phone's header
   already draws the medium one. No board, search, Settings or pull-request screen draws a
   shin.
+- **`columns.gif` adds PRODUCTION to a merge-request board (2026-12-21).** The person's story:
+  "PRODUCTION column, deployed to prod. after review. will be an MR board but no need to show
+  the MR processes, just the column creation and a ticket moving there right after". The
+  board ends at REVIEW with a merged card in it; `O` adds PRODUCTION, "Moves in when" is
+  stepped to "deployed to" and `production` typed, and the card arrives. `forge.py` answers
+  as `glab` for it (a gitlab.com remote), and deploys one second after the board's column
+  file first names the environment (`deploy_ruled`): an arrival is an edge of a forge pass,
+  so a deployment the forge reported before the column existed would move nothing. The
+  cards' marks are GitLab's (`!40`); the header's "pull requests" and the dialog's "PR
+  merged on forge" are the board's own words on any forge. Gone: the QA column, the "Turn
+  end or plan" rule and `stub-claude.py`'s `ruled` flow.

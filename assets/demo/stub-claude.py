@@ -1106,32 +1106,6 @@ def busy(first):
                 asked = None
 
 
-def ruled(first):
-    """The columns clip's agent: at work while the person gives the board a
-    column and sets where a finished turn goes, and done a moment after that
-    rule names another column than REVIEW. It asks the board for the rule
-    between steps, as it would read its ticket; nothing is typed to it."""
-    submitted(first)
-    words, steps = WORK[LIMITER]
-    text(words)
-    board = Board()
-    rule = lambda: (board.call("get_ticket").get("automove") or {}).get("on_done")
-    set_ = lambda: rule() not in (None, "REVIEW")
-    n = 0
-    while not set_():
-        tool(*steps[n % len(steps)], until=set_)
-        n += 1
-    board.close()
-    PANE.wait(1.2)
-    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "commit", "-qm", "Rate limit /shorten per client IP",
-                    "--allow-empty"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    text("Done: a token bucket per client IP, 20 a minute, 429 past that. Committed on "
-         "this ticket's branch.", last=True)
-    hook("Stop", stop_hook_active=False)
-
-
 STATS = '''"""`shortlink stats`: click counts per link, as a table or as JSON."""
 
 import json
@@ -1200,9 +1174,10 @@ def main():
                  RELEASE: release, HEALTH: health, CHANGES: changes, NEEDS: needs}
         flow = next((f for title, f in flows.items() if first.startswith(title)), None)
         # "Rate limiting" is the busy agent of the other clips; it opens a
-        # pull request only where there is a forge to open it on.
-        if flow is limiter and not os.environ.get("MSMN_FORGE"):
-            flow = ruled if TAPE == "columns" else None
+        # pull request only where there is a forge to open it on, and not
+        # in the columns clip, which shows a column and no pull request.
+        if flow is limiter and (TAPE == "columns" or not os.environ.get("MSMN_FORGE")):
+            flow = None
         # With no crown to hear it, "Release notes" asks the person.
         if flow is changes and TAPE == "hands-on":
             flow = ordered

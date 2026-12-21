@@ -199,8 +199,32 @@ PR_URL = "https://github.com/demo/shortlink/pull/{}"
 PRS_SHORT = {"Admin login": dict(run_s=5, merge_after=3,
                                  deploy={"staging": 2, "production": 7}),
              "Export as CSV": dict(deploy={"staging": 2, "production": 120})}
-# The takes on that board, and on the stand-in forge.
-FORGE = {"prs", "pull-requests"}
+# columns.tape: a board that merges through merge requests, on a GitLab
+# project that is forge.py again (a stand-in `glab`), whose columns end at
+# REVIEW. "Admin login" was merged before the take and waits there; "Bulk
+# import" is open and waits for its review. The take adds PRODUCTION and
+# sets it to take a card deployed to production, and the forge then deploys
+# Admin login's merge: `deploy_ruled` is the seconds after the board's
+# column file first names the environment.
+MR_BOARD = [
+    ("TODO", "Webhook on click", "FEATURE", "POST to a URL on every click."),
+    ("TODO", "Clicks per day", "FEATURE", "A per-day breakdown in stats."),
+    ("TODO", "Document config", None,
+     "Every key in shortlink.toml, its default, and an example."),
+    ("IN PROGRESS", BUSY, "FEATURE",
+     "At most 20 new links a minute per client IP; answer 429 past that."),
+    ("REVIEW", "Bulk import", "FEATURE", "Shorten every URL in a text file."),
+    ("REVIEW", "Admin login", "FEATURE", "Protect /admin with a password."),
+]
+MRS = {
+    "Admin login": dict(number=40, ago=600, run_s=5, review="APPROVED", merge_after=1,
+                        deploy={}, deploy_ruled={"production": 1}),
+    "Bulk import": dict(number=39, ago=60, run_s=5, review="REVIEW_REQUIRED",
+                        merge_after=None, deploy={}),
+}
+MR_URL = "https://gitlab.com/demo/shortlink/-/merge_requests/{}"
+# The takes on a board that merges on a forge, the stand-in one.
+FORGE = {"prs", "pull-requests", "columns"}
 
 # crown-page.tape: the crown's own ticket page. The crown ("Release 1.0")
 # is crowned and started before the take: its first turn starts a worker on
@@ -293,11 +317,11 @@ TIERS = [
 ]
 
 # agent.tape steps into BUSY's agent, so it needs no board of its own; nor
-# do columns.tape, which gives that board a column, and tiers.tape.
+# does tiers.tape.
 BOARDS = {"demo": TICKETS, "agent": TICKETS, "search": SEARCH,
           "crown": CROWN_BOARD, "ticket-page": PAGE_BOARD, "reddit": REDDIT_BOARD,
           "prs": PRS_BOARD, "pull-requests": PULL_BOARD, "crown-page": CROWN_PAGE_BOARD, "needs-you": NEEDS_BOARD,
-          "cost": COST_BOARD, "columns": TICKETS, "tiers": TICKETS,
+          "cost": COST_BOARD, "columns": MR_BOARD, "tiers": TICKETS,
           "hands-on": HANDS_BOARD}
 # The tickets whose agents are already at work, where it is not BUSY alone:
 # none on the crown and hands-on takes' boards, whose agents the take starts.
@@ -372,11 +396,14 @@ def board(repo, tape="demo", start=True):
     # through it, with its answers for one person on one repository, or for
     # a team that merges through pull requests.
     prs = tape in FORGE
-    w.ask({"cmd": "apply_setup", "template": "kanban", "noun": "PR",
+    # The columns take's forge is GitLab, whose word is a merge request.
+    on_forge, url = (MRS, MR_URL) if tape == "columns" else (PRS, PR_URL)
+    w.ask({"cmd": "apply_setup", "template": "kanban",
+           "noun": "MR" if tape == "columns" else "PR",
            "merge_into": "pull_requests" if prs else "main",
            "workspace": "worktree", "agent_tools": "full"})
     if prs:
-        columns(w, open_todo=tape == "pull-requests")
+        columns(w, open_todo=tape != "prs", environments=tape != "columns")
     if any(column == CROWNS for column, *_ in tickets):
         w.ask({"cmd": "add_column", "name": CROWNS, "after": "TODO"})
         w.ask({"cmd": "set_column_settings", "name": CROWNS,
@@ -411,13 +438,14 @@ def board(repo, tape="demo", start=True):
                "text": description})
         if tag:
             w.ask({"cmd": "set_tag", "id": made["id"], "group": 1, "name": tag})
-        if title in PRS and prs:
+        if title in on_forge and prs:
             # The PR the card already carries, named as an agent names one
             # it opened: under a Summary heading in a note.
             w.ask({"cmd": "write_note", "ticket": made["id"], "note": None,
-                   "text": f"## Summary\n{PR_URL.format(PRS[title]['number'])}\n"})
+                   "text": f"## Summary\n{url.format(on_forge[title]['number'])}\n"})
     if prs:
-        forge(repo, tickets, PRS_SHORT if tape == "pull-requests" else {})
+        forge(repo, tickets, on_forge, PRS_SHORT if tape == "pull-requests" else {},
+              "glab" if tape == "columns" else "gh")
     # The first-run offer to write an agent brief would sit in the header.
     w.ask({"cmd": "ignore_brief_offer"})
     # The first step into an agent practises the way back first; the person
@@ -460,15 +488,19 @@ def started(w, repo, tape, ids, key_file=None):
         sprinting(w, repo, ids, at_work, CROWNED[tape])
 
 
-def columns(w, open_todo=False):
+def columns(w, open_todo=False, environments=True):
     """The pull-request board's columns: DONE becomes PRODUCTION, STAGING
     goes in after REVIEW, and each column takes a card when the forge says
     so (`arrives_on`, T-739): REVIEW once the pipeline passes, STAGING and
     PRODUCTION once the merge is deployed there. A turn's end moves nothing
     out of IN PROGRESS and a working agent nothing out of REVIEW: the
-    forge places the cards from there."""
-    w.ask({"cmd": "rename_column", "name": "DONE", "to": "PRODUCTION"})
-    w.ask({"cmd": "add_column", "name": "STAGING", "after": "REVIEW"})
+    forge places the cards from there. Without `environments` the board
+    ends at REVIEW: the columns take adds its own PRODUCTION."""
+    if environments:
+        w.ask({"cmd": "rename_column", "name": "DONE", "to": "PRODUCTION"})
+        w.ask({"cmd": "add_column", "name": "STAGING", "after": "REVIEW"})
+    else:
+        w.ask({"cmd": "delete_column", "name": "DONE"})
     settings = column_settings(w)
     for name, change in [
         # The long take's TODO is collapsed to its count, so four columns
@@ -481,6 +513,8 @@ def columns(w, open_todo=False):
         ("STAGING", {"arrives_on": "deployed", "arrives_env": "staging"}),
         ("PRODUCTION", {"arrives_on": "deployed", "arrives_env": "production"}),
     ]:
+        if name not in settings:
+            continue
         s = {**settings[name], **change}
         s = {k: v for k, v in s.items() if v is not None}
         w.ask({"cmd": "set_column_settings", "name": name, "settings": s})
@@ -493,17 +527,17 @@ def column_settings(w):
             for c in w.ask({"cmd": "snapshot"})["board"]["columns"]}
 
 
-def forge(repo, tickets, clocks):
-    """Seed the stand-in forge (forge.py, on PATH as `gh`) with the pull
-    requests the cards carry, each at its own point in time; `clocks` is
-    what a take runs faster than PRS says."""
+def forge(repo, tickets, carried, clocks, cli):
+    """Seed the stand-in forge (forge.py, on PATH as `cli`) with the pull
+    requests the cards carry (`carried`), each at its own point in time;
+    `clocks` is what a take runs faster than that says."""
     spec = {"repo": repo, "prs": []}
     for _, title, _, _ in tickets:
-        if title in PRS:
+        if title in carried:
             slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
-            spec["prs"].append({**PRS[title], **clocks.get(title, {}),
+            spec["prs"].append({**carried[title], **clocks.get(title, {}),
                                 "title": title, "branch": f"feature/{slug}"})
-    subprocess.run(["gh", "__seed"], input=json.dumps(spec), text=True, check=True)
+    subprocess.run([cli, "__seed"], input=json.dumps(spec), text=True, check=True)
 
 
 def sprinting(w, repo, ids, crowned, started):

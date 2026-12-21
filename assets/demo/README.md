@@ -14,7 +14,7 @@ assets/demo/record.sh crown         # crown.gif, about 13 seconds
 assets/demo/record.sh crown-page    # crown-page.gif, about 20 seconds
 assets/demo/record.sh cost          # cost.gif, about 16 seconds
 assets/demo/record.sh pull-requests # pull-requests.gif, about 28 seconds
-assets/demo/record.sh columns       # columns.gif, about 19 seconds
+assets/demo/record.sh columns       # columns.gif, about 17 seconds
 assets/demo/record.sh tiers         # tiers.png, a still
 assets/demo/record.sh search        # search.gif, about 8 seconds
 assets/demo/record.sh ticket-page   # ticket-page.gif, about 12 seconds
@@ -73,7 +73,8 @@ What each file does:
   `DEMO_PACED`, a forge take's PATH, `MSMN_FORGE` and `MSMN_FORGE_RUN_S`) goes through the
   sandbox's `.profile`: a pane's environment is the login shell's, not the script's. For `prs`
   and `pull-requests` it also gives the repo a github.com remote, puts `forge.py` on PATH as
-  `gh`, and reads the forge every 2 s (1.5 s while a pipeline runs) instead of every minute.
+  `gh`, and reads the forge every 2 s (1.5 s while a pipeline runs) instead of every minute;
+  for `columns` the remote is gitlab.com's and `forge.py` is on PATH as `glab`.
   For `cost` it stops the daemon once the board is seeded, has `seed.py costs` write the cost
   ledger and the tickets' ages, and starts the daemon again: the daemon holds the ledger in
   memory and would write its own over one written beside it. A take that fails prints every
@@ -114,8 +115,7 @@ What each file does:
   then a decision in the needs-you clip, the question first because `k` from the session
   reaches the newest hand first; `start_agent` and a `raise_hand` with a decision's choices
   in the two crown clips, and `ask_agent` to a worker on the crown's first wake in the
-  crown-page clip; `get_ticket` in the columns clip, whose agent works until its column's rule
-  is changed and then ends its turn; `write_note` in the ticket-page clip; `ask_agent` and
+  crown-page clip; `write_note` in the ticket-page clip; `ask_agent` and
   `sleep_agent` when a crown answers a wake in the Reddit clips). It writes
   a transcript, and the ticket page's preview reads it. Its pane has a prompt line that takes
   typed text, drawn the way the daemon reads Claude Code's composer (a rule, `❯ `, a rule),
@@ -133,7 +133,7 @@ What each file does:
   take) a worker holds its question until the board is ready for it, so the clip shows one
   thing at a time; with `DEMO_GO` (the `prs` take) a worker starts its work when the recording
   opens. `DEMO_TAPE` names the take: the same ticket title plays a different part in the crown
-  and crown-page clips, in the columns clip and in the short pull-request take. A script that
+  and crown-page clips and in the short pull-request take. A script that
   fails leaves its traceback in the agent's pane.
 - **`forge.py`** stands in for `gh` in the `prs` and `pull-requests` takes: one JSON file is the forge. It answers
   what the daemon asks (`auth status`, `pr list`, `pr view`, the `api` reads of check runs, a
@@ -143,6 +143,11 @@ What each file does:
   `origin/main`, so a deploy carries every merge under it), a deploy to staging, then
   production. `seed.py` seeds it with the cards' pull requests at their own points in time.
   `MSMN_FORGE_RUN_S` is how long a pull request a worker opens runs its pipeline (7 s unless set).
+  In the `columns` take it stands in for `glab`: the same file and clocks, answered as the
+  daemon asks GitLab (`api` reads of the account, the merge requests, one of them, its
+  commits, a commit's pipelines and an environment's deployments). There a merge reaches
+  production one second after the board's column file first names that environment
+  (`deploy_ruled`), so the deployment follows the column the take adds.
 - **`kitty-term.py`** puts a pty between VHS and the board. VHS's terminal (xterm.js) does not
   answer the kitty keyboard query, so on that terminal the board correctly turns Shift+Enter
   off. The shim answers the query and delivers the tape's `Alt+Enter` as the kitty report for
@@ -183,11 +188,13 @@ What each file does:
   leaves five seconds between the two deploys, and has the card seeded on staging in
   production before the take opens, so the followed card arrives last and on top; the tape
   waits for the status line to name it before `^h`.
-- **`columns.tape`** adds a column and gives one a rule: `O` on REVIEW's heading adds QA after
-  it and opens its settings, `enter` on IN PROGRESS's heading opens that column's settings,
-  eleven `j` reach "Turn end or plan" and `enter` steps it from REVIEW to QA. The agent then
-  ends its turn and its card moves to QA. The settings list is taller than 30 rows and scrolls
-  with the cursor.
+- **`columns.tape`** adds a column and says what brings a card into it. Its board merges
+  through merge requests on a GitLab project and ends at REVIEW, where "Admin login" waits,
+  merged. `O` on REVIEW's heading adds PRODUCTION after it and opens its settings, six `j`
+  reach "Moves in when", four `enter` step it to "deployed to", which opens the environment's
+  field, and `production` is typed there. The forge then deploys that merge, and the card
+  moves to PRODUCTION on its own. No pipeline runs and nothing is merged in the take. The
+  settings list is taller than 30 rows and scrolls with the cursor.
 - **`tiers.tape`** writes a still, `tiers.png`: Settings, Agents, Tiers, with the three tiers
   `seed.py` saved. Its gif goes to `target/` and is not kept.
 - **`search.tape`** is the search clip, shown in `docs/USING.md`: fifteen tickets, `/`, `csv`, `enter`. Its board
@@ -238,8 +245,8 @@ What each file does:
 `agent.gif` shows real Claude Code: a clip of an agent's own terminal is not recorded on the
 stand-in, however its pane is drawn. The other clips keep the stand-in, because they depend
 on its timing: the demo's raised hand, the two hands of the needs-you clip, the hands-on clip's hand and finished turn, the crown's tool
-calls, the note on the ticket page, the crown page's wakes, the columns clip's turn end, the
-Reddit clips' beats and the forge's clock.
+calls, the note on the ticket page, the crown page's wakes, the Reddit clips' beats and the
+forge's clock.
 `record.sh` refuses a key file for any tape but `agent`.
 
 `MESIMON_DEMO_KEY_FILE` names a file holding one secret and nothing else: a Console API key
