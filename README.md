@@ -73,8 +73,7 @@ while it keeps working.
 ## Your agents, on your phone
 
 Approve a permission, answer a raised hand or send a prompt from a paired phone, end-to-end
-encrypted. [Remote Control](https://mesimon.dev/relay/) is optional and costs $5 a month per
-computer.
+encrypted. [Remote Control](https://mesimon.dev/relay/) is optional.
 
 <p align="center">
 <img src="assets/demo/remote.png" width="300" alt="Remote Control on a phone: the Inbox, a permission request on a card with Deny and Approve once under it, and two working agents below">
