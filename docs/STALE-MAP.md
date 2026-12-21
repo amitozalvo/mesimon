@@ -68976,3 +68976,22 @@ The shared shelf build keeps sizes and digests, with sub-task answers
 removed. Check the digests after a delayed build and fill in each grant's
 own answers when sealing it. Keep these reads out of replay receipts.
 The existing sealed packet and shelf formats carry the optional data.
+
+## Story checklists, slice 6 Remote Control views (T-2017, 2026-12-22)
+
+The Notes card and reader use the host's `summary_subtasks` capability.
+An empty answer list can mean indexing or trimming. A key alone still
+gets Auto and reads pending. Only an answer for that note, revision, line
+and exact key supplies the title and mark. Unavailable and pending rows
+have no checkbox state and suppress the total. Generated titles stay
+outside the Markdown parser and editor. Offline, the last authorized
+answer says stale. A shelf list gives way to a live read even when both
+have the same stamp.
+
+T-1306 opens a lone description directly. Putting manual presses only
+on the card would leave no way to tick an approval there. In a mixed
+note the manual mark also takes a press in the reader. Both paths check
+the revision and re-read the row before writing. A pending edit has no
+answers of its own. Older hosts keep ordinary boxes. A cached client can
+still edit a literal mark that an enabled host ignores. The production
+switch remains off.

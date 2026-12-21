@@ -19,7 +19,7 @@ const ATTACHED = /^\[(Image #\d+)\]\(mesimon-attachment:[^)]*\)$/;
 // `breaks`: a newline inside a paragraph is a break (a person's note, typed
 // into a field that wraps for them) rather than a space (an agent's reply,
 // wrapped by hand), as the desk's `Newline` says.
-export function blocks(src, breaks = false) {
+export function blocks(src, breaks = false, summary) {
   const out = [];
   let pending;
   let fence;
@@ -91,7 +91,15 @@ export function blocks(src, breaks = false) {
       out.push({ picture: body.match(ATTACHED)?.[1] || "Picture" });
       continue;
     }
-    const item = listMarker(body);
+    // The Summary parser owns these lines (including long ordered
+    // markers). The title is display text, never input to inline().
+    const box = summary?.get(at - 1);
+    if (box?.child) {
+      pending = flush(pending, out, breaks);
+      out.push({ item: { depth: Math.min(Math.floor(indent / 2), 3), child: box } });
+      continue;
+    }
+    const item = listMarker(body, !!box?.control);
     if (item) {
       pending = flush(pending, out, breaks);
       // Two source spaces a level, capped: a deep tree would spend the
@@ -99,6 +107,7 @@ export function blocks(src, breaks = false) {
       const depth = Math.min(Math.floor(indent / 2), 3);
       const { task, text } = taskBox(item.text);
       pending = { item: { marker: item.marker, depth, task }, lines: [lineText(raw, text)] };
+      if (box?.control) pending.item.control = box.control;
       continue;
     }
     const quoted = quoteLine(raw.trimStart());
@@ -232,10 +241,10 @@ function quoteLine(body) {
   return rest.startsWith(" ") ? rest.slice(1) : rest;
 }
 
-function listMarker(body) {
+function listMarker(body, summary) {
   const bullet = body.match(/^[-*+] (.*)$/s);
   if (bullet) return { marker: undefined, text: bullet[1] };
-  const ordered = body.match(/^(\d{1,3}[.)]) (.*)$/s);
+  const ordered = body.match(summary ? /^(\d{1,9}[.)]) (.*)$/s : /^(\d{1,3}[.)]) (.*)$/s);
   return ordered ? { marker: ordered[1], text: ordered[2] } : undefined;
 }
 
@@ -545,11 +554,26 @@ function Raw({ text }) {
   return html`<pre ref=${ref} class="md-raw">${text}</pre>`;
 }
 
+// A resolved box announces its state, with no focus or press action.
+// Unknown is plain text: announcing an unchecked box would invent a fact.
+export function AutoBox({ box }) {
+  const { title, label } = box.child;
+  const known = box.done !== undefined;
+  return html`<span class="auto-box" role=${known ? "checkbox" : undefined}
+      aria-readonly=${known ? "true" : undefined} aria-checked=${known ? String(box.done) : undefined}>
+    <span class="auto-mark" aria-hidden="true">${known ? (box.done ? "☑" : "☐") : ""}</span>
+    <span class="auto-words"><bdi>${box.text}</bdi>${title && html` <bdi>${title}</bdi>`}
+      ${label && html` <span class="auto-label">${label}</span>`}</span>
+    <span class="auto-label">Auto${box.stale ? " · stale" : ""}</span>
+  </span>`;
+}
+
 function Item({ b }) {
+  if (b.item.child) return html`<li class=${`md-item md-d${b.item.depth}`}><${AutoBox} box=${b.item.child} /></li>`;
   const mark = b.item.task !== undefined
     ? html`<span class=${`md-task${b.item.task ? " md-done" : ""}`} aria-label=${b.item.task ? "done" : "to do"}>${b.item.task ? "☑" : "☐"}</span>`
     : html`<span class="md-mark" aria-hidden="true">${b.item.marker || "•"}</span>`;
-  return html`<li class=${`md-item md-d${b.item.depth}`}>${mark}<span class="md-text">${runs(b.runs)}</span></li>`;
+  return html`<li class=${`md-item md-d${b.item.depth}`}>${b.item.control ?? mark}<span class="md-text">${runs(b.runs)}</span></li>`;
 }
 
 // Consecutive items are one list.
@@ -575,6 +599,6 @@ function Blocks({ list }) {
   return out;
 }
 
-export function Markdown({ text, breaks = false }) {
-  return html`<div class="markdown" dir="auto"><${Blocks} list=${blocks(text, breaks)} /></div>`;
+export function Markdown({ text, breaks = false, summary }) {
+  return html`<div class="markdown" dir="auto"><${Blocks} list=${blocks(text, breaks, summary)} /></div>`;
 }

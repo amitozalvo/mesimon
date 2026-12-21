@@ -63,19 +63,49 @@ function sectionLines(body) {
   return out;
 }
 
-export function extract(body) {
+// links::is_ticket_key and team::parse_provisional_key. A missing answer
+// (indexing, trimmed reply, unsaved words) must still protect the row.
+const childKey = (s) => /^T-\d+$/.test(s) || /^P-[0-9A-HJKMNP-TV-Z]{8,26}$/i.test(s);
+
+function automatic(key, answer) {
+  if (answer?.key === key) {
+    if (answer.state === "linked" && typeof answer.title === "string" && typeof answer.done === "boolean")
+      return { done: answer.done, title: answer.title, label: answer.archived === true ? "archived" : "" };
+    if (answer.state === "this_ticket") return { done: false, label: "this ticket" };
+    if (answer.state === "unavailable") return { label: "unavailable" };
+  }
+  return { label: "pending" };
+}
+
+// Only a host with summary_subtasks supplies a source, even when its
+// optional array is empty. Keep the original key in text in every state.
+export function extract(body, source) {
   const rows = [];
+  const answers = new Map();
+  for (const a of source?.subtasks || []) {
+    if (a?.note === source.id && a.rev === source.rev) answers.set(a.line, a);
+  }
   for (const [line, text] of sectionLines(typeof body === "string" ? body : "")) {
     const words = item(text);
     const box = words === undefined ? undefined : taskBox(words);
-    if (box) rows.push({ line, text: box.text.trim(), done: box.done });
+    if (!box) continue;
+    const key = box.text.trim();
+    if (source && childKey(key)) {
+      const child = automatic(key, answers.get(line));
+      rows.push({ line, text: key, done: child.done, child });
+    } else rows.push({ line, text: key, done: box.done });
   }
   return rows;
 }
 
 // `body` with the box on `line` flipped, every other byte kept; nothing
 // when that line holds no box (the row is older than the body).
-export function toggle(body, line) {
+export function toggle(body, line, subtasks = false, seen) {
+  if (subtasks || seen) {
+    const row = extract(body).find((r) => r.line === line);
+    if (!row || (subtasks && childKey(row.text))) return undefined;
+    if (seen && (seen.line !== line || seen.text !== row.text || seen.done !== row.done || seen.child)) return undefined;
+  }
   const pieces = body.split(/(?<=\n)/);
   const piece = pieces[line];
   if (piece === undefined) return undefined;

@@ -2775,6 +2775,135 @@ test("a note's Summary boxes are read and flipped as the desk reads them", async
   assert.equal(toggle(toggle(body, 6), 6), body);
 });
 
+test("subtasks follow only whole Summary keys, with no inferred state from the saved mark", async () => {
+  const { extract, toggle } = await import("./summary.js");
+  const { blocks } = await import("./markdown.js");
+  const body = [
+    "- [ ] T-12", "## Summary", "- [x] T-12", "   * [ ] T-12   ", "123456789) [X] p-01abcd23",
+    "+ [ ] T-12: title", "- [x] other/T-12", "- [ ] T-12 T-13", "- [ ] P-01ABCDIL", "- [ ] P-abc",
+    "- [ ] [T-12](url)", "- [ ] T-1", "~~~", "- [ ] T-12", "~~~", "## Next", "- [ ] T-12",
+  ].join("\r\n");
+  const link = { note: "a", rev: 4, line: 2, key: "T-12", state: "linked", title: "Open", done: false };
+  const source = { id: "a", rev: 4, subtasks: [
+    link, { ...link, line: 3, done: true, title: "Fixed", archived: true },
+    { ...link, line: 4, key: "p-01abcd23", state: "unavailable", archived: true, done: true },
+    { ...link, line: 11, key: "T-1", state: "this_ticket", done: true },
+  ] };
+  const boxes = extract(body, source);
+  const children = boxes.filter(b => b.child);
+  assert.deepEqual(children.map(b => [b.line, b.child.label, b.child.title, b.done]), [
+    [2, "", "Open", false], [3, "archived", "Fixed", true],
+    [4, "unavailable", undefined, undefined], [11, "this ticket", undefined, false],
+  ]);
+  assert.equal(extract(body)[0].done, true, "an older host uses the literal mark");
+  assert.equal(toggle(body, 2), body.replace("[x] T-12", "[ ] T-12"));
+  for (const b of children) assert.equal(toggle(body, b.line, true), undefined);
+  for (const b of boxes.filter(b => !b.child)) assert.equal(toggle(body, b.line, true), toggle(body, b.line));
+  const reader = blocks(body, true, new Map(children.map(b => [b.line, b])));
+  assert.deepEqual(reader.filter(b => b.item?.child).map(b => b.item.child), children);
+  assert.equal(reader[0].item.task, false, "a key outside Summary is untouched");
+  for (const changed of [{ note: "b" }, { rev: 3 }, { line: 3 }, { key: "T-13" }, { done: null }]) {
+    const [row] = extract(body, { ...source, subtasks: [{ ...link, ...changed }] });
+    assert.deepEqual(row.child, { label: "pending" });
+    assert.equal(row.done, undefined);
+  }
+});
+
+function storyPhone(t) {
+  const made = phoneWrites(t);
+  const { store, ticket, base, entry } = made;
+  base.features.push("summary_subtasks");
+  entry.summarySubtasks = true;
+  Object.assign(ticket, { noted: "one", notes: 1 });
+  const description = "## Summary\n- [ ] T-12\n- [ ] Approve T-12";
+  const row = { id: "n", name: "Plan", rev: 1 };
+  const child = { note: "n", rev: 1, line: 1, key: "T-12", state: "linked", done: true, title: "Doctor fix", archived: true };
+  const reply = { result: "notes", ticket: "x", notes: [row], description, subtasks: [child] };
+  const book = store.noteBook();
+  const boxes = () => store.summaryRows(ticket, book.entry("x").rows[0], book.body("x", "n"));
+  return { ...made, child, reply, row, book, boxes };
+}
+
+test("subtask presses and obsolete manual presses send no edit and queue no letter", t => {
+  const { store, base, entry, ticket, row, reply, book, boxes, mail, last } = storyPhone(t);
+  store.onNotes("notes:x:one", reply);
+  const [child, manual] = boxes().map(b => ({ ...b, note: "n", rev: 1 }));
+  const tick = (box, line = box.line) => store.tickSummary("x", "n", line, box);
+  const writes = () => base.sent.filter(b => b.op === "write_note");
+  tick(child);
+  tick({ ...child, child: undefined, done: false });
+  tick(manual, child.line);
+  tick({ ...manual, note: "other" });
+  tick({ ...manual, rev: 0 });
+  tick({ ...manual, text: "Earlier approval" });
+  tick({ ...manual, done: true });
+  store.tickSummary("x", "n", 2);
+  const pending = store.noteMail.add("ctl-a", { ticket: "x", note: "n", rev: 1, text: reply.description.replace("T-12", "T-13") });
+  tick(manual);
+  for (const text of [pending.text, reply.description]) {
+    const [waiting] = store.summaryRows(ticket, row, text, pending);
+    assert.deepEqual(waiting.child, { label: "pending" });
+  }
+  store.noteMail.remove(pending.id);
+  ticket.noted = "two";
+  tick(manual);
+  assert.equal(boxes()[0].child.label, "pending");
+  store.onNotes("notes:x:two", { ...reply, notes: [{ ...row, rev: 2 }], description: reply.description.replace("Approve ", "") });
+  tick(manual);
+  tick({ ...manual, rev: 2, text: "T-12" });
+  assert.equal(boxes()[0].child.label, "pending", "the old result cannot match a new revision");
+  book.read("x", { note: row, text: reply.description });
+  assert.equal(book.entry("x").rows[0].rev, 2);
+  entry.collects = true;
+  store.live = false;
+  tick(child);
+  tick({ ...manual, rev: 2, text: "T-12" });
+  assert.deepEqual([writes(), mail, store.noteMail.items], [[], [], []]);
+  store.live = true;
+  entry.collects = false;
+  store.onNotes("notes:x:two", { ...reply, notes: [{ ...row, rev: 3 }] });
+  tick(manual);
+  assert.deepEqual(writes(), [], "same words on another revision still require a new press");
+  tick({ ...manual, rev: 3 });
+  assert.equal(last("write_note").body.text, reply.description.replace("[ ] Approve", "[x] Approve"));
+  assert.equal(last("write_note").body.rev, 3);
+});
+
+test("subtasks expire on stamp changes, trimmed lists and a downgrade", async t => {
+  const { NoteBook } = await import("./notes.js");
+  const { store, base, ticket, reply, book, boxes } = storyPhone(t);
+  store.onNotes("notes:x:one", reply);
+  assert.equal(boxes()[0].child.title, "Doctor fix");
+  const back = new NoteBook();
+  back.restore(JSON.parse(JSON.stringify(book.stored())));
+  assert.deepEqual(back.entry("x").subtasks, reply.subtasks);
+  ticket.noted = "two";
+  store.onNotes("notes:x:two", { ...reply, subtasks: undefined });
+  store.onNotes("notes:x:one", reply);
+  assert.deepEqual(boxes()[0].child, { label: "pending" });
+  assert.equal(JSON.stringify(book.stored()).includes("Doctor fix"), false);
+  base.features = base.features.filter(f => f !== "summary_subtasks");
+  store.onNotes("notes:x:two", reply);
+  assert.deepEqual(boxes()[0], { line: 1, text: "T-12", done: false });
+  assert.equal(book.current("x", "two", true), false, "an upgrade asks even when the stamp matches");
+});
+
+test("subtask shelf recovery replaces stale answers with a live read even at the same stamp", t => {
+  const { store, base, ticket, child, reply, book, boxes, last } = storyPhone(t);
+  store.live = false;
+  store.takeShelved({ kind: "notes", ticket: "x", at: 10, notes: reply, bodies: [] });
+  assert.equal(boxes()[0].child.label, "archived");
+  assert.deepEqual(book.stored(), []);
+  store.live = true;
+  assert.equal(boxes()[0].child.label, "pending");
+  Store.prototype.loadNotes.call(store);
+  assert.equal(base.has("notes"), true);
+  last("notes").reply({ ...reply, subtasks: [{ ...child, state: "unavailable" }] });
+  assert.deepEqual(boxes()[0].child, { label: "unavailable" });
+  assert.equal(book.current("x", ticket.noted, true), true);
+  assert.equal(JSON.stringify(boxes()).includes("Doctor fix"), false);
+});
+
 // T-1476: a column whose `Filed here` is off takes no ticket from this page:
 // the sheet offers the columns that do, and filing from a closed one lands
 // where `o` there would, the nearest open column to its left, then right.

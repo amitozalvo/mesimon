@@ -10,7 +10,7 @@ import { Mailbox } from "./mailbox.js";
 import { Starts, startWaiting } from "./starts.js";
 import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
-import { toggle as toggleBox } from "./summary.js";
+import { extract, toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
@@ -146,6 +146,7 @@ const KEPT_FEATURES = {
   collects: "mailbox",
   starts: "start",
   notes: "notes",
+  summarySubtasks: "summary_subtasks",
   filedPictures: "filed_pictures",
   mailPrompts: "mail_prompts",
   resumes: "resume",
@@ -3165,7 +3166,7 @@ export class Store {
       const book = this.noteBook();
       if ((book.entry(item.ticket)?.at || 0) >= item.at) return;
       const stamp = this.board?.tickets.find((t) => t.id === item.ticket)?.noted;
-      book.listed(item.ticket, item.notes, stamp, item.at, true);
+      book.listed(item.ticket, item.notes, stamp, item.at, true, this.summarySubtasks);
       for (const body of item.bodies) book.read(item.ticket, body, item.at, true);
     } else if (item.kind === "transcript") {
       const ticket = this.board?.tickets.find((t) => t.id === item.ticket);
@@ -3529,6 +3530,19 @@ export class Store {
   get notesHere() {
     return !!this.active?.notes;
   }
+  get summarySubtasks() {
+    return this.live ? !!this.connection?.features?.includes("summary_subtasks") : !!this.active?.summarySubtasks;
+  }
+  // A local edit, even at the same base revision, has no host answers.
+  // While away the last authorized list can still be read as stale.
+  summaryRows(ticket, row, body, pending) {
+    if (row?.helper || isCrownRow(row)) return [];
+    if (!this.summarySubtasks) return extract(body);
+    const book = this.noteBook();
+    const current = !this.live || book.current(ticket.id, ticket.noted, true);
+    const subtasks = !pending && current ? book.entry(ticket.id)?.subtasks : undefined;
+    return extract(body, { id: row?.id, rev: row?.rev, subtasks });
+  }
   // An edit goes through the mailbox when the host collects mail, live or
   // away, as a ticket does; else over the live channel, while it is live.
   get canWriteNotes() {
@@ -3725,7 +3739,7 @@ export class Store {
     const stamp = ticket.noted || "";
     if (!ticket.notes) {
       if (!book.current(ticket.id, "")) book.listed(ticket.id, { notes: [] }, "");
-    } else if (!book.current(ticket.id, stamp) && !c.has("notes"))
+    } else if (!book.current(ticket.id, stamp, this.summarySubtasks) && !c.has("notes"))
       c.request({ op: "notes", ticket: ticket.id }, `notes:${ticket.id}:${stamp}`);
     const rows = book.entry(ticket.id)?.rows || [];
     // The body the pane shown wants (T-701); the description's otherwise.
@@ -3741,7 +3755,11 @@ export class Store {
   onNotes(context, reply) {
     const [, ticket, stamp = ""] = context.split(":");
     if (reply.result === "notes") {
-      this.noteBook().listed(ticket, reply, stamp);
+      if (this.summarySubtasks) {
+        const current = this.board?.tickets.find((t) => t.id === ticket);
+        if (!current || (current.noted || "") !== stamp || reply.ticket !== ticket) return this.loadNotes();
+      }
+      this.noteBook().listed(ticket, reply, stamp, Date.now(), false, this.summarySubtasks);
       if (this.reading?.ticket === ticket) {
         const rows = this.noteBook().entry(ticket)?.rows || [];
         if (!rows.some((r) => r.id === this.reading.note)) this.reading = undefined;
@@ -3832,7 +3850,7 @@ export class Store {
   // dialog: the note's own text with that one box flipped, saved as any
   // edit of the note is, on the revision this page read. A note with an
   // edit of this browser's still on its way is left alone.
-  tickSummary(ticketId, noteId, line) {
+  tickSummary(ticketId, noteId, line, seen) {
     if (isCrownId(noteId)) return;
     const board = this.active?.pin.board;
     const ticket = this.board?.tickets.find((t) => t.id === ticketId);
@@ -3841,8 +3859,10 @@ export class Store {
     const book = this.noteBook();
     const row = (book.entry(ticketId)?.rows || []).find((r) => r.id === noteId);
     const body = book.body(ticketId, noteId);
-    if (!row || body === undefined) return;
-    const text = toggleBox(body, line);
+    if (!row || row.helper || isCrownRow(row) || body === undefined) return;
+    if (seen && (seen.note !== noteId || seen.rev !== row.rev || seen.busy)) return;
+    if (this.summarySubtasks && (!seen || (this.live && !book.current(ticketId, ticket.noted, true)))) return;
+    const text = toggleBox(body, line, this.summarySubtasks, seen);
     if (text === undefined) return;
     const error = this.sendNote(board, { ticket: ticketId, key: ticket.key, note: noteId, name: nameOf(text), rev: row.rev, text });
     if (error) this.say(error);

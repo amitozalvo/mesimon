@@ -3,13 +3,44 @@
 // as text nodes through `Markdown`, never as HTML.
 import { html, useLayoutEffect, useRef } from "./html.js";
 import { Icon, Tick } from "./icons.js";
-import { Markdown } from "./markdown.js";
+import { AutoBox, Markdown } from "./markdown.js";
 
 // A person's note reads a newline as a break, an agent's as a space, as the
 // desk's `Newline::of_note` reads them (T-626).
 const byPerson = (row) => !!row && row.by !== "agent";
 import { NOTE_MAX_BYTES, ago, firstRegularRow, isCrownRow, pageOf } from "./notes.js";
-import { extract } from "./summary.js";
+
+// Capture the revision and literal row at render time for both controls.
+// Reusing a line number after a save makes it a different press.
+function tickProps(store, ticket, box) {
+  return {
+    type: "button", role: "checkbox", "aria-checked": String(box.done),
+    "data-press": JSON.stringify([box.note, box.rev, box.line, box.text, box.done]),
+    disabled: !store.canWriteNotes || box.busy,
+    onClick: () => store.tickSummary(ticket.id, box.note, box.line, box),
+  };
+}
+
+// The only note on a ticket opens directly, bypassing the card. Keep
+// the manual marks of a mixed Summary usable there too. Only the mark
+// gets the press, so links and other Markdown in its words still work.
+function summaryLines(store, ticket, row, body, pending) {
+  if (!store.summarySubtasks || isCrownRow(row)) return;
+  const boxes = store.summaryRows(ticket, row, body, pending);
+  if (!boxes.some(box => box.child)) return;
+  const lines = new Map();
+  for (const box of boxes) {
+    if (box.child) lines.set(box.line, { ...box, stale: !store.live && !pending });
+    else if (row) {
+      const seen = { ...box, note: row.id, rev: row.rev, busy: !!pending };
+      const control = html`<button ...${tickProps(store, ticket, seen)} class="note-toggle"
+        aria-label=${box.text || "Summary item"}><span class="summary-mark" aria-hidden="true">
+        ${box.done && html`<${Icon} name="check" size=${13} width=${3} />`}</span></button>`;
+      lines.set(box.line, { control });
+    }
+  }
+  return lines;
+}
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const waitTick = { sending: "clock", local: "clock", relay: "one" };
@@ -63,7 +94,8 @@ export function NotePane({ store, ticket, pane, shown }) {
       <p class="note-pane-meta"><${PendingMark} item=${item} /><span>${item.status === "stale" || item.status === "rejected" || item.status === "unknown"
         ? item.message || "Not saved"
         : unsent ? "On its way · waits for your terminal" : "Saving…"}</span></p>
-      <div class="note-pane-body"><${Markdown} text=${item.text} breaks=${true} /></div>
+      <div class="note-pane-body"><${Markdown} text=${item.text} breaks=${true}
+        summary=${summaryLines(store, ticket, undefined, item.text, item)} /></div>
       <div class="note-pane-foot">
         ${unsent
           ? html`<button type="button" class="btn btn-quiet" onClick=${() => store.retractNote(item.id)} data-press="unsend">Unsend</button>`
@@ -94,7 +126,8 @@ export function NotePane({ store, ticket, pane, shown }) {
     <p class="note-pane-meta"><span>${row.by} · ${ago(row.at)}${asOf}${proposed ? " · change proposed" : ""}</span></p>
     <${PendingStrip} store=${store} item=${pending} />
     ${body !== undefined
-      ? html`<div class="note-pane-body"><${Markdown} text=${body} breaks=${byPerson(row)} /></div>`
+      ? html`<div class="note-pane-body"><${Markdown} text=${body} breaks=${byPerson(row)}
+          summary=${!crown ? summaryLines(store, ticket, row, body, pending) : undefined} /></div>`
       : html`<p class="notes-empty">${away ? "Needs your terminal." : "Loading…"}</p>`}
     ${writes && html`<div class="note-pane-foot">
       ${!crown && html`<button id=${shown ? "edit-note" : undefined} type="button" class="btn" disabled=${!editable}
@@ -108,7 +141,13 @@ export function NotePane({ store, ticket, pane, shown }) {
 // What a note's row says of its body: its first words past a heading, the
 // desk's picture marks counted, never drawn.
 const PICTURE_MARK = /!?\[[^\]]*\]\(mesimon-attachment:[^)]*\)/g;
-function previewOf(body) {
+function previewOf(body, children) {
+  // Don't repeat the ignored source mark just under the effective tick.
+  if (children?.size) {
+    const lines = body.split("\n");
+    for (const box of children.values()) lines[box.line] = box.text;
+    body = lines.join("\n");
+  }
   const pictures = (body.match(PICTURE_MARK) || []).length;
   const text = body.replace(PICTURE_MARK, "");
   // The first four lines that say something; the rest of a long note is
@@ -149,27 +188,34 @@ export function NotesList({ store, ticket, panes }) {
     })
     .filter(({ pane }) => pane.kind !== "transcript");
   const boxes = [];
-  for (const { pane, pending, body } of rows) {
+  let complete = true;
+  for (const row of rows) {
+    const { pane, pending, body } = row;
     if (pane.kind !== "note" || pane.crown || isCrownRow(pane.row) || pane.row.helper) continue;
-    for (const box of extract(body || "")) boxes.push({ ...box, note: pane.row.id, busy: !!pending });
+    if (body === undefined && store.summarySubtasks) complete = false;
+    for (const box of store.summaryRows(ticket, pane.row, body, pending)) {
+      if (box.child) (row.children ??= new Map()).set(box.line, box);
+      if (box.done === undefined) complete = false;
+      boxes.push({ ...box, note: pane.row.id, rev: pane.row.rev, busy: !!pending, stale: away && !pending });
+    }
   }
   const done = boxes.filter((b) => b.done).length;
   return html`<div id="notes-list" class="notes-list">
     ${boxes.length > 0 && html`<section id="summary-card" data-acts-on=${JSON.stringify(["summary", ticket.id])} class="summary-card" aria-label="Summary">
-      <h3><span>Summary</span><span class="summary-count">${done}/${boxes.length}</span></h3>
-      ${boxes.map((box) => html`<button type="button" class=${`summary-box${box.done ? " done" : ""}`} key=${`${box.note}:${box.line}`} data-press=${JSON.stringify([box.note, box.line, box.text, box.done])}
-        role="checkbox" aria-checked=${String(box.done)} disabled=${!writes || box.busy}
-        onClick=${() => store.tickSummary(ticket.id, box.note, box.line)}>
+      <h3><span>Summary</span>${complete && html`<span class="summary-count">${done}/${boxes.length}</span>`}</h3>
+      ${boxes.map((box) => box.child
+        ? html`<div class="summary-auto" key=${`${box.note}:${box.line}`}><${AutoBox} box=${box} /></div>`
+        : html`<button ...${tickProps(store, ticket, box)} class=${`summary-box${box.done ? " done" : ""}`} key=${`${box.note}:${box.line}`}>
         <span class="summary-mark" aria-hidden="true">${box.done && html`<${Icon} name="check" size=${13} width=${3} />`}</span>
         <span class="summary-text" dir="auto">${box.text}</span></button>`)}
     </section>`}
-    <div class="note-rows">${rows.map(({ pane, at, pending, body }) => {
+    <div class="note-rows">${rows.map(({ pane, at, pending, body, children }) => {
       if (pane.kind === "unread")
         return html`<p class="notes-empty" key="unread">${pane.count} ${pane.count === 1 ? "note" : "notes"} · ${away ? "needs your terminal" : "loading…"}</p>`;
       const fresh = pane.kind === "fresh";
       const crown = !fresh && (!!pane.crown || isCrownRow(pane.row));
       const proposed = crown && store.isCrownDocProposed(ticket, pane.row);
-      const said = body === undefined ? undefined : previewOf(body);
+      const said = body === undefined ? undefined : previewOf(body, children);
       const name = fresh ? pane.item.name || "New note" : pane.title;
       return html`<button type="button" class="note-row" key=${pane.key} data-note=${fresh ? undefined : pane.row.id}
         onClick=${() => store.showPane(ticket.id, at)}>

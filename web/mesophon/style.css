@@ -6825,6 +6825,24 @@ input[type="checkbox"][role="switch"]:checked::before {
   border: 1.5px solid var(--ink3);
   border-radius: 5px;
 }
+.note-toggle {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-inline: -13px -8px;
+  border: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  background: transparent;
+}
+.note-toggle + .md-text {
+  padding-block: 9px;
+}
+.note-toggle:disabled {
+  opacity: 0.6;
+}
+.note-toggle[aria-checked="true"] .summary-mark,
 .summary-box.done .summary-mark {
   border-color: transparent;
   background: var(--ink2);
@@ -6837,6 +6855,32 @@ input[type="checkbox"][role="switch"]:checked::before {
 .summary-text {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+.summary-auto {
+  min-width: 0;
+  padding-block: 6px;
+  font-size: 0.875rem;
+  line-height: 20px;
+}
+.auto-box {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  text-align: start;
+}
+.auto-words {
+  overflow-wrap: anywhere;
+}
+.auto-mark {
+  font-size: 1.125rem;
+  text-align: center;
+  color: var(--ink2);
+}
+.auto-label {
+  color: var(--ink2);
+  font-size: 0.8125rem;
 }
 .note-rows {
   display: grid;

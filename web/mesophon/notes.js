@@ -46,7 +46,7 @@ export class NoteBook {
   // when asked. Bodies of notes no longer listed, or since rewritten, go.
   // `shelved` when the list is the relay's copy (T-698): read, never kept
   // past the page, which asks the relay again.
-  listed(ticket, reply, stamp, at = Date.now(), shelved = false) {
+  listed(ticket, reply, stamp, at = Date.now(), shelved = false, automatic = false) {
     const entry = this.#ensure(ticket);
     const crownRows = (reply.crown_docs || []).filter(isRow).map((r) => ({ ...r, crown: true }));
     const regularRows = (reply.notes || []).filter(isRow).map((r) => (isCrownRow(r) ? { ...r, crown: true } : r));
@@ -54,6 +54,9 @@ export class NoteBook {
     entry.stamp = stamp;
     entry.at = at;
     entry.shelved = shelved;
+    // Replace the whole projection, including on a downgrade or a cut
+    // before the first answer. Child facts can change at the same revision.
+    entry.subtasks = automatic ? (Array.isArray(reply.subtasks) ? reply.subtasks : []) : undefined;
     const kept = {};
     for (const row of entry.rows) {
       const body = entry.bodies[row.id];
@@ -68,10 +71,14 @@ export class NoteBook {
   read(ticket, reply, at = Date.now(), shelved = false) {
     if (!isRow(reply.note) || typeof reply.text !== "string") return;
     const entry = this.#ensure(ticket);
-    entry.at = at;
-    if (!shelved) entry.shelved = false;
     const note = isCrownRow(reply.note) ? { ...reply.note, crown: true } : reply.note;
     const index = entry.rows.findIndex((r) => r.id === note.id);
+    if (entry.subtasks && index >= 0 && entry.rows[index].rev > note.rev && !isCrownRow(note)) return;
+    entry.at = at;
+    if (!shelved && entry.shelved) {
+      entry.shelved = false;
+      entry.subtasks = undefined;
+    }
     if (index >= 0) entry.rows[index] = note;
     entry.bodies[note.id] = { rev: note.rev, text: reply.text };
   }
@@ -99,9 +106,10 @@ export class NoteBook {
     return body && body.rev === row.rev ? body.text : undefined;
   }
   // Whether the list matches the board's digest of it.
-  current(ticket, stamp) {
+  current(ticket, stamp, automatic = false) {
     const entry = this.tickets.get(ticket);
-    return !!entry && entry.stamp === (stamp || "");
+    return !!entry && entry.stamp === (stamp || "") &&
+      (!automatic || (!entry.shelved && !!entry.subtasks));
   }
   // What survives a reload: the newest KEEP_TICKETS tickets' rows and the
   // bodies read of them.
@@ -110,7 +118,8 @@ export class NoteBook {
       .filter(([, e]) => !e.shelved)
       .sort((a, b) => b[1].at - a[1].at)
       .slice(0, KEEP_TICKETS)
-      .map(([ticket, e]) => ({ ticket, stamp: e.stamp, rows: e.rows, bodies: e.bodies, at: e.at }));
+      .map(([ticket, e]) => ({ ticket, stamp: e.stamp, rows: e.rows, bodies: e.bodies, at: e.at,
+        ...(e.subtasks && { subtasks: e.subtasks }) }));
   }
   restore(stored) {
     if (!Array.isArray(stored)) return;
@@ -126,6 +135,7 @@ export class NoteBook {
         stamp: typeof s.stamp === "string" ? s.stamp : undefined,
         rows,
         bodies,
+        subtasks: Array.isArray(s.subtasks) ? s.subtasks : undefined,
         at: Number.isFinite(s.at) ? s.at : 0,
       });
     }

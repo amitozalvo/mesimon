@@ -835,6 +835,7 @@ function fixture() {
             const list = state.notes[request.ticket] || [];
             const crownDocs = (state.crownDocs?.[request.ticket] || []).map((n) => state.noteRow(n));
             answer({ result: "notes", ticket: request.ticket, notes: list.map((n) => state.noteRow(n)),
+              ...(state.subtasks ? { subtasks: state.subtasks() } : {}),
               ...(crownDocs.length ? { crown_docs: crownDocs } : {}),
               ...(list[0] ? { description: list[0].text } : {}) });
           }
@@ -1493,6 +1494,160 @@ async function ticketFlow(browser, engineName, size, viewport) {
   } catch (error) {
     await page.screenshot({ path: path.join(output, `${engineName}-${size}-tickets-failure.png`) });
     throw error;
+  } finally {
+    await context.close();
+  }
+}
+
+// Either end can update first. A cached client can still change the
+// stored mark. A current client ignores it once the host resolves the row.
+async function legacySummaryFlow(browser, engineName, size, viewport) {
+  const old = oldTree();
+  for (const oldClient of [false, true]) {
+    if (oldClient && (!old || old.tree.get("store.js")?.includes("summary_subtasks"))) {
+      console.log(engineName, "no pre-subtask client in this checkout");
+      continue;
+    }
+    const context = await browser.newContext({ viewport, reducedMotion: "reduce", serviceWorkers: "block" });
+    await context.addInitScript(fixture);
+    await context.addInitScript((oldClient) => {
+      fixture.features.push("notes");
+      fixture.notes["ticket-0"] = [
+        { id: "n", name: "Launch", by: "you", rev: 1, at: Date.now(), text: "## Summary\n- [ ] T-12" },
+        { id: "r", name: "Review", by: "agent", rev: 1, at: Date.now(), text: "Review." },
+      ];
+      fixture.stampNotes();
+      if (oldClient) {
+        fixture.features.push("summary_subtasks");
+        fixture.subtasks = () => [{ note: "n", rev: fixture.notes["ticket-0"][0].rev,
+          line: 1, key: "T-12", state: "linked", title: "Review copy", done: false }];
+      }
+    }, oldClient);
+    if (oldClient) await context.route("**/*.js", route => {
+      const source = old.tree.get(new URL(route.request().url()).pathname.slice(1));
+      return source ? route.fulfill({ contentType: "text/javascript", body: source }) : route.continue();
+    });
+    await context.route("**/pkg/mesimon_web.js", route => route.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+    const page = await context.newPage();
+    try {
+      await page.goto(origin);
+      await until(page, () => !document.querySelector("#pair").disabled);
+      await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await page.locator('.ticket[data-id="ticket-0"]').click();
+      await page.locator("#tab-notes").click();
+      await page.getByRole("checkbox", { name: "T-12", exact: true }).click();
+      await until(page, () => fixture.notes["ticket-0"][0].text === "## Summary\n- [x] T-12");
+      await until(page, () => document.querySelector(".summary-count")?.textContent === "1/1");
+      console.log(engineName, oldClient ? "cached client " + old.ref : "older host", "accepts a literal tick");
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+// One story seen through the live Notes list and the individual note reader.
+// Child changes refresh the same revision through the ticket's noted stamp.
+async function subtasksFlow(browser, engineName, size, viewport) {
+  const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
+  await context.addInitScript(fixture);
+  await context.addInitScript(() => {
+    fixture.features.push("notes", "summary_subtasks");
+    fixture.notes["ticket-0"] = [
+      { id: "story", name: "Launch", by: "you", rev: 1, at: Date.now(),
+        text: "## Summary\n- [ ] T-12\n- [x] T-13\n- [ ] Approve T-12" },
+      { id: "review", name: "Review", by: "agent", rev: 1, at: Date.now(), text: "Ready for a walk." },
+    ];
+    fixture.stampNotes();
+    fixture.subtasks = () => {
+      const rev = fixture.notes["ticket-0"][0].rev;
+      return [
+        { note: "story", rev, line: 1, key: "T-12", state: "linked", done: true, archived: true,
+          title: "Doctor fix https://example.org/check <b>release</b>" },
+        { note: "story", rev, line: 2, key: "T-13", state: "linked", done: false, title: "Review launch screenshots" },
+      ];
+    };
+  });
+  await context.route("**/pkg/mesimon_web.js", route => route.fulfill({ contentType: "text/javascript", body: fakeCrypto }));
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(String(error)));
+  const frame = async (name) => {
+    if (!process.env.MESOPHON_SUBTASK_FRAMES) return;
+    const folder = path.resolve(root, "../../walk-frames/T-2017");
+    await fs.mkdir(folder, { recursive: true });
+    await page.screenshot({ path: path.join(folder, [engineName, size, name].join("-") + ".png") });
+  };
+  const check = async (view) => {
+    const rows = view.locator(".auto-box");
+    assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(n => [
+      n.getAttribute("role"), n.getAttribute("aria-readonly"), n.getAttribute("aria-checked"), n.tabIndex,
+      n.scrollWidth <= n.clientWidth + 1,
+    ])), [["checkbox", "true", "true", -1, true], ["checkbox", "true", "false", -1, true]]);
+    assert.match(await rows.first().textContent(), /T-12.*Doctor fix.*<b>release<\/b>.*archived.*Auto/s);
+    assert.equal(await rows.locator("button, input, a, b").count(), 0);
+    assert.equal(await view.getByRole("checkbox", { name: /Doctor fix.*archived.*Auto/, checked: true }).count(), 1);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  };
+  try {
+    await page.goto(origin);
+    await until(page, () => !document.querySelector("#pair").disabled);
+    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await page.locator('.ticket[data-id="ticket-0"]').click();
+    await page.locator("#tab-notes").click();
+    const card = page.locator("#summary-card");
+    await until(page, () => document.querySelector(".summary-count")?.textContent === "1/3");
+    await check(card);
+    await frame("subtasks-card");
+    const archived = card.locator(".auto-box").first();
+    await archived.click();
+    await archived.dispatchEvent("keydown", { key: " " });
+    await archived.dispatchEvent("keyup", { key: " " });
+    assert.deepEqual(await page.evaluate(() => [fixture.noteWrites.length, fixture.deposits.length]), [0, 0]);
+    await card.getByRole("checkbox", { name: "Approve T-12" }).click();
+    await until(page, () => document.querySelector(".summary-count")?.textContent === "2/3");
+    assert.deepEqual(await page.evaluate(() => fixture.noteWrites.map(w => [w.note, w.rev, w.text])),
+      [["story", 1, "## Summary\n- [ ] T-12\n- [x] T-13\n- [x] Approve T-12"]]);
+    await page.locator('.note-row[data-note="story"]').click();
+    const pane = page.locator('.pane-note[aria-hidden="false"] .note-pane');
+    await check(pane);
+    await frame("subtasks-reader");
+    await page.locator("#edit-note").click();
+    assert.equal(await page.locator("#note-text").inputValue(), await page.evaluate(() => fixture.noteWrites[0].text));
+    await page.locator("#note-sheet").getByText("Cancel", { exact: true }).click();
+    await page.evaluate(() => {
+      fixture.subtasks = () => [{ note: "story", rev: 2, line: 1, key: "T-12", state: "unavailable" }];
+      fixture.tickets.find(t => t.id === "ticket-0").noted += "-changed";
+      fixture.update();
+    });
+    await until(page, () => document.querySelector(".note-pane .auto-box")?.textContent.includes("unavailable"));
+    await page.locator("#tab-notes").click();
+    await card.waitFor();
+    assert.match(await card.textContent(), /T-12.*unavailable.*T-13.*pending/s);
+    assert.doesNotMatch(await card.textContent(), /Doctor fix|screenshots|archived/);
+    assert.equal(await card.locator(".summary-count, .auto-box[aria-checked]").count(), 0);
+    // T-1306 opens a lone description directly. Its manual mark still
+    // works while one key is unavailable and the other awaits an answer.
+    await page.evaluate(() => {
+      fixture.notes["ticket-0"].pop();
+      fixture.stampNotes();
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#tab-notes .tab-count")?.textContent === "1");
+    await page.locator("#tab-notes").click();
+    await pane.waitFor();
+    assert.equal(await card.count(), 0);
+    const approval = pane.getByRole("checkbox", { name: "Approve T-12", checked: true });
+    assert((await approval.boundingBox()).height >= 44);
+    await frame("subtasks-single");
+    await approval.click();
+    await until(page, () => fixture.noteWrites.length === 2);
+    assert.deepEqual(await page.evaluate(() => fixture.noteWrites.map(w => w.rev)), [1, 2]);
+    assert.equal(await page.evaluate(() => fixture.noteWrites[1].text),
+      "## Summary\n- [ ] T-12\n- [x] T-13\n- [ ] Approve T-12");
+    assert.deepEqual(errors, []);
+    console.log(engineName, size, "automatic Summary rows, literal edits and unknown child states");
   } finally {
     await context.close();
   }
@@ -6869,7 +7024,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
 async function shelfFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
-  await context.addInitScript(() => window.fixture.features.push("notes", "transcript"));
+  await context.addInitScript(() => window.fixture.features.push("notes", "transcript", "summary_subtasks"));
   await context.route("**/pkg/mesimon_web.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
   );
@@ -6900,7 +7055,8 @@ async function shelfFlow(browser, engineName, size, viewport) {
           result: "transcript", conversation: "c", from: 0, end: 20, next_before: 0,
           rows: [{ at: 0, kind: "prompt", text: "Shelf prompt" }, { at: 10, kind: "reply", text: "Shelf reply canary" }] } }),
         sealed({ at, kind: "notes", ticket: "shelf-1", bodies: [], notes: {
-          result: "notes", ticket: "shelf-1", description: "Shelf description canary",
+          result: "notes", ticket: "shelf-1", description: "Shelf description canary\n## Summary\n- [ ] T-33",
+          subtasks: [{ note: "n1", rev: 1, line: 2, key: "T-33", state: "linked", title: "Shelf review", done: true, archived: true }],
           notes: [{ id: "n1", name: "Description", by: "you", at, rev: 1 }] } }),
         sealed({ at, kind: "board", board }),
         // The relay's own: it does not open under the pinned key.
@@ -6942,6 +7098,9 @@ async function shelfFlow(browser, engineName, size, viewport) {
     await page.locator("#tab-notes").click();
     await until(page, () => document.querySelector('.pane-note[aria-hidden="false"]')?.textContent.includes("Shelf description canary"));
     assert.match(await page.locator('.pane-note[aria-hidden="false"] .note-pane-meta').textContent(), /as of/);
+    const offline = page.locator('.pane-note[aria-hidden="false"] .auto-box');
+    assert.match(await offline.textContent(), /Shelf review.*archived.*Auto · stale/s);
+    assert.equal(await offline.getAttribute("aria-checked"), "true");
     await page.locator("#pane-name").click();
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Shelf reply canary"));
     assert.match(await page.locator("#chat-as-of").textContent(), /As of/);
@@ -20687,12 +20846,12 @@ const flows = {
   decision: decisionFlow,
   "empty-boot": emptyBootFlow, navigation: navigationFlow, "tag-ink": tagInkFlow, ticket: ticketFlow, start: startFlow, tier: tierFlow,
   edit: editFlow, details: detailsFlow, workspace: workspaceFlow, archive: archiveFlow, crown: crownFlow, restart: restartFlow,
-  batch: batchFlow, notes: notesFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
+  batch: batchFlow, notes: notesFlow, subtasks: subtasksFlow, chat: chatFlow, "sent-bubbles": sentBubblesFlow, "send-once": sendOnceFlow, terminal: terminalFlow,
   shelf: shelfFlow, cluster: clusterFlow, "mail-prompt": mailPromptFlow, hands: handsFlow, proposal: proposalFlow, scroll: scrollFlow, arrive: arriveFlow, activity: activityFlow, "one-call": oneCallFlow,
 };
 const pairFlows = { "pair-pending": pendingPairFlow, "pair-link": pairLinkFlow, keyboard: keyboardFlow, refused: refusedFlow, forget: forgetFlow };
 const phoneFlows = {
-  ...pairFlows, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
+  ...pairFlows, "legacy-summary": legacySummaryFlow, "pair-form": pairFormFlow, back: backFlow, kept: keptFlow, release: releaseFlow,
   "big-board": bigBoardFlow, "hand-keys": handKeysFlow, "layout-batch1": layoutBatch1Flow,
 };
 const bySize = {
