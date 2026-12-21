@@ -8,6 +8,7 @@ mod background;
 pub(crate) mod boards;
 pub(crate) mod change_sheet;
 mod chord;
+pub(crate) mod duplicate;
 pub(crate) mod hand_answers;
 pub(crate) mod hand_open;
 pub(crate) mod hand_texts;
@@ -626,6 +627,7 @@ const JOIN_CODE_MAX_BYTES: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     Cost(Box<crate::cost::Dialog>),
+    Duplicate(duplicate::Dialog),
     Normal,
     /// Pending adjacent-column move. The initiating `grab` key confirms on
     /// its second press; every other key cancels. The ghost stays at the
@@ -3551,6 +3553,7 @@ pub struct App {
     acknowledgements: background::Acknowledgements,
     submission: Option<background::Submission>,
     pending_create: Option<background::PendingCreate>,
+    duplicate_follow: Option<(background::CreatedFollow, u64)>,
     composed_start: Option<(ulid::Ulid, bool)>,
     write_recovery: Option<Mode>,
     input_generation: u64,
@@ -3918,6 +3921,7 @@ impl App {
             acknowledgements: Default::default(),
             submission: None,
             pending_create: None,
+            duplicate_follow: None,
             composed_start: None,
             write_recovery: None,
             input_generation: 0,
@@ -4622,6 +4626,7 @@ impl App {
             return None;
         }
         match &self.mode {
+            Mode::Duplicate(d) => Some(d.ticket),
             Mode::Links { ticket, .. }
             | Mode::Summary { ticket, .. }
             | Mode::PullRequests { ticket, .. } => Some(*ticket),
@@ -4666,6 +4671,9 @@ impl App {
     /// its column's edge.
     pub(crate) fn dialog_anchor(&self) -> Option<ratatui::layout::Rect> {
         self.dialog_card()?;
+        if matches!(self.mode, Mode::Duplicate(_)) && self.table_view() {
+            return None;
+        }
         self.spots.borrow().about
     }
 
@@ -5270,9 +5278,12 @@ impl App {
                 if self.daemon_down && self.client.healthy() {
                     self.daemon_down = false;
                     self.forget_key_cache();
-                    self.status = "daemon back ∙ board refreshed".into();
+                    if self.status != duplicate::UNKNOWN {
+                        self.status = "daemon back ∙ board refreshed".into();
+                    }
                 }
                 self.settle_created();
+                self.settle_duplicate();
                 true
             }
             Err(e) => {
@@ -5384,6 +5395,9 @@ impl App {
         use crate::client::Outage;
         let first = !self.daemon_down;
         self.daemon_down = true;
+        if self.status == duplicate::UNKNOWN {
+            return;
+        }
         self.status = if self.client.daemon_upgrade_needed() {
             "older daemon ∙ U upgrades ∙ sessions keep running".into()
         } else {
@@ -6389,6 +6403,7 @@ impl App {
 
     /// A refresh can delete the ticket the ticket screen shows.
     fn clamp_screen(&mut self) {
+        self.check_duplicate_source();
         // The column dialog's column can go under it (another client): the
         // dialog closes rather than relabelling off nothing.
         if let Mode::ColumnSettings { subject: ColumnSubject::Existing(name), .. } = &self.mode {
@@ -6989,6 +7004,9 @@ impl App {
     /// What a person did — keys, or a click (T-716) — with what any act of
     /// a person's does around it. Returns whether anything was handled.
     fn person(&mut self, act: impl FnOnce(&mut Self) -> Result<()>) -> Result<bool> {
+        if self.copying() {
+            return Ok(false);
+        }
         let pending = self.pending_create_selected();
         if !pending {
             self.input_generation = self.input_generation.wrapping_add(1);
@@ -7113,6 +7131,9 @@ impl App {
     }
 
     pub fn on_mouse(&mut self, ev: MouseEvent) -> Result<bool> {
+        if self.copying() {
+            return Ok(false);
+        }
         if self.prefs.mouse && self.chord_mouse(ev)? {
             return Ok(true);
         }
@@ -7353,6 +7374,7 @@ impl App {
             return arm.naming.as_mut().map(|(_, buf)| buf);
         }
         match &mut self.mode {
+            Mode::Duplicate(d) => Some(d.focus_name()),
             Mode::Input { buffer, .. } => Some(buffer),
             Mode::Editor(ed) if ed.focus == Field::Title => Some(&mut ed.title),
             Mode::Search(s) => Some(&mut s.query),
@@ -7522,6 +7544,14 @@ impl App {
     /// over a session somebody started elsewhere, which is not a stray
     /// click's to do.
     fn point_row(&mut self, to: usize) -> Result<bool> {
+        if matches!(self.mode, Mode::Duplicate(_)) {
+            return self.person(|app| {
+                if let Mode::Duplicate(d) = &mut app.mode {
+                    d.click(to);
+                }
+                Ok(())
+            });
+        }
         if matches!(&self.mode, Mode::Search(s) if s.pending.is_some()) {
             // A click names a specific drawn row, which belongs to the previous pass.
             return Ok(false);
@@ -7827,6 +7857,9 @@ impl App {
     /// status line says when the field's limit cut it. Returns whether the
     /// screen changed.
     pub fn on_paste(&mut self, text: &str) -> Result<bool> {
+        if self.copying() {
+            return Ok(false);
+        }
         if self.pending_chord().is_some() {
             self.cancel_chord();
             return Ok(true);
@@ -7855,6 +7888,12 @@ impl App {
             // name field under it goes nowhere, not into the composer behind.
             let Some((_, buf)) = arm.naming.as_mut() else { return Ok(false) };
             ("a tag name", buf.paste(text), buf.limit())
+        } else if let Mode::Duplicate(d) = &mut self.mode {
+            if !d.naming() {
+                return Ok(false);
+            }
+            d.error = None;
+            ("a title", d.title.paste(text), d.title.limit())
         } else if let Mode::Input { purpose, buffer } = &mut self.mode {
             let what = match purpose {
                 InputPurpose::Create { .. } | InputPurpose::Rename { .. } => "a title",
@@ -11999,6 +12038,7 @@ impl App {
 
     pub(crate) fn text_field(&self) -> bool {
         self.typing()
+            || matches!(&self.mode, Mode::Duplicate(d) if d.naming())
             || self.sheet_typing()
             || matches!(
                 self.mode,
@@ -12068,6 +12108,7 @@ impl App {
             Mode::Settings { .. } => Scope::Settings,
             Mode::Sections => Scope::Sections,
             Mode::Cost(_) => Scope::Cost,
+            Mode::Duplicate(_) => Scope::Input,
             Mode::Usage { .. } => Scope::Usage,
             // Editing a template IS a text field, the Name row's rule.
             Mode::Prompts { editing: Some(_), .. } => Scope::Input,
@@ -13048,6 +13089,9 @@ impl App {
     }
 
     fn handle_key_inner(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+        if matches!(self.mode, Mode::Duplicate(_)) {
+            return self.duplicate_key(code, mods);
+        }
         if let Some(chord) = &self.chord {
             if !chord.selected(self) {
                 self.cancel_chord();
@@ -16648,10 +16692,13 @@ impl App {
     /// Put the cursor back on `id` wherever the new board holds it, or
     /// leave it where it was when the ticket is gone or was never selected.
     fn follow_ticket(&mut self, id: Option<ulid::Ulid>) {
-        let Some(id) = id else { return };
-        if !matches!(self.mode, Mode::Normal | Mode::Menu { .. } | Mode::Sharing { .. }) {
+        let Some(id) = (match &self.mode {
+            Mode::Duplicate(d) => Some(d.ticket),
+            Mode::Normal | Mode::Menu { .. } | Mode::Sharing { .. } => id,
+            _ => None,
+        }) else {
             return;
-        }
+        };
         if let Some((c, r)) = self.locate(id) {
             self.cursor_col = c;
             self.cursor_row = Some(r);
@@ -23628,10 +23675,17 @@ pub(crate) mod test_support {
                         Err(message) => Response::Err { message },
                     });
                 }
-                Command::DuplicateTicket { id } => {
+                Command::DuplicateTicket { id }
+                | Command::DuplicateTicketWithOptions { id, .. } => {
                     let Some(mut ticket) = self.board.ticket(id).cloned() else {
                         return Ok(Response::Err { message: "no such ticket".into() });
                     };
+                    if let Command::DuplicateTicketWithOptions { title, notes, .. } = command {
+                        ticket.title = title;
+                        if !notes {
+                            ticket.notes.clear();
+                        }
+                    }
                     ticket.id = ulid::Ulid::new();
                     ticket.short_key = "T-999".into();
                     ticket.order.push('V');
@@ -40570,6 +40624,348 @@ mod tests {
         archive(&mut app); // archive ticket 1 so the row exists
         open_archived(&mut app);
         assert!(matches!(app.mode, Mode::Archived { idx: 0 }));
+    }
+
+    mod duplicate_dialog {
+        use super::*;
+        use duplicate::{Dialog, Row};
+        use ulid::Ulid;
+
+        const SOURCE: Ulid = Ulid(1);
+
+        fn draft(app: &App) -> &Dialog {
+            let Mode::Duplicate(d) = &app.mode else { panic!("duplicate closed") };
+            d
+        }
+
+        fn key(app: &mut App, code: KeyCode) {
+            app.on_key(code, KeyModifiers::NONE).unwrap();
+        }
+
+        fn managed() -> Board {
+            let mut board = board_three_columns();
+            board.tickets[0].workspace = Some(WorkspaceStrategy::Worktree);
+            board
+        }
+
+        fn binding(status: &str) -> WorktreeItem {
+            serde_json::from_value(serde_json::json!({
+                "ticket": SOURCE, "branch": "msmn/T-1-ticket", "status": status,
+                "merged": false, "conflict": false
+            }))
+            .unwrap()
+        }
+
+        #[test]
+        fn opening_editing_cancelling_and_reopening_send_nothing() {
+            let mut board = managed();
+            board.tickets[0].title = "  修正 👩‍💻".into();
+            let (mut app, sent) = App::for_test_logged(board, theme(), false);
+            app.worktrees.push(binding("evicted"));
+            sent.borrow_mut().clear();
+            app.open_duplicate();
+            assert_eq!(app.dialog_card(), Some(SOURCE));
+            assert!(app.text_field());
+            assert_eq!(draft(&app).title.cursor(), "  修正 👩‍💻".len());
+            key(&mut app, KeyCode::Char('y'));
+            key(&mut app, KeyCode::Char(' '));
+            app.on_paste("a\nb").unwrap();
+            assert_eq!(draft(&app).title.as_str(), "  修正 👩‍💻y a b");
+            key(&mut app, KeyCode::Tab);
+            assert_eq!(draft(&app).focus, Row::Notes);
+            assert!(!app.text_field());
+            key(&mut app, KeyCode::Char(' '));
+            key(&mut app, KeyCode::Down);
+            key(&mut app, KeyCode::Char(' '));
+            assert!(draft(&app).worktree && !draft(&app).notes);
+            key(&mut app, KeyCode::Tab);
+            assert_eq!(draft(&app).focus, Row::Name);
+            app.on_key(KeyCode::Tab, KeyModifiers::SHIFT).unwrap();
+            assert_eq!(draft(&app).focus, Row::Worktree);
+            key(&mut app, KeyCode::Up);
+            assert_eq!(draft(&app).focus, Row::Notes);
+            key(&mut app, KeyCode::BackTab);
+            assert_eq!(draft(&app).focus, Row::Name);
+            key(&mut app, KeyCode::Esc);
+            assert!(matches!(app.mode, Mode::Normal));
+            assert_eq!(app.subject(), Some(SOURCE));
+
+            app.open_duplicate();
+            assert!(draft(&app).notes && !draft(&app).worktree);
+            assert_eq!(draft(&app).title.as_str(), "  修正 👩‍💻");
+            app.on_key(KeyCode::Char('u'), KeyModifiers::CONTROL).unwrap();
+            key(&mut app, KeyCode::Char(' '));
+            key(&mut app, KeyCode::Enter);
+            assert_eq!(draft(&app).title.as_str(), " ");
+            assert_eq!(draft(&app).error.as_deref(), Some("a ticket needs a title"));
+            app.on_paste(&"x".repeat(mesimon_core::board::TITLE_MAX_BYTES + 1)).unwrap();
+            assert!(app.status.starts_with("paste trimmed"));
+            assert!(draft(&app).error.is_none());
+            assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        }
+
+        #[test]
+        fn unavailable_rows_are_skipped_but_a_lost_branch_can_be_unchecked() {
+            for reason in ["shared", "missing", "adopted", "queued", "conflict", "busy"] {
+                let mut app = App::for_test(
+                    if reason == "shared" { board_three_columns() } else { managed() },
+                    theme(),
+                );
+                let mut w = binding("attached");
+                match reason {
+                    "adopted" => w.branch = "local".into(),
+                    "queued" => w.status = "queued".into(),
+                    "conflict" => w.repos.push(mesimon_core::command::WorktreeRepoItem {
+                        conflict: true,
+                        ..Default::default()
+                    }),
+                    "busy" => w.duplicate_unavailable = Some("recut in progress".into()),
+                    _ => {}
+                }
+                if reason != "missing" {
+                    app.worktrees.push(w);
+                }
+                app.open_duplicate();
+                assert!(draft(&app).unavailable.is_some(), "{reason}");
+                if reason == "busy" {
+                    assert_eq!(draft(&app).unavailable.as_deref(), Some("recut in progress"));
+                }
+                key(&mut app, KeyCode::BackTab);
+                assert_eq!(draft(&app).focus, Row::Notes);
+                app.point_row(2).unwrap();
+                assert!(!draft(&app).worktree);
+                key(&mut app, KeyCode::Down);
+                assert_eq!(draft(&app).focus, Row::Name);
+            }
+
+            let (mut app, sent) = App::for_test_logged(managed(), theme(), false);
+            app.worktrees.push(binding("attached"));
+            app.open_duplicate();
+            app.point_row(2).unwrap();
+            app.refresh().unwrap(); // The next snapshot has no binding.
+            key(&mut app, KeyCode::Enter);
+            assert!(draft(&app).worktree && draft(&app).error.is_some());
+            assert!(!sent_contains(&sent, "DuplicateTicket"));
+            key(&mut app, KeyCode::Char(' '));
+            assert!(!draft(&app).worktree);
+            assert_eq!(draft(&app).focus, Row::Notes);
+            app.point_field(5, 7).unwrap();
+            assert!(app.text_field());
+            assert_eq!(draft(&app).title.cursor(), "ticket".len());
+        }
+
+        #[test]
+        fn a_move_keeps_the_draft_on_its_ticket_and_clicks_use_the_dialog_layer() {
+            use crate::mouse::Target;
+            use ratatui::layout::Rect;
+
+            let (mut app, sent) = App::for_test_logged(managed(), theme(), false);
+            app.open_duplicate();
+            key(&mut app, KeyCode::Char('y'));
+            let mut snap = snapshot_of(app.client.request(Command::Snapshot).unwrap()).unwrap();
+            snap.board.tickets[0].column = "doing".into();
+            snap.worktrees.push(binding("evicted"));
+            app.land_snapshot(app.snapshot_sent + 1, Ok(snap)).unwrap();
+            assert_eq!(app.dialog_card(), Some(SOURCE));
+            assert_eq!(app.cursor_col, 1);
+            assert!(draft(&app).unavailable.is_none());
+
+            let card = Rect::new(2, 1, 20, 3);
+            app.spots.borrow_mut().about = Some(card);
+            assert_eq!(app.dialog_anchor(), Some(card));
+            app.board_prefs.set_board_view(crate::prefs::BoardView::Table);
+            assert_eq!(app.dialog_anchor(), None);
+            {
+                let mut hits = app.hits.borrow_mut();
+                hits.open(Rect::new(1, 4, 40, 6));
+                hits.record(Rect::new(3, 5, 30, 1), Target::Field { cursor_x: 15 });
+                hits.record(Rect::new(3, 6, 30, 1), Target::Row(1));
+                hits.record(Rect::new(3, 7, 30, 1), Target::Row(2));
+            }
+            app.click((5, 6)).unwrap();
+            app.click((5, 7)).unwrap();
+            app.click((14, 5)).unwrap();
+            assert!(draft(&app).naming());
+            key(&mut app, KeyCode::Char('!'));
+            app.select_ticket(Ulid(2));
+            key(&mut app, KeyCode::Enter);
+            let expected = Command::DuplicateTicketWithOptions {
+                id: SOURCE,
+                title: "ticket 1!y".into(),
+                notes: false,
+                worktree: true,
+            };
+            assert!(sent_contains(&sent, &format!("{expected:?}")));
+        }
+
+        #[test]
+        fn only_exact_defaults_take_the_legacy_wire() {
+            for change in ["none", "name", "notes", "worktree", "renamed"] {
+                let (mut app, sent) = App::for_test_logged(managed(), theme(), false);
+                app.worktrees.push(binding("attached"));
+                app.open_duplicate();
+                match change {
+                    "name" => key(&mut app, KeyCode::Char('y')),
+                    "notes" => {
+                        app.point_row(1).unwrap();
+                    }
+                    "worktree" => {
+                        app.point_row(2).unwrap();
+                    }
+                    "renamed" => {
+                        Arc::make_mut(&mut app.board).tickets[0].title = "now different".into();
+                    }
+                    _ => {}
+                }
+                let title = draft(&app).title.as_str().to_owned();
+                let expected = if change == "none" {
+                    Command::DuplicateTicket { id: SOURCE }
+                } else {
+                    Command::DuplicateTicketWithOptions {
+                        id: SOURCE,
+                        title: title.clone(),
+                        notes: change != "notes",
+                        worktree: change == "worktree",
+                    }
+                };
+                key(&mut app, KeyCode::Enter);
+                assert!(sent_contains(&sent, &format!("{expected:?}")), "{change}");
+                assert_eq!(app.status, "ticket duplicated");
+                let selected = app.selected_ticket().unwrap();
+                assert_ne!(selected.id, SOURCE);
+                assert_eq!(selected.title, title);
+            }
+        }
+
+        #[test]
+        fn locked_draft_survives_a_refusal_and_ignores_input_until_then() {
+            let mut app = app_three_columns();
+            let hold = hold_background(&mut app);
+            app.open_duplicate();
+            key(&mut app, KeyCode::Char('y'));
+            app.point_row(1).unwrap();
+            key(&mut app, KeyCode::Enter);
+            assert!(app.copying());
+            let locked = draft(&app).clone();
+            let generation = app.input_generation;
+            for code in
+                [KeyCode::Esc, KeyCode::Enter, KeyCode::Tab, KeyCode::Char(' '), KeyCode::Char('z')]
+            {
+                key(&mut app, code);
+            }
+            app.on_paste("oops").unwrap();
+            app.prefs.mouse = true;
+            app.hits.borrow_mut().open(ratatui::layout::Rect::new(3, 3, 30, 5));
+            for kind in
+                [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)]
+            {
+                app.on_mouse(MouseEvent { kind, column: 0, row: 0, modifiers: KeyModifiers::NONE })
+                    .unwrap();
+            }
+            assert_eq!(draft(&app), &locked);
+            assert_eq!(app.input_generation, generation);
+            assert_eq!(hold.borrow().asks, 1);
+            let (_, tx) = hold.borrow_mut().replies.pop_front().unwrap();
+            tx.send(Ok(Response::Err { message: "branch missing".into() })).unwrap();
+            app.poll_submission().unwrap();
+            let d = draft(&app);
+            assert!(!d.copying && !d.notes && !app.daemon_down);
+            assert_eq!(d.title, locked.title);
+            assert_eq!(d.error.as_deref(), Some("branch missing"));
+            key(&mut app, KeyCode::Esc);
+            assert!(matches!(app.mode, Mode::Normal));
+        }
+
+        #[test]
+        fn lost_reply_refreshes_and_warns_even_after_reconnecting() {
+            for disconnect in [true, false] {
+                let mut app = app_three_columns();
+                let hold = hold_background_replies(&mut app, true);
+                app.open_duplicate();
+                key(&mut app, KeyCode::Enter);
+                let (_, tx) = hold.borrow_mut().replies.pop_front().unwrap();
+                if disconnect {
+                    drop(tx);
+                } else {
+                    tx.send(Err(anyhow::anyhow!("disconnected"))).unwrap();
+                }
+                app.poll_submission().unwrap();
+                assert!(matches!(app.mode, Mode::Normal));
+                assert!(app.daemon_down && app.snapshot_in_flight());
+                assert!(app.status.contains("check the board"));
+                release(&hold);
+                app.poll_snapshot().unwrap();
+                assert!(!app.daemon_down);
+                assert!(app.status.contains("check the board"));
+                assert_eq!(app.board.tickets.len(), 4);
+                assert_eq!(app.subject(), Some(SOURCE));
+            }
+        }
+
+        #[test]
+        fn source_loss_closes_idle_drafts_and_waits_for_an_outstanding_reply() {
+            for archived in [false, true] {
+                for running in [false, true] {
+                    let mut app = app_three_columns();
+                    let hold = hold_background(&mut app);
+                    app.open_duplicate();
+                    if running {
+                        key(&mut app, KeyCode::Enter);
+                    }
+                    let mut snap =
+                        snapshot_of(app.client.request(Command::Snapshot).unwrap()).unwrap();
+                    if archived {
+                        snap.board.tickets[0].archived = Some(mesimon_core::board::Archived {
+                            at: "@1".into(),
+                            by: "local".into(),
+                            until: None,
+                            needs_you: false,
+                        });
+                    } else {
+                        snap.board.tickets.remove(0);
+                    }
+                    app.land_snapshot(app.snapshot_sent + 1, Ok(snap)).unwrap();
+                    if running {
+                        assert!(app.copying());
+                        let (_, tx) = hold.borrow_mut().replies.pop_front().unwrap();
+                        tx.send(Ok(Response::Err { message: "refused".into() })).unwrap();
+                        app.poll_submission().unwrap();
+                    }
+                    assert!(matches!(app.mode, Mode::Normal));
+                    assert!(app.status.contains("gone or archived"));
+                }
+            }
+        }
+
+        #[test]
+        fn only_a_post_create_snapshot_can_follow_and_new_input_cancels_it() {
+            for navigate in [false, true] {
+                let mut app = app_three_columns();
+                let hold = hold_background_replies(&mut app, true);
+                app.refresh_soon().unwrap();
+                app.open_duplicate();
+                key(&mut app, KeyCode::Enter);
+                let (response, tx) = hold.borrow_mut().replies.pop_back().unwrap();
+                let Ok(Response::Created { id }) = response else { panic!("expected created") };
+                tx.send(Ok(Response::Created { id })).unwrap();
+                app.poll_submission().unwrap();
+                assert!(matches!(app.mode, Mode::Normal));
+                release(&hold);
+                app.poll_snapshot().unwrap();
+                assert!(app.duplicate_follow.is_some());
+                assert_eq!(app.subject(), Some(SOURCE));
+                if navigate {
+                    key(&mut app, KeyCode::Down);
+                }
+                release(&hold);
+                app.poll_snapshot().unwrap();
+                assert!(app.duplicate_follow.is_none());
+                assert_eq!(app.subject(), Some(if navigate { Ulid(2) } else { id }));
+                if !navigate {
+                    assert_eq!(app.status, "ticket duplicated");
+                }
+            }
+        }
     }
 
     #[test]

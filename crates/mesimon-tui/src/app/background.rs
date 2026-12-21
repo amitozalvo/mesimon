@@ -116,7 +116,7 @@ struct PendingAcknowledgement {
     rx: Receiver<Result<Response>>,
 }
 
-type FinishSubmission = Box<dyn FnOnce(&mut App, Response) -> Result<()>>;
+type FinishSubmission = Box<dyn FnOnce(&mut App, Result<Response>) -> Result<()>>;
 
 pub(super) struct Submission {
     rx: Receiver<Result<Response>>,
@@ -136,8 +136,8 @@ pub(super) struct PendingCreate {
 }
 
 pub(super) struct CreatedFollow {
-    id: ulid::Ulid,
-    after: u64,
+    pub(super) id: ulid::Ulid,
+    pub(super) after: u64,
 }
 
 pub(super) struct FocusAsk {
@@ -188,6 +188,20 @@ impl App {
         rx: Receiver<Result<Response>>,
         finish: impl FnOnce(&mut App, Response) -> Result<()> + 'static,
     ) -> Result<()> {
+        self.submit_result(rx, move |app, result| {
+            let response = app.answer(result);
+            finish(app, response)
+        })
+    }
+
+    /// A lost reply to a mint can mean the ticket was committed. Let the
+    /// caller distinguish that from an explicit refusal before `answer`.
+    pub(super) fn submit_result(
+        &mut self,
+        rx: Receiver<Result<Response>>,
+        finish: impl FnOnce(&mut App, Result<Response>) -> Result<()> + 'static,
+    ) -> Result<()> {
+        debug_assert!(self.submission.is_none());
         self.submission = Some(Submission { rx, finish: Box::new(finish) });
         self.poll_submission()?;
         Ok(())
@@ -203,8 +217,7 @@ impl App {
             }
             Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("submission reply lost")),
         };
-        let response = self.answer(result);
-        (submission.finish)(self, response)?;
+        (submission.finish)(self, result)?;
         Ok(true)
     }
 
