@@ -27,4 +27,4 @@
    -- alt+enter  ask agent -----------------------------------------------------------      █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete ∙ n describe                                esc board ∙ ? keys
+ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe                                           esc board ∙ ? keys

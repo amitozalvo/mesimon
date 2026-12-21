@@ -425,6 +425,10 @@ ticket. On the ticket page, the description is the first note under NOTES. Selec
 `j` and `k` to read it beside the rail, or press Enter on a narrow screen. Notes you write
 with `N` and notes the agent writes follow it. Notes are markdown.
 
+To delete a note, select it under NOTES and press `d`. Check its name in the popup.
+Press `d` again to delete it and return to the conversation. Any other key cancels.
+To delete, archive or snooze the ticket itself, press Esc to return to the board first.
+
 An agent can change one passage with `edit_note`. The text has to match exactly once,
 including spaces and line breaks. The note must still fit in 32 KiB and cannot be left blank.
 With `with_rev: true`, `read_note` returns the text and its revision together. If you change

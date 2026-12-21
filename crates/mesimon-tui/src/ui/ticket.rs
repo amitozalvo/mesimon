@@ -402,28 +402,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         }
         _ => None,
     };
-    // `d` arms here too, and the title row is the page's card: it flashes
-    // as a deletion on the same clock the board card does.
-    let doomed = app.doomed(ticket_id) && theme.delete_lit(app.spin_frame());
-    // `z` arms here too: the title blinks on the move ghost's clock, the
-    // board card's treatment for an armed snooze, in this band's own ramp.
-    let snoozing = app.snooze_row(ticket_id).is_some();
-    // `a` arms here too (T-545): the title row fades off the band to the
-    // move trail's semi-transparent look and back, as the board card does.
-    let fading = app.archiving(ticket_id) && theme.archive_faded(app.spin_frame());
-    let title_style = if doomed {
-        theme.err_text().add_modifier(Modifier::BOLD)
-    } else if fading {
-        theme.dim3()
-    } else if snoozing {
-        let blink = theme.move_blink(app.spin_frame());
-        let fg = if blink.fg == Some(theme.sel.dim3) { ink.dim3 } else { ink.base };
-        Style::default().fg(fg).add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(ink.base).add_modifier(Modifier::BOLD)
-    };
-    // `a` refused here too (T-423): the title row is the page's card, and it
-    // shakes within its band — the pad before the title is what moves.
+    let title_style = Style::default().fg(ink.base).add_modifier(Modifier::BOLD);
     let pad = (1 + i32::from(app.shake_dx(ticket_id))).clamp(0, 2) as usize;
 
     // ---- row 3: the STATE line — the ticket's TAGS, then its column, the
@@ -514,17 +493,12 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let note = (!app.merge_note.is_empty()).then(|| crate::text::one_line(&app.merge_note));
     if ticket.is_archived() {
         // Grey ramp only — archived is the quiet condition, not an alarm.
-        // The restore key comes from the table, which is also what makes the
-        // word flip to "restore" while we are here.
-        let how = keymap::hint_for(keymap::Scope::Ticket, keymap::Verb::Archive, &app.frame_ctx())
-            .map(|(show, hint)| format!(" ∙ {show} {hint}s"))
-            .unwrap_or_default();
         // A snooze says when it ends; restoring it by hand ends it early.
         let wakes = ticket
             .snooze_until_secs()
             .map(|until| format!(" ∙ wakes {}", crate::text::until_word(now, until * 1000)))
             .unwrap_or_default();
-        ident_spans.push(Span::styled(format!(" ∙ archived{wakes}{how}"), d1));
+        ident_spans.push(Span::styled(format!(" ∙ archived{wakes}"), d1));
     } else if ticket.is_woke() {
         // Back from a snooze and not yet looked at: the page IS the look, so
         // the keypress that opened it is clearing the mark as this draws.
@@ -774,9 +748,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             // (T-442), and `^o` here sweeps it there from the plain ink on the
             // band's ground. Below TrueColor the tint is the quiet grey, so
             // the title keeps its ink and only the head walks it.
-            let holder =
-                crowned && !app.doomed(ticket_id) && !app.archiving(ticket_id) && !snoozing;
-            let rest = if holder && theme.paints_tags() {
+            let rest = if crowned && theme.paints_tags() {
                 theme.crown_text().add_modifier(Modifier::BOLD)
             } else {
                 title_style
@@ -784,7 +756,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             let cs = theme.crown_text();
             match app.crowning_ms(ticket_id) {
                 // One run, mark and title, so the glow crosses the gap.
-                Some(elapsed) if holder => {
+                Some(elapsed) if crowned => {
                     let run = CrownSweep {
                         elapsed,
                         cells: mark.width() + title.width(),
@@ -807,12 +779,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             Line::from(spans)
         }
     };
-    if doomed {
-        title_row = title_row.style(theme.delete_row());
-    } else {
-        for span in &mut title_row.spans {
-            span.style = theme.selected_row().patch(span.style);
-        }
+    for span in &mut title_row.spans {
+        span.style = theme.selected_row().patch(span.style);
     }
     f.render_widget(Paragraph::new(title_row), title_area);
     let mut rows = vec![Line::default(), ident];

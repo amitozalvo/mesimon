@@ -73,7 +73,11 @@ fn lowering_the_selected_hand_keeps_its_askers_conversation() {
 
 #[test]
 fn the_delete_chord_footer_offers_only_keys_that_work_in_the_chord() {
-    let mut app = page(board(2, false));
+    let mut b = board(2, false);
+    b.ticket_mut(ulid_n(5)).unwrap().notes.push(note_meta(99, "Proof", "local"));
+    let mut app = page(b);
+    let rail_idx = app.rail_rows(ulid_n(5)).len() - 1;
+    app.screen = Screen::Ticket { ticket: ulid_n(5), rail_idx };
     press(&mut app, 'd');
     assert_eq!(app.scope(), mesimon_core::keymap::Scope::DeleteChord);
     let lines = render(&app, 120, 30);
@@ -173,12 +177,12 @@ fn cycling_to_a_dismissed_asker_shows_the_selected_words() {
 }
 
 #[test]
-fn narrow_frame_keeps_the_existing_rename_and_delete_keys() {
+fn narrow_hand_frame_keeps_rename_and_omits_delete() {
     let mut app = page(board(3, false));
     select_hand_from_top(&mut app, 1);
     let rows = render(&app, 80, 24);
     let footer = rows.last().unwrap();
-    assert!(footer.contains("r rename") && footer.contains("d delete"), "{footer}");
+    assert!(footer.contains("r rename") && !footer.contains("d delete"), "{footer}");
 }
 
 #[test]

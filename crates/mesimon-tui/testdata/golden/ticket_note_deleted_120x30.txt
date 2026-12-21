@@ -1,0 +1,30 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
+
+  PREVIEW                                                                                  SESSIONS                  2
+
+    ● working                                                                             ⠋ ✻ claude               >1y
+    nothing said yet ∙ the first words land when the turn does                            ◦ $ bash                 >1y
+                                                                                           x sleep
+
+                                                                                           NOTES                     1
+
+                                                                                           ≡ description       you >1y
+                                                                                           N new note
+
+
+
+
+
+
+
+
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
+
+ jk select session ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe                       esc board ∙ ? keys

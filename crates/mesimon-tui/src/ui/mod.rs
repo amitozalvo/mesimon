@@ -218,6 +218,10 @@ fn draw_screen(f: &mut Frame, app: &App) {
     let shifting = app.view_shifting();
     if let (Screen::Ticket { ticket, rail_idx }, false) = (&app.screen, shifting) {
         ticket::draw(f, app, *ticket, *rail_idx);
+        if let Some(name) = app.deleting_note() {
+            dialog::draw_delete_note(f, app, name);
+            return;
+        }
         // `^t` is bound on this screen too, so the panel has to reach it.
         // `,` opens Settings here as on the board (T-717), so its dialogs
         // are drawn here too: a mode open and not drawn takes keys unseen

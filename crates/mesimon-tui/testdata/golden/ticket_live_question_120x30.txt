@@ -27,4 +27,4 @@
    3. Type something.                                                                       █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
  ──────────────────────────────────────────────────────────────────────────────             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
    4. Chat about this
- jk select session ∙ ^n link ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete               esc board ∙ ? keys
+ jk select session ∙ ^n link ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe             esc board ∙ ? keys

@@ -1,0 +1,28 @@
+ TICKET (T-3) - Fix OSC-11 detection  mesimon › kanban-tui
+
+ IN PROGRESS for >1y ∙ created >1y ago ∙ description unread
+
+  NOTE                                                                                     SESSIONS                  2
+
+   Repro steps                                                                            ⠋ ✻ claude               >1y
+                                                                                          ◦ $ bash                 >1y
+   1. open the board
+   2. press p
+   3. watch the peek                                                                       NOTES                     2
+
+                                                                                           ≡ description       you >1y
+                                      ╭─ DELETE NOTE ────────────────────────────╮         ≡ Repro steps     agent >1y
+                                      │ d again to delete note "Repro steps"     │         N new note
+                                      ╰────────────────── any other key cancels ─╯
+
+
+
+
+
+
+
+                                                                                             ▀█ ▄▀▀   █▀
+                                                                                            ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
+                                                                                            ███▀▀████▀▀█ █▀████
+                                                                                            █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
+                                                                                            ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄

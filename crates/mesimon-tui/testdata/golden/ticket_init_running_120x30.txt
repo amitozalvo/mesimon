@@ -27,4 +27,4 @@
    -----------------------------------------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- v diff ∙ r rename ∙ d delete ∙ n describe                                                           esc board ∙ ? keys
+ v diff ∙ r rename ∙ n describe                                                                      esc board ∙ ? keys

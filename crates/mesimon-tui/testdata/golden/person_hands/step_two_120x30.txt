@@ -27,4 +27,4 @@
    • Invoice 1009: unit price 9.85, net 39.40, tax 6.70.                                    █▀▀▀█▀▀█▀▀▀█
    • Invoice 1010: unit price 9.85, net 39.40, tax 6.70.                                    ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter answer ∙ jk select row ∙ r rename ∙ d delete ∙ n describe                                     esc board ∙ ? keys
+ enter answer ∙ jk select row ∙ r rename ∙ n describe                                                esc board ∙ ? keys

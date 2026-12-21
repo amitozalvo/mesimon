@@ -27,4 +27,4 @@
    -- alt+enter  start + ask agent ---------------------------------------------------       ▀█████▀███
                                                                                               ▀▀▀█▀▀▀▀
 
- enter start agent ∙ alt+enter start + ask agent ∙ shift+tab own worktree ∙ r rename ∙ d delete      esc board ∙ ? keys
+ enter start agent ∙ alt+enter start + ask agent ∙ shift+tab own worktree ∙ r rename ∙ n describe    esc board ∙ ? keys

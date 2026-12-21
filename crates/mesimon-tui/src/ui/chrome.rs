@@ -1219,6 +1219,9 @@ pub(super) fn footer_line(app: &App, width: u16) -> Line<'static> {
 }
 
 pub(super) fn ticket_footer(app: &App, width: u16) -> Line<'static> {
+    if app.deleting_note().is_some() {
+        return Line::default();
+    }
     footer_on(app, width, None)
 }
 
@@ -1263,7 +1266,7 @@ fn footer_on(app: &App, width: u16, surface: Option<ratatui::style::Color>) -> L
     } else {
         // The page's hand keys lead (phase 1): the open asks are the page's
         // first business. A narrow page on a hand row keeps that row's keys
-        // and the ticket's rename and delete; `n` is the `?` sheet's there.
+        // and the ticket's rename; `n` is the `?` sheet's there.
         let narrow_hand = matches!(app.screen, Screen::Ticket { .. })
             && width < super::ticket::TWO_ZONE_MIN_W as usize
             && app.rail_hand().is_some();

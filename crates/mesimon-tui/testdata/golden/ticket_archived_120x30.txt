@@ -27,4 +27,4 @@
 
 
 
- enter wake ∙ alt+enter start + ask agent ∙ r rename ∙ d delete ∙ n describe                         esc board ∙ ? keys
+ enter wake ∙ alt+enter start + ask agent ∙ r rename ∙ n describe                                    esc board ∙ ? keys

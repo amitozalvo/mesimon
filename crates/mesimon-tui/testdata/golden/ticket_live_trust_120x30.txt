@@ -27,4 +27,4 @@
     Yes, I trust this folder                                                                █▀███▀▀███▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
  -- w  trust this folder ∙ enter answers it in its pane -------------------------
- jk select session ∙ ^n link ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete               esc board ∙ ? keys
+ jk select session ∙ ^n link ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe             esc board ∙ ? keys

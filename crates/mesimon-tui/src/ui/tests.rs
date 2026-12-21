@@ -9943,6 +9943,23 @@ fn golden_ticket_note_selected_120() {
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("open the board")), "the note in the zone: {lines:?}");
     golden("ticket_note_selected_120x30", &lines);
+    for (width, height) in [(80, 24), (120, 30)] {
+        let rows = render(&app, width, height);
+        let footer = rows.last().unwrap();
+        assert!(footer.contains("enter edit note") && footer.contains("d delete note"), "{footer}");
+        assert_eq!(footer.matches("edit note").count(), 1, "{footer}");
+    }
+    press(&mut app, 'd');
+    let confirm = render(&app, 120, 30);
+    assert!(confirm.join("\n").contains(r#"d again to delete note "Repro steps""#));
+    // The dialog owns the keys. Check the blank spacer and footer separately.
+    assert_eq!(confirm[28..], ["", ""]);
+    golden("ticket_note_confirm_120x30", &confirm[..28]);
+    press(&mut app, 'd');
+    assert!(matches!(app.rail_row(), Some(crate::app::RailRow::Session(_))));
+    let after = render(&app, 120, 30);
+    assert!(!after.join("\n").contains("Repro steps"));
+    golden("ticket_note_deleted_120x30", &after);
 }
 
 /// The ask field for T-3 with `text` typed, as the board's prompt golden
@@ -12665,26 +12682,6 @@ fn test_snooze_armed_blinks_the_card() {
     }
 }
 
-/// And the ticket page's title row, that page's card, blinks the same way.
-#[test]
-fn test_snooze_armed_blinks_the_ticket_title() {
-    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-    let mut app = app_graphite(fixture(false));
-    app.cursor_col = 0;
-    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
-    press(&mut app, 'z');
-    let fg_at = |app: &App| {
-        let buf = cells(app, 120, 30);
-        let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
-        let x = row.find("Decay").expect("title row") as u16;
-        buf[(x, 0u16)].fg
-    };
-    app.spin_epoch.set(Some(std::time::Instant::now()));
-    assert_eq!(fg_at(&app), theme.rest.base);
-    app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(410)));
-    assert_eq!(fg_at(&app), theme.rest.dim3);
-}
-
 /// A refused archive shakes the card (T-423, user: "show indication when
 /// archive impossible on the ticket itself"): `a` on a ticket whose sessions
 /// are awake is refused in the status line as before, and the card itself
@@ -12732,46 +12729,23 @@ fn test_archive_refused_shakes_the_card() {
     assert!(!app.animating(), "a settled shake no longer asks for fast frames");
 }
 
-/// And the ticket page's title row, that page's card, shakes within its band.
 #[test]
-fn test_archive_refused_shakes_the_ticket_title() {
-    let mut app = app_graphite(fixture(false));
-    app.cursor_col = 1;
-    app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
-    let x_at = |app: &App| -> u16 {
-        let buf = cells(app, 120, 30);
-        let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
-        row.find("Fix OSC-11").expect("title row") as u16
-    };
-    let rest = x_at(&app);
-    press(&mut app, 'a');
-    assert_eq!(app.status, "its sessions are awake — sleep them first (x)");
-    let (_, start) = app.refused.expect("the refused press started a shake");
-    app.frame_instant = Some(start + std::time::Duration::from_millis(30));
-    assert_eq!(x_at(&app), rest + 1);
-    app.frame_instant = Some(start + std::time::Duration::from_millis(90));
-    assert_eq!(x_at(&app), rest - 1);
-    app.frame_instant = Some(start + std::time::Duration::from_millis(400));
-    assert_eq!(x_at(&app), rest);
-}
-
-/// The ticket page's title row is that page's card: `d` there flashes it the
-/// same way.
-#[test]
-fn test_delete_armed_flashes_the_ticket_title() {
-    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-    let del_bg = theme.diff_del_bg().expect("graphite tints");
-    let mut app = app_graphite(fixture(false));
-    app.cursor_col = 0;
-    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
-    press(&mut app, 'd');
-    app.spin_epoch.set(Some(std::time::Instant::now()));
-    let buf = cells(&app, 120, 30);
-    let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
-    let x = row.find("Decay").expect("title row") as u16;
-    assert_eq!((buf[(x, 0u16)].fg, buf[(x, 0u16)].bg), (theme.err, del_bg));
-    assert_ne!(buf[(118u16, 0u16)].bg, del_bg, "the tint stays on the title");
-    assert_ne!(buf[(118u16, 2u16)].bg, del_bg, "the state row keeps the band");
+fn ticket_title_stays_at_rest_on_board_only_actions() {
+    for id in [1, 3] {
+        let mut app = app_graphite(fixture(false));
+        app.open_page(ulid_n(id));
+        app.spin_epoch.set(Some(std::time::Instant::now()));
+        let before = cells(&app, 120, 30);
+        for key in ['d', 'a', 'z'] {
+            press(&mut app, key);
+            assert_eq!(app.scope(), mesimon_core::keymap::Scope::Ticket);
+            assert!(app.refused.is_none());
+            let after = cells(&app, 120, 30);
+            for x in 0..120u16 {
+                assert_eq!(after[(x, 0)], before[(x, 0)], "{key} on T-{id}");
+            }
+        }
+    }
 }
 
 /// The first `a` arms an archive, and the card says so until the second `a`
@@ -12826,34 +12800,6 @@ fn test_archive_armed_fades_the_card() {
         let c = &after[(x, y)];
         assert_eq!((c.fg, c.bg), (theme.sel.base, sel_bg), "cancel puts the cursor card back");
     }
-}
-
-/// The ticket page's title row is that page's card: `a` there fades it off
-/// the band and back.
-#[test]
-fn test_archive_armed_fades_the_ticket_title() {
-    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-    let chip = theme.selected_bg.unwrap();
-    let page = theme.bg.unwrap();
-    let mut app = app_graphite(fixture(false));
-    app.cursor_col = 0;
-    app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
-    press(&mut app, 'a');
-    let title_at = |app: &App| {
-        let buf = cells(app, 120, 30);
-        let row: String = (0..120u16).map(|x| buf[(x, 0u16)].symbol()).collect();
-        let x = row.find("Decay").expect("title row") as u16;
-        ((buf[(x, 0u16)].fg, buf[(x, 0u16)].bg), buf[(118u16, 0u16)].bg, buf[(118u16, 2u16)].bg)
-    };
-    app.spin_epoch.set(Some(std::time::Instant::now()));
-    let ((fg, bg), edge, state) = title_at(&app);
-    assert_eq!(fg, theme.rest.dim3, "faded: the trail's ink");
-    assert_eq!(bg, chip);
-    assert_eq!(edge, page);
-    assert_eq!(state, chip);
-    app.spin_epoch.set(Some(std::time::Instant::now() - std::time::Duration::from_millis(410)));
-    let ((fg, bg), _, _) = title_at(&app);
-    assert_eq!((fg, bg), (theme.rest.base, chip), "then the title as it rests");
 }
 
 /// Requirement 2 of the pending-move gesture: while the ghost blinks in its

@@ -651,6 +651,27 @@ pub(super) fn draw_merge(f: &mut Frame, app: &App, d: &crate::app::MergeDialog) 
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+pub(super) fn draw_delete_note(f: &mut Frame, app: &App, name: &str) {
+    let theme = &app.theme;
+    let name = mesimon_core::text::scrub_cells(name, false);
+    let lead = format!(" {} \"", keymap::NOTE_DELETE_PROMPT);
+    let width = (lead.width() + name.width() + 2).clamp(42, MAX_W as usize);
+    let area = centred(f.area(), 1, width as u16);
+    let inner = frame(
+        f,
+        app,
+        area,
+        None,
+        &theme.rest,
+        Edges {
+            title: title(&theme.rest, "DELETE NOTE"),
+            tail: vec![Span::styled(keymap::NOTE_DELETE_CANCEL, theme.dim1())],
+        },
+    );
+    let name = truncate(&name, (inner.width as usize).saturating_sub(lead.width() + 2));
+    f.render_widget(Paragraph::new(format!("{lead}{name}\"")).style(theme.calm_text()), inner);
+}
+
 /// The External drawer (19 §4): discovered foreign sessions, observe/resume.
 /// While the daemon walks `~/.claude` (T-437) the title spins over the last
 /// answer, and a first walk with nothing to show yet says so in the frame.

@@ -27,4 +27,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter focus ∙ alt+enter ask agent ∙ v diff ∙ t merge by hand ∙ r rename ∙ d delete ∙ n describe     esc board ∙ ? keys
+ enter focus ∙ alt+enter ask agent ∙ v diff ∙ t merge by hand ∙ r rename ∙ n describe                esc board ∙ ? keys

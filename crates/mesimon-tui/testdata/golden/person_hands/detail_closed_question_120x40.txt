@@ -37,4 +37,4 @@
                                                                                             █▀▀▀█▀▀█▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀▀
 
- enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename ∙ d delete ∙ n describe             esc board ∙ ? keys
+ enter answer ∙ shift+enter ask agent ∙ jk select row ∙ r rename ∙ n describe                        esc board ∙ ? keys

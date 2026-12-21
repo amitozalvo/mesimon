@@ -2554,12 +2554,13 @@ pub enum ColumnSubject {
     },
 }
 
-/// What the `d` chord is armed on (T-117): a ticket, or — from a column
-/// header — the column itself.
+/// The board arms a ticket or column. The ticket page can arm only a
+/// particular revision of the selected note.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Doomed {
     Ticket(ulid::Ulid),
     Column(String),
+    Note { ticket: ulid::Ulid, id: ulid::Ulid, rev: u64, name: String },
 }
 
 /// How long a lowered hand's words stay on the hand row (T-888): long
@@ -6950,6 +6951,8 @@ impl App {
                 return Ok(false);
             }
             KeyEventKind::Press if self.rich_keys && !text_key => self.last_ticket_up = None,
+            // A reported repeat of the first press cannot confirm a deletion.
+            KeyEventKind::Repeat if self.deleting_note().is_some() => return Ok(false),
             // A held Enter or digit acts once on a hand (T-1607, T-1633):
             // the press that opens it never repeats into one that sends.
             KeyEventKind::Repeat
@@ -7841,6 +7844,10 @@ impl App {
     /// status line says when the field's limit cut it. Returns whether the
     /// screen changed.
     pub fn on_paste(&mut self, text: &str) -> Result<bool> {
+        if self.deleting_note().is_some() {
+            self.delete_armed = None;
+            return Ok(true);
+        }
         if self.pending_create_selected() {
             return Ok(false);
         }
@@ -9206,6 +9213,13 @@ impl App {
         };
         let rows = self.rail_rows(*ticket);
         rows.get((*rail_idx).min(rows.len().saturating_sub(1))).copied()
+    }
+
+    pub(crate) fn deleting_note(&self) -> Option<&str> {
+        match &self.delete_armed {
+            Some(Doomed::Note { name, .. }) => Some(name),
+            _ => None,
+        }
     }
 
     /// The selected rail note, if the cursor is on one.
@@ -13055,6 +13069,18 @@ impl App {
     }
 
     fn handle_key_inner(&mut self, code: KeyCode, mods: KeyModifiers) -> Result<()> {
+        // The note dialog owns even keys the adapter cannot represent.
+        // Consume cancellation before link, hand or layout handling.
+        if self.deleting_note().is_some() {
+            if let Some(key) = crate::keys::to_key(code, mods).filter(|_| mods.is_empty()) {
+                let ctx = self.ctx();
+                if keymap::resolve(Scope::DeleteChord, key, &ctx) == Some(Verb::Delete) {
+                    return self.dispatch(Verb::Delete, key, Scope::DeleteChord, &ctx);
+                }
+            }
+            self.delete_armed = None;
+            return Ok(());
+        }
         // A merge in flight holds every key (T-431): the dialog says what is
         // happening, and a press aimed at it is neither an answer nor a way
         // out. Bounded by the wire's own timeout.
@@ -13641,6 +13667,18 @@ impl App {
                 }
             }
             // `d` only arms. The second press is what deletes.
+            Verb::DeletePrefix if scope == Scope::Ticket => {
+                if let (Screen::Ticket { ticket, .. }, Some(RailRow::Note(n))) =
+                    (&self.screen, self.rail_row())
+                {
+                    self.delete_armed = Some(Doomed::Note {
+                        ticket: *ticket,
+                        id: n.id,
+                        rev: n.rev,
+                        name: n.name.clone(),
+                    });
+                }
+            }
             Verb::DeletePrefix => {
                 if ctx.col_header {
                     // The column (T-117). The daemon refuses one that holds
@@ -13661,6 +13699,26 @@ impl App {
                 }
             }
             Verb::Delete | Verb::DeleteDiscard => match self.delete_armed.take() {
+                Some(Doomed::Note { ticket, id, rev, .. }) => {
+                    if verb == Verb::Delete && self.ticket_page() == Some(ticket)
+                        && self.selected_note() == Some(id)
+                    {
+                        match self.req(Command::WriteNote {
+                            ticket,
+                            note: Some(id),
+                            text: String::new(),
+                            rev: Some(rev),
+                        }) {
+                            Response::NoteWritten { .. } => {
+                                self.notes.remove(&id);
+                                self.open_page(ticket);
+                            }
+                            Response::Err { message } => self.status = message,
+                            _ => {}
+                        }
+                        self.refresh_soon()?;
+                    }
+                }
                 Some(Doomed::Ticket(id)) => self.delete_gated(id, verb == Verb::DeleteDiscard)?,
                 Some(Doomed::Column(name)) => {
                     self.send(Command::DeleteColumn { name })?;
@@ -13678,8 +13736,6 @@ impl App {
                 }
             }
             Verb::Repeat => self.repeat_last()?,
-            // `a` on a ticket that is already archived restores it right
-            // away; otherwise it arms, and the second `a` archives.
             Verb::TagPrefix => {
                 // While composing the ticket does not exist yet; the picks
                 // buffer on the composer and travel with it on save.
@@ -40688,18 +40744,107 @@ mod tests {
     }
 
     #[test]
-    fn ticket_page_a_toggles_archive() {
-        let mut app = app_three_columns();
-        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 0 };
-        archive(&mut app);
-        // The page keeps showing the archived ticket (still in the snapshot).
-        assert!(matches!(app.screen, Screen::Ticket { .. }));
-        assert!(app.board.ticket(ulid::Ulid(1)).unwrap().is_archived());
-        press(&mut app, 'a'); // one press to restore — not a chord
-        assert!(!app.board.ticket(ulid::Ulid(1)).unwrap().is_archived());
-        let todo: Vec<_> = app.board.column_tickets("todo").iter().map(|t| t.id).collect();
-        assert_eq!(todo, vec![ulid::Ulid(1), ulid::Ulid(2)]);
+    fn page_safety_ticket_actions_require_returning_to_board() {
+        for key in ['d', 'a', 'z'] {
+            let mut app = app_three_columns();
+            let id = ulid::Ulid(1);
+            app.open_page(id);
+            press(&mut app, key);
+            assert_eq!(app.scope(), Scope::Ticket, "{key} armed on the page");
+            press(&mut app, key);
+            assert!(!app.board.ticket(id).unwrap().is_archived());
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.screen, Screen::Board);
+            press(&mut app, key);
+            assert!(!app.board.ticket(id).unwrap().is_archived());
+            if key == 'z' {
+                app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+            } else {
+                press(&mut app, key);
+            }
+            if key == 'd' {
+                assert!(app.board.ticket(id).is_none());
+                assert!(app.grace.iter().any(|g| g.id == id));
+            } else {
+                let gone = archived_ticket(&mut app, id);
+                assert_eq!(gone.snooze_until_secs().is_some(), key == 'z');
+            }
+        }
     }
+
+    #[test]
+    fn page_safety_double_d_deletes_only_the_selected_note_and_returns_home() {
+        let (mut app, sent) = app_with_notes_state(
+            Some(SessionState::Sleeping),
+            &[(90, "description"), (91, "delete me"), (92, "keep me")],
+        );
+        let ticket = ulid::Ulid(1);
+        app.screen = Screen::Ticket { ticket, rail_idx: 2 };
+        assert_eq!(app.selected_note(), Some(ulid::Ulid(91)));
+        press(&mut app, 'd');
+        assert!(!sent_contains(&sent, "WriteNote"));
+        press(&mut app, 'd');
+        let notes = &app.board.ticket(ticket).unwrap().notes;
+        assert_eq!(notes.iter().map(|n| n.id.0).collect::<Vec<_>>(), [90, 92]);
+        assert!(sent_contains(&sent, "rev: Some(1)"));
+        assert!(matches!(app.rail_row(), Some(RailRow::Session(_))));
+        assert_eq!(app.scope(), Scope::Ticket);
+    }
+
+    #[test]
+    fn page_safety_does_not_delete_a_newer_revision() {
+        let (mut app, _) = app_with_three_notes();
+        let ticket = ulid::Ulid(1);
+        let note = ulid::Ulid(91);
+        app.screen = Screen::Ticket { ticket, rail_idx: 2 };
+        press(&mut app, 'd');
+        app.req(Command::WriteNote { ticket, note: Some(note), text: "newer".into(), rev: None });
+        press(&mut app, 'd');
+        assert!(app.status.contains("moved on"));
+        assert_eq!(app.board.ticket(ticket).unwrap().note(note).unwrap().name, "newer");
+        assert_eq!(app.selected_note(), Some(note));
+    }
+
+    #[test]
+    fn page_safety_repeat_and_paste_cannot_confirm() {
+        let (mut app, sent) = app_with_three_notes();
+        app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 1 };
+        press(&mut app, 'd');
+        let mut repeat = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE);
+        repeat.kind = KeyEventKind::Repeat;
+        app.on_terminal_key(repeat).unwrap();
+        assert_eq!(app.scope(), Scope::DeleteChord);
+        app.on_paste("d").unwrap();
+        assert_eq!(app.scope(), Scope::Ticket);
+        assert!(!sent_contains(&sent, "WriteNote") && !sent_contains(&sent, "DeleteTicket"));
+    }
+
+    #[test]
+    fn page_safety_every_other_key_cancels_without_acting() {
+        for (key, mods) in [
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Char('j'), KeyModifiers::NONE),
+            (KeyCode::Char('a'), KeyModifiers::NONE),
+            (KeyCode::Char('D'), KeyModifiers::SHIFT),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL),
+            (KeyCode::Char('d'), KeyModifiers::ALT),
+            (KeyCode::F(12), KeyModifiers::NONE),
+        ] {
+            let (mut app, sent) = app_with_three_notes();
+            app.screen = Screen::Ticket { ticket: ulid::Ulid(1), rail_idx: 1 };
+            assert_eq!(app.selected_note(), Some(ulid::Ulid(90)));
+            press(&mut app, 'd');
+            app.handle_key(key, mods).unwrap();
+            assert_eq!(app.scope(), Scope::Ticket, "{key:?}");
+            assert_eq!(app.selected_note(), Some(ulid::Ulid(90)));
+            assert_eq!(app.status, "");
+            press(&mut app, 'd');
+            assert_eq!(app.scope(), Scope::DeleteChord);
+            assert!(!sent_contains(&sent, "WriteNote") && !sent_contains(&sent, "DeleteTicket"));
+        }
+    }
+
     // ---- notifications (T-282, dispatched from a thread since T-291) ----
     //
     // The differ and the coalescer are `mesimon_core::notify`'s and tested

@@ -96,7 +96,7 @@ fn ticket_footer_keeps_the_way_back_beside_the_live_session_keys() {
     for (w, h) in SIZES {
         let lines = render(&app, w, h);
         let footer = lines.last().unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
-        let edits = if w == 80 { "" } else { " ∙ r rename ∙ d delete ∙ n describe" };
+        let edits = if w == 80 { "" } else { " ∙ r rename ∙ n describe" };
         assert_eq!(
             footer,
             format!("jk select row ∙ enter focus ∙ alt+enter ask agent{edits} esc board ∙ ? keys")
@@ -118,7 +118,7 @@ fn short_ticket_help_keeps_edit_keys_on_a_focused_hand() {
     assert!(app.ctx().hand_focused && app.ctx().has_worktree);
     key(&mut app, KeyCode::Char('?'));
     let rows = render(&app, 80, 24);
-    for (key, word) in [("r", "rename"), ("n", "describe"), ("d", "delete")] {
+    for (key, word) in [("r", "rename"), ("n", "describe")] {
         assert!(
             rows.iter().any(|line| line.contains('│')
                 && line.contains(&format!(" {key} "))
@@ -127,6 +127,7 @@ fn short_ticket_help_keeps_edit_keys_on_a_focused_hand() {
         );
     }
     assert!(rows.join("\n").contains("esc close"));
+    assert!(!rows.join("\n").contains("delete"));
 }
 
 #[test]

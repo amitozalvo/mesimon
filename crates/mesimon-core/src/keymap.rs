@@ -143,7 +143,7 @@ pub enum Scope {
     /// does NOT come through here — undoing a mistake must never be harder
     /// than making it.
     ArchiveChord,
-    /// After `z` on the board or the ticket screen (T-74): a chord tail you
+    /// After `z` on the board (T-74): a chord tail you
     /// STAY in while `z` walks the preset ring — `1h`, `4h`, `tomorrow
     /// 9:00`, `next Monday 9:00` — until Enter snoozes or Esc (or any stray
     /// key) cancels. A snooze is an archive with a deadline, so like the
@@ -546,7 +546,7 @@ pub enum Verb {
     /// `y y` — copy the selected board card.
     DuplicatePrefix,
     Duplicate,
-    /// `d` — arms the delete chord; the next `d` deletes, `D` discards too.
+    /// `d` arms deletion. Only the board offers `D` to discard a branch.
     DeletePrefix,
     Delete,
     DeleteDiscard,
@@ -4194,15 +4194,15 @@ static TICKET: &[Binding] = &[
                 "edit first"
             } else if c.sel_crown_doc {
                 "edit"
-            } else if c.sel_note {
+            } else if c.sel_note && (c.sel_note_page || c.sel_note_file) {
                 "edit note"
+            } else if c.sel_note {
+                // Enter already advertises the same edit. Keep n as an alias.
+                ""
             } else {
                 "describe"
             }
         },
-        // After `d` (90) and before `q`: at 120 columns something has to
-        // give, and it is the pop — every screen teaches `q` — never the
-        // destructive key the page is where you are meant to find.
         avail: always,
         class: Class::Plain,
         group: Group::Ticket,
@@ -4301,47 +4301,17 @@ static TICKET: &[Binding] = &[
         prio: 0,
     },
     Binding {
-        keys: &[Key::Char('a')],
-        verb: Verb::ArchivePrefix,
-        show: "a",
-        hint: |c| {
-            if c.ticket_archived {
-                "restore"
-            } else {
-                "archive"
-            }
-        },
-        avail: always,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: true,
-        prio: 0,
-    },
-    Binding {
-        keys: &[Key::Char('z')],
-        verb: Verb::SnoozePrefix,
-        show: "z",
-        hint: |_| "snooze",
-        avail: |c| !c.ticket_archived,
-        class: Class::Plain,
-        group: Group::Ticket,
-        mutates: true,
-        prio: 0,
-    },
-    Binding {
-        // Hinted here, and only here: this is the screen that shows the
-        // ticket's sessions and its worktree, so it is the screen where the
-        // word "delete" means something specific. The board's copy is
-        // overlay-only.
+        // On a page the only deletable object is the selected note. Keep
+        // both note keys together even in the narrow footer.
         keys: &[Key::Char('d')],
         verb: Verb::DeletePrefix,
         show: "d",
-        hint: |_| "delete",
-        avail: always,
+        hint: |_| "delete note",
+        avail: |c| c.sel_note,
         class: Class::Plain,
         group: Group::Ticket,
         mutates: false,
-        prio: 90,
+        prio: 20,
     },
     Binding {
         // Keep q under MOVE AROUND in help. Esc has a reserved place
@@ -4739,6 +4709,10 @@ static DUPLICATE: &[Binding] = &[Binding {
     prio: 10,
 }];
 
+/// The note confirmation uses the dialog frame instead of the board status.
+pub const NOTE_DELETE_PROMPT: &str = "d again to delete note";
+pub const NOTE_DELETE_CANCEL: &str = "any other key cancels";
+
 /// The `d` chord tail. Nothing else is bound here: any other key cancels, so
 /// the only way to delete is to mean it twice.
 static DELETE: &[Binding] = &[
@@ -4746,7 +4720,15 @@ static DELETE: &[Binding] = &[
         keys: &[Key::Char('d')],
         verb: Verb::Delete,
         show: "d",
-        hint: |c| if c.col_header { "delete column" } else { "delete ticket" },
+        hint: |c| {
+            if c.sel_note {
+                "delete note"
+            } else if c.col_header {
+                "delete column"
+            } else {
+                "delete ticket"
+            }
+        },
         avail: always,
         class: Class::Grace,
         group: Group::Ticket,
@@ -4758,7 +4740,7 @@ static DELETE: &[Binding] = &[
         verb: Verb::DeleteDiscard,
         show: "D",
         hint: |_| "delete + discard the branch",
-        avail: |c| c.has_worktree,
+        avail: |c| c.has_worktree && !c.sel_note,
         class: Class::Grace,
         group: Group::Worktree,
         mutates: true,
@@ -10511,9 +10493,19 @@ pub fn footer_items(scope: Scope, ctx: &Ctx) -> Vec<&'static Binding> {
     let board = scope == Scope::Board;
     for s in chain(scope) {
         for b in bindings(s) {
-            let prio = match b.prio {
-                0 if board => ticket_fact(b, ctx).unwrap_or(0),
-                p => p,
+            let prio = if board && b.prio == 0 {
+                ticket_fact(b, ctx).unwrap_or(0)
+            } else if scope == Scope::Ticket && ctx.sel_note {
+                // Keep the note actions together at 80 columns, even with
+                // undo, links or a queued prompt. Only artifacts need n.
+                match b.verb {
+                    Verb::CursorDown => 7,
+                    Verb::Act | Verb::DeletePrefix => 8,
+                    Verb::NoteEdit => 9,
+                    _ => b.prio,
+                }
+            } else {
+                b.prio
             };
             if prio > 0
                 && b.hinted(ctx)
@@ -12513,6 +12505,41 @@ mod tests {
         assert_eq!(resolve(Scope::Ticket, Key::Char('.'), &armed), None);
     }
 
+    #[test]
+    fn only_a_selected_editable_note_can_be_deleted_from_the_page() {
+        let note = Ctx { sel_note: true, has_worktree: true, ..Default::default() };
+        let view = Ctx { team_viewer: true, ..note.clone() };
+        let session = Ctx { sel_session: true, ..Default::default() };
+        for ctx in [&session, &view, &note] {
+            assert_eq!(resolve(Scope::Ticket, Key::Char('a'), ctx), None);
+            assert_eq!(resolve(Scope::Ticket, Key::Char('z'), ctx), None);
+            let editable = ctx.sel_note && !ctx.team_viewer;
+            assert_eq!(
+                resolve(Scope::Ticket, Key::Char('d'), ctx),
+                editable.then_some(Verb::DeletePrefix)
+            );
+            assert_eq!(
+                hint_for(Scope::Ticket, Verb::DeletePrefix, ctx),
+                editable.then_some(("d", "delete note"))
+            );
+        }
+        let busy = Ctx {
+            ticket_has_sessions: true,
+            ticket_rail_rows: 3,
+            ticket_queued: true,
+            ticket_links: true,
+            can_undo: true,
+            undo_word: "undo archive",
+            ..note.clone()
+        };
+        let line = footer(Scope::Ticket, &busy, 80);
+        assert!(line.contains("enter edit note ∙ d delete note"), "{line}");
+        assert_eq!(resolve(Scope::DeleteChord, Key::Char('D'), &note), None);
+        assert_eq!(resolve(Scope::Ticket, Key::Char('n'), &note), Some(Verb::NoteEdit));
+        assert_eq!(hint_for(Scope::Ticket, Verb::NoteEdit, &note), None);
+        assert_eq!(hint_for(Scope::Ticket, Verb::Act, &note), Some(("enter", "edit note")));
+    }
+
     /// The collisions this rework existed to remove. Each of these keys used
     /// to mean two different things depending on the screen.
     #[test]
@@ -12536,9 +12563,6 @@ mod tests {
             (Key::Char('c'), Verb::CopyTicket),
             (Key::Char('s'), Verb::Shell),
             (Key::Char('r'), Verb::Rename),
-            (Key::Char('d'), Verb::DeletePrefix),
-            (Key::Char('a'), Verb::ArchivePrefix),
-            (Key::Char('z'), Verb::SnoozePrefix),
             (Key::Char('x'), Verb::Sleep),
             (Key::Char('n'), Verb::NoteEdit),
             // One verb, two subjects: the board's `v` diffs the checkout, the
@@ -13022,9 +13046,8 @@ mod tests {
     #[test]
     fn snooze_is_a_chord() {
         let live = Ctx { has_ticket: true, ..Default::default() };
-        for s in [Scope::Board, Scope::Ticket] {
-            assert_eq!(resolve(s, Key::Char('z'), &live), Some(Verb::SnoozePrefix), "{s:?}");
-        }
+        assert_eq!(resolve(Scope::Board, Key::Char('z'), &live), Some(Verb::SnoozePrefix));
+        assert_eq!(resolve(Scope::Ticket, Key::Char('z'), &live), None);
         let armed = Ctx { has_ticket: true, snooze_word: "tomorrow 9:00", ..Default::default() };
         assert_eq!(resolve(Scope::SnoozeChord, Key::Char('z'), &armed), Some(Verb::SnoozeNext));
         assert_eq!(resolve(Scope::SnoozeChord, Key::Enter, &armed), Some(Verb::SnoozeConfirm));

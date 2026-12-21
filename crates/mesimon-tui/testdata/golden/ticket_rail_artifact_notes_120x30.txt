@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select session ∙ enter open page ∙ shift+enter ask agent ∙ r rename ∙ d delete ∙ n edit note     esc board ∙ ? keys
+ jk select session ∙ enter open page ∙ d delete note ∙ n edit note ∙ shift+enter ask agent           esc board ∙ ? keys

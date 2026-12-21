@@ -68232,3 +68232,21 @@ lose the report. The two files remain separate by design.
 The parser reads a task clause only after a list of ticket keys and matches
 the outer parentheses around exit details. A quoted title can mention tasks
 and a lost ask can contain `(hook); retry` without splitting the report.
+
+## Ticket deletion and archive stay on the board (T-2016, 2026-12-21)
+
+The old ticket-page warning named a deletion even on a note, but its
+target was the ticket. The person chose returning to the board as the
+safeguard. The page drops archive and restore on `a` and snooze on `z`,
+since snooze is a timed archive. The board and archived list keep their keys.
+
+Only a selected note, including the description, offers `d delete note`.
+The existing dialog names the note. A second `d` writes an empty body
+with that note's ID and revision, then returns to the conversation on
+success. Other keys cancel without acting. A rail index alone could delete
+a different note after a refresh. The testboard walk also changed the note
+during confirmation and saw the daemon refuse the stale deletion.
+
+Enter teaches editing once. The `n` alias keeps its own hint on artifacts
+where Enter opens a page or file. At 80 columns the note actions precede
+queue, undo and link hints so the confirmation remains discoverable.

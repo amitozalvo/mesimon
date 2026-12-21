@@ -21,4 +21,4 @@
  ▎ Set up a QA lane before DONE
  ▎ Finished work reaches DONE unverified; QA holds it for a second read.
  ▎ Proposed on another computer ∙ answer it there.
- jk select row ∙ r rename ∙ d delete                         esc board ∙ ? keys
+ jk select row ∙ r rename                                    esc board ∙ ? keys

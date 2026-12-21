@@ -6,19 +6,19 @@
 
     ● working                                                                             ⠋ ✻ claude               >1y
     nothing said yet ∙ the first words land when the turn does                            ◦ $ bash                 >1y
-     ╭─ KEYS ∙ ticket ────────────────────────────────────────────────────────────────────────────────────────────╮
-     │ MOVE AROUND                   TICKETS                 SESSIONS                 VIEW                        │
-     │   jk        select session      c         copy id       enter     focus          $         cost graph      │
-     │   q         board               C         collect       alt+enter ask agent                                │
-     │                                 ^o        crown         !         terminal     APP                         │
-     │                                 r         rename        x         sleep          ,         settings        │
-     │                                 n         describe                               esc       board           │
-     │                                 N         new note                               ?         keys            │
-     │                                 ^t        tags                                   ^L        redraw          │
-     │                                 a         archive                                ^Z        suspend mesimon │
-     │                                 z         snooze                                                           │
-     │                                 d         delete                                                           │
-     ╰──────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+                                                                                           x sleep
+
+    ╭─ KEYS ∙ ticket ─────────────────────────────────────────────────────────────────────────────────────────────╮
+    │ MOVE AROUND                   TICKETS                 SESSIONS                  APP                         │
+    │   jk        select session      c         copy id       enter     focus           ,         settings        │
+    │   q         board               C         collect       alt+enter ask agent       esc       board           │
+    │                                 ^o        crown         !         terminal        ?         keys            │
+    │                                 r         rename        x         sleep           ^L        redraw          │
+    │                                 n         describe                                ^Z        suspend mesimon │
+    │                                 N         new note    VIEW                                                  │
+    │                                 ^t        tags          $         cost graph                                │
+    ╰───────────────────────────────────────────────────────────────────────────────────────────────── esc close ─╯
+
 
 
                                                                                              ▀█ ▄▀▀   █▀
@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select session ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ d delete ∙ n describe            esc board ∙ ? keys
+ jk select session ∙ enter focus ∙ alt+enter ask agent ∙ r rename ∙ n describe                       esc board ∙ ? keys

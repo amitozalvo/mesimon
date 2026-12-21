@@ -21,4 +21,4 @@
      Recycled matte
      Note: The client wants it premium.
 
- jk select row ∙ r rename ∙ d delete                         esc board ∙ ? keys
+ jk select row ∙ r rename                                    esc board ∙ ? keys

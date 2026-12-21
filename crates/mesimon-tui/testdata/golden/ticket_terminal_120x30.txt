@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- jk select session ∙ enter adopt shell ∙ alt+enter adopt + capture output ∙ r rename ∙ d delete      esc board ∙ ? keys
+ jk select session ∙ enter adopt shell ∙ alt+enter adopt + capture output ∙ r rename ∙ n describe    esc board ∙ ? keys

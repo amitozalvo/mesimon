@@ -27,4 +27,4 @@
                                                                                             █▀█▀▀▀▀██▀▀█▄▀▀▀▀▀█
                                                                                             ▀▀▀▀▀▀▀▀▀▀▀█▀▀▀█████▄
 
- X dismiss (ends undo) ∙ jk select row ∙ u undo settings ∙ r rename ∙ d delete ∙ n describe          esc board ∙ ? keys
+ X dismiss (ends undo) ∙ jk select row ∙ u undo settings ∙ r rename ∙ n describe                     esc board ∙ ? keys
