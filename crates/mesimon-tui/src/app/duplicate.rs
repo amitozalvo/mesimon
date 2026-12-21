@@ -68,10 +68,10 @@ impl Dialog {
 }
 
 impl App {
-    // The board binding and renderer land together in the next slice.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn open_duplicate(&mut self) {
         let Some(source) = self.selected_ticket().filter(|t| !t.is_archived()) else { return };
+        self.hits.borrow_mut().clear(Default::default());
+        self.press_at.set(None);
         self.mode = Mode::Duplicate(Dialog {
             ticket: source.id,
             title: EditBuffer::from_text(

@@ -24513,7 +24513,7 @@ impl Daemon {
                 };
                 if !replace {
                     let message = if source == SpawnSource::Ordinary {
-                        "this ticket already has an exited agent — press Enter on its row to resume it, or duplicate the ticket with yy on the board to start fresh"
+                        "this ticket already has an exited agent — press Enter on its row to resume it, or duplicate the ticket with y on the board to start fresh"
                     } else {
                         "this ticket already has an exited agent — press Enter on its row to resume it or x to dismiss it"
                     };

@@ -854,7 +854,8 @@ fn worktree_mark(
     Some(match w.status.as_str() {
         "queued" | "provisioning" => (format!("{g}{dots}"), WtTone::Quiet),
         "error" => (format!("{g}x"), WtTone::Err),
-        "evicted" => (format!("{g}-"), WtTone::Quiet),
+        // A copied branch can have commits waiting before its first checkout.
+        "evicted" if w.ahead == 0 || w.merged => (format!("{g}-"), WtTone::Quiet),
         _ if w.conflict => (format!("{g}!"), WtTone::Err),
         _ if w.merged => (format!("{g}{check}"), WtTone::Quiet),
         // Main moved past this branch. Keep the direction visible, but only

@@ -352,9 +352,8 @@ fn hint_contexts() -> Vec<(&'static str, Ctx)> {
 }
 
 /// One passage per screen and key group: each key as the overlay spells it
-/// and every hint it wears. A binding with no hint in any state (an
-/// undisclosed one, as `y` before its first press) is left out, as the
-/// overlay leaves it out.
+/// and every hint it wears. Like the overlay, omit bindings with no hint
+/// in any state.
 fn key_passages() -> Vec<Passage> {
     let contexts = hint_contexts();
     let mut out = Vec::new();
@@ -556,10 +555,11 @@ mod tests {
         assert!(behaviour
             .text
             .contains("Enter on a card [agent | ticket page]: ticket page is the default"));
-        // An undisclosed binding stays undisclosed.
+        let tickets = corpus.iter().find(|p| p.from == "Keys › the board › tickets").unwrap();
+        assert!(tickets.text.contains("y: duplicate ticket"), "{}", tickets.text);
         assert!(!corpus
             .iter()
-            .filter(|p| p.from.starts_with("Keys › the board"))
+            .filter(|p| p.from.starts_with("Keys › a ticket's page"))
             .any(|p| p.text.lines().any(|l| l.starts_with("y: "))));
         // Every Settings section with rows is a passage.
         for s in SettingsSection::ALL {

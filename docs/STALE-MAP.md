@@ -68365,3 +68365,28 @@ column's automove rules.
   `mesimon_daemon::server::arrival_tests::the_crown_is_pinned_to_its_column_ignoring_automove_and_on_merged`,
   `crown_e2e::the_crown_stays_pinned_in_a_column_with_automove_rules`. Full
   workspace suite is owed after merge (`server.rs`).
+## Choose what to duplicate on the board (T-2024, 2026-12-22)
+
+One `y` on a card or Table View row opens Duplicate. A second `y` edits
+the name. Board help, the tour and the ordinary exited-seat refusal teach
+the new key. Team viewers and ticket pages have no binding. Notes defaults
+on and includes the description and all saved attachments, even with no
+notes. Worktree defaults off. Unchanged defaults still send the original
+`DuplicateTicket` command. Remote Control keeps its existing behaviour.
+
+The old `yy` copy always started from the usual base. Starting over after
+a crash could lose sight of unmerged commits. With Worktree checked, a
+worker verifies each managed local branch and captures its committed tip.
+The original keeps the seat and all uncommitted files. Each new branch
+keeps the old base only for unmerged work. A merged or squash-landed tip
+becomes its own base so the copy starts clean and stays checked out.
+
+The daemon rechecks admission before publishing. A separate atomic
+`duplicate-pending.json` records recovery through the ticket save, keeping
+`worktrees.json` at v2. First start attaches the saved branches even after
+queueing, retry or restart. The walk caught `⎇-` hiding pending commits
+before first start, so an unmerged branch with commits shows `⎇↑` then too.
+
+The dialog reserves space for the warning and keeps a refused draft.
+Confirmation locks the draft until the reply. Losing the connection closes
+it and asks the person to check the board because the copy may already exist.

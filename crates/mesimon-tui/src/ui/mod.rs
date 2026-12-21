@@ -447,6 +447,9 @@ fn draw_app_dialogs(f: &mut Frame, app: &App) {
     if matches!(app.mode, Mode::Setup) {
         setup::draw(f, app);
     }
+    if let Mode::Duplicate(d) = &app.mode {
+        dialog::draw_duplicate(f, app, d);
+    }
     // The m flow's question, wait and answer: not a mode, so over any open.
     if let Some(d) = &app.merge_dialog {
         dialog::draw_merge(f, app, d);

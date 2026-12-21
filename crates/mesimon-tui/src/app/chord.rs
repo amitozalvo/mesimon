@@ -9,14 +9,7 @@ use ulid::Ulid;
 pub(super) enum Chord {
     DeleteTicket(Ulid),
     DeleteColumn(String),
-    DeleteNote {
-        ticket: Ulid,
-        id: Ulid,
-        rev: u64,
-        archived: bool,
-        name: String,
-    },
-    Duplicate(Ulid),
+    DeleteNote { ticket: Ulid, id: Ulid, rev: u64, archived: bool, name: String },
     Archive(Ulid),
     Snooze(Ulid, Preset),
 }
@@ -27,7 +20,6 @@ impl Chord {
             Self::DeleteTicket(_) | Self::DeleteColumn(_) | Self::DeleteNote { .. } => {
                 Scope::DeleteChord
             }
-            Self::Duplicate(_) => Scope::DuplicateChord,
             Self::Archive(_) => Scope::ArchiveChord,
             Self::Snooze(..) => Scope::SnoozeChord,
         }
@@ -37,7 +29,6 @@ impl Chord {
         match self {
             Self::DeleteNote { .. } => "",
             Self::DeleteTicket(_) | Self::DeleteColumn(_) => "delete cancelled",
-            Self::Duplicate(_) => "duplicate cancelled",
             Self::Archive(_) => "archive cancelled",
             Self::Snooze(..) => "snooze cancelled",
         }
@@ -51,10 +42,9 @@ impl Chord {
                 })
             }
             Self::DeleteColumn(name) => board.column(name).is_some(),
-            Self::DeleteTicket(id)
-            | Self::Duplicate(id)
-            | Self::Archive(id)
-            | Self::Snooze(id, _) => board.ticket(*id).is_some_and(|t| !t.is_archived()),
+            Self::DeleteTicket(id) | Self::Archive(id) | Self::Snooze(id, _) => {
+                board.ticket(*id).is_some_and(|t| !t.is_archived())
+            }
         }
     }
 
@@ -68,10 +58,9 @@ impl Chord {
                     && app.on_column_header()
                     && app.cursor_column().is_some_and(|c| c.name == *name)
             }
-            Self::DeleteTicket(id)
-            | Self::Duplicate(id)
-            | Self::Archive(id)
-            | Self::Snooze(id, _) => app.screen == Screen::Board && app.subject() == Some(*id),
+            Self::DeleteTicket(id) | Self::Archive(id) | Self::Snooze(id, _) => {
+                app.screen == Screen::Board && app.subject() == Some(*id)
+            }
         }
     }
 }

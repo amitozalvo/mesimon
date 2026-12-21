@@ -23,6 +23,7 @@ mod ask_menu;
 #[path = "tests/companion.rs"]
 mod companion;
 mod cost;
+mod duplicate;
 mod phase1_contract;
 #[path = "tests/rail_shin.rs"]
 mod rail_shin;
@@ -10650,6 +10651,7 @@ fn test_no_banned_sgr() {
                 );
                 cells(&app, 120, 30)
             },
+            cells(&duplicate::checked(Theme::new(flavor, profile)), 60, 20),
             cells(&arch, 120, 30),
             cells(&picker, 120, 30),
             {
@@ -10787,8 +10789,8 @@ fn test_no_banned_sgr() {
             desc_band,
             note_zone,
         ] {
-            for y in 0..30 {
-                for x in 0..120 {
+            for y in 0..buf.area.height {
+                for x in 0..buf.area.width {
                     let m = buf[(x, y)].modifier;
                     assert!(!m.contains(Modifier::DIM), "DIM at {x},{y}");
                     assert!(!m.contains(Modifier::ITALIC), "ITALIC at {x},{y}");
@@ -10905,6 +10907,7 @@ fn test_no_drawn_structure() {
     };
     pairing.mode = Mode::Sharing { idx: 0, editing: None, armed: false };
     let screens: Vec<Vec<String>> = vec![
+        sweep(&duplicate::checked(Theme::new(Flavor::Graphite, Profile::TrueColor))),
         {
             let lines = sweep(&app);
             assert!(

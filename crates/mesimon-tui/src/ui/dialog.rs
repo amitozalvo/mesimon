@@ -85,6 +85,16 @@ pub(super) fn notch(f: &mut Frame, app: &App, area: Rect) {
         return;
     };
     let x = (card.x + card.width / 2).clamp(area.x + 1, area.right() - 2);
+    // In a narrow column the midpoint can fall on the duplicate title.
+    // Keep its notch on the closest free rule cell.
+    let x = if matches!(app.mode, crate::app::Mode::Duplicate(_)) {
+        (area.x + 1..area.right() - 1)
+            .filter(|i| f.buffer_mut()[(*i, y)].symbol().chars().eq([g.h]))
+            .min_by_key(|i| i.abs_diff(x))
+            .unwrap_or(x)
+    } else {
+        x
+    };
     let cell = &mut f.buffer_mut()[(x, y)];
     if cell.symbol().chars().eq([g.h]) {
         cell.set_char(ch);
@@ -729,4 +739,121 @@ pub(super) fn draw_drawer(f: &mut Frame, app: &App, idx: usize) {
         })
         .collect();
     list(f, app, &name, true, Scope::Drawer, idx, &rows);
+}
+
+/// The fourth row stays put across edits, failures and the detached write.
+pub(super) fn draw_duplicate(f: &mut Frame, app: &App, d: &crate::app::duplicate::Dialog) {
+    use crate::app::duplicate::Row;
+    use crate::mouse::Target;
+    use mesimon_core::text::scrub_cells;
+
+    let theme = &app.theme;
+    let tier = theme.glyph_tier();
+    let source = app.board.ticket(d.ticket);
+    let key = source.map(|t| t.short_key.as_str()).unwrap_or_default();
+    let area = placed(app, f.area(), 4, MAX_W);
+    let tail = if d.copying {
+        let spin = crate::glyphs::spinner(tier, app.spin_frame());
+        vec![Span::styled(format!("{spin} Copying…"), theme.calm_text())]
+    } else {
+        keys(app, Scope::Duplicate, &theme.rest, area.width.saturating_sub(6) as usize)
+    };
+    let inner = frame(
+        f,
+        app,
+        area,
+        None,
+        &theme.rest,
+        Edges { title: title(&theme.rest, format!("DUPLICATE ∙ {key}")), tail },
+    );
+    notch(f, app, area);
+    let w = inner.width as usize;
+    let error = d.error.as_deref().or(if d.worktree { d.unavailable.as_deref() } else { None });
+    let notes = if source.is_some_and(|t| t.notes.is_empty()) {
+        "No notes. Include saved attachments."
+    } else if w < 56 {
+        "Description, notes and attachments"
+    } else {
+        "Description, other notes and attachments"
+    };
+    let worktree = match (&d.unavailable, d.worktree) {
+        (_, true) if w < 57 => "Copy commits, including unmerged work".into(),
+        (_, true) => "Copy commits only, including unmerged work".into(),
+        (Some(why), false) => format!("Unavailable ∙ {why}"),
+        _ => "Start from the usual base".into(),
+    };
+    for (i, row) in [Row::Name, Row::Notes, Row::Worktree].into_iter().enumerate() {
+        let y = inner.y + i as u16;
+        if y >= inner.bottom() {
+            return;
+        }
+        let rect = Rect { y, height: 1, ..inner };
+        let disabled = row == Row::Worktree && d.unavailable.is_some() && !d.worktree;
+        let focused = row == d.focus;
+        let style = if focused {
+            theme.selected_row().fg(theme.sel.base).add_modifier(Modifier::BOLD)
+        } else if disabled {
+            theme.dim2()
+        } else {
+            theme.calm_text()
+        };
+        if !d.copying && !disabled {
+            app.hits.borrow_mut().record(rect, Target::Row(i));
+        }
+        let line = if row == Row::Name {
+            let prefix = " Name      ";
+            let (shown, cx) = crate::text::edit_window(
+                &scrub_cells(d.title.as_str(), false),
+                d.title.width_before_cursor(),
+                w.saturating_sub(prefix.len() + 2),
+            );
+            if !d.copying && w > prefix.len() + 1 {
+                let x = rect.x + prefix.len() as u16;
+                let at = (x + cx, y);
+                super::field_spot(app, Rect { x, width: rect.right() - x, ..rect }, at);
+                if focused {
+                    f.set_cursor_position(at);
+                }
+            }
+            Line::raw(format!("{prefix}{shown}"))
+        } else {
+            let (name, checked, words) = if row == Row::Notes {
+                ("Notes", d.notes, notes)
+            } else {
+                ("Worktree", d.worktree, worktree.as_str())
+            };
+            let label = format!(" {} {name:9}", super::card::box_mark(tier, Some(checked)));
+            let detail = if row == Row::Worktree && checked { error } else { None };
+            let ink = if detail.is_some() {
+                theme.err_text()
+            } else if focused {
+                style
+            } else {
+                theme.dim2()
+            };
+            let words = scrub_cells(detail.unwrap_or(words), false);
+            let budget = w.saturating_sub(label.width() + 1);
+            let words = if detail.is_some() || disabled {
+                reveal(app, &words, budget)
+            } else {
+                truncate(&words, budget)
+            };
+            Line::from(vec![Span::raw(label), Span::styled(words, ink)])
+        };
+        f.render_widget(Paragraph::new(line).style(style), rect);
+    }
+    if inner.height >= 4 {
+        let (words, ink) = if d.worktree {
+            (format!("Uncommitted edits and new files stay on {key}."), theme.dim1())
+        } else if let Some(message) = error {
+            (scrub_cells(message, false), theme.err_text())
+        } else {
+            return;
+        };
+        let words = reveal(app, &words, w.saturating_sub(2));
+        f.render_widget(
+            Paragraph::new(format!(" {words}")).style(ink),
+            Rect { y: inner.y + 3, height: 1, ..inner },
+        );
+    }
 }

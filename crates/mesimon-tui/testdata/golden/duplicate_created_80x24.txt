@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   4 tickets
+
+   REVIEW                             3    DONE                              1
+
+   Fix export timeout            ⎇↑ >1y    Update help                     >1y
+
+   Retry export                  ⎇↑ now
+                                  T-999
+
+   Check CSV headers                >1y
+
+
+
+
+
+
+
+
+
+
+
+
+ T-999 Retry export ∙ created just now
+ ticket duplicated

@@ -408,7 +408,7 @@ impl World {
                 self.changed = true;
                 Response::Ok
             }
-            Command::DuplicateTicket { id } => {
+            Command::DuplicateTicket { id } | Command::DuplicateTicketWithOptions { id, .. } => {
                 let Some(source) = self.board.ticket(id).cloned() else {
                     return refuse("no such ticket");
                 };
@@ -425,14 +425,30 @@ impl World {
                     &source.column,
                     order,
                 );
-                copy.tags = source.tags.clone();
-                for n in &source.notes {
+                copy.tags = source.tags;
+                copy.workspace = source.workspace;
+                let (notes, worktree) = match command {
+                    Command::DuplicateTicketWithOptions { title, notes, worktree, .. } => {
+                        copy.title = title;
+                        (notes, worktree)
+                    }
+                    _ => (true, false),
+                };
+                for n in source.notes.iter().filter(|_| notes) {
                     let body = self.notes.get(&n.id).cloned().unwrap_or_default();
                     let nid = ulid::Ulid(self.mint_id());
                     copy.notes.push(note_meta(nid, &body));
                     self.notes.insert(nid, body);
                 }
                 self.board.tickets.push(copy);
+                if worktree {
+                    let ahead =
+                        self.worktrees.iter().find(|w| w.ticket == id).map_or(0, |w| w.ahead);
+                    self.worktree(new, ahead);
+                    if let Some(w) = self.worktrees.iter_mut().find(|w| w.ticket == new) {
+                        w.status = "evicted".into();
+                    }
+                }
                 self.changed = true;
                 Response::Created { id: new }
             }

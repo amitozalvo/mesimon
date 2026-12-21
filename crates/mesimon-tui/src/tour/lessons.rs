@@ -243,15 +243,27 @@ pub(crate) static LESSONS: &[Lesson] = &[
     Lesson {
         group: "Tickets",
         title: "Duplicate a ticket",
-        about: "y y copies the card, its description and tags with it, right under it.",
-        seed: described,
+        about: "y opens a copy below the card. Edit the name, keep or skip notes and attachments, and optionally copy committed work.",
+        seed: |w| {
+            described(w);
+            if let Some(id) = w.find(LOGIN) {
+                w.worktree(id, 2);
+            }
+        },
         show: &[
-            Say("y, then y again, duplicates the card"),
-            K(Key::Char('y')),
+            Say("y opens the duplicate dialog"),
             K(Key::Char('y')),
             Wait(600),
+            Say("tab to Worktree and press space to include commits"),
+            K(Key::Tab),
+            K(Key::Tab),
+            K(Key::Space),
+            Wait(900),
+            Say("enter creates the copy with an empty seat"),
+            K(Key::Enter),
+            Wait(600),
         ],
-        ask: Some("press y twice on a card"),
+        ask: Some("press y on a card, then enter to duplicate"),
         done: Some(|w, _| w.board.tickets.len() > SEED_TICKETS),
     },
     Lesson {

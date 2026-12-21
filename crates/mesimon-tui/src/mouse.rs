@@ -34,7 +34,7 @@ pub(crate) enum Target {
     Key(Key),
     /// The ticket preview's End action, even while End edits a draft.
     PreviewEnd,
-    /// A row of the open list dialog, by the list's own index.
+    /// A dialog row, by list index or Duplicate field (Name, Notes, Worktree).
     Row(usize),
     /// A section in the Settings dialog's list, by its place in
     /// `SettingsSection::ALL`.

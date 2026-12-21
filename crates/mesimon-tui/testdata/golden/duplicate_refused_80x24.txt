@@ -1,0 +1,24 @@
+ BOARD   mesimon › kanban-tui   3 tickets
+
+   REVIEW                             2    DONE                              1
+
+   Fix export timeout            ⎇↑ >1y    Update help                     >1y
+                                   T-41
+
+  ╭─ DUPLICATE ∙ T-41 ┴────────────────────────────────────────────╮
+  │ Name      Fix export timeout                                   │
+  │ [✓] Notes    Description, other notes and attachments          │
+  │ [✓] Worktree Branch missing. Clear Worktree or cancel.         │
+  │ Uncommitted edits and new files stay on T-41.                  │
+  ╰─────── tab next ∙ space toggle ∙ enter duplicate ∙ esc cancel ─╯
+
+
+
+
+
+
+
+
+
+
+ DUPLICATE

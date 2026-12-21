@@ -126,8 +126,8 @@ impl fmt::Display for Key {
 /// `DiffView`, which is the second half of the `z` chord.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
-    /// After `y` on a board card; a second `y` duplicates it.
-    DuplicateChord,
+    /// The board's duplicate dialog owns every key, including text.
+    Duplicate,
     Global,
     Board,
     Ticket,
@@ -353,7 +353,7 @@ impl Scope {
         Scope::Header,
         Scope::Input,
         Scope::Editor,
-        Scope::DuplicateChord,
+        Scope::Duplicate,
         Scope::Search,
         Scope::Sharing,
         Scope::MergeChord,
@@ -415,7 +415,7 @@ impl Scope {
             | Scope::Arcade
             | Scope::Move
             | Scope::DiffView
-            | Scope::DuplicateChord
+            | Scope::Duplicate
             | Scope::DeleteChord
             | Scope::ArchiveChord
             | Scope::SnoozeChord
@@ -443,7 +443,7 @@ impl Scope {
             Scope::Board => "BOARD",
             Scope::Ticket => "TICKET",
             Scope::Diff | Scope::DiffView => "DIFF",
-            Scope::DuplicateChord => "DUPLICATE",
+            Scope::Duplicate => "DUPLICATE",
             Scope::DeleteChord => "DELETE",
             Scope::ArchiveChord => "ARCHIVE",
             Scope::SnoozeChord => "SNOOZE",
@@ -543,8 +543,7 @@ pub enum Verb {
     /// `C` (T-1579): add the ticket to this client's collection, or take it
     /// off; every press copies the whole collection's keys, `T-1, T-3`.
     CollectTicket,
-    /// `y y` — copy the selected board card.
-    DuplicatePrefix,
+    /// Open a duplicate draft for the selected board card.
     Duplicate,
     /// `d` arms deletion. Only the board offers `D` to discard a branch.
     DeletePrefix,
@@ -1716,6 +1715,9 @@ pub struct Ctx {
     /// is running, which is what withholds every key of the dialog until
     /// git answers.
     pub merge_confirm: &'static str,
+    /// Space edits the name unless one of the two boxes has focus.
+    pub duplicate_checkbox: bool,
+    pub duplicate_copying: bool,
     // ---- diff ----
     pub two_pane: bool,
     pub worktree_present: bool,
@@ -2406,7 +2408,7 @@ fn edits_content(b: &Binding) -> bool {
             Verb::DeletePrefix
                 | Verb::ArchivePrefix
                 | Verb::SnoozePrefix
-                | Verb::DuplicatePrefix
+                | Verb::Duplicate
                 | Verb::TagPrefix
         )
 }
@@ -2790,11 +2792,10 @@ static BOARD: &[Binding] = &[
         prio: 10,
     },
     Binding {
-        // Deliberately undisclosed until the first press (T-316).
         keys: &[Key::Char('y')],
-        verb: Verb::DuplicatePrefix,
+        verb: Verb::Duplicate,
         show: "y",
-        hint: |_| "",
+        hint: |_| "duplicate ticket",
         avail: |c| c.has_ticket && !c.col_header && !c.ticket_archived,
         class: Class::Plain,
         group: Group::Ticket,
@@ -4689,18 +4690,63 @@ static SETUP: &[Binding] = &[
     },
 ];
 
-/// The duplicate hint appears only after the undisclosed first `y`.
-static DUPLICATE: &[Binding] = &[Binding {
-    keys: &[Key::Char('y')],
-    verb: Verb::Duplicate,
-    show: "y",
-    hint: |_| "duplicate ticket",
-    avail: always,
-    class: Class::Plain,
-    group: Group::Ticket,
-    mutates: true,
-    prio: 10,
-}];
+static DUPLICATE: &[Binding] = &[
+    Binding {
+        keys: &[Key::Tab, Key::Down],
+        verb: Verb::CursorDown,
+        show: "tab",
+        hint: |_| "next",
+        avail: |c| !c.duplicate_copying,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::BackTab, Key::Up],
+        verb: Verb::CursorUp,
+        show: "shift+tab",
+        hint: |_| "previous",
+        avail: |c| !c.duplicate_copying,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 0,
+    },
+    Binding {
+        keys: &[Key::Space],
+        verb: Verb::Act,
+        show: "space",
+        hint: |_| "toggle",
+        avail: |c| !c.duplicate_copying && c.duplicate_checkbox,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Save,
+        show: "enter",
+        hint: |_| "duplicate",
+        avail: |c| !c.duplicate_copying,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 30,
+    },
+    Binding {
+        keys: &[Key::Esc],
+        verb: Verb::Cancel,
+        show: "esc",
+        hint: |_| "cancel",
+        avail: |c| !c.duplicate_copying,
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: false,
+        prio: 40,
+    },
+];
 
 /// The note confirmation uses the dialog frame instead of the board status.
 pub const NOTE_DELETE_PROMPT: &str = "d again to delete note";
@@ -10322,7 +10368,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Ticket => TICKET,
         Scope::Diff => DIFF,
         Scope::DiffView => DIFF_VIEW,
-        Scope::DuplicateChord => DUPLICATE,
+        Scope::Duplicate => DUPLICATE,
         Scope::DeleteChord => DELETE,
         Scope::ArchiveChord => ARCHIVE,
         Scope::SnoozeChord => SNOOZE,
@@ -10893,7 +10939,7 @@ mod tests {
                 Scope::Header => 21,
                 Scope::Input => 22,
                 Scope::Editor => 23,
-                Scope::DuplicateChord => 24,
+                Scope::Duplicate => 24,
                 Scope::Search => 25,
                 Scope::Sharing => 26,
                 Scope::MergeChord => 27,
@@ -10926,29 +10972,35 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_is_board_only_and_hinted_only_after_the_first_y() {
+    fn duplicate_is_a_board_card_help_key_with_a_private_dialog() {
         let ctx = Ctx { has_ticket: true, ..Default::default() };
-        assert_eq!(resolve(Scope::Board, Key::Char('y'), &ctx), Some(Verb::DuplicatePrefix));
-        assert_eq!(hint_for(Scope::Board, Verb::DuplicatePrefix, &ctx), None);
-        assert!(!footer_items(Scope::Board, &ctx).iter().any(|b| b.verb == Verb::DuplicatePrefix));
-        assert!(!overlay(Scope::Board, &ctx)
-            .iter()
-            .flat_map(|(_, rows)| rows)
-            .any(|(k, _)| *k == "y"));
+        let y = Key::Char('y');
+        assert_eq!(resolve(Scope::Board, y, &ctx), Some(Verb::Duplicate));
+        assert!(!footer_items(Scope::Board, &ctx).iter().any(|b| b.verb == Verb::Duplicate));
+        let offered = |c: &Ctx| {
+            overlay(Scope::Board, c)
+                .iter()
+                .any(|(_, rows)| rows.contains(&("y", "duplicate ticket")))
+        };
+        assert!(offered(&ctx));
         for c in [
             Ctx::default(),
             Ctx { col_header: true, ..ctx.clone() },
             Ctx { ticket_archived: true, ..ctx.clone() },
+            Ctx { team_viewer: true, ..ctx.clone() },
         ] {
-            assert_eq!(resolve(Scope::Board, Key::Char('y'), &c), None);
+            assert_eq!(resolve(Scope::Board, y, &c), None);
+            assert!(!offered(&c));
         }
-        assert_eq!(resolve(Scope::Ticket, Key::Char('y'), &ctx), None);
-        assert_eq!(Scope::DuplicateChord.parent(), None);
-        assert_eq!(resolve(Scope::DuplicateChord, Key::Char('y'), &ctx), Some(Verb::Duplicate));
-        assert_eq!(footer(Scope::DuplicateChord, &ctx, 80), "y duplicate ticket");
-        for key in [Key::Esc, Key::Char('j'), Key::Char('?'), Key::Enter] {
-            assert_eq!(resolve(Scope::DuplicateChord, key, &ctx), None);
-        }
+        assert_eq!(resolve(Scope::Ticket, y, &ctx), None);
+        assert_eq!(Scope::Duplicate.parent(), None);
+        assert_eq!(resolve(Scope::Duplicate, y, &ctx), None);
+        assert_eq!(resolve(Scope::Duplicate, Key::Space, &ctx), None);
+        let check = Ctx { duplicate_checkbox: true, ..ctx };
+        let keys = frame_keys(Scope::Duplicate, &check, 50);
+        assert_eq!(keys.iter().map(|b| b.show).collect::<Vec<_>>(), ["tab", "space", "enter"]);
+        let busy = Ctx { duplicate_copying: true, ..check };
+        assert!(footer_items(Scope::Duplicate, &busy).is_empty());
     }
 
     /// 04 §2.0 rule 3: no key bound in both a scope and any ancestor, and none
@@ -13891,7 +13943,7 @@ mod tests {
                     | Scope::Search
                     | Scope::Editor
                     | Scope::DiffView
-                    | Scope::DuplicateChord
+                    | Scope::Duplicate
                     | Scope::DeleteChord
                     | Scope::ArchiveChord
                     | Scope::SnoozeChord

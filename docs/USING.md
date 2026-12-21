@@ -211,6 +211,19 @@ On the board, `o` adds a ticket, `enter` opens its page by default, and `space` 
 it. `HJKL` or shift+arrows move the card (`>` or `<` twice does too). `p` shows each agent's
 latest reply under its card, `,` opens Settings, and `q` quits.
 
+Press `y` on a card or a Table View row to duplicate the ticket. Edit the name, then use
+`tab`, `shift+tab` or the up and down arrows to move between fields. Press `space` on a
+checkbox to change it. **Notes** starts checked and includes the description, all notes
+and every saved attachment, even on a ticket with no notes. Uncheck it to leave all three out.
+
+**Worktree** starts unchecked. Check it to keep the local commits on the ticket's managed
+branch, including work that hasn't merged. Each repository gets an independent branch at
+the commit captured when you confirm. Staged changes, other uncommitted edits and new
+files stay on the original. The copy gets its own checkout when you start it.
+
+Press `enter` to put the copy just below the original with no agent, or `esc` to cancel.
+If the connection drops while copying, check the board before trying again.
+
 The opening animation plays once per machine, before the first board this machine opens; any
 key skips it. It spells משימון when the computer's clock is set to Israel, and *mesimon*
 everywhere else; it needs a terminal 88 columns wide in Hebrew, 107 in English, and 22 rows,
@@ -849,7 +862,7 @@ can wake a parked agent in its existing workspace. A crown’s explicit `start_a
 ownership when the agent launches. If you wake the agent or send it words while that launch
 is pending, you keep the seat. After a crash or machine restart, the crown can resume a
 conversation it owned. To resume a crashed agent you own, press `enter` on its row. To start
-fresh, press `yy` on the board to duplicate the ticket, then start an agent on the copy.
+fresh, press `y` on the board, choose what to keep and press `enter`. Start an agent on the copy.
 The crashed agent stays resumable on the original ticket. An ordinary wake resumes the
 conversation idle.
 The receipt reports any queued or held words. Missing history can require a fresh conversation

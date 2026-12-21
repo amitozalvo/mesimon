@@ -7333,7 +7333,9 @@ impl App {
                 && !matches!(self.mode, Mode::Editor(_) | Mode::Search(_)))
                 || self.tag_armed.as_ref().is_some_and(|a| a.naming.is_some());
             return match hit {
-                Hit::Outside if !typing => self.press(&[Key::Esc]),
+                Hit::Outside if !typing && !matches!(self.mode, Mode::Duplicate(_)) => {
+                    self.press(&[Key::Esc])
+                }
                 _ => Ok(false),
             };
         };
@@ -12108,7 +12110,7 @@ impl App {
             Mode::Settings { .. } => Scope::Settings,
             Mode::Sections => Scope::Sections,
             Mode::Cost(_) => Scope::Cost,
-            Mode::Duplicate(_) => Scope::Input,
+            Mode::Duplicate(_) => Scope::Duplicate,
             Mode::Usage { .. } => Scope::Usage,
             // Editing a template IS a text field, the Name row's rule.
             Mode::Prompts { editing: Some(_), .. } => Scope::Input,
@@ -12454,6 +12456,8 @@ impl App {
             merge_actionable: merge.is_some(),
             merge_word: merge.unwrap_or("merge"),
             merge_confirm: self.merge_confirm_word(),
+            duplicate_checkbox: matches!(&self.mode, Mode::Duplicate(d) if !d.naming()),
+            duplicate_copying: self.copying(),
             checkout_diff: self.diff.as_ref().is_some_and(|d| d.is_checkout()),
             git_commits: self.diff.as_ref().is_some_and(|d| d.commits),
             commit_row: self.diff.as_ref().is_some_and(|d| d.commits)
@@ -13646,25 +13650,7 @@ impl App {
             }
             Verb::CopyTicket => self.copy_ticket(),
             Verb::CollectTicket => self.collect_ticket(),
-            Verb::DuplicatePrefix => {
-                if let Some(id) = self.subject() {
-                    self.arm_chord(Chord::Duplicate(id));
-                    self.status = "y again duplicates the ticket".into();
-                }
-            }
-            Verb::Duplicate => {
-                if let Some(Chord::Duplicate(id)) = self.chord.take() {
-                    match self.req(Command::DuplicateTicket { id }) {
-                        Response::Created { id, .. } => {
-                            self.refresh()?;
-                            self.select_ticket(id);
-                            self.status = "ticket duplicated".into();
-                        }
-                        Response::Err { message } => self.refuse(id, message),
-                        _ => {}
-                    }
-                }
-            }
+            Verb::Duplicate => self.open_duplicate(),
             // `d` only arms. The second press is what deletes.
             Verb::DeletePrefix if scope == Scope::Ticket => {
                 if let (Screen::Ticket { ticket, .. }, Some(RailRow::Note(n))) =
@@ -23688,6 +23674,7 @@ pub(crate) mod test_support {
                     }
                     ticket.id = ulid::Ulid::new();
                     ticket.short_key = "T-999".into();
+                    ticket.created_at = format!("@{}", mesimon_core::clock::now_ms() / 1000);
                     ticket.order.push('V');
                     let id = ticket.id;
                     self.board.tickets.push(ticket);
@@ -40969,18 +40956,16 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_requires_two_presses_and_selects_the_copy() {
+    fn duplicate_enter_selects_the_copy_and_leaves_the_exited_seat() {
         let (mut app, sent, sid) =
             app_with_claude(SessionState::Exited { reason: ExitReason::Crashed }, false);
         let original = ulid::Ulid(1);
         let count = app.board.tickets.len();
         press(&mut app, 'y');
-        assert_eq!(app.chord, Some(Chord::Duplicate(original)));
-        assert_eq!(app.scope(), Scope::DuplicateChord);
+        assert_eq!(app.scope(), Scope::Duplicate);
         assert_eq!(app.board.tickets.len(), count);
-        assert_eq!(app.status, "y again duplicates the ticket");
-        press(&mut app, 'y');
-        assert!(app.chord.is_none());
+        app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        assert!(matches!(app.mode, Mode::Normal));
         assert_eq!(app.board.tickets.len(), count + 1);
         let copy = app.subject().unwrap();
         assert_ne!(copy, original);
@@ -40991,35 +40976,24 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_cancels_on_any_other_key_and_handles_a_vanished_source() {
-        for (key, mods) in [
-            (KeyCode::Char('j'), KeyModifiers::NONE),
-            (KeyCode::Esc, KeyModifiers::NONE),
-            (KeyCode::F(1), KeyModifiers::NONE),
-            (KeyCode::Char('y'), KeyModifiers::CONTROL),
-        ] {
-            let mut app = app_three_columns();
-            let original = app.subject();
-            let count = app.board.tickets.len();
+    fn duplicate_owns_letters_and_outside_clicks_in_both_board_views() {
+        use crate::prefs::BoardView;
+        for view in [BoardView::Columns, BoardView::Table] {
+            let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
+            app.board_prefs.set_board_view(view);
             press(&mut app, 'y');
-            app.handle_key(key, mods).unwrap();
-            assert!(app.chord.is_none());
-            assert_eq!(app.board.tickets.len(), count);
-            assert_eq!(app.subject(), original, "cancel key is consumed");
-            assert_eq!(app.status, "duplicate cancelled");
+            press(&mut app, 'y');
+            app.hits.borrow_mut().open(ratatui::layout::Rect::new(2, 2, 56, 6));
+            for key in [KeyCode::Tab, KeyCode::BackTab] {
+                app.handle_key(key, KeyModifiers::NONE).unwrap();
+                app.click((0, 0)).unwrap();
+                let Mode::Duplicate(d) = &app.mode else { panic!("lost draft") };
+                assert_eq!(d.title.as_str(), "ticket 1y");
+            }
+            app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.scope(), Scope::Board);
+            assert!(!sent_contains(&sent, "DuplicateTicket"));
         }
-        let mut app = app_three_columns();
-        press(&mut app, 'y');
-        app.cursor_row = None;
-        press(&mut app, 'y');
-        assert!(app.chord.is_none());
-        assert_eq!(app.status, "duplicate cancelled");
-
-        // The daemon can still lose the source after the last snapshot.
-        app.chord = Some(Chord::Duplicate(ulid::Ulid::nil()));
-        app.dispatch(Verb::Duplicate, Key::Char('y'), Scope::DuplicateChord, &app.ctx()).unwrap();
-        assert!(app.chord.is_none());
-        assert_eq!(app.status, "no such ticket");
     }
 
     /// `a` alone never archives, and a stray key after it cancels cleanly.
@@ -41155,7 +41129,7 @@ mod tests {
 
     #[test]
     fn chord_guard_board_actions_lose_their_card_and_navigation_cancels() {
-        for key in ['d', 'a', 'z', 'y'] {
+        for key in ['d', 'a', 'z'] {
             let mut app = app_three_columns();
             press(&mut app, key);
             assert_ne!(app.scope(), Scope::Board);
