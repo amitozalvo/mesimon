@@ -654,6 +654,7 @@ enum Msg {
     StatusWritten(String, bool),
     SessionsSaved(Result<(), String>),
     Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>),
+    Duplicate(Box<dyn FnOnce(&mut Daemon) + Send>),
     /// A reply carrying the crown's rules reached its connection (T-930).
     CrownTold(crownrules::Delivery),
     Hook {
@@ -865,6 +866,8 @@ pub struct Daemon {
     columns_barred: bool,
     sessions_barred: bool,
     worktrees_barred: bool,
+    duplicate_wait: Option<duplicate::Job>,
+    duplicate_busy: bool,
     /// `queue.json` (T-418): the same bar, for the same reason.
     queue_barred: bool,
     /// `started.json` (T-441): the same bar. The set filters either way.
@@ -1835,6 +1838,7 @@ pub fn run(paths: Paths) -> Result<()> {
     // recovery verifies.
     let (mut worktrees, wt_notices, worktrees_barred) = worktree::load_or_recover(&paths);
     notices.extend(wt_notices);
+    duplicate::recover(&paths, &board, &mut worktrees, worktrees_barred, &mut notices);
     if !worktrees_barred {
         let mut recovered = false;
         for binding in worktrees.values_mut().filter(|b| b.pending_recut()) {
@@ -2178,7 +2182,7 @@ pub fn run(paths: Paths) -> Result<()> {
         let Some(msg) = msg else { break };
         if d.shutting_down {
             match msg {
-                Msg::SessionsSaved(_) => {}
+                Msg::SessionsSaved(_) | Msg::Duplicate(_) => {}
                 Msg::Request(ref env, ..)
                     if matches!(env.command, Command::Hello { .. } | Command::Snapshot) => {}
                 Msg::Request(_, _, reply, _) => {
@@ -2229,6 +2233,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::CodexOrphansChecked(_) => "Codex orphans checked".into(),
             Msg::Hook { frame, .. } => format!("hook {}", frame.event).into(),
             Msg::RemotePermission(..) => "remote permission".into(),
+            Msg::Duplicate(_) => "duplicate ticket".into(),
             Msg::Request(env, ..) => format!("request {}", env.command.wire_name()).into(),
             Msg::CrownTold(..) => "crown told".into(),
             Msg::Provisioned(..) => "provisioned".into(),
@@ -2400,6 +2405,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::ShelfRead(build, pages) => d.shelf_read(*build, pages),
             Msg::AgentSampled(id, read) => d.sample_landed(id, *read),
             Msg::CrownTold(delivery) => d.crown_rules.acked(delivery, now_ms()),
+            Msg::Duplicate(finish) => finish(&mut d),
             Msg::Request(env, protocol, reply, stream)
                 if matches!(env.command, Command::AgentMergeTicket { .. })
                     && d.through_prs()
@@ -2440,6 +2446,10 @@ pub fn run(paths: Paths) -> Result<()> {
                 )
                 .then(Vec::new);
                 let resp = d.handle_compatible(env, protocol, &stream);
+                if let Some(job) = d.duplicate_wait.take() {
+                    d.start_duplicate(job, reply);
+                    continue;
+                }
                 let hand_read = d.hand_read.take();
                 let reviews = std::mem::take(&mut d.column_reviews);
                 let steers = d.steer_calls.take().unwrap_or_default();
@@ -2516,7 +2526,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 }
             }
         }
-        if d.shutting_down && d.session_saves.idle() {
+        if d.shutting_down && d.session_saves.idle() && !d.duplicate_busy {
             let error = d.session_saves.last_error().map(str::to_owned);
             if let Some(reply) = shutdown_reply.take() {
                 let (delivered, receipt) = channel();
@@ -2723,6 +2733,8 @@ impl Daemon {
             started_at,
             detached: std::env::var_os("MESIMON_DETACHED").is_some(),
             host_restart: Default::default(),
+            duplicate_wait: None,
+            duplicate_busy: false,
             columns_barred,
             sessions_barred,
             worktrees_barred,
@@ -5350,7 +5362,8 @@ impl Daemon {
         {
             self.moves.asked_by_hand(ticket);
         }
-        if let Some((cmd, ticket)) = feed_cmd {
+        // A duplicate parked on Git logs only its deferred Created reply.
+        if let Some((cmd, ticket)) = feed_cmd.filter(|_| self.duplicate_wait.is_none()) {
             let cmd = cmd.as_str();
             match &resp {
                 Response::Ok
@@ -16498,6 +16511,7 @@ impl Daemon {
     /// paired phone's board reads it (T-642).
     fn worktree_item(&self, tid: &ulid::Ulid, b: &worktree::Binding) -> WorktreeItem {
         WorktreeItem {
+            duplicate_unavailable: self.duplicate_unavailable(*tid),
             ticket: *tid,
             branch: b.branch.clone(),
             status: match &b.status {

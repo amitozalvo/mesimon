@@ -211,3 +211,158 @@ fn duplicate_copies_content_below_source_without_starting_an_agent() {
     assert!(c.board().ticket(id).unwrap().notes.is_empty());
     err_containing(c.request(Command::DuplicateTicket { id: ulid::Ulid::nil() }), "no such ticket");
 }
+
+const STUB: &str = "#!/bin/sh\ntrap 'exit 0' TERM\nwhile true; do sleep 1; done\n";
+
+fn copy_commits(c: &mut TestClient, source: ulid::Ulid, notes: bool) -> ulid::Ulid {
+    let response = c.request(options(source, "Restart", notes, true));
+    let Response::Created { id } = response else { panic!("{response:?}") };
+    let row = wt_of(c, id).unwrap();
+    assert_eq!(row.status, "evicted");
+    assert!(row.path.is_none() && !row.merged);
+    assert!(c.sessions_of(id).is_empty());
+    id
+}
+
+fn start_copy(c: &mut TestClient, ticket: ulid::Ulid) -> std::path::PathBuf {
+    let r = c.request(Command::SpawnSession {
+        ticket,
+        kind: SessionKind::Claude,
+        submit_prompt: false,
+        plan: false,
+    });
+    assert!(matches!(r, Response::Provisioning), "{r:?}");
+    wait_attached(c, ticket).path.unwrap().into()
+}
+
+#[test]
+fn duplicate_live_branch_survives_source_progress_and_restart() {
+    use mesimon_core::command::DiffTarget;
+    let Some(h) = Harness::boot("duplicate-live", Some(STUB)) else { return };
+    init_repo(&h.repo, ".gitignore", ".mesimon/\nignored\n");
+    let a = git(&h.repo, &["rev-parse", "HEAD"]);
+    let mut c = h.client("live");
+    let (source, seat, _, path) = ready(&mut c, "work");
+    let b = git(&path, &["rev-parse", "HEAD"]);
+    std::fs::write(path.join("work.txt"), "staged").unwrap();
+    git(&path, &["add", "work.txt"]);
+    for file in ["work.txt", "untracked", "ignored"] {
+        std::fs::write(path.join(file), file).unwrap();
+    }
+    let dirty = git(&path, &["status", "--porcelain", "--ignored"]);
+    assert!(matches!(
+        c.request(Command::WriteNote {
+            ticket: source,
+            note: None,
+            text: "resume".into(),
+            rev: None
+        }),
+        Response::NoteWritten { .. }
+    ));
+    let copy = copy_commits(&mut c, source, true);
+    assert!(!h.paths.state_dir.join("duplicate-pending.json").exists());
+    wait_until(std::time::Duration::from_secs(5), "copy ahead", || {
+        wt_of(&mut c, copy).unwrap().ahead == 1
+    });
+    assert_eq!(git(&path, &["status", "--porcelain", "--ignored"]), dirty);
+    git(&path, &["commit", "--allow-empty", "--only", "-qm", "C"]);
+    assert_ne!(git(&path, &["rev-parse", "HEAD"]), b);
+    drop(c);
+    h.restart();
+    let mut c = h.client("restart");
+    // Shutdown flushes the buffered feed.
+    assert_eq!(feed_count(&h, "duplicate_ticket_with_options", source), 1);
+    let ticket = c.board().ticket(copy).unwrap().clone();
+    assert_eq!(
+        mesimon_daemon::store::read_note(&h.paths, &ticket.short_key, ticket.notes[0].id).unwrap(),
+        "resume"
+    );
+    let wt = start_copy(&mut c, copy);
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), b);
+    assert!(git(&wt, &["status", "--porcelain", "--ignored"]).is_empty());
+    let result = c.request(Command::DiffList { target: DiffTarget::Ticket { id: copy } });
+    let Response::DiffList { base_oid, branch_oid, files, .. } = result else {
+        panic!("{result:?}")
+    };
+    assert_eq!(base_oid, a.trim());
+    assert_eq!(branch_oid, b.trim());
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "work.txt");
+    assert_eq!(git(&path, &["status", "--porcelain", "--ignored"]), dirty);
+    assert_eq!(git(&path, &["show", ":work.txt"]), "staged");
+    assert!(c.board().session(seat).unwrap().state.has_pane());
+}
+
+#[test]
+fn duplicate_live_workspace_restores_each_leg() {
+    for meta in [true, false] {
+        let Some(h) =
+            Harness::boot(if meta { "duplicate-meta" } else { "duplicate-folder" }, Some(STUB))
+        else {
+            return;
+        };
+        if meta {
+            init_repo(&h.repo, ".gitignore", "*/\n");
+        } else {
+            std::fs::write(h.repo.join("CLAUDE.md"), "folder").unwrap();
+        }
+        init_repo(&h.repo.join("api"), "a", "A");
+        init_repo(&h.repo.join("web"), "w", "W");
+        let mut c = h.client("workspace");
+        let (source, _, _, path) = cut(&mut c, "work");
+        commit(&path.join("api"), "B");
+        if meta {
+            commit(&path, "root");
+        }
+        let copy = copy_commits(&mut c, source, false);
+        let wt = start_copy(&mut c, copy);
+        if !meta {
+            assert_eq!(std::fs::read_to_string(wt.join("CLAUDE.md")).unwrap(), "folder");
+        }
+        for name in ["api", "web", ""] {
+            if !meta && name.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                git(&wt.join(name), &["rev-parse", "HEAD"]),
+                git(&path.join(name), &["rev-parse", "HEAD"])
+            );
+            assert_ne!(
+                git(&wt.join(name), &["branch", "--show-current"]),
+                git(&path.join(name), &["branch", "--show-current"])
+            );
+        }
+    }
+}
+
+#[test]
+fn duplicate_live_reclaimed_source_starts_clean() {
+    let Some(h) = Harness::boot_with_env(
+        "duplicate-reclaimed",
+        Some(STUB),
+        &[("MESIMON_WT_REFRESH_TICKS", "4")],
+    ) else {
+        return;
+    };
+    init_repo(&h.repo, ".gitignore", ".mesimon/\n");
+    let mut c = h.client("reclaimed");
+    let (source, seat, branch, path) = ready(&mut c, "landed");
+    git(&h.repo, &["merge", "--ff-only", &branch]);
+    quiet(&mut c, source, seat);
+    assert!(matches!(
+        c.request(Command::MoveTicket { id: source, column: "DONE".into(), before: None }),
+        Response::Ok
+    ));
+    wait_until(std::time::Duration::from_secs(20), "eviction", || {
+        wt_of(&mut c, source).unwrap().status == "evicted"
+    });
+    assert!(!path.exists());
+    let copy = copy_commits(&mut c, source, false);
+    let wt = start_copy(&mut c, copy);
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]), git(&h.repo, &["rev-parse", &branch]));
+    let b = mesimon_daemon::worktree::load_bindings(&h.paths).unwrap();
+    assert_eq!(b[&copy].base_oid, b[&copy].branch_oid);
+    let row = wt_of(&mut c, copy).unwrap();
+    assert_eq!(row.status, "attached");
+    assert!(!row.merged && row.ahead == 0);
+}

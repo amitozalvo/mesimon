@@ -28615,6 +28615,7 @@ mod tests {
         // So does a worktree binding, with no session at all.
         let (mut app, sent) = app_with_note();
         app.worktrees = vec![mesimon_core::command::WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1".into(),
             status: "attached".into(),
@@ -29449,6 +29450,7 @@ mod tests {
         let (mut app, sent) = App::for_test_logged(board_three_columns(), theme(), false);
         let id = ulid::Ulid(1);
         let merged = mesimon_core::command::WorktreeItem {
+            duplicate_unavailable: None,
             ticket: id,
             branch: "msmn/T-1-a".into(),
             status: "attached".into(),
@@ -33430,6 +33432,7 @@ mod tests {
         let (mut app, _sent, _) = app_with_claude(SessionState::Running, false);
         let t = ulid::Ulid(1);
         app.worktrees.push(WorktreeItem {
+            duplicate_unavailable: None,
             ticket: t,
             branch: "msmn/T-1-x".into(),
             status: "attached".into(),
@@ -37662,6 +37665,7 @@ mod tests {
         // return lands back on the page.
         let t = ulid::Ulid(1);
         app.worktrees.push(WorktreeItem {
+            duplicate_unavailable: None,
             ticket: t,
             branch: "msmn/T-1-x".into(),
             status: "attached".into(),
@@ -37976,6 +37980,7 @@ mod tests {
         // refuses outright — never an armed confirm the daemon would bounce.
         let (mut app, sent, _sid) = app_with_claude(SessionState::Running, false);
         app.worktrees.push(WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-work".into(),
             status: "attached".into(),
@@ -38015,6 +38020,7 @@ mod tests {
             false,
         );
         let wt = |merged, ahead| WorktreeItem {
+            duplicate_unavailable: None,
             merged_in: String::new(),
             merged_oid: String::new(),
             ticket: ulid::Ulid(1),
@@ -38073,6 +38079,7 @@ mod tests {
             false,
         );
         let wt = |merged, ahead| WorktreeItem {
+            duplicate_unavailable: None,
             merged_in: String::new(),
             merged_oid: String::new(),
             ticket: ulid::Ulid(1),
@@ -38122,6 +38129,7 @@ mod tests {
             false,
         );
         app.worktrees.push(WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-work".into(),
             status: "attached".into(),
@@ -38162,6 +38170,7 @@ mod tests {
             false,
         );
         let wt = || WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-work".into(),
             status: "attached".into(),
@@ -39828,6 +39837,7 @@ mod tests {
     fn delete_refused_over_an_unmerged_branch_shakes_the_card() {
         let mut app = app_three_columns();
         app.worktrees.push(WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-x".into(),
             status: "attached".into(),
@@ -42583,6 +42593,7 @@ mod tests {
         board.column_mut("done").unwrap().settings.train = TrainReach::Merge;
         let (mut app, _sent) = App::for_test_logged(board, theme(), false);
         let wt = |n: u128, needs_rebase| WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid(n),
             branch: format!("msmn/T-{n}-work"),
             status: "attached".into(),

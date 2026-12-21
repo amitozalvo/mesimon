@@ -398,6 +398,7 @@ fn install_diff(app: &mut App) {
         ),
     );
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(3),
         branch: "msmn/T-3-fix-osc-11-detection".into(),
         status: "attached".into(),
@@ -2157,6 +2158,7 @@ fn train_offering_app() -> App {
     let mut app = app_graphite(board);
     app.seed_pref(|p| p.merge_train = false);
     app.worktrees.push(mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
         status: "attached".into(),
@@ -4340,6 +4342,7 @@ fn golden_card_branch_line_120() {
     // golden owed since; spec §G item 7).
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(3),
         branch: "msmn/T-3-fix-osc-11-detection".into(),
         status: "attached".into(),
@@ -4404,6 +4407,7 @@ fn a_worktree_asked_for_but_not_cut_wears_a_dormant_mark() {
     // A binding, once there is one, takes the mark back: the dot is the gap
     // between the choice and the tree, not a second way to say worktree.
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(1),
         branch: "msmn/T-1-decay-treatments".into(),
         status: "attached".into(),
@@ -4459,6 +4463,7 @@ fn a_rebase_worktree_mark_is_colored_only_with_unmerged_commits() {
 fn the_worktree_glyph_holds_one_column() {
     use unicode_width::UnicodeWidthStr;
     let wt = |id: u128, ahead: u32, merged: bool| mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         merged_in: String::new(),
         merged_oid: String::new(),
         ticket: ulid_n(id),
@@ -4506,6 +4511,7 @@ fn the_worktree_glyph_holds_one_column() {
 fn a_provisioning_ticket_launches_too() {
     let mut app = app_graphite(fixture(false));
     let wt = |status: &str| mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(1),
         branch: "msmn/T-1-decay-treatments".into(),
         status: status.into(),
@@ -6156,6 +6162,7 @@ fn app_prs() -> App {
     use mesimon_core::command::PrItem;
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
         status: "attached".into(),
@@ -6529,6 +6536,7 @@ fn a_click_on_a_cards_prs_opens_the_dialog() {
 fn golden_merged_upstream_120() {
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
         status: "attached".into(),
@@ -6624,6 +6632,7 @@ fn only_the_first_merge_notice_offers_skip() {
 fn a_confirmed_merge_says_it_is_merging() {
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
         status: "attached".into(),
@@ -6667,6 +6676,7 @@ fn a_confirmed_merge_says_it_is_merging() {
 fn the_board_merges_the_selected_card_in_the_same_dialog() {
     let mut app = app_graphite(fixture(false));
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
         status: "attached".into(),
@@ -6726,6 +6736,7 @@ fn train_manual_app(reach: TrainReach) -> App {
     app.cursor_col = 2;
     app.cursor_row = Some(0);
     app.worktrees = vec![mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
         status: "attached".into(),
@@ -7189,6 +7200,7 @@ fn the_workspace_row_keeps_the_branch_name() {
 /// state row.
 fn tagged_worktree() -> mesimon_core::command::WorktreeItem {
     mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(3),
         branch: "msmn/T-3-tab-to-open-description-editing-like-ticket-composer-drop-ta".into(),
         status: "attached".into(),
@@ -7309,6 +7321,7 @@ fn the_workspace_row_keeps_the_branch_and_its_state_at_every_width() {
 fn workspace_worktree() -> mesimon_core::command::WorktreeItem {
     use mesimon_core::command::WorktreeRepoItem;
     mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(5),
         branch: "msmn/T-5-grapheme-truncation".into(),
         status: "attached".into(),
@@ -19007,6 +19020,7 @@ fn the_launch_list_follows_the_binding_and_the_record() {
     let mut app = app_graphite(b);
     app.screen = Screen::Ticket { ticket: ulid_n(2), rail_idx: 0 };
     let wt = |status: &str, detail: Option<&str>| mesimon_core::command::WorktreeItem {
+        duplicate_unavailable: None,
         ticket: ulid_n(2),
         branch: "msmn/T-2-keymap-validator".into(),
         status: status.into(),

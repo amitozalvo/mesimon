@@ -4607,6 +4607,9 @@ pub struct TerminalItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorktreeItem {
     pub ticket: ulid::Ulid,
+    /// Why a duplicate cannot start from this branch, before the Git checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_unavailable: Option<String>,
     pub branch: String,
     /// Status word: queued | provisioning | attached | evicted | error.
     pub status: String,
@@ -5605,6 +5608,8 @@ mod tests {
             "status":"attached","merged":false,"conflict":false}"#;
         let w: WorktreeItem = serde_json::from_str(old).unwrap();
         assert!(w.repos.is_empty());
+        assert_eq!(w.duplicate_unavailable, None);
+        assert!(!serde_json::to_string(&w).unwrap().contains("duplicate_unavailable"));
     }
 
     /// A single-repo binding's row and ticket view carry no `repos` key at
@@ -5612,6 +5617,7 @@ mod tests {
     #[test]
     fn single_repo_items_leave_repos_off_the_wire() {
         let mut w = WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid(1),
             branch: "msmn/T-1-x".into(),
             status: "attached".into(),

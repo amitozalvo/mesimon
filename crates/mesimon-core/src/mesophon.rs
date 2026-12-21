@@ -2925,6 +2925,7 @@ mod tests {
     fn a_ticket_s_workspace_reads_as_the_card_marks_it() {
         use crate::board::WorkspaceStrategy::{SharedCheckout, Worktree};
         let item = |status: &str| crate::command::WorktreeItem {
+            duplicate_unavailable: None,
             ticket: ulid::Ulid::nil(),
             branch: "msmn/T-1-fix".into(),
             status: status.into(),

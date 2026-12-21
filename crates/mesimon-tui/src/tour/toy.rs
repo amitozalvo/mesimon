@@ -195,6 +195,7 @@ impl World {
         let branch = format!("msmn/{}-{}", t.short_key, mesimon_core::workspace::slug(&t.title));
         self.worktrees.retain(|w| w.ticket != ticket);
         self.worktrees.push(WorktreeItem {
+            duplicate_unavailable: None,
             ticket,
             branch,
             status: "attached".into(),

@@ -132,7 +132,7 @@ impl Source {
 
 // Pin the gitdir even on rollback. A child that disappeared after capture
 // must never redirect an update to its parent repository.
-fn update(leg: &Leg, reference: &str, create: bool) -> Result<()> {
+fn update(leg: &Leg, reference: &str, id: ulid::Ulid, create: bool) -> Result<()> {
     let zero = "0".repeat(leg.branch_oid.len());
     let (value, expected) = if create {
         (leg.branch_oid.as_str(), zero.as_str())
@@ -147,6 +147,9 @@ fn update(leg: &Leg, reference: &str, create: bool) -> Result<()> {
             "core.hooksPath=/dev/null",
             "update-ref",
             "--no-deref",
+            "--create-reflog",
+            "-m",
+            &format!("mesimon duplicate {id}"),
             reference,
             value,
             expected,
@@ -157,28 +160,52 @@ fn update(leg: &Leg, reference: &str, create: bool) -> Result<()> {
 
 /// The zero old value makes creation exclusive even if a branch appeared
 /// after capture. Only unwind successful writes, with their expected tips.
-pub fn create_refs(repo: &Path, copy: &Binding) -> Result<()> {
+pub fn create_refs(repo: &Path, copy: &Binding, id: ulid::Ulid) -> Result<()> {
     ensure!(copy.branch.starts_with("msmn/"), "expected a managed branch");
     vacant(&copy.path)?;
     let reference = format!("refs/heads/{}", copy.branch);
-    let legs = copy.legs(repo, "");
-    for (index, leg) in legs.iter().enumerate() {
-        if let Err(error) = update(leg, &reference, true) {
-            let mut failed = Vec::new();
-            for made in legs[..index].iter().rev() {
-                if update(made, &reference, false).is_err() {
-                    failed.push(leg_word(&made.name));
-                }
-            }
+    for leg in copy.legs(repo, "") {
+        if let Err(error) = update(&leg, &reference, id, true) {
+            let kept = rollback(repo, copy, id);
             let mut message =
                 format!("could not create {} in {}", copy.branch, leg_word(&leg.name));
-            if !failed.is_empty() {
-                message.push_str(&format!(". Could not roll back {}", failed.join(", ")));
+            if !kept.is_empty() {
+                message.push_str(&format!(" ∙ check retained branches {}", kept.join(", ")));
             }
             return Err(error).context(message);
         }
     }
     Ok(())
+}
+
+/// A crash can fall between the sidecar and the first update-ref. Even
+/// a matching tip could belong to a competing creator. Require our reflog
+/// entry, no checkout, and the expected old value at deletion.
+pub fn rollback(repo: &Path, copy: &Binding, id: ulid::Ulid) -> Vec<String> {
+    let reference = format!("refs/heads/{}", copy.branch);
+    let mut kept = Vec::new();
+    for leg in copy.legs(repo, "") {
+        let read = |args: &[&str]| git_read(&leg.repo, args);
+        let refs = read(&[
+            "--git-dir=.git",
+            "for-each-ref",
+            "--format=%(refname) %(objectname)%(symref)",
+            &reference,
+        ]);
+        if refs.as_ref().is_ok_and(|s| s.is_empty()) {
+            continue;
+        }
+        if !refs.is_ok_and(|s| s.trim() == format!("{reference} {}", leg.branch_oid))
+            || !read(&["--git-dir=.git", "reflog", "show", "-1", "--format=%gs", &reference])
+                .is_ok_and(|s| s.trim() == format!("mesimon duplicate {id}"))
+            || !list_worktrees(&leg.repo)
+                .is_ok_and(|rows| rows.iter().all(|r| r.branch.as_ref() != Some(&copy.branch)))
+            || update(&leg, &reference, id, false).is_err()
+        {
+            kept.push(format!("{} in {}", copy.branch, leg_word(&leg.name)));
+        }
+    }
+    kept
 }
 
 #[cfg(test)]
@@ -279,7 +306,7 @@ mod tests {
         assert_eq!(copy.base_oid, src.base_oid);
         assert_eq!(copy.branch_oid, b);
         assert!(branch_tip(&f.repo, &copy.branch).is_empty());
-        create_refs(&f.repo, &copy).unwrap();
+        create_refs(&f.repo, &copy, ulid::Ulid(42)).unwrap();
         assert!(!copy.path.exists());
         assert_eq!(status(), before);
         assert_eq!(read(wt, &["show", ":file"]), "staged");
@@ -314,7 +341,7 @@ mod tests {
             f.evict();
             let copy = f.capture().unwrap();
             assert_eq!(copy.branch_oid, b);
-            create_refs(&f.repo, &copy).unwrap();
+            create_refs(&f.repo, &copy, ulid::Ulid(42)).unwrap();
             assert_clean(&f.repo, &copy);
         }
     }
@@ -405,13 +432,13 @@ mod tests {
     fn duplicate_rollback_keeps_a_moved_branch() {
         let f = Fixture::new(None);
         let copy = f.capture().unwrap();
-        create_refs(&f.repo, &copy).unwrap();
+        create_refs(&f.repo, &copy, ulid::Ulid(42)).unwrap();
         commit(&f.repo, "another", "later", "later");
         let tip = branch_tip(&f.repo, "main");
         let reference = format!("refs/heads/{}", copy.branch);
         run(&f.repo, &["update-ref", &reference, &tip]);
         let leg = &copy.legs(&f.repo, "main")[0];
-        assert!(update(leg, &reference, false).is_err());
+        assert!(update(leg, &reference, ulid::Ulid(42), false).is_err());
         assert_eq!(branch_tip(&f.repo, &copy.branch), tip);
     }
 
@@ -434,21 +461,21 @@ mod tests {
             }
             fs::create_dir(&copy.path).unwrap();
             assert!(f.capture().is_err());
-            assert!(create_refs(&f.repo, &copy).is_err());
+            assert!(create_refs(&f.repo, &copy, ulid::Ulid(42)).is_err());
             fs::remove_dir(&copy.path).unwrap();
             let second = &legs[1];
             let gitdir = second.repo.join(".git");
             let aside = second.repo.join("git-aside");
             fs::rename(&gitdir, &aside).unwrap();
             assert!(f.capture().is_err());
-            assert!(create_refs(&f.repo, &copy).is_err());
+            assert!(create_refs(&f.repo, &copy, ulid::Ulid(42)).is_err());
             fs::rename(&aside, &gitdir).unwrap();
             assert!(legs.iter().all(|l| branch_tip(&l.repo, &copy.branch).is_empty()));
 
             // A concurrent creator wins after the preflight, even at the same OID.
             run(&second.repo, &["branch", &copy.branch, &second.branch_oid]);
             assert!(f.capture().is_err());
-            assert!(create_refs(&f.repo, &copy).is_err());
+            assert!(create_refs(&f.repo, &copy, ulid::Ulid(42)).is_err());
             for (i, leg) in legs.iter().enumerate() {
                 assert_eq!(
                     branch_tip(&leg.repo, &copy.branch),
@@ -456,7 +483,7 @@ mod tests {
                 );
             }
             run(&second.repo, &["branch", "-D", &copy.branch]);
-            create_refs(&f.repo, &copy).unwrap();
+            create_refs(&f.repo, &copy, ulid::Ulid(42)).unwrap();
             for leg in legs {
                 assert_eq!(branch_tip(&leg.repo, &copy.branch), leg.branch_oid);
             }

@@ -26,7 +26,7 @@ pub use recut::Recut;
 
 /// Local-only binding record (12 §12.10.1: path/status/oids never travel with
 /// the ticket). Persisted as `worktrees.json` in the state dir.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recut: Option<Recut>,
