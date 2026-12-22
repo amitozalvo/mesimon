@@ -822,7 +822,7 @@ impl Daemon {
         let (mut own, mut unclaimed) = (Vec::new(), Vec::new());
         for r in marks {
             let states = |s: &mesimon_core::team::HelperMarks| s.marks.iter().any(|m| m.by == r.by);
-            if self.board.sessions.iter().any(|s| r.is_by(s.id))
+            if self.board.sessions.iter().any(|s| s.stands() && r.is_by(s.id))
                 || (self.sessions_unread && held.get(&me).is_some_and(states))
             {
                 own.push(r.clone());
@@ -879,19 +879,29 @@ impl Daemon {
                 stated.push((t.id, marks));
             }
         }
-        // A ticket a rename left aside is not gone: whose its marks are, and
-        // each computer's count, are read again as it lands.
-        let left = |t: &&ulid::Ulid| self.board.ticket(**t).is_none() && !self.ticket_stranded(**t);
-        let gone: Vec<ulid::Ulid> = state.seat_marks.keys().filter(left).copied().collect();
         if let Some(state) = self.team.state.as_mut() {
-            self.team.state_dirty |= !(stated.is_empty() && gone.is_empty());
-            state.seat_marks.retain(|t, _| !gone.contains(t));
+            self.team.state_dirty |= !stated.is_empty();
             state.seat_marks.extend(stated);
         }
         for (id, marks) in shown {
             if let Err(e) = self.save_ticket_change(id, |t| t.helper_hands = marks) {
                 self.team.error = Some(format!("saving a ticket's helper marks: {e}"));
             }
+        }
+    }
+
+    /// Let go of what was stated of a ticket that is gone for good: at the end
+    /// of its undo, and at a start. One deleted a moment ago or left aside by a
+    /// rename is not: whose its marks are, and each computer's count, are read
+    /// again as it comes back.
+    pub(in crate::server) fn seat_forget_gone_marks(&mut self) {
+        let Some(state) = self.team.state.as_ref() else { return };
+        let left =
+            |t: &&ulid::Ulid| self.board.ticket(**t).is_none() && !self.ticket_may_return(**t);
+        let gone: Vec<ulid::Ulid> = state.seat_marks.keys().filter(left).copied().collect();
+        if let Some(state) = self.team.state.as_mut().filter(|_| !gone.is_empty()) {
+            state.seat_marks.retain(|t, _| !gone.contains(t));
+            self.team.state_dirty = true;
         }
     }
 

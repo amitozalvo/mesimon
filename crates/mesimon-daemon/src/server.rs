@@ -17843,11 +17843,17 @@ impl Daemon {
         let before = t.clone();
         f(t);
         let t = t.clone();
-        if let Err(e) = store::save_ticket(&self.paths, &t) {
+        let stamped =
+            if t.helper_hands.is_empty() { Ok(()) } else { self.team_stamp_helper_ticket() };
+        let saved = stamped.and_then(|()| {
+            store::save_ticket(&self.paths, &t)
+                .map_err(|e| format!("the ticket could not be saved: {e}"))
+        });
+        if let Err(message) = saved {
             if let Some(t) = self.board.ticket_mut(id) {
                 *t = before;
             }
-            return Err(format!("the ticket could not be saved: {e}"));
+            return Err(message);
         }
         self.broadcast();
         Ok(())
@@ -24454,6 +24460,7 @@ impl Daemon {
                 }
             }
         }
+        self.seat_forget_gone_marks();
         self.broadcast();
     }
 
@@ -27295,6 +27302,9 @@ impl Daemon {
         }
         // The user ended the session an ask was waiting for.
         self.forget_queued(key, "queued_ask_dropped", "local", "board");
+        if reason == ExitReason::Dismissed {
+            self.retire_unowned_marks();
+        }
         self.persist_and_notify();
         Response::Ok
     }

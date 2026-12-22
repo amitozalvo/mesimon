@@ -1174,6 +1174,13 @@ impl SessionRecord {
             && matches!(self.state, SessionState::Exited { reason } if reason != ExitReason::Dismissed)
     }
 
+    /// An agent whose conversation can go on, or whose Codex runtime is still
+    /// being stopped: all but one the person dismissed. What it has up on its
+    /// ticket is still its own to lower.
+    pub fn stands(&self) -> bool {
+        self.holds_agent_seat() || self.is_corpse()
+    }
+
     /// The ticket's own agent, not a helper of it (T-2032).
     pub fn is_primary_agent(&self) -> bool {
         self.kind.is_agent() && self.role.is_none()

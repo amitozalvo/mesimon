@@ -474,7 +474,7 @@ impl Daemon {
     }
 
     /// A ticket not on the board: deleted and still to be undone, or on disk.
-    fn ticket_may_return(&self, ticket: ulid::Ulid) -> bool {
+    pub(super) fn ticket_may_return(&self, ticket: ulid::Ulid) -> bool {
         self.grace.contains_key(&ticket) || store::ticket_on_disk(&self.paths, ticket)
     }
 
@@ -563,8 +563,8 @@ impl Daemon {
     }
 
     /// Take down every helper's mark nobody is left to lower, whatever the
-    /// ledger says of it: its session is not on this board, and no other
-    /// computer of the seat states it. Asked of the state at the start, as a
+    /// ledger says of it: its session is not on this board or was dismissed
+    /// (`SessionRecord::stands`), and no other computer of the seat states it. Asked of the state at the start, as a
     /// ticket lands and on the tick, so how the owner went does not matter, and
     /// a ticket that refuses the write is tried again. Nothing comes down while
     /// whose it is cannot be read.
@@ -574,7 +574,7 @@ impl Daemon {
         }
         let unowned = |t: &Ticket| -> Vec<Raised> {
             let owned = |r: &Raised| {
-                self.board.sessions.iter().any(|s| r.is_by(s.id))
+                self.board.sessions.iter().any(|s| s.stands() && r.is_by(s.id))
                     || self.seat_sibling_states(t.id, r)
             };
             t.helper_hands.iter().filter(|r| !owned(r)).cloned().collect()
@@ -589,7 +589,14 @@ impl Daemon {
         let mut retired = false;
         for (id, marks) in due {
             let left = |t: &mut Ticket| t.helper_hands.retain(|r| !marks.contains(r));
-            retired |= self.save_ticket_change(id, left).is_ok();
+            if self.save_ticket_change(id, left).is_err() {
+                continue;
+            }
+            retired = true;
+            let by = |r: &Raised| r.by.strip_prefix("agent:")?.parse().ok();
+            for session in marks.iter().filter_map(by) {
+                self.retire_open_hand(SeatKey { ticket: id, helper: Some(session) });
+            }
         }
         if retired {
             // What the ledger kept to take these down has nothing left to do.

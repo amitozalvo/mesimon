@@ -13,7 +13,7 @@ use crate::team::device::{DeviceFile, DeviceLock};
 use crate::team::project;
 use crate::team::state::{
     KeyReservation, LocalSnapshot, PendingInvite, PendingRecord, Published, TeamState,
-    VerifiedMember,
+    VerifiedMember, TEAM_SCHEMA,
 };
 use crate::team::sync::{Done, Job, Tag};
 use crate::team::{attachment_sync, keys};
@@ -611,8 +611,12 @@ impl Daemon {
     }
 
     pub(super) fn team_save(&mut self) -> bool {
-        if let Some(state) = &self.team.state {
+        let helpers = self.team_has_helper_tickets();
+        if let Some(state) = &mut self.team.state {
+            let last = state.schema_version;
+            state.stamp(helpers);
             if let Err(e) = state.save(&self.paths.team_file()) {
+                state.schema_version = last;
                 self.team.error = Some(format!("saving sharing state: {e}"));
                 self.team.state_dirty = true;
                 return false;
@@ -620,6 +624,46 @@ impl Daemon {
         }
         self.team.state_dirty = false;
         true
+    }
+
+    /// A ticket file is stamped for a helper's mark, or may be again: one
+    /// deleted has its undo, and one a rename left aside is read as it lands.
+    fn team_has_helper_tickets(&self) -> bool {
+        let up = |t: &Ticket| !t.helper_hands.is_empty();
+        self.board.tickets.iter().any(up)
+            || self.grace.values().any(|g| up(&g.ticket))
+            || (self.team.state.as_ref().is_some_and(|s| s.schema_version > TEAM_SCHEMA)
+                && store::asides(&self.paths).iter().any(|id| self.board.ticket(*id).is_none()))
+    }
+
+    /// `team.json` is stamped for the helpers' marks before a ticket file is, so
+    /// no older build finds the one without the other (T-2032). The stamp alone
+    /// is written: what this run has not saved yet waits for its own save.
+    pub(super) fn team_stamp_helper_ticket(&mut self) -> Result<(), String> {
+        let Some(state) = self.team.state.as_mut() else { return Ok(()) };
+        if state.schema_version > TEAM_SCHEMA {
+            return Ok(());
+        }
+        let path = self.paths.team_file();
+        let stamped = TeamState::load(&path).and_then(|disk| {
+            let Some(mut disk) = disk else { return Ok(()) };
+            if disk.stamp(true) {
+                disk.save(&path)?;
+            }
+            Ok(())
+        });
+        stamped.map_err(|e| format!("the sharing state could not be saved: {e}"))?;
+        state.stamp(true);
+        Ok(())
+    }
+
+    /// The stamp `team.json` has is not the one it should: the last mark came
+    /// down, or the last ticket with a statement is gone.
+    fn team_restamp(&mut self) {
+        let helpers = self.team_has_helper_tickets();
+        if self.team.state.as_ref().is_some_and(|s| s.schema_for(helpers) != s.schema_version) {
+            self.team_save();
+        }
     }
 
     /// Remote Control has read the seat's copy (`control_start`): a
@@ -1123,6 +1167,9 @@ impl Daemon {
         // backing off or offline, a ticket a failed rename left aside lands
         // as soon as its key is free here.
         self.team_land_stranded();
+        if self.ticks.is_multiple_of(DEVICE_CHECK_EVERY) {
+            self.team_restamp();
+        }
         if self.team.sign_in.is_some() {
             return;
         }
@@ -4139,6 +4186,7 @@ impl Daemon {
         self.team.stranded.extend(store::asides(&self.paths));
         self.team_land_stranded();
         self.retire_unowned_marks();
+        self.seat_forget_gone_marks();
     }
 
     /// Land each ticket a failed rename left aside, where the key its file

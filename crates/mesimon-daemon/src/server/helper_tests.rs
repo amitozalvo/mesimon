@@ -44,6 +44,9 @@ fn helper_bed(name: &str) -> Bed {
     b.d.board.ticket_mut(b.worker).unwrap().tier = Some("opus".into());
     b.d.board.sessions[0].started_by = Some(b.crown);
     b.d.board.sessions[0].tier = "opus".into();
+    // The daemon saves them off the writer, through the temp file `save_board`
+    // uses: only the test writes them here.
+    b.d.sessions_barred = true;
     b
 }
 
@@ -1307,7 +1310,6 @@ fn restart_board(b: &mut Bed) {
     let loaded = store::load(&b.d.paths).unwrap();
     b.d.board = loaded.board;
     b.d.sessions_unread = loaded.sessions_unread;
-    b.d.sessions_barred = loaded.sessions_write_barred;
     b.d.team.stranded.clear();
     restart_ledger(b);
     b.d.team_restore_stranded();
@@ -2056,6 +2058,61 @@ fn a_siblings_mark_is_not_without_an_owner() {
     *b.d.team_state_for_test() = None;
     restart_board(&mut b);
     assert!(shows(&b).is_empty());
+}
+
+/// Dismissing an exited helper frees its place for another, and takes its mark
+/// down with it: its record stays, and nobody would lower it. A corpse the
+/// person kept can go on, so its mark stays, and so does one whose Codex runtime
+/// is still being stopped. What an earlier build left comes down at the start.
+#[test]
+fn a_dismissed_helpers_mark_goes_with_it() {
+    for (left, crowned) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("left up {left}, crowned {crowned}");
+        let mut b = helper_bed("raise-dismissed");
+        let old = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+        raise(&mut b, REVIEW, "which file?");
+        store::save_ticket(&b.d.paths, b.d.board.ticket(b.crown).unwrap()).unwrap();
+        if !crowned {
+            leave_crown(&mut b, CrownThen::Nobody);
+        }
+        b.d.persist_crown();
+        let rec = b.d.board.sessions.iter_mut().find(|s| s.id == REVIEW).unwrap();
+        rec.set_state(SessionState::Exited { reason: ExitReason::Crashed });
+        save_board(&mut b);
+        restart_board(&mut b);
+        assert_eq!(saved_mark(&b, old).as_deref(), Some("which file?"), "resumable: {case}");
+
+        if left {
+            // As a build that dismissed it and left the mark.
+            let rec = b.d.board.sessions.iter_mut().find(|s| s.id == REVIEW).unwrap();
+            rec.set_state(SessionState::Exited { reason: ExitReason::Dismissed });
+            (rec.kind, rec.codex_stopping) = (SessionKind::Codex, true);
+            b.d.retire_unowned_marks();
+            assert!(saved_mark(&b, old).is_some(), "still stopping: {case}");
+            let rec = b.d.board.sessions.iter_mut().find(|s| s.id == REVIEW).unwrap();
+            (rec.kind, rec.codex_stopping) = (SessionKind::Claude, false);
+        } else {
+            assert!(matches!(b.d.kill_session(REVIEW), Response::Ok), "{case}");
+            assert_eq!(saved_mark(&b, old), None, "{case}");
+            assert!(!b.d.open_crown_hands.contains_key(old), "{case}");
+        }
+        assert!(b.d.board.helper_in_slot(b.worker, "Review", "fable").is_none(), "{case}");
+        let new = seat_helper(&mut b, AUDIT, "Review", SessionState::Running);
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(new, Some(mark(AUDIT, "which test?")));
+        store::save_ticket(&b.d.paths, t).unwrap();
+        save_board(&mut b);
+        restart_board(&mut b);
+        assert!(b.d.board.session(REVIEW).is_some(), "its record stays: {case}");
+        assert_eq!(saved_mark(&b, old), None, "{case}");
+        assert_eq!(saved_mark(&b, new).as_deref(), Some("which test?"), "{case}");
+        assert!(!b.d.open_crown_hands.contains_key(old), "{case}");
+
+        // The replacement's own clear leaves nothing for the merge to wait on.
+        assert!(b.d.lower_hand_on(new), "{case}");
+        assert!(!b.d.board.ticket(b.worker).unwrap().hand_raised(), "{case}");
+        assert_eq!(i64::from(store::TICKET_SCHEMA), ticket_stamp(&b), "{case}");
+    }
 }
 
 /// How `sessions.json` came to be unread.

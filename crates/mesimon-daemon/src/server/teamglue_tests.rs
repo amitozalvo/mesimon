@@ -6818,30 +6818,22 @@ fn a_stopping_helper_keeps_its_ticket_here_until_its_cleanup() {
     assert!(b.d.seat_local_since(t).is_none());
 }
 
-/// T-2032: the seat's only other computer is removed with a helper's mark up.
-/// No plane is left to pass on a clear, so its mark comes down here, and the
-/// local helper's stays until it is lowered; the ticket file then takes back the
-/// stamp of what else it holds. Out of reach, the computer still has its mark.
-#[test]
-fn the_last_siblings_mark_goes_with_it() {
-    use mesimon_core::board::{Raised, SessionRecord};
-    use mesimon_core::person_hand::OpenHand;
-    let asks = |ask: bool| -> OpenHand {
-        let mut hand = serde_json::json!({ "id": "h", "by": "agent:x", "reason": "which?" });
-        if ask {
-            hand["ask"] = serde_json::json!({ "kind": "question", "why": "why" });
-        }
-        serde_json::from_value(hand).unwrap()
-    };
-    let stamps = [
-        (vec![], store::TICKET_SCHEMA),
-        (vec![asks(false)], store::TICKET_SCHEMA_HANDS),
-        (vec![asks(true)], store::TICKET_SCHEMA_ANSWERS),
-    ];
-    let cases =
-        stamps.into_iter().flat_map(|(h, stamp)| [(h.clone(), stamp, false), (h, stamp, true)]);
-    for (hands, stamp, restarts) in cases {
-        let case = format!("{stamp}, restarts {restarts}");
+/// A ticket with a mark of this computer's helper Review, `mine`, and one of the
+/// studio's, `studio's`, each stated by its own computer.
+struct Marked {
+    b: Bed,
+    studio: DeviceKeys,
+    seat: SeatKey,
+    t: ulid::Ulid,
+    /// Review's.
+    key: mesimon_core::seat::SeatKey,
+    /// The ticket's hands on the seat plane.
+    object: ObjectId,
+}
+
+impl Marked {
+    fn new(hands: Vec<mesimon_core::person_hand::OpenHand>) -> Self {
+        use mesimon_core::board::{Raised, SessionRecord};
         let (mut b, studio, seat) = Bed::seat_pair();
         let t = ulid::Ulid::new();
         b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
@@ -6863,58 +6855,261 @@ fn the_last_siblings_mark_goes_with_it() {
         .unwrap();
         b.d.team_seat_outgoing();
         let object = b.d.seat_hands_object(t).unwrap();
-        let Some(SharedObject::SeatHands(mut theirs)) = b.outbound(object).map(|r| r.object) else {
-            panic!("{case}")
-        };
         b.accept(object);
-        let said = mesimon_core::team::HelperMarks { n: 1, marks: vec![mark(7, "studio's")] };
-        theirs.helper_marks.insert(studio.id().to_hex(), said);
-        let r = b.seat_record(&studio, &seat, object, 2, SharedObject::SeatHands(theirs));
+        let mut bed = Self { b, studio, seat, t, key, object };
+        bed.studio_states(1, vec![mark(7, "studio's")]);
+        assert_eq!(bed.file(), bed.both());
+        bed
+    }
+
+    /// The studio's record of the ticket's hands, its own marks `n`th.
+    fn studio_states(&mut self, n: u64, marks: Vec<mesimon_core::board::Raised>) {
+        let b = &mut self.b;
+        let t = b.d.board.ticket(self.t).unwrap();
+        let hands = t.person_hands().without_detail();
+        let helper_marks = b.state().seat_marks[&self.t].clone();
+        let raised = t.raised.clone();
+        let mut theirs = SharedSeatHands { ticket: self.t, hands, raised, helper_marks };
+        let said = mesimon_core::team::HelperMarks { n, marks };
+        theirs.helper_marks.insert(self.studio.id().to_hex(), said);
+        let revision = b.state().revision(&self.object.to_hex()).unwrap() + 1;
+        let body = SharedObject::SeatHands(theirs);
+        let r = b.seat_record(&self.studio, &self.seat, self.object, revision, body);
         assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
-        let file = |b: &Bed| -> (i64, Vec<String>) {
-            let key = &b.d.board.ticket(t).unwrap().short_key;
-            let path = b.d.paths.board_dir.join("board/tickets").join(key).join("ticket.toml");
-            let toml: toml::Value =
-                toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-            let board = store::load(&b.d.paths).unwrap().board;
-            let marks =
-                board.ticket(t).unwrap().helper_hands.iter().map(|r| r.reason.clone()).collect();
-            (toml["schema_version"].as_integer().unwrap(), marks)
-        };
-        let helpers = i64::from(store::TICKET_SCHEMA_HELPERS);
-        let both = (helpers, vec!["mine".to_string(), "studio's".into()]);
+    }
+
+    /// The ticket file's stamp and marks.
+    fn file(&self) -> (i64, Vec<String>) {
+        let paths = &self.b.d.paths;
+        let board = store::load(paths).unwrap().board;
+        let ticket = board.ticket(self.t).unwrap();
+        let file = paths.board_dir.join("board/tickets").join(&ticket.short_key);
+        let text = std::fs::read_to_string(file.join("ticket.toml")).unwrap();
+        let toml: toml::Value = toml::from_str(&text).unwrap();
+        let marks = ticket.helper_hands.iter().map(|r| r.reason.clone()).collect();
+        (toml["schema_version"].as_integer().unwrap(), marks)
+    }
+
+    fn both(&self) -> (i64, Vec<String>) {
+        (store::TICKET_SCHEMA_HELPERS.into(), vec!["mine".into(), "studio's".into()])
+    }
+
+    /// What the seat's computers have stated of the ticket's helpers.
+    fn stated(&self) -> crate::team::seat_plane::SeatMarks {
+        self.b.state().seat_marks.get(&self.t).cloned().unwrap_or_default()
+    }
+
+    /// A start of this build, from the files, with the sessions as they were.
+    fn starts(&mut self) {
+        let d = &mut self.b.d;
+        let sessions = std::mem::take(&mut d.board.sessions);
+        d.board = store::load(&d.paths).unwrap().board;
+        d.board.sessions = sessions;
+        d.team_read_state();
+        d.team_restore_stranded();
+        d.team_save();
+        d.team_after_broadcast();
+    }
+}
+
+/// The schema `team.json` is stamped.
+fn team_stamp(b: &Bed) -> u64 {
+    let text = std::fs::read_to_string(b.d.paths.team_file()).unwrap();
+    serde_json::from_str::<serde_json::Value>(&text).unwrap()["schema_version"].as_u64().unwrap()
+}
+
+/// T-2032: the seat's only other computer is removed with a helper's mark up.
+/// No plane is left to pass on a clear, so its mark comes down here, and the
+/// local helper's stays until it is lowered; the ticket file then takes back the
+/// stamp of what else it holds. Out of reach, the computer still has its mark.
+#[test]
+fn the_last_siblings_mark_goes_with_it() {
+    use mesimon_core::person_hand::OpenHand;
+    let asks = |ask: bool| -> OpenHand {
+        let mut hand = serde_json::json!({ "id": "h", "by": "agent:x", "reason": "which?" });
+        if ask {
+            hand["ask"] = serde_json::json!({ "kind": "question", "why": "why" });
+        }
+        serde_json::from_value(hand).unwrap()
+    };
+    let stamps = [
+        (vec![], store::TICKET_SCHEMA),
+        (vec![asks(false)], store::TICKET_SCHEMA_HANDS),
+        (vec![asks(true)], store::TICKET_SCHEMA_ANSWERS),
+    ];
+    let cases =
+        stamps.into_iter().flat_map(|(h, stamp)| [(h.clone(), stamp, false), (h, stamp, true)]);
+    for (hands, stamp, restarts) in cases {
+        let case = format!("{stamp}, restarts {restarts}");
+        let mut m = Marked::new(hands);
+        let (helpers, both) = (i64::from(store::TICKET_SCHEMA_HELPERS), m.both());
 
         // Offline, sharing off, signed out: the studio is still of the seat.
-        let device = b.d.team.device.clone();
-        b.d.team.caps = None;
-        b.d.team.sync_word = "offline";
-        b.d.team.sharing_on = false;
-        b.d.retire_unowned_marks();
-        b.d.team.set_device(None);
-        b.d.retire_unowned_marks();
-        b.restart_state();
-        b.d.team_restore_stranded();
-        assert_eq!(file(&b), both, "{case}");
-        b.d.team.set_device(device);
-        b.d.team.sharing_on = true;
+        let device = m.b.d.team.device.clone();
+        m.b.d.team.caps = None;
+        m.b.d.team.sync_word = "offline";
+        m.b.d.team.sharing_on = false;
+        m.b.d.retire_unowned_marks();
+        m.b.d.team.set_device(None);
+        m.b.d.retire_unowned_marks();
+        m.b.restart_state();
+        m.b.d.team_restore_stranded();
+        assert_eq!(m.file(), both, "{case}");
+        m.b.d.team.set_device(device);
+        m.b.d.team.sharing_on = true;
 
         // Removed while the sessions are unread: whose is whose waits.
-        b.d.sessions_unread = true;
-        assert!(matches!(b.d.team_revoke(studio.id().to_hex()), Response::Ok), "{case}");
-        assert!(b.d.seat_siblings().is_empty(), "{case}");
-        b.d.retire_unowned_marks();
-        assert_eq!(file(&b), both, "{case}");
+        m.b.d.sessions_unread = true;
+        assert!(matches!(m.b.d.team_revoke(m.studio.id().to_hex()), Response::Ok), "{case}");
+        assert!(m.b.d.seat_siblings().is_empty(), "{case}");
+        m.b.d.retire_unowned_marks();
+        assert_eq!(m.file(), both, "{case}");
 
-        b.d.sessions_unread = false;
+        m.b.d.sessions_unread = false;
         if restarts {
-            b.restart_state();
-            b.d.team_restore_stranded();
+            m.b.restart_state();
+            m.b.d.team_restore_stranded();
         } else {
-            b.d.retire_unowned_marks();
+            m.b.d.retire_unowned_marks();
         }
-        assert_eq!(file(&b), (helpers, vec!["mine".to_string()]), "{case}");
-        b.d.save_ticket_change(t, |t| drop(t.set_mark(key, None))).unwrap();
-        b.d.retire_unowned_marks();
-        assert_eq!(file(&b), (i64::from(stamp), vec![]), "{case}");
+        assert_eq!(m.file(), (helpers, vec!["mine".to_string()]), "{case}");
+        m.b.d.save_ticket_change(m.t, |t| drop(t.set_mark(m.key, None))).unwrap();
+        m.b.d.retire_unowned_marks();
+        assert_eq!(m.file(), (i64::from(stamp), vec![]), "{case}");
     }
+}
+
+/// T-2032: a deleted ticket's undo gives it back with what each computer stated
+/// of its marks and how often, so the studio's stays the studio's: a restart
+/// leaves it up, its clear takes it down, and no older copy brings it back. What
+/// was stated goes when the undo does.
+#[test]
+fn an_undone_delete_keeps_what_each_computer_stated() {
+    let mut m = Marked::new(vec![]);
+    let (stated, both) = (m.stated(), m.both());
+    assert_eq!(stated.len(), 2);
+    assert!(matches!(m.b.d.delete_ticket(m.t, true), Response::Ok));
+    m.b.d.team_seat_outgoing();
+    m.b.d.seat_forget_gone_marks();
+    assert_eq!(m.stated(), stated, "it can still come back");
+    assert!(matches!(m.b.d.restore_ticket(m.t), Response::Ok));
+    m.b.d.retire_unowned_marks();
+    assert_eq!((m.file(), m.stated()), (both.clone(), stated.clone()));
+    m.b.d.team_save();
+    m.starts();
+    assert_eq!((m.file(), m.stated()), (both, stated.clone()));
+
+    let studio = m.studio.id().to_hex();
+    m.studio_states(2, vec![]);
+    let mine = (store::TICKET_SCHEMA_HELPERS.into(), vec!["mine".to_string()]);
+    assert_eq!(m.file(), mine);
+    m.studio_states(1, stated[&studio].marks.clone());
+    assert_eq!((m.file(), m.stated()[&studio].n), (mine, 2), "an older copy");
+
+    assert!(matches!(m.b.d.delete_ticket(m.t, true), Response::Ok));
+    m.b.d.grace.get_mut(&m.t).unwrap().expires = Instant::now();
+    m.b.d.expire_grace();
+    assert!(m.stated().is_empty(), "gone for good");
+    assert_eq!(team_stamp(&m.b), 5);
+    m.b.d.team_tick();
+    assert_eq!(team_stamp(&m.b), 4);
+}
+
+/// The start of a build that reads `team.json` up to 4 and tickets up to 9, as
+/// `e57ef012` is: a newer sharing state is left where it is and nothing is
+/// shared. One it reads loses what that build has no field for, and a published
+/// ticket it skipped goes out as deleted.
+fn older_start(b: &mut Bed) {
+    let path = b.d.paths.team_file();
+    b.d.board.tickets.retain(|t| t.helper_hands.is_empty());
+    if team_stamp(b) > 4 {
+        b.d.team.state = None;
+    } else {
+        b.d.team_read_state();
+        let state = b.d.team.state.as_mut().unwrap();
+        state.seat_marks.clear();
+        state.seat_raised.clear();
+    }
+    b.d.team_after_broadcast();
+    if let Some(state) = b.d.team.state.as_ref() {
+        state.save(&path).unwrap();
+    }
+}
+
+/// T-2032: a build from before helpers, started once between two starts of this
+/// one, publishes no deletion of the ticket it cannot read and loses nothing the
+/// seat's other computers stated.
+#[test]
+fn an_older_build_between_two_starts_deletes_nothing() {
+    let mut m = Marked::new(vec![]);
+    m.b.d.team_save();
+    let object = ObjectId::from(m.t).to_hex();
+    let published = |b: &Bed| b.state().published.contains_key(&object);
+    assert!(published(&m.b));
+    let (stated, before) = (m.stated(), std::fs::read(m.b.d.paths.team_file()).unwrap());
+    assert_eq!(team_stamp(&m.b), 5);
+
+    // Read before the next start, which would queue the ticket itself again.
+    let deletes = |b: &Bed| {
+        let gone = |o: &crate::team::state::Outbound| match &o.body.object {
+            SharedObject::Ticket(t) => t.deleted,
+            _ => false,
+        };
+        let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+        saved.outbox.iter().filter(|o| gone(o)).count()
+    };
+    older_start(&mut m.b);
+    assert_eq!(deletes(&m.b), 0);
+    assert_eq!(std::fs::read(m.b.d.paths.team_file()).unwrap(), before);
+    m.starts();
+    m.b.d.team_save();
+    assert_eq!(deletes(&m.b), 0);
+    assert!(published(&m.b));
+    m.b.d.team.caps = None;
+    m.b.d.retire_unowned_marks();
+    assert_eq!((m.file(), m.stated()), (m.both(), stated), "offline too");
+}
+
+/// T-2032: `team.json` is stamped for a helper's mark before the ticket is, on a
+/// board no other computer shares too, and takes its earlier stamp back once the
+/// last mark is down. Where it cannot be, the ticket is not written either.
+#[test]
+fn the_sharing_state_is_stamped_ahead_of_the_ticket() {
+    use mesimon_core::board::{Raised, SessionRecord};
+    let mut b = Bed::owner().sharing();
+    let t = ulid::Ulid::new();
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    b.apply(b.record_by(&kai, ObjectId::from(t), 1, 0, ticket("asks")));
+    b.d.team_save();
+    assert_eq!(team_stamp(&b), 4);
+    let (id, state) = (uuid::Uuid::from_u128(5), SessionState::Running);
+    let mut rec = SessionRecord::new(id, SessionKind::Claude, t, vec![], "/r".into(), state);
+    rec.role = Some("Review".into());
+    let key = rec.seat_key();
+    b.d.board.sessions.push(rec);
+    let mark = Raised {
+        at: "@1".into(),
+        by: format!("agent:{id}"),
+        reason: "mine".into(),
+        for_crown: true,
+    };
+    // A directory where the save's temp file goes refuses the write alone.
+    let tmp = b.d.paths.team_file().with_extension("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let raise =
+        |b: &mut Bed| b.d.save_ticket_change(t, |t| drop(t.set_mark(key, Some(mark.clone()))));
+    assert!(raise(&mut b).is_err());
+    let on_disk = |b: &Bed| store::load(&b.d.paths).unwrap().board.ticket(t).unwrap().clone();
+    assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().hand_raised());
+    std::fs::remove_dir(&tmp).unwrap();
+
+    raise(&mut b).unwrap();
+    assert_eq!(team_stamp(&b), 5, "before any other save of it");
+    b.d.team_tick();
+    assert_eq!((team_stamp(&b), on_disk(&b).helper_hands.len()), (5, 1));
+    b.d.save_ticket_change(t, |t| drop(t.set_mark(key, None))).unwrap();
+    assert_eq!(team_stamp(&b), 5, "the ticket first");
+    b.d.team_tick();
+    assert_eq!(team_stamp(&b), 4);
 }

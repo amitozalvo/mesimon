@@ -68680,21 +68680,39 @@ later slices call.
   back for the start that reads the file. A mark no computer stated is shown and
   stated by nobody until then. *Refuted:* stating it as this computer's, which
   no clear of the computer it was from could take down. For the same reason a
-  ticket a rename left aside keeps its statements (`seat_state_marks`). After a
+  ticket a rename left aside keeps its statements (`seat_forget_gone_marks`). After a
   file moved aside that is the next start, which reads the new one. *Refuted:*
   taking them for present that run: the restart's look (`hear_restored`) spent
   their open turns and asks. *Refuted:* barring `crown.json` for the run, which
   refuses every worker's hand.
 - A helper's mark with no owner comes down whatever the ledger says
-  (`retire_unowned_marks`): its session is not in a readable `sessions.json`, and
-  no other verified computer of the seat states it (`seat_sibling_states`, read
+  (`retire_unowned_marks`): its session is not in a readable `sessions.json` or
+  was dismissed, and no other verified computer of the seat states it (`seat_sibling_states`, read
   off the saved state, so offline, signed out or sharing off changes nothing). It
   is asked at the start, as a ticket lands and on the tick, which also tries a
   refused write again without a redraw. Nothing comes down while the sessions or
   `team.json` could not be read. *Refuted:* one road per way an owner can go: the
   crown leaving before the helper's record left the ledger empty and the mark up
   for good, and so did removing the seat's last other computer, since the seat's
-  own pass (`seat_state_marks`) runs only while there is one.
+  own pass (`seat_state_marks`) runs only while there is one. *Refuted:* a record
+  on the board as an owner by itself: a dismissed helper keeps its record and
+  frees its slot, so its mark held the train beside its replacement. An exited
+  one the person kept, and one whose Codex runtime is still being stopped, own
+  theirs (`SessionRecord::stands`).
+- What each computer stated of a ticket's marks, counts included, is let go of
+  only once the ticket cannot come back (`seat_forget_gone_marks`): as its undo
+  ends, and at a start. *Refuted:* in the seat's own pass for any ticket off the
+  board, which ran in the broadcast of a delete: the undo brought the studio's
+  mark back stated by nobody, and it was taken down as unowned.
+- `team.json` is stamped 5 while it holds a statement or a ticket has a helper's
+  mark up (`TeamState::schema_for`), and 4 again after. The stamp is on disk
+  before the ticket's 10 (`team_stamp_helper_ticket`), and the ticket is not
+  written where it cannot be. An older build then leaves the file and shares
+  nothing for the run. *Refuted:* leaving it at 4: that build skips the ticket it
+  cannot read and publishes it as deleted, and drops the statements at its save.
+  A count with no mark up holds the 5, since it keeps older copies down.
+  `seat_raised` alone does not: every paired board has it, helpers or not, and
+  the next start of this build reads it again (`seat_seed_primary_marks`).
 - What a wake in the crown's box tells of a helper that is gone goes with its
   wake (`Telling::retain`), and a receipt takes a mark down only for a hand's
   wake that went out. An absent wake read as a legacy one without an id, and

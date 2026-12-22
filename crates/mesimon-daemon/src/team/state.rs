@@ -18,6 +18,12 @@ use std::path::Path;
 /// 4 (T-1612): the seat. Trust anchors, verified owners, seat certificates
 /// and revocations, seat keys, and the staged keys of a rotation.
 pub const TEAM_SCHEMA: u32 = 4;
+/// The newest this build reads (T-2032). A build reading schema 4 drops what
+/// each computer stated of its helpers' marks (`seat_marks`) at its next save,
+/// and skips a ticket with a mark up (`store::TICKET_SCHEMA_HELPERS`), which it
+/// then publishes as deleted. Stamped only while there is either
+/// ([`TeamState::schema_for`]); that build then leaves the file and shares nothing.
+pub const TEAM_SCHEMA_HELPERS: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Published {
@@ -1209,7 +1215,7 @@ impl TeamState {
         };
         let mut state: Self =
             serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-        if state.schema_version > TEAM_SCHEMA {
+        if state.schema_version > TEAM_SCHEMA_HELPERS {
             anyhow::bail!("{} was written by a newer mesimon", path.display());
         }
         if state.board_id().is_none() {
@@ -1266,11 +1272,31 @@ impl TeamState {
             }
         }
         state.seed_trust_pins();
-        state.schema_version = TEAM_SCHEMA;
+        // What it was stamped for is the next save's to say.
+        state.schema_version = state.schema_version.max(TEAM_SCHEMA);
         if state.verified_members.iter().any(|(id, m)| m.public.id().to_hex() != *id) {
             anyhow::bail!("{} holds an inconsistent member identity", path.display());
         }
         Ok(Some(state))
+    }
+
+    /// The schema a save of it is stamped. `helper_tickets`: a ticket of the
+    /// board has a helper's mark up. A statement that none is up
+    /// counts as one does: its count is what keeps an older copy down.
+    /// `seat_raised` alone does not. Every paired board has it, and a start
+    /// reads it again off `seat_digests` (`seat_seed_primary_marks`).
+    pub fn schema_for(&self, helper_tickets: bool) -> u32 {
+        if helper_tickets || !self.seat_marks.is_empty() {
+            TEAM_SCHEMA_HELPERS
+        } else {
+            TEAM_SCHEMA
+        }
+    }
+
+    /// Stamp it for its next save; true when that moved.
+    pub fn stamp(&mut self, helper_tickets: bool) -> bool {
+        let schema = self.schema_for(helper_tickets);
+        std::mem::replace(&mut self.schema_version, schema) != schema
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -1356,7 +1382,7 @@ mod tests {
     fn missing_owner_trust_is_closed_at_every_schema_and_newer_state_is_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("team.json");
-        for version in [1, 2, TEAM_SCHEMA] {
+        for version in [1, 2, TEAM_SCHEMA, TEAM_SCHEMA_HELPERS] {
             let mut state =
                 TeamState::new(BoardId::random(), Role::Contributor, true, "Owner".into());
             state.schema_version = version;
@@ -1367,7 +1393,7 @@ mod tests {
             assert_eq!(loaded.membership_revision, 7);
         }
         let mut state = TeamState::new(BoardId::random(), Role::Owner, false, "Owner".into());
-        state.schema_version = TEAM_SCHEMA + 1;
+        state.schema_version = TEAM_SCHEMA_HELPERS + 1;
         state.save(&path).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert!(TeamState::load(&path).is_err());
@@ -1488,7 +1514,7 @@ mod tests {
     #[test]
     fn newer_sharing_state_is_refused_without_rewriting_it() {
         let mut state = TeamState::new(BoardId::random(), Role::Owner, false, "Amit".into());
-        state.schema_version = TEAM_SCHEMA + 1;
+        state.schema_version = TEAM_SCHEMA_HELPERS + 1;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("team.json");
         state.save(&path).unwrap();
