@@ -191,10 +191,11 @@ impl Daemon {
         self.tearing_down.contains(id) || self.recutting(*id)
     }
 
-    fn standing_admission(&self, id: ulid::Ulid) -> bool {
+    pub(super) fn standing_admission(&self, id: ulid::Ulid) -> bool {
         let recovering = self.worktrees.get(&id).is_some_and(Binding::pending_recut);
         !self.worktrees_barred
             && !self.flags_busy(&id)
+            && !self.merging(id)
             && self.board.ticket(id).is_some_and(|t| {
                 t.workspace_strategy() == WorkspaceStrategy::Worktree
                     && t.archived.is_none()
@@ -463,7 +464,7 @@ mod tests {
         d.standing.active.insert(id);
         assert!(!d.standing_admission(id));
         assert!(
-            matches!(d.merge_ticket(id,&Principal::Local),Response::Err{message} if message=="worktree is busy")
+            matches!(d.hand_merge(id), Response::Err { message } if message == "worktree is busy")
         );
         d.standing.active.clear();
         // A failed atomic rename must leave both the writer and Git at the old cut.

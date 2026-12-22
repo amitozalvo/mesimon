@@ -6570,7 +6570,9 @@ impl Daemon {
             self.broadcast();
             return;
         }
-        if r.due.is_some_and(|at| Instant::now() >= at) && !self.shutting_down {
+        // A merge in hand ends first (T-2045), as for any stop.
+        let free = !self.shutting_down && !self.merges.running();
+        if r.due.is_some_and(|at| Instant::now() >= at) && free {
             r.due = None;
             r.respawn = true;
             self.begin_shutdown("restart asked from a paired device");

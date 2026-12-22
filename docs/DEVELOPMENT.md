@@ -266,7 +266,10 @@ persist in `worktrees.json`, with an ownership marker in the git admin dir and p
 with a crash-safe sweep. **A binding is a list of legs** (`worktree::Binding::legs`, schema 2):
 one git repo each, the root's unnamed; on a workspace root every census repo gets a leg on the
 same `msmn/` branch inside one container, and flags, merge, locks, diff and teardown iterate
-legs — never `paths.repo_root` alone. **Merges are ff-only.** A branch reads merged by ancestry *or* by
+legs — never `paths.repo_root` alone. **Merges are ff-only.** **The board's own merge is off the
+writer** (`server/merging.rs`, T-2045): a worker reads the branch, the writer judges the ticket
+again, a worker fast-forwards, and what would meet that merge waits for it (`tree_held`,
+`waits_for_merge`), a stop included. A branch reads merged by ancestry *or* by
 patch-id against one target ref — and that comparison **writes nothing**, because README promise
 1 does not allow a loose object in the repo. The DONE gate and the delete gate go through
 `ticket_merged`, and **they must answer as the card does**. Teardown waits for the reaper: never

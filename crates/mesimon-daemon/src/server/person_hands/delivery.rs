@@ -446,7 +446,8 @@ impl Daemon {
         }
         for (t, op, _) in self.answer_operations(HandStatus::Queued) {
             let Some(b) = self.batch(t, op) else { continue };
-            if !self.queued_batch_allowed(&b) {
+            // It goes when the ticket's merge is over, behind its notice.
+            if self.merging(t) || !self.queued_batch_allowed(&b) {
                 continue;
             }
             // The asker runs on another of the person's computers (T-1612

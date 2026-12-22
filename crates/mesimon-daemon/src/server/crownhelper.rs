@@ -791,7 +791,7 @@ impl Daemon {
             held_because.or_else(|| held_for_person.then(|| QUESTION_HOLD.to_string()));
         let road = match (held_for_person, deliver) {
             (true, _) => AskRoad::HeldForPerson,
-            (false, _) if self.recutting(target.ticket) => AskRoad::Queued,
+            (false, _) if self.tree_held(target.ticket) => AskRoad::Queued,
             (false, Deliver::Now) => AskRoad::SentNow,
             (false, Deliver::Immediately) => AskRoad::SentImmediately,
             (false, Deliver::Idle) => AskRoad::Queued,

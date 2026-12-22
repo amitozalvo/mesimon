@@ -214,7 +214,7 @@ impl Daemon {
                 self.queue_forge_burst();
             }
         }
-        if !samples.is_empty() && !self.tree_busy(&ticket) {
+        if !samples.is_empty() && !self.tree_busy(&ticket) && !self.merging(ticket) {
             changed = self.absorb_worktree_flags(samples, seq, Some(ticket));
             acted = self.train_pass();
             if let Some(park) = clean_park.filter(|_| self.wt_fresh.get(&ticket) == Some(&seq)) {

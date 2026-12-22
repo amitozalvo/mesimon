@@ -23,7 +23,8 @@ fn serving(sock: &Path) -> Option<u32> {
         return None;
     }
     let mut client = TestClient::try_connect(sock, std::time::Duration::from_secs(2))?;
-    match client.request(Command::Hello { version: PROTOCOL_VERSION, client: "restart-e2e".into() }) {
+    match client.request(Command::Hello { version: PROTOCOL_VERSION, client: "restart-e2e".into() })
+    {
         Response::Hello { daemon_pid, .. } => Some(daemon_pid),
         _ => None,
     }
@@ -35,7 +36,9 @@ struct StopAt(PathBuf);
 
 impl Drop for StopAt {
     fn drop(&mut self) {
-        if let Some(mut client) = TestClient::try_connect(&self.0, std::time::Duration::from_secs(2)) {
+        if let Some(mut client) =
+            TestClient::try_connect(&self.0, std::time::Duration::from_secs(2))
+        {
             let _ = client.request(Command::Shutdown);
         }
         let deadline = std::time::Instant::now() + LONG;

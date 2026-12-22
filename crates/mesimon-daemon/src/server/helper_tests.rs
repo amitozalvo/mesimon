@@ -657,7 +657,7 @@ fn a_copy_has_no_helpers_and_a_merge_waits_for_one() {
 
     provisioning(&mut b);
     b.d.worktrees.get_mut(&b.worker).unwrap().branch = "msmn/T-2".into();
-    let merge = b.d.merge_ticket(b.worker, &Principal::Local);
+    let merge = b.d.hand_merge(b.worker);
     let Response::Merge { outcome: MergeOutcome::Refused, detail, .. } = merge else {
         panic!("{merge:?}")
     };

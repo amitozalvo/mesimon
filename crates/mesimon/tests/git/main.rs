@@ -16,6 +16,7 @@ mod diff_e2e;
 mod forge_e2e;
 mod gitstatus_e2e;
 mod merge_train_e2e;
+mod merge_wait_e2e;
 mod pr_merge_e2e;
 mod workspace_e2e;
 mod worktree_e2e;

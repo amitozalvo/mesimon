@@ -294,6 +294,7 @@ mod merge_delivery {
             let waiting = "a prompt is being delivered — the merge can run when input is free";
             if self._arm.is_some() {
                 assert_eq!(self.d.train_pass(), !busy, "train action");
+                self.d.merge_to_end(Response::Ok);
                 assert!(self.d.train.refusal(self.id, &self.tip, &self.base).is_none());
             } else if ask {
                 let r = self.d.handle_agent(
@@ -303,6 +304,7 @@ mod merge_delivery {
                         seen: Some(self.d.seen_token(self.id)),
                     },
                 );
+                let r = self.d.merge_to_end(r);
                 if busy {
                     assert!(
                         matches!(&r, Response::Err { message } if message == &format!("T-1: {waiting}")),
@@ -316,6 +318,7 @@ mod merge_delivery {
                 }
             } else {
                 let r = self.d.hand_merge(self.id);
+                let r = self.d.merge_to_end(r);
                 if busy {
                     assert!(
                         matches!(&r, Response::Merge { outcome: MergeOutcome::Refused, detail, notified: false } if detail == waiting),

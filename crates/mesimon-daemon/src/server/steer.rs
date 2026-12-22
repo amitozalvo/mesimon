@@ -540,7 +540,29 @@ impl Daemon {
     }
 }
 
-pub(super) fn reply_after_pastes(
+impl Daemon {
+    /// A reply that waits for the session save and for the pastes its command
+    /// had checked off the writer, saying what became of them.
+    pub(super) fn reply_after_steers(
+        &mut self,
+        reply: Sender<ClientReply>,
+        response: Response,
+        told: Option<crownrules::Delivery>,
+        wait: bool,
+        steers: Vec<Receiver<Result<(), String>>>,
+        reviews: Vec<Receiver<ClientReply>>,
+    ) {
+        if steers.is_empty() && reviews.is_empty() {
+            self.session_reply(reply, response, told, wait);
+            return;
+        }
+        self.after_session_save(wait, move |_, saved| {
+            reply_after_pastes(steers, reviews, saved, response, told, reply);
+        });
+    }
+}
+
+fn reply_after_pastes(
     calls: Vec<Receiver<Result<(), String>>>,
     reviews: Vec<Receiver<ClientReply>>,
     saved: Result<(), String>,

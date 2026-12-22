@@ -68,7 +68,7 @@ impl Daemon {
         if self.worktrees_barred {
             return Err(self.barred_message("worktrees"));
         }
-        if self.recutting(id)
+        if self.tree_held(id)
             || self.terminal_opening(id)
             || b.status != BindingStatus::Attached
             || self.pending_teardown.iter().any(|t| t.ticket == id)

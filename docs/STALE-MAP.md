@@ -69646,3 +69646,40 @@ printed the `why` as raw text in one paragraph.
 - **Unchanged.** A hand's reason is one line and not Markdown (T-1786). A wide browser still does
   not show a hand's `detail` at all (T-1930 built it for the phone). A table inside a quote stays
   as written.
+
+## A merge no longer holds the board (T-2045, 2026-12-23, the person: move it off the main thread)
+
+`merge_ticket` held the writer 2.4 s at the median and 4.9 s at worst (T-2044's read of the
+crown's), and with it every client, the phone and every agent's call. All git of a person's `m`,
+the crown's `merge_ticket` and the train's merge now runs on a worker (`server/merging.rs`).
+
+**The shape.** One merge at a time on a board. The writer judges what it holds in memory and
+refuses at once, as before. A worker reads the branch (`Work::Look`: default branch, tips,
+ancestry, and the ticket's flags where the crown's judgement needs fresh ones). The writer then
+judges it all again, the ticket included, and only then a worker fast-forwards and samples what it
+left (`Work::Land`). The writer absorbs the sample, moves the card, sends the notice and answers.
+Every refusal keeps its words.
+
+**What held because the writer was busy is now held on purpose.**
+- The ticket's queued words, wakes, starts, re-cut, eviction and removal wait (`tree_held`).
+- Requests that would meet the merge wait for it and run after it, in order (`waits_for_merge`):
+  another merge, `PromoteMain`, the merge target, a stop, and any change to that ticket by anyone.
+  Reads, and the rest of the board, go on.
+- A stop (`Shutdown`, SIGTERM, the phone's restart) waits, so what git merged the board has
+  recorded and told once. Nothing is persisted for it, and SIGKILL is as before: the next flags
+  sample finds the branch merged.
+- A board-wide flags sample says nothing of the ticket being merged: started after the
+  fast-forward and landed before the merge, it would tell the crown of its own merge as news.
+- A worker that panics ends its merge as refused; otherwise the ticket would wait for a restart.
+
+**Behaviour that differs.** An agent that starts a turn by a person's typing during the look stops
+the merge; during the fast-forward it cannot, and could not before. If the ticket changed under
+the merge, the crown's `merge_ticket` carries no `seen`: one minted then would pass for a read of
+that change. A train candidate that stopped being one is let go without a refusal on record.
+
+**Refused.** One trip with the checks made before it: a turn could begin between the check and the
+fast-forward, seconds apart. Refusing colliding requests as busy: the caller would have to
+retry what used to work. A durable merge intent: a schema for a case git's own state answers.
+
+`refresh_ticket_flags` (T-1183), git on the writer, went with its only caller. `PromoteMain` still
+runs git on the writer.

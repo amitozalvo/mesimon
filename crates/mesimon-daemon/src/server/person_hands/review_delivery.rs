@@ -1570,10 +1570,11 @@ fn merge_during_hand(train: bool) {
         d.board.sessions.push(s);
     }
     let crown_merge = |d: &mut Daemon| {
-        d.handle_agent(
+        let begun = d.handle_agent(
             crown_sid,
             Command::AgentMergeTicket { key: "T-1".into(), seen: Some(d.seen_token(ticket)) },
-        )
+        );
+        d.merge_to_end(begun)
     };
     let assert_held = |d: &mut Daemon| {
         if train {
@@ -1602,6 +1603,7 @@ fn merge_during_hand(train: bool) {
     assert_eq!(member_stamps(&d, ticket, b.operation)[0].2, "waiting");
     if train {
         assert!(d.train_pass(), "a settled plain clarify lets the train merge");
+        d.merge_to_end(Response::Ok);
         d.train_pass();
     } else {
         let r = crown_merge(&mut d);

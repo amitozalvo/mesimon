@@ -144,6 +144,7 @@ mod helper_start;
 #[cfg(test)]
 mod helper_tests;
 mod mcpcompat;
+mod merging;
 mod mesophon;
 #[cfg(test)]
 mod notified;
@@ -725,6 +726,8 @@ enum Msg {
     /// Board-wide flags, stamped with the generation and the sample's start sequence.
     WorktreeFlags(WorktreeSample),
     RecutDone(recut::Completed),
+    /// A trip of the merge in hand came back from its worker (T-2045).
+    MergeStep(Box<merging::Step>),
     /// A forge pass landed (T-739): the generation it was asked under, and
     /// what it found.
     /// Daemon-owned Remote Control keep-awake state changed (T-1527).
@@ -871,6 +874,8 @@ pub struct Daemon {
     sessions_unread: bool,
     worktrees_barred: bool,
     duplicate_wait: Option<duplicate::Job>,
+    /// The merge in hand, off this thread (T-2045).
+    merges: merging::Merges,
     duplicate_busy: bool,
     /// `queue.json` (T-418): the same bar, for the same reason.
     queue_barred: bool,
@@ -2189,6 +2194,10 @@ pub fn run(paths: Paths) -> Result<()> {
     let mut deferred = std::collections::VecDeque::new();
     let mut merge_reads = Vec::new();
     loop {
+        // A merge's next trip, begun by whatever the last turn handled.
+        if let Some(work) = d.merges.take_due() {
+            d.off_writer(move || Msg::MergeStep(Box::new(work.run())));
+        }
         let msg = if d.shutting_down {
             rx.recv().ok()
         } else {
@@ -2266,6 +2275,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::GitSampled(..) => "git sampled".into(),
             Msg::ClientGone(_) => "client gone".into(),
             Msg::RecutDone(..) => "worktree update".into(),
+            Msg::MergeStep(_) => "merge".into(),
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
             Msg::ForgePrepared(..) => "forge prepared".into(),
@@ -2330,7 +2340,9 @@ pub fn run(paths: Paths) -> Result<()> {
             // same road as `Shutdown`: the handler only raises a flag, and the
             // wheel — ≤250 ms away — is where it is honoured, on the writer
             // thread, with the machines in hand.
-            Msg::Tick if TERM_REQUESTED.swap(false, Ordering::Relaxed) => {
+            // Never over a merge: git may have made it, and the board has not
+            // heard (T-2045). The flag stands until it has.
+            Msg::Tick if !d.merges.running() && TERM_REQUESTED.swap(false, Ordering::Relaxed) => {
                 d.begin_shutdown("SIGTERM");
             }
             Msg::Tick => d.on_tick(),
@@ -2364,6 +2376,12 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::GitSampled(sample, fetched) => d.on_git_sampled(sample, fetched),
             Msg::ClientGone(stream) => d.on_client_gone(&stream),
             Msg::RecutDone(done) => d.end_recut(done),
+            Msg::MergeStep(step) => {
+                d.on_merge_step(*step);
+                for (env, protocol, reply, stream) in d.merges.released() {
+                    deferred.push_back(Msg::Request(env, protocol, reply, stream));
+                }
+            }
             Msg::WorktreeFlags(sample) => {
                 d.on_worktree_flags(sample);
                 if !d.wt_refresh_pending {
@@ -2435,6 +2453,9 @@ pub fn run(paths: Paths) -> Result<()> {
                 // the request, including its seen stamp, after that read.
                 merge_reads.push((d.merge_target_gen, env, protocol, reply, stream));
             }
+            Msg::Request(env, protocol, reply, stream) if d.waits_for_merge(&env) => {
+                d.merges.hold((env, protocol, reply, stream));
+            }
             Msg::Request(env, protocol, reply, stream) => {
                 // The mod's bridge poll is no tool call, so it tells no crown.
                 let caller = match (&env.principal, &env.command) {
@@ -2477,6 +2498,11 @@ pub fn run(paths: Paths) -> Result<()> {
                 let steers = d.steer_calls.take().unwrap_or_default();
                 if mutates {
                     d.persist_sessions();
+                }
+                // A merge answers when it lands or is refused.
+                if d.merges.unanswered() {
+                    d.merges.park(reply, caller);
+                    continue;
                 }
                 // `answer_agent` (T-569) answers when its delivery settles:
                 // the reply waits with it, and the shim's call with the reply.
@@ -2527,14 +2553,8 @@ pub fn run(paths: Paths) -> Result<()> {
                                 });
                                 let _ = tx.send(Msg::HandTipRead(tip, finish));
                             });
-                        } else if steers.is_empty() && reviews.is_empty() {
-                            d.session_reply(reply, response, told, wait);
                         } else {
-                            d.after_session_save(wait, move |_, saved| {
-                                steer::reply_after_pastes(
-                                    steers, reviews, saved, response, told, reply,
-                                );
-                            });
+                            d.reply_after_steers(reply, response, told, wait, steers, reviews);
                         }
                     }
                 }
@@ -2628,6 +2648,7 @@ macro_rules! stage {
         r
     }};
 }
+use stage;
 
 /// What `run` hands the daemon it assembles from the disk and the process
 /// (`Daemon::assemble`); every other field starts empty. A unit test
@@ -2756,6 +2777,7 @@ impl Daemon {
             detached: std::env::var_os("MESIMON_DETACHED").is_some(),
             host_restart: Default::default(),
             duplicate_wait: None,
+            merges: Default::default(),
             duplicate_busy: false,
             columns_barred,
             sessions_barred,
@@ -5493,7 +5515,9 @@ impl Daemon {
             self.moves.asked_by_hand(ticket);
         }
         // A duplicate parked on Git logs only its deferred Created reply.
-        if let Some((cmd, ticket)) = feed_cmd.filter(|_| self.duplicate_wait.is_none()) {
+        // So does a merge its worker is on, when it lands.
+        let parked = self.duplicate_wait.is_some() || self.merges.unanswered();
+        if let Some((cmd, ticket)) = feed_cmd.filter(|_| !parked) {
             let cmd = cmd.as_str();
             match &resp {
                 Response::Ok
@@ -12734,11 +12758,9 @@ impl Daemon {
                 self.agent_propose_change(ticket, session, &reason, &why, &changes, seen, id)
             }
             // The crown's merge (T-613): `m` on a worker's page, for the
-            // branches the train will not land. The road is `merge_ticket`'s
-            // own — ff-only, refused under a working agent — under the
-            // agent principal; what is judged here first is whose merge it
-            // is and whether the branch is one a
-            // merge can take, each refusal in words naming the next step.
+            // branches the train will not land. The road is `m`'s own —
+            // ff-only, refused under a working agent — under the agent
+            // principal (`merging`).
             Command::AgentMergeTicket { key, seen } => {
                 let (target, write) = match self.other_target(
                     ticket,
@@ -12750,77 +12772,7 @@ impl Daemon {
                     Ok(t) => t,
                     Err(message) => return Response::Err { message },
                 };
-                let by = Principal::Agent { session };
-                // Fed as the merge road's own refusal is (T-782): T-778 moved
-                // the forge's refusal here, and the feed lost the attempt.
-                // Before refusing, read this branch if the board is still
-                // refreshing or the last sample had it behind (T-1183).
-                if self.recutting(target) {
-                    return Response::Err { message: WORKTREE_BUSY.into() };
-                }
-                if self.wt_refresh_pending
-                    || self.merge_state_word(target).as_deref() == Some("needs_rebase")
-                {
-                    stage!(self, "merge_preflight", self.refresh_ticket_flags(target));
-                }
-                let refused = stage!(self, "merge_refusal", self.crown_merge_refusal(target, &key));
-                if let Some(message) = refused {
-                    self.feed.board_outcome(by.actor(), "merge_ticket", Some(target), "refused");
-                    return Response::Err { message };
-                }
-                match self.merge_ticket(target, &by) {
-                    Response::Merge { outcome: MergeOutcome::Merged, detail, .. } => {
-                        self.feed.board_outcome(by.actor(), "merge_ticket", Some(target), "merged");
-                        let notice =
-                            stage!(self, "merge_notice", self.notice_after_merge(target, &by));
-                        let seen = self.crown_touched(ticket, target, "merged", write);
-                        if notice == "sent" {
-                            self.after_paste(target, move |d, pasted| {
-                                if pasted {
-                                    d.await_notice_turn(target);
-                                }
-                            });
-                        }
-                        if let Some(o) = self.owed.values().find(|o| {
-                            notice == "sent" && o.seat == target && o.asked == Some(TurnAsk::Merge)
-                        }) {
-                            let next = crownreceipt::Prompt::Delivery(o.receipt_id);
-                            self.allow_receipt_prompt(target, next);
-                        }
-                        Response::AgentMerged {
-                            key: self
-                                .board
-                                .ticket(target)
-                                .map(|t| t.short_key.clone())
-                                .unwrap_or(key),
-                            detail,
-                            notice: notice.to_string(),
-                            seen,
-                        }
-                    }
-                    Response::Merge { outcome: MergeOutcome::NeedsRebase, detail, .. } => {
-                        self.feed.board_outcome(
-                            by.actor(),
-                            "merge_ticket",
-                            Some(target),
-                            "needs_rebase",
-                        );
-                        Response::Err { message: format!("{key}: {detail}: {}", rebase_first()) }
-                    }
-                    Response::Merge { outcome: MergeOutcome::AlreadyMerged, detail, .. } => {
-                        Response::Err { message: format!("{key}: {detail}") }
-                    }
-                    Response::Merge { outcome: MergeOutcome::Refused, detail, .. } => {
-                        self.feed.board_outcome(
-                            by.actor(),
-                            "merge_ticket",
-                            Some(target),
-                            "refused",
-                        );
-                        Response::Err { message: format!("{key}: {detail}") }
-                    }
-                    other => other,
-                }
+                self.crown_merge(ticket, session, key, target, write)
             }
             Command::AgentCreateTicket {
                 title,
@@ -13977,7 +13929,7 @@ impl Daemon {
     /// its activity row names (T-1320).
     fn crown_wake_blocked(&self, crown: ulid::Ulid) -> Option<crownwake::WakeHold> {
         use crownwake::WakeHold;
-        if self.recutting(crown) {
+        if self.tree_held(crown) {
             return Some(WakeHold::Busy);
         }
         if self.queued.iter().any(|q| q.key() == crown && q.by.is_none()) {
@@ -15668,25 +15620,6 @@ impl Daemon {
             .unwrap_or(true)
     }
 
-    /// A person's `m` (T-613): the merge, and for a worker the crown started
-    /// the merged notice in the same step where the pref is on, so the
-    /// crown's `merged` wake waits for that notice turn (T-596) and the
-    /// person's second `m` is not owed — the dialog reads `notified` and
-    /// skips its "tell the agent" stage. A person's own worker keeps the
-    /// two steps: the one who started it is the one who tells it.
-    fn hand_merge(&mut self, id: ulid::Ulid) -> Response {
-        let by = Principal::Local;
-        match self.merge_ticket(id, &by) {
-            Response::Merge { outcome: MergeOutcome::Merged, detail, .. } => {
-                let crown_started =
-                    self.board.live_agent(id).is_some_and(|rec| rec.started_by.is_some());
-                let notified = crown_started && self.notice_after_merge(id, &by) == "sent";
-                Response::Merge { outcome: MergeOutcome::Merged, detail, notified }
-            }
-            other => other,
-        }
-    }
-
     /// `merge_word`'s four, and `open MR !2` for a landed branch an open PR
     /// holds back (T-774): the ticket reads unmerged, and the word says why.
     fn merge_state_word(&self, id: ulid::Ulid) -> Option<String> {
@@ -16184,7 +16117,9 @@ impl Daemon {
     /// What the column `dest` refuses `id` for on the way in, in the words
     /// the mover hears (T-749 reads it again to clear a held line).
     fn column_gate(&self, id: ulid::Ulid, dest: &str) -> Option<String> {
-        self.gate_with(id, dest, || self.unmerged_detail(id), Reading::Fresh)
+        // A merge landing now was read on its worker, a moment ago.
+        let unmerged = || (!self.landing_reads(id)).then(|| self.unmerged_detail(id)).flatten();
+        self.gate_with(id, dest, unmerged, Reading::Fresh)
     }
 
     /// `column_gate` with the merge clause's reading given and the
@@ -18607,7 +18542,7 @@ impl Daemon {
     }
 
     fn set_workspace(&mut self, id: ulid::Ulid, workspace: Option<WorkspaceStrategy>) -> Response {
-        if self.recutting(id) {
+        if self.tree_held(id) {
             return Response::Err { message: WORKTREE_BUSY.into() };
         }
         if self.board.ticket(id).is_none() {
@@ -18775,224 +18710,6 @@ impl Daemon {
         self.persist_columns();
         self.broadcast();
         Response::Ok
-    }
-
-    /// The merge key (M4): preflight in memory; merge only when clean; never
-    /// resolve conflicts — that is MergeToAgent's job.
-    fn merge_ticket(&mut self, id: ulid::Ulid, by: &Principal) -> Response {
-        if self.recutting(id) {
-            return Response::Err { message: WORKTREE_BUSY.into() };
-        }
-        self.attempt_merge(id, by, &mut None)
-    }
-
-    fn attempt_merge(
-        &mut self,
-        id: ulid::Ulid,
-        by: &Principal,
-        full_disk: &mut Option<std::path::PathBuf>,
-    ) -> Response {
-        if let Decision::Deny { .. } = authorize(by, &Action::Mutate, &Resource::Ticket { id }) {
-            return Response::Merge {
-                outcome: MergeOutcome::Refused,
-                detail: "not allowed".into(),
-                notified: false,
-            };
-        }
-        if let Some(ticket) = self.board.ticket(id) {
-            if mesimon_core::authorize::authorize_execution(by, ticket.effective_execution_policy())
-                .denied()
-            {
-                return Response::Merge {
-                    outcome: MergeOutcome::Refused,
-                    detail: "this ticket requires a human to merge it".into(),
-                    notified: false,
-                };
-            }
-        }
-        // A person's merge clears the train's memory of this ticket the way a
-        // hand move clears the movegate's fuse.
-        if by.is_human() {
-            self.train.hand_touched(id);
-        }
-        let Some(b) = self.worktrees.get(&id) else {
-            return Response::Merge {
-                outcome: MergeOutcome::Refused,
-                detail: "no worktree on this ticket".into(),
-                notified: false,
-            };
-        };
-        if b.branch.is_empty() {
-            return Response::Merge {
-                outcome: MergeOutcome::Refused,
-                detail: "worktree has no branch yet".into(),
-                notified: false,
-            };
-        }
-        let branch = b.branch.clone();
-        // The automatic notice is one-shot. Hold its destination before moving Git.
-        if let Some(detail) = self.merge_input_wait(id, true) {
-            if (!by.is_human() || self.board.live_agent(id).is_some_and(|s| s.started_by.is_some()))
-                && self.merged_notice_wanted()
-            {
-                return Response::Merge {
-                    outcome: MergeOutcome::Refused,
-                    detail: detail.into(),
-                    notified: false,
-                };
-            }
-        }
-        // Quiet-tickets rule (author): never merge under a working agent.
-        // A CLAUDE — a shell is pinned `Running` for the life of its pane
-        // (D15), and an ff-merge never touches the worktree it sits in
-        // (2026-09-04; it refused every `m` under a `!` shell before).
-        let busy = self
-            .board
-            .sessions
-            .iter()
-            .any(|s| s.ticket == id && mesimon_core::quiet::is_working(s));
-        if busy {
-            return Response::Merge {
-                outcome: MergeOutcome::Refused,
-                detail: "sessions still working — wait for them to finish".into(),
-                notified: false,
-            };
-        }
-        let workspace = self.worktrees.get(&id).is_some_and(|b| b.is_workspace());
-        // A single-repo branch lands on the root's default branch; a
-        // workspace leg on its own base (T-368), so a folder root with no
-        // branch of its own refuses nothing there (T-754).
-        let base = match stage!(self, "merge_base", self.worktree_base()) {
-            Some(b) => b,
-            None if workspace => String::new(),
-            None => {
-                return Response::Merge {
-                    outcome: MergeOutcome::Refused,
-                    detail: "no default branch found".into(),
-                    notified: false,
-                };
-            }
-        };
-        let legs = self.legs_of(id);
-        // The base a sentence names: the root's, or on a folder root the
-        // legs' own.
-        let base_word = if base.is_empty() {
-            legs.iter()
-                .map(|l| l.base.clone())
-                .find(|b| !b.is_empty())
-                .unwrap_or_else(|| "main".into())
-        } else {
-            base.clone()
-        };
-        // A branch whose tip never left the creation base is trivially an
-        // ancestor of main — merge_check would call it "already merged".
-        // Truth: there is nothing to merge yet (dogfood 2026-08-30).
-        let moved = |leg: &worktree::Leg| {
-            let tip = worktree::branch_tip(&leg.repo, &branch);
-            !tip.is_empty() && leg.touched(&tip)
-        };
-        if !stage!(self, "merge_tips", legs.iter().any(moved)) {
-            return Response::Merge {
-                outcome: MergeOutcome::Refused,
-                detail: "no commits on the branch yet — nothing to merge".into(),
-                notified: false,
-            };
-        }
-        // The gate's own oracle, so `m` never offers to merge — or to rebase
-        // — a branch the card already calls merged: a PR squashed into
-        // `origin/main` is merged without being an ancestor of anything
-        // (T-267), and the ff check below would answer "main moved" there.
-        if stage!(self, "merge_landed", self.ticket_merged(id)) {
-            let landed = self
-                .wt_agg
-                .get(&id)
-                .map(|a| &a.merged_in)
-                .filter(|s| !s.is_empty())
-                .cloned()
-                .unwrap_or_else(|| base_word.clone());
-            return Response::Merge {
-                outcome: MergeOutcome::AlreadyMerged,
-                detail: format!("{branch} is already in {landed}"),
-                notified: false,
-            };
-        }
-        // On a board whose branches land through pull requests (T-810) the
-        // PR is the merge: the team reviews and presses the forge's button,
-        // and mesimon never fast-forwards a worktree branch. `m`, the crown
-        // and the train all hear this one sentence: the open PR's, the
-        // forge's where every PR merged or closed (T-739, T-778), or that
-        // one is to be opened.
-        if self.through_prs() {
-            let detail = self.prs_refusal(id);
-            return Response::Merge { outcome: MergeOutcome::Refused, detail, notified: false };
-        }
-        // ff-only policy, leg by leg (T-368): every touched leg is judged
-        // before any is moved — a base moved past the branch anywhere is the
-        // agent's rebase + tests in its worktree first, and mesimon never
-        // mints merge commits. Then each leg fast-forwards into its own
-        // base, in order; a refusal midway leaves the ticket half landed and
-        // says so, and the next `m` continues from there.
-        match stage!(self, "merge_legs", worktree::merge_legs(&legs, &branch)) {
-            worktree::LegMerge::Nothing => Response::Merge {
-                outcome: MergeOutcome::Refused,
-                detail: "no commits on the branch yet — nothing to merge".into(),
-                notified: false,
-            },
-            worktree::LegMerge::Already => Response::Merge {
-                outcome: MergeOutcome::AlreadyMerged,
-                detail: format!("{branch} is already in {base_word}"),
-                notified: false,
-            },
-            worktree::LegMerge::NeedsRebase(moved) => Response::Merge {
-                outcome: MergeOutcome::NeedsRebase,
-                detail: if workspace {
-                    let names: Vec<&str> =
-                        moved.iter().map(|(n, _)| worktree::leg_word(n)).collect();
-                    format!("{} moved — rebase first", names.join(", "))
-                } else {
-                    format!("{base} moved — rebase first")
-                },
-                notified: false,
-            },
-            worktree::LegMerge::Merged(landed) => {
-                stage!(self, "merge_refresh", self.refresh_ticket_flags(id));
-                stage!(self, "merge_refresh_all", self.refresh_worktree_flags());
-                // The merge just moved the checkout's branch: the header's
-                // `↑` should say so before the next 10 s bucket.
-                self.queue_git_sample();
-                stage!(self, "merge_move", self.move_on_merged(id));
-                stage!(self, "merge_save", self.persist_and_notify());
-                Response::Merge {
-                    outcome: MergeOutcome::Merged,
-                    detail: if workspace {
-                        format!("{branch} merged into {}", worktree::landed_words(&landed))
-                    } else {
-                        format!("{branch} merged into {base}")
-                    },
-                    notified: false,
-                }
-            }
-            worktree::LegMerge::Refused { landed, leg, base: leg_base, error, full_disk: path } => {
-                if !landed.is_empty() {
-                    // Some legs did land: the card must say so now.
-                    self.refresh_ticket_flags(id);
-                    self.refresh_worktree_flags();
-                    self.queue_git_sample();
-                    self.persist_and_notify();
-                }
-                *full_disk = path;
-                let detail = worktree::merge_refusal_detail(&error, &leg_base);
-                Response::Merge {
-                    outcome: MergeOutcome::Refused,
-                    detail: if workspace {
-                        format!("{}: {detail}", worktree::leg_word(&leg))
-                    } else {
-                        detail
-                    },
-                    notified: false,
-                }
-            }
-        }
     }
 
     /// A column's `on_merged` (T-1037): a merge mesimon made moves the
@@ -20005,6 +19722,7 @@ impl Daemon {
     /// train; the next rebase should include the commits they will add.
     fn train_pass(&mut self) -> bool {
         if !self.train.is_armed()
+            || self.merges.running()
             || self.wt_refresh_pending
             || self.worktrees_barred
             || self.worktrees.is_empty()
@@ -20028,46 +19746,13 @@ impl Daemon {
             if self.train.blocks_merge(t, &tip, self.base_tip_of(t)) {
                 continue;
             }
-            let mut full_disk = None;
-            match self.attempt_merge(t, &by, &mut full_disk) {
-                Response::Merge { outcome: MergeOutcome::Merged, .. } => {
-                    self.train_acted_ms = mesimon_core::clock::now_ms();
-                    self.feed.board("automation", "merge_train_merged", Some(t));
-                    if self.train.notice() {
-                        if self.board.pane_target(t).is_some() {
-                            let req = mesimon_core::command::MergeRequest::MergedNotice;
-                            let ack = Ack {
-                                by: "automation",
-                                word: "merge_train_notice_landed",
-                                ..Ack::PROMPT
-                            };
-                            match self.merge_to_agent(t, req, &by, ack) {
-                                Response::Ok => {
-                                    self.feed_after_paste(
-                                        t,
-                                        "automation",
-                                        "merge_train_notified",
-                                        "merge_train_refused:deliver_failed",
-                                    );
-                                }
-                                _ => self.feed.board(
-                                    "automation",
-                                    "merge_train_refused:deliver_failed",
-                                    Some(t),
-                                ),
-                            }
-                        } else {
-                            self.feed.board("automation", "merge_train_refused:no_pane", Some(t));
-                        }
-                    }
-                    return true;
-                }
+            match self.begin_merge(t, merging::Origin::Train { tip: tip.clone() }) {
                 Response::Merge { outcome: MergeOutcome::Refused, detail, .. } => {
-                    self.record_train_refusal(t, tip, &detail, full_disk);
+                    self.record_train_refusal(t, tip, &detail, None);
                     refused = true;
                 }
-                // NeedsRebase / AlreadyMerged: the cached flags lagged git;
-                // the refresh that ran before this pass will not next time.
+                // Begun: its landing tells the agent (`train_merged`), and a
+                // refusal there runs this pass again for the next candidate.
                 _ => return true,
             }
         }
@@ -20809,7 +20494,7 @@ impl Daemon {
         // words queue behind the turn instead of landing on the old tier.
         let queued = queued
             || key.helper.is_some_and(|id| self.helper_words_wait(id))
-            || self.recutting(ticket)
+            || self.tree_held(ticket)
             || matches!(seat, QueuedSeat::Pane(id) if self.board.session(id).is_some_and(|r| r.agy_starting()))
             || matches!(seat, QueuedSeat::Pane(id) if self.tier_owed(id) && !self.session_at_rest(id));
         // Blank in, nothing out: an empty paste would press Enter on a turn
@@ -22170,7 +21855,7 @@ impl Daemon {
         let reaping = self.crown_checkout_reaping();
         for i in self.queue_order() {
             let key = self.queued[i].key();
-            if self.recutting(key.ticket) || held_seats.contains(&key) {
+            if self.tree_held(key.ticket) || held_seats.contains(&key) {
                 continue;
             }
             // A held ask (T-413) is a person's to send; it neither goes nor
@@ -23046,7 +22731,7 @@ impl Daemon {
     ) -> Response {
         let key = key.into();
         let ticket = key.ticket;
-        if self.recutting(ticket) {
+        if self.tree_held(ticket) {
             return Response::Err { message: WORKTREE_BUSY.into() };
         }
         let Some(i) = self.queued.iter().position(|q| q.key() == key) else {
@@ -24610,6 +24295,7 @@ impl Daemon {
                     // archive) waits for the first to land and is judged
                     // against what is left.
                     && !self.tree_busy(&t.ticket)
+                    && !self.merging(t.ticket)
             })
             .map(|(i, _)| i)
             .collect();
@@ -25242,10 +24928,12 @@ impl Daemon {
                 // On a workspace root (repositories nested one level under
                 // it) the provision cuts one worktree per nested repo
                 // (T-368, `queue_provision` asks the census).
-                if self.tree_busy(&ticket) {
-                    // The tree is being removed on a worker (T-561): the
-                    // binding still reads `Attached`, but its directory is
-                    // going. Park; `on_torn_down` provisions afresh.
+                if self.tree_busy(&ticket) || self.merging(ticket) {
+                    // An agent starts once the merge is over (T-2045), and a
+                    // tree being removed on a worker (T-561) is no place for
+                    // one: the binding still reads `Attached`, but its
+                    // directory is going. Park; `replay_worktree_waiters` or
+                    // `on_torn_down` starts it.
                     return Ok(None);
                 }
                 match self.worktrees.get(&ticket).map(|b| b.status.clone()) {
@@ -25783,27 +25471,6 @@ impl Daemon {
         self.wt_gen = self.wt_gen.wrapping_add(1);
         self.wt_refresh_pending = !self.worktrees.is_empty();
         self.queue_worktree_flags();
-    }
-
-    /// One ticket's flags, NOW, on the writer thread (T-1183), for a merge
-    /// reply or a road about to refuse: the tick's sample is up to a bucket old, and
-    /// a crown that had just rebased a worker's branch was told it was
-    /// behind its base by a read from before the rebase, where a person's
-    /// `m` reads git at the press. Absorbed for that ticket alone, as its
-    /// own look is, under a number no older sample outranks.
-    fn refresh_ticket_flags(&mut self, ticket: ulid::Ulid) {
-        if self.tree_busy(&ticket)
-            || (!self.base_known_for(ticket) && self.worktree_base().is_none())
-        {
-            return;
-        }
-        let queries = self.wt_queries(true, Some(ticket));
-        if queries.is_empty() {
-            return;
-        }
-        let samples = worktree::compute_repo_flags(&queries);
-        self.wt_seq = self.wt_seq.wrapping_add(1);
-        let _ = self.absorb_worktree_flags(samples, self.wt_seq, Some(ticket));
     }
 
     /// Where a leg's repository is: the root, or the nested one by name.
@@ -27287,6 +26954,9 @@ impl Daemon {
             .keys()
             .copied()
             .filter(|t| only.is_none_or(|o| o == *t))
+            // A ticket being merged is told what git holds by its merge, not
+            // by a sample that ran beside the fast-forward (T-2045).
+            .filter(|t| only.is_some() || !self.merging(*t))
             .filter(|t| self.wt_fresh.get(t).is_none_or(|f| *f <= seq))
             .collect();
         for t in tickets {
@@ -27958,6 +27628,7 @@ impl Daemon {
             cwd = self.paths.repo_root.clone();
         } else if !cwd.is_dir()
             || self.tree_busy(&ticket)
+            || (strategy == WorkspaceStrategy::Worktree && self.merging(ticket))
             || self.worktrees.get(&ticket).is_some_and(|b| {
                 matches!(
                     b.status,
@@ -32643,8 +32314,9 @@ mod shell_archive_regressions {
         d.refresh_worktree_flags();
         let old = board_sample(&rx);
         assert_eq!(old.repos[0].flags.flags[0].ahead, 1);
+        let begun = d.hand_merge(ticket);
         assert!(matches!(
-            d.merge_ticket(ticket, &Principal::Local),
+            d.merge_to_end(begun),
             Response::Merge { outcome: MergeOutcome::Merged, .. }
         ));
         assert!(d.wt_agg[&ticket].merged, "the merge reply already sees its own result");
