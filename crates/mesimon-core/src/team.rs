@@ -496,6 +496,23 @@ pub struct SharedSeatHands {
     pub hands: crate::person_hand::PersonHands,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised: Option<crate::board::Raised>,
+    /// The crown's marks of the ticket's helpers, by the computer (its device
+    /// id, hex) whose session raised them: each states its own and passes the
+    /// others' on.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub helper_marks: std::collections::BTreeMap<String, HelperMarks>,
+}
+
+/// The marks one computer's helpers have up on a ticket, as that computer
+/// last stated them. None up is stated too, so a mark taken down stays down
+/// against an older copy, and a computer left out has said nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperMarks {
+    /// Counts the statements: the higher is the later.
+    #[serde(default)]
+    pub n: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<crate::board::Raised>,
 }
 
 /// What one host of the seat runs: which tickets' agents are on it.
@@ -1292,6 +1309,7 @@ mod tests {
                     reason: "look".into(),
                     for_crown: true,
                 }),
+                helper_marks: Default::default(),
             }),
             SharedObject::SeatPresence(SharedSeatPresence {
                 host: "11".repeat(16),

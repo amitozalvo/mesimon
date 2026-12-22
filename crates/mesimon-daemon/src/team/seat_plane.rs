@@ -7,8 +7,9 @@
 //! lists the ticket, only quiet, so it reads asleep, and the ticket stays its
 //! own until a newer presence leaves the ticket out or the computer leaves
 //! the seat.
+use mesimon_core::board::Raised;
 use mesimon_core::person_hand::{HandStatus, OpenHand, PersonHands};
-use mesimon_core::team::{SharedSeatHands, SharedSeatPresence, SharedSeatRun};
+use mesimon_core::team::{HelperMarks, SharedSeatHands, SharedSeatPresence, SharedSeatRun};
 use std::collections::BTreeMap;
 
 /// A presence older than this reads asleep.
@@ -130,7 +131,7 @@ fn hand_order(h: &OpenHand) -> (u64, usize, u64, u8) {
 /// copy that got further (its revision, its answers, its newest answer,
 /// then its delivery); a tie keeps this computer's. The crown's raised hand
 /// is the sibling's unless this computer changed its own since the last
-/// sync (`local_changed`).
+/// sync (`local_changed`). The helpers' marks are [`merge_marks`]'s.
 pub fn merge_hands(
     local: &SharedSeatHands,
     remote: &SharedSeatHands,
@@ -162,6 +163,64 @@ pub fn merge_hands(
         ticket: local.ticket,
         hands: PersonHands { open_hands: open, closed_hands: closed },
         raised,
+        helper_marks: local.helper_marks.clone(),
+    }
+}
+
+/// Each computer's statement of its helpers' marks on one ticket, by device
+/// id hex (T-2032). A session runs on one computer, which alone raises and
+/// lowers its mark, so each entry has one author and the rest carry it.
+pub type SeatMarks = BTreeMap<String, HelperMarks>;
+
+/// Computer `me` states `mine`. Nothing changes, and nothing is counted, while
+/// its last statement says the same; one that never had a mark states none.
+pub fn state_marks(all: &mut SeatMarks, me: &str, mine: Vec<Raised>) {
+    let last = all.get(me);
+    if last.map_or(mine.is_empty(), |l| l.marks == mine) {
+        return;
+    }
+    let n = last.map_or(0, |l| l.n).saturating_add(1);
+    all.insert(me.to_owned(), HelperMarks { n, marks: mine });
+}
+
+/// Take from `theirs` every statement later than the one held. A computer it
+/// leaves out keeps the one it has: the sibling had not heard it. Whatever
+/// order copies meet in, every computer ends with the same.
+pub fn merge_marks(all: &mut SeatMarks, theirs: &SeatMarks) {
+    let order = |m: &HelperMarks| (m.n, serde_json::to_string(&m.marks).unwrap_or_default());
+    for (host, t) in theirs {
+        if all.get(host).is_none_or(|m| order(t) > order(m)) {
+            all.insert(host.clone(), t.clone());
+        }
+    }
+}
+
+/// The marks a ticket shows: `mine`, and what each of the seat's other
+/// computers last stated of its own.
+pub fn shown_marks(
+    all: &SeatMarks,
+    mine: Vec<Raised>,
+    sibling: impl Fn(&str) -> bool,
+) -> Vec<Raised> {
+    let mut out = mine;
+    for r in all.iter().filter(|(host, _)| sibling(host)).flat_map(|(_, m)| &m.marks) {
+        if !out.iter().any(|o| o.by == r.by) {
+            out.push(r.clone());
+        }
+    }
+    Raised::sort(&mut out);
+    out
+}
+
+/// How much a run says of its ticket: the most pressing of a ticket's
+/// sessions is the one its presence shows (T-2032).
+pub fn severity(state: &str) -> u8 {
+    match state {
+        "needs_you" => 4,
+        "working" => 3,
+        "idle" => 2,
+        "asleep" => 1,
+        _ => 0,
     }
 }
 
@@ -185,6 +244,7 @@ mod tests {
             ticket: ulid::Ulid::nil(),
             hands: PersonHands { open_hands: open, closed_hands: closed },
             raised: None,
+            helper_marks: BTreeMap::new(),
         }
     }
 
@@ -246,6 +306,101 @@ mod tests {
 }
 
 #[cfg(test)]
+mod helper_tests {
+    use super::*;
+
+    fn mark(by: &str, reason: &str) -> Raised {
+        Raised { at: "@1".into(), by: by.into(), reason: reason.into(), for_crown: true }
+    }
+
+    /// One computer of the seat: its own marks and what it holds of all.
+    #[derive(Clone)]
+    struct Host(&'static str, Vec<Raised>, SeatMarks);
+
+    impl Host {
+        fn set(&mut self, mine: &[Raised]) {
+            self.1 = mine.to_vec();
+            state_marks(&mut self.2, self.0, self.1.clone());
+        }
+        fn take(&mut self, theirs: &SeatMarks) {
+            merge_marks(&mut self.2, theirs);
+            state_marks(&mut self.2, self.0, self.1.clone());
+        }
+        fn shows(&self) -> Vec<String> {
+            let shown = shown_marks(&self.2, self.1.clone(), |h| h != self.0);
+            shown.into_iter().map(|r| r.reason).collect()
+        }
+    }
+
+    fn hosts() -> [Host; 3] {
+        ["a", "b", "c"].map(|h| Host(h, Vec::new(), SeatMarks::new()))
+    }
+
+    #[test]
+    fn a_third_computers_snapshot_neither_erases_nor_revives_a_mark() {
+        let [mut a, mut b, mut c] = hosts();
+        let (ask_a, ask_b) = (mark("agent:a", "a asks"), mark("agent:b", "b asks"));
+        c.set(&[mark("agent:c", "c asks")]);
+        let before = c.2.clone(); // C has heard of neither other.
+        a.set(std::slice::from_ref(&ask_a));
+        b.set(std::slice::from_ref(&ask_b));
+        a.take(&b.2);
+        a.take(&before);
+        assert_eq!(a.shows(), ["a asks", "b asks", "c asks"], "left out is not taken down");
+
+        // B lowers its own; C still carries the older copy of it.
+        c.take(&a.2);
+        b.take(&c.2);
+        b.set(&[]);
+        a.take(&b.2);
+        assert_eq!(a.shows(), ["a asks", "c asks"]);
+        a.take(&c.2);
+        assert_eq!(a.shows(), ["a asks", "c asks"], "an older copy brings nothing back");
+        // Raised again, reworded: the newest statement, whichever text sorts first.
+        b.set(&[mark("agent:b", "a later word")]);
+        c.take(&b.2);
+        a.take(&c.2);
+        assert_eq!(a.shows(), ["a asks", "a later word", "c asks"], "told through C");
+    }
+
+    #[test]
+    fn copies_meet_in_any_order_and_end_the_same() {
+        let [mut a, mut b, mut c] = hosts();
+        a.set(&[mark("agent:a", "1")]);
+        b.set(&[mark("agent:b", "2")]);
+        b.set(&[]);
+        c.set(&[mark("agent:c", "3")]);
+        let copies = [a.2.clone(), b.2.clone(), c.2.clone()];
+        let mut ends: Vec<SeatMarks> = Vec::new();
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let mut all = SeatMarks::new();
+            order.iter().for_each(|&i: &usize| merge_marks(&mut all, &copies[i]));
+            ends.push(all);
+        }
+        assert!(ends.iter().all(|e| *e == ends[0]) && ends[0].len() == 3);
+    }
+
+    #[test]
+    fn a_computer_that_lost_its_count_still_speaks_for_its_own() {
+        let [mut a, mut b, _] = hosts();
+        a.set(&[mark("agent:a", "one")]);
+        a.set(&[mark("agent:a", "two")]);
+        b.take(&a.2);
+        a = Host("a", Vec::new(), SeatMarks::new()); // `team.json` was made anew.
+        a.take(&b.2);
+        assert!(a.shows().is_empty());
+        b.take(&a.2);
+        assert!(b.shows().is_empty(), "its lowering is later than what B held");
+        // An unchanged statement is not a new one, and none up is not said unasked.
+        let held = a.2.clone();
+        a.set(&[]);
+        assert_eq!(a.2, held);
+        b.set(&[]);
+        assert!(!b.2.contains_key("b"));
+    }
+}
+
+#[cfg(test)]
 mod review_tests {
     use super::*;
     use mesimon_core::person_hand::AskState;
@@ -262,6 +417,7 @@ mod review_tests {
                 closed_hands: vec![],
             },
             raised: None,
+            helper_marks: BTreeMap::new(),
         }
     }
 

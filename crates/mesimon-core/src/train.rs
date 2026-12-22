@@ -293,7 +293,10 @@ pub fn paid_first(
 /// `Spawning` is: `on_working`, then `on_done`.
 fn turn_ends_in(board: &Board, t: &Ticket, words_owed: bool) -> Option<TrainReach> {
     let agent = board.live_agent(t.id).filter(|s| s.state != SessionState::Sleeping)?;
-    let working = board.sessions.iter().any(|s| s.ticket == t.id && crate::quiet::is_working(s));
+    let working = board
+        .sessions
+        .iter()
+        .any(|s| s.ticket == t.id && s.role.is_none() && crate::quiet::is_working(s));
     let state = match (working, words_owed) {
         (true, _) => &agent.state,
         (false, true) => &SessionState::Spawning,

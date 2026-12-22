@@ -11,6 +11,7 @@
 //! (`is_attested_same_seat`), each kind at its one id.
 use super::*;
 use crate::team::seat_plane::{self, MAX_OBJECT_BYTES};
+use mesimon_core::board::Raised;
 use mesimon_core::command::CrownScope;
 use mesimon_core::mesophon::PeerHost;
 use mesimon_core::team::{
@@ -151,12 +152,9 @@ impl Daemon {
     /// When this computer began holding `ticket`, where it holds it now: a
     /// hold not yet recorded (the pass after a start records it) is the
     /// oldest, so a doubt refuses rather than starts a second agent.
-    fn seat_local_since(&self, ticket: ulid::Ulid) -> Option<u64> {
-        let session = self
-            .board
-            .sessions
-            .iter()
-            .any(|s| s.ticket == ticket && s.kind.is_agent() && s.state.is_live());
+    pub(super) fn seat_local_since(&self, ticket: ulid::Ulid) -> Option<u64> {
+        let session =
+            self.board.sessions.iter().any(|s| s.ticket == ticket && s.holds_agent_seat());
         let worktree = self.worktrees.get(&ticket).is_some_and(holds_ticket);
         (session || worktree).then(|| {
             self.team
@@ -235,17 +233,18 @@ impl Daemon {
     fn seat_my_runs(&mut self) -> (Vec<SharedSeatRun>, bool, bool) {
         let mut runs: Vec<SharedSeatRun> = Vec::new();
         let mut running = false;
-        for s in self.board.sessions.iter().filter(|s| s.kind.is_agent() && s.state.is_live()) {
+        // One still stopping holds its ticket until its cleanup is done.
+        for s in self.board.sessions.iter().filter(|s| s.holds_agent_seat()) {
             running |= s.state.has_pane();
             let state = match &s.state {
                 SessionState::Sleeping => "asleep",
                 SessionState::RequiresAction { .. } => "needs_you",
-                SessionState::Idle { .. } => "idle",
+                SessionState::Idle { .. } | SessionState::Exited { .. } => "idle",
                 _ => "working",
             };
             if let Some(r) = runs.iter_mut().find(|r| r.ticket == s.ticket) {
                 r.has_session = true;
-                if r.state == "asleep" {
+                if seat_plane::severity(state) > seat_plane::severity(&r.state) {
                     r.state = state.into();
                 }
                 continue;
@@ -362,6 +361,9 @@ impl Daemon {
     pub(super) fn seat_accepted(&mut self, entry: &crate::team::state::Outbound, newest: bool) {
         if newest {
             let digest = self.seat_comparable(&entry.body);
+            if let SharedObject::SeatHands(h) = &entry.body.object {
+                self.seat_mark_raised(&entry.object, &h.raised);
+            }
             if let Some(state) = self.team.state.as_mut() {
                 if let Some(d) = digest {
                     state.seat_digests.insert(entry.object.clone(), d);
@@ -430,6 +432,7 @@ impl Daemon {
             state.seat_presence.retain(|id, _| siblings.contains(id));
             self.team.state_dirty |= state.seat_presence.len() != before;
         }
+        self.seat_state_marks(me, &siblings);
 
         // The board's CROWN.md: only a doc this computer has, or had.
         let doc = ObjectId(SEAT_CROWN_DOC_OBJECT);
@@ -451,13 +454,10 @@ impl Daemon {
             for t in self.board.tickets.iter().filter(|t| !t.is_archived()) {
                 let Some(id) = self.seat_hands_object(t.id) else { break };
                 // No hand's detail leaves this computer (T-1884).
-                let hands = SharedSeatHands {
-                    ticket: t.id,
-                    hands: t.person_hands().without_detail(),
-                    raised: t.raised.clone(),
-                };
+                let hands = self.seat_hands_of(t);
                 let known = self.seat_known(id);
                 let empty = hands.raised.is_none()
+                    && hands.helper_marks.is_empty()
                     && hands.hands.open_hands.is_empty()
                     && hands.hands.closed_hands.is_empty();
                 if (!known && empty)
@@ -753,6 +753,68 @@ impl Daemon {
         Ok(())
     }
 
+    fn seat_mark_raised(&mut self, hex: &str, raised: &Option<Raised>) {
+        if let Some(state) = self.team.state.as_mut() {
+            state.seat_raised.insert(hex.to_owned(), digest_of(raised));
+        }
+    }
+
+    /// A ticket's hands as this computer states them to its seat: no hand's
+    /// detail leaves it (T-1884).
+    fn seat_hands_of(&self, t: &Ticket) -> SharedSeatHands {
+        let marks = self.team.state.as_ref().and_then(|s| s.seat_marks.get(&t.id));
+        SharedSeatHands {
+            ticket: t.id,
+            hands: t.person_hands().without_detail(),
+            raised: t.raised.clone(),
+            helper_marks: marks.cloned().unwrap_or_default(),
+        }
+    }
+
+    /// Of a ticket's helper marks, the ones of sessions on this board: this
+    /// computer's to state.
+    fn seat_own_marks(&self, marks: &[Raised]) -> Vec<Raised> {
+        let here = |r: &&Raised| self.board.sessions.iter().any(|s| r.is_by(s.id));
+        marks.iter().filter(here).cloned().collect()
+    }
+
+    /// State this computer's helper marks where they moved, and take down the
+    /// marks of a computer that left the seat, which can lower none itself.
+    fn seat_state_marks(&mut self, me: DeviceId, siblings: &[String]) {
+        let me = me.to_hex();
+        let Some(state) = self.team.state.as_ref() else { return };
+        let mut stated = Vec::new();
+        let mut shown = Vec::new();
+        for t in &self.board.tickets {
+            let held = state.seat_marks.get(&t.id);
+            if held.is_none() && t.helper_hands.is_empty() {
+                continue;
+            }
+            let own = self.seat_own_marks(&t.helper_hands);
+            let mut marks = held.cloned().unwrap_or_default();
+            seat_plane::state_marks(&mut marks, &me, own.clone());
+            let show = seat_plane::shown_marks(&marks, own, |h| siblings.iter().any(|s| s == h));
+            if show != t.helper_hands {
+                shown.push((t.id, show));
+            }
+            if held.map_or(!marks.is_empty(), |h| *h != marks) {
+                stated.push((t.id, marks));
+            }
+        }
+        let gone: Vec<ulid::Ulid> =
+            state.seat_marks.keys().filter(|t| self.board.ticket(**t).is_none()).copied().collect();
+        if let Some(state) = self.team.state.as_mut() {
+            self.team.state_dirty |= !(stated.is_empty() && gone.is_empty());
+            state.seat_marks.retain(|t, _| !gone.contains(t));
+            state.seat_marks.extend(stated);
+        }
+        for (id, marks) in shown {
+            if let Err(e) = self.save_ticket_change(id, |t| t.helper_hands = marks) {
+                self.team.error = Some(format!("saving a ticket's helper marks: {e}"));
+            }
+        }
+    }
+
     fn seat_mark(&mut self, hex: &str, digest: String) {
         if let Some(state) = self.team.state.as_mut() {
             state.seat_digests.insert(hex.to_owned(), digest);
@@ -766,10 +828,15 @@ impl Daemon {
         // Merged as the sibling sees them, without any detail; this
         // computer's bodies go back on after (T-1884).
         let kept = t.person_hands();
-        let mine =
-            SharedSeatHands { ticket: id, hands: kept.without_detail(), raised: t.raised.clone() };
-        let last = self.team.state.as_ref().and_then(|s| s.seat_digests.get(hex).cloned());
-        let changed_here = last.as_ref() != Some(&digest_of(&mine));
+        let mine = self.seat_hands_of(t);
+        let shown = t.helper_hands.clone();
+        // The primary's mark alone: a helper's mark moved here, or a person's
+        // hand, never puts back one a sibling took down (T-2032).
+        let changed_here = self.team.state.as_ref().is_none_or(|s| match s.seat_raised.get(hex) {
+            Some(last) => *last != digest_of(&mine.raised),
+            // Last synced by a build that kept one digest of the whole.
+            None => s.seat_digests.get(hex) != Some(&digest_of(&mine)),
+        });
         let mut merged = seat_plane::merge_hands(&mine, theirs, changed_here);
         merged.hands.restore_detail(&kept);
         if changed_here && mine.raised != theirs.raised {
@@ -783,8 +850,23 @@ impl Daemon {
                 theirs.raised.clone()
             };
         }
+        let siblings = self.seat_siblings();
+        let own = self.seat_own_marks(&shown);
+        let mut marks = mine.helper_marks;
+        if let Some(me) = self.seat_me().map(|me| me.to_hex()) {
+            seat_plane::state_marks(&mut marks, &me, own.clone());
+            seat_plane::merge_marks(&mut marks, &theirs.helper_marks);
+            // This computer's word on its own is never a sibling's copy of it.
+            seat_plane::state_marks(&mut marks, &me, own.clone());
+        }
+        let helper_hands =
+            seat_plane::shown_marks(&marks, own, |h| siblings.iter().any(|s| s == h));
         self.seat_mark(hex, digest_of(theirs));
-        if merged.hands == kept && merged.raised == mine.raised {
+        self.seat_mark_raised(hex, &theirs.raised);
+        if let Some(state) = self.team.state.as_mut().filter(|_| !marks.is_empty()) {
+            state.seat_marks.insert(id, marks);
+        }
+        if merged.hands == kept && merged.raised == mine.raised && helper_hands == shown {
             return Ok(());
         }
         let SharedSeatHands { hands, raised, .. } = merged;
@@ -792,6 +874,7 @@ impl Daemon {
             t.open_hands = hands.open_hands;
             t.closed_hands = hands.closed_hands;
             t.raised = raised;
+            t.helper_hands = helper_hands;
         })
     }
 

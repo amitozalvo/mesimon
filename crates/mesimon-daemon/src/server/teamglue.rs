@@ -238,6 +238,7 @@ pub(super) struct TeamCtx {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct KeySpawn {
     ticket: ulid::Ulid,
+    helper: Option<HelperSlot>,
     kind: SessionKind,
     submit_prompt: bool,
     prompt: Option<String>,
@@ -3646,6 +3647,7 @@ impl Daemon {
                 import_origin: None,
                 envelope: None,
                 raised: None,
+                helper_hands: Vec::new(),
                 open_hands: Vec::new(),
                 closed_hands: Vec::new(),
                 workspace: None,
@@ -4316,8 +4318,15 @@ impl Daemon {
                 .partition(|s| promoted.contains(&s.ticket));
         self.team.key_spawns = waiting;
         for s in ready {
-            let _ =
-                self.spawn_session(s.ticket, s.kind, s.submit_prompt, s.prompt, s.source, s.plan);
+            let _ = self.spawn_in_seat(
+                s.ticket,
+                s.helper,
+                s.kind,
+                s.submit_prompt,
+                s.prompt,
+                s.source,
+                s.plan,
+            );
         }
     }
 
@@ -4327,26 +4336,49 @@ impl Daemon {
     /// (the start runs once the ticket is renamed); any other computer is
     /// refused. A ticket whose number is known but whose rename was held
     /// (its key taken here) starts as it is.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn team_start_gate(
         &mut self,
         ticket: ulid::Ulid,
+        helper: &Option<HelperSlot>,
         kind: SessionKind,
         submit_prompt: bool,
         prompt: &Option<String>,
         source: SpawnSource,
         plan: bool,
     ) -> Option<Response> {
+        // One seat's, whichever session each attempt would make.
+        let same_seat = |other: &Option<HelperSlot>| match (other, helper) {
+            (None, None) => true,
+            (Some(o), Some(h)) => o.same_place(&h.role, &h.tier),
+            _ => false,
+        };
         if !self.team_key_pending(ticket) {
             // Renamed just now, or numbered: this start is the one that
             // runs, and a queued one for the same seat would be a second.
-            self.team.key_spawns.retain(|s| !(s.ticket == ticket && s.kind == kind));
+            self.team
+                .key_spawns
+                .retain(|s| !(s.ticket == ticket && same_seat(&s.helper) && s.kind == kind));
             return None;
         }
         if !(self.team_local_owner() && self.team_online()) {
             return Some(Response::Err { message: KEY_GATE.into() });
         }
-        let spawn = KeySpawn { ticket, kind, submit_prompt, prompt: prompt.clone(), source, plan };
-        if !self.team.key_spawns.iter().any(|s| s.ticket == ticket && s.kind == kind) {
+        let spawn = KeySpawn {
+            ticket,
+            helper: helper.clone(),
+            kind,
+            submit_prompt,
+            prompt: prompt.clone(),
+            source,
+            plan,
+        };
+        if !self
+            .team
+            .key_spawns
+            .iter()
+            .any(|s| s.ticket == ticket && same_seat(&s.helper) && s.kind == kind)
+        {
             self.team.key_spawns.push(spawn);
         }
         // The leader numbers a teammate's ticket by itself; any owner
@@ -4399,18 +4431,32 @@ impl Daemon {
             })
     }
 
+    /// The helpers whose starts wait for their ticket's number.
+    pub(super) fn team_key_helpers(&self) -> impl Iterator<Item = &HelperSlot> {
+        self.team.key_spawns.iter().filter_map(|s| s.helper.as_ref())
+    }
+
+    /// `team_key_helpers` of one ticket.
+    pub(super) fn team_key_helpers_on(
+        &self,
+        ticket: ulid::Ulid,
+    ) -> impl Iterator<Item = &HelperSlot> {
+        let on = self.team.key_spawns.iter().filter(move |s| s.ticket == ticket);
+        on.filter_map(|s| s.helper.as_ref())
+    }
+
     /// A start waiting for `ticket`'s number (an agent's, with `agent`).
     pub(super) fn team_key_spawn_pending(&self, ticket: ulid::Ulid, agent: bool) -> bool {
         self.team.key_spawns.iter().any(|s| s.ticket == ticket && (!agent || s.kind.is_agent()))
     }
 
     /// Every ticket an agent start is waiting on, with who started it.
-    pub(super) fn team_key_spawn_agents(&self) -> Vec<(ulid::Ulid, Option<ulid::Ulid>)> {
+    pub(super) fn team_key_spawn_agents(&self) -> Vec<(SeatKey, Option<ulid::Ulid>)> {
         self.team
             .key_spawns
             .iter()
             .filter(|s| s.kind.is_agent())
-            .map(|s| (s.ticket, s.source.started_by()))
+            .map(|s| (HelperSlot::key(s.ticket, s.helper.as_ref()), s.source.started_by()))
             .collect()
     }
 

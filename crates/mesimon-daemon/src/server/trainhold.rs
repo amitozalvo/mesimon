@@ -105,7 +105,7 @@ impl Daemon {
             })
             || !self.session_takes_words(park.0)
             || self.owed.contains_key(&park.0)
-            || self.queued.iter().any(|q| q.ticket == ticket)
+            || self.queued.iter().any(|q| q.key() == ticket)
         {
             return false;
         }
@@ -312,14 +312,14 @@ impl Daemon {
             .board
             .sessions
             .iter()
-            .filter(|s| s.kind.is_agent() && s.holds_agent_seat())
+            .filter(|s| s.is_primary_agent() && s.holds_agent_seat())
             .filter(|s| matches!(s.state, SessionState::Idle { stop_reason: StopReason::EndTurn }))
             .map(|s| s.ticket)
             .filter(|t| {
                 if self.awaiting_looks.contains_key(t) {
                     return true;
                 }
-                let pending = self.pending_on(*t, self.sampled(*t).as_ref());
+                let pending = self.pending_on(t.into(), self.sampled(*t).as_ref());
                 pending.train || pending.merge_step
             })
             .collect();

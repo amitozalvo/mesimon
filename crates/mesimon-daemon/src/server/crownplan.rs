@@ -249,6 +249,7 @@ impl Daemon {
             let was = agy;
             let pressed = self.press_plan_with(id, Some(&request), Some(&mut agy));
             let Some(plan) = self.crown_plans.get_mut(&id) else { continue };
+            let seat = self.board.session(id).map_or(plan.ticket.into(), SessionRecord::seat_key);
             plan.agy = agy;
             match pressed {
                 Ok(_) => {
@@ -256,12 +257,12 @@ impl Daemon {
                     // The accepted plan's turn is the crown's from here: its
                     // end wakes the crown, as the turn that takes an answer
                     // does (T-569).
-                    let (ticket, crown) = (plan.ticket, plan.crown);
-                    let prior = self.turn_asks.get(&ticket).copied();
+                    let crown = plan.crown;
+                    let prior = self.turn_asks.get(seat).copied();
                     if let Some(plan) = self.crown_plans.get_mut(&id) {
                         plan.prior = Some(prior);
                     }
-                    self.mark_turn(ticket, TurnAsk::Crown(crown));
+                    self.mark_turn(seat, TurnAsk::Crown(crown));
                     changed = true;
                 }
                 Err(why) => {

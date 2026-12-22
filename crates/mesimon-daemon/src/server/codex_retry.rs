@@ -18,7 +18,7 @@ const REFUSED_UNSENT: &str = "Codex refused the input before delivery";
 
 impl Daemon {
     /// The ask's fate is unknown across a board restart: it never retries.
-    fn crown_ask_lost_in_handover(&mut self, ticket: ulid::Ulid, ask: ulid::Ulid) {
+    fn crown_ask_lost_in_handover(&mut self, ticket: SeatKey, ask: ulid::Ulid) {
         self.crown_ask_lost(ticket, Some(ask), HANDOVER_UNKNOWN);
         self.crown_ask_mut(ticket, ask).expect("lost ask stays in the ledger").codex =
             Some(CodexDelivery::UnconfirmedAfterRestart);
@@ -77,7 +77,7 @@ impl Daemon {
         }
     }
 
-    pub(super) fn arm_codex_retry(&mut self, ticket: ulid::Ulid) {
+    pub(super) fn arm_codex_retry(&mut self, ticket: SeatKey) {
         let Some(ask) = self.crown_ask_latest_clone(ticket) else { return };
         let Some(id) = ask.session else { return };
         let Some(seat) = self.codex_input_seat(id).filter(|s| !s.native_send) else { return };
@@ -101,14 +101,14 @@ impl Daemon {
         a.target = Some(target);
     }
 
-    pub(super) fn waiting_codex_retry(&self, ticket: ulid::Ulid) -> Option<&CrownAsk> {
+    pub(super) fn waiting_codex_retry(&self, ticket: SeatKey) -> Option<&CrownAsk> {
         self.crown_asks
             .get(&ticket)?
             .last()
             .filter(|a| a.stage == Stage::Queued && a.codex == Some(CodexDelivery::Waiting))
     }
 
-    fn retry_invalid(&self, ticket: ulid::Ulid, a: &CrownAsk) -> Option<&'static str> {
+    fn retry_invalid(&self, ticket: SeatKey, a: &CrownAsk) -> Option<&'static str> {
         let Some((id, target)) = a.session.zip(a.target.as_ref()) else {
             return Some("the board restarted before delivering the words");
         };
@@ -128,7 +128,7 @@ impl Daemon {
         {
             return Some("a person's unsent prompt is waiting in the pane");
         }
-        if a.stage != Stage::Queued && self.queued.iter().any(|q| q.ticket == ticket) {
+        if a.stage != Stage::Queued && self.queued.iter().any(|q| q.key() == ticket) {
             return Some("a newer input is waiting on the ticket");
         }
         if self.crown_asks.get(&ticket)?.last()?.id != a.id {
@@ -137,7 +137,7 @@ impl Daemon {
         let by = Principal::Automation { rule: "queued_ask".into() };
         if authorize(&by, &Action::Mutate, &Resource::Session { id }).denied()
             || self.board.crown != Some(a.crown)
-            || self.open_ticket(ticket).is_err()
+            || self.open_ticket(ticket.ticket).is_err()
             || self.crown_ask_hold(a.crown, ticket, &QueuedSeat::Pane(id)).is_some()
         {
             return Some("the crown no longer has permission to send to this pane");
@@ -145,15 +145,11 @@ impl Daemon {
         None
     }
 
-    pub(super) fn codex_retry_hold(
-        &self,
-        ticket: ulid::Ulid,
-        a: &CrownAsk,
-    ) -> Option<&'static str> {
+    pub(super) fn codex_retry_hold(&self, ticket: SeatKey, a: &CrownAsk) -> Option<&'static str> {
         let id = a.session?;
         let rec = self.board.session(id)?;
         let sid = rec.sid16();
-        let q = self.queued.iter().find(|q| q.ticket == ticket);
+        let q = self.queued.iter().find(|q| q.key() == ticket);
         if self.pane_waits_on_you(id) || q.is_some_and(|q| q.held.is_some()) {
             return Some("A dialog or question is waiting for a person.");
         }
@@ -197,13 +193,13 @@ impl Daemon {
         let mut dropped = false;
         for i in (0..self.queued.len()).rev() {
             let q = &self.queued[i];
-            let Some(a) = self.waiting_codex_retry(q.ticket).filter(|a| Some(a.crown) == q.by)
+            let Some(a) = self.waiting_codex_retry(q.key()).filter(|a| Some(a.crown) == q.by)
             else {
                 continue;
             };
-            if let Some(why) = self.retry_invalid(q.ticket, a) {
+            if let Some(why) = self.retry_invalid(q.key(), a) {
                 let ask = a.id;
-                let ticket = self.queued.remove(i).ticket;
+                let ticket = self.queued.remove(i).key();
                 self.crown_ask_dropped(ticket, Some(ask), "board", why);
                 dropped = true;
             }
@@ -217,7 +213,7 @@ impl Daemon {
     /// Consume the queue entry before publishing. This idle send has no
     /// native-key fallback and no second entry for a manual send to take.
     pub(super) fn start_codex_retry(&mut self, i: usize) -> bool {
-        let ticket = self.queued[i].ticket;
+        let ticket = self.queued[i].key();
         let Some(a) = self.waiting_codex_retry(ticket).cloned() else { return false };
         let Some(id) = a.session else { return false };
         if self.owed.contains_key(&id) {
@@ -239,7 +235,14 @@ impl Daemon {
         self.crown_ask_mut(ticket, a.id).expect("sent ask stays in the ledger").codex =
             Some(CodexDelivery::Waiting);
         if self.dispatch_codex(id, action) {
-            self.feed.board_ask("agent", "ask_agent_sent", Some(ticket), None, Some(a.id), &[]);
+            self.feed.board_ask(
+                "agent",
+                "ask_agent_sent",
+                Some(ticket.ticket),
+                None,
+                Some(a.id),
+                &[],
+            );
         } else {
             self.drop_owed(id);
             self.crown_ask_dropped(
@@ -258,9 +261,9 @@ impl Daemon {
         id: uuid::Uuid,
         action: &Input,
         delivery: uuid::Uuid,
-    ) -> Option<(ulid::Ulid, ulid::Ulid)> {
+    ) -> Option<(SeatKey, ulid::Ulid)> {
         let o = self.owed.get(&id)?;
-        let (ticket, ask) = (o.ticket, o.ask?);
+        let (ticket, ask) = (o.seat, o.ask?);
         let a = self.crown_ask_mut(ticket, ask)?;
         a.codex = Some(match (&a.codex, action) {
             (Some(CodexDelivery::Armed), Input::Steer { turn, .. })
@@ -285,7 +288,7 @@ impl Daemon {
     pub(super) fn hold_unpublished_start(
         &mut self,
         id: uuid::Uuid,
-        ticket: ulid::Ulid,
+        ticket: SeatKey,
         ask: ulid::Ulid,
         delivery: uuid::Uuid,
     ) -> bool {
@@ -305,7 +308,7 @@ impl Daemon {
             || self
                 .working_by(Some(cwd), &mesimon_core::quiet::is_working)
                 .iter()
-                .any(|t| *t != ticket);
+                .any(|t| *t != ticket.ticket);
         if !held {
             return false;
         }
@@ -320,7 +323,7 @@ impl Daemon {
 
     pub(super) fn codex_ask_publication_error(
         &self,
-        ticket: ulid::Ulid,
+        ticket: SeatKey,
         ask: ulid::Ulid,
     ) -> Option<&'static str> {
         let Some(a) = self.crown_ask(ticket, ask) else {
@@ -362,7 +365,7 @@ impl Daemon {
         if rec.codex_dispatch != Some(delivery) {
             return false;
         }
-        let ticket = rec.ticket;
+        let ticket = rec.seat_key();
         let Some(a) = self.crown_asks.get(&ticket).and_then(|list| list.iter().find(|a|
             a.session == Some(id) && matches!(a.codex, Some(CodexDelivery::Starting(x) | CodexDelivery::Steering(x)) if x == delivery))).cloned()
         else {
@@ -416,7 +419,7 @@ impl Daemon {
             }
         } else {
             let reason = local.or_else(|| self.retry_invalid(ticket, &a)).or_else(|| {
-                (!owns || self.queued.iter().any(|q| q.ticket == ticket))
+                (!owns || self.queued.iter().any(|q| q.key() == ticket))
                     .then_some("another input took the seat")
             });
             if let Some(why) = reason {
@@ -431,17 +434,12 @@ impl Daemon {
         self.feed.board(
             "daemon",
             if unwritten { "prompt_submit_refused" } else { "prompt_submit_unreceived" },
-            Some(ticket),
+            Some(ticket.ticket),
         );
         true
     }
 
-    pub(super) fn queue_missed_codex_ask(
-        &mut self,
-        ticket: ulid::Ulid,
-        id: uuid::Uuid,
-        a: CrownAsk,
-    ) {
+    pub(super) fn queue_missed_codex_ask(&mut self, ticket: SeatKey, id: uuid::Uuid, a: CrownAsk) {
         let ask = self.crown_ask_mut(ticket, a.id).expect("requeueing an existing ask");
         ask.stage = Stage::Queued;
         ask.codex = Some(CodexDelivery::Waiting);
@@ -476,14 +474,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        d.crown_ask_queued(b.worker, b.crown);
+        d.crown_ask_queued(b.worker.into(), b.crown);
         let mut owed = Owed::pasted(b.worker, Ack::QUEUED, now_ms());
         owed.steer = Some(0);
         owed.sent = Some(Parked { text: WORDS.into(), brief: false, title: false });
         d.owed.insert(b.seat, owed);
-        d.crown_ask_sent(b.worker, b.seat, true, Some(WORDS.into()));
-        let ask = d.crown_ask_sent_id(b.worker).unwrap();
-        d.arm_codex_retry(b.worker);
+        d.crown_ask_sent(b.worker.into(), b.seat, true, Some(WORDS.into()));
+        let ask = d.crown_ask_sent_id(b.worker.into()).unwrap();
+        d.arm_codex_retry(b.worker.into());
         d.owed.get_mut(&b.seat).unwrap().steer = None;
         assert!(d.dispatch_codex(b.seat, Input::Steer { turn: "old".into(), text: WORDS.into() }));
         let delivery = d.board.sessions[0].codex_dispatch.unwrap();
@@ -505,7 +503,7 @@ mod tests {
     fn idle(b: &mut Bed) {
         b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
         b.d.codex_ready.insert(b.seat);
-        b.d.crown_ask_turn_ended(b.worker, None);
+        b.d.crown_ask_turn_ended(b.worker.into(), None);
     }
     fn sample(b: &mut Bed, line: &str) {
         let now = now_ms();
@@ -576,7 +574,7 @@ mod tests {
                     alter(&mut b);
                     b.d.sessions_saved(Ok(()));
                 }
-                let view = b.d.crown_asked_view(b.worker).unwrap();
+                let view = b.d.crown_asked_view(b.worker.into()).unwrap();
                 assert_eq!(view.ask, ask.to_string());
                 assert_eq!(
                     (&*view.status, &*view.by),
@@ -618,7 +616,7 @@ mod tests {
             while !b.d.session_saves.idle() {
                 b.d.sessions_saved(Ok(()));
             }
-            let view = b.d.crown_asked_view(b.worker).unwrap();
+            let view = b.d.crown_asked_view(b.worker.into()).unwrap();
             assert_eq!(view.ask, ask.to_string());
             assert_eq!(view.status, expected);
             assert!(b.d.owed.is_empty() && b.d.queued.is_empty() && !mailbox(&b).exists());
@@ -663,7 +661,7 @@ mod tests {
                 }
                 b.d.drain_queue();
                 assert!(!mailbox(&b).exists(), "{hold} {during_save}");
-                let v = b.d.crown_asked_view(b.worker).unwrap();
+                let v = b.d.crown_asked_view(b.worker.into()).unwrap();
                 assert_eq!(v.status, "queued", "{hold} {during_save} {v:?}");
                 assert!(v.why.contains(word), "{hold} {during_save} {v:?}");
                 b.d.active_clients.remove(&sid);
@@ -716,7 +714,7 @@ mod tests {
             b.d.restore_crown_asks(kept);
             match phase {
                 "waiting" => {
-                    assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "dropped");
+                    assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "dropped");
                     let text = b.d.crown_wake_text();
                     assert!(
                         text.contains(&format!(
@@ -734,25 +732,25 @@ mod tests {
                         Outcome::Started { turn: "next".into(), client_message: id }
                     ));
                     assert!(b.d.settle_prompt(b.seat, None, true));
-                    assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "handed");
+                    assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "handed");
                 }
                 "ambiguous" => {
                     assert!(refused(&mut b, delivery.unwrap(), None, false));
                     assert!(!refused(&mut b, delivery.unwrap(), None, false));
-                    assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "unknown");
+                    assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "unknown");
                 }
-                _ => assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "unknown"),
+                _ => assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "unknown"),
             }
             let restored = b.d.seat_before(b.worker).unwrap();
             assert_eq!(restored.queued, 0);
             assert_eq!(restored.in_flight, usize::from(matches!(phase, "started" | "accepted")));
             if !matches!(phase, "started" | "accepted") {
-                let before = b.d.crown_asked_view(b.worker).unwrap();
+                let before = b.d.crown_asked_view(b.worker.into()).unwrap();
                 b.d.crown_wakes.clear();
                 let kept = b.d.kept_crown_asks();
                 b.d.crown_asks.clear();
                 b.d.restore_crown_asks(kept);
-                let after = b.d.crown_asked_view(b.worker).unwrap();
+                let after = b.d.crown_asked_view(b.worker.into()).unwrap();
                 assert_eq!(
                     (before.ask, before.status, before.why),
                     (after.ask, after.status, after.why)
@@ -788,7 +786,7 @@ mod tests {
                     assert_eq!(b.d.queued.len(), 1);
                     b.d.board.sessions[0].observation_hold = false;
                 }
-                assert!(b.d.drain_queue(), "{:?}", b.d.crown_asked_view(b.worker));
+                assert!(b.d.drain_queue(), "{:?}", b.d.crown_asked_view(b.worker.into()));
                 let req = frame(&mut b);
                 assert!(matches!(req.action,Input::Start {ref text,..} if text==WORDS));
                 assert_eq!(req.thread, "thread");
@@ -796,7 +794,7 @@ mod tests {
                 assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1);
                 assert!(!refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false));
                 assert!(refused(&mut b, req.id, Some(RefusalCause::RejectedBeforeWrite), false));
-                assert_eq!(b.d.crown_asked_view(b.worker).unwrap().status, "dropped");
+                assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "dropped");
                 assert!(!b.d.drain_queue());
                 assert!(!mailbox(&b).exists());
                 assert!(b.d.board.sessions[0].unsent.is_none());
@@ -814,7 +812,7 @@ mod tests {
                 frame(&mut b);
                 idle(&mut b);
                 if kind == "newer" {
-                    b.d.crown_ask_queued(b.worker, b.crown);
+                    b.d.crown_ask_queued(b.worker.into(), b.crown);
                 }
                 let (outcome, cause, local) = match kind {
                     "auth" => (Outcome::Refused, None, Some("authorization changed")),

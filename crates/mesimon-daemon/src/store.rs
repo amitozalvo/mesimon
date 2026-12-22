@@ -125,12 +125,17 @@ pub const COLUMNS_SCHEMA_AGY: u32 = 10;
 pub const COLUMNS_SCHEMA_TASK_NOTICE_OFF: u32 = 11;
 /// Older writers would discard a configured tag gate.
 pub const COLUMNS_SCHEMA_BLOCKED_TAGS: u32 = 12;
+/// Older writers would discard the person's helper prompts (T-2032).
+pub const COLUMNS_SCHEMA_HELPERS: u32 = 13;
 /// [`COLUMNS_SCHEMA_AGY`], for `tiers.toml`.
 pub const MACHINE_TIERS_SCHEMA_AGY: u32 = 2;
 /// [`COLUMNS_SCHEMA_AGY`], for `sessions.json`.
 pub const SESSIONS_SCHEMA_AGY: u32 = 3;
 /// A writer unaware of the private pane would abandon its launch on restart.
 const SESSIONS_SCHEMA_AGY_STARTUP: u32 = 4;
+/// A build that drops a session's `role` reads a helper as the ticket's own
+/// agent (T-2032). Only a file that holds a helper needs the newer stamp.
+pub const SESSIONS_SCHEMA_HELPERS: u32 = 5;
 
 /// Whether an earlier build decodes this provider's word. Exhaustive: a
 /// provider added later is answered here before it compiles.
@@ -332,6 +337,9 @@ struct ColumnsFile {
     /// machine's. An array of tables, after the others.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     tiers: Vec<mesimon_core::tier::Tier>,
+    /// The board's helpers (`Board::helpers`, v13), an array of tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    helpers: Vec<mesimon_core::helper::HelperDef>,
 }
 
 /// A machine file with its stamp, the `TicketFile` shape: `tiers.toml`
@@ -741,9 +749,9 @@ fn load_columns(
             Err(e) => Some(e.to_string()),
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, COLUMNS_SCHEMA_BLOCKED_TAGS) {
+                match verdict(found as u32, COLUMNS_SCHEMA_HELPERS) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_BLOCKED_TAGS));
+                        notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_HELPERS));
                         return (defaults(), true, true, None);
                     }
                     Verdict::Load => match v.try_into::<ColumnsFile>() {
@@ -837,9 +845,9 @@ fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, b
                 }
             } else {
                 let found = v.get("schema_version").and_then(|s| s.as_u64()).unwrap_or(1) as u32;
-                match verdict(found, SESSIONS_SCHEMA_AGY_STARTUP) {
+                match verdict(found, SESSIONS_SCHEMA_HELPERS) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(sf, n, SESSIONS_SCHEMA_AGY_STARTUP));
+                        notices.push(future_notice(sf, n, SESSIONS_SCHEMA_HELPERS));
                         return (Vec::new(), true);
                     }
                     Verdict::Load => match serde_json::from_value::<SessionsFile>(v) {
@@ -1133,6 +1141,7 @@ fn board_of(cf: ColumnsFile) -> Board {
         crown: cf.crown,
         tiers: cf.tiers,
         default_tier: cf.default_tier,
+        helpers: cf.helpers,
         ..Default::default()
     }
 }
@@ -1163,7 +1172,7 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
     let v = toml::from_str::<toml::Value>(&text)
         .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
     let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
-    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
+    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_HELPERS) {
         return Err(format!("{name}'s board was written by a newer mesimon"));
     }
     let cf = v
@@ -1340,7 +1349,7 @@ pub(crate) fn check_columns_on_disk(
         format!("columns.toml could not be read and is being preserved — {}", e.message())
     })?;
     let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
-    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_BLOCKED_TAGS) {
+    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_HELPERS) {
         return Err(
             "columns.toml could not be read and is being preserved — columns.toml was written by a newer mesimon"
                 .into(),
@@ -1371,7 +1380,9 @@ fn columns_text(board: &Board) -> Result<String> {
         || tiers_name_agy(&board.tiers)
         || board.columns.iter().any(|c| !c.settings.agy_mode.is_inherit());
     let cf = ColumnsFile {
-        schema_version: if board.columns.iter().any(|c| !c.settings.blocked_tags.is_empty()) {
+        schema_version: if !board.helpers.is_empty() {
+            COLUMNS_SCHEMA_HELPERS
+        } else if board.columns.iter().any(|c| !c.settings.blocked_tags.is_empty()) {
             COLUMNS_SCHEMA_BLOCKED_TAGS
         } else if board.prompts.background_task_notice_off {
             COLUMNS_SCHEMA_TASK_NOTICE_OFF
@@ -1413,6 +1424,7 @@ fn columns_text(board: &Board) -> Result<String> {
         columns: board.columns.clone(),
         tags: board.tags.clone(),
         tiers: board.tiers.clone(),
+        helpers: board.helpers.clone(),
     };
     Ok(toml::to_string_pretty(&cf)?)
 }
@@ -1915,7 +1927,9 @@ pub(crate) fn sessions_text(sessions: &[SessionRecord]) -> Result<String> {
         sessions: &'a [SessionRecord],
     }
     let names_agy = sessions.iter().any(|s| kind_is_agy(s.kind));
-    let schema_version = if sessions.iter().any(|s| s.agy_startup.is_some()) {
+    let schema_version = if sessions.iter().any(|s| s.role.is_some()) {
+        SESSIONS_SCHEMA_HELPERS
+    } else if sessions.iter().any(|s| s.agy_startup.is_some()) {
         SESSIONS_SCHEMA_AGY_STARTUP
     } else if names_agy {
         SESSIONS_SCHEMA_AGY
@@ -3136,17 +3150,72 @@ order = "a0"
         cleanup(&dir, &paths);
     }
 
+    /// T-2032: the stamp follows the helpers, so a board without one still
+    /// opens on an older build, and one with one is refused there.
+    #[test]
+    fn only_a_file_that_holds_a_helper_is_stamped_past_an_older_build() {
+        use mesimon_core::board::SessionState;
+        use mesimon_core::helper::HelperDef;
+        let (dir, paths) = scratch("helpers");
+        let mut board = load_with(&paths, false).unwrap().board;
+        let session = |role: Option<&str>| {
+            let mut rec = SessionRecord::new(
+                uuid::Uuid::new_v4(),
+                SessionKind::Agy,
+                ulid::Ulid::new(),
+                vec!["agy".into()],
+                dir.display().to_string(),
+                SessionState::Sleeping,
+            );
+            rec.role = role.map(str::to_owned);
+            rec.tier = "fable".into();
+            rec
+        };
+        let stamp = |text: &str| {
+            serde_json::from_str::<serde_json::Value>(text).unwrap()["schema_version"].clone()
+        };
+        board.sessions.push(session(None));
+        board.sessions[0].agy_startup = Some(uuid::Uuid::new_v4());
+        let before = sessions_text(&board.sessions).unwrap();
+        assert_eq!(stamp(&before), 4, "no helper, no bump");
+        assert!(!before.contains("\"role\""));
+        write(&paths.sessions_file(), &before);
+        save_columns(&paths, &board).unwrap();
+        let columns = columns_file(&paths);
+        assert!(stamp_toml(&columns) < COLUMNS_SCHEMA_HELPERS);
+        assert!(!std::fs::read_to_string(&columns).unwrap().contains("helpers"));
+        let mut board = load_with(&paths, false).unwrap().board;
+        assert_eq!(board.sessions.len(), 1, "a v4 file loads whole");
+
+        board.sessions.push(session(Some("Review")));
+        assert_eq!(stamp(&sessions_text(&board.sessions).unwrap()), 5);
+        let def = HelperDef { id: "01A".into(), name: "Review".into(), text: "Read\nit".into() };
+        board.helpers.push(def.clone());
+        save_sessions(&paths, &board).unwrap();
+        save_columns(&paths, &board).unwrap();
+        assert_eq!(stamp_toml(&columns), COLUMNS_SCHEMA_HELPERS);
+        let loaded = load_with(&paths, false).unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.board.helpers, [def]);
+        let back = &loaded.board.sessions[1];
+        assert_eq!((back.role.as_deref(), back.tier.as_str()), (Some("Review"), "fable"));
+
+        board.sessions.retain(|s| s.role.is_none());
+        assert_eq!(stamp(&sessions_text(&board.sessions).unwrap()), 4, "and back");
+        cleanup(&dir, &paths);
+    }
+
     #[test]
     fn future_provider_files_preserve_bytes_and_bar_writes() {
         let (dir, paths) = scratch("futureprovider");
         let columns = paths.board_dir.join("board/columns.toml");
         let column_text = format!(
             "schema_version = {}\nnext_key = 1\nagent_provider = \"future_agent\"\ncolumns = []\n",
-            COLUMNS_SCHEMA_BLOCKED_TAGS + 1
+            COLUMNS_SCHEMA_HELPERS + 1
         );
         let session_text = format!(
             "{{\"schema_version\":{},\"sessions\":[{{\"kind\":\"future_agent\"}}]}}",
-            SESSIONS_SCHEMA_AGY_STARTUP + 1
+            SESSIONS_SCHEMA_HELPERS + 1
         );
         write(&columns, &column_text);
         write(&paths.sessions_file(), &session_text);
@@ -3429,6 +3498,7 @@ by = "local"
                 by: "agent:00000000-0000-0000-0000-000000000000".into(),
                 reason: "which auth provider?".into(),
             }),
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             // A phone's ticket, picked up at the desk (T-497): another table.
@@ -3508,6 +3578,7 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: None,
@@ -3573,6 +3644,7 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
@@ -3631,6 +3703,7 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
@@ -3727,6 +3800,7 @@ by = "local"
                 import_origin: None,
                 envelope: None,
                 raised: None,
+                helper_hands: Vec::new(),
                 open_hands: Vec::new(),
                 closed_hands: Vec::new(),
                 workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
@@ -4073,6 +4147,7 @@ order = "a0"
                 effort: mesimon_core::tier::Effort::Xhigh,
                 description: "cross-crate refactors".into(),
             }],
+            helpers: Vec::new(),
         };
         let text = toml::to_string_pretty(&cf).unwrap();
         let back: ColumnsFile = toml::from_str(&text).unwrap();
@@ -4251,6 +4326,7 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: Some(mesimon_core::board::WorkspaceStrategy::Worktree),
@@ -4295,6 +4371,7 @@ by = "local"
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: None,

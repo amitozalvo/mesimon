@@ -69,8 +69,8 @@ pub(super) fn check(
 }
 
 impl Daemon {
-    pub(super) fn checking_steer(&self, ticket: ulid::Ulid) -> Option<ulid::Ulid> {
-        let id = self.prompt_target(ticket)?;
+    pub(super) fn checking_steer(&self, seat: impl Into<SeatKey>) -> Option<ulid::Ulid> {
+        let id = self.prompt_target(seat)?;
         let owed = self.owed.get(&id)?;
         let staged = owed.parked.is_none() && self.board.session(id)?.agy_startup.is_some();
         (owed.sent_at.is_none() && (owed.reply_to.is_some() || owed.steer.is_some() || staged))
@@ -81,10 +81,10 @@ impl Daemon {
     /// steer earns it only when its paste lands, as a synchronous send did.
     pub(super) fn after_paste(
         &mut self,
-        ticket: ulid::Ulid,
+        seat: impl Into<SeatKey>,
         apply: impl FnOnce(&mut Daemon, bool) + Send + 'static,
     ) {
-        if let Some(receipt) = self.checking_steer(ticket) {
+        if let Some(receipt) = self.checking_steer(seat) {
             self.steer_effects.entry(receipt).or_default().push(Box::new(apply));
         } else {
             apply(self, true);
@@ -132,9 +132,9 @@ impl Daemon {
         text: &str,
     ) -> Response {
         use mesimon_core::command::ASKER_UNAVAILABLE;
+        let seat = self.seat_key_of(dest.session, ticket);
         let Some(rec) = self
-            .board
-            .pane_target(ticket)
+            .pane_of_seat(seat)
             .filter(|r| r.prompt_recipient().as_ref() == Some(dest) && !r.observe_only())
         else {
             return Response::Err { message: ASKER_UNAVAILABLE.into() };
@@ -147,7 +147,7 @@ impl Daemon {
             || rec.agy_starting()
             || self.owed.contains_key(&id)
             || self.hand_input_reserved(id)
-            || self.queued.iter().any(|q| q.ticket == ticket)
+            || self.queued.iter().any(|q| q.key() == seat)
             || self.fill_pending(id)
         {
             return Response::Err {
@@ -163,7 +163,7 @@ impl Daemon {
         let owed = Owed {
             reply_to: Some((dest.clone(), key.clone())),
             sent_at: None,
-            ..Owed::pasted(ticket, Ack::PROMPT, now_ms())
+            ..Owed::pasted(self.seat_key_of(id, ticket), Ack::PROMPT, now_ms())
         };
         let receipt = owed.receipt_id;
         self.owed.insert(id, owed);
@@ -277,7 +277,7 @@ impl Daemon {
             sent_at: None,
             steer: Some(from),
             sent: Some(Parked { text: text.to_owned(), brief: false, title: false }),
-            ..Owed::pasted(ticket, ack, now)
+            ..Owed::pasted(self.seat_key_of(id, ticket), ack, now)
         };
         let receipt = owed.receipt_id;
         self.owed.insert(id, owed);
@@ -464,12 +464,12 @@ impl Daemon {
                 }
                 if let Some(o) = self.drop_owed(id) {
                     if let Some(ask) = o.ask.filter(|ask| {
-                        self.crown_asks.get(&o.ticket).is_some_and(|list| {
+                        self.crown_asks.get(o.seat).is_some_and(|list| {
                             list.iter().any(|a| a.id == *ask && a.codex.is_some())
                         })
                     }) {
                         self.crown_ask_dropped(
-                            o.ticket,
+                            o.seat,
                             Some(ask),
                             "board",
                             "bound Codex input was unavailable before dispatch",
@@ -507,9 +507,9 @@ impl Daemon {
                 }
             }
             Err(message) => {
-                let ticket = owed.ticket;
+                let (ticket, owed_seat) = (owed.ticket, owed.seat);
                 if let Some(ask) = owed.ask {
-                    self.crown_ask_lost(ticket, Some(ask), message);
+                    self.crown_ask_lost(owed_seat, Some(ask), message);
                 }
                 if self.control_owns(id) {
                     self.control_unsent(id);
@@ -614,15 +614,15 @@ mod tests {
             Owed { steer: Some(1), sent_at: None, ..Owed::pasted(b.worker, Ack::PROMPT, now_ms()) };
         let receipt = owed.receipt_id;
         b.d.owed.insert(id, owed);
-        b.d.crown_ask_queued(b.worker, b.crown);
-        b.d.crown_ask_sent(b.worker, id, true, Some("review it".into()));
+        b.d.crown_ask_queued(b.worker.into(), b.crown);
+        b.d.crown_ask_sent(b.worker.into(), id, true, Some("review it".into()));
         let ask = b.d.owed[&id].ask.unwrap();
         let (effect, applied) = channel();
         b.d.after_paste(b.worker, move |_, pasted| effect.send(pasted).unwrap());
 
         assert!(b.d.ack_owed(id, None));
         assert!(!b.d.owed.contains_key(&id));
-        let recorded = b.d.crown_ask_latest_clone(b.worker).unwrap();
+        let recorded = b.d.crown_ask_latest_clone(b.worker.into()).unwrap();
         assert_eq!(recorded.id, ask);
         assert_eq!(
             recorded.stage,

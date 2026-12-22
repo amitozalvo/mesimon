@@ -3082,24 +3082,45 @@ fn a_start_runs_under_a_number_learned_just_before_and_a_session_never_pins_a_pr
         with("waiting", |s| s.canonical_key = Some(31)),
     ));
     assert!(b.d.team.rekey_owed);
-    let gate =
-        b.d.team_start_gate(t, SessionKind::Bash, false, &None, SpawnSource::Ordinary, false);
+    let gate = b.d.team_start_gate(
+        t,
+        &None,
+        SessionKind::Bash,
+        false,
+        &None,
+        SpawnSource::Ordinary,
+        false,
+    );
     assert!(gate.is_none(), "{gate:?}");
     assert_eq!(b.d.board.ticket(t).unwrap().short_key, "T-31");
     assert!(b.d.team_key_refusal(t).is_none());
     // A start waiting on a number is provisioning, for the phone as well.
     let u = ulid::Ulid::new();
     b.apply(b.record_by(&laptop, ObjectId::from(u), 1, 0, ticket("later")));
-    let gate =
-        b.d.team_start_gate(u, SessionKind::Claude, false, &None, SpawnSource::Ordinary, false);
+    let gate = b.d.team_start_gate(
+        u,
+        &None,
+        SessionKind::Claude,
+        false,
+        &None,
+        SpawnSource::Ordinary,
+        false,
+    );
     assert!(matches!(gate, Some(Response::Provisioning)), "{gate:?}");
     assert!(b.d.team_key_spawn_pending(u, true));
     // Offline, no owner computer can number it: refused in the brief's words.
     b.d.team.sync_word = "offline";
     let v = ulid::Ulid::new();
     b.apply(b.record_by(&laptop, ObjectId::from(v), 1, 0, ticket("offline")));
-    let gate =
-        b.d.team_start_gate(v, SessionKind::Bash, false, &None, SpawnSource::Ordinary, false);
+    let gate = b.d.team_start_gate(
+        v,
+        &None,
+        SessionKind::Bash,
+        false,
+        &None,
+        SpawnSource::Ordinary,
+        false,
+    );
     assert!(matches!(gate, Some(Response::Err { ref message }) if message == KEY_GATE), "{gate:?}");
 }
 
@@ -3499,6 +3520,7 @@ fn a_hand_answered_on_a_sibling_is_queued_here_for_the_asker() {
             closed_hands: vec![],
         },
         raised: None,
+        helper_marks: Default::default(),
     };
     let r = b.seat_record(&studio, &seat, id, 1, SharedObject::SeatHands(answered.clone()));
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
@@ -3597,6 +3619,7 @@ fn a_hand_s_detail_stays_on_this_computer_through_the_seat() {
         ticket: t,
         hands: mesimon_core::person_hand::PersonHands { open_hands: vec![h], closed_hands: vec![] },
         raised: None,
+        helper_marks: Default::default(),
     };
     let read =
         |b: &Bed, revision: u64| match b.d.read_hand_text(&Principal::Local, t, &mine.id, revision)
@@ -3875,6 +3898,7 @@ fn a_stale_seat_edit_goes_again_merged_with_the_sibling_s() {
             closed_hands: vec![],
         },
         raised: None,
+        helper_marks: Default::default(),
     };
     let r = b.seat_record(&studio, &seat, id, 1, SharedObject::SeatHands(theirs));
     assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
@@ -5613,6 +5637,7 @@ fn a_proposal_s_hand_reaches_a_sibling_without_its_body_e34_e35() {
         ticket: crown,
         hands: PersonHands { open_hands: vec![hand], closed_hands: vec![] },
         raised: None,
+        helper_marks: Default::default(),
     };
     b.d.save_ticket_change(crown, |_| {}).unwrap();
     b.d.team_seat_outgoing();
@@ -5987,7 +6012,7 @@ fn whole_hand_tests_sibling_sync_preserves_the_private_tail() {
     let telling = b.d.telling();
     let wakes = std::mem::take(&mut *b.d.crown_wakes);
     b.d.told(crown, telling, &wakes);
-    assert_eq!(b.d.told_hand_view(crown, t).unwrap().reason, reason);
+    assert_eq!(b.d.told_hand_view(crown, t.into()).unwrap().reason, reason);
     b.d.feed.flush().unwrap();
     assert!(!std::fs::read_to_string(b.d.paths.daemon_log())
         .unwrap()
@@ -6373,4 +6398,150 @@ fn earlier_crown_hand_on_a_sibling_never_resolves_to_a_local_conversation() {
     assert_eq!(dest.session, sid);
     assert_eq!(dest.conversation, "original");
     assert!(mesimon_core::person_hand::crown_recipient(&b.d.board, t, &h).is_none());
+}
+
+/// T-2032: two starts of one helper on a ticket still waiting for its number
+/// are one place, whichever session and case each names.
+#[test]
+fn one_helper_slot_is_reserved_once_while_the_ticket_waits_for_its_number() {
+    let mut b = Bed::owner().sharing();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&laptop, ObjectId::from(t), 1, 0, ticket("later")));
+    b.d.board.helpers = vec![mesimon_core::helper::HelperDef {
+        id: "1".into(),
+        name: "Review".into(),
+        text: "Look.".into(),
+    }];
+    let tier = mesimon_core::tier::builtin_id(mesimon_core::board::AgentProvider::ClaudeCode);
+    let mut start = |session: u128, role: &str| {
+        let session = uuid::Uuid::from_u128(session);
+        let slot = HelperSlot { session, role: role.into(), tier: tier.into() };
+        let source = SpawnSource::Ordinary;
+        b.d.spawn_in_seat(t, Some(slot), SessionKind::Claude, true, None, source, false)
+    };
+    assert!(matches!(start(1, "Review"), Response::Provisioning));
+    for role in ["Review", "review"] {
+        let again = start(2, role);
+        assert!(
+            matches!(&again, Response::Err { message } if message.contains("already starting")),
+            "{again:?}"
+        );
+    }
+    assert!(matches!(start(1, "Review"), Response::Provisioning), "the same start again");
+    assert_eq!(b.d.team_key_helpers_on(t).count(), 1);
+}
+
+/// T-2032: the primary's mark and each helper's are merged one by one. An
+/// edit of one is no edit of another, and a computer that had not heard of a
+/// mark takes none down.
+#[test]
+fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
+    use mesimon_core::board::{Raised, SessionRecord};
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let laptop = DeviceKeys::generate();
+    b.with_seat_mate(&laptop);
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+    let helper = uuid::Uuid::from_u128(5);
+    let state = SessionState::Running;
+    let mut rec = SessionRecord::new(helper, SessionKind::Claude, t, vec![], "/r".into(), state);
+    rec.role = Some("Review".into());
+    let key = rec.seat_key();
+    b.d.board.sessions.push(rec);
+    let mark = |by: u128, reason: &str| Raised {
+        at: "@1".into(),
+        by: format!("agent:{}", uuid::Uuid::from_u128(by)),
+        reason: reason.into(),
+        for_crown: true,
+    };
+    let sent = |b: &Bed, id| match b.outbound(id) {
+        Some(RecordBody { object: SharedObject::SeatHands(sent), .. }) => sent,
+        other => panic!("{other:?}"),
+    };
+    let shows = |b: &Bed| {
+        let t = b.d.board.ticket(t).unwrap();
+        let helpers: Vec<String> = t.helper_hands.iter().map(|r| r.reason.clone()).collect();
+        (t.raised.is_some(), helpers)
+    };
+    b.d.save_ticket_change(t, |t| t.raised = Some(mark(1, "primary"))).unwrap();
+    b.d.team_seat_outgoing();
+    let id = b.d.seat_hands_object(t).unwrap();
+    b.accept(id);
+
+    // Here a helper asks; meanwhile the studio takes the primary's mark down
+    // and states one of its own.
+    b.d.save_ticket_change(t, |t| {
+        t.set_mark(key, Some(mark(5, "mine")));
+    })
+    .unwrap();
+    b.d.team_seat_outgoing();
+    let mut theirs = SharedSeatHands { ticket: t, ..Default::default() };
+    let of = |n, marks| mesimon_core::team::HelperMarks { n, marks };
+    theirs.helper_marks.insert(studio.id().to_hex(), of(1, vec![mark(7, "studio's")]));
+    let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(theirs));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert_eq!(shows(&b), (false, vec!["mine".into(), "studio's".into()]));
+    assert_eq!(sent(&b, id).helper_marks.len(), 2, "both are passed on");
+    b.accept(id);
+
+    // The laptop, which heard of neither, states its own.
+    let mut theirs = SharedSeatHands { ticket: t, ..Default::default() };
+    theirs.helper_marks.insert(laptop.id().to_hex(), of(1, vec![mark(9, "laptop's")]));
+    let r = b.seat_record(&laptop, &seat, id, 4, SharedObject::SeatHands(theirs));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let all = || vec!["mine".to_string(), "studio's".into(), "laptop's".into()];
+    assert_eq!(shows(&b), (false, all()));
+    let known = sent(&b, id);
+    b.accept(id);
+
+    // The studio's goes down; the laptop's older copy of it comes later.
+    let mut lowered = known.clone();
+    lowered.helper_marks.insert(studio.id().to_hex(), of(2, Vec::new()));
+    let r = b.seat_record(&studio, &seat, id, 6, SharedObject::SeatHands(lowered));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let r = b.seat_record(&laptop, &seat, id, 7, SharedObject::SeatHands(known));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert_eq!(shows(&b), (false, vec!["mine".into(), "laptop's".into()]));
+
+    // Lowered here, after a restart too, and no sibling's copy brings it back.
+    b.restart_state();
+    b.d.save_ticket_change(t, |t| {
+        t.set_mark(key, None);
+    })
+    .unwrap();
+    b.d.team_seat_outgoing();
+    let said = sent(&b, id);
+    assert!(said.helper_marks[&b.d.seat_me().unwrap().to_hex()].marks.is_empty());
+    assert_eq!(shows(&b), (false, vec!["laptop's".into()]));
+}
+
+/// T-2032: a shared-checkout Codex agent marked exited while its runtime stops
+/// is still this computer's: the ticket is let go when the cleanup is done.
+#[test]
+fn a_stopping_helper_keeps_its_ticket_here_until_its_cleanup() {
+    use mesimon_core::board::SessionRecord;
+    let (mut b, studio, _) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("stopping")));
+    let state = SessionState::Exited { reason: ExitReason::Killed };
+    let id = uuid::Uuid::from_u128(5);
+    let mut rec = SessionRecord::new(id, SessionKind::Codex, t, vec![], "/r".into(), state);
+    (rec.role, rec.codex_stopping) = (Some("Review".into()), true);
+    b.d.board.sessions.push(rec);
+    b.d.team_seat_outgoing();
+    let me = ObjectId::seat_presence(b.d.seat_me().unwrap());
+    let holds = |b: &Bed| match b.outbound(me) {
+        Some(RecordBody { object: SharedObject::SeatPresence(p), .. }) => {
+            p.tickets.iter().any(|r| r.ticket == t && r.owned())
+        }
+        _ => false,
+    };
+    assert!(holds(&b) && b.d.seat_local_since(t).is_some());
+    b.accept(me);
+    b.d.board.sessions[0].codex_stopping = false;
+    b.d.team_seat_outgoing();
+    assert!(b.outbound(me).is_some() && !holds(&b), "released");
+    assert!(b.d.seat_local_since(t).is_none());
 }

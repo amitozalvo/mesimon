@@ -68537,3 +68537,76 @@ for a detail, `tab more` for a `why` alone, which full screen shows whole.
 - Tests: `ui/tests/full_page.rs` and its frames in `testdata/golden/full_page/`. The T-1931
   tests in `hand_open.rs` and `hand_detail.rs` reach the whole screen through
   `onto_whole_screen`.
+
+## Several agents on one ticket: the schema and per-seat state (T-2032, 2026-12-22)
+
+Slice 1 of T-426. A ticket can hold its primary agent and named helpers
+(`SessionRecord.role`), each known by its name and tier. Nothing starts one yet:
+no key, command or tool names a helper. `Daemon::spawn_in_seat` is the road the
+later slices call.
+
+- `core/helper.rs`: `HelperDef { id, name, text }` in `columns.toml`, checked at
+  the read and looked up by id or name. `columns.toml` is stamped 13 only while
+  it holds one, so an older build does not drop them at its next save.
+- `core/seat.rs`: `SeatKey`, whose per-agent state something is. The primary is
+  keyed by its **ticket**, a helper by ticket and session
+  (`<ticket>/<session>`). Every ledger, queue and turn map of the daemon takes
+  it; a bare ticket always means the primary.
+- `sessions.json` is stamped 5 only while a record has a role, `queue.json` 9
+  only while a helper's start waits, `crown.json` 5 only while it names a
+  helper. A board without helpers writes the files it wrote before, and an old
+  `crown.json` loads as it is.
+- `live_agent`, `pane_target`, `dead_agent`, `agent_or_corpse`, `rail_corpse`,
+  `started_by_crown`, the train's reads and the card's context reading are the
+  primary's alone. `holds_agent_seat` is any agent's: the budget, the worktree,
+  the host lease and the cost scan count helpers.
+- A helper's turn end tells the crown its answer or that it finished, with no
+  look at the branch: a commit in the shared checkout says nothing of who made
+  it. It settles no train ask, moves no card and closes no work round.
+  `auto_move` asks whose session it is itself, since a `!` line reaches it from
+  the pane sample and not from a turn's edge.
+- A helper's tier is its record's, at the launch, the wake and the resume; a
+  removed tier runs as it last did (`Book::launch_record`).
+  `apply_helper_tier` refuses a `(name, tier)` another helper of the ticket has
+  or is starting in, before it changes anything.
+- A start waiting for its worktree, key or checkout holds one seat
+  (`HelperSlot`, its session id minted ahead), so a primary's and a helper's
+  wait side by side. The crown's budget counts seats and spares only the one
+  being woken.
+- A `(name, tier)` slot is one slot however the name is spelled
+  (`helper::same_name`), against agents there, exited ones, and starts waiting
+  for the worktree, the checkout or the ticket's number. `helper_start_gate`
+  asks before anything is reserved, the number included.
+- A queued plan accept is one entry's (`queued_order`): the press, giving up and
+  the words that follow go to the agent whose plan it was. A staged `agy` launch
+  and the words queued behind it are charged to the seat they were made for.
+- A hand keeps awake only the agent that raised it. Merging, the train and the
+  card still read any hand on the ticket.
+- `ask_holders` excuses only the asked agent's own background tasks. Another
+  agent of the same ticket holds the words as another ticket's would.
+- `Ticket.helper_hands` keeps a helper's mark for the crown beside
+  `Ticket.raised`. Between paired computers each states its own helpers' marks
+  under its device id with a count (`SharedSeatHands.helper_marks`), an empty
+  statement included, and passes on the others': the higher count wins, and a
+  computer left out has said nothing. The primary's mark has a digest of its own
+  (`seat_raised`), so no other edit reads as an edit of it.
+- A ticket's presence is its neediest agent's, and a Codex agent still stopping
+  holds the ticket on its computer until its cleanup is done.
+- Merging by hand and by the train still waits for every agent of the ticket.
+  `y` copies no helper. Attaching a helper's conversation from the drawer is
+  refused: it would make it the ticket's own agent.
+
+**Refuted.** *Keying the primary by its session id, as the ticket asked:* a
+ticket has one primary, and what the crown last heard of it outlives the
+session (a fresh start, a replaced corpse). Keyed by session, each of those
+lost the baseline and every `crown.json` needed rewriting. *Stamping the new
+schemas always:* a downgrade would then refuse boards that have no helper.
+*Judging a helper's turn by the branch's tip:* the primary's commit read as the
+helper's delivery. *Merging helpers' marks as one list, a mark not run here
+taken as the sibling has it* (the first delivery): a third computer that had not
+heard of a mark erased it, and one digest over the ticket's hands let a helper's
+new mark put back the primary's mark a sibling had taken down.
+
+Tests: `server/helper_tests.rs` (one ticket, a primary and helpers), the seat,
+helper, tier, board, store and `seat_plane` unit tests. Full workspace suite is
+owed after merge.

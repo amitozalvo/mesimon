@@ -202,8 +202,8 @@ impl Daemon {
     /// Deferred replies have no write witness and keep the ordinary words check.
     pub(super) fn receipt_seen(&mut self, target: ulid::Ulid, write: Option<Write>) -> String {
         let board = &self.board;
-        self.receipts.retain(|t, _| board.ticket(*t).is_some());
-        self.receipts_revoked.retain(|t, _| board.ticket(*t).is_some());
+        self.receipts.retain(|t, _| board.ticket(t.ticket).is_some());
+        self.receipts_revoked.retain(|t, _| board.ticket(t.ticket).is_some());
         self.moved_by_hand.retain(|t, _| board.ticket(*t).is_some());
         self.moved_by.retain(|t, _| board.ticket(*t).is_some());
         let parts = self.parts(target);
@@ -264,7 +264,7 @@ impl Daemon {
         if self.frame_words.as_deref().is_some_and(mesimon_core::adopt::is_task_notification) {
             return;
         }
-        let Some(s) = self.board.sessions.iter().find(|s| s.id == session && s.kind.is_agent())
+        let Some(s) = self.board.sessions.iter().find(|s| s.id == session && s.is_primary_agent())
         else {
             return;
         };
@@ -296,7 +296,7 @@ impl Daemon {
     }
 
     pub(super) fn receipt_state(&mut self, s: &SessionRecord, change: &Change) {
-        if !s.kind.is_agent()
+        if !s.is_primary_agent()
             || (self.async_stop_pending(s.id) && change.to == SessionState::Running)
         {
             // Holding a Stop may promote an inferred idle to Running. That
@@ -365,6 +365,7 @@ mod tests {
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: None,

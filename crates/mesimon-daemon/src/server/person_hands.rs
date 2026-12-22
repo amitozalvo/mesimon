@@ -4,6 +4,7 @@
 use super::{authorize, now_ms, store, Action, Daemon, Decision, Principal, Resource, Response};
 use mesimon_core::person_hand::rule::{self, Why};
 use mesimon_core::person_hand::{self, change, Change, HandStatus, Outcome, PersonHands, Refusal};
+use mesimon_core::seat::SeatKey;
 
 pub(super) enum Edit<'a> {
     Raise { reason: &'a str, id: Option<&'a str> },
@@ -140,7 +141,7 @@ impl Daemon {
                 );
                 // A worker the crown claims keeps main's single, transient
                 // mark and the crown's wake (ruling 7).
-                if !replays && self.hand_is_the_crowns(ticket) {
+                if !replays && self.hand_is_the_crowns(self.seat_key_of(asker, ticket)) {
                     return self.agent_raise_hand(by, ticket, reason);
                 }
                 self.raise_person_hand(by, asker, ticket, reason, now)
@@ -281,10 +282,11 @@ impl Daemon {
 
     /// Whether a raise on this ticket now is the crown's worker mark: a
     /// worker the crown started, watches or holds (main's claim).
-    pub(super) fn hand_is_the_crowns(&self, ticket: ulid::Ulid) -> bool {
+    pub(super) fn hand_is_the_crowns(&self, seat: impl Into<SeatKey>) -> bool {
+        let seat = seat.into();
         self.board
             .crown_holder()
-            .is_some_and(|c| self.crown_claims(ticket, c.id, super::crownwake::WakeCause::Raised))
+            .is_some_and(|c| self.crown_claims(seat, c.id, super::crownwake::WakeCause::Raised))
     }
 
     /// Write the ticket's hands, save and broadcast once. A save that fails

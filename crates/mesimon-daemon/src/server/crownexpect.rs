@@ -205,11 +205,11 @@ fn span(secs: u64) -> String {
 /// mod `submit` whose `entered` can still come (`frame`); a queued ask, a
 /// paste whose ack the restart lost and a start are memory, so theirs go.
 pub(super) fn restore(
-    expects: std::collections::BTreeMap<ulid::Ulid, Expect>,
+    expects: SeatMap<Expect>,
     crown: ulid::Ulid,
-    on_board: impl Fn(&ulid::Ulid) -> bool,
+    on_board: impl Fn(&SeatKey) -> bool,
     found: impl Fn(&Expect) -> Found,
-) -> std::collections::BTreeMap<ulid::Ulid, Expect> {
+) -> SeatMap<Expect> {
     expects
         .into_iter()
         .filter(|(w, _)| *w != crown && on_board(w))
@@ -261,7 +261,7 @@ impl Daemon {
     /// per ticket, the latest. An ask without one leaves the last alone, as
     /// it belongs to its own words.
     /// An overrun owed for the one it replaces is over (T-1639).
-    pub(super) fn arm_expect(&mut self, ticket: ulid::Ulid, ask: Option<ulid::Ulid>, secs: u64) {
+    pub(super) fn arm_expect(&mut self, ticket: SeatKey, ask: Option<ulid::Ulid>, secs: u64) {
         self.crown_expects.insert(ticket, Expect::armed(ask, secs));
         self.drop_stale_overruns();
     }
@@ -270,7 +270,7 @@ impl Daemon {
     /// never this one, and an overrun owed for it goes too. Every removal
     /// but the crown's own leaving (`drop_crown_wakes`, which drops the
     /// wakes with it) comes through here.
-    pub(super) fn retire_expect(&mut self, ticket: ulid::Ulid) {
+    pub(super) fn retire_expect(&mut self, ticket: SeatKey) {
         if self.crown_expects.contains_key(&ticket) {
             self.crown_expects.remove(&ticket);
         }
@@ -281,7 +281,7 @@ impl Daemon {
     /// that owed it is still the ticket's, told, with its turn still to
     /// time (`expect_alive`: a park the board made without `expect_left`, a
     /// pane replaced, are caught here before the tick's sweep).
-    fn overrun_live(&self, worker: ulid::Ulid) -> bool {
+    fn overrun_live(&self, worker: SeatKey) -> bool {
         self.crown_expects.get(&worker).is_some_and(|e| e.told && self.expect_alive(worker, e))
     }
 
@@ -314,7 +314,7 @@ impl Daemon {
     /// start's (`ask` `None`) at its seat's first turn. Once.
     pub(super) fn expect_began(
         &mut self,
-        ticket: ulid::Ulid,
+        ticket: SeatKey,
         ask: Option<ulid::Ulid>,
         session: Option<uuid::Uuid>,
         now: u64,
@@ -323,7 +323,7 @@ impl Daemon {
         if !self.crown_expects.get(&ticket).is_some_and(|e| e.began_ms.is_none() && e.ask == ask) {
             return;
         }
-        let session = session.or_else(|| self.board.live_agent(ticket).map(|s| s.id));
+        let session = session.or_else(|| self.board.seat(ticket).map(|s| s.id));
         let pane = session.and_then(|id| self.pane_of(id));
         let turn = session.and_then(|id| self.turn_key(id));
         if let Some(e) = self.crown_expects.get_mut(&ticket) {
@@ -356,7 +356,7 @@ impl Daemon {
     /// still knows the receipt that begins the turn (round 1).
     pub(super) fn expect_dispatched(
         &mut self,
-        ticket: ulid::Ulid,
+        ticket: SeatKey,
         ask: ulid::Ulid,
         session: uuid::Uuid,
         frame: Option<String>,
@@ -491,7 +491,7 @@ impl Daemon {
     /// brought back timed an older one, whose end this daemon did not see,
     /// so it goes. A turn begun in this daemon's life was ended by
     /// `expect_left`.
-    pub(super) fn expect_new_turn(&mut self, ticket: ulid::Ulid, session: uuid::Uuid) {
+    pub(super) fn expect_new_turn(&mut self, ticket: SeatKey, session: uuid::Uuid) {
         let stale = self
             .crown_expects
             .get(&ticket)
@@ -504,7 +504,7 @@ impl Daemon {
     /// A wake's parked words were parked at last on the pane the wake made
     /// (`crown_ask_retag`, after `park` made their owed entry, round 2):
     /// that pane is the one the expectation waits in from here.
-    pub(super) fn expect_bound(&mut self, ticket: ulid::Ulid, ask: ulid::Ulid) {
+    pub(super) fn expect_bound(&mut self, ticket: SeatKey, ask: ulid::Ulid) {
         let Some(session) = self
             .crown_expects
             .get(&ticket)
@@ -521,7 +521,7 @@ impl Daemon {
 
     /// `session` left its turn (`turn_open` false): a begun expectation on
     /// it ends, told or not.
-    pub(super) fn expect_left(&mut self, ticket: ulid::Ulid, session: uuid::Uuid) {
+    pub(super) fn expect_left(&mut self, ticket: SeatKey, session: uuid::Uuid) {
         let ends = self
             .crown_expects
             .get(&ticket)
@@ -532,7 +532,7 @@ impl Daemon {
     }
 
     /// A start the crown armed could not be made (T-777): nothing to time.
-    pub(super) fn expect_unstarted(&mut self, ticket: ulid::Ulid) {
+    pub(super) fn expect_unstarted(&mut self, ticket: SeatKey) {
         if self.crown_expects.contains_key(&ticket) {
             self.retire_expect(ticket);
         }
@@ -540,7 +540,7 @@ impl Daemon {
 
     pub(super) fn worker_expectation(
         &self,
-        ticket: ulid::Ulid,
+        ticket: SeatKey,
         session: uuid::Uuid,
     ) -> Option<(u64, u64)> {
         let e = self.crown_expects.get(&ticket)?;
@@ -552,7 +552,7 @@ impl Daemon {
     /// `get_ticket`'s `overrun` on the crown's read (T-973).
     pub(super) fn overrun_view(
         &self,
-        ticket: ulid::Ulid,
+        ticket: SeatKey,
     ) -> Option<mesimon_core::command::AgentOverrunView> {
         let e = self.crown_expects.get(&ticket).filter(|e| !e.unverified)?;
         let o = overrun_of(e, now_ms())?;
@@ -567,8 +567,8 @@ impl Daemon {
     /// relaunch or a park is another turn); not begun, its ask still the
     /// crown's last on the ticket and not dropped, or, with no record (a
     /// restart's), its `submit` frame still out in that pane.
-    fn expect_alive(&self, ticket: ulid::Ulid, e: &Expect) -> bool {
-        if self.board.ticket(ticket).is_none() {
+    fn expect_alive(&self, ticket: SeatKey, e: &Expect) -> bool {
+        if self.board.ticket(ticket.ticket).is_none() {
             return false;
         }
         if let Some(id) = e.session {
@@ -614,7 +614,7 @@ impl Daemon {
     /// and each turn past its own, its seat still `Running`, wakes the
     /// crown once. Nothing is stopped, parked or moved.
     pub(super) fn hear_overruns(&mut self) -> bool {
-        let gone: Vec<ulid::Ulid> = self
+        let gone: Vec<SeatKey> = self
             .crown_expects
             .iter()
             .filter(|(t, e)| !self.expect_alive(**t, e))
@@ -630,7 +630,7 @@ impl Daemon {
                 .and_then(|id| self.board.sessions.iter().find(|s| s.id == id))
                 .is_some_and(|s| s.state == SessionState::Running)
         };
-        let due: Vec<(ulid::Ulid, Overrun, bool)> = self
+        let due: Vec<(SeatKey, Overrun, bool)> = self
             .crown_expects
             .iter()
             .filter(|(t, _)| **t != crown)
@@ -670,8 +670,8 @@ mod tests {
             assert_eq!((ticket.turn_secs, ticket.expected_secs), (None, None));
         };
         let began = now_ms() - 60_000;
-        b.d.arm_expect(b.worker, None, 15);
-        b.d.expect_began(b.worker, None, Some(seat), began);
+        b.d.arm_expect(b.worker.into(), None, 15);
+        b.d.expect_began(b.worker.into(), None, Some(seat), began);
         b.d.turn_since.insert(seat, began);
         b.d.park_record(seat, now_ms(), Park::Deliberate);
         assert!(!b.d.turn_since.contains_key(&seat));
@@ -705,12 +705,12 @@ mod tests {
             (ticket.turn_secs, ticket.expected_secs)
         };
         b.d.turn_since.insert(b.seat, now_ms() - 400_000);
-        b.d.arm_expect(b.worker, None, 15);
+        b.d.arm_expect(b.worker.into(), None, 15);
         let (elapsed, expected) = read(&mut b.d);
         assert!(elapsed.unwrap() >= 400);
         assert_eq!(expected, None, "a queued estimate has not begun");
         let at = now_ms() - 35_000;
-        b.d.expect_began(b.worker, None, Some(b.seat), at);
+        b.d.expect_began(b.worker.into(), None, Some(b.seat), at);
         let (elapsed, expected) = read(&mut b.d);
         assert!((35..400).contains(&elapsed.unwrap()), "a steer is timed from its own begin");
         assert_eq!(expected, Some(15));
@@ -791,7 +791,7 @@ mod tests {
             session: Some(uuid::Uuid::nil()),
             ..Expect::armed(Some(t(9)), 60)
         };
-        let ledger = std::collections::BTreeMap::from([
+        let ledger = SeatMap::from_iter([
             (t(2), Expect { told: true, ..bound(Engine::Prompt, "open") }),
             (t(3), bound(Engine::Prompt, "open")),
             (t(4), bound(Engine::Prompt, "closed")),
@@ -817,7 +817,7 @@ mod tests {
         assert!(overrun_due(&back[&t(3)], now, true).is_some());
         assert!(back[&t(6)].unverified && overrun_due(&back[&t(6)], now, true).is_none());
         assert_eq!(back[&t(8)], waiting, "its entered can still come");
-        let start = std::collections::BTreeMap::from([(t(3), Expect::armed(None, 60))]);
+        let start = SeatMap::from_iter([(t(3), Expect::armed(None, 60))]);
         assert!(
             restore(start, crown, |_| true, |_| Found::Open).is_empty(),
             "a start's launch is memory"

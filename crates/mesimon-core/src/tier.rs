@@ -21,7 +21,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::board::{AgentProvider, Board, SessionKind};
+use crate::board::{AgentProvider, Board, SessionKind, SessionRecord};
 
 /// The built-in tiers' ids — and their names, which are the same word.
 pub const CLAUDE: &str = "claude";
@@ -440,6 +440,28 @@ impl<'a> Book<'a> {
             Some(p) if p != want.provider => Tier::builtin(p),
             _ => want,
         }
+    }
+
+    /// The tier `rec`'s next launch runs on. The primary's is its ticket's
+    /// ([`Self::launch`]). A helper's is its own record's, never the
+    /// ticket's pick (T-2032): where that tier is gone, or was edited to
+    /// another provider, the settings it last launched with stand in under
+    /// the same id, which is half of the helper's slot.
+    pub fn launch_record(&self, rec: &SessionRecord) -> Tier {
+        let Some(provider) = rec.kind.provider().filter(|_| rec.role.is_some()) else {
+            return self.launch(rec.ticket, rec.kind);
+        };
+        let id = rec.tier_id();
+        if let Some(tier) = self.get(id).filter(|t| t.provider == provider) {
+            return tier;
+        }
+        let mut last = Tier { id: id.into(), ..Tier::builtin(provider) };
+        if let Some(active) = &rec.active_tier {
+            last.name = active.name.clone();
+            last.model = active.model.clone().unwrap_or_default();
+            last.effort = active.effort;
+        }
+        last
     }
 
     /// Which agent a NEW seat on this ticket is — the ticket's tier's
@@ -908,7 +930,7 @@ pub fn step_model(ring: &[ModelStop], current: &str, forward: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::{SessionRecord, SessionState, Ticket};
+    use crate::board::{SessionState, Ticket};
 
     fn tier(id: &str, name: &str, provider: AgentProvider, model: &str, effort: Effort) -> Tier {
         Tier {
@@ -949,6 +971,7 @@ mod tests {
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: None,
@@ -1495,5 +1518,58 @@ mod tests {
         assert_eq!(stops(&model_ring(None, "")), [""]);
         assert_eq!(stops(&model_ring(None, "opus")), ["", "opus"]);
         assert_eq!(step_model(&model_ring(None, ""), "", true), "");
+    }
+}
+
+/// T-2032: a helper's launches read its own record.
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use crate::board::SessionState;
+
+    #[test]
+    fn a_helper_launches_on_its_own_tier_whatever_the_tickets_is() {
+        let tier = |id: &str, model: &str| Tier {
+            id: id.into(),
+            name: id.into(),
+            model: model.into(),
+            ..Tier::builtin(AgentProvider::ClaudeCode)
+        };
+        let mut machine = MachineTiers {
+            default_tier: None,
+            tiers: vec![tier("opus", "opus"), tier("fable", "fable")],
+        };
+        let mut board = Board::with_default_columns();
+        let ticket = ulid::Ulid::new();
+        board.tickets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": ticket, "short_key": "T-1", "title": "Work", "column": "TODO",
+                "order": "a0", "created_at": "", "created_by": "", "tier": "opus",
+            }))
+            .unwrap(),
+        );
+        let mut rec = SessionRecord::new(
+            uuid::Uuid::new_v4(),
+            SessionKind::Claude,
+            ticket,
+            Vec::new(),
+            "/r".into(),
+            SessionState::Sleeping,
+        );
+        rec.tier = "fable".into();
+        rec.active_tier = Some((&machine.tiers[1]).into());
+        assert_eq!(Book::new(&machine, &board).launch_record(&rec).id, "opus", "a primary");
+        rec.role = Some("Review".into());
+        assert_eq!(Book::new(&machine, &board).launch_record(&rec).model, "fable");
+
+        // Edited to another provider, or gone: what it last ran, same id.
+        machine.tiers[1].provider = AgentProvider::Codex;
+        assert_eq!(
+            Book::new(&machine, &board).launch_record(&rec).provider,
+            AgentProvider::ClaudeCode
+        );
+        machine.tiers.truncate(1);
+        let last = Book::new(&machine, &board).launch_record(&rec);
+        assert_eq!((last.id.as_str(), last.model.as_str()), ("fable", "fable"));
     }
 }

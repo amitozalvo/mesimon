@@ -355,6 +355,11 @@ pub struct SessionRecord {
     pub id: uuid::Uuid,
     pub kind: SessionKind,
     pub ticket: ulid::Ulid,
+    /// The helper this session is on its ticket (T-2032), by its name; `None`
+    /// is the ticket's primary agent. Fixed at birth: with the seat's own
+    /// `tier` it is the helper's slot, and no road promotes a helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
     /// Full argv, persisted and replayed on resume (D24) — with the identity
     /// flag (`--session-id`/`--resume`) rewritten to the current conversation.
     pub argv: Vec<String>,
@@ -944,6 +949,7 @@ impl SessionRecord {
             id,
             kind,
             ticket,
+            role: None,
             argv,
             cwd,
             state,
@@ -1157,8 +1163,63 @@ impl SessionRecord {
             && !self.pending_prefill
     }
 
+    /// Whose per-agent state this session's is: its ticket's for the primary,
+    /// its own for a helper.
+    pub fn seat_key(&self) -> crate::seat::SeatKey {
+        crate::seat::SeatKey { ticket: self.ticket, helper: self.role.as_ref().map(|_| self.id) }
+    }
+
+    /// An exited agent the person has not dismissed: its conversation can go on.
+    pub fn is_corpse(&self) -> bool {
+        self.kind.is_agent()
+            && matches!(self.state, SessionState::Exited { reason } if reason != ExitReason::Dismissed)
+    }
+
+    /// The ticket's own agent, not a helper of it (T-2032).
+    pub fn is_primary_agent(&self) -> bool {
+        self.kind.is_agent() && self.role.is_none()
+    }
+
+    /// The tier id this record launched on; one from before tiers ran its
+    /// provider's built-in.
+    pub fn tier_id(&self) -> &str {
+        match (self.tier.is_empty(), self.kind.provider()) {
+            (true, Some(p)) => crate::tier::builtin_id(p),
+            _ => &self.tier,
+        }
+    }
+
+    /// This record is `ticket`'s helper `role` on tier `tier`, by the rule
+    /// its definition is found by ([`crate::helper::same_name`]).
+    pub fn in_slot(&self, ticket: ulid::Ulid, role: &str, tier: &str) -> bool {
+        self.ticket == ticket
+            && self.kind.is_agent()
+            && self.role.as_deref().is_some_and(|mine| crate::helper::same_name(mine, role))
+            && self.tier_id() == tier
+    }
+
+    /// Whether its harness has a send-now to cut a turn with ([`Board::send_now_seat`]).
+    pub fn takes_send_now(&self) -> bool {
+        self.kind.provider().is_some_and(|p| p.has_send_now()) && !self.agy_pane_review()
+    }
+
+    /// The two records are one seat of one ticket: both its primary agent's,
+    /// or both the same helper on the same tier.
+    pub fn shares_seat(&self, other: &SessionRecord) -> bool {
+        self.ticket == other.ticket
+            && match (&self.role, &other.role) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    crate::helper::same_name(a, b) && self.tier_id() == other.tier_id()
+                }
+                _ => false,
+            }
+    }
+
     /// A retiring runtime still owns its ticket and conversation until cleanup
     /// acknowledges that its processes stopped, even if the badge is Exited.
+    /// True of a helper as of the primary: what a session costs, holds or
+    /// blocks is the same whoever it is.
     pub fn holds_agent_seat(&self) -> bool {
         self.kind.is_agent() && (self.state.is_live() || self.codex_stopping)
     }
@@ -2483,6 +2544,11 @@ pub struct Ticket {
     /// scalar) and before `[[tags]]`; a scalar serialized after it errors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raised: Option<Raised>,
+    /// The crown's marks of the ticket's helpers (T-2032), one per session
+    /// (`Raised::by`), beside the primary's in `raised`. Each comes down on
+    /// its own helper's roads alone. An array of tables, with the tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helper_hands: Vec<Raised>,
     /// Hands raised for the person (phase 1), raise order. Each stays until
     /// the person lowers it or its asker withdraws it; `raised` is then the
     /// crown's transient worker mark alone, or a v7 file's hand before
@@ -3026,6 +3092,16 @@ pub struct Raised {
 }
 
 impl Raised {
+    /// Raise order, the same on every computer that holds the marks.
+    pub fn sort(marks: &mut [Raised]) {
+        marks.sort_by(|a, b| (&a.at, &a.by).cmp(&(&b.at, &b.by)));
+    }
+
+    /// Whether `session` raised it.
+    pub fn is_by(&self, session: uuid::Uuid) -> bool {
+        self.by.strip_prefix("agent:").and_then(|by| by.parse().ok()) == Some(session)
+    }
+
     /// When the hand went up in ms, for `session`'s conversation (T-1304):
     /// none when another agent raised it, or its stamp does not read.
     pub fn ms_for(&self, session: uuid::Uuid) -> Option<u64> {
@@ -3353,7 +3429,32 @@ impl Ticket {
     /// person here: a client that knows a hand is another computer's to
     /// answer (T-1573 S3) counts it out.
     pub fn hand_raised_by(&self, needs: impl Fn(&crate::person_hand::OpenHand) -> bool) -> bool {
-        self.raised.is_some() || self.open_hands.iter().any(needs)
+        self.raised.is_some() || !self.helper_hands.is_empty() || self.open_hands.iter().any(needs)
+    }
+
+    /// The crown's mark on one agent of this ticket.
+    pub fn mark_of(&self, seat: impl Into<crate::seat::SeatKey>) -> Option<&Raised> {
+        match seat.into().helper {
+            None => self.raised.as_ref(),
+            Some(session) => self.helper_hands.iter().find(|r| r.is_by(session)),
+        }
+    }
+
+    /// Put `mark` on one agent of this ticket, or take its mark down. The
+    /// mark that was there comes back; no other agent's is touched.
+    pub fn set_mark(
+        &mut self,
+        seat: impl Into<crate::seat::SeatKey>,
+        mark: Option<Raised>,
+    ) -> Option<Raised> {
+        let Some(session) = seat.into().helper else {
+            return std::mem::replace(&mut self.raised, mark);
+        };
+        let at = self.helper_hands.iter().position(|r| r.is_by(session));
+        let old = at.map(|i| self.helper_hands.remove(i));
+        self.helper_hands.extend(mark);
+        Raised::sort(&mut self.helper_hands);
+        old
     }
 
     /// Work retained by an answer after the person's active hand leaves the rail.
@@ -3386,7 +3487,7 @@ impl Ticket {
     ) -> Option<&str> {
         match self.open_hands.iter().find(|h| needs(h)) {
             Some(h) => Some(h.reason.as_str()),
-            None => self.raised.as_ref().map(|r| r.reason.as_str()),
+            None => self.raised.iter().chain(&self.helper_hands).next().map(|r| r.reason.as_str()),
         }
     }
 
@@ -3815,6 +3916,10 @@ pub struct Board {
     /// This board's default tier; `None` inherits the machine's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_tier: Option<String>,
+    /// The helpers a person defined for this board (T-2032), as the file
+    /// holds them: [`Board::valid_helpers`] is what may be started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helpers: Vec<crate::helper::HelperDef>,
     /// The board was just made and its person has not been through Setup
     /// yet (T-816): the TUI opens Setup over it once. Set only by the store
     /// on a repository with no `columns.toml`, so every board before the
@@ -3948,6 +4053,7 @@ impl Default for Board {
             crown_wake_notice: None,
             tiers: Vec::new(),
             default_tier: None,
+            helpers: Vec::new(),
             setup_pending: false,
             workspace: None,
         }
@@ -4664,14 +4770,17 @@ impl Board {
     /// moved to another ticket hears its workers. A crown can take a sleeping
     /// person-owned seat by waking it. The daemon's wakes and the person's
     /// banners (T-678) ask this one predicate, so a worker's news
-    /// goes to exactly one of the two.
+    /// goes to exactly one of the two. The ticket's
+    /// primary alone answers: a helper is its own starter's (T-2032).
     pub fn started_by_crown(&self, ticket: ulid::Ulid) -> bool {
         let Some(crown) = self.crown_holder().map(|t| t.id) else { return false };
         ticket != crown
-            && self
-                .sessions
-                .iter()
-                .any(|s| s.ticket == ticket && s.holds_agent_seat() && s.started_by.is_some())
+            && self.sessions.iter().any(|s| {
+                s.ticket == ticket
+                    && s.role.is_none()
+                    && s.holds_agent_seat()
+                    && s.started_by.is_some()
+            })
     }
 
     /// The vocabulary of axis `group`, in registry order — which is creation
@@ -5117,7 +5226,9 @@ impl Board {
     /// `is_live` — a parked session is live and has no process to type at.
     /// The daemon picks by this and the TUI hints by it; one predicate.
     pub fn pane_target(&self, ticket: ulid::Ulid) -> Option<&SessionRecord> {
-        self.sessions.iter().find(|s| s.ticket == ticket && s.kind.is_agent() && s.state.has_pane())
+        self.sessions
+            .iter()
+            .find(|s| s.ticket == ticket && s.is_primary_agent() && s.state.has_pane())
     }
 
     /// The pane seat that can take an `accept plan` (T-420): on the plan
@@ -5142,8 +5253,7 @@ impl Board {
     /// predicate, so the field never offers a stop the daemon refuses nor
     /// hides one it would take.
     pub fn send_now_seat(&self, ticket: ulid::Ulid) -> Option<&SessionRecord> {
-        self.pane_target(ticket)
-            .filter(|s| s.kind.provider().is_some_and(|p| p.has_send_now()) && !s.agy_pane_review())
+        self.pane_target(ticket).filter(|s| s.takes_send_now())
     }
 
     /// The record of session `id`, in any state.
@@ -5154,9 +5264,44 @@ impl Board {
     /// The agent a ticket already holds, parked or not — `is_live`, so a
     /// Sleeping record counts. A ticket holds ONE agent across providers: the
     /// daemon refuses a second spawn by this, and `c` wakes rather than
-    /// starts by the same fact. A second seat on a ticket is a shell.
+    /// starts by the same fact. The ticket's own agent: a helper beside it
+    /// ([`Self::live_helpers`]) is never answered here, nor in any lookup
+    /// that says the ticket's agent (T-2032).
     pub fn live_agent(&self, ticket: ulid::Ulid) -> Option<&SessionRecord> {
-        self.sessions.iter().find(|s| s.ticket == ticket && s.holds_agent_seat())
+        self.sessions
+            .iter()
+            .find(|s| s.ticket == ticket && s.role.is_none() && s.holds_agent_seat())
+    }
+
+    /// The ticket's helpers that hold a seat, parked or not (T-2032).
+    pub fn live_helpers(&self, ticket: ulid::Ulid) -> impl Iterator<Item = &SessionRecord> {
+        self.sessions
+            .iter()
+            .filter(move |s| s.ticket == ticket && s.role.is_some() && s.holds_agent_seat())
+    }
+
+    /// The session in `ticket`'s helper slot `(role, tier)`: the one holding
+    /// a seat, else the latest corpse the person has not dismissed, whose
+    /// conversation the slot goes on with.
+    pub fn helper_in_slot(
+        &self,
+        ticket: ulid::Ulid,
+        role: &str,
+        tier: &str,
+    ) -> Option<&SessionRecord> {
+        let slot = || self.sessions.iter().filter(|s| s.in_slot(ticket, role, tier));
+        slot()
+            .find(|s| s.holds_agent_seat())
+            .or_else(|| slot().filter(|s| s.is_corpse()).max_by_key(|s| s.state_changed_at))
+    }
+
+    /// The session holding the seat `key` names.
+    pub fn seat(&self, key: impl Into<crate::seat::SeatKey>) -> Option<&SessionRecord> {
+        let key = key.into();
+        match key.helper {
+            None => self.live_agent(key.ticket),
+            Some(id) => self.session(id).filter(|s| s.ticket == key.ticket && s.holds_agent_seat()),
+        }
     }
 
     /// The ticket's corpse, the one the ticket page's rail keeps: the latest
@@ -5166,11 +5311,7 @@ impl Board {
     pub fn rail_corpse(&self, ticket: ulid::Ulid) -> Option<&SessionRecord> {
         self.sessions
             .iter()
-            .filter(|s| {
-                s.ticket == ticket
-                    && s.kind.is_agent()
-                    && matches!(s.state, SessionState::Exited { reason } if reason != ExitReason::Dismissed)
-            })
+            .filter(|s| s.ticket == ticket && s.role.is_none() && s.is_corpse())
             .max_by_key(|s| s.state_changed_at.unwrap_or(0))
     }
 
@@ -5279,6 +5420,7 @@ impl Board {
             crown_wake_notice: self.crown_wake_notice,
             tiers: self.tiers.clone(),
             default_tier: self.default_tier.clone(),
+            helpers: self.helpers.clone(),
             setup_pending: self.setup_pending,
             workspace: self.workspace,
         };
@@ -6340,6 +6482,7 @@ mod tests {
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: None,
@@ -7778,5 +7921,146 @@ mod tests {
         // The column it is in never takes it, and nothing satisfied is None.
         assert_eq!(arrival_dest(&cols, "MERGED", merged), None);
         assert_eq!(arrival_dest(&cols, "TODO", |_| false), None);
+    }
+}
+
+/// T-2032: a ticket's helpers beside its primary agent.
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use crate::seat::SeatKey;
+
+    const ENDED: SessionState = SessionState::Idle { stop_reason: StopReason::EndTurn };
+    const CRASHED: SessionState = SessionState::Exited { reason: ExitReason::Crashed };
+
+    fn board() -> (Board, ulid::Ulid) {
+        let mut b = Board::with_default_columns();
+        let id = add(&mut b);
+        (b, id)
+    }
+
+    fn add(b: &mut Board) -> ulid::Ulid {
+        let id = ulid::Ulid::new();
+        let n = b.tickets.len() + 1;
+        b.tickets.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "short_key": format!("T-{n}"), "title": "Work", "column": "TODO",
+                "order": "a0", "created_at": "", "created_by": "",
+            }))
+            .unwrap(),
+        );
+        id
+    }
+
+    fn seat(
+        b: &mut Board,
+        ticket: ulid::Ulid,
+        role: Option<&str>,
+        state: SessionState,
+    ) -> uuid::Uuid {
+        let id = uuid::Uuid::new_v4();
+        let mut rec = SessionRecord::new(
+            id,
+            SessionKind::Claude,
+            ticket,
+            vec!["claude".into()],
+            "/r".into(),
+            state,
+        );
+        rec.role = role.map(str::to_owned);
+        rec.tier = "fable".into();
+        b.sessions.push(rec);
+        id
+    }
+
+    #[test]
+    fn a_helper_listed_first_is_never_the_tickets_agent() {
+        let (mut b, t) = board();
+        let helper = seat(&mut b, t, Some("Review"), SessionState::Running);
+        b.sessions[0].started_by = Some(ulid::Ulid::new());
+        let crown = add(&mut b);
+        b.crown = Some(crown);
+        for (name, found) in [
+            ("live_agent", b.live_agent(t)),
+            ("pane_target", b.pane_target(t)),
+            ("plan_seat", b.plan_seat(t)),
+            ("send_now_seat", b.send_now_seat(t)),
+            ("agent_or_corpse", b.agent_or_corpse(t)),
+        ] {
+            assert!(found.is_none(), "{name} answered with the helper");
+        }
+        assert!(!b.started_by_crown(t), "the crown started the helper, not the ticket's agent");
+        assert_eq!(b.crown_started().len(), 1, "and it still spends a seat of the budget");
+
+        let primary = seat(&mut b, t, None, ENDED);
+        assert_eq!(b.live_agent(t).unwrap().id, primary);
+        assert_eq!(b.pane_target(t).unwrap().id, primary);
+        assert_eq!(b.send_now_seat(t).unwrap().id, primary);
+        assert_eq!(b.live_helpers(t).map(|s| s.id).collect::<Vec<_>>(), [helper]);
+        assert_eq!(b.seat(t).unwrap().id, primary);
+        assert_eq!(b.seat(SeatKey::helper(t, helper)).unwrap().id, helper);
+    }
+
+    #[test]
+    fn a_crashed_helper_is_its_own_slots_corpse_and_no_one_elses() {
+        let (mut b, t) = board();
+        let old = seat(&mut b, t, Some("Review"), CRASHED);
+        let new = seat(&mut b, t, Some("Review"), CRASHED);
+        b.sessions[0].state_changed_at = Some(10);
+        b.sessions[1].state_changed_at = Some(20);
+        assert!(b.rail_corpse(t).is_none() && b.dead_agent(t).is_none());
+        assert_eq!(b.helper_in_slot(t, "Review", "fable").unwrap().id, new, "the latest");
+        assert!(b.helper_in_slot(t, "Review", "opus").is_none(), "another tier, another slot");
+        assert!(b.helper_in_slot(t, "Docs", "fable").is_none());
+        b.sessions[0].state = SessionState::Sleeping;
+        assert_eq!(b.helper_in_slot(t, "Review", "fable").unwrap().id, old, "a seat outranks");
+
+        // The primary leaving promotes nobody.
+        let primary = seat(&mut b, t, None, CRASHED);
+        assert_eq!(b.dead_agent(t).unwrap().id, primary);
+        b.sessions[2].state = SessionState::Exited { reason: ExitReason::Dismissed };
+        assert!(b.agent_or_corpse(t).is_none());
+    }
+
+    #[test]
+    fn a_role_is_absent_from_a_primarys_record() {
+        let (mut b, t) = board();
+        seat(&mut b, t, None, ENDED);
+        let id = seat(&mut b, t, Some("Review"), ENDED);
+        let primary = serde_json::to_string(&b.sessions[0]).unwrap();
+        assert!(!primary.contains("role"), "{primary}");
+        assert_eq!(b.sessions[0].seat_key(), SeatKey::primary(t));
+        let back: SessionRecord =
+            serde_json::from_str(&serde_json::to_string(&b.sessions[1]).unwrap()).unwrap();
+        assert_eq!(back.role.as_deref(), Some("Review"));
+        assert_eq!(back.seat_key(), SeatKey::helper(t, id));
+    }
+
+    #[test]
+    fn each_agents_crown_mark_is_its_own() {
+        let (mut b, t) = board();
+        let (one, two) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let mark = |by: uuid::Uuid, reason: &str| Raised {
+            at: "@1".into(),
+            by: format!("agent:{by}"),
+            reason: reason.into(),
+            for_crown: true,
+        };
+        let ticket = b.ticket_mut(t).unwrap();
+        assert!(!toml::to_string(&*ticket).unwrap().contains("helper_hands"));
+        ticket.set_mark(SeatKey::helper(t, one), Some(mark(one, "first")));
+        ticket.set_mark(SeatKey::helper(t, two), Some(mark(two, "second")));
+        ticket.set_mark(t, Some(mark(uuid::Uuid::new_v4(), "primary")));
+        assert_eq!(ticket.hand_reason(), Some("primary"));
+        ticket.set_mark(SeatKey::helper(t, one), Some(mark(one, "again")));
+        assert_eq!(ticket.helper_hands.len(), 2, "one mark per session");
+        assert_eq!(ticket.set_mark(SeatKey::helper(t, two), None).unwrap().reason, "second");
+        assert_eq!(ticket.mark_of(SeatKey::helper(t, one)).unwrap().reason, "again");
+        assert_eq!(ticket.mark_of(t).unwrap().reason, "primary");
+        ticket.set_mark(t, None);
+        assert!(ticket.hand_raised(), "the helper still asks");
+        assert_eq!(ticket.hand_reason(), Some("again"));
+        let back: Ticket = toml::from_str(&toml::to_string(&*ticket).unwrap()).unwrap();
+        assert_eq!(back.helper_hands, ticket.helper_hands);
     }
 }

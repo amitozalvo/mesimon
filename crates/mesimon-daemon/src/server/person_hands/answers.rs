@@ -375,7 +375,7 @@ impl Daemon {
                     Ok(laid) => laid,
                     Err(message) => return error(message),
                 }
-            } else if self.hand_is_the_crowns(ticket) {
+            } else if self.hand_is_the_crowns(self.seat_key_of(session, ticket)) {
                 // The crown's copy is one spaced line, options and link
                 // included (T-1786).
                 let mut words = format!("{reason} {}", a.why);

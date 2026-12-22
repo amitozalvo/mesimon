@@ -2865,7 +2865,7 @@ impl Daemon {
                 self.board.sessions.iter().find(|s| s.id == id && s.state == stopped)
             })
             .and_then(|s| {
-                super::crownwake::stop_cause(s.kind, &s.state).map(|cause| (s.ticket, cause))
+                super::crownwake::stop_cause(s.kind, &s.state).map(|cause| (s.seat_key(), cause))
             });
         // A dialog projected with no call id of its own is noted under the
         // request it was given (round 4).
@@ -3686,7 +3686,7 @@ impl Daemon {
                     if let Some(owed) = self.owed.get_mut(&id) {
                         owed.asked = Some(TurnAsk::Crown(crown));
                     }
-                    self.mark_turn(pending.ticket, TurnAsk::Crown(crown));
+                    self.mark_turn(self.seat_key_of(id, pending.ticket), TurnAsk::Crown(crown));
                 }
             }
             let status = if result.is_ok() { ok_status } else { "unknown" };
@@ -3842,8 +3842,9 @@ impl Daemon {
                 pending.confirm = Some(Instant::now() + DIALOG_CONFIRM);
                 pending.next = Instant::now() + Duration::from_millis(100);
                 if let Deliverer::Crown { crown, prior, .. } = &mut pending.by {
-                    *prior = Some(self.turn_asks.get(&pending.ticket).copied());
-                    self.mark_turn(pending.ticket, TurnAsk::Crown(*crown));
+                    *prior =
+                        Some(self.turn_asks.get(self.seat_key_of(id, pending.ticket)).copied());
+                    self.mark_turn(self.seat_key_of(id, pending.ticket), TurnAsk::Crown(*crown));
                 }
                 self.control.dialog_deliveries.insert(id, pending);
                 continue;
@@ -4022,8 +4023,13 @@ impl Daemon {
                         // its end wakes the crown with `answered your ask`,
                         // as the turn that took a sent ask does (T-469).
                         if let Deliverer::Crown { crown, prior, .. } = &mut pending.by {
-                            *prior = Some(self.turn_asks.get(&pending.ticket).copied());
-                            self.mark_turn(pending.ticket, TurnAsk::Crown(*crown));
+                            *prior = Some(
+                                self.turn_asks.get(self.seat_key_of(id, pending.ticket)).copied(),
+                            );
+                            self.mark_turn(
+                                self.seat_key_of(id, pending.ticket),
+                                TurnAsk::Crown(*crown),
+                            );
                         }
                     }
                     self.control.dialog_deliveries.insert(id, pending);
@@ -4148,8 +4154,8 @@ impl Daemon {
         if answered {
             pending.steps = 1;
             if let Deliverer::Crown { crown, prior, .. } = &mut pending.by {
-                *prior = Some(self.turn_asks.get(&pending.ticket).copied());
-                self.mark_turn(pending.ticket, TurnAsk::Crown(*crown));
+                *prior = Some(self.turn_asks.get(self.seat_key_of(id, pending.ticket)).copied());
+                self.mark_turn(self.seat_key_of(id, pending.ticket), TurnAsk::Crown(*crown));
             }
         }
         let reason = (!answered).then(|| "Codex did not confirm this answer".into());
@@ -4778,14 +4784,15 @@ impl Daemon {
         prior: Option<Option<TurnAsk>>,
         revise: bool,
     ) {
+        let seat = self.seat_key_of(id, ticket);
         // The mod's answer lost the race to the person's own (T-576): the
         // turn is theirs, so it gets its mark back, as keys a dialog never
         // took do.
         if status == "unknown" {
             if let Some(prior) = prior {
                 match prior {
-                    Some(ask) => self.turn_asks.insert(ticket, ask),
-                    None => self.turn_asks.remove(&ticket),
+                    Some(ask) => self.turn_asks.insert(seat, ask),
+                    None => self.turn_asks.remove(seat),
                 };
             }
             return;
@@ -4793,8 +4800,8 @@ impl Daemon {
         if status == "input_sent" && standing {
             if let Some(prior) = prior {
                 match prior {
-                    Some(ask) => self.turn_asks.insert(ticket, ask),
-                    None => self.turn_asks.remove(&ticket),
+                    Some(ask) => self.turn_asks.insert(seat, ask),
+                    None => self.turn_asks.remove(seat),
                 };
             }
             return;
@@ -5870,7 +5877,7 @@ impl Daemon {
         }
         // A start queued at the terminal behind a busy checkout is this
         // same start, already asked for; a second would lose its words.
-        if self.queued.iter().any(|q| q.ticket == id) {
+        if self.queued.iter().any(|q| q.key() == id) {
             return reject("a prompt is queued for this ticket at your terminal");
         }
         // The pick lands on the ticket before the seat is read, as the desk's
@@ -5939,7 +5946,7 @@ impl Daemon {
             // A start waiting for its ticket's permanent key (T-1619) is
             // provisioning too.
             let provisioning =
-                self.pending_spawns.iter().any(|s| s.ticket == ticket && s.kind.is_agent())
+                self.pending_spawns.iter().any(|s| s.key() == ticket && s.kind.is_agent())
                     || self.team_key_spawn_pending(ticket, true);
             let cut_failed = self.worktrees.get(&ticket).and_then(|b| match &b.status {
                 BindingStatus::Error { message, .. } => Some(message.clone()),
@@ -6785,7 +6792,7 @@ impl Daemon {
     /// (T-568): the asking crown's key, `held`, or `you`. A linked board's
     /// words are never replaced, and so never named (T-1872).
     fn queued_replaced(&self, ticket: ulid::Ulid) -> Option<api::Replaced> {
-        self.queued.iter().find(|q| q.ticket == ticket && q.from_board.is_none()).map(|q| {
+        self.queued.iter().find(|q| q.key() == ticket && q.from_board.is_none()).map(|q| {
             api::Replaced {
                 by: q
                     .by
@@ -7617,7 +7624,7 @@ impl Daemon {
         row.waiting = self
             .queued
             .iter()
-            .filter(|q| q.ticket == t.id && !q.persons())
+            .filter(|q| q.key() == t.id && !q.persons())
             .filter(|q| head.is_none_or(|h| h.queued_order != q.queued_order))
             .filter_map(|q| match (&q.from_board, q.by) {
                 (Some(fb), _) => Some(api::Waiting { from: fb.name.clone(), board: true }),
@@ -8023,9 +8030,9 @@ impl Daemon {
     /// crown takeover. Sending keys still waits for every launch.
     fn control_starting(&self, ticket: ulid::Ulid, person_launch: bool) -> bool {
         self.control.starts.contains_key(&ticket)
-            || self.pending_spawns.iter().any(|s| s.ticket == ticket && s.kind.is_agent())
+            || self.pending_spawns.iter().any(|s| s.key() == ticket && s.kind.is_agent())
             || self.pending_resumes.iter().any(|r| {
-                r.ticket == ticket
+                self.seat_key_of(r.session, r.ticket) == ticket
                     && !(person_launch && matches!(r.cause, super::ResumeCause::CrownTakeover(_)))
             })
     }
@@ -8312,7 +8319,7 @@ impl Daemon {
         self.drain_queue();
         self.broadcast();
         // The phone's words, not a linked board's behind them (T-1872).
-        if self.queued.iter().any(|q| q.ticket == ticket && q.persons()) {
+        if self.queued.iter().any(|q| q.key() == ticket && q.persons()) {
             Reply::delivery("queued")
         } else if self.control_input_waits(id) {
             // Drained at once down the mod, its bridge yet to take it
@@ -10478,6 +10485,7 @@ fn bare_ticket(id: ulid::Ulid, key: impl Into<String>, title: impl Into<String>)
         workspace: None,
         import_origin: None,
         raised: None,
+        helper_hands: Vec::new(),
         open_hands: Vec::new(),
         closed_hands: Vec::new(),
         previous_column: None,
@@ -18823,6 +18831,7 @@ mod keys_resume_tests {
             recipient: None,
             staged_at: None,
             ticket,
+            helper: None,
             seat: QueuedSeat::Pane(id),
             cwd: String::new(),
             text: "queued words".into(),
@@ -27041,7 +27050,7 @@ exit 1
                 if !accepted {
                     b.d.board.sessions[0].state =
                         SessionState::Idle { stop_reason: StopReason::EndTurn };
-                    b.d.crown_ask_turn_ended(ticket, None);
+                    b.d.crown_ask_turn_ended(ticket.into(), None);
                     b.d.settle_crown_asks();
                 }
                 let response = b.d.handle_agent(
@@ -27139,7 +27148,7 @@ exit 1
         land_saves(&mut b);
         let delivery = b.d.board.sessions[0].codex_dispatch.unwrap();
         assert!(b.d.board.sessions[0].codex_dispatch_start);
-        assert!(b.d.crown_ask_mut(ticket, ask).unwrap().codex.is_none());
+        assert!(b.d.crown_ask_mut(ticket.into(), ask).unwrap().codex.is_none());
         b.d.backend.kill_server().unwrap();
         let receipt = Receipt { id: delivery, outcome: Outcome::Unknown, cause: None };
         assert!(apply_steer_receipt(&mut b, id, receipt.clone()));
@@ -27174,7 +27183,7 @@ exit 1
             let ask = b.d.owed[&id].ask.unwrap();
             finish_steer_worker(&mut b).expect("worker admitted the bound steer");
             let delivery = b.d.board.sessions[0].codex_dispatch.unwrap();
-            assert!(b.d.crown_ask_mut(ticket, ask).unwrap().codex.is_none());
+            assert!(b.d.crown_ask_mut(ticket.into(), ask).unwrap().codex.is_none());
             let mailbox = dispatch::mailbox(&snapshot_path(&b.d.paths, id), 1);
             if path == "publication" {
                 std::fs::remove_file(&mailbox).unwrap(); // X's earlier dispatch
@@ -27204,7 +27213,7 @@ exit 1
                 assert!(b.d.abandon_codex_dispatch(0, id, None));
             }
             b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
-            b.d.crown_ask_turn_ended(ticket, None);
+            b.d.crown_ask_turn_ended(ticket.into(), None);
             b.d.settle_crown_asks();
             let response = b.d.handle_agent(
                 reader,
@@ -27584,8 +27593,8 @@ exit 1
         let (mut b, id, ticket, _) = manual_ask_fixture(SessionKind::Claude);
         let words = Parked { text: CROWN_Y.into(), brief: false, title: false };
         b.d.park(id, ticket, words, Ack::QUEUED);
-        b.d.crown_ask_queued(ticket, b.d.board.crown.unwrap());
-        b.d.crown_ask_sent(ticket, id, false, Some(CROWN_Y.into()));
+        b.d.crown_ask_queued(ticket.into(), b.d.board.crown.unwrap());
+        b.d.crown_ask_sent(ticket.into(), id, false, Some(CROWN_Y.into()));
         assert!(b.d.owed[&id].ask.is_some());
         assert!(b.d.hand_over_owed());
         let restored = restore_seats(&mut b);

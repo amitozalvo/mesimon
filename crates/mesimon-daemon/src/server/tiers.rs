@@ -188,12 +188,8 @@ impl Daemon {
 
     /// What every launch stamps on the record it launches (T-443).
     pub(super) fn stamp_tier(&mut self, id: uuid::Uuid) {
-        let Some((ticket, kind)) =
-            self.board.sessions.iter().find(|s| s.id == id).map(|s| (s.ticket, s.kind))
-        else {
-            return;
-        };
-        let launched = self.tier_book().launch(ticket, kind);
+        let Some(rec) = self.board.session(id) else { return };
+        let (kind, launched) = (rec.kind, self.tier_book().launch_record(rec));
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.active_tier = kind.is_agent().then(|| (&launched).into());
             rec.tier = launched.id;
@@ -217,16 +213,18 @@ impl Daemon {
                 return Response::Err { message: format!("{} is archived", t.short_key) };
             }
             let has_seat = self.board.agent_or_corpse(id).is_some();
-            let active_start =
-                self.pending_spawns.iter().any(|p| p.ticket == id && p.kind.is_agent())
-                    || self.pending_resumes.iter().any(|p| p.ticket == id)
-                    || self.worktrees.get(&id).is_some_and(|w| {
-                        matches!(
-                            w.status,
-                            crate::worktree::BindingStatus::Queued
-                                | crate::worktree::BindingStatus::Provisioning
-                        )
-                    });
+            let active_start = self
+                .pending_spawns
+                .iter()
+                .any(|p| p.key() == id && p.kind.is_agent())
+                || self.pending_resumes.iter().any(|p| self.seat_key_of(p.session, p.ticket) == id)
+                || self.worktrees.get(&id).is_some_and(|w| {
+                    matches!(
+                        w.status,
+                        crate::worktree::BindingStatus::Queued
+                            | crate::worktree::BindingStatus::Provisioning
+                    )
+                });
             if has_seat || active_start {
                 return Response::Err {
                     message: format!(
@@ -288,6 +286,43 @@ impl Daemon {
                 rec.tier_owed = Self::launched_tier(rec) != want.id;
             }
             self.tier_set_at.insert(id, now_ms());
+        }
+        Ok(())
+    }
+
+    /// Move a helper to another tier (T-2032): its own record's, never the
+    /// ticket's pick. The tier is half of its slot, so the record takes the
+    /// new one at once, before the switch, and a slot another helper of the
+    /// ticket holds or is starting in refuses it. A seat with a pane owes
+    /// the switch as a primary's does. The caller persists and broadcasts.
+    #[cfg_attr(not(test), expect(dead_code, reason = "its key and tool come with T-426's UI"))]
+    pub(super) fn apply_helper_tier(&mut self, id: uuid::Uuid, pick: &str) -> Result<(), String> {
+        let Some(rec) = self.board.session(id) else { return Err("no such session".into()) };
+        let Some(role) = rec.role.clone() else {
+            return Err("this ticket's own agent takes the ticket's tier".into());
+        };
+        let want =
+            self.tier_book().get(pick).ok_or_else(|| format!("no tier {pick} on this machine"))?;
+        let name = mesimon_core::text::scrub_text(&role);
+        if let Some(provider) = rec.kind.provider().filter(|p| *p != want.provider) {
+            return Err(format!(
+                "{name} runs {} ∙ a {} tier needs a fresh one",
+                provider.label(),
+                want.provider.label()
+            ));
+        }
+        let (ticket, seat, pane) = (rec.ticket, rec.seat_key(), rec.state.has_pane());
+        let taken = self.board.helper_in_slot(ticket, &role, &want.id).is_some_and(|r| r.id != id)
+            || self.helper_slot_reserved(ticket, &role, &want.id, id);
+        if taken {
+            return Err(format!("this ticket already has {name} ({})", want.name));
+        }
+        if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            rec.tier_owed = pane && rec.active_tier.as_ref() != Some(&(&want).into());
+            rec.tier = want.id;
+        }
+        if pane {
+            self.tier_set_at.insert(seat, now_ms());
         }
         Ok(())
     }
@@ -413,7 +448,12 @@ impl Daemon {
                 .collect();
             for ticket in orphans {
                 let _ = self.with_ticket(ticket, |t| t.tier = None);
-                for rec in self.board.sessions.iter_mut().filter(|s| s.ticket == ticket) {
+                for rec in self
+                    .board
+                    .sessions
+                    .iter_mut()
+                    .filter(|s| s.ticket == ticket && s.role.is_none())
+                {
                     rec.tier_owed = false;
                 }
             }
@@ -523,7 +563,7 @@ impl Daemon {
                 s.tier_wake
                     && s.state == SessionState::Sleeping
                     && !s.codex_stopping
-                    && !self.queued.iter().any(|q| q.ticket == s.ticket)
+                    && !self.queued.iter().any(|q| q.key() == s.seat_key())
             })
             .map(|s| s.id)
             .collect();
@@ -556,10 +596,10 @@ impl Daemon {
                     && focused != Some(s.id)
                     && self
                         .tier_set_at
-                        .get(&s.ticket)
+                        .get(s.seat_key())
                         .is_none_or(|at| now.saturating_sub(*at) >= TIER_SETTLE_MS)
                     && self.session_at_rest(s.id)
-                    && !self.queued.iter().any(|q| q.ticket == s.ticket)
+                    && !self.queued.iter().any(|q| q.key() == s.seat_key())
                     && !self.owed.contains_key(&s.id)
                     && !self.pending_resumes.iter().any(|p| p.session == s.id)
                     && self.machines.get(&s.id).is_some_and(|m| m.view().pending.is_none())
@@ -654,7 +694,7 @@ impl Daemon {
             }
             if let Some(text) = words.map(|w| w.text).filter(|t| !t.is_empty()) {
                 if let Err(message) = self.park_ask(
-                    ticket,
+                    self.seat_key_of(id, ticket),
                     QueuedSeat::Wake(id),
                     text,
                     if ack.board_authored {

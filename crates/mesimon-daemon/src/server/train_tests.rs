@@ -453,7 +453,7 @@ mod merge_delivery {
         if ask {
             assert_eq!(f.d.crown_asks[&f.id].len(), 1);
             assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "handed");
-            f.d.turn_ended(f.id, true);
+            f.d.turn_ended(f.id.into(), true);
             assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "taken");
         }
         if input == Mod {

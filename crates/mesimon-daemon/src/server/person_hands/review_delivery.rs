@@ -54,7 +54,7 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
             Response::HandReceipt { .. }
         ));
         assert!(!d.board.ticket(ticket).unwrap().hand_raised());
-        assert!(d.pending_on(ticket, None).words);
+        assert!(d.pending_on(ticket.into(), None).words);
         assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
         let batch = d.batch(ticket, op).unwrap();
         d.answer_probed(batch, Some("%1".into()), Probe::Pane("%1".into()));
@@ -1356,7 +1356,7 @@ fn a_crown_wake_uses_the_landing_sample_and_excludes_the_hand_until_its_own_rece
         open_ask(&mut d, sid, crown, "Which stock?", json!({"kind":"question","why":"Quote."}));
     let op = Uuid::new_v4();
     d.send_hand_answers(crown, op, vec![answer(&id, "clarify", "Which printer?", None)]);
-    d.owe_wake(crown, worker, WakeCause::Finished, None, None, Default::default());
+    d.owe_wake(crown, worker.into(), WakeCause::Finished, None, None, Default::default());
     assert_eq!(d.wake_sample, Some(sid));
     d.drain_hand_answers();
     assert!(d.hand_workers.is_empty());
@@ -1890,4 +1890,43 @@ fn earlier_crown_maximum_step_batch_fits_the_hook_frame_without_clipping() {
     assert!(
         json!({"prompt":b.words}).to_string().len() < crate::ingest::HOOK_FRAME_MAX_BYTES as usize
     );
+}
+
+/// T-2032: each agent of a ticket is answered past the other's queued words,
+/// and never past its own.
+#[test]
+fn an_answer_waits_only_for_words_queued_at_its_own_asker() {
+    let dir = tempfile::tempdir_in("/tmp").unwrap();
+    let (mut d, _, _rx) = daemon(dir.path());
+    let s = &mut d.board.sessions[0];
+    let (ticket, primary, helper) = (s.ticket, s.id, Uuid::new_v4());
+    s.claude_session_id = Some(primary);
+    s.pane_key = Some("%1".into());
+    s.confidence = Confidence::High;
+    s.set_state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+    let mut second = s.clone();
+    second.id = helper;
+    second.role = Some("Review".into());
+    second.claude_session_id = Some(helper);
+    second.pane_key = Some("%2".into());
+    d.board.sessions.push(second);
+    d.board.tickets.push(worker_ticket(ticket, "REVIEW", "a"));
+    let mut queued = d.queued.pop().unwrap();
+    d.queued.clear();
+    for (asker, other) in [(primary, helper), (helper, primary)] {
+        let hand =
+            open_ask(&mut d, asker, ticket, "Which stock?", json!({"kind":"question","why":"w"}));
+        let op = Uuid::new_v4();
+        let sent = d.send_hand_answers(ticket, op, vec![answer(&hand, "clarify", "Why?", None)]);
+        assert!(matches!(sent, Response::HandReceipt { .. }), "{sent:?}");
+        let b = d.batch(ticket, op).unwrap();
+        assert_eq!(b.dest.session, asker);
+        for (at, ready) in [(other, true), (asker, false)] {
+            queued.seat = QueuedSeat::Pane(at);
+            queued.helper = d.board.session(at).and_then(HelperSlot::of);
+            d.queued = vec![queued.clone()];
+            assert_eq!(d.ready_for_answer(&b), ready, "words at {at}, the answer for {asker}");
+        }
+        d.queued.clear();
+    }
 }

@@ -488,7 +488,7 @@ impl Daemon {
         };
         let key = self.board.ticket(crown).map(|t| t.short_key.clone()).unwrap_or_default();
         let seat = self.seat_of(crown);
-        if matches!(seat, QueuedSeat::Start(_)) {
+        if matches!(seat, QueuedSeat::Start(..)) {
             return Response::Err {
                 message: format!(
                     "{my_name}'s crown {key} has no agent to read the words; a person starts one"
@@ -521,7 +521,7 @@ impl Daemon {
         if mesimon_core::road::is_shell(&text) {
             return Response::Err { message: mesimon_core::road::SHELL_LINE_REFUSED.into() };
         }
-        if self.queued.iter().any(|q| q.ticket == crown && q.by.is_none() && q.from_board.is_none())
+        if self.queued.iter().any(|q| q.key() == crown && q.by.is_none() && q.from_board.is_none())
         {
             return Response::Err {
                 message: format!(
@@ -565,7 +565,7 @@ impl Daemon {
                     // No key went in (a person at the pane, a dialog, words
                     // of the board's still going in): the entry stands, and
                     // the queue sends it when that clears.
-                    Response::Err { .. } if self.queued.iter().any(|q| q.ticket == crown) => {}
+                    Response::Err { .. } if self.queued.iter().any(|q| q.key() == crown) => {}
                     // The send took the entry and the words went nowhere:
                     // the asking crown is told, and nothing reads as taken.
                     Response::Err { message } => {
@@ -621,9 +621,9 @@ impl Daemon {
     /// own gates.
     fn crown_mid_turn(&self, crown: ulid::Ulid) -> bool {
         !self.owed_on(crown)
-            && self.queued.iter().filter(|q| q.ticket == crown).count() == 1
+            && self.queued.iter().filter(|q| q.key() == crown).count() == 1
             && self.queued.iter().any(|q| {
-                q.ticket == crown
+                q.key() == crown
                     && q.from_board.is_some()
                     && !q.held_for_person()
                     && matches!(q.seat, QueuedSeat::Pane(id)

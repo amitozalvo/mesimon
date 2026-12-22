@@ -281,7 +281,7 @@ impl Daemon {
             .owed
             .get(&id)
             .filter(|_| ask.is_none() && !plan && !answer)
-            .and_then(|o| o.ask.map(|ask| (o.ticket, ask)));
+            .and_then(|o| o.ask.map(|ask| (o.seat, ask)));
         self.persist_sessions();
         self.after_session_save(true, move |d, result| {
             let current = d.board.session(id).is_some_and(|s| {
@@ -423,7 +423,7 @@ impl Daemon {
         else {
             return false;
         };
-        let ticket = rec.ticket;
+        let (ticket, seat) = (rec.ticket, rec.seat_key());
         let start = rec.codex_dispatch_start;
         let plan = rec.codex_plan_owed;
         // Nothing crossed the relay, so the words are still the seat's.
@@ -479,8 +479,8 @@ impl Daemon {
                 let board_prompt = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
                 self.settle_prompt(id, None, board_prompt);
                 if !board_prompt {
-                    self.lower_hand_on(ticket);
-                    self.forget_told_hand(ticket);
+                    self.lower_hand_on(seat);
+                    self.forget_told_hand(seat);
                 }
             }
             Outcome::ShellCompleted { .. } => {
@@ -490,8 +490,8 @@ impl Daemon {
                 if owned {
                     self.control_submitted(id);
                 }
-                self.lower_hand_on(ticket);
-                self.forget_told_hand(ticket);
+                self.lower_hand_on(seat);
+                self.forget_told_hand(seat);
                 self.feed.board("daemon", "shell_sent", Some(ticket));
             }
             Outcome::Planning if plan => {

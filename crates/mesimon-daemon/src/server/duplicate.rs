@@ -221,6 +221,7 @@ impl Daemon {
             import_origin: source.import_origin,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             workspace: source.workspace,

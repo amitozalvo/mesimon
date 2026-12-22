@@ -31,8 +31,9 @@ pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
         let rec = board.session(session)?;
         Some(Recipient { session, conversation: rec.kind.conversation_key(rec)? })
     });
-    let seated = board.live_agent(ticket).filter(|s| {
-        s.state.is_live() && !s.observe_only() && h.by == crate::person_hand::author(s.id)
+    // The asker itself, a helper as well as the primary (T-2032).
+    let seated = author.and_then(|id| board.session(id)).filter(|s| {
+        s.ticket == ticket && s.holds_agent_seat() && s.state.is_live() && !s.observe_only()
     });
     let seat = match (&here, seated) {
         (None, _) => {

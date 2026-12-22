@@ -378,9 +378,9 @@ impl Daemon {
                     && !s.agy_starting()
                     && !s.on_agy_sign_in()
             })
-            && self.queued.iter().find(|q| q.ticket == b.ticket).is_none_or(|head| {
-                (head.by.is_some() || head.from_board.is_some()) && head.held_for_person()
-            })
+            && self.queued.iter().find(|q| q.key() == self.seat_key_of(id, b.ticket)).is_none_or(
+                |head| (head.by.is_some() || head.from_board.is_some()) && head.held_for_person(),
+            )
             && self.control_dialog_request(id).is_none()
     }
 

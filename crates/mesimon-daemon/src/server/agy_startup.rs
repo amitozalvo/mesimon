@@ -213,8 +213,8 @@ impl Daemon {
     /// agent reports these words. After a handover it opens held for review.
     pub(super) fn dispatch_staged_queue(&mut self, i: usize, id: Uuid) -> Response {
         let q = &self.queued[i];
-        let ticket = q.ticket;
-        let Some(rec) = self.board.pane_target(ticket).filter(|r| {
+        let seat = q.key();
+        let Some(rec) = self.pane_of_seat(seat).filter(|r| {
             r.id == id
                 && r.kind == SessionKind::Agy
                 && r.launched_at == q.staged_at
@@ -241,7 +241,7 @@ impl Daemon {
         };
         let text = q.text.clone();
         let sid = rec.sid16();
-        let mut owed = Owed::pasted(ticket, q.ack(Ack::QUEUED), now_ms());
+        let mut owed = Owed::pasted(seat, q.ack(Ack::QUEUED), now_ms());
         owed.staged_queue = Some(q.queued_at);
         let receipt = owed.receipt_id;
         if q.recipient.as_ref().is_some_and(|original| !original.matches(rec)) {
@@ -759,7 +759,7 @@ impl Daemon {
         match result {
             Ok((pane, outcome)) => {
                 rec.pane_key = Some(pane);
-                let ticket = rec.ticket;
+                let (ticket, seat) = (rec.ticket, rec.seat_key());
                 if rec.detail.as_deref() == Some("agy is starting") {
                     rec.detail = None;
                 }
@@ -776,7 +776,7 @@ impl Daemon {
                             rec.pending_submit = true;
                             let parked = Parked { text, brief: true, title: true };
                             let words = self.launch_words(ticket, &parked);
-                            let mut owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+                            let mut owed = Owed::pasted(seat, Ack::PROMPT, now_ms());
                             owed.resend_words = Some(words.clone());
                             owed.sent = Some(parked);
                             self.owed.insert(id, owed);
@@ -961,19 +961,19 @@ mod tests {
         frame.payload =
             serde_json::json!({"conversationId":"a111", "invocationNum":0, "lastUserInput":words});
         frame.pane = Some("123:%3".into());
-        d.ack_prompt_hook(ticket, id, &frame);
+        d.ack_prompt_hook(ticket.into(), id, &frame);
         assert_eq!(d.queued.len(), 1);
         frame.pane = Some("123:%2".into());
         frame.payload["conversationId"] = "b222".into();
-        d.ack_prompt_hook(ticket, id, &frame);
+        d.ack_prompt_hook(ticket.into(), id, &frame);
         assert_eq!(d.queued.len(), 1);
         frame.payload["conversationId"] = "a111".into();
         frame.payload["invocationNum"] = 1.into();
-        d.ack_prompt_hook(ticket, id, &frame);
+        d.ack_prompt_hook(ticket.into(), id, &frame);
         assert_eq!(d.queued.len(), 1);
         frame.payload["invocationNum"] = 0.into();
         frame.payload["lastUserInput"] = "other words".into();
-        d.ack_prompt_hook(ticket, id, &frame);
+        d.ack_prompt_hook(ticket.into(), id, &frame);
         assert!(!d.owed.contains_key(&id));
         let (entries, _, _) = crate::askqueue::load_or_recover(&d.paths);
         assert_eq!(entries[0].text, words);

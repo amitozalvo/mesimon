@@ -20,8 +20,9 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
-use mesimon_core::board::AgentProvider;
+use mesimon_core::board::{AgentProvider, SessionRecord};
 use mesimon_core::command::Notice;
+use mesimon_core::seat::SeatKey;
 use serde::{Deserialize, Serialize};
 
 use crate::paths::Paths;
@@ -40,6 +41,9 @@ const QUEUE_SCHEMA_RECIPIENT: u32 = 5;
 // An older writer must leave a queue carrying these dispatches for review.
 const QUEUE_SCHEMA_STAGED: u32 = 7;
 const QUEUE_SCHEMA_REVIEW_WAKE: u32 = 8;
+/// The stamp of a queue holding a helper's start, and the newest this build
+/// reads: an older build would start the ticket's primary agent with it.
+const QUEUE_SCHEMA_HELPER: u32 = 9;
 
 /// The original recipient at the explicit send. A restarted writer can
 /// offer the words for review even if that pane or conversation is gone.
@@ -121,7 +125,38 @@ pub enum PersistedSeat {
         review: Option<bool>,
     },
     /// An empty seat to start on the ticket's title (T-294, T-379).
-    Start { provider: AgentProvider },
+    Start {
+        provider: AgentProvider,
+        /// The helper it starts; absent for the ticket's primary agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helper: Option<HelperSlot>,
+    },
+}
+
+/// A helper's place on its ticket (T-2032): the session it has or, reserved
+/// ahead of its record, will have, with the name and tier that identify it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperSlot {
+    pub session: uuid::Uuid,
+    pub role: String,
+    pub tier: String,
+}
+
+impl HelperSlot {
+    /// The slot `rec` holds; `None` for a primary agent.
+    pub fn of(rec: &SessionRecord) -> Option<Self> {
+        let (role, tier) = (rec.role.clone()?, rec.tier_id().to_string());
+        Some(Self { session: rec.id, role, tier })
+    }
+
+    /// Both are one place on a ticket, whichever session either is for.
+    pub fn same_place(&self, role: &str, tier: &str) -> bool {
+        mesimon_core::helper::same_name(&self.role, role) && self.tier == tier
+    }
+
+    pub fn key(ticket: ulid::Ulid, slot: Option<&Self>) -> SeatKey {
+        SeatKey { ticket, helper: slot.map(|s| s.session) }
+    }
 }
 
 pub fn queue_file(paths: &Paths) -> PathBuf {
@@ -135,7 +170,7 @@ pub fn queue_file(paths: &Paths) -> PathBuf {
 pub fn load_or_recover(paths: &Paths) -> (Vec<QueuedEntry>, Vec<Notice>, bool) {
     let (file, notices, barred) = crate::store::load_versioned::<QueueFile>(
         &queue_file(paths),
-        QUEUE_SCHEMA_REVIEW_WAKE,
+        QUEUE_SCHEMA_HELPER,
         "queued asks",
         "",
     );
@@ -159,7 +194,8 @@ pub fn save(paths: &Paths, entries: &[QueuedEntry]) -> Result<()> {
             }
             PersistedSeat::Staged { recipient: Some(_), .. } => QUEUE_SCHEMA_RECIPIENT,
             PersistedSeat::Staged { .. } => QUEUE_SCHEMA_STAGED_LAUNCH,
-            PersistedSeat::Start { provider } if crate::store::provider_is_agy(*provider) => {
+            PersistedSeat::Start { helper: Some(_), .. } => QUEUE_SCHEMA_HELPER,
+            PersistedSeat::Start { provider, .. } if crate::store::provider_is_agy(*provider) => {
                 QUEUE_SCHEMA_AGY
             }
             PersistedSeat::Wake { review: Some(true), .. } => QUEUE_SCHEMA_REVIEW_WAKE,
@@ -189,7 +225,7 @@ mod tests {
         vec![
             QueuedEntry {
                 ticket: ulid::Ulid::new(),
-                seat: PersistedSeat::Start { provider: AgentProvider::Codex },
+                seat: PersistedSeat::Start { provider: AgentProvider::Codex, helper: None },
                 text: "read the ticket".into(),
                 queued_at: 7,
                 plan: true,
@@ -264,7 +300,7 @@ mod tests {
     fn an_agy_start_is_stamped_past_the_build_before_it() {
         let (_d, p) = paths();
         let mut e = entries();
-        e[0].seat = PersistedSeat::Start { provider: AgentProvider::Agy };
+        e[0].seat = PersistedSeat::Start { provider: AgentProvider::Agy, helper: None };
         save(&p, &e).unwrap();
         let text = std::fs::read_to_string(queue_file(&p)).unwrap();
         assert!(text.contains(&format!("\"schema_version\": {QUEUE_SCHEMA_AGY}")), "{text}");
@@ -277,8 +313,7 @@ mod tests {
     #[test]
     fn a_newer_schema_is_left_untouched_and_bars_writes() {
         let (_d, p) = paths();
-        let text =
-            format!("{{\"schema_version\": {}, \"entries\": []}}", QUEUE_SCHEMA_REVIEW_WAKE + 1);
+        let text = format!("{{\"schema_version\": {}, \"entries\": []}}", QUEUE_SCHEMA_HELPER + 1);
         std::fs::write(queue_file(&p), &text).unwrap();
         let (back, notices, barred) = load_or_recover(&p);
         assert!(back.is_empty());

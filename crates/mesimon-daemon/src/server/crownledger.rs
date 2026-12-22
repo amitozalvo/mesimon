@@ -41,7 +41,11 @@ const PRE_EXIT_SCHEMA: u32 = 2;
 const EXIT_SCHEMA: u32 = 3;
 /// A build reading schema 3 cannot decode an unconfirmed ask's wake
 /// (T-1609). Stamp 4 only while one is queued or in delivery, the same way.
-pub const CROWN_SCHEMA: u32 = 4;
+const UNCONFIRMED_SCHEMA: u32 = 4;
+/// The newest this build reads (T-2032). A build reading schema 4 keys what
+/// it keeps of a worker by its ticket alone and cannot parse a helper's key
+/// (`<ticket>/<session>`). Stamp 5 only while the ledger names a helper.
+pub const CROWN_SCHEMA: u32 = 5;
 
 /// How long after a start the restart's look waits for a worker's agent to
 /// settle (`hear_restored`) before letting it go to its turn's end.
@@ -71,15 +75,15 @@ pub(super) struct Ledger {
     crown: Option<ulid::Ulid>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     wakes: Vec<CrownWake>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    heard: BTreeMap<ulid::Ulid, Heard>,
+    #[serde(skip_serializing_if = "SeatMap::is_empty")]
+    heard: SeatMap<Heard>,
     /// `Daemon::turns_open`: a turn running across the restart ends as a
     /// finished one (T-591).
-    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
-    turns_open: BTreeSet<ulid::Ulid>,
+    #[serde(skip_serializing_if = "SeatSet::is_empty")]
+    turns_open: SeatSet,
     /// `Daemon::turn_asks`: the turn running on the crown's ask answers it.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    asks: BTreeMap<ulid::Ulid, TurnAsk>,
+    #[serde(skip_serializing_if = "SeatMap::is_empty")]
+    asks: SeatMap<TurnAsk>,
     /// `Daemon::lingered`: a stretch told is not told again (T-599).
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     lingered: BTreeSet<uuid::Uuid>,
@@ -97,12 +101,12 @@ pub(super) struct Ledger {
     /// `Daemon::crown_hands` (T-922): a hand the crown was told of keeps
     /// its reason readable across a restart. Same schema: a build that
     /// drops the field loses the reasons, and narrows nothing else.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    hands: BTreeMap<ulid::Ulid, ToldHand>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    open_hands: BTreeMap<ulid::Ulid, crownwake::HandOccurrence>,
+    #[serde(skip_serializing_if = "SeatMap::is_empty")]
+    hands: SeatMap<ToldHand>,
+    #[serde(default, skip_serializing_if = "SeatMap::is_empty")]
+    open_hands: SeatMap<crownwake::HandOccurrence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    preparing_hand: Option<(ulid::Ulid, crownwake::HandOccurrence)>,
+    preparing_hand: Option<(SeatKey, crownwake::HandOccurrence)>,
     /// `Daemon::crown_wake_entering` (T-918): the wake a Codex crown's box
     /// holds unentered, so the next daemon owns those words and does not
     /// read them as a person's draft. Same schema, no bump: the wakes it
@@ -128,14 +132,14 @@ pub(super) struct Ledger {
     /// by, so a restart keeps their word and the turn's end still settles
     /// them. Same schema, no bump: a build that drops the field reads an
     /// ask a turn rode as `unknown`, as before, and refuses no less.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    out_asks: BTreeMap<ulid::Ulid, Vec<KeptAsk>>,
+    #[serde(skip_serializing_if = "SeatMap::is_empty")]
+    out_asks: SeatMap<Vec<KeptAsk>>,
     /// `Daemon::crown_expects` (T-973): the turns the crown expects a length
     /// of, so a restart neither loses an overrun's wake nor says it twice.
     /// It rides schema 2 with `WakeCause::Overrun`: no released build
     /// carried schema 2, so none reads a wake it cannot parse.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    expects: BTreeMap<ulid::Ulid, Expect>,
+    #[serde(skip_serializing_if = "SeatMap::is_empty")]
+    expects: SeatMap<Expect>,
     /// `Daemon::crown_rules` (T-1279): the crown's sessions told its rules,
     /// under the rules text's digest, so a restart that changed neither the
     /// text nor the seat's context sends them no second time. Same schema,
@@ -146,6 +150,24 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
+    fn names_a_helper(&self) -> bool {
+        let entering = self.entering.iter().chain(&self.taken);
+        let in_delivery = entering
+            .flat_map(|e| e.wakes.iter().map(|w| &w.worker).chain(e.telling.seats()))
+            .chain(self.agy_wakes.iter().flat_map(crownwake::AgyWake::seats));
+        (self.wakes.iter().map(|w| &w.worker))
+            .chain(in_delivery)
+            .chain(self.heard.keys())
+            .chain(self.turns_open.iter())
+            .chain(self.asks.keys())
+            .chain(self.hands.keys())
+            .chain(self.open_hands.keys())
+            .chain(self.preparing_hand.iter().map(|(w, _)| w))
+            .chain(self.out_asks.keys())
+            .chain(self.expects.keys())
+            .any(|seat| !seat.is_primary())
+    }
+
     fn write_schema(&self) -> u32 {
         let in_delivery = self
             .entering
@@ -154,8 +176,10 @@ impl Ledger {
             .flat_map(|e| &e.wakes)
             .chain(self.agy_wakes.iter().flat_map(|e| &e.wakes));
         let causes: Vec<_> = self.wakes.iter().chain(in_delivery).map(|w| w.cause).collect();
-        if causes.contains(&crownwake::WakeCause::Unconfirmed) {
+        if self.names_a_helper() {
             CROWN_SCHEMA
+        } else if causes.contains(&crownwake::WakeCause::Unconfirmed) {
+            UNCONFIRMED_SCHEMA
         } else if causes.contains(&crownwake::WakeCause::Exited) {
             EXIT_SCHEMA
         } else {
@@ -169,6 +193,12 @@ pub(super) fn load_or_recover(paths: &Paths) -> (Ledger, Vec<Notice>, bool) {
     let (ledger, notices, barred) =
         store::load_versioned(&paths.crown_file(), CROWN_SCHEMA, "the crown's ledger", "");
     (ledger.unwrap_or_default(), notices, barred)
+}
+
+/// A helper's session is still on the board: one gone takes its part of the
+/// ledger with it. The primary's part is its ticket's, not a session's.
+fn helper_stands(board: &Board, seat: &SeatKey) -> bool {
+    seat.helper.is_none_or(|id| board.session(id).is_some())
 }
 
 // One mapping from saved fields to their tracked source and conversion.
@@ -213,8 +243,8 @@ impl Daemon {
         lingered: lingered => self.lingered.iter().copied().collect(),
         watched: crown_watched => self.crown_watched.iter().copied().collect(),
         held: crown_held => self.crown_held.iter().copied().collect(),
-        hands: crown_hands => self.crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
-        open_hands: open_crown_hands => self.open_crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
+        hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
+        open_hands: open_crown_hands => self.open_crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
         preparing_hand: preparing_hand => (*self.preparing_hand).clone(),
         entering: crown_wake_entering => (*self.crown_wake_entering).clone(),
         taken: crown_wakes_taken => self.crown_wakes_taken.to_vec(),
@@ -261,7 +291,8 @@ impl Daemon {
         let Some(crown) = self.board.crown.filter(|c| ledger.crown == Some(*c)) else {
             return;
         };
-        let on_board = |w: &ulid::Ulid| self.board.ticket(*w).is_some();
+        let on_board =
+            |w: &SeatKey| self.board.ticket(w.ticket).is_some() && helper_stands(&self.board, w);
         self.lingered = ledger
             .lingered
             .into_iter()
@@ -278,7 +309,7 @@ impl Daemon {
             .filter(|w| {
                 watching
                     && *w != crown
-                    && on_board(w)
+                    && self.board.ticket(*w).is_some()
                     && !self.board.agent_or_corpse(*w).is_some_and(|s| s.started_by.is_some())
             })
             .collect();
@@ -312,15 +343,17 @@ impl Daemon {
         self.crown_expects = crownexpect::restore(ledger.expects, crown, on_board, found).into();
         // An archived worker's hand was forgotten as it went (T-922); one
         // still on file came from a ledger written before that.
-        let showing = |w: &ulid::Ulid| self.board.ticket(*w).is_some_and(|t| !t.is_archived());
+        let showing = |w: &SeatKey| {
+            on_board(w) && self.board.ticket(w.ticket).is_some_and(|t| !t.is_archived())
+        };
         // A turn begun while no daemon listened answered it too: its
         // `UserPromptSubmit` is lost, never queued, and the recovered turn
         // comes back at Low, which takes no hand down. The worker's
         // transcript dates its prompt; a prompt it does not show (none
         // written, or past the window) keeps the reason, and so does a
         // Codex worker, whose rollout is not that format.
-        let answered = |w: &ulid::Ulid, hand: &ToldHand| {
-            let seat = self.board.live_agent(*w).filter(|s| s.kind == SessionKind::Claude);
+        let answered = |w: &SeatKey, hand: &ToldHand| {
+            let seat = self.board.seat(*w).filter(|s| s.kind == SessionKind::Claude);
             seat.and_then(|s| s.transcript_path.as_deref()).is_some_and(|path| {
                 crate::agents::claude::tail::prompted_since(
                     std::path::Path::new(path),
@@ -334,7 +367,7 @@ impl Daemon {
             .open_hands
             .into_iter()
             .filter(|(w, hand)| {
-                showing(w) && hand.matches(self.board.ticket(*w).and_then(|t| t.raised.as_ref()))
+                showing(w) && hand.matches(self.board.ticket(w.ticket).and_then(|t| t.mark_of(*w)))
             })
             .collect();
         self.crown_wake_entering = ledger
@@ -389,9 +422,9 @@ impl Daemon {
             self.crown_recheck.insert(worker, owed);
             self.crown_heard.insert(worker, heard);
         }
-        let out_asks: BTreeMap<ulid::Ulid, Vec<KeptAsk>> =
+        let out_asks: SeatMap<Vec<KeptAsk>> =
             ledger.out_asks.into_iter().filter(|(w, _)| *w != crown && on_board(w)).collect();
-        let open: Vec<ulid::Ulid> = self
+        let open: Vec<SeatKey> = self
             .turns_open
             .iter()
             .chain(self.turn_asks.keys())
@@ -482,8 +515,8 @@ impl Daemon {
         if let Some((worker, hand)) = ledger.preparing_hand {
             if self
                 .board
-                .ticket(worker)
-                .is_some_and(|t| !t.is_archived() && hand.matches(t.raised.as_ref()))
+                .ticket(worker.ticket)
+                .is_some_and(|t| !t.is_archived() && hand.matches(t.mark_of(worker)))
             {
                 self.commit_prepared_hand(worker, hand);
             }
@@ -835,9 +868,8 @@ mod tests {
             heard.join(",")
         );
         let ledger = parse(&text).unwrap();
-        let mut held: Tracked<HashMap<ulid::Ulid, Heard>> =
-            ledger.heard.clone().into_iter().collect();
-        let build = |held: &HashMap<ulid::Ulid, Heard>| Ledger {
+        let mut held: Tracked<SeatMap<Heard>> = ledger.heard.clone().into();
+        let build = |held: &SeatMap<Heard>| Ledger {
             schema_version: CROWN_SCHEMA,
             crown: ledger.crown,
             heard: held.iter().map(|(w, h)| (*w, h.clone())).collect(),

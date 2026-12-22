@@ -316,6 +316,7 @@ mod tests {
             import_origin: None,
             envelope: None,
             raised: None,
+            helper_hands: Vec::new(),
             open_hands: Vec::new(),
             closed_hands: Vec::new(),
             previous_column: None,

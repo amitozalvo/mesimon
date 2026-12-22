@@ -30,7 +30,7 @@ impl Daemon {
             provider: seat.kind.word().into(),
             tier: Self::seat_tier(seat).map(|t| t.name),
             state: seat.state_word().into(),
-            queued: self.queued.iter().filter(|q| q.ticket == ticket).count(),
+            queued: self.queued.iter().filter(|q| q.key() == ticket).count(),
             in_flight: self.blocking_asks(ticket),
         })
     }

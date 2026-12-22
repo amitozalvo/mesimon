@@ -1,0 +1,861 @@
+//! One ticket with its primary agent and named helpers (T-2032): each keeps
+//! its own turns, words, hands, tier and reservations, and only the primary's
+//! turn edges move the ticket.
+
+use super::crownask::ledger_tests::{bed, Bed};
+use super::crownwake::{Said, ToldHand, WakeCause};
+use super::*;
+use mesimon_core::helper::HelperDef;
+use mesimon_core::tier::Tier;
+
+const REVIEW: uuid::Uuid = uuid::Uuid::from_u128(0x2032);
+const AUDIT: uuid::Uuid = uuid::Uuid::from_u128(0x2033);
+
+fn end_turn() -> SessionState {
+    SessionState::Idle { stop_reason: StopReason::EndTurn }
+}
+
+fn edge(from: SessionState, to: SessionState) -> Change {
+    Change {
+        from,
+        to,
+        attention_added: false,
+        automatic_prompt: false,
+        confidence: Confidence::High,
+    }
+}
+
+/// `bed` with the machine's tiers `opus` and `fable`, the ticket on `opus`,
+/// the board's helpers Review and Audit, and the crown having started the
+/// primary.
+fn helper_bed(name: &str) -> Bed {
+    let mut b = bed(name);
+    b.d.machine_tiers.value.tiers = ["opus", "fable"]
+        .map(|id| Tier {
+            id: id.into(),
+            name: id.into(),
+            model: id.into(),
+            ..Tier::builtin(AgentProvider::ClaudeCode)
+        })
+        .into();
+    b.d.board.helpers = ["Review", "Audit"]
+        .map(|name| HelperDef { id: name.into(), name: name.into(), text: "Look.".into() })
+        .into();
+    b.d.board.ticket_mut(b.worker).unwrap().tier = Some("opus".into());
+    b.d.board.sessions[0].started_by = Some(b.crown);
+    b.d.board.sessions[0].tier = "opus".into();
+    b
+}
+
+fn slot(session: uuid::Uuid, role: &str, tier: &str) -> HelperSlot {
+    HelperSlot { session, role: role.into(), tier: tier.into() }
+}
+
+/// The crown's helper `role` on the worker's ticket, on `fable`, listed
+/// before the primary.
+fn seat_helper(b: &mut Bed, id: uuid::Uuid, role: &str, state: SessionState) -> SeatKey {
+    let mut rec = b.d.board.sessions[0].clone();
+    rec.id = id;
+    rec.role = Some(role.into());
+    rec.tier = "fable".into();
+    rec.active_tier = b.d.tier_book().get("fable").as_ref().map(Into::into);
+    rec.pane_key = Some(format!("100:%{}", id.as_u128()));
+    rec.set_state(state);
+    let key = rec.seat_key();
+    b.d.board.sessions.insert(0, rec);
+    key
+}
+
+fn queued(b: &Bed, session: uuid::Uuid, seat: QueuedSeat) -> QueuedAsk {
+    let rec = b.d.board.session(session);
+    let helper = match &seat {
+        QueuedSeat::Start(_, slot) => slot.clone(),
+        _ => rec.and_then(HelperSlot::of),
+    };
+    QueuedAsk {
+        recipient: None,
+        staged_at: None,
+        ticket: b.worker,
+        helper,
+        seat,
+        cwd: b.d.board.sessions[0].cwd.clone(),
+        text: "look again".into(),
+        queued_at: now_ms(),
+        queued_order: next_delivery_order(),
+        by: None,
+        sends: false,
+        accept_plan: false,
+        send_on_accept: false,
+        held: None,
+        plan: false,
+        deliver: Deliver::Idle,
+        from_board: None,
+        board_relaunch: false,
+    }
+}
+
+fn mark(by: uuid::Uuid, reason: &str) -> mesimon_core::board::Raised {
+    let by = format!("agent:{by}");
+    mesimon_core::board::Raised { at: now_iso(), by, reason: reason.into(), for_crown: true }
+}
+
+fn causes(b: &Bed, seat: impl Into<SeatKey>) -> Vec<WakeCause> {
+    let seat = seat.into();
+    b.d.crown_wakes.iter().filter(|w| w.worker == seat).map(|w| w.cause).collect()
+}
+
+/// Row 1. The helper's turn ends while the primary is mid-turn on the
+/// crown's ask: the helper's answer is told and everything of the primary's,
+/// the card included, stays as it was until the primary's own end.
+#[test]
+fn a_helpers_turn_end_settles_only_the_helper() {
+    let mut b = helper_bed("turn-end");
+    b.d.board.column_mut("TODO").unwrap().settings.on_done = Some("REVIEW".into());
+    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    let asked = |ask, crown| TurnAsk::Asked { crown, ask: ulid::Ulid(ask), said: Said::Handed };
+    let (mine, theirs) = (asked(71, b.crown), asked(72, b.crown));
+    b.d.turn_asks.insert(b.worker, mine);
+    b.d.turn_asks.insert(helper, theirs);
+    b.d.turns_open.insert(b.worker);
+    b.d.turns_open.insert(helper);
+    let told = ToldHand { id: None, reason: "which key?".into(), told_ms: 7 };
+    b.d.crown_hands.insert(b.worker, told);
+    b.d.open_work_round(b.worker, b.seat);
+    let round = b.d.board.ticket(b.worker).unwrap().work_counts.clone();
+    b.d.train.record_ask(b.worker, "base".into(), false, 1, true, Instant::now());
+
+    b.d.apply_change(REVIEW, &edge(SessionState::Running, end_turn()), None, None);
+
+    assert!(b.d.turn_asks.get(helper).is_none() && !b.d.turns_open.contains(helper));
+    assert_eq!(causes(&b, helper), [WakeCause::Answered], "its answer is told");
+    assert_eq!(b.d.turn_asks.get(b.worker), Some(&mine));
+    assert!(b.d.turns_open.contains(b.worker) && b.d.crown_hands.contains_key(b.worker));
+    assert!(causes(&b, b.worker).is_empty());
+    let ticket = b.d.board.ticket(b.worker).unwrap();
+    assert_eq!((ticket.column.as_str(), &ticket.work_counts), ("TODO", &round));
+    assert!(!b.d.train.asked()[&b.worker].turn_over, "the train still waits for the primary");
+
+    b.d.apply_change(b.seat, &edge(SessionState::Running, end_turn()), None, None);
+    assert!(b.d.turn_asks.get(b.worker).is_none() && !b.d.turns_open.contains(b.worker));
+    assert!(b.d.train.asked()[&b.worker].turn_over);
+    assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "REVIEW", "the primary's end moves it");
+}
+
+/// Row 1. Every road to a move reads whose work it is: a helper's `!` line
+/// arrives by the pane sample, not by a turn's edge.
+#[test]
+fn a_helpers_work_never_moves_the_ticket() {
+    let mut b = helper_bed("moves");
+    b.d.board.column_mut("TODO").unwrap().settings.on_working = Some("IN PROGRESS".into());
+    seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    let column = |b: &Bed| b.d.board.ticket(b.worker).unwrap().column.clone();
+    b.d.auto_move(b.worker, REVIEW, &SessionState::Running, Confidence::High);
+    assert_eq!(column(&b), "TODO");
+    b.d.auto_move(b.worker, b.seat, &SessionState::Running, Confidence::High);
+    assert_eq!(column(&b), "IN PROGRESS");
+}
+
+/// Row 1. The other way round: the primary's end leaves the helper's turn.
+#[test]
+fn the_primarys_turn_end_leaves_a_helpers_turn_open() {
+    let mut b = helper_bed("primary-end");
+    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    let ask = TurnAsk::Crown(b.crown);
+    b.d.turn_asks.insert(helper, ask);
+    b.d.turns_open.insert(helper);
+    b.d.turns_open.insert(b.worker);
+    b.d.apply_change(b.seat, &edge(SessionState::Running, end_turn()), None, None);
+    assert!(!b.d.turns_open.contains(b.worker));
+    assert!(b.d.turns_open.contains(helper));
+    assert_eq!(b.d.turn_asks.get(helper), Some(&ask));
+    assert!(causes(&b, helper).is_empty());
+}
+
+/// Row 1. Parking a helper takes its own turn, mark and words, and none of
+/// the primary's.
+#[test]
+fn parking_a_helper_clears_nothing_of_the_primarys() {
+    let mut b = helper_bed("park");
+    let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+    for seat in [SeatKey::primary(b.worker), helper] {
+        b.d.turns_open.insert(seat);
+    }
+    let mark = |session: uuid::Uuid| mesimon_core::board::Raised {
+        at: "@1".into(),
+        by: format!("agent:{session}"),
+        reason: "which key?".into(),
+        for_crown: true,
+    };
+    let t = b.d.board.ticket_mut(b.worker).unwrap();
+    t.set_mark(b.worker, Some(mark(b.seat)));
+    t.set_mark(helper, Some(mark(REVIEW)));
+    for id in [b.seat, REVIEW] {
+        let q = queued(&b, id, QueuedSeat::Pane(id));
+        b.d.queued.push(q);
+    }
+
+    b.d.park_record(REVIEW, now_ms(), Park::Deliberate);
+    b.d.sweep_queue();
+
+    let t = b.d.board.ticket(b.worker).unwrap();
+    assert!(t.mark_of(helper).is_none(), "its own hand came down");
+    assert!(t.mark_of(b.worker).is_some(), "the primary's stands");
+    assert!(!b.d.turns_open.contains(helper) && b.d.turns_open.contains(b.worker));
+    let left: Vec<_> = b.d.queued.iter().map(QueuedAsk::key).collect();
+    assert_eq!(left, [SeatKey::primary(b.worker)]);
+}
+
+/// Row 1. Each agent of a ticket raises its own mark for the crown.
+#[test]
+fn a_helpers_hand_stands_beside_the_primarys() {
+    let mut b = helper_bed("hands");
+    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    for (session, words) in [(b.seat, "which key?"), (REVIEW, "which file?")] {
+        let raised = b.d.agent_raise_hand(&Principal::Agent { session }, b.worker, words);
+        assert!(matches!(raised, Response::AgentRaised { .. }), "{raised:?}");
+    }
+    let reason = |b: &Bed, seat: SeatKey| {
+        b.d.board.ticket(b.worker).unwrap().mark_of(seat).map(|r| r.reason.clone())
+    };
+    assert_eq!(reason(&b, b.worker.into()).as_deref(), Some("which key?"));
+    assert_eq!(reason(&b, helper).as_deref(), Some("which file?"));
+    assert_eq!(causes(&b, helper), [WakeCause::Raised]);
+    assert_eq!(causes(&b, b.worker), [WakeCause::Raised]);
+    b.d.lower_hand_of(REVIEW);
+    assert_eq!(reason(&b, helper), None);
+    assert_eq!(reason(&b, b.worker.into()).as_deref(), Some("which key?"));
+}
+
+/// Row 2. The budget counts seats, not tickets, and spares only the seat
+/// being woken.
+#[test]
+fn a_helper_takes_its_own_place_in_the_crowns_budget() {
+    let mut b = helper_bed("budget");
+    b.d.board.crown_budget = 1;
+    let helper = SeatKey::helper(b.worker, REVIEW);
+    let refused = b.d.crown_budget_refusal(helper).unwrap();
+    assert!(refused.contains("(T-2)"), "the primary holds the one seat: {refused}");
+    assert_eq!(b.d.crown_budget_refusal(b.worker), None, "waking the primary itself");
+
+    // The primary asleep, a helper's start reserved behind the worktree.
+    b.d.board.sessions[0].set_state(SessionState::Sleeping);
+    assert_eq!(b.d.crown_budget_refusal(helper), None);
+    b.d.pending_spawns.push(PendingSpawn {
+        ticket: b.worker,
+        helper: Some(slot(REVIEW, "Review", "fable")),
+        kind: SessionKind::Claude,
+        submit_prompt: true,
+        prompt: None,
+        source: SpawnSource::Crown(b.crown),
+        plan: false,
+    });
+    let refused = b.d.crown_budget_refusal(b.worker).unwrap();
+    assert!(refused.contains("(T-2 helper Review (fable))"), "{refused}");
+    assert_eq!(b.d.crown_budget_refusal(helper), None, "the reservation's own start");
+    assert!(b.d.crown_budget_refusal(SeatKey::helper(b.worker, AUDIT)).is_some());
+
+    // Two awake on one ticket are two.
+    b.d.pending_spawns.clear();
+    b.d.board.sessions[0].set_state(SessionState::Running);
+    seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    b.d.board.crown_budget = 2;
+    assert!(b.d.crown_budget_refusal(ulid::Ulid(3)).is_some());
+}
+
+/// Row 3. A helper launches on its own record's tier, a removed one as it
+/// last ran; the ticket's pick is the primary's alone.
+#[test]
+fn a_helper_wakes_on_its_own_tier() {
+    let mut b = helper_bed("tier");
+    seat_helper(&mut b, REVIEW, "Review", SessionState::Sleeping);
+    let model = |b: &Bed, id| {
+        let pick = bridge::Pick {
+            road: Road::Hooks,
+            folder: None,
+            hook_set: crate::hook_settings::HookSet::Full,
+        };
+        let cwd = std::path::Path::new("/r");
+        b.d.launch_context(id, b.worker, SessionKind::Claude, cwd, false, &pick).tier.model
+    };
+    assert_eq!((model(&b, REVIEW).as_str(), model(&b, b.seat).as_str()), ("fable", "opus"));
+    b.d.apply_ticket_tier(b.worker, None).unwrap();
+    assert_eq!(model(&b, REVIEW), "fable");
+
+    b.d.machine_tiers.value.tiers.retain(|t| t.id != "fable");
+    assert_eq!(model(&b, REVIEW), "fable", "removed: what it last ran");
+    b.d.stamp_tier(REVIEW);
+    assert_eq!(b.d.board.session(REVIEW).unwrap().tier, "fable", "and the same slot");
+}
+
+/// Row 3. A switch moves the helper's record, never the ticket's pick, and
+/// never onto a slot taken or reserved.
+#[test]
+fn a_helpers_tier_switch_refuses_a_taken_slot() {
+    let mut b = helper_bed("tier-switch");
+    seat_helper(&mut b, REVIEW, "Review", end_turn());
+    let twin = uuid::Uuid::from_u128(0x2034);
+    seat_helper(&mut b, twin, "Review", end_turn());
+    b.d.board.sessions[0].tier = "opus".into();
+    seat_helper(&mut b, AUDIT, "Audit", end_turn());
+
+    let taken = b.d.apply_helper_tier(REVIEW, "opus").unwrap_err();
+    assert_eq!(taken, "this ticket already has Review (opus)");
+    assert_eq!(b.d.board.session(REVIEW).unwrap().tier, "fable");
+    b.d.board.sessions.retain(|s| s.id != twin);
+
+    let reserved = slot(twin, "Review", "opus");
+    let ask = queued(&b, twin, QueuedSeat::Start(AgentProvider::ClaudeCode, Some(reserved)));
+    b.d.queued.push(ask);
+    assert!(b.d.apply_helper_tier(REVIEW, "opus").is_err(), "a queued start holds it too");
+    b.d.queued.clear();
+
+    // Another helper's slot on that tier, and the primary's tier, are free.
+    b.d.apply_helper_tier(AUDIT, "opus").unwrap();
+    b.d.apply_helper_tier(REVIEW, "opus").unwrap();
+    let rec = b.d.board.session(REVIEW).unwrap();
+    assert!(rec.tier == "opus" && rec.tier_owed, "its pane still runs fable");
+    assert!(b.d.tier_set_at.contains_key(rec.seat_key()));
+    assert!(!b.d.tier_set_at.contains_key(b.worker));
+    assert_eq!(b.d.board.ticket(b.worker).unwrap().tier.as_deref(), Some("opus"));
+    b.d.apply_helper_tier(REVIEW, "fable").unwrap();
+    assert!(!b.d.board.session(REVIEW).unwrap().tier_owed, "back on what it runs");
+    assert!(b.d.apply_helper_tier(b.seat, "fable").is_err(), "a primary's is the ticket's");
+}
+
+/// A worktree still being cut, so a start is parked.
+fn provisioning(b: &mut Bed) {
+    b.d.board.ticket_mut(b.worker).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+    let blank = String::new;
+    let binding = worktree::Binding::new(
+        std::path::PathBuf::new(),
+        blank(),
+        blank(),
+        blank(),
+        BindingStatus::Provisioning,
+    );
+    b.d.worktrees.insert(b.worker, binding);
+}
+
+fn start(b: &mut Bed, helper: Option<HelperSlot>) -> Response {
+    let source = SpawnSource::Ordinary;
+    b.d.spawn_in_seat(b.worker, helper, SessionKind::Claude, true, None, source, false)
+}
+
+/// Rows 4 and 6. A crashed helper is nobody's exited agent, and a primary's
+/// start and helpers' starts wait side by side for one worktree.
+#[test]
+fn starts_on_one_ticket_never_stand_in_for_each_other() {
+    let mut b = helper_bed("starts");
+    provisioning(&mut b);
+    b.d.board.sessions.clear();
+    b.d.board.sessions.push(SessionRecord::new(
+        AUDIT,
+        SessionKind::Claude,
+        b.worker,
+        vec!["claude".into()],
+        "/r".into(),
+        SessionState::Exited { reason: ExitReason::Crashed },
+    ));
+    b.d.board.sessions[0].role = Some("Audit".into());
+    b.d.board.sessions[0].tier = "fable".into();
+
+    let review = || Some(slot(REVIEW, "Review", "fable"));
+    for helper in [review(), None, review(), None] {
+        let answer = start(&mut b, helper);
+        assert!(matches!(answer, Response::Provisioning), "{answer:?}");
+    }
+    let waiting: Vec<_> = b.d.pending_spawns.iter().map(PendingSpawn::key).collect();
+    assert_eq!(waiting, [SeatKey::helper(b.worker, REVIEW), b.worker.into()], "one each");
+
+    let refused = |answer| match answer {
+        Response::Err { message } => message,
+        other => panic!("{other:?}"),
+    };
+    let again = slot(uuid::Uuid::new_v4(), "Review", "fable");
+    assert!(refused(start(&mut b, Some(again))).contains("already starting"));
+    let corpse = slot(uuid::Uuid::new_v4(), "Audit", "fable");
+    assert!(refused(start(&mut b, Some(corpse))).contains("resume it instead"));
+    let unknown = slot(uuid::Uuid::new_v4(), "Nobody", "fable");
+    assert!(refused(start(&mut b, Some(unknown))).contains("no helper Nobody"));
+    let other_tier = slot(uuid::Uuid::new_v4(), "Review", "opus");
+    assert!(matches!(start(&mut b, Some(other_tier)), Response::Provisioning));
+}
+
+/// Row 6. A start or wake under way for one agent holds that agent alone.
+#[test]
+fn a_resume_waits_only_for_its_own_seat() {
+    let mut b = helper_bed("resume");
+    seat_helper(&mut b, REVIEW, "Review", SessionState::Sleeping);
+    b.d.board.sessions[1].set_state(SessionState::Sleeping);
+    let guard = |b: &Bed, id| b.d.resume_board_guard(b.d.board.session(id).unwrap());
+    let start = |helper| PendingSpawn {
+        ticket: ulid::Ulid(2),
+        helper,
+        kind: SessionKind::Claude,
+        submit_prompt: true,
+        prompt: None,
+        source: SpawnSource::Ordinary,
+        plan: false,
+    };
+    assert_eq!((guard(&b, REVIEW), guard(&b, b.seat)), (None, None));
+    b.d.pending_spawns.push(start(None));
+    assert!(guard(&b, REVIEW).is_none() && guard(&b, b.seat).is_some());
+    b.d.pending_spawns[0] = start(Some(slot(AUDIT, "Audit", "fable")));
+    assert_eq!((guard(&b, REVIEW), guard(&b, b.seat)), (None, None));
+    b.d.pending_spawns[0] = start(Some(slot(AUDIT, "Review", "fable")));
+    assert!(guard(&b, REVIEW).is_some() && guard(&b, b.seat).is_none());
+}
+
+/// Row 6. Words wait at one agent's seat: dropping, sweeping or delivering
+/// them leaves the other's, and an empty primary seat is empty whoever helps.
+#[test]
+fn queued_words_belong_to_one_seat() {
+    let mut b = helper_bed("queue");
+    let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+    for id in [b.seat, REVIEW] {
+        let q = queued(&b, id, QueuedSeat::Pane(id));
+        b.d.queued.push(q);
+    }
+    assert!(!b.d.sweep_queue(), "both seats stand");
+    assert!(b.d.forget_queued(helper, "why", "local", "person"));
+    let left: Vec<_> = b.d.queued.iter().map(QueuedAsk::key).collect();
+    assert_eq!(left, [SeatKey::primary(b.worker)]);
+
+    let words = Parked { text: "go".into(), brief: false, title: false };
+    b.d.owed.insert(REVIEW, Owed::launch(helper, words, Ack::PROMPT));
+    assert!(b.d.owed_on(helper) && !b.d.owed_on(b.worker));
+
+    let empty = QueuedSeat::Start(AgentProvider::ClaudeCode, None);
+    assert!(!b.d.seat_stands(b.worker, &empty), "the primary is there");
+    b.d.board.sessions.retain(|s| s.id == REVIEW);
+    assert!(b.d.seat_stands(b.worker, &empty), "a helper does not fill its seat");
+    let reserved =
+        QueuedSeat::Start(AgentProvider::ClaudeCode, Some(slot(AUDIT, "Audit", "fable")));
+    assert!(b.d.seat_stands(SeatKey::helper(b.worker, AUDIT), &reserved));
+}
+
+/// Row 6 (D2). Its own background task holds no agent's words; another
+/// agent's in the checkout does, on the same ticket too.
+#[test]
+fn an_agents_tasks_hold_the_other_agents_words() {
+    let mut b = helper_bed("holders");
+    seat_helper(&mut b, REVIEW, "Review", end_turn());
+    let tasks = SessionState::Idle { stop_reason: StopReason::Background };
+    b.d.board.sessions[0].set_state(tasks.clone());
+    b.d.board.sessions[1].set_state(end_turn());
+    if !mesimon_core::quiet::is_working(&b.d.board.sessions[0]) {
+        panic!("the bed's helper has no background work");
+    }
+    let to_helper = queued(&b, REVIEW, QueuedSeat::Pane(REVIEW));
+    let to_primary = queued(&b, b.seat, QueuedSeat::Pane(b.seat));
+    assert!(b.d.ask_holders(&to_helper).is_empty(), "its own task");
+    assert_eq!(b.d.ask_holders(&to_primary), [b.worker], "the helper's task");
+    b.d.board.sessions[0].set_state(end_turn());
+    b.d.board.sessions[1].set_state(tasks);
+    assert_eq!(b.d.ask_holders(&to_helper), [b.worker]);
+    assert!(b.d.ask_holders(&to_primary).is_empty());
+}
+
+/// Row 6. Autosleep reads one agent's own words and wakes.
+#[test]
+fn autosleep_waits_for_an_agents_own_words() {
+    let mut b = helper_bed("autosleep");
+    seat_helper(&mut b, REVIEW, "Review", end_turn());
+    b.d.board.sessions[1].set_state(end_turn());
+    b.d.board.column_mut("TODO").unwrap().settings.sleep_after_minutes = 1;
+    let now = now_ms();
+    for i in 0..2 {
+        let rec = &mut b.d.board.sessions[i];
+        rec.confidence = Confidence::High;
+        rec.state_changed_at = Some(now.saturating_sub(inactivity_minute_ms()));
+        rec.claude_session_id = Some(rec.id);
+        let id = rec.id;
+        b.d.machines.insert(id, Machine::restore(end_turn(), Confidence::High, now));
+    }
+    let due = |b: &Bed, id| b.d.inactive_candidate(b.d.board.session(id).unwrap(), now).is_some();
+    assert!(due(&b, REVIEW) && due(&b, b.seat));
+    let q = queued(&b, REVIEW, QueuedSeat::Pane(REVIEW));
+    b.d.queued.push(q);
+    assert!(!due(&b, REVIEW) && due(&b, b.seat));
+    let q = queued(&b, b.seat, QueuedSeat::Pane(b.seat));
+    b.d.queued[0] = q;
+    assert!(due(&b, REVIEW) && !due(&b, b.seat));
+}
+
+/// Row 6. `queue.json` carries a helper's reserved start, under a stamp an
+/// older build refuses; without one the file is as it was.
+#[test]
+fn a_helpers_queued_start_rides_the_queue_file() {
+    let mut b = helper_bed("queue-file");
+    b.d.board.sessions.clear();
+    let file = b.d.paths.queue_file();
+    let mut rec = SessionRecord::new(
+        b.seat,
+        SessionKind::Claude,
+        b.worker,
+        Vec::new(),
+        "/r".into(),
+        SessionState::Sleeping,
+    );
+    rec.tier = "opus".into();
+    b.d.board.sessions.push(rec);
+    let primary = queued(&b, b.seat, QueuedSeat::Wake(b.seat));
+    b.d.queued.push(primary);
+    b.d.persist_queue();
+    let plain = std::fs::read_to_string(&file).unwrap();
+    assert!(!plain.contains("helper"), "{plain}");
+
+    let reserved = slot(REVIEW, "Review", "fable");
+    let start = QueuedSeat::Start(AgentProvider::ClaudeCode, Some(reserved.clone()));
+    let start = queued(&b, REVIEW, start);
+    b.d.queued.push(start);
+    b.d.persist_queue();
+    let (entries, _, barred) = crate::askqueue::load_or_recover(&b.d.paths);
+    assert!(!barred && entries.len() == 2);
+    let helpers: Vec<_> = entries
+        .iter()
+        .filter_map(|e| match &e.seat {
+            crate::askqueue::PersistedSeat::Start { helper, .. } => helper.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(helpers, [reserved]);
+    let stamp = |text: &str| {
+        serde_json::from_str::<serde_json::Value>(text).unwrap()["schema_version"].as_u64()
+    };
+    let with = std::fs::read_to_string(&file).unwrap();
+    assert!(stamp(&with) > stamp(&plain), "{with}");
+}
+
+/// Row 5. A ledger kept by ticket loads whole and is written back as it was;
+/// one that names a helper takes the schema an older build refuses.
+#[test]
+fn a_ticket_keyed_crown_ledger_loads_and_a_helpers_round_trips() {
+    let mut b = helper_bed("ledger");
+    let ask = TurnAsk::Crown(b.crown);
+    let told = |reason: &str| ToldHand { id: None, reason: reason.into(), told_ms: 7 };
+    b.d.board.sessions[0].transcript_path = None;
+    b.d.turn_asks.insert(b.worker, ask);
+    b.d.turns_open.insert(b.worker);
+    b.d.crown_hands.insert(b.worker, told("which key?"));
+    b.d.persist_crown();
+    let file = b.d.paths.crown_file();
+    let legacy = std::fs::read_to_string(&file).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+    assert_eq!(json["schema_version"], 2);
+    assert_eq!(json["turns_open"], serde_json::json!([b.worker]), "a bare ticket, as before");
+    assert_eq!(json["asks"][b.worker.to_string()], serde_json::json!({ "crown": b.crown }));
+
+    let reopen = |b: &mut Bed| {
+        b.d.turn_asks = Default::default();
+        b.d.turns_open = Default::default();
+        b.d.crown_hands = Default::default();
+        let (ledger, notices, barred) = crownledger::load_or_recover(&b.d.paths);
+        assert!(!barred && notices.is_empty(), "{notices:?}");
+        b.d.restore_crown(ledger);
+    };
+    reopen(&mut b);
+    assert_eq!(b.d.turn_asks.get(b.worker), Some(&ask));
+    assert!(b.d.turns_open.contains(b.worker));
+    assert_eq!(b.d.crown_hands.get(b.worker).unwrap().reason, "which key?");
+
+    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    b.d.turn_asks.insert(helper, ask);
+    b.d.turns_open.insert(helper);
+    b.d.crown_hands.insert(helper, told("which file?"));
+    for (seat, by) in [(SeatKey::primary(b.worker), b.seat), (helper, REVIEW)] {
+        let mark = mark(by, "look");
+        b.d.board.ticket_mut(b.worker).unwrap().set_mark(seat, Some(mark.clone()));
+        b.d.open_crown_hands.insert(seat, crownwake::HandOccurrence::new(&mark, "look"));
+    }
+    b.d.persist_crown();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(json["schema_version"], crownledger::CROWN_SCHEMA);
+    reopen(&mut b);
+    for seat in [SeatKey::primary(b.worker), helper] {
+        assert_eq!(b.d.turn_asks.get(seat), Some(&ask), "{seat}");
+        assert!(b.d.turns_open.contains(seat), "{seat}");
+    }
+    assert_eq!(b.d.crown_hands.get(helper).unwrap().reason, "which file?");
+    assert_eq!(b.d.crown_hands.get(b.worker).unwrap().reason, "which key?");
+
+    // The helper gone from the board takes its part with it.
+    b.d.board.sessions.retain(|s| s.id != REVIEW);
+    reopen(&mut b);
+    assert!(b.d.turn_asks.get(helper).is_none() && b.d.turn_asks.get(b.worker).is_some());
+    assert!(b.d.crown_hands.get(helper).is_none() && b.d.open_crown_hands.get(helper).is_none());
+    assert!(b.d.crown_hands.get(b.worker).is_some() && b.d.open_crown_hands.contains_key(b.worker));
+    // One removed while the daemon runs is not written either.
+    b.d.crown_hands.insert(helper, told("which file?"));
+    b.d.persist_crown();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for hands in ["hands", "open_hands"] {
+        let seats: Vec<&String> = json[hands].as_object().unwrap().keys().collect();
+        assert_eq!(seats, [&b.worker.to_string()], "{hands}");
+    }
+}
+
+/// Row 4. `y` copies the ticket, not who helps on it,
+/// and a merge by hand waits for a working helper (D3).
+#[test]
+fn a_copy_has_no_helpers_and_a_merge_waits_for_one() {
+    let mut b = helper_bed("copy");
+    b.d.board.sessions[0].set_state(end_turn());
+    seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    let before = b.d.board.tickets.len();
+    let answer = b.d.duplicate_ticket(&Principal::Local, b.worker);
+    assert_eq!(b.d.board.tickets.len(), before + 1, "{answer:?}");
+    let copy = b.d.board.tickets.last().unwrap().id;
+    assert!(!b.d.board.sessions.iter().any(|s| s.ticket == copy));
+    assert_eq!(b.d.train_seat(b.worker), mesimon_core::train::Seat::Busy);
+
+    provisioning(&mut b);
+    b.d.worktrees.get_mut(&b.worker).unwrap().branch = "msmn/T-2".into();
+    let merge = b.d.merge_ticket(b.worker, &Principal::Local);
+    let Response::Merge { outcome: MergeOutcome::Refused, detail, .. } = merge else {
+        panic!("{merge:?}")
+    };
+    assert_eq!(detail, "sessions still working — wait for them to finish");
+}
+
+/// The card's context reading is the ticket's own agent's, whoever is
+/// listed first.
+#[test]
+fn the_cards_context_is_the_primarys() {
+    let mut b = helper_bed("context");
+    seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    let dir = tempfile::tempdir().unwrap();
+    for (i, tokens) in [(0, 900_000), (1, 100_000)] {
+        let path = dir.path().join(format!("{i}.jsonl"));
+        let line = serde_json::json!({
+            "type": "assistant", "isSidechain": false, "requestId": "r",
+            "timestamp": "2026-10-01T16:04:00.000Z",
+            "message": { "id": format!("m{i}"), "model": "claude-opus-5-5",
+                "usage": { "input_tokens": tokens, "output_tokens": 5 } },
+        });
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let path = path.display().to_string();
+        b.d.costs.learn(b.worker, &path, crate::cost::Reader::Claude, false);
+        b.d.board.sessions[i].transcript_path = Some(path);
+    }
+    let done = crate::cost::scan(b.d.costs.jobs(), now_ms());
+    b.d.costs.apply(done);
+    let of = |id| b.d.context_view_of(b.d.board.session(id).unwrap()).unwrap().pct;
+    assert!(of(REVIEW) > of(b.seat));
+    let Response::Board { costs, .. } = b.d.snapshot() else { panic!("no board") };
+    let row = costs.iter().find(|c| c.ticket == b.worker).unwrap();
+    assert_eq!(row.context_pct, of(b.seat));
+}
+
+/// Stepping into an agent's pane, and out of it, is an answer to that agent
+/// alone.
+#[test]
+fn focus_lowers_the_mark_of_the_agent_stepped_into() {
+    for (id, other) in [(None, Some(REVIEW)), (Some(REVIEW), None)] {
+        let mut b = helper_bed("focus");
+        let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+        let seat = |id: Option<uuid::Uuid>| id.map_or(SeatKey::primary(b.worker), |_| helper);
+        let (mine, theirs, session) = (seat(id), seat(other), id.unwrap_or(b.seat));
+        let up = |b: &Bed, seat| b.d.board.ticket(b.worker).unwrap().mark_of(seat).is_some();
+        let raise = |b: &mut Bed| {
+            for (seat, by) in [(SeatKey::primary(b.worker), b.seat), (helper, REVIEW)] {
+                b.d.board.ticket_mut(b.worker).unwrap().set_mark(seat, Some(mark(by, "look")));
+            }
+        };
+        let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
+        for command in [Command::FocusStart { session }, Command::FocusEnd { session }] {
+            raise(&mut b);
+            let answer = b.d.handle(Envelope { principal: Principal::Local, command }, &stream);
+            assert!(matches!(answer, Response::Attach { .. } | Response::Ok), "{answer:?}");
+            assert!(!up(&b, mine) && up(&b, theirs), "{session} read, the other still asks");
+        }
+    }
+}
+
+/// A plan's queued accept is one entry's: pressed or given up, and the words
+/// that follow it, it is the agent's whose plan it was.
+#[test]
+fn a_queued_plan_accept_spends_only_its_own_entry() {
+    let accept = |b: &mut Bed, words: [&str; 2]| {
+        for (i, id) in [b.seat, REVIEW].into_iter().enumerate() {
+            let mut q = queued(b, id, QueuedSeat::Pane(id));
+            (q.accept_plan, q.text) = (true, words[i].into());
+            b.d.queued.push(q);
+        }
+    };
+    let entry = |b: &Bed, id| {
+        let q = b.d.queued.iter().find(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id));
+        q.map(|q| (q.accept_plan, q.send_on_accept))
+    };
+    let plan = SessionState::RequiresAction { reason: Reason::Plan };
+    // Given up: the pane never showed the dialog.
+    let bed = |words| {
+        let mut b = helper_bed("plan");
+        let helper = seat_helper(&mut b, REVIEW, "Review", plan.clone());
+        b.d.board.sessions[1].set_state(end_turn());
+        accept(&mut b, words);
+        (b, helper)
+    };
+    for (words, left) in [(["", ""], None), (["go", "go"], Some((false, false)))] {
+        let (mut b, _) = bed(words);
+        for _ in 0..PLAN_ACCEPT_TRIES {
+            b.d.service_plan_accepts(0);
+        }
+        assert_eq!(entry(&b, REVIEW), left);
+        assert_eq!(entry(&b, b.seat), Some((true, false)), "the primary's waits for its own plan");
+    }
+
+    // Pressed: the words ride the turn it starts, to the helper.
+    let (mut b, helper) = bed(["", "go"]);
+    let order = b.d.queued[1].queued_order;
+    b.d.accept_spent(order, true);
+    assert_eq!((entry(&b, REVIEW), entry(&b, b.seat)), (Some((false, true)), Some((true, false))));
+    for rec in &mut b.d.board.sessions {
+        (rec.road, rec.confidence) = (Road::Mod, Confidence::High);
+        rec.set_state(SessionState::Running);
+    }
+    b.d.modroad.seat_bridge(REVIEW, &["submit"]);
+    b.d.modroad.seat_bridge(b.seat, &["submit"]);
+    assert!(b.d.send_after_accept(REVIEW));
+    assert_eq!(b.d.owed.get(&REVIEW).expect("the words went").seat, helper);
+    assert!(!b.d.owed.contains_key(&b.seat) && entry(&b, b.seat) == Some((true, false)));
+}
+
+/// agy's staged launch and the words queued behind it are charged to the
+/// agent they were launched and queued for, in a seat still its own.
+#[test]
+fn a_helpers_staged_words_are_its_own() {
+    use agy_startup::Publication;
+    let mut b = helper_bed("staged");
+    let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+    let rec = &mut b.d.board.sessions[0];
+    (rec.kind, rec.launched_at) = (SessionKind::Agy, Some(7));
+    let mut q = queued(&b, REVIEW, QueuedSeat::Pane(REVIEW));
+    q.staged_at = Some(8);
+    b.d.queued.push(q);
+    b.d.steer_calls = Some(Vec::new());
+    let refused = |answer| match answer {
+        Response::Err { message } => message,
+        other => panic!("{other:?}"),
+    };
+    assert!(refused(b.d.dispatch_staged_queue(0, REVIEW)).contains("original launch unavailable"));
+    b.d.queued[0].staged_at = Some(7);
+    assert!(refused(b.d.dispatch_staged_queue(0, b.seat)).contains("original launch unavailable"));
+    let sent = b.d.dispatch_staged_queue(0, REVIEW);
+    assert!(matches!(sent, Response::Ok), "{sent:?}");
+    assert_eq!(b.d.owed.get(&REVIEW).unwrap().seat, helper);
+    assert!(b.d.owed_on(helper) && !b.d.owed_on(b.worker));
+
+    b.d.owed.clear();
+    let token = uuid::Uuid::new_v4();
+    let rec = b.d.board.sessions.iter_mut().find(|r| r.id == REVIEW).unwrap();
+    rec.set_state(SessionState::Running);
+    (rec.agy_startup, rec.pending_submit, rec.pane_key) = (Some(token), true, None);
+    rec.unsent = Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
+    b.d.agy_published(REVIEW, token, Ok(("357:%2".into(), Publication::Ready)));
+    assert_eq!(b.d.owed.get(&REVIEW).unwrap().seat, helper);
+    for wait in b.d.steer_calls.take().unwrap_or_default() {
+        let _ = wait.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+/// A slot is taken whatever case its name is written in: by an agent there,
+/// by one that exited, by a start still waiting.
+#[test]
+fn a_slot_is_one_slot_however_its_name_is_spelled() {
+    let refused = |answer| match answer {
+        Response::Err { message } => message,
+        other => panic!("{other:?}"),
+    };
+    let other = |role: &str| Some(slot(AUDIT, role, "fable"));
+    for (state, verb) in [
+        (SessionState::Running, "focus it"),
+        (SessionState::Sleeping, "wake it"),
+        (SessionState::Exited { reason: ExitReason::Crashed }, "resume it"),
+    ] {
+        let mut b = helper_bed("case");
+        seat_helper(&mut b, REVIEW, "Review", state);
+        assert!(refused(start(&mut b, other("REVIEW"))).contains(verb));
+    }
+    let mut b = helper_bed("case-waiting");
+    provisioning(&mut b);
+    let first = start(&mut b, Some(slot(REVIEW, "Review", "fable")));
+    assert!(matches!(first, Response::Provisioning), "{first:?}");
+    assert!(refused(start(&mut b, other("review"))).contains("already starting"));
+    b.d.pending_spawns.clear();
+    let start_seat =
+        QueuedSeat::Start(AgentProvider::ClaudeCode, Some(slot(REVIEW, "Review", "fable")));
+    let q = queued(&b, REVIEW, start_seat);
+    b.d.queued.push(q);
+    assert!(refused(start(&mut b, other("rEVIEW"))).contains("already starting"));
+    let elsewhere = start(&mut b, Some(slot(AUDIT, "review", "opus")));
+    assert!(matches!(elsewhere, Response::Provisioning), "another tier: {elsewhere:?}");
+}
+
+/// The card's row of one agent's words says what holds those words.
+#[test]
+fn each_agents_queued_row_names_its_own_wait() {
+    let mut b = helper_bed("rows");
+    seat_helper(&mut b, REVIEW, "Review", end_turn());
+    b.d.board.sessions[1].set_state(end_turn());
+    for id in [b.seat, REVIEW] {
+        let q = queued(&b, id, QueuedSeat::Pane(id));
+        b.d.queued.push(q);
+    }
+    for (held, waits) in [(b.seat, REVIEW), (REVIEW, b.seat)] {
+        for q in &mut b.d.queued {
+            q.held = matches!(q.seat, QueuedSeat::Pane(id) if id == held).then_some("held");
+        }
+        for id in [b.seat, REVIEW] {
+            let rec = b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+            rec.set_state(if id == waits { SessionState::Running } else { end_turn() });
+        }
+        let order = |b: &Bed, id| {
+            let q = b.d.queued.iter().find(|q| matches!(q.seat, QueuedSeat::Pane(s) if s == id));
+            q.unwrap().queued_order
+        };
+        let rows = b.d.pending_items();
+        let row = |entry| rows.iter().find(|p| p.entry == entry).unwrap();
+        assert!(row(order(&b, held)).waits_on.is_empty(), "held for a person");
+        assert_eq!(row(order(&b, waits)).waits_on, ["T-2"], "its own turn runs");
+    }
+}
+
+/// A hand keeps awake the agent that raised it.
+#[test]
+fn a_hand_holds_only_its_own_agent_awake() {
+    let mut b = helper_bed("hand-sleep");
+    let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+    let primary = SeatKey::primary(b.worker);
+    b.d.board.sessions[1].set_state(end_turn());
+    b.d.board.column_mut("TODO").unwrap().settings.sleep_after_minutes = 1;
+    let now = now_ms();
+    for rec in &mut b.d.board.sessions {
+        rec.confidence = Confidence::High;
+        rec.state_changed_at = Some(now.saturating_sub(inactivity_minute_ms()));
+        rec.claude_session_id = Some(rec.id);
+        b.d.machines.insert(rec.id, Machine::restore(end_turn(), Confidence::High, now));
+    }
+    let due = |b: &Bed| {
+        [b.seat, REVIEW]
+            .map(|id| b.d.inactive_candidate(b.d.board.session(id).unwrap(), now).is_some())
+    };
+    assert_eq!(due(&b), [true, true]);
+    for (seat, by, left) in [(primary, b.seat, [false, true]), (helper, REVIEW, [true, false])] {
+        let raised = mark(by, "look");
+        let ask = mesimon_core::person_hand::OpenHand {
+            id: "h".into(),
+            by: raised.by.clone(),
+            reason: "look".into(),
+            ..Default::default()
+        };
+        b.d.board.ticket_mut(b.worker).unwrap().set_mark(seat, Some(raised));
+        assert_eq!(due(&b), left, "the crown's mark");
+        b.d.board.ticket_mut(b.worker).unwrap().set_mark(seat, None);
+        b.d.board.ticket_mut(b.worker).unwrap().open_hands = vec![ask];
+        assert_eq!(due(&b), left, "a hand for the person");
+        b.d.board.ticket_mut(b.worker).unwrap().open_hands.clear();
+    }
+}

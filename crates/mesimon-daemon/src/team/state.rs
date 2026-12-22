@@ -329,6 +329,15 @@ pub struct TeamState {
     /// a sibling's is never echoed back.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seat_digests: BTreeMap<String, String>,
+    /// Per ticket's hands object, hex: the digest of the primary agent's mark
+    /// alone, moved with `seat_digests`. A helper's mark or a person's hand
+    /// moved here is no edit of the primary's mark (T-2032).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_raised: BTreeMap<String, String>,
+    /// Per ticket, what each computer of the seat last stated of its helpers'
+    /// marks, this one's own among them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seat_marks: BTreeMap<ulid::Ulid, super::seat_plane::SeatMarks>,
     /// When this computer began holding each ticket it holds, epoch ms:
     /// what its presence says, and a takeover moves to now.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -854,6 +863,8 @@ impl TeamState {
             published_authority: BTreeMap::new(),
             seat_presence: BTreeMap::new(),
             seat_digests: BTreeMap::new(),
+            seat_raised: BTreeMap::new(),
+            seat_marks: BTreeMap::new(),
             seat_held_since: BTreeMap::new(),
             seat_crown_ms: 0,
             seat_crown_digest: String::new(),

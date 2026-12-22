@@ -537,6 +537,7 @@ mod tests {
             if guard == "pending spawn" {
                 d.pending_spawns.push(PendingSpawn {
                     ticket: id,
+                    helper: None,
                     kind: SessionKind::Bash,
                     submit_prompt: false,
                     prompt: None,
