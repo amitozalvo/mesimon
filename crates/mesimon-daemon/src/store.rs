@@ -585,6 +585,15 @@ fn conflict_marker_line(text: &str) -> Option<usize> {
     text.lines().position(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> ")).map(|i| i + 1)
 }
 
+/// Why `text` did not parse: the conflict in it, else the parser's own words.
+/// Asked only of text that failed. A marker inside a string is a person's
+/// words, a hand's (T-1884) or a helper's prompt (T-2039), and a conflict git
+/// left between the lines never parses.
+fn parse_fault(text: &str, parser: String) -> String {
+    conflict_marker_line(text)
+        .map_or(parser, |line| format!("unresolved merge conflict at line {line}"))
+}
+
 /// v3 → v4 (T-117) on a board read at stamp `found`: the template columns
 /// get the rules they had as literals, and no column a destructive opt-in
 /// it never had. Whether the template rules changed the board.
@@ -747,14 +756,12 @@ fn load_columns(
         }
     };
 
-    let fault = if let Some(line) = conflict_marker_line(&text) {
-        Some(format!("unresolved merge conflict at line {line}"))
-    } else {
+    let fault = {
         // Pass 1 keeps the parser's span for the common case (a truncated
         // write, a hand-edit typo); pass 2 keeps the field path for a shape
         // error. One from_str into an untagged enum would erase both.
         match toml::from_str::<toml::Value>(&text) {
-            Err(e) => Some(e.to_string()),
+            Err(e) => parse_fault(&text, e.to_string()),
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
                 match verdict(found as u32, COLUMNS_SCHEMA_HELPERS) {
@@ -774,17 +781,16 @@ fn load_columns(
                                 .then_some(ColumnsMigration::SeedTemplate);
                             return (b, false, false, legacy.or(migration));
                         }
-                        Err(e) => Some(e.to_string()),
+                        Err(e) => e.to_string(),
                     },
                 }
             }
         }
     };
 
-    let detail = fault.unwrap_or_default();
     let moved = quarantine(cols_path);
     let barred = moved.is_none(); // could not move it: never write over it
-    notices.push(quarantine_notice(cols_path, moved.as_deref(), detail));
+    notices.push(quarantine_notice(cols_path, moved.as_deref(), fault));
     (defaults(), barred, true, None)
 }
 
@@ -793,15 +799,9 @@ fn load_columns(
 /// `board.tickets` is never passed to `save_ticket`, so it is self-barring.
 fn load_ticket(tp: &Path, notices: &mut Vec<Notice>) -> Option<Ticket> {
     let text = std::fs::read_to_string(tp).ok()?;
-    // The file is parsed before it is scanned (T-1884): a hand's words may
-    // quote a merge, written inside a multi-line string at column zero, and
-    // a conflict git left in the file never parses.
     let fault = {
         match toml::from_str::<toml::Value>(&text) {
-            Err(e) => match conflict_marker_line(&text) {
-                Some(line) => format!("unresolved merge conflict at line {line}"),
-                None => e.to_string(),
-            },
+            Err(e) => parse_fault(&text, e.to_string()),
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
                 match verdict(found as u32, TICKET_SCHEMA_HELPERS) {
@@ -1176,11 +1176,9 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
         std::io::ErrorKind::NotFound => format!("{name} has no board yet"),
         _ => format!("{name}'s board could not be read: {e}"),
     })?;
-    if let Some(line) = conflict_marker_line(&text) {
-        return Err(format!("{name}'s board has an unresolved merge conflict at line {line}"));
-    }
-    let v = toml::from_str::<toml::Value>(&text)
-        .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
+    let v = toml::from_str::<toml::Value>(&text).map_err(|e| {
+        format!("{name}'s board could not be read: {}", parse_fault(&text, e.message().into()))
+    })?;
     let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
     if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_HELPERS) {
         return Err(format!("{name}'s board was written by a newer mesimon"));
@@ -1350,13 +1348,9 @@ pub(crate) fn check_columns_on_disk(
         "columns.toml could not be read and is being preserved — columns.toml is not valid UTF-8"
             .to_string()
     })?;
-    if let Some(line) = conflict_marker_line(&disk_text) {
-        return Err(format!(
-            "columns.toml could not be read and is being preserved — unresolved merge conflict at line {line}"
-        ));
-    }
     let v = toml::from_str::<toml::Value>(&disk_text).map_err(|e| {
-        format!("columns.toml could not be read and is being preserved — {}", e.message())
+        let fault = parse_fault(&disk_text, e.message().into());
+        format!("columns.toml could not be read and is being preserved — {fault}")
     })?;
     let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
     if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_HELPERS) {
@@ -2772,6 +2766,44 @@ order = "a0"
         assert_eq!(l.notices.len(), 1);
         let d = l.notices[0].detail.clone().unwrap();
         assert!(d.contains("merge conflict"), "{d}");
+        cleanup(&dir, &paths);
+    }
+
+    /// T-2039: a marker inside a helper's prompt is its text, on every road
+    /// that reads the file; one git left beside that prompt is a conflict on
+    /// every one of them, and the file is set aside whole.
+    #[test]
+    fn a_quoted_conflict_marker_is_text_and_gits_own_is_a_conflict() {
+        let (dir, paths) = scratch("quoted-conflict");
+        let cols = dir.join(".mesimon/board/columns.toml");
+        let mut b = Board::with_default_columns();
+        b.tags_seeded = true;
+        b.helpers = vec![mesimon_core::helper::HelperDef {
+            id: "h".into(),
+            name: "merger".into(),
+            text: "Look for\n<<<<<<< HEAD\n=======\n>>>>>>> main\nin the diff.".into(),
+        }];
+        save_columns(&paths, &b).unwrap();
+        let good = std::fs::read_to_string(&cols).unwrap();
+        assert!(conflict_marker_line(&good).is_some(), "at column zero: {good}");
+        assert_eq!(read_structure(&dir).unwrap().helpers, b.helpers);
+        check_columns_on_disk(&paths, &b, &good).unwrap();
+        let l = load(&paths).unwrap();
+        assert!(l.notices.is_empty(), "{:?}", l.notices);
+        assert_eq!(l.board.helpers, b.helpers);
+
+        let bad = format!(
+            "<<<<<<< HEAD\nmcp_tools = true\n=======\nmcp_tools = false\n>>>>>>> main\n{good}"
+        );
+        write(&cols, &bad);
+        let says = "unresolved merge conflict at line 1";
+        assert!(read_structure(&dir).unwrap_err().contains(says));
+        assert!(check_columns_on_disk(&paths, &b, &good).unwrap_err().contains(says));
+        assert_eq!(std::fs::read_to_string(&cols).unwrap(), bad, "a read leaves it");
+        let l = load(&paths).unwrap();
+        assert!(l.notices[0].detail.as_ref().unwrap().contains(says), "{:?}", l.notices);
+        let aside = quarantined(&dir.join(".mesimon/board"), "columns.toml");
+        assert_eq!(aside.len(), 1);
         cleanup(&dir, &paths);
     }
 

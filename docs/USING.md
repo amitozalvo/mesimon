@@ -623,7 +623,8 @@ background, and the turn goes on. On the mod road a draft you are typing in the 
 prompt box is never replaced: the words are then sent `now` instead. A queued prompt appears on
 the ticket page; Ctrl+Y sends it now and Ctrl+U takes it back for editing. Remote Control
 defaults to Queue and offers the same two actions.
-The queue holds one prompt per agent in memory; daemon restarts discard it.
+The queue holds one prompt per agent. A daemon restart drops a follow-up waiting for an agent that is
+already running; words that start or wake an agent are kept.
 Words that begin with `!` are a shell command for Claude Code's prompt box, as when you type
 `!` in its pane: from the ask field or from Remote Control they are typed into the box, which
 runs them in its bash mode and shows the agent the output — the road for a step auto mode
@@ -850,7 +851,8 @@ While the row is off, the crown is refused in words that name it.
 
 **Settings › Crown › Proposes setup** (on by default) lets the crown propose changes to crown
 instructions (the board's and the machine's `CROWN.md`), agent tiers, columns and their settings,
-and [helpers](#helpers): a new one, a new name or prompt, or removing one, its prompt shown whole.
+and [helpers](#helpers): a new one, a new name or prompt, or removing one. A new helper's prompt and
+a changed one are shown whole.
 It can also propose adding a tag by name and group. A proposal opens a hand on the crown's own ticket
 and writes nothing. You approve or reject it whole, with an optional note, at the computer that
 holds it; only approval changes the board, and the crown is told which you chose. A target that

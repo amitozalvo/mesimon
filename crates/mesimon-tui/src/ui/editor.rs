@@ -621,11 +621,11 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
             }
         }
         // What the words are for, and what became of the ones they replace.
-        EditorPurpose::Helper { helper } => {
+        EditorPurpose::Helper { helper, new } => {
             if !framed {
                 ctx_spans.push(Span::styled(format!("{} ∙ ", heading(app, ed)), dim2));
             }
-            ctx_spans.push(match app.helper_moved(helper) {
+            ctx_spans.push(match app.helper_moved(helper, *new) {
                 Some(words) => Span::styled(words, Style::default().fg(ink.base)),
                 None => Span::styled("what it starts on", dim1),
             });
@@ -749,7 +749,7 @@ fn heading_word(app: &App, ed: &Editor) -> &'static str {
             .target_helper(target)
             .map_or("ASK AGENT", |n| mesimon_core::keymap::HelperWords::of(&n).heading()),
         EditorPurpose::CrownDoc { scope, .. } => scope.heading(),
-        EditorPurpose::Helper { helper } if helper.text.is_empty() => "NEW HELPER",
+        EditorPurpose::Helper { new: true, .. } => "NEW HELPER",
         EditorPurpose::Helper { .. } => "HELPER PROMPT",
         EditorPurpose::Note { ticket, note } => {
             let t = app.board.ticket(*ticket);

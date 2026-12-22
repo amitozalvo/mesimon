@@ -2,9 +2,9 @@
 //! helper's page (name, prompt, delete), and the note editor on a prompt.
 //!
 //! Every edit is one command against the entry as this client last read it
-//! (`Board::save_helper`), so an entry changed meanwhile is refused by the
-//! daemon rather than written over. The prompt's room says so while it is
-//! open, as a note's does.
+//! (`Board::save_helper`), and that is the one on screen when the name field or
+//! the prompt's room opened, or when delete was armed: never the newest
+//! snapshot's, which would agree with whatever another client just wrote.
 
 use super::*;
 use mesimon_core::helper::{HelperDef, HELPER_NAME_MAX, HELPER_TEXT_MAX_BYTES};
@@ -53,7 +53,7 @@ impl App {
         c.helpers_enter_word = match &self.mode {
             Mode::Helpers { idx, naming: None } if *idx >= self.board.helpers.len() => "new helper",
             Mode::Helpers { idx, naming: None } if self.helper_opens(*idx) => "edit",
-            Mode::HelperEdit { idx: DELETE, armed: true, .. } => "confirm",
+            Mode::HelperEdit { idx: DELETE, was: Some(_), .. } => "confirm",
             Mode::HelperEdit { idx: DELETE, .. } => "delete",
             Mode::HelperEdit { field: None, .. } => "edit",
             _ => "",
@@ -102,15 +102,15 @@ impl App {
 
     /// The page's rows.
     pub(crate) fn helper_page_rows(&self) -> Vec<(String, String)> {
-        let (Some(h), Mode::HelperEdit { armed, .. }) = (self.edited_helper(), &self.mode) else {
+        let (Some(h), Mode::HelperEdit { was, .. }) = (self.edited_helper(), &self.mode) else {
             return Vec::new();
         };
         let delete =
-            if *armed { "Delete helper ∙ enter again confirms" } else { "Delete helper" };
+            if was.is_some() { "Delete helper ∙ enter again confirms" } else { "Delete helper" };
         vec![
             (
                 format!("Name: {}", scrub_cells(&h.name, false)),
-                "helpers already on a ticket keep the name they started with".into(),
+                "helpers on a ticket keep the name they started with".into(),
             ),
             (
                 format!("Prompt: {}", preview(&h.text)),
@@ -126,14 +126,27 @@ impl App {
     }
 
     /// A page whose helper another client or an applied proposal removed is
-    /// closed onto the list, and the list's cursor stays on a row.
+    /// closed onto the list, and the list's cursor stays on a row. One changed
+    /// under an armed delete is no longer armed; one changed under its name
+    /// field is said, and the daemon refuses what is in the field.
     pub(super) fn settle_helper_page(&mut self) {
         let last = self.board.helpers.len();
-        let gone = self.edited_helper().is_none();
+        let now = self.edited_helper().cloned();
+        let gone = now.is_none();
         match &mut self.mode {
             Mode::HelperEdit { .. } if gone => {
                 self.mode = Mode::Helpers { idx: last, naming: None };
                 self.status = "that helper was deleted".into();
+            }
+            Mode::HelperEdit { field, was, .. } if was.is_some() && *was != now => {
+                let next = match field {
+                    Some(_) => "esc, then rename it again",
+                    None => {
+                        *was = None;
+                        "read it again before deleting"
+                    }
+                };
+                self.status = format!("changed elsewhere ∙ nothing was saved ∙ {next}");
             }
             // The name being typed is the last row's.
             Mode::Helpers { idx, naming } => {
@@ -147,9 +160,9 @@ impl App {
         let rows = self.board.helpers.len() + 1;
         match &mut self.mode {
             Mode::Helpers { idx, .. } => *idx = step(*idx, rows, down),
-            Mode::HelperEdit { idx, armed, .. } => {
+            Mode::HelperEdit { idx, was, .. } => {
                 *idx = step(*idx, DELETE + 1, down);
-                *armed = false;
+                *was = None;
             }
             _ => {}
         }
@@ -173,26 +186,29 @@ impl App {
             }
             Mode::Helpers { idx, naming: None } if self.helper_opens(idx) => {
                 let id = self.board.helpers[idx].id.clone();
-                self.mode = Mode::HelperEdit { id, idx: NAME, field: None, armed: false };
+                self.mode = Mode::HelperEdit { id, idx: NAME, field: None, was: None };
             }
-            Mode::HelperEdit { id, idx, field: None, armed } => {
+            Mode::HelperEdit { id, idx, field: None, was } => {
                 let Some(h) = self.edited_helper().cloned() else { return Ok(()) };
                 match idx {
                     NAME => {
-                        let field = Some(EditBuffer::from_text(h.name, NAME_BYTES));
-                        self.mode = Mode::HelperEdit { id, idx, field, armed: false };
+                        let shown = scrub_cells(&h.name, false);
+                        let field = Some(EditBuffer::from_text(shown, NAME_BYTES));
+                        self.mode = Mode::HelperEdit { id, idx, field, was: Some(h) };
                     }
-                    PROMPT => self.open_helper_prompt(h),
-                    _ if !armed => {
-                        self.mode = Mode::HelperEdit { id, idx, field: None, armed: true };
-                    }
+                    PROMPT => self.open_helper_prompt(h, false),
                     _ => {
+                        let Some(was) = was else {
+                            self.mode = Mode::HelperEdit { id, idx, field: None, was: Some(h) };
+                            return Ok(());
+                        };
                         let at = self.helper_index(&id);
-                        let name = scrub_cells(&h.name, false);
-                        match self.req(Command::DeleteHelper { helper: h }) {
+                        let name = scrub_cells(&was.name, false);
+                        match self.req(Command::DeleteHelper { helper: was }) {
                             Response::Err { message } => {
                                 self.status = message;
-                                self.mode = Mode::HelperEdit { id, idx, field: None, armed: false };
+                                self.mode = Mode::HelperEdit { id, idx, field: None, was: None };
+                                self.refresh()?;
                             }
                             _ => {
                                 self.mode = Mode::Helpers { idx: at, naming: None };
@@ -231,19 +247,19 @@ impl App {
     }
 
     fn close_helper_field(&mut self) {
-        if let Mode::Helpers { naming: field, .. } | Mode::HelperEdit { field, .. } = &mut self.mode
-        {
-            *field = None;
+        match &mut self.mode {
+            Mode::Helpers { naming, .. } => *naming = None,
+            Mode::HelperEdit { field, was, .. } => (*field, *was) = (None, None),
+            _ => {}
         }
     }
 
     /// A refused name leaves the field open, with why.
     fn commit_helper_name(&mut self, typed: &str) -> Result<()> {
-        let was = self.edited_helper().cloned();
-        if was.is_none() && typed.trim().is_empty() {
-            self.close_helper_field();
-            return Ok(());
-        }
+        let was = match &self.mode {
+            Mode::HelperEdit { was, .. } => was.clone(),
+            _ => None,
+        };
         let id = was.as_ref().map_or_else(|| ulid::Ulid::new().to_string(), |h| h.id.clone());
         let name = match HelperDef::checked_name(&id, typed, &self.board.helpers) {
             Ok(name) => name,
@@ -254,7 +270,7 @@ impl App {
         };
         let Some(was) = was else {
             // Nothing is on the board until its prompt is written.
-            self.open_helper_prompt(HelperDef { id, name, text: String::new() });
+            self.open_helper_prompt(HelperDef { id, name, text: String::new() }, true);
             return Ok(());
         };
         if name != was.name {
@@ -263,8 +279,9 @@ impl App {
                 self.req(Command::SaveHelper { was: Some(was), helper })
             {
                 self.status = message;
-                return Ok(());
+                return self.refresh();
             }
+            self.close_helper_field();
             self.refresh()?;
             self.status = format!("renamed {name}");
         }
@@ -272,8 +289,8 @@ impl App {
         Ok(())
     }
 
-    /// The note editor on a helper's prompt: a new helper's is empty.
-    fn open_helper_prompt(&mut self, helper: HelperDef) {
+    /// The note editor on a helper's prompt: a `new` helper's is empty.
+    fn open_helper_prompt(&mut self, helper: HelperDef, new: bool) {
         if helper.text.len() > HELPER_TEXT_MAX_BYTES {
             self.status = format!(
                 "this prompt is {} bytes ∙ the limit is {HELPER_TEXT_MAX_BYTES} ∙ shorten it in \
@@ -286,37 +303,52 @@ impl App {
         let title = EditBuffer::from_text(name, usize::MAX);
         let body = TextArea::from_text(&helper.text, HELPER_TEXT_MAX_BYTES);
         self.status.clear();
-        self.mode =
-            Mode::Editor(Editor::new(EditorPurpose::Helper { helper }, title, body, Field::Body));
+        let purpose = EditorPurpose::Helper { helper, new };
+        self.mode = Mode::Editor(Editor::new(purpose, title, body, Field::Body));
     }
 
-    /// What became of the prompt in the room since it was opened.
-    pub(crate) fn helper_moved(&self, opened: &HelperDef) -> Option<&'static str> {
-        match self.board.helpers.iter().find(|h| h.id == opened.id) {
-            Some(now) if now.text != opened.text => Some("changed elsewhere ∙ saving overwrites"),
-            None if !opened.text.is_empty() => Some("deleted elsewhere ∙ saving brings it back"),
-            _ => None,
-        }
+    /// What became of the room's helper since `held`, the entry its save is
+    /// held to: none, where it is `new`.
+    pub(crate) fn helper_moved(&self, held: &HelperDef, new: bool) -> Option<&'static str> {
+        let now = self.board.helpers.iter().find(|h| h.id == held.id);
+        (now != (!new).then_some(held)).then(|| match now {
+            Some(_) => "changed elsewhere since you opened it",
+            None => "deleted elsewhere since you opened it",
+        })
     }
 
-    /// Save the room's prompt under the name the helper has now. True when it
-    /// saved; a refusal is said, and the words stay in the room.
+    /// Save the room's prompt over the entry it was opened on. True when it
+    /// saved; a refusal is said, and the words stay in the room. Refused
+    /// because the helper moved, the room is held to it as it is now, so a
+    /// second `^s`, that said, is the person's choice and the words are not
+    /// stranded.
     pub(super) fn write_helper_prompt(&mut self, ed: &mut Editor) -> Result<bool> {
-        let EditorPurpose::Helper { helper } = &ed.purpose else { return Ok(false) };
-        let was = self.board.helpers.iter().find(|h| h.id == helper.id).cloned();
-        let name = was.as_ref().unwrap_or(helper).name.clone();
-        let next = HelperDef { id: helper.id.clone(), name, text: ed.body.as_str().to_string() };
+        let EditorPurpose::Helper { helper, new } = &ed.purpose else { return Ok(false) };
+        let (helper, new) = (helper.clone(), *new);
+        let was = (!new).then(|| helper.clone());
+        let next = HelperDef { text: ed.body.as_str().to_string(), ..helper.clone() };
         let said = scrub_cells(&next.name, false);
         if let Response::Err { message } =
             self.req(Command::SaveHelper { was, helper: next.clone() })
         {
             self.status = message;
+            self.refresh()?;
+            if self.helper_moved(&helper, new).is_some() {
+                let now = self.board.helpers.iter().find(|h| h.id == helper.id).cloned();
+                let new = now.is_none();
+                self.status = match new {
+                    true => "deleted elsewhere ∙ nothing was saved ∙ ^s again brings it back",
+                    false => "changed elsewhere ∙ nothing was saved ∙ ^s again saves over it",
+                }
+                .into();
+                ed.purpose = EditorPurpose::Helper { helper: now.unwrap_or(helper), new };
+            }
             return Ok(false);
         }
         self.refresh()?;
         // As the board keeps it, or the room would read it as another's edit.
         let kept = self.board.helpers.iter().find(|h| h.id == next.id).cloned().unwrap_or(next);
-        ed.purpose = EditorPurpose::Helper { helper: kept };
+        ed.purpose = EditorPurpose::Helper { helper: kept, new: false };
         ed.saved();
         self.status = format!("{said} saved");
         Ok(true)
@@ -328,7 +360,7 @@ impl App {
         self.mode = if new || !self.board.helpers.iter().any(|h| h.id == id) {
             Mode::Helpers { idx: self.helper_index(id), naming: None }
         } else {
-            Mode::HelperEdit { id: id.to_string(), idx: PROMPT, field: None, armed: false }
+            Mode::HelperEdit { id: id.to_string(), idx: PROMPT, field: None, was: None }
         };
     }
 }

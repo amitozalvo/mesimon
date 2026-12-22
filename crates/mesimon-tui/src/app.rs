@@ -744,12 +744,13 @@ pub enum Mode {
         naming: Option<EditBuffer>,
     },
     /// One helper's page (T-2039), by id: name (`field` while it is typed),
-    /// prompt and the delete row, `armed` by its first press.
+    /// prompt and the delete row. `was` is the entry as it stood when the
+    /// field opened or, with no field, when delete's first press armed it.
     HelperEdit {
         id: String,
         idx: usize,
         field: Option<EditBuffer>,
-        armed: bool,
+        was: Option<mesimon_core::helper::HelperDef>,
     },
     /// The boards list (T-733), one level under Settings → Crown: the boards
     /// this one reaches, the boards open on this machine, and a folder row.
@@ -1695,9 +1696,10 @@ pub enum EditorPurpose {
         scope: mesimon_core::command::CrownScope,
         from_playbook: Option<bool>,
     },
-    /// A helper's prompt (T-2039), as the board had it when the room opened;
-    /// one with no text is not on the board yet. The title is its name.
-    Helper { helper: mesimon_core::helper::HelperDef },
+    /// A helper's prompt (T-2039): the entry a save is held to, as the board
+    /// had it when the room opened, or, where `new`, the name of one that is
+    /// not on the board. The title is its name.
+    Helper { helper: mesimon_core::helper::HelperDef, new: bool },
     /// The ask field's prompt in the bigger room (T-380): the one-line
     /// field's target and delivery ride along, the body IS the prompt, and
     /// nothing is saved — `^s` sends it through the field's own road. The
@@ -19546,7 +19548,7 @@ impl App {
                 | EditorPurpose::Hand { .. } => {}
             }
         }
-        if let EditorPurpose::Helper { helper } = &ed.purpose {
+        if let EditorPurpose::Helper { helper, .. } = &ed.purpose {
             if ed.dirty() {
                 self.status.clear();
             }
@@ -20046,10 +20048,9 @@ impl App {
                 self.mode = Mode::Normal;
                 Ok(())
             }
-            EditorPurpose::Helper { helper } => {
+            EditorPurpose::Helper { helper, new } => {
                 // A clean room closes, but a new helper's is never clean:
                 // blank, the board says what it lacks.
-                let new = helper.text.is_empty();
                 if (ed.dirty() || new) && !self.write_helper_prompt(&mut ed)? {
                     self.mode = Mode::Editor(ed);
                 } else {

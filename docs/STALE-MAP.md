@@ -69369,3 +69369,21 @@ Tests: `core/helper.rs`, `server/helper_tests/settings.rs`,
 `ui/tests/helper_defs.rs` (80×24 and 120×30), `ui/tests/helpers.rs`,
 `tools/helper_e2e.rs`. No agent-facing text changed, so no rig case. Full workspace
 suite is owed after merge.
+
+**After the cold review and the live walk (2026-12-22).** Each code fix has its test.
+- The entry sent as `was` is the one that was on screen when delete was armed or the
+  name field or the prompt's room opened. It was read off the newest snapshot at the
+  key, which agreed with whatever another client had just written, so the daemon's
+  check passed and the edit was lost. A change under an armed delete disarms it, one
+  under the name field is said and refused, and the prompt's first `^s` is refused.
+  A second `^s`, which the refusal names, saves over it: refused for good, a long
+  prompt would be stranded in the room.
+- A prompt quoting `<<<<<<< HEAD` set `columns.toml` aside at the next start. The file
+  is parsed before it is scanned for markers, as a ticket's is (T-1884), at the load,
+  an import's read and a proposal's preflight (`store::parse_fault`). *Refuted:*
+  escaping the marker on save: a hand edit or an older build writes it plain. Not
+  seen: a conflict git leaves wholly inside one prompt's string, which is valid TOML.
+- A hand-edited name is scrubbed in its field too; a blank new name is refused in
+  words; the page's line on names fits at 80×24.
+- PROMISES and USING say which proposals show a prompt whole, and which queued words a
+  restart keeps.

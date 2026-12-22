@@ -113,6 +113,33 @@ fn an_edit_that_cannot_be_written_is_taken_back() {
     assert_eq!(b.d.board.helpers, before);
 }
 
+/// A prompt that quotes a merge is the person's words, on the first save and
+/// after a restart; the import and the proposals' preflight read it too.
+#[test]
+fn a_prompt_that_quotes_a_conflict_outlives_a_restart() {
+    let mut b = helper_bed("settings-conflict");
+    // A load writes the first tags into a file that never had them.
+    b.d.board.tags_seeded = true;
+    for (n, text) in [
+        "Check for lines like\n<<<<<<< HEAD\nin the diff.",
+        "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main",
+        "Quotes too: \"\"\" and ''' \\\n>>>>>>> main\n\"\"\"",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let new = def(&format!("0{n}"), &format!("merge {n}"), text);
+        assert!(matches!(save(&mut b, None, new.clone()), Response::Ok));
+        let loaded = crate::store::load(&b.d.paths).unwrap();
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(loaded.board.helpers, b.d.board.helpers);
+        assert_eq!(loaded.board.helpers.last(), Some(&new));
+    }
+    let written = std::fs::read_to_string(b.d.paths.board_dir.join("board/columns.toml")).unwrap();
+    assert!(written.lines().any(|l| l == "<<<<<<< HEAD"), "at column zero: {written}");
+    crate::store::check_columns_on_disk(&b.d.paths, &b.d.board, &written).unwrap();
+}
+
 /// D1: a deleted definition starts nobody new; the helper that is on the
 /// ticket keeps its name, its session and its words.
 #[test]

@@ -71,12 +71,18 @@ fn golden_settings_helpers() {
         has(&rows, "+ new helper");
         shot(&app, "helpers_list");
         press(&mut app, KeyCode::Enter);
-        press(&mut app, KeyCode::Down);
         let rows = render(&app, w, h);
         has(&rows, "HELPER ∙ REVIEWER");
         has(&rows, "enter edit ∙ esc back");
+        has(&rows, "helpers on a ticket keep the name they started with ");
         shot(&app, "helper_page");
-        press(&mut app, KeyCode::Down);
+        // No row's line is cut.
+        for _ in 0..3 {
+            let rows = render(&app, w, h);
+            let top = rows.iter().position(|r| r.contains("HELPER ∙")).unwrap();
+            assert!(!rows[top..top + 7].iter().any(|r| r.contains('~')), "{rows:#?}");
+            press(&mut app, KeyCode::Down);
+        }
         press(&mut app, KeyCode::Enter);
         has(&render(&app, w, h), "Delete helper ∙ enter again confirms");
         press(&mut app, KeyCode::Up);
@@ -113,6 +119,8 @@ fn a_new_helper_is_saved_once_it_has_a_name_and_a_prompt() {
     press(&mut app, KeyCode::Down);
     press(&mut app, KeyCode::Enter);
     for (typed, why) in [
+        ("", "a helper needs a name"),
+        ("   ", "a helper needs a name"),
         ("REVIEWER", "there is already a helper called REVIEWER"),
         ("seventeen letters", "at most 16 characters"),
     ] {
@@ -120,7 +128,11 @@ fn a_new_helper_is_saved_once_it_has_a_name_and_a_prompt() {
         assert!(matches!(app.mode, Mode::Helpers { naming: Some(_), .. }), "{:?}", app.mode);
         assert!(app.status.contains(why), "{}", app.status);
         has(&render(&app, 80, 24), why);
+        has(&render(&app, 120, 30), why);
     }
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.mode, Mode::Helpers { idx: 2, naming: None }, "esc cancels");
+    press(&mut app, KeyCode::Enter);
     retype(&mut app, "tests");
     let Mode::Editor(ed) = &app.mode else { panic!("the room: {:?}", app.mode) };
     assert!(matches!(ed.purpose, EditorPurpose::Helper { .. }));
@@ -197,37 +209,136 @@ fn a_delete_takes_two_presses_and_any_move_disarms_it() {
     assert!(app.status.contains("reviewer deleted"), "{}", app.status);
 }
 
-/// What another client or an approved proposal did meanwhile: the room says
-/// so and saving is the person's choice; a page of one that is gone closes.
+/// Another client's edit, landed on this one's board.
+fn elsewhere(app: &mut App, command: Command) {
+    assert!(matches!(app.req(command), Response::Ok));
+    app.refresh().unwrap();
+}
+
+fn save(was: HelperDef, helper: HelperDef) -> Command {
+    Command::SaveHelper { was: Some(was), helper }
+}
+
+/// What another client or an approved proposal did meanwhile is never written
+/// over unsaid: the first `^s` is refused and keeps the words, and the second
+/// is the person's choice.
 #[test]
-fn an_edit_from_elsewhere_is_said_in_the_room_and_closes_a_gone_page() {
-    let send = |app: &mut App, command| {
-        assert!(matches!(app.req(command), Response::Ok));
-        app.refresh().unwrap();
-    };
+fn a_prompt_changed_or_deleted_elsewhere_is_refused_once_then_the_persons_choice() {
     let room = |theirs: Command| {
         let (mut app, _) = app_with(two());
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Down);
         press(&mut app, KeyCode::Enter);
         type_in(&mut app, "Mine. ");
-        send(&mut app, theirs);
+        elsewhere(&mut app, theirs);
         app
     };
-    let theirs = def("h-review", "critic", "Theirs.");
-    let mut app = room(Command::SaveHelper { was: Some(two().remove(0)), helper: theirs });
-    has(&render(&app, 120, 30), "changed elsewhere ∙ saving overwrites");
-    ctrl(&mut app, 's');
-    assert_eq!(app.board.helpers[0], def("h-review", "critic", &format!("Mine. {PROMPT}")));
+    let mine = format!("Mine. {PROMPT}");
+    // A new prompt, and a new name alone.
+    for theirs in [def("h-review", "critic", "Theirs."), def("h-review", "critic", PROMPT)] {
+        let mut app = room(save(two().remove(0), theirs.clone()));
+        has(&render(&app, 120, 30), "changed elsewhere since you opened it");
+        ctrl(&mut app, 's');
+        assert_eq!(app.board.helpers[0], theirs, "nothing was written over");
+        has(&render(&app, 80, 24), "nothing was saved ∙ ^s again saves over it");
+        let Mode::Editor(ed) = &app.mode else { panic!("the room stays: {:?}", app.mode) };
+        assert_eq!(ed.body.as_str(), mine);
+        ctrl(&mut app, 's');
+        assert_eq!(app.board.helpers[0], def("h-review", "critic", &mine));
+    }
     let mut app = room(Command::DeleteHelper { helper: two().remove(0) });
-    has(&render(&app, 120, 30), "deleted elsewhere ∙ saving brings it back");
+    has(&render(&app, 120, 30), "deleted elsewhere since you opened it");
     ctrl(&mut app, 's');
-    assert_eq!(app.board.helpers[1], def("h-review", "reviewer", &format!("Mine. {PROMPT}")));
-    let (mut app, _) = app_with(two());
+    assert_eq!(app.board.helpers, two()[1..], "not brought back unasked");
+    has(&render(&app, 80, 24), "nothing was saved ∙ ^s again brings it back");
+    ctrl(&mut app, 's');
+    assert_eq!(app.board.helpers[1], def("h-review", "reviewer", &mine));
+}
+
+/// A delete is of the helper the person saw when they armed it: one edited
+/// since, a far paragraph of its prompt alone, is no longer armed.
+#[test]
+fn an_armed_delete_never_takes_a_helper_changed_since() {
+    let revised = def("h-review", "reviewer", &format!("{PROMPT}\n\nAnd the tests."));
+    let armed = || {
+        let (mut app, sent) = app_with(two());
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        (app, sent)
+    };
+    let (mut app, _) = armed();
+    elsewhere(&mut app, save(two().remove(0), revised.clone()));
+    for (w, h) in [(80, 24), (120, 30)] {
+        let rows = render(&app, w, h);
+        has(&rows, "changed elsewhere ∙ nothing was saved ∙ read it again before deleting");
+        assert!(!rows.iter().any(|r| r.contains("enter again confirms")), "{rows:#?}");
+    }
     press(&mut app, KeyCode::Enter);
-    send(&mut app, Command::DeleteHelper { helper: two().remove(0) });
+    assert_eq!(app.board.helpers[0], revised, "the press armed it again");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.board.helpers, two()[1..]);
+
+    // Not seen here yet: the daemon is sent the entry that was on screen.
+    let (mut app, sent) = armed();
+    assert!(matches!(app.req(save(two().remove(0), revised.clone())), Response::Ok));
+    press(&mut app, KeyCode::Enter);
+    let last = sent.borrow().iter().rfind(|c| c.contains("DeleteHelper")).cloned().unwrap();
+    assert!(!last.contains("And the tests"), "{last}");
+    assert!(app.status.contains("changed meanwhile"), "{}", app.status);
+    assert_eq!(app.board.helpers[0], revised);
+    assert!(matches!(app.mode, Mode::HelperEdit { was: None, .. }), "{:?}", app.mode);
+
+    let (mut app, _) = armed();
+    elsewhere(&mut app, Command::DeleteHelper { helper: two().remove(0) });
     assert!(matches!(app.mode, Mode::Helpers { naming: None, .. }), "{:?}", app.mode);
     assert!(app.status.contains("deleted"), "{}", app.status);
+}
+
+/// A rename is of the entry its field opened on: another client's name or
+/// prompt stays, and the field says so and takes nothing until it is reopened.
+#[test]
+fn a_rename_never_writes_over_one_from_elsewhere() {
+    for theirs in [def("h-review", "critic", PROMPT), def("h-review", "reviewer", "Theirs.")] {
+        let (mut app, sent) = app_with(two());
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        elsewhere(&mut app, save(two().remove(0), theirs.clone()));
+        has(&render(&app, 80, 24), "changed elsewhere ∙ nothing was saved ∙ esc, then rename");
+        retype(&mut app, "checker");
+        retype(&mut app, "checker");
+        assert_eq!(app.board.helpers[0], theirs);
+        has(&render(&app, 80, 24), "changed elsewhere ∙ nothing was saved ∙ esc, then rename");
+        let log =
+            sent.borrow().iter().filter(|c| c.contains("checker")).cloned().collect::<Vec<_>>();
+        assert_eq!(log.len(), 2);
+        assert!(
+            log.iter().all(|c| c.contains("\"reviewer\"") && !c.contains("Theirs.")),
+            "{log:?}"
+        );
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Enter);
+        retype(&mut app, "checker");
+        assert_eq!(app.board.helpers[0], HelperDef { name: "checker".into(), ..theirs });
+    }
+}
+
+/// A name edited into the file by hand is scrubbed in its field as it is on
+/// the page, and the save is held to the entry as the file has it.
+#[test]
+fn a_raw_name_is_scrubbed_in_its_field_and_renames() {
+    let raw = def("h-review", "raw\u{2501}name", "Look.");
+    let (mut app, _) = app_with(vec![raw.clone()]);
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    let Mode::HelperEdit { field: Some(field), was, .. } = &app.mode else { panic!() };
+    assert_eq!((field.as_str(), was.as_ref()), ("rawname", Some(&raw)));
+    let rows = render(&app, 80, 24);
+    has(&rows, "Name: rawname");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.board.helpers, [def("h-review", "rawname", "Look.")], "{}", app.status);
 }
 
 /// An entry the board never uses is listed with why, scrubbed, and one with

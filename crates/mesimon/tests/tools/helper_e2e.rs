@@ -52,6 +52,26 @@ fn hears(h: &Harness, words: &str) {
     wait_until(Duration::from_secs(30), words, || h.got().contains(words));
 }
 
+/// A prompt may quote a merge (T-2039): the daemon started after reads the
+/// file as the board it was, and sets nothing aside.
+#[test]
+fn a_prompt_that_quotes_a_conflict_is_there_after_a_restart() {
+    let Some(h) = Harness::boot("helper-conflict", Some(STUB)) else { return };
+    let merger = HelperDef {
+        text: "Look for\n<<<<<<< HEAD\n=======\n>>>>>>> main\nin the diff.".into(),
+        ..review()
+    };
+    let mut c = h.client("define");
+    let save = Command::SaveHelper { was: None, helper: merger.clone() };
+    assert!(matches!(c.request(save), Response::Ok));
+    drop(c);
+    h.restart_after(|| ());
+    assert_eq!(h.client("defined").board().helpers, [merger]);
+    let kept = std::fs::read_dir(h.paths.board_dir.join("board")).unwrap();
+    let names: Vec<_> = kept.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    assert!(!names.iter().any(|n| n.contains("quarantine")), "{names:?}");
+}
+
 #[test]
 fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
     let Some(h) = Harness::boot("helper", Some(STUB)) else { return };

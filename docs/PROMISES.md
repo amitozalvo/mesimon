@@ -74,9 +74,10 @@ crown park your agent once it is
 eligible to sleep.
 
 The crown defines no helper by itself. It can propose one, a change to one or removing one: the
-proposal opens a hand on the crown's ticket that shows the helper's prompt whole, and you approve
-or reject the proposal whole. From an approval on, that prompt is what the helper starts on, and
-you can edit or delete it in Settings like one you typed.
+proposal opens a hand on the crown's ticket, and you approve or reject it whole. Where it adds a
+helper or changes its prompt, the hand shows that prompt whole; a rename shows both names, and a
+removal the name. A prompt you approved is what the helper starts on, and you can edit or delete it
+in Settings like one you typed.
 
 The crown may start a helper on a ticket, its own included, with words of its own after the
 helper's prompt, and may ask, sample and park a helper it started. A helper you started answers to

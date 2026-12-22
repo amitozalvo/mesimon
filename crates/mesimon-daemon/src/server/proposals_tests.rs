@@ -2837,6 +2837,14 @@ fn helpers_applied_and_undone_are_what_the_disk_and_the_board_have() {
         val(b.d.handle_agent(b.session, start))
     };
 
+    // A prompt that quotes a merge is applied, read by the next daemon, and
+    // no bar to the next proposal.
+    let quoted = "Look for\n<<<<<<< HEAD\nours\n=======\n>>>>>>> main\nin the diff.";
+    let id = b.applied(json!([{ "helper": { "name": "merger", "text": quoted } }]));
+    assert_eq!(as_loaded(&mut b).0.last().unwrap().text, quoted);
+    assert_eq!(b.undo(&id)["resp"], "hand_receipt");
+    assert_eq!(as_loaded(&mut b).0, before);
+
     let id = b.applied(json!([
         { "helper": "docs", "remove": true },
         { "helper": { "name": "tester", "text": "Run it." } },

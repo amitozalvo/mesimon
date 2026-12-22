@@ -14,7 +14,7 @@
                            │   Prompt: Read the diff against main.                          │
                            │   Delete helper                                                │
                            │                                                                │
-                           │     3 lines ∙ whoever starts it adds words after it            │
+                           │     helpers on a ticket keep the name they started with        │
                            ╰──────────────────────────── jk select ∙ enter edit ∙ esc back ─╯
 
 
