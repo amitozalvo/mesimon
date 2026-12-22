@@ -97,11 +97,11 @@ impl Daemon {
     fn set_batch(
         &mut self,
         b: &Batch,
-        from: impl Into<HandStatus>,
-        to: impl Into<HandStatus>,
+        from: HandStatus,
+        to: HandStatus,
         frame: Option<&str>,
     ) -> bool {
-        self.move_batch(b, from.into(), Some(to.into()), frame)
+        self.move_batch(b, from, Some(to), frame)
     }
 
     /// The asker has the batch's words: a question back now waits on its
@@ -194,8 +194,7 @@ impl Daemon {
     }
 
     /// Whether the batch's hands still stand at `status`.
-    fn batch_at(&self, ticket: Ulid, op: Uuid, status: impl Into<HandStatus>) -> bool {
-        let status = status.into();
+    fn batch_at(&self, ticket: Ulid, op: Uuid, status: HandStatus) -> bool {
         self.board.ticket(ticket).is_some_and(|t| {
             t.open_hands.iter().any(|h| {
                 h.status == status && h.responses.last().is_some_and(|r| r.operation == op)
@@ -208,8 +207,7 @@ impl Daemon {
         self.owed.get(&id)?.hand_answer.as_ref().map(|(op, _)| *op)
     }
 
-    fn answer_operations(&self, status: impl Into<HandStatus>) -> Vec<(Ulid, Uuid, u64)> {
-        let status = status.into();
+    fn answer_operations(&self, status: HandStatus) -> Vec<(Ulid, Uuid, u64)> {
         let mut ops = Vec::new();
         for t in &self.board.tickets {
             for h in &t.open_hands {

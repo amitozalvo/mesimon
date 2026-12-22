@@ -21,9 +21,9 @@ pub(super) fn fresh_id() -> String {
     generator.generate().unwrap_or_else(|_| ulid::Ulid::new()).to_string()
 }
 
-/// What every receipt says a hand for the person does.
 /// A phone's Lower of a hand of words on a ticket another computer holds.
 const LOWER_ELSEWHERE: &str = "this ticket is on another computer: lower the hand there";
+/// What every receipt says a hand for the person does.
 pub(super) const STAYS: &str = "This hand stays until the person lowers it or you withdraw it.";
 
 fn refused(r: Refusal, hands: &PersonHands) -> Response {
@@ -150,12 +150,8 @@ impl Daemon {
                 let mut hands = t.person_hands();
                 match change(&mut hands, Change::Replace { asker, id, reason }, now) {
                     Ok(outcome) => {
-                        let status = if matches!(outcome, Outcome::Renewed { .. }) {
-                            "renewed"
-                        } else {
-                            "replaced"
-                        };
-                        if status == "renewed" {
+                        let renewed = matches!(outcome, Outcome::Renewed { .. });
+                        if renewed {
                             if let Some(h) = hands.open_hands.iter_mut().find(|h| h.id == id) {
                                 if let Some(dest) =
                                     person_hand::crown_recipient(&self.board, ticket, h)
@@ -166,8 +162,7 @@ impl Daemon {
                         }
                         let hand = hands.open(id).cloned().unwrap_or_default();
                         let open_count = hands.count_for(asker) as u64;
-                        let changed = t.open_hands != hands.open_hands;
-                        if changed {
+                        if t.open_hands != hands.open_hands {
                             if let Err(message) = self.save_person_hands(ticket, hands) {
                                 return Response::Err { message };
                             }
@@ -176,7 +171,7 @@ impl Daemon {
                         Response::AgentHandReceipt {
                             id: hand.id,
                             reason: hand.reason,
-                            status: status.into(),
+                            status: if renewed { "renewed" } else { "replaced" }.into(),
                             age_secs: person_hand::age_secs(hand.at_ms, now),
                             open_count,
                             stays: STAYS.into(),

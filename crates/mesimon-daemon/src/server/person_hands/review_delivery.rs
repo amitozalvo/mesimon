@@ -85,8 +85,8 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
         assert!(!d.board.sessions[0].pending_submit);
         assert_eq!(d.board.ticket(ticket).unwrap().open_hands[0].status, "delivery_unknown");
         d.drain_hand_answers();
-        assert!(d.answer_operations("queued").is_empty());
-        assert!(d.answer_operations("sending").is_empty());
+        assert!(d.answer_operations(HandStatus::Queued).is_empty());
+        assert!(d.answer_operations(HandStatus::Sending).is_empty());
         assert_eq!(d.board.ticket(ticket).unwrap().open_hands[0].responses.len(), 1);
     }
 }
@@ -698,7 +698,7 @@ fn resend_after_lowering_the_first_answer_reaches_the_resumed_asker() {
         d.hand_workers.get(&sid),
         Some(&HandWorker::Probe(again)),
         "queued survivor was skipped by the drain: {:?}",
-        d.answer_operations("queued")
+        d.answer_operations(HandStatus::Queued)
     );
     d.finish_answer_probe(
         d.batch(ticket, again).unwrap(),
@@ -1330,7 +1330,7 @@ fn unwinding_input_jobs_release_the_seat_and_an_old_completion_cannot_release_it
         panic!("paste")
     };
     assert!(!sent);
-    assert!(d.set_batch(&b, "queued", "sending", None));
+    assert!(d.set_batch(&b, HandStatus::Queued, HandStatus::Sending, None));
     d.answer_attempts.insert(op, Instant::now() - Duration::from_secs(31));
     d.drain_hand_answers();
     assert_eq!(member_stamps(&d, ticket, op)[0].2, "delivery_unknown");
@@ -1837,7 +1837,7 @@ fn earlier_crown_reply_stays_pinned_across_sleep_clear_and_uncrowning() {
             Response::HandReceipt { .. }
         ));
         d.drain_hand_answers();
-        assert!(d.batch_at(t, op, "queued"));
+        assert!(d.batch_at(t, op, HandStatus::Queued));
         let b = d.batch(t, op).unwrap();
         assert!(b.words.ends_with("The person reports:\nSigned"));
         d.board.sessions[0].state = awake;
@@ -1848,10 +1848,10 @@ fn earlier_crown_reply_stays_pinned_across_sleep_clear_and_uncrowning() {
         }
         d.answer_probed(b, Some("%1".into()), Probe::Pane("%1".into()));
         if change == "wake" {
-            assert!(d.batch_at(t, op, "sending"));
+            assert!(d.batch_at(t, op, HandStatus::Sending));
         } else {
             d.drain_hand_answers();
-            assert!(d.batch_at(t, op, "asker_unavailable"));
+            assert!(d.batch_at(t, op, HandStatus::AskerUnavailable));
             assert_eq!(d.batch(t, op).unwrap().dest.conversation, "B");
         }
     }

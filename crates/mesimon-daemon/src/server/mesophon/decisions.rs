@@ -181,7 +181,7 @@ impl Daemon {
         else {
             return Revoked;
         };
-        let by = Principal::Paired { device: origin.device.clone(), grant: origin.grant.clone() };
+        let by = paired_principal(origin);
         // The grant is durable. On startup its serving epoch is established later.
         if self.control.identity.is_none()
             && self
@@ -281,22 +281,19 @@ impl Daemon {
         } else {
             h.status.as_str()
         };
-        let review = if v2 && closed.is_none() && (!setup || proposal_v1) {
-            self.hand_review(ticket, h)
-        } else {
-            None
-        };
+        // Read once: a proposal's facts read its body off the disk, and a
+        // board draws every hand it has. A closed hand offers nothing.
+        let rule = closed.is_none().then(|| self.hand_rule(ticket, h));
+        let rule = rule.as_ref();
+        let review = rule
+            .filter(|_| v2 && (!setup || proposal_v1))
+            .and_then(|rule| hand_replies::review_of(rule, h));
         // Keep a single answer's recovery action. Where Cancel would
         // affect a whole batch, Lower can retire just this hand.
-        let rule = self.hand_rule(ticket, h);
-        let action = if closed.is_some() || self.team_viewer_refusal().is_some() {
-            ""
-        } else if rule.phone_decision() {
-            "answer_decision"
-        } else if rule.phone_lower(v2, proposal_v1) {
-            "lower"
-        } else {
-            ""
+        let action = match rule {
+            Some(rule) if rule.phone_decision() => "answer_decision",
+            Some(rule) if rule.phone_lower(v2, proposal_v1) => "lower",
+            _ => "",
         };
         let closed_by = closed.map(|(by, _)| closed_by_word(by, &h.by).into());
         let response = response.filter(|r| {
@@ -312,21 +309,21 @@ impl Daemon {
                     && !matches!(status, "open" | "withdrawn" | "closed")
             }
         });
-        let (can_undo_proposal, undo_busy, can_dismiss_proposal) =
-            if proposal_v1 && closed.is_none() && setup {
-                self.paired_proposal_flags(ticket, h)
-            } else {
-                (false, false, false)
-            };
+        let change = match rule {
+            Some(rule::Hand::Change(p)) if proposal_v1 => Some(p),
+            _ => None,
+        };
         api::HandSummary {
             has_detail: h.has_detail(),
             review,
             receipt_omitted: false,
-            actions: if closed.is_none() && v2 {
-                self.paired_hand_actions(ticket, h).into_iter().map(str::to_owned).collect()
-            } else {
-                Vec::new()
-            },
+            actions: rule
+                .filter(|_| v2)
+                .map(|rule| rule.phone_replies().reply_words())
+                .unwrap_or_default()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
             row: api::HandRow {
                 id: h.id.clone(),
                 ms: h.at_ms,
@@ -358,9 +355,10 @@ impl Daemon {
             action: action.into(),
             option: response.map(|r| mesimon_core::text::scrub_lines(&r.text)),
             note: response.and_then(|r| r.note.as_deref().map(scrub_text)),
-            can_undo_proposal,
-            undo_busy,
-            can_dismiss_proposal,
+            can_undo_proposal: change.is_some_and(rule::Proposal::phone_undo),
+            // The Undo is shown and off while the Apply's answer is on its way.
+            undo_busy: change.is_some_and(rule::Proposal::undo_blocked),
+            can_dismiss_proposal: change.is_some_and(rule::Proposal::phone_dismiss),
         }
     }
 
@@ -385,7 +383,8 @@ impl Daemon {
         rows
     }
 
-    /// `hand`'s summary on `ticket`, as `control_hand_summaries_with` lists it.
+    /// `hand`'s summary on `ticket`, open or closed, as
+    /// `control_hand_summaries_with` lists it.
     pub(super) fn control_hand_summary(
         &self,
         ticket: Ulid,
@@ -394,8 +393,51 @@ impl Daemon {
         proposal_v1: bool,
     ) -> Option<api::HandSummary> {
         let t = self.board.ticket(ticket)?;
-        self.control_hand_summaries_with(t, v2, proposal_v1).into_iter().find(|s| s.row.id == hand)
+        if let Some(h) = t.open_hands.iter().find(|h| h.id == hand) {
+            return Some(self.hand_summary(ticket, h, None, v2, proposal_v1));
+        }
+        let c = t.closed_hands.iter().find(|c| c.hand.id == hand)?;
+        let closed = Some((c.closed_by.as_str(), c.closed_ms));
+        Some(self.hand_summary(ticket, &c.hand, closed, v2, proposal_v1))
     }
+
+    /// The phone's answer to a write on `hand` that the writer took: its
+    /// receipt beside the hand as it is now. `failed` is said where the
+    /// writer gave no words of its own.
+    pub(super) fn hand_decision_reply(
+        &self,
+        ticket: Ulid,
+        hand: &str,
+        operation: Uuid,
+        response: Response,
+        (v2, proposal_v1): (bool, bool),
+        failed: &str,
+    ) -> Reply {
+        match response {
+            Response::HandReceipt { receipt } => {
+                match self.control_hand_summary(ticket, hand, v2, proposal_v1) {
+                    Some(summary) => Reply::HandDecision {
+                        hand: hand.into(),
+                        operation,
+                        receipt,
+                        summary: Box::new(summary),
+                    },
+                    None => refused("Hand unavailable"),
+                }
+            }
+            Response::Err { message } => refused(message),
+            _ => refused(failed),
+        }
+    }
+
+    /// Who a paired write is recorded as made by. `None` for anyone else,
+    /// and on a computer Remote Control is off on.
+    pub(super) fn paired_origin(&self, by: &Principal) -> Option<PairedHandOrigin> {
+        let Principal::Paired { device, grant } = by else { return None };
+        let host = self.control.stored.as_ref()?.host.to_hex();
+        Some(PairedHandOrigin { host, device: device.clone(), grant: grant.clone() })
+    }
+
     /// `hand_text` (T-1884): a hand's words for the paired phone, read-only,
     /// under the same Ticket Read the hand's summary needs; `Daemon::hand_text`
     /// scrubs them.
@@ -443,27 +485,17 @@ impl Daemon {
         if authorize(by, &Action::Read, &Resource::Ticket { id: t.id }).denied() {
             return Reply::Revoked;
         };
-        let Some(h) = t.open_hands.iter().find(|h| h.id == hand) else {
-            if let Some(closed) = t.closed_hands.iter().find(|c| c.hand.id == hand) {
-                let summary = self.hand_summary(
-                    t.id,
-                    &closed.hand,
-                    Some((&closed.closed_by, closed.closed_ms)),
-                    v2,
-                    proposal_v1,
-                );
-                return Reply::HandState { summary: Box::new(summary) };
-            }
-            return refused("Hand unavailable");
+        let state = || match self.control_hand_summary(t.id, hand, v2, proposal_v1) {
+            Some(summary) => Reply::HandState { summary: Box::new(summary) },
+            None => refused("Hand unavailable"),
         };
-        let actions = self.paired_hand_actions(t.id, h);
-        let eligible =
-            if v2 { !actions.is_empty() } else { self.paired_decision_eligible(t.id, h) };
-        let review = extended.then(|| self.hand_review(t.id, h)).flatten();
+        let Some(h) = t.open_hands.iter().find(|h| h.id == hand) else { return state() };
+        let rule = self.hand_rule(t.id, h);
+        let actions = rule.phone_replies().reply_words();
+        let eligible = if v2 { !actions.is_empty() } else { rule.phone_decision() };
+        let review = extended.then(|| hand_replies::review_of(&rule, h)).flatten();
         if !eligible && review.is_none() {
-            return Reply::HandState {
-                summary: Box::new(self.hand_summary(t.id, h, None, v2, proposal_v1)),
-            };
+            return state();
         }
         let ask = h.ask.as_ref();
         let prior = review.as_ref().and_then(|r| r.previous).and_then(|_| h.responses.last());
@@ -492,6 +524,7 @@ impl Daemon {
                 .map(|w| scrub_text(w)),
         }
     }
+
     pub(super) fn control_answer_hand(
         &mut self,
         by: &Principal,
@@ -504,12 +537,7 @@ impl Daemon {
             Ok(id) => id,
             Err(e) => return refused(&e),
         };
-        let (Principal::Paired { device, grant }, Some(host)) =
-            (by, self.control.stored.as_ref().map(|s| s.host.to_hex()))
-        else {
-            return Reply::Revoked;
-        };
-        let origin = PairedHandOrigin { host, device: device.clone(), grant: grant.clone() };
+        let Some(origin) = self.paired_origin(by) else { return Reply::Revoked };
         if self.paired_hand_authority(id, &origin) != HandAuthority::Allowed {
             return refused("Answer on the board");
         }
@@ -522,17 +550,15 @@ impl Daemon {
             .ticket(id)
             .and_then(|t| t.open_hands.iter().find(|h| h.id == hand))
             .is_some_and(is_change);
-        match self.queue_hand_answers(id, operation, vec![input], Some(origin), v2) {
-            Response::HandReceipt { receipt } => {
-                let Some(summary) = self.control_hand_summary(id, &hand, v2, is_setup) else {
-                    return refused("Hand unavailable");
-                };
-                Reply::HandDecision { hand, operation, receipt, summary: Box::new(summary) }
-            }
-            Response::Err { message } => refused(&message),
-            _ => refused("Could not queue the answer"),
-        }
+        let resp = self.queue_hand_answers(id, operation, vec![input], Some(origin), v2);
+        let failed = "Could not queue the answer";
+        self.hand_decision_reply(id, &hand, operation, resp, (v2, is_setup), failed)
     }
+}
+
+/// Who a paired write's `origin` names.
+pub(in crate::server) fn paired_principal(origin: &PairedHandOrigin) -> Principal {
+    Principal::Paired { device: origin.device.clone(), grant: origin.grant.clone() }
 }
 
 pub(super) fn refused(message: impl Into<String>) -> Reply {

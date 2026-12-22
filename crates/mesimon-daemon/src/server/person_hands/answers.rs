@@ -1,5 +1,6 @@
 //! Typed asks and the person's durable outbox share the ticket's atomic write.
 use super::*;
+use crate::server::mesophon::decisions::paired_principal;
 use crate::server::Msg;
 use mesimon_core::board::SessionKind;
 use mesimon_core::person_hand::rule::{self, Act, Why};
@@ -611,14 +612,13 @@ impl Daemon {
                 return error("ask no longer open");
             };
             let h = &mut hands.open_hands[index];
-            // A hand of words alone takes the person's question back alone
-            // (T-1633), to the conversation that raised it, or Lower.
             // The hand rule's first reason to refuse this reply, each read
             // below where the writer always said its words.
             let why = self.hand_rule(ticket, h).reply_refusal(road, Act::reply(&a.kind));
             let refused = |reason: Why| why == Some(reason);
-            let ordinary = h.ask.is_none();
-            if ordinary {
+            // A hand of words alone takes the person's question back alone
+            // (T-1633), to the conversation that raised it, or Lower.
+            if h.ask.is_none() {
                 if refused(Why::TakesLower) || answers.len() != 1 {
                     return error("ordinary hand takes Lower");
                 }
@@ -629,15 +629,8 @@ impl Daemon {
                     return error("conversation unknown");
                 }
             }
-            let spec = h.ask.clone().unwrap_or(AskSpec {
-                kind: String::new(),
-                why: String::new(),
-                options: Vec::new(),
-                url: None,
-                context_url: None,
-                recommend: None,
-                forge_target: None,
-            });
+            let (asks, options) =
+                h.ask.as_ref().map_or(("", &[][..]), |ask| (ask.kind.as_str(), &ask.options[..]));
             if h.revision != a.revision || refused(Why::Changed) {
                 return error(format!("ask changed; current revision {}", h.revision));
             }
@@ -669,11 +662,11 @@ impl Daemon {
                         }
                     }
                 }
-                "answer" if spec.kind != "decision" || spec.options.contains(&a.text) => {}
+                "answer" if asks != "decision" || options.contains(&a.text) => {}
                 "done" if a.text == "I’ve done it" => {}
                 _ => return error("response does not match the ask"),
             }
-            match (&a.note, a.kind.as_str(), spec.kind.as_str()) {
+            match (&a.note, a.kind.as_str(), asks) {
                 (None, ..) | (Some(_), "answer", "decision") | (Some(_), "done", "step") => {}
                 _ => return error("a note goes only with a chosen option or a step report"),
             }
@@ -718,10 +711,7 @@ impl Daemon {
             .operations
             .push(HandOperation { operation, request, receipt: receipt.clone() });
         if let Some(i) = ack {
-            let by = paired.as_ref().map_or(Principal::Local, |o| Principal::Paired {
-                device: o.device.clone(),
-                grant: o.grant.clone(),
-            });
+            let by = paired.map_or(Principal::Local, paired_principal);
             hands.close(i, by.note_author(), now);
         }
         match save(self, hands) {

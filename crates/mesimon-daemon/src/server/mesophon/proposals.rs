@@ -3,20 +3,11 @@
 use super::decisions::{refused, HandAuthority};
 use super::*;
 use crate::server::proposals::{ELSEWHERE, UNDO_ELSEWHERE, WHOLE};
-use mesimon_core::person_hand::{rule, OpenHand, PairedHandOrigin};
+use mesimon_core::person_hand::PairedHandOrigin;
 use ulid::Ulid;
 use uuid::Uuid;
 
 impl Daemon {
-    pub(super) fn paired_proposal_flags(&self, ticket: Ulid, h: &OpenHand) -> (bool, bool, bool) {
-        // Undo, Undo shown and off while the Apply's answer is on its way,
-        // and Dismiss: the hand rule's to say.
-        match self.hand_rule(ticket, h) {
-            rule::Hand::Change(p) => (p.phone_undo(), p.undo_blocked(), p.phone_dismiss()),
-            rule::Hand::Ask(_) => (false, false, false),
-        }
-    }
-
     fn check_paired_proposal_gate(
         &self,
         by: &Principal,
@@ -25,15 +16,10 @@ impl Daemon {
     ) -> Result<(Ulid, PairedHandOrigin), Box<Reply>> {
         let id =
             self.control_gate(by, ticket, &Action::ApplySetup).map_err(|m| Box::new(refused(m)))?;
-        let (Principal::Paired { device, grant }, Some(host)) =
-            (by, self.control.stored.as_ref().map(|s| s.host.to_hex()))
-        else {
-            return Err(Box::new(Reply::Revoked));
-        };
+        let origin = self.paired_origin(by).ok_or_else(|| Box::new(Reply::Revoked))?;
         if !self.holds_hand_ticket(id) {
             return Err(Box::new(refused(elsewhere_msg)));
         }
-        let origin = PairedHandOrigin { host, device: device.clone(), grant: grant.clone() };
         if self.paired_authority(id, &origin, &Action::ApplySetup) != HandAuthority::Allowed {
             return Err(Box::new(refused("Apply or reject it on the board")));
         }
@@ -47,21 +33,8 @@ impl Daemon {
         operation: Uuid,
         resp: Response,
     ) -> Reply {
-        match resp {
-            Response::HandReceipt { receipt } => {
-                match self.control_hand_summary(ticket, hand, true, true) {
-                    Some(summary) => Reply::HandDecision {
-                        hand: hand.to_string(),
-                        operation,
-                        receipt,
-                        summary: Box::new(summary),
-                    },
-                    None => refused("Hand unavailable"),
-                }
-            }
-            Response::Err { message } => refused(message),
-            _ => refused("Could not save the proposal decision"),
-        }
+        let failed = "Could not save the proposal decision";
+        self.hand_decision_reply(ticket, hand, operation, resp, (true, true), failed)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -99,10 +72,7 @@ impl Daemon {
         if let Err(reply) = self.check_paired_proposal_gate(by, ticket, ELSEWHERE) {
             return *reply;
         }
-        match self.set_proposal_skips() {
-            Response::Err { message } => refused(message),
-            _ => refused(WHOLE),
-        }
+        refused(WHOLE)
     }
 
     #[allow(clippy::too_many_arguments)]

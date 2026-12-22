@@ -542,7 +542,7 @@ pub(super) struct Control {
     /// a browser the relay does not list yet would be refused its pairing.
     welcomes_waiting: Vec<WaitingWelcome>,
     high: HashMap<BoardId, u64>,
-    operations: HashMap<(DeviceId, BoardId), operations::Ledger>,
+    operations: HashMap<operations::Origin, operations::Ledger>,
     mail_command: u64,
     receipts: HashMap<BoardId, indexmap::IndexMap<u64, Reply>>,
     taken_submits: HashMap<BoardId, indexmap::IndexMap<u64, TakenSubmit>>,
@@ -2195,9 +2195,7 @@ impl Daemon {
             return self.control.answer(peer, command.id, operations::conflict());
         };
         if let Some(w) = &write {
-            if let Some(entry) =
-                self.control.operations.get_mut(&(device, grant)).and_then(|l| l.get_mut(&w.id))
-            {
+            if let Some(entry) = self.control.operation_mut((device, grant), &w.id) {
                 if !entry.matches(w) {
                     return self.control.answer(peer, command.id, operations::conflict());
                 }
@@ -2218,9 +2216,7 @@ impl Daemon {
                             .is_some_and(|p| (p.device, p.grant) == (device, grant))
                         {
                             let reply = control
-                                .operations
-                                .get(&(device, grant))
-                                .and_then(|l| l.get(&operation))
+                                .operation((device, grant), &operation)
                                 .map(|e| control.receipt(grant, device, e.command))
                                 .unwrap_or_else(|| Reply::delivery("unknown"));
                             control.answer(&peer, command.id, reply);
@@ -2560,11 +2556,7 @@ impl Daemon {
         let saving = self.session_saves.revision() != before;
         if let Some(write) = write {
             let operation = write.id;
-            self.control
-                .operations
-                .entry((device, grant))
-                .or_default()
-                .insert(operation, operations::Entry::new(write, command.id, saving));
+            self.control.keep_operation((device, grant), write, command.id, saving);
             if saving {
                 // Pin through the exact revision the original command waits
                 // for, even if its connection disappears before completion.
@@ -2573,9 +2565,7 @@ impl Daemon {
                 self.after_session_save(true, move |daemon, _| {
                     if let Some(entry) = daemon
                         .control
-                        .operations
-                        .get_mut(&(device, grant))
-                        .and_then(|l| l.get_mut(&operation))
+                        .operation_mut((device, grant), &operation)
                         .filter(|e| e.command == command.id)
                     {
                         entry.saving = false;
@@ -3988,11 +3978,7 @@ impl Daemon {
                 pending.steps += 1;
                 pending.confirm = Some(Instant::now() + DIALOG_CONFIRM);
                 pending.next = Instant::now() + Duration::from_millis(100);
-                if let Deliverer::Crown { crown, prior, .. } = &mut pending.by {
-                    *prior =
-                        Some(self.turn_asks.get(self.seat_key_of(id, pending.ticket)).copied());
-                    self.mark_turn(self.seat_key_of(id, pending.ticket), TurnAsk::Crown(*crown));
-                }
+                self.crown_takes_turn(id, &mut pending);
                 self.control.dialog_deliveries.insert(id, pending);
                 continue;
             }
@@ -4166,18 +4152,7 @@ impl Daemon {
                             _ => DIALOG_CONFIRM,
                         };
                         pending.confirm = Some(Instant::now() + window);
-                        // The crown's answer is the turn's from here (T-569):
-                        // its end wakes the crown with `answered your ask`,
-                        // as the turn that took a sent ask does (T-469).
-                        if let Deliverer::Crown { crown, prior, .. } = &mut pending.by {
-                            *prior = Some(
-                                self.turn_asks.get(self.seat_key_of(id, pending.ticket)).copied(),
-                            );
-                            self.mark_turn(
-                                self.seat_key_of(id, pending.ticket),
-                                TurnAsk::Crown(*crown),
-                            );
-                        }
+                        self.crown_takes_turn(id, &mut pending);
                     }
                     self.control.dialog_deliveries.insert(id, pending);
                 }
@@ -4292,6 +4267,17 @@ impl Daemon {
         }
     }
 
+    /// The crown's answer is the turn's from here (T-569): its end wakes the
+    /// crown with `answered your ask`, as the turn that took a sent ask does
+    /// (T-469). The mark it takes the place of is kept for an answer that
+    /// does not land (`crown_answer_settled`).
+    fn crown_takes_turn(&mut self, id: uuid::Uuid, pending: &mut DialogDelivery) {
+        let Deliverer::Crown { crown, prior, .. } = &mut pending.by else { return };
+        let seat = self.seat_key_of(id, pending.ticket);
+        *prior = Some(self.turn_asks.get(seat).copied());
+        self.mark_turn(seat, TurnAsk::Crown(*crown));
+    }
+
     pub(super) fn control_codex_answer_result(&mut self, id: uuid::Uuid, answered: bool) {
         let Some(mut pending) = self.control.dialog_deliveries.remove(&id) else { return };
         if pending.by_codex.is_none() {
@@ -4300,10 +4286,7 @@ impl Daemon {
         }
         if answered {
             pending.steps = 1;
-            if let Deliverer::Crown { crown, prior, .. } = &mut pending.by {
-                *prior = Some(self.turn_asks.get(self.seat_key_of(id, pending.ticket)).copied());
-                self.mark_turn(self.seat_key_of(id, pending.ticket), TurnAsk::Crown(*crown));
-            }
+            self.crown_takes_turn(id, &mut pending);
         }
         let reason = (!answered).then(|| "Codex did not confirm this answer".into());
         self.control_settle_seen(
@@ -4928,16 +4911,7 @@ impl Daemon {
         // The mod's answer lost the race to the person's own (T-576): the
         // turn is theirs, so it gets its mark back, as keys a dialog never
         // took do.
-        if status == "unknown" {
-            if let Some(prior) = prior {
-                match prior {
-                    Some(ask) => self.turn_asks.insert(seat, ask),
-                    None => self.turn_asks.remove(seat),
-                };
-            }
-            return;
-        }
-        if status == "input_sent" && standing {
+        if status == "unknown" || status == "input_sent" && standing {
             if let Some(prior) = prior {
                 match prior {
                     Some(ask) => self.turn_asks.insert(seat, ask),
@@ -6600,9 +6574,6 @@ impl Daemon {
         }
     }
 
-    /// This computer's own mesimon as a paired browser's Settings shows it
-    /// (T-1994): the stamp `list_board`'s `daemon` compares (T-941), the
-    /// release the board's check last heard, and a restart under way.
     /// The file at this daemon's path is not the one it runs (T-941's stamp).
     fn host_rebuilt(&self) -> bool {
         let now = self.own_exe.as_deref().and_then(crate::exe_stamp_at);
@@ -6610,6 +6581,9 @@ impl Daemon {
             == mesimon_core::command::BinaryStamp::Differs
     }
 
+    /// This computer's own mesimon as a paired browser's Settings shows it
+    /// (T-1994): the stamp `list_board`'s `daemon` compares (T-941), the
+    /// release the board's check last heard, and a restart under way.
     fn control_host_update(&self) -> api::HostUpdate {
         let rebuilt = self.host_rebuilt();
         // Beside a newer file the offer is not shown: it was weighed against
@@ -6880,7 +6854,7 @@ impl Daemon {
         let pair = (grant.device, grant.id);
         let write = operations::Write::mail(&prompt);
         if let Some(w) = &write {
-            if let Some(entry) = self.control.operations.get(&pair).and_then(|l| l.get(&w.id)) {
+            if let Some(entry) = self.control.operation(pair, &w.id) {
                 let reply = entry.mailed(w, &self.control, grant);
                 self.control_keep_answer(id, &reply);
                 return (reply, false);
@@ -6897,11 +6871,7 @@ impl Daemon {
         let answer =
             self.control_mail_prompt(&by, (grant.id, grant.device, command), target, prompt.text);
         if let Some(write) = write {
-            self.control
-                .operations
-                .entry(pair)
-                .or_default()
-                .insert(write.id, operations::Entry::new(write, command, false));
+            self.control.keep_operation(pair, write, command, false);
             self.control.remember(grant.id, command, answer.clone());
         }
         self.control_keep_answer(id, &answer);
@@ -8087,36 +8057,28 @@ impl Daemon {
     fn deliver_codex_trust(&mut self, id: uuid::Uuid, mut pending: DialogDelivery) {
         use crate::trust_dialog::Step;
         use mesimon_backend_tmux::DialogKey;
+        let settle = |d: &mut Self, pending, outcome: &str, reason: Option<&str>| {
+            d.control_settle_dialog(id, pending, outcome, reason.map(Into::into), "");
+        };
         let Some(walk) = pending.walk.codex_trust.as_ref() else { return };
         let entered = walk.entered;
         let Some(rec) = self.board.pane_target(pending.ticket).filter(|s| {
             s.id == id && s.codex_generation == walk.generation && s.pane_key == walk.pane
         }) else {
-            return self.control_settle_dialog(
-                id,
-                pending,
-                "unknown",
-                Some("session changed".into()),
-                "",
-            );
+            return settle(self, pending, "unknown", Some("session changed"));
         };
         let sid = rec.sid16();
         if !rec.on_trust_dialog() {
-            let outcome = if walk.entered
-                && matches!(rec.state, SessionState::Idle { .. } | SessionState::Running)
-            {
-                "answered"
-            } else {
-                "unknown"
-            };
-            return self.control_settle_dialog(id, pending, outcome, None, "");
+            let ran = matches!(rec.state, SessionState::Idle { .. } | SessionState::Running);
+            let outcome = if entered && ran { "answered" } else { "unknown" };
+            return settle(self, pending, outcome, None);
         }
         if Instant::now() >= pending.deadline || self.person_at_pane(&sid) {
-            let outcome = if walk.entered { "input_sent" } else { "unknown" };
-            return self.control_settle_dialog(id, pending, outcome, None, "");
+            let outcome = if entered { "input_sent" } else { "unknown" };
+            return settle(self, pending, outcome, None);
         }
         if let Ok(screen) = self.backend.capture_input_screen(&sid) {
-            if walk.entered
+            if entered
                 && self.codex_view(id, &screen).is_some_and(|v| {
                     crate::agents::codex::input_ready(&v)
                         || (!walk.hooks
@@ -8126,7 +8088,7 @@ impl Daemon {
                             ))
                 })
             {
-                return self.control_settle_dialog(id, pending, "answered", None, "");
+                return settle(self, pending, "answered", None);
             }
             if self.codex_local_allowed(id, &sid, &screen) {
                 if let Some(step) = pending.codex_trust_key(&screen, Instant::now()) {
@@ -8136,23 +8098,11 @@ impl Daemon {
                         Step::Up => self.backend.dialog_key(&sid, DialogKey::Up),
                     };
                     if sent.is_err() {
-                        return self.control_settle_dialog(
-                            id,
-                            pending,
-                            "unknown",
-                            Some("pane_unreachable".into()),
-                            "",
-                        );
+                        return settle(self, pending, "unknown", Some("pane_unreachable"));
                     }
                     pending.steps += 1;
                 } else if !entered && crate::trust_dialog::codex_menu(&screen).is_none() {
-                    return self.control_settle_dialog(
-                        id,
-                        pending,
-                        "unknown",
-                        Some("shape_unrecognised".into()),
-                        "",
-                    );
+                    return settle(self, pending, "unknown", Some("shape_unrecognised"));
                 }
             }
         }
@@ -10801,15 +10751,16 @@ fn phone_hand_of(t: &Ticket, s: &SessionRecord, hands: &[api::HandRow]) -> Optio
 /// This agent's own hands for the person (phase 1), raise order: the open
 /// ones, and the closures the ticket keeps, each saying who closed it.
 pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
-    let by = mesimon_core::person_hand::author(s.id);
-    let row = |h: &mesimon_core::person_hand::OpenHand| api::HandRow {
+    use mesimon_core::person_hand::{author, is_change, raise_order, HandStatus, OpenHand};
+    let by = author(s.id);
+    let row = |h: &OpenHand| api::HandRow {
         id: h.id.clone(),
         ms: h.at_ms,
         reason: mesimon_core::text::scrub_text(&h.reason),
         closed_by: None,
         closed_ms: None,
         // A crown's setup proposal (T-1573 S4): shown, never lowered here.
-        setup: mesimon_core::person_hand::is_change(h),
+        setup: is_change(h),
         revision: h.revision,
     };
     let open = t
@@ -10817,12 +10768,8 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         .iter()
         .filter(|h| {
             h.by == by
-                && (h.ask.is_none() || mesimon_core::person_hand::is_change(h))
-                && matches!(
-                    h.status,
-                    mesimon_core::person_hand::HandStatus::Unset
-                        | mesimon_core::person_hand::HandStatus::Open
-                )
+                && (h.ask.is_none() || is_change(h))
+                && matches!(h.status, HandStatus::Unset | HandStatus::Open)
         })
         .map(row);
     let closed = t
@@ -10831,8 +10778,8 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
         .filter(|c| {
             c.hand.by == by
                 && (c.hand.ask.is_none()
-                    || c.hand.status == mesimon_core::person_hand::HandStatus::Acknowledged
-                    || mesimon_core::person_hand::is_change(&c.hand))
+                    || c.hand.status == HandStatus::Acknowledged
+                    || is_change(&c.hand))
         })
         .map(|c| api::HandRow {
             closed_by: Some(closed_by_word(&c.closed_by, &by).into()),
@@ -10842,10 +10789,7 @@ pub(super) fn phone_hands(t: &Ticket, s: &SessionRecord) -> Vec<api::HandRow> {
     let mut rows: Vec<_> = open.chain(closed).collect();
     // Raise order (`person_hand::raise_order`), so a closed row keeps its
     // place among the open ones.
-    rows.sort_by(|a, b| {
-        let order = mesimon_core::person_hand::raise_order;
-        order(a.ms, &a.id).cmp(&order(b.ms, &b.id))
-    });
+    rows.sort_by(|a, b| raise_order(a.ms, &a.id).cmp(&raise_order(b.ms, &b.id)));
     rows
 }
 

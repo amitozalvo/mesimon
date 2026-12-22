@@ -108,7 +108,30 @@ impl Entry {
 
 pub(super) type Ledger = IndexMap<Uuid, Entry>;
 
+/// Who a write came from: another device or grant may use the same ID.
+pub(super) type Origin = (DeviceId, BoardId);
+
 impl Control {
+    pub(super) fn operation(&self, from: Origin, id: &Uuid) -> Option<&Entry> {
+        self.operations.get(&from)?.get(id)
+    }
+
+    pub(super) fn operation_mut(&mut self, from: Origin, id: &Uuid) -> Option<&mut Entry> {
+        self.operations.get_mut(&from)?.get_mut(id)
+    }
+
+    /// `write` was made by `command`, whose receipt answers its replays.
+    pub(super) fn keep_operation(
+        &mut self,
+        from: Origin,
+        write: Write,
+        command: u64,
+        saving: bool,
+    ) {
+        let entries = self.operations.entry(from).or_default();
+        entries.insert(write.id, Entry::new(write, command, saving));
+    }
+
     /// Replays and status polls share the original command's current receipt.
     pub(super) fn receipt(&self, grant: BoardId, device: DeviceId, command: u64) -> Reply {
         let original = self

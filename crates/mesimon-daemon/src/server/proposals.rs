@@ -21,6 +21,7 @@ use mesimon_core::person_hand::{
 use mesimon_core::proposal::{self, ColRef, Doc, Input, Op, Plan, Proposal, Verdict, World};
 use mesimon_core::tier::{MachineTiers, TierScope};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeSet;
 use ulid::Ulid;
 use uuid::Uuid;
 
@@ -76,6 +77,15 @@ const PARTIAL: &str = "Part of a setup proposal already applied. While it remain
     puts back what applied. Approve finishes what is left.";
 const UNCROWNED_PARTIAL: &str =
     "This ticket no longer wears the crown. Reject puts back what already applied.";
+
+/// Why Approve is off once the crown left the ticket.
+fn uncrowned(partly_written: bool) -> &'static str {
+    if partly_written {
+        UNCROWNED_PARTIAL
+    } else {
+        "this ticket no longer wears the crown: nothing applied"
+    }
+}
 
 impl Daemon {
     /// A live hand owns the writes recorded in its body. A missing body can
@@ -1033,11 +1043,7 @@ impl Daemon {
             return error(message);
         }
         if !self.board.is_crowned(ticket) {
-            return error(if file.proposal.landed.is_empty() {
-                "this ticket no longer wears the crown: nothing applied"
-            } else {
-                UNCROWNED_PARTIAL
-            });
+            return error(uncrowned(!file.proposal.landed.is_empty()));
         }
         let p = file.proposal.clone();
         if p.digest() != digest {
@@ -1067,14 +1073,16 @@ impl Daemon {
         }
         let Ok(hand_id) = hand.parse() else { return error("not a proposal id") };
         plan.mark_new_tags(&p, hand_id);
-        let applying =
-            |i: usize| matches!(plan.verdicts.get(i), Some(Verdict::Apply | Verdict::AlreadySo));
+        let only = |want: fn(&Verdict) -> bool| -> Vec<usize> {
+            (0..p.changes.len()).filter(|&i| plan.verdicts.get(i).is_some_and(want)).collect()
+        };
+        let standing = only(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo));
         // A change an earlier press already wrote keeps the pre-image read
         // before that press; a column made keeps its settings as made, so
         // Undo leaves it once the person edits it (T-1836).
-        let pre: Vec<PreImage> = (0..p.changes.len())
-            .filter(|&i| applying(i))
-            .map(|i| {
+        let pre: Vec<PreImage> = standing
+            .iter()
+            .map(|&i| {
                 let kept = p.landed.contains(&i).then(|| file.pre.iter().find(|x| x.change == i));
                 match kept.flatten() {
                     Some(old) => old.clone(),
@@ -1088,9 +1096,6 @@ impl Daemon {
             })
             .collect();
         let text = proposal::outcome(&p, &plan);
-        let only = |want: fn(&Verdict) -> bool| -> Vec<usize> {
-            (0..p.changes.len()).filter(|&i| plan.verdicts.get(i).is_some_and(want)).collect()
-        };
         // A prior Apply may have committed the registry before a later write failed.
         // Its retry still owns that addition, while a person's identical tag stays theirs.
         let mut written = only(|v| matches!(v, Verdict::Apply));
@@ -1106,13 +1111,16 @@ impl Daemon {
             }
         }
         written.sort_unstable();
-        let earlier = p.landed.clone();
+        // What an earlier press landed and `more`, in the proposal's order.
+        let with_earlier = |more: Vec<usize>| -> Vec<usize> {
+            p.landed.iter().copied().chain(more).collect::<BTreeSet<_>>().into_iter().collect()
+        };
         file.pre = pre;
         file.outcome = Some(Outcome {
             kind: "applied".into(),
             at_ms: now_ms(),
             revision,
-            applied: only(|v| matches!(v, Verdict::Apply | Verdict::AlreadySo)),
+            applied: standing,
             written: Some(written),
             text: text.clone(),
         });
@@ -1128,11 +1136,7 @@ impl Daemon {
         // nothing is written.
         let mut ahead = file.clone();
         ahead.outcome = None;
-        let mut claimed = earlier.clone();
-        claimed.extend(only(|v| matches!(v, Verdict::Apply)));
-        claimed.sort_unstable();
-        claimed.dedup();
-        ahead.proposal.landed = claimed;
+        ahead.proposal.landed = with_earlier(only(|v| matches!(v, Verdict::Apply)));
         if let Err(e) = files::write(&self.paths, &ahead) {
             return error(format!(
                 "the proposal could not be saved, so nothing was written: {e:#}"
@@ -1143,10 +1147,7 @@ impl Daemon {
             // What landed is the proposal's from now on (T-1836): the next
             // press finds it already so, Undo and Reject put it back. The
             // save ahead claimed the whole press; this narrows it.
-            let mut all = earlier;
-            all.extend(landed);
-            all.sort_unstable();
-            all.dedup();
+            let all = with_earlier(landed);
             file.outcome = None;
             file.pre.retain(|x| all.contains(&x.change));
             file.proposal.landed = all;
@@ -1365,22 +1366,19 @@ impl Daemon {
             )
         };
         let world = self.proposal_world();
-        let renames: Vec<(String, String)> = p
-            .changes
+        let renames: Vec<(String, String)> = applying
             .iter()
-            .enumerate()
-            .filter(|(i, _)| matches!(plan.verdicts.get(*i), Some(Verdict::Apply)))
-            .filter_map(|(_, c)| match &c.op {
+            .filter_map(|&i| match &p.changes[i].op {
                 Op::RenameColumn { col: ColRef::Name(from), to } => {
                     Some((from.clone(), to.clone()))
                 }
                 _ => None,
             })
             .collect();
-        let rows: Vec<String> = (0..p.changes.len())
-            .filter(|&i| matches!(plan.verdicts.get(i), Some(Verdict::Apply)))
-            .filter(|&i| !matches!(p.changes[i].op, Op::CrownDoc { .. }))
-            .map(|i| {
+        let rows: Vec<String> = applying
+            .iter()
+            .filter(|&&i| doc_of(i).is_none())
+            .map(|&i| {
                 let r = proposal::row(p, i, &world);
                 format!("change {}: {} › {}: {} → {}", i + 1, r.section, r.label, r.before, r.after)
             })
@@ -1589,6 +1587,18 @@ fn line_diff(p: &Proposal, i: usize, w: &World<'_>) -> Vec<mesimon_core::mesopho
         .collect()
 }
 
+/// The `CROWN.md` files `p` would still change, in its order.
+fn docs_to_change<'a>(p: &'a Proposal, w: &'a World<'_>) -> impl Iterator<Item = CrownScope> + 'a {
+    p.changes.iter().enumerate().filter_map(move |(i, c)| match c.op {
+        Op::CrownDoc { scope, .. }
+            if !matches!(proposal::status(p, i, w), proposal::Status::AlreadySo) =>
+        {
+            Some(scope)
+        }
+        _ => None,
+    })
+}
+
 impl Daemon {
     /// Whether any live local proposal on `ticket` has a not-already-so
     /// change targeting `scope`'s `CROWN.md` (T-1573 S5, T-1755).
@@ -1600,22 +1610,10 @@ impl Daemon {
             return false;
         };
         let w = self.proposal_world();
-        for h in t.open_hands.iter().filter(|h| live(h)) {
-            let Ok((_, _, file)) = self.open_proposal(ticket, &h.id, None, ProposalAccess::Review)
-            else {
-                continue;
-            };
-            let p = &file.proposal;
-            for i in 0..p.changes.len() {
-                if matches!(proposal::status(p, i, &w), proposal::Status::AlreadySo) {
-                    continue;
-                }
-                if matches!(p.changes[i].op, Op::CrownDoc { scope: s, .. } if s == scope) {
-                    return true;
-                }
-            }
-        }
-        false
+        t.open_hands.iter().filter(|h| live(h)).any(|h| {
+            self.open_proposal(ticket, &h.id, None, ProposalAccess::Review)
+                .is_ok_and(|(_, _, f)| docs_to_change(&f.proposal, &w).any(|s| s == scope))
+        })
     }
 
     /// Read one 48 KiB-bounded page of a `CROWN.md` diff on an open setup
@@ -1716,15 +1714,10 @@ impl Daemon {
         }
 
         let mut proposed_docs: Vec<String> = Vec::new();
-        for i in 0..p.changes.len() {
-            if matches!(proposal::status(p, i, &w), proposal::Status::AlreadySo) {
-                continue;
-            }
-            if let Op::CrownDoc { scope, .. } = p.changes[i].op {
-                let id = scope.control_id().to_string();
-                if !proposed_docs.contains(&id) {
-                    proposed_docs.push(id);
-                }
+        for scope in docs_to_change(p, &w) {
+            let id = scope.control_id().to_string();
+            if !proposed_docs.contains(&id) {
+                proposed_docs.push(id);
             }
         }
 
@@ -1807,11 +1800,7 @@ impl Daemon {
         if read_only_reason.is_none() {
             if facts.reject_only() {
                 // Approve is off and says why; Reject clears the proposal.
-                blocked = Some(if facts.partly_written() {
-                    UNCROWNED_PARTIAL.into()
-                } else {
-                    "this ticket no longer wears the crown: nothing applied".into()
-                });
+                blocked = Some(uncrowned(facts.partly_written()).into());
             } else if let Some(noun) = p.changes.iter().find_map(|c| shared_vocabulary(&c.op)) {
                 read_only_reason = self.team_setup_proposal(noun).err();
             }

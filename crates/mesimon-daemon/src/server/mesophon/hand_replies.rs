@@ -27,46 +27,31 @@ impl Write {
     }
 }
 
+/// What the phone may do about `h`'s answer that did not arrive, as its
+/// `rule` reads it.
+pub(super) fn review_of(rule: &rule::Hand, h: &OpenHand) -> Option<api::HandReview> {
+    let action = rule.recovery()?;
+    let answered = h.responses.last().filter(|_| action != rule::Act::Inspect);
+    Some(api::HandReview { action: action.word().into(), previous: answered.map(|r| r.operation) })
+}
+
 impl Daemon {
     pub(in crate::server) fn hand_review(
         &self,
         ticket: Ulid,
         h: &OpenHand,
     ) -> Option<api::HandReview> {
-        let action = self.hand_rule(ticket, h).recovery()?;
-        let answered = h.responses.last().filter(|_| action != rule::Act::Inspect);
-        Some(api::HandReview {
-            action: action.word().into(),
-            previous: answered.map(|r| r.operation),
-        })
+        review_of(&self.hand_rule(ticket, h), h)
     }
 
     fn hand_write_result(&self, w: &Write, response: Response) -> Reply {
-        match response {
-            Response::HandReceipt { receipt } => {
-                let is_setup = self
-                    .board
-                    .ticket(w.ticket)
-                    .and_then(|t| {
-                        t.open_hands
-                            .iter()
-                            .chain(t.closed_hands.iter().map(|c| &c.hand))
-                            .find(|h| h.id == w.input.id)
-                    })
-                    .is_some_and(is_change);
-                match self.control_hand_summary(w.ticket, &w.input.id, true, is_setup) {
-                    Some(summary) => Reply::HandDecision {
-                        hand: w.input.id.clone(),
-                        operation: w.operation,
-                        receipt,
-                        summary: Box::new(summary),
-                    },
-                    None => refused("Hand unavailable"),
-                }
-            }
-            Response::Err { message } => refused(message),
-            _ => refused("Could not save the hand"),
-        }
+        let id = w.input.id.as_str();
+        let is_setup = self.board.ticket(w.ticket).is_some_and(|t| {
+            let closed = t.closed_hands.iter().map(|c| &c.hand);
+            t.open_hands.iter().chain(closed).find(|h| h.id == id).is_some_and(is_change)
+        });
+        let failed = "Could not save the hand";
+        self.hand_decision_reply(w.ticket, id, w.operation, response, (true, is_setup), failed)
     }
 
     // The write's admission, replay included.
@@ -149,10 +134,7 @@ impl Daemon {
                     crate::server::proposals::cancel_question(&mut hands.open_hands[i]);
                 } else {
                     hands.open_hands[i].details.status = HandStatus::Cancelled;
-                    let by = Principal::Paired {
-                        device: w.origin.device.clone(),
-                        grant: w.origin.grant.clone(),
-                    };
+                    let by = decisions::paired_principal(&w.origin);
                     hands.close(i, by.note_author(), now_ms());
                 }
                 match self.save_person_hands(w.ticket, hands) {
@@ -179,15 +161,11 @@ impl Daemon {
         previous: Option<Uuid>,
         input: AnswerInput,
     ) -> Reply {
-        let Some(host) = self.control.stored.as_ref().map(|s| s.host.to_hex()) else {
-            return Reply::Revoked;
-        };
-        let Principal::Paired { grant, device } = by else { return Reply::Revoked };
+        let Some(origin) = self.paired_origin(by) else { return Reply::Revoked };
         let ticket = match self.control_gate(by, ticket, &Action::AnswerHand) {
             Ok(t) => t,
             Err(e) => return refused(e),
         };
-        let origin = PairedHandOrigin { host, device: device.clone(), grant: grant.clone() };
         let w = Write { ticket, operation, previous, origin, input };
         if let Err(reply) = self.check_hand_write(&w) {
             return *reply;
