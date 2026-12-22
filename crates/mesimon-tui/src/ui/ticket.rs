@@ -6224,9 +6224,6 @@ fn draw_rail(
     // the frame shows marked. With the cursor below it, the list takes at
     // most half the rail, its latest rows, so the sessions stay drawn.
     let mut cursor_line: Option<(usize, Option<String>)> = None;
-    // The cursor's line whatever its row (a session, the terminal, the
-    // offer, a note): the rail scrolls to keep it drawn.
-    let mut cursor_at: Option<usize> = None;
     let mut hands_cut: Option<usize> = None;
     if !hands.is_empty() {
         let open = app.open_hand_ids(ticket_id);
@@ -6450,9 +6447,6 @@ fn draw_rail(
         spans.push(Span::raw(" ".repeat(w.saturating_sub(used))));
         spans.push(Span::styled(age, theme.dim2()));
         let row_style = if selected { theme.ticket_selection() } else { Style::default() };
-        if selected {
-            cursor_at = Some(lines.len());
-        }
         lines.push(Line::from(spans).style(row_style));
 
         // One line per session — the glyph already carries the state. A
@@ -6529,9 +6523,6 @@ fn draw_rail(
     // agent's own offer: Enter starts it on the tier at the right.
     for (i, h) in offers.iter().enumerate() {
         let selected = helpers_at + i == rail_idx;
-        if selected {
-            cursor_at = Some(lines.len());
-        }
         owners.push((lines.len(), lines.len() + 1, helpers_at + i));
         let tier = mesimon_core::text::scrub_cells(&app.offer_tier(ticket_id, h).name, false);
         let label = format!("+ {}", mesimon_core::text::scrub_cells(&h.name, false));
@@ -6600,9 +6591,6 @@ fn draw_rail(
             let selected = notes_start + idx == rail_idx;
             owners.push((lines.len(), lines.len() + 1, notes_start + idx));
             let row_style = if selected { theme.ticket_selection() } else { Style::default() };
-            if selected {
-                cursor_at = Some(lines.len());
-            }
             if let Some(crate::app::CrownRow::Ghost(scope)) = crown_rows.get(idx) {
                 // A missing playbook (T-1557): quiet, never the crown's tint,
                 // which says the file exists. Selected, weight is the cue a
@@ -6698,7 +6686,9 @@ fn draw_rail(
 
     // A hand row the rail has no room left for: the rail scrolls until the
     // row is drawn (the window above keeps it under its heading).
+    // So it does for the cursor's row of any other kind.
     let height = area.height as usize;
+    let cursor_at = owners.iter().find(|(_, _, idx)| *idx == rail_idx).map(|(from, _, _)| *from);
     let skip = match cursor_line.as_ref().map(|(at, _)| *at).or(cursor_at) {
         Some(at) if at >= height => at + 1 - height,
         _ => 0,

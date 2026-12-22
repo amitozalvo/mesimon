@@ -123,6 +123,32 @@ fn card(b: Board) -> (Vec<String>, String) {
     (rows, head)
 }
 
+/// A rail longer than the page scrolls to whichever row the cursor is on:
+/// the terminal's and the agent's own offer as well as a session's (T-2044).
+#[test]
+fn a_long_rail_scrolls_to_the_terminal_and_the_offers() {
+    let mut b = board();
+    b.sessions.retain(|s| s.ticket != ulid_n(T3));
+    for n in 0..30 {
+        seat(&mut b, 100 + n, &format!("Helper {n:02}"), "opus", SessionState::Running);
+    }
+    let (mut app, _) = logged(b);
+    app.terminals = vec![mesimon_core::command::TerminalItem {
+        ticket: Some(ulid_n(T3)),
+        foreground: None,
+        pane_key: Some("1:%9".into()),
+    }];
+    let rows = app.rail_rows(ulid_n(T3)).len();
+    assert_eq!(rows, 34, "30 helpers, the terminal and three offers");
+    for (at, words) in [(29, "Helper 29"), (30, "$ terminal"), (31, "+ agent"), (33, "+ verifier")]
+    {
+        app.screen = Screen::Ticket { ticket: ulid_n(T3), rail_idx: at };
+        let buf = cells(&app, 120, 30);
+        let y = row_at(&lines_of(&buf), words) as u16;
+        assert_eq!(Some(buf[(100, y)].bg), app.theme.ticket_selection().bg, "{words}");
+    }
+}
+
 /// The rows in order: the ticket's agent, its helpers by name and tier, its
 /// shells, then the offers: the agent's own before a helper's, and a helper
 /// only while the ticket has none of its name.
