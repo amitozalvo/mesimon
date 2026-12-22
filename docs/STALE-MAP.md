@@ -68633,7 +68633,11 @@ later slices call.
   (`defer_returned`). *Refuted:* taking it out of the frame as owed, which said
   it twice once the frame's `entered` came. A hand told meanwhile is marked as
   clearing there (`told_aside`), and its mark comes down as the ticket lands if
-  it is still that one.
+  it is still that one. That holds when the crown is taken off or moved
+  meanwhile: the clear goes on in `orphan_raises`, without the old crown's words
+  or wake. *Refuted:* letting go of it there because the helper still stands,
+  which left a mark already told up for good, holding the train. One not told
+  yet stays up, the helper's own.
 - A start that could not read `sessions.json` (`Loaded::sessions_unread`, moved
   aside or not) knows of no helper that is gone. No mark comes down, this
   computer still states to its seat the helpers' marks it stated last, and what
@@ -68657,7 +68661,10 @@ later slices call.
   *Refuted:* comparing that digest later without the helpers' marks, since a
   helper's hand for the person moved it all the same. Hands the older build had
   not synced when it stopped still read as edited here, as they did.
-- Merging by hand and by the train still waits for every agent of the ticket.
+- Merging by hand and by the train still waits for every agent of the ticket,
+  and for words on their way to any of them (`owed_on_ticket`). *Refuted:*
+  asking `owed_on` there, the primary's alone, which read a ticket as idle and
+  merged it between a reply to a helper and the turn it starts.
   `y` copies no helper. Attaching a helper's conversation from the drawer is
   refused: it would make it the ticket's own agent.
 

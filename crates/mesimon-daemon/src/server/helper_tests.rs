@@ -1511,14 +1511,27 @@ fn a_wake_in_its_frame_outlives_its_ticket_off_the_board() {
     }
 }
 
+/// Who wears the crown when the ticket lands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CrownThen {
+    Same,
+    Nobody,
+    Another,
+}
+
 /// An `agy` crown's receipt for a helper's hand comes while the ticket is off
-/// the board. The hand comes down as the ticket lands, and one raised since
-/// stays up.
+/// the board. The hand comes down as the ticket lands, whoever wears the crown
+/// by then, and one raised since stays up. Another crown hears nothing of
+/// either.
 #[test]
 fn a_receipt_waits_for_a_ticket_off_the_board() {
-    for (replaced, restarted) in [(false, false), (false, true), (true, false), (true, true)] {
-        let case = format!("replaced {replaced}, restarted {restarted}");
+    let crowns = [CrownThen::Same, CrownThen::Nobody, CrownThen::Another];
+    let cases = crowns.into_iter().flat_map(|then| [(then, false), (then, true)]);
+    for (then, replaced, restarted) in cases.flat_map(|(t, r)| [(t, r, false), (t, r, true)]) {
+        let case = format!("{then:?}, replaced {replaced}, restarted {restarted}");
         let mut b = helper_bed("receipt-aside");
+        let next = ulid::Ulid(3);
+        store::save_ticket(&b.d.paths, b.d.board.ticket(next).unwrap()).unwrap();
         let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
         raise(&mut b, AUDIT, "which test?");
         let telling = serde_json::to_value(b.d.telling()).unwrap();
@@ -1547,6 +1560,14 @@ fn a_receipt_waits_for_a_ticket_off_the_board() {
         assert!(b.d.ack_agy_crown_wake(seat, &frame).is_some(), "{case}");
         assert!(b.d.crown_agy_wakes.is_empty(), "{case}");
         assert!(b.d.crown_saved(), "the receipt is on disk: {case}");
+        match then {
+            CrownThen::Same => {}
+            CrownThen::Nobody => assert!(matches!(b.d.uncrown(), Response::Ok), "{case}"),
+            CrownThen::Another => {
+                assert!(matches!(b.d.crown_ticket(next), Response::Ok), "{case}");
+            }
+        }
+        b.d.persist_crown();
         if restarted {
             restart_board(&mut b);
         }
@@ -1556,8 +1577,19 @@ fn a_receipt_waits_for_a_ticket_off_the_board() {
         assert_eq!(saved_mark(&b, audit).as_deref(), replaced.then_some("a later one"), "{case}");
         assert!(!b.d.open_crown_hands.contains_key(audit), "{case}");
         assert!(causes(&b, audit).is_empty(), "told once: {case}");
+        assert!(b.d.orphan_raises.is_empty(), "{case}");
         let told = b.d.crown_hands.get(audit).map(|h| h.reason.as_str());
-        assert_eq!(told, (!replaced).then_some("which test?"), "{case}");
+        let kept = then == CrownThen::Same && !replaced;
+        assert_eq!(told, kept.then_some("which test?"), "{case}");
+        if then != CrownThen::Same {
+            assert!(b.d.crown_wakes.is_empty(), "{case}");
+            b.d.persist_crown();
+            let file = saved_ledger(&b).to_string();
+            assert!(!file.contains("which test?"), "the old crown's words are gone: {case}");
+        }
+        if then == CrownThen::Nobody {
+            continue;
+        }
         // The same words again are a raise of their own.
         b.d.board.sessions.retain(|s| s.id != seat);
         raise(&mut b, AUDIT, "which test?");

@@ -387,7 +387,8 @@ impl Daemon {
     }
 
     /// The crown is leaving with its hands: a missing helper's are kept for
-    /// the next start to take off their tickets.
+    /// the next start to take off their tickets, and so are those of a ticket
+    /// off the board, a clear under way still marked as one.
     pub(super) fn set_aside_missing_raises(&mut self) {
         let preparing = self.preparing_hand.iter().map(|(worker, hand)| (worker, hand));
         let raises = preparing.chain(&*self.open_crown_hands);
@@ -504,10 +505,11 @@ impl Daemon {
 
     /// Take the marks of `orphan_raises` off their tickets: no agent is left to
     /// lower them, and each would light the card and hold the train for good.
-    /// Only the very mark kept goes. One that cannot be saved off waits for the
-    /// next start, out of the way of the raises before it, and so does one
-    /// whose helper is not known to be gone. One whose ticket is not on the
-    /// board waits for it to land there.
+    /// A helper still there lowers its own, but for a clear under way: the crown
+    /// that was told is gone, and no other finishes it. Only the very mark kept
+    /// goes. One that cannot be saved off waits for the next start, out of the
+    /// way of the raises before it, and so does one whose helper is not known to
+    /// be gone. One whose ticket is not on the board waits for it to land there.
     pub(super) fn retire_orphan_raises(&mut self) {
         if self.orphan_raises.is_empty() {
             return;
@@ -517,7 +519,8 @@ impl Daemon {
             let Some(ticket) = self.board.ticket(worker.ticket) else {
                 return self.ticket_may_return(worker.ticket);
             };
-            if helper_stands(&self.board, worker) || !hand.matches(ticket.mark_of(*worker)) {
+            let its_own = helper_stands(&self.board, worker) && !hand.clearing;
+            if its_own || !hand.matches(ticket.mark_of(*worker)) {
                 return false;
             }
             self.sessions_unread

@@ -496,6 +496,50 @@ mod merge_delivery {
     order!(train_pm, Mod, false, false, true);
     order!(train_mp, Mod, false, true, true);
 
+    /// T-2032: a person's reply on its way to a helper holds the merge as one
+    /// to the primary does, from the paste to the end of the turn it starts.
+    #[test]
+    fn a_reply_in_flight_to_a_helper_holds_the_merge() {
+        use mesimon_core::train::Seat;
+        // The person's `m`, the crown's merge, the train.
+        for (ask, train) in [(false, false), (true, false), (false, true)] {
+            let mut f = Fixture::new(Hooks, train);
+            let id = uuid::Uuid::from_u128(0x2032);
+            let mut rec = f.d.board.session(f.worker).unwrap().clone();
+            (rec.id, rec.role) = (id, Some("Review".into()));
+            (rec.pane_key, rec.claude_session_id) = (Some("100:%9".into()), Some(id));
+            let (helper, to) = (rec.seat_key(), rec.prompt_recipient().unwrap());
+            f.d.board.sessions.push(rec);
+            assert_eq!(f.d.train_seat(f.id), Seat::Idle, "a helper at rest holds nothing");
+
+            let sent = f.d.prompt_asking_session(f.id, &to, "that one");
+            assert!(matches!(sent, Response::Ok), "{sent:?}");
+            let receipt = f.d.owed[&id].receipt_id;
+            assert!(f.d.owed_on(helper) && !f.d.owed_on(f.id), "the helper's words alone");
+            assert_eq!(f.d.train_seat(f.id), Seat::Busy);
+            f.merge(ask, true);
+
+            // Pasted, and not yet the helper's.
+            let job = steer::Attempt::for_test(id, receipt);
+            f.d.asker_replied(job, helper, (to, "100:%9".into()), Ok(()));
+            assert!(f.d.owed[&id].sent_at.is_some());
+            assert_eq!(f.d.train_seat(f.id), Seat::Busy);
+            f.merge(ask, true);
+
+            // The helper has the words, and its turn holds the ticket.
+            f.d.settle_prompt(id, Some("that one"), false);
+            assert!(!f.d.owed.contains_key(&id));
+            let state = |f: &mut Fixture, state| {
+                f.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap().state = state;
+            };
+            state(&mut f, SessionState::Running);
+            assert_eq!(f.d.train_seat(f.id), Seat::Busy);
+            state(&mut f, SessionState::Idle { stop_reason: StopReason::EndTurn });
+            assert_eq!(f.d.train_seat(f.id), Seat::Idle);
+            f.merge(ask, false);
+        }
+    }
+
     #[test]
     fn other_hook_cannot_take_the_notice() {
         let mut f = Fixture::new(Hooks, false);

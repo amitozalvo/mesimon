@@ -1327,8 +1327,9 @@ pub struct Daemon {
     preparing_hand: Tracked<Option<(SeatKey, crownwake::HandOccurrence)>>,
     /// Marks of helpers gone from the board that could not be saved off their
     /// tickets (`retire_orphan_raises`), or whose ticket is not on the board
-    /// yet, for its landing or the next start to try again (T-2032). Nothing
-    /// here is owed a wake: what may be is in `deferred_ledger`.
+    /// yet, for its landing or the next start to try again (T-2032). So is a
+    /// clear under way of a helper still there, once its crown has left.
+    /// Nothing here is owed a wake: what may be is in `deferred_ledger`.
     orphan_raises: Tracked<Vec<(SeatKey, crownwake::HandOccurrence)>>,
     /// What the ledger says of helpers the start had nothing to compare with
     /// (`defer_uncheckable`): their records could not be read, or their ticket
@@ -8628,6 +8629,12 @@ impl Daemon {
     fn owed_on(&self, key: impl Into<SeatKey>) -> bool {
         let key = key.into();
         self.owed.values().any(|o| o.seat == key)
+    }
+
+    /// Anything owed to any agent of this ticket: a merge or a rebase moves the
+    /// tree under a helper's next turn as under the primary's.
+    fn owed_on_ticket(&self, ticket: ulid::Ulid) -> bool {
+        self.owed.values().any(|o| o.seat.ticket == ticket)
     }
 
     /// A queued ask's paste on this ticket, waiting for its ack — the one
@@ -19981,7 +19988,7 @@ impl Daemon {
     fn merge_input_wait(&self, ticket: ulid::Ulid, notice: bool) -> Option<&'static str> {
         if notice && self.hand_reserves_merge_pane(ticket) {
             Some("hand answer is being delivered — the merge can run when input is free")
-        } else if self.owed_on(ticket) {
+        } else if self.owed_on_ticket(ticket) {
             Some("a prompt is being delivered — the merge can run when input is free")
         } else {
             None
