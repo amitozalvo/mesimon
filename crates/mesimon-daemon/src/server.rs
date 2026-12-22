@@ -635,8 +635,8 @@ enum Msg {
     SteerPasted(steer::Attempt, Result<(), String>),
     AskerReplied(
         steer::Attempt,
-        ulid::Ulid,
-        mesimon_core::person_hand::Recipient,
+        SeatKey,
+        (mesimon_core::person_hand::Recipient, String),
         Result<(), String>,
     ),
     SteerPressed(uuid::Uuid, ulid::Ulid),
@@ -2283,8 +2283,8 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::SteerCheck(id, receipt, look, answer) => {
                 let _ = answer.send(d.steer_check(id, receipt, look));
             }
-            Msg::AskerReplied(job, ticket, dest, result) => {
-                d.asker_replied(job, ticket, dest, result)
+            Msg::AskerReplied(job, seat, asker, result) => {
+                d.asker_replied(job, seat, asker, result)
             }
             Msg::SteerPasted(job, result) => d.steer_pasted(job, result),
             Msg::SteerPressed(id, receipt) => d.steer_pressed(id, receipt),
@@ -3980,16 +3980,21 @@ impl QueuedAsk {
         root: &std::path::Path,
     ) -> Option<Self> {
         let (mut staged_at, mut recipient, mut held) = (None, None, None);
-        // A pane's or a wake's helper is its record's.
+        // A pane's or a wake's helper is its record's. Staged words outlive
+        // the record, and stay the agent's they were written for.
         let mut helper = match &e.seat {
-            crate::askqueue::PersistedSeat::Staged { session, .. }
-            | crate::askqueue::PersistedSeat::Wake { session, .. } => {
+            crate::askqueue::PersistedSeat::Staged { session, helper, .. } => {
+                board.session(*session).map_or_else(|| helper.clone(), HelperSlot::of)
+            }
+            crate::askqueue::PersistedSeat::Wake { session, .. } => {
                 board.session(*session).and_then(HelperSlot::of)
             }
             crate::askqueue::PersistedSeat::Start { .. } => None,
         };
         let (seat, cwd) = match e.seat {
-            crate::askqueue::PersistedSeat::Staged { session, launched_at, recipient: r } => {
+            crate::askqueue::PersistedSeat::Staged {
+                session, launched_at, recipient: r, ..
+            } => {
                 held = Some(if r.is_some() {
                     "review delivery after restart"
                 } else {
@@ -4859,6 +4864,11 @@ impl Daemon {
                 // go, and let go again when the send is refused.
                 let owner = crate::attachments::Owner::stream(stream);
                 let ordinary = recipient.is_none();
+                // The agent the words go to, whose paste keeps the pictures.
+                let seat = recipient
+                    .as_ref()
+                    .and_then(|dest| self.seat_on(ticket, dest.session))
+                    .unwrap_or(ticket.into());
                 let send = |d: &mut Self, text: String| {
                     if let Some(dest) = recipient {
                         if queued || immediately || accept_plan || plan || tier.is_some() || resend {
@@ -4871,7 +4881,7 @@ impl Daemon {
                 // A send that wakes a parked seat now is the person's wake
                 // (T-1091); a queued one wakes it later, on the drain's road.
                 let parked = (ordinary && !queued).then(|| self.parked_agent(ticket)).flatten();
-                let resp = match self.with_pictures(&owner, ticket, text, &uploads, send, |r| {
+                let resp = match self.with_pictures(&owner, seat, text, &uploads, send, |r| {
                     matches!(r, Response::Err { .. })
                 }) {
                     Ok(response) => response,
@@ -17421,6 +17431,7 @@ impl Daemon {
                         session,
                         launched_at: q.staged_at?,
                         recipient: q.recipient.clone(),
+                        helper: q.helper.clone(),
                     },
                     QueuedSeat::Wake(session) => crate::askqueue::PersistedSeat::Wake {
                         session,
@@ -21373,6 +21384,11 @@ impl Daemon {
         // not interrupt a turn; provisioning retains its existing path.
         if !self.shared_checkout(ticket) && matches!(seat, QueuedSeat::Start(..)) {
             return Err("start the worktree session before queueing a follow-up".into());
+        }
+        // One start per helper slot, asked while the caller can still hear
+        // no: refused at the drain, words already accepted would be lost.
+        if let QueuedSeat::Start(provider, Some(slot)) = &seat {
+            self.helper_start_gate(ticket, slot, provider.session_kind())?;
         }
         // The checkout the delivery will land in: the target's own cwd where
         // there is a session, else the shared root a spawn would resolve to

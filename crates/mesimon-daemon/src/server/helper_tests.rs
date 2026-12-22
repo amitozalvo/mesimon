@@ -859,3 +859,246 @@ fn a_hand_holds_only_its_own_agent_awake() {
         b.d.board.ticket_mut(b.worker).unwrap().open_hands.clear();
     }
 }
+
+/// A pane that never answers, so a reply's worker is the test itself.
+fn asker(b: &mut Bed, id: uuid::Uuid) -> (mesimon_core::person_hand::Recipient, String) {
+    let rec = b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+    rec.claude_session_id = Some(id);
+    rec.set_state(end_turn());
+    (rec.prompt_recipient().unwrap(), rec.pane_key.clone().unwrap())
+}
+
+fn message(answer: Response) -> String {
+    match answer {
+        Response::Err { message } => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A direct reply goes to an agent of the ticket it names, the helper that
+/// asked included, and to that seat, pane and conversation to its end.
+#[test]
+fn a_direct_reply_reaches_the_asking_helper_and_no_other_ticket() {
+    use mesimon_core::command::ASKER_UNAVAILABLE;
+    use steer::{Attempt, Look};
+    let mut b = helper_bed("reply");
+    let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+    let seat = b.seat;
+    let (primary, _) = asker(&mut b, seat);
+    let (dest, key) = asker(&mut b, REVIEW);
+    for to in [&primary, &dest] {
+        let refused = message(b.d.prompt_asking_session(ulid::Ulid(3), to, "that one"));
+        assert_eq!(refused, ASKER_UNAVAILABLE, "it asked on another ticket");
+    }
+    assert!(b.d.owed.is_empty(), "nothing was sent");
+
+    let send = |b: &mut Bed| {
+        let sent = b.d.prompt_asking_session(b.worker, &dest, "that one");
+        assert!(matches!(sent, Response::Ok), "{sent:?}");
+        assert_eq!(b.d.owed[&REVIEW].seat, helper);
+        b.d.owed[&REVIEW].receipt_id
+    };
+    let receipt = send(&mut b);
+    for look in [Look::Before, Look::Paste, Look::After] {
+        assert_eq!(b.d.steer_check(REVIEW, receipt, look), Ok(()), "{look:?}");
+    }
+    let done = |b: &mut Bed, receipt, result| {
+        let (tx, rx) = channel();
+        b.d.after_paste(helper, move |_, pasted| tx.send(pasted).unwrap());
+        let job = Attempt::for_test(REVIEW, receipt);
+        b.d.asker_replied(job, helper, (dest.clone(), key.clone()), result);
+        rx.recv().unwrap()
+    };
+    assert!(done(&mut b, receipt, Ok(())));
+    assert!(b.d.owed[&REVIEW].sent_at.is_some(), "delivered to the helper");
+
+    // The pane, then the conversation, moves under the worker.
+    b.d.owed.clear();
+    let receipt = send(&mut b);
+    let change = |b: &mut Bed, pane: &str, conversation| {
+        let rec = b.d.board.sessions.iter_mut().find(|s| s.id == REVIEW).unwrap();
+        (rec.pane_key, rec.claude_session_id) = (Some(pane.into()), Some(conversation));
+        b.d.steer_check(REVIEW, receipt, Look::Paste)
+    };
+    assert_eq!(change(&mut b, "100:%9", REVIEW).unwrap_err(), ASKER_UNAVAILABLE);
+    assert_eq!(change(&mut b, &key, AUDIT).unwrap_err(), ASKER_UNAVAILABLE);
+    assert_eq!(change(&mut b, &key, REVIEW), Ok(()));
+    assert!(!done(&mut b, receipt, Err("refused".into())));
+    assert!(!b.d.owed.contains_key(&REVIEW));
+}
+
+/// A picture on a reply to a helper is kept once its paste lands, and let go
+/// with it when the worker refuses.
+#[test]
+fn a_refused_reply_to_a_helper_leaves_no_picture() {
+    use base64::Engine as _;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+    for lands in [false, true] {
+        let mut b = helper_bed("reply-picture");
+        let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+        let to = asker(&mut b, REVIEW);
+        let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
+        let owner = crate::attachments::Owner::stream(&stream);
+        let id = b.d.uploads.chunk(&owner, None, None, 0, &data, true).unwrap();
+        let text = format!("see ![picture](mesimon-attachment:{id})");
+        assert_eq!(mesimon_core::attachment::references(&text), [id], "the words name it");
+        let command = Command::PromptSession {
+            ticket: b.worker,
+            text: text.clone(),
+            queued: false,
+            immediately: false,
+            accept_plan: false,
+            plan: false,
+            tier: None,
+            recipient: Some(to.0.clone()),
+            resend: false,
+            uploads: vec![id],
+        };
+        let sent = b.d.handle(Envelope { principal: Principal::Local, command }, &stream);
+        assert!(matches!(sent, Response::Ok), "{sent:?}");
+        let kept = |b: &Bed| crate::attachments::read(&b.d.paths, "T-2", id).is_ok();
+        let staged = |b: &Bed| b.d.uploads.prepare(&owner, None, &[id], &text);
+        assert!(kept(&b), "there for the agent to read at once");
+        assert!(staged(&b).unwrap_err().to_string().contains("pending delivery"));
+
+        let job = steer::Attempt::for_test(REVIEW, b.d.owed[&REVIEW].receipt_id);
+        let result = if lands { Ok(()) } else { Err("its composer holds words".into()) };
+        b.d.asker_replied(job, helper, to, result);
+        assert_eq!(kept(&b), lands);
+        assert_eq!(staged(&b).is_ok(), !lands, "a refused one can be sent again");
+    }
+}
+
+/// Words are queued at one start per slot: a second, or one at a slot an
+/// agent has or left, is refused while its sender can still hear it.
+#[test]
+fn a_queued_start_takes_a_slot_nobody_has() {
+    let queue = |b: &mut Bed, session, role: &str, words: &str| {
+        let slot = slot(session, role, "fable");
+        let key = HelperSlot::key(b.worker, Some(&slot));
+        let seat = QueuedSeat::Start(AgentProvider::ClaudeCode, Some(slot));
+        b.d.park_ask(key, seat, words.into(), Asker::Person, false, false)
+    };
+    let mut b = helper_bed("queue-slot");
+    b.d.board.ticket_mut(b.worker).unwrap().workspace = Some(WorkspaceStrategy::SharedCheckout);
+    queue(&mut b, REVIEW, "Review", "first").unwrap();
+    let again = queue(&mut b, AUDIT, "review", "second").unwrap_err();
+    assert!(again.contains("already starting"), "{again}");
+    queue(&mut b, REVIEW, "Review", "first, edited").unwrap();
+    let words = |b: &Bed| b.d.queued.iter().map(|q| q.text.clone()).collect::<Vec<_>>();
+    assert_eq!(words(&b), ["first, edited"], "its own words are still its to change");
+    queue(&mut b, AUDIT, "Audit", "another helper").unwrap();
+    assert_eq!(b.d.queued.len(), 2);
+
+    for (state, verb) in [
+        (SessionState::Running, "focus it"),
+        (SessionState::Sleeping, "wake it"),
+        (SessionState::Exited { reason: ExitReason::Crashed }, "resume it"),
+    ] {
+        b.d.queued.clear();
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+        seat_helper(&mut b, REVIEW, "Review", state);
+        let taken = queue(&mut b, AUDIT, "review", "second").unwrap_err();
+        assert!(taken.contains(verb) && b.d.queued.is_empty(), "{taken}");
+    }
+}
+
+/// An answer on its way to one agent holds back that agent's finish alone;
+/// the merge still waits for any of them.
+#[test]
+fn a_pending_answer_holds_only_its_recipients_finish() {
+    use mesimon_core::person_hand::{AskSpec, HandResponse, HandStatus, OpenHand};
+    let mut b = helper_bed("answer");
+    let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+    b.d.board.sessions[1].set_state(end_turn());
+    let primary = SeatKey::primary(b.worker);
+    for (id, waits, free) in [(REVIEW, helper, primary), (b.seat, primary, helper)] {
+        let (to, _) = asker(&mut b, id);
+        // Before its answer has a recipient, the hand's author is who waits.
+        for recipient in [None, Some(to)] {
+            let mut hand =
+                OpenHand { id: "h".into(), by: format!("agent:{id}"), ..Default::default() };
+            hand.details.ask = Some(AskSpec {
+                kind: "question".into(),
+                why: "why".into(),
+                options: Vec::new(),
+                url: None,
+                context_url: None,
+                recommend: None,
+                forge_target: None,
+            });
+            hand.details.status = HandStatus::Queued;
+            if recipient.is_some() {
+                let r = serde_json::json!({ "recipient": recipient });
+                hand.details.responses.push(serde_json::from_value::<HandResponse>(r).unwrap());
+            }
+            b.d.board.ticket_mut(b.worker).unwrap().open_hands = vec![hand];
+            assert!(b.d.pending_on(waits, None).words && !b.d.pending_on(free, None).words);
+            assert!(b.d.board.ticket(b.worker).unwrap().answer_pending(), "no merge meanwhile");
+        }
+    }
+    // The helper's end, as the crown hears it.
+    let finish = |b: &mut Bed| {
+        b.d.crown_wakes.clear();
+        b.d.turns_open.insert(helper);
+        b.d.apply_change(REVIEW, &edge(SessionState::Running, end_turn()), None, None);
+        causes(b, helper)
+    };
+    assert_eq!(finish(&mut b), [WakeCause::Finished], "the primary's answer is not its own");
+    b.d.board.ticket_mut(b.worker).unwrap().open_hands[0].by = format!("agent:{REVIEW}");
+    b.d.board.ticket_mut(b.worker).unwrap().open_hands[0].details.responses.clear();
+    assert!(finish(&mut b).is_empty(), "its own is");
+}
+
+/// A raise the last daemon saved and did not finish comes back for a helper
+/// still on the board, and for no other.
+#[test]
+fn a_prepared_raise_of_a_removed_helper_is_not_finished() {
+    for stands in [true, false] {
+        let mut b = helper_bed("prepared");
+        let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+        let raised = mark(REVIEW, "which file?");
+        b.d.board.ticket_mut(b.worker).unwrap().set_mark(helper, Some(raised.clone()));
+        let hand = crownwake::HandOccurrence::new(&raised, "which file?");
+        *b.d.preparing_hand = Some((helper, hand));
+        b.d.persist_crown();
+        if !stands {
+            b.d.board.sessions.retain(|s| s.id != REVIEW);
+        }
+        let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
+        *b.d.preparing_hand = None;
+        b.d.restore_crown(ledger);
+        assert_eq!(b.d.open_crown_hands.contains_key(helper), stands);
+        assert_eq!(causes(&b, helper).contains(&WakeCause::Raised), stands);
+        assert!(!b.d.open_crown_hands.contains_key(b.worker));
+    }
+}
+
+/// Words staged for a helper stay its own after a restart that has lost its
+/// record, so the primary's next words do not overwrite them.
+#[test]
+fn a_helpers_staged_words_stay_its_own_without_its_record() {
+    let mut b = helper_bed("staged-file");
+    let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
+    let mut q = queued(&b, REVIEW, QueuedSeat::Pane(REVIEW));
+    q.staged_at = Some(7);
+    b.d.queued.push(q);
+    b.d.persist_queue();
+    let file = std::fs::read_to_string(b.d.paths.queue_file()).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(json["schema_version"], 9, "an older build would call them the primary's");
+
+    b.d.board.sessions.retain(|s| s.id != REVIEW);
+    let (entries, _, barred) = crate::askqueue::load_or_recover(&b.d.paths);
+    assert!(!barred);
+    let root = b.d.paths.repo_root.clone();
+    b.d.queued =
+        entries.into_iter().filter_map(|e| QueuedAsk::restore(e, &b.d.board, &root)).collect();
+    b.d.sweep_queue();
+    let seat = QueuedSeat::Pane(b.seat);
+    b.d.park_ask(b.worker, seat, "for the primary".into(), Asker::Person, false, false).unwrap();
+    let left: Vec<_> = b.d.queued.iter().map(|q| (q.key(), q.text.as_str())).collect();
+    assert_eq!(left, [(helper, "look again"), (b.worker.into(), "for the primary")]);
+}

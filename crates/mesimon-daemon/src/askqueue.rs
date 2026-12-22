@@ -41,8 +41,9 @@ const QUEUE_SCHEMA_RECIPIENT: u32 = 5;
 // An older writer must leave a queue carrying these dispatches for review.
 const QUEUE_SCHEMA_STAGED: u32 = 7;
 const QUEUE_SCHEMA_REVIEW_WAKE: u32 = 8;
-/// The stamp of a queue holding a helper's start, and the newest this build
-/// reads: an older build would start the ticket's primary agent with it.
+/// The stamp of a queue holding a helper's start or its staged words, and the
+/// newest this build reads: an older build would take either for the ticket's
+/// primary agent's.
 const QUEUE_SCHEMA_HELPER: u32 = 9;
 
 /// The original recipient at the explicit send. A restarted writer can
@@ -115,6 +116,10 @@ pub enum PersistedSeat {
         launched_at: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         recipient: Option<Recipient>,
+        /// The helper they are for, whose record may be gone at the next
+        /// start; absent for the ticket's primary agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helper: Option<HelperSlot>,
     },
     /// A parked claude to wake and ask (T-294).
     Wake {
@@ -189,12 +194,13 @@ pub fn save(paths: &Paths, entries: &[QueuedEntry]) -> Result<()> {
     let schema_version = entries
         .iter()
         .map(|e| match &e.seat {
+            PersistedSeat::Staged { helper: Some(_), .. }
+            | PersistedSeat::Start { helper: Some(_), .. } => QUEUE_SCHEMA_HELPER,
             PersistedSeat::Staged { recipient: Some(r), .. } if r.dispatch.is_some() => {
                 QUEUE_SCHEMA_STAGED
             }
             PersistedSeat::Staged { recipient: Some(_), .. } => QUEUE_SCHEMA_RECIPIENT,
             PersistedSeat::Staged { .. } => QUEUE_SCHEMA_STAGED_LAUNCH,
-            PersistedSeat::Start { helper: Some(_), .. } => QUEUE_SCHEMA_HELPER,
             PersistedSeat::Start { provider, .. } if crate::store::provider_is_agy(*provider) => {
                 QUEUE_SCHEMA_AGY
             }

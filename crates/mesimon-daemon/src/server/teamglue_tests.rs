@@ -6517,6 +6517,57 @@ fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
     assert_eq!(shows(&b), (false, vec!["laptop's".into()]));
 }
 
+/// T-2032: the first sync after an update has one digest of the whole object,
+/// from a build that knew no helper's mark. A helper's mark raised here before
+/// the sibling's clear arrives is still no edit of the primary's.
+#[test]
+fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
+    use mesimon_core::board::{Raised, SessionRecord};
+    for edited_here in [false, true] {
+        let (mut b, studio, seat) = Bed::seat_pair();
+        let t = ulid::Ulid::new();
+        b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+        let helper = uuid::Uuid::from_u128(5);
+        let state = SessionState::Running;
+        let mut rec =
+            SessionRecord::new(helper, SessionKind::Claude, t, vec![], "/r".into(), state);
+        rec.role = Some("Review".into());
+        let key = rec.seat_key();
+        b.d.board.sessions.push(rec);
+        let mark = |by: u128, reason: &str| Raised {
+            at: "@1".into(),
+            by: format!("agent:{}", uuid::Uuid::from_u128(by)),
+            reason: reason.into(),
+            for_crown: true,
+        };
+        b.d.save_ticket_change(t, |t| t.raised = Some(mark(1, "primary"))).unwrap();
+        b.d.team_seat_outgoing();
+        let id = b.d.seat_hands_object(t).unwrap();
+        b.accept(id);
+        // As the older build left it.
+        let state = b.d.team.state.as_mut().unwrap();
+        assert!(state.seat_digests.contains_key(&id.to_hex()));
+        state.seat_raised.clear();
+        b.restart_state();
+
+        b.d.save_ticket_change(t, |t| {
+            t.set_mark(key, Some(mark(5, "mine")));
+            if edited_here {
+                t.raised = Some(mark(1, "primary, again"));
+            }
+        })
+        .unwrap();
+        b.d.team_seat_outgoing();
+        assert!(b.outbound(id).is_some(), "the helper's mark is on its way");
+        let cleared = SharedSeatHands { ticket: t, ..Default::default() };
+        let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(cleared));
+        assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+        let shown = b.d.board.ticket(t).unwrap();
+        assert_eq!(shown.raised.is_some(), edited_here, "only an edit of it stands");
+        assert_eq!(shown.helper_hands.len(), 1);
+    }
+}
+
 /// T-2032: a shared-checkout Codex agent marked exited while its runtime stops
 /// is still this computer's: the ticket is let go when the cleanup is done.
 #[test]

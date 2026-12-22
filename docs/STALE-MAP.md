@@ -68553,7 +68553,7 @@ later slices call.
   (`<ticket>/<session>`). Every ledger, queue and turn map of the daemon takes
   it; a bare ticket always means the primary.
 - `sessions.json` is stamped 5 only while a record has a role, `queue.json` 9
-  only while a helper's start waits, `crown.json` 5 only while it names a
+  only while a helper's start or staged words wait, `crown.json` 5 only while it names a
   helper. A board without helpers writes the files it wrote before, and an old
   `crown.json` loads as it is.
 - `live_agent`, `pane_target`, `dead_agent`, `agent_or_corpse`, `rail_corpse`,
@@ -68592,6 +68592,19 @@ later slices call.
   (`seat_raised`), so no other edit reads as an edit of it.
 - A ticket's presence is its neediest agent's, and a Codex agent still stopping
   holds the ticket on its computer until its cleanup is done.
+- A person's direct reply reaches the agent that asked, a helper included, and
+  is refused where that agent is on another ticket. The seat, the pane and the
+  conversation are read again at each of the worker's looks (`bound_asker`). A
+  picture on it is kept or let go by that seat's paste.
+- `park_ask` refuses a helper's start whose slot is taken or already queued:
+  found only at the drain, the first words queued were lost.
+- An answer on its way holds back the finish of the agent it is for
+  (`answer_seat`). The merge still waits for any answer of the ticket.
+- Staged words name their helper in `queue.json`, and a prepared raise is
+  finished only for a helper still on the board, so a restart that lost the
+  record gives the ticket's own agent neither.
+- The first sync after an update compares the older build's one digest with the
+  ticket's hands less the helpers' marks, which that build never had.
 - Merging by hand and by the train still waits for every agent of the ticket.
   `y` copies no helper. Attaching a helper's conversation from the drawer is
   refused: it would make it the ticket's own agent.

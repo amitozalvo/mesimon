@@ -132,17 +132,18 @@ impl Daemon {
         text: &str,
     ) -> Response {
         use mesimon_core::command::ASKER_UNAVAILABLE;
-        let seat = self.seat_key_of(dest.session, ticket);
-        let Some(rec) = self
-            .pane_of_seat(seat)
-            .filter(|r| r.prompt_recipient().as_ref() == Some(dest) && !r.observe_only())
-        else {
+        // A recipient on another ticket is not this one's to answer.
+        let Some(seat) = self.seat_on(ticket, dest.session) else {
+            return Response::Err { message: ASKER_UNAVAILABLE.into() };
+        };
+        let Some(key) = self.pane_of_seat(seat).and_then(|r| r.pane_key.clone()) else {
+            return Response::Err { message: ASKER_UNAVAILABLE.into() };
+        };
+        let asker = (dest.clone(), key.clone());
+        let Some(rec) = self.bound_asker(seat, &asker) else {
             return Response::Err { message: ASKER_UNAVAILABLE.into() };
         };
         let id = rec.id;
-        let Some(key) = rec.pane_key.clone() else {
-            return Response::Err { message: ASKER_UNAVAILABLE.into() };
-        };
         if self.asker_engaged(id, rec)
             || rec.agy_starting()
             || self.owed.contains_key(&id)
@@ -161,9 +162,9 @@ impl Daemon {
         };
         let (sid, kind) = (rec.sid16(), rec.kind);
         let owed = Owed {
-            reply_to: Some((dest.clone(), key.clone())),
+            reply_to: Some(asker.clone()),
             sent_at: None,
-            ..Owed::pasted(self.seat_key_of(id, ticket), Ack::PROMPT, now_ms())
+            ..Owed::pasted(seat, Ack::PROMPT, now_ms())
         };
         let receipt = owed.receipt_id;
         self.owed.insert(id, owed);
@@ -173,7 +174,6 @@ impl Daemon {
         }
         let backend = self.backend.clone();
         let tx = self.tx.clone();
-        let dest = dest.clone();
         std::thread::spawn(move || {
             let outcome = backend
                 .reply_to_pane(&sid, &key, &words, |pane, pasted| {
@@ -192,12 +192,32 @@ impl Daemon {
                 .map_err(|e| e.to_string());
             let _ = tx.send(Msg::AskerReplied(
                 Attempt { session: id, receipt, result, bound: None },
-                ticket,
-                dest,
+                seat,
+                asker,
                 outcome,
             ));
         });
         Response::Ok
+    }
+
+    /// The seat of `ticket` that session `id` has; `None` for one that is gone
+    /// or on another ticket.
+    pub(super) fn seat_on(&self, ticket: ulid::Ulid, id: uuid::Uuid) -> Option<SeatKey> {
+        self.board.session(id).filter(|r| r.ticket == ticket).map(SessionRecord::seat_key)
+    }
+
+    /// The agent a direct reply is bound to, while the seat it was sent to
+    /// still has that conversation in that pane.
+    fn bound_asker(
+        &self,
+        seat: SeatKey,
+        (dest, key): &(mesimon_core::person_hand::Recipient, String),
+    ) -> Option<&SessionRecord> {
+        self.pane_of_seat(seat).filter(|r| {
+            r.prompt_recipient().as_ref() == Some(dest)
+                && r.pane_key.as_ref() == Some(key)
+                && !r.observe_only()
+        })
     }
 
     /// The asker's seat is at something a reply to it would cut into: not
@@ -213,8 +233,8 @@ impl Daemon {
     pub(super) fn asker_replied(
         &mut self,
         job: Attempt,
-        ticket: ulid::Ulid,
-        dest: mesimon_core::person_hand::Recipient,
+        seat: SeatKey,
+        asker: (mesimon_core::person_hand::Recipient, String),
         mut result: Result<(), String>,
     ) {
         // Enter is already finished. Its native receipt can reach the writer
@@ -227,10 +247,7 @@ impl Daemon {
                 self.drop_owed(job.session);
             }
         }
-        if result.is_err()
-            && self.board.pane_target(ticket).and_then(SessionRecord::prompt_recipient)
-                != Some(dest)
-        {
+        if result.is_err() && self.bound_asker(seat, &asker).is_none() {
             result = Err(mesimon_core::command::ASKER_UNAVAILABLE.into());
         }
         for apply in self.steer_effects.remove(&job.receipt).unwrap_or_default() {
@@ -411,12 +428,9 @@ impl Daemon {
             .session(id)
             .filter(|r| r.state.has_pane() && !r.codex_stopping)
             .ok_or("the pane changed before delivery")?;
-        if let Some((dest, key)) = self.owed.get(&id).and_then(|o| o.reply_to.as_ref()) {
-            if self.board.pane_target(rec.ticket).and_then(SessionRecord::prompt_recipient).as_ref()
-                != Some(dest)
-                || rec.pane_key.as_ref() != Some(key)
-                || rec.observe_only()
-            {
+        let reply = self.owed.get(&id).and_then(|o| Some((o.seat, o.reply_to.as_ref()?)));
+        if let Some((seat, asker)) = reply {
+            if self.bound_asker(seat, asker).is_none_or(|r| r.id != id) {
                 return Err(mesimon_core::command::ASKER_UNAVAILABLE.into());
             }
             if self.asker_engaged(id, rec) {

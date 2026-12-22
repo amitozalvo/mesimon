@@ -51,11 +51,12 @@ impl Daemon {
     /// may follow at once; a send `refused` lets them go again, so a
     /// refused ask leaves no picture behind. With no uploads the words go
     /// as they are. `Err` is a picture that could not be kept, in the
-    /// sender's words, and then nothing was sent.
+    /// sender's words, and then nothing was sent. `seat` is the agent the
+    /// words go to: a paste still under way there decides what is kept.
     pub(super) fn with_pictures<R>(
         &mut self,
         owner: &attachments::Owner,
-        ticket: ulid::Ulid,
+        seat: impl Into<SeatKey>,
         text: String,
         uploads: &[ulid::Ulid],
         send: impl FnOnce(&mut Self, String) -> R,
@@ -64,20 +65,22 @@ impl Daemon {
         if uploads.is_empty() {
             return Ok(send(self, text));
         }
+        let seat = seat.into();
+        let ticket = seat.ticket;
         // The words are matched as the agent will read them (scrubbed).
         // Words past the cap are refused for their length first (T-896):
         // read as no words, they would answer that the words name no
         // picture, which is not what is wrong with them.
         let clean = mesimon_core::command::sanitize_prompt(&text)?.unwrap_or_default();
         let (key, records) = self.keep_pictures(owner, ticket, Some(ticket), uploads, &clean)?;
-        let before = self.checking_steer(ticket);
+        let before = self.checking_steer(seat);
         let response = send(self, text);
         if refused(&response) {
             let _ = attachments::discard_files(&self.paths, &key, &records);
-        } else if self.checking_steer(ticket).is_some_and(|id| Some(id) != before) {
+        } else if self.checking_steer(seat).is_some_and(|id| Some(id) != before) {
             self.uploads.hold(uploads, true);
             let uploads = uploads.to_vec();
-            self.after_paste(ticket, move |d, pasted| {
+            self.after_paste(seat, move |d, pasted| {
                 if pasted {
                     d.uploads.committed(&uploads);
                 } else {

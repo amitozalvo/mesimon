@@ -513,10 +513,13 @@ impl Daemon {
         // still contains the previous hand and wake. Identical projections already
         // satisfy the new intent, including two replacements in the same second.
         if let Some((worker, hand)) = ledger.preparing_hand {
-            if self
-                .board
-                .ticket(worker.ticket)
-                .is_some_and(|t| !t.is_archived() && hand.matches(t.mark_of(worker)))
+            // A helper gone since takes its raise with it, as its hands above.
+            let stands = helper_stands(&self.board, &worker);
+            if stands
+                && self
+                    .board
+                    .ticket(worker.ticket)
+                    .is_some_and(|t| !t.is_archived() && hand.matches(t.mark_of(worker)))
             {
                 self.commit_prepared_hand(worker, hand);
             }

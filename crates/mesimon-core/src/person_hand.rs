@@ -63,6 +63,22 @@ impl OpenHand {
         )
     }
 
+    /// The person answered and the answer is still on its way to an agent, or
+    /// with it.
+    pub fn answer_pending(&self) -> bool {
+        self.ask.is_some()
+            && matches!(
+                self.status,
+                HandStatus::Queued
+                    | HandStatus::Sending
+                    | HandStatus::Waiting
+                    | HandStatus::DeliveryUnknown
+                    | HandStatus::AskerUnavailable
+                    | HandStatus::Stale
+                    | HandStatus::UnsafeInput
+            )
+    }
+
     /// A completed setup receipt the person can retire without interrupting delivery.
     pub fn dismissible_proposal(&self) -> bool {
         is_change(self) && rule::dismissible(&self.status, rule::Said::of(self))

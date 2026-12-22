@@ -2629,8 +2629,11 @@ impl Daemon {
             // A launch's words that reached no agent (T-570) are still owed
             // to it, by the seat's resend or the restart's (T-722).
             words: owed(false)
-                || (worker.is_primary()
-                    && self.board.ticket(worker.ticket).is_some_and(|t| t.answer_pending()))
+                || self.board.ticket(worker.ticket).is_some_and(|t| {
+                    t.open_hands
+                        .iter()
+                        .any(|h| h.answer_pending() && self.answer_seat(worker.ticket, h) == worker)
+                })
                 || self.queued.iter().any(|q| q.key() == worker)
                 || agent.and_then(SessionRecord::unsent_words).is_some_and(|u| !u.from_crown_ask),
             turn: working && !dialog,
@@ -2644,6 +2647,19 @@ impl Daemon {
             }),
             dialog,
         }
+    }
+
+    /// The agent of `ticket` a pending answer is for: the one it was sent
+    /// to, else the one that asked. The ticket's own agent answers for a
+    /// session that is gone or sits on another ticket.
+    fn answer_seat(&self, ticket: ulid::Ulid, h: &mesimon_core::person_hand::OpenHand) -> SeatKey {
+        let to = h.current_response().and_then(|r| r.recipient.as_ref()).map(|to| to.session);
+        let by = h.by.strip_prefix("agent:").and_then(|id| id.parse().ok());
+        [to, by]
+            .into_iter()
+            .flatten()
+            .find_map(|id| self.seat_on(ticket, id))
+            .unwrap_or(SeatKey::primary(ticket))
     }
 
     /// Send a look at the worker's work to a thread: the flags sample for a

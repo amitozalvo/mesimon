@@ -1,4 +1,3 @@
-use crate::person_hand::HandStatus;
 use serde::{Deserialize, Serialize};
 
 /// The project default for new agent sessions. A session's `kind` retains
@@ -3459,19 +3458,7 @@ impl Ticket {
 
     /// Work retained by an answer after the person's active hand leaves the rail.
     pub fn answer_pending(&self) -> bool {
-        self.open_hands.iter().any(|h| {
-            h.ask.is_some()
-                && matches!(
-                    h.status,
-                    HandStatus::Queued
-                        | HandStatus::Sending
-                        | HandStatus::Waiting
-                        | HandStatus::DeliveryUnknown
-                        | HandStatus::AskerUnavailable
-                        | HandStatus::Stale
-                        | HandStatus::UnsafeInput
-                )
-        })
+        self.open_hands.iter().any(crate::person_hand::OpenHand::answer_pending)
     }
 
     /// The words a card shows for the ticket's hands: the oldest open hand

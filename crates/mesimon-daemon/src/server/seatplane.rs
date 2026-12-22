@@ -834,8 +834,12 @@ impl Daemon {
         // hand, never puts back one a sibling took down (T-2032).
         let changed_here = self.team.state.as_ref().is_none_or(|s| match s.seat_raised.get(hex) {
             Some(last) => *last != digest_of(&mine.raised),
-            // Last synced by a build that kept one digest of the whole.
-            None => s.seat_digests.get(hex) != Some(&digest_of(&mine)),
+            // Last synced by a build that kept one digest of the whole and
+            // knew no helper's mark: one raised here since is not in it.
+            None => {
+                let known = SharedSeatHands { helper_marks: Default::default(), ..mine.clone() };
+                s.seat_digests.get(hex) != Some(&digest_of(&known))
+            }
         });
         let mut merged = seat_plane::merge_hands(&mine, theirs, changed_here);
         merged.hands.restore_detail(&kept);
