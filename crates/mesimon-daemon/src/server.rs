@@ -5544,6 +5544,7 @@ impl Daemon {
             changed |= stage!(self, "drain_crown_wakes", self.drain_crown_wakes(None));
             stage!(self, "persist_crown", self.persist_crown());
             changed |= self.finish_hand_clears();
+            stage!(self, "retire_unowned_marks", self.retire_unowned_marks());
             changed |= stage!(self, "drive_usage", self.drive_usage(now));
             if let Err(e) = self.cost_saves.poll(
                 &self.paths,

@@ -26,6 +26,7 @@ use super::crownask::KeptAsk;
 use super::crownexpect::{self, Engine, Expect, Found};
 use super::crownwake::{CrownWake, Entering, Heard, ToldHand, TurnAsk};
 use super::*;
+use mesimon_core::board::Raised;
 
 /// 2 since T-936 and T-938, one schema for both (no released build carried
 /// either): a wake may be `failed`, a turn's ask may be `TurnAsk::Asked`
@@ -526,6 +527,7 @@ impl Daemon {
         } else {
             self.retire_orphan_raises();
         }
+        self.retire_unowned_marks();
     }
 
     /// Take the marks of `orphan_raises` off their tickets: no agent is left to
@@ -558,6 +560,41 @@ impl Daemon {
                     .is_err()
         });
         *self.orphan_raises = orphans;
+    }
+
+    /// Take down every helper's mark nobody is left to lower, whatever the
+    /// ledger says of it: its session is not on this board, and no other
+    /// computer of the seat states it. Asked of the state at the start, as a
+    /// ticket lands and on the tick, so how the owner went does not matter, and
+    /// a ticket that refuses the write is tried again. Nothing comes down while
+    /// whose it is cannot be read.
+    pub(super) fn retire_unowned_marks(&mut self) {
+        if self.sessions_unread {
+            return;
+        }
+        let unowned = |t: &Ticket| -> Vec<Raised> {
+            let owned = |r: &Raised| {
+                self.board.sessions.iter().any(|s| r.is_by(s.id))
+                    || self.seat_sibling_states(t.id, r)
+            };
+            t.helper_hands.iter().filter(|r| !owned(r)).cloned().collect()
+        };
+        let due: Vec<_> = (self.board.tickets.iter())
+            .map(|t| (t.id, unowned(t)))
+            .filter(|(_, marks)| !marks.is_empty())
+            .collect();
+        if due.is_empty() || self.seat_state_unread() {
+            return;
+        }
+        let mut retired = false;
+        for (id, marks) in due {
+            let left = |t: &mut Ticket| t.helper_hands.retain(|r| !marks.contains(r));
+            retired |= self.save_ticket_change(id, left).is_ok();
+        }
+        if retired {
+            // What the ledger kept to take these down has nothing left to do.
+            self.retire_orphan_raises();
+        }
     }
 
     /// Read the ledger back at start. What the last daemon was told of each

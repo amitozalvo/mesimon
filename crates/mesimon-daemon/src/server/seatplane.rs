@@ -833,6 +833,28 @@ impl Daemon {
         (own, unclaimed)
     }
 
+    /// Whether another computer of the seat states `mark` on `ticket` as its
+    /// own helper's: it alone lowers it, offline or not. Read off the saved
+    /// state, whether or not the plane is on or this computer signed in, so a
+    /// computer that left the seat states nothing here, the last one included.
+    pub(in crate::server) fn seat_sibling_states(&self, ticket: ulid::Ulid, mark: &Raised) -> bool {
+        let Some(state) = self.team.state.as_ref() else { return false };
+        let sibling = |host: &str| {
+            state.verified_owner.as_deref() != Some(host)
+                && DeviceId::parse(host).is_some_and(|d| state.is_attested_same_seat(&d))
+        };
+        state.seat_marks.get(&ticket).is_some_and(|held| {
+            held.iter()
+                .any(|(host, said)| sibling(host) && said.marks.iter().any(|m| m.by == mark.by))
+        })
+    }
+
+    /// The sharing state is on disk and could not be read: whose marks are a
+    /// sibling's is not known.
+    pub(in crate::server) fn seat_state_unread(&self) -> bool {
+        self.team.state.is_none() && self.paths.team_file().exists()
+    }
+
     /// State this computer's helper marks where they moved, and take down the
     /// marks of a computer that left the seat, which can lower none itself.
     fn seat_state_marks(&mut self, me: DeviceId, siblings: &[String]) {

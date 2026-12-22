@@ -68685,6 +68685,16 @@ later slices call.
   taking them for present that run: the restart's look (`hear_restored`) spent
   their open turns and asks. *Refuted:* barring `crown.json` for the run, which
   refuses every worker's hand.
+- A helper's mark with no owner comes down whatever the ledger says
+  (`retire_unowned_marks`): its session is not in a readable `sessions.json`, and
+  no other verified computer of the seat states it (`seat_sibling_states`, read
+  off the saved state, so offline, signed out or sharing off changes nothing). It
+  is asked at the start, as a ticket lands and on the tick, which also tries a
+  refused write again without a redraw. Nothing comes down while the sessions or
+  `team.json` could not be read. *Refuted:* one road per way an owner can go: the
+  crown leaving before the helper's record left the ledger empty and the mark up
+  for good, and so did removing the seat's last other computer, since the seat's
+  own pass (`seat_state_marks`) runs only while there is one.
 - What a wake in the crown's box tells of a helper that is gone goes with its
   wake (`Telling::retain`), and a receipt takes a mark down only for a hand's
   wake that went out. An absent wake read as a legacy one without an id, and

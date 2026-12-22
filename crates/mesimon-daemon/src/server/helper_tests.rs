@@ -1938,6 +1938,126 @@ fn an_untold_raise_outlives_its_crown_beside_the_clear_it_replaced() {
     }
 }
 
+/// The schema the worker's ticket file is stamped.
+fn ticket_stamp(b: &Bed) -> i64 {
+    let key = &b.d.board.ticket(b.worker).unwrap().short_key;
+    let file = b.d.paths.board_dir.join("board/tickets").join(key).join("ticket.toml");
+    let file: toml::Value = toml::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    file["schema_version"].as_integer().unwrap()
+}
+
+/// The crown leaves while the helper is there, so the ledger keeps nothing of
+/// its untold hand, and the helper's record goes after. The mark comes down at
+/// the first start that reads the sessions, whatever else is on the ticket: the
+/// ledger has no part in it.
+#[test]
+fn a_mark_without_an_owner_comes_down_with_an_empty_ledger() {
+    let mut b = helper_bed("raise-unowned");
+    let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
+    let review = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    raise(&mut b, AUDIT, "which test?");
+    raise(&mut b, REVIEW, "which file?");
+    store::save_ticket(&b.d.paths, b.d.board.ticket(b.crown).unwrap()).unwrap();
+    leave_crown(&mut b, CrownThen::Nobody);
+    b.d.persist_crown();
+    let empty = serde_json::json!({ "schema_version": 2 });
+    assert_eq!(saved_ledger(&b), empty);
+
+    // Both still there: a start and the tick leave both marks.
+    save_board(&mut b);
+    restart_board(&mut b);
+    b.d.retire_unowned_marks();
+    assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"));
+
+    b.d.board.sessions.retain(|s| s.id != AUDIT);
+    save_board(&mut b);
+    let good = std::fs::read_to_string(b.d.paths.sessions_file()).unwrap();
+    for bad in [r#"{"schema_version":99,"sessions":[]}"#, "[{"] {
+        std::fs::write(b.d.paths.sessions_file(), bad).unwrap();
+        restart_board(&mut b);
+        b.d.retire_unowned_marks();
+        assert!(b.d.sessions_unread);
+        for (seat, reason) in [(audit, "which test?"), (review, "which file?")] {
+            assert_eq!(saved_mark(&b, seat).as_deref(), Some(reason), "{bad}");
+        }
+    }
+
+    // A mark that never reached the ledger, beside the living helper's newer one.
+    std::fs::write(b.d.paths.sessions_file(), good).unwrap();
+    let t = b.d.board.ticket_mut(b.worker).unwrap();
+    t.set_mark(review, Some(mark(REVIEW, "a later one")));
+    store::save_ticket(&b.d.paths, t).unwrap();
+    assert_eq!(saved_ledger(&b), empty);
+    restart_board(&mut b);
+    assert_eq!(saved_mark(&b, audit), None, "nobody is left to lower it");
+    assert_eq!(saved_mark(&b, review).as_deref(), Some("a later one"));
+    assert_eq!(i64::from(store::TICKET_SCHEMA_HELPERS), ticket_stamp(&b));
+
+    // The last goes while the daemon runs, and its ticket refuses the write.
+    b.d.board.sessions.retain(|s| s.id != REVIEW);
+    let aside = b.d.paths.board_dir.join(format!("board/tickets/.rekey-{}", b.worker));
+    std::fs::create_dir_all(&aside).unwrap();
+    let drawn = b.d.board_version;
+    for _ in 0..3 {
+        b.d.retire_unowned_marks();
+    }
+    assert_eq!(b.d.board_version, drawn, "a refused write redraws nothing");
+    assert!(b.d.board.ticket(b.worker).unwrap().mark_of(review).is_some());
+    assert_eq!(saved_mark(&b, review).as_deref(), Some("a later one"));
+    std::fs::remove_dir(&aside).unwrap();
+    b.d.retire_unowned_marks();
+    assert_eq!(saved_mark(&b, review), None, "the next tick's try");
+    assert_eq!(i64::from(store::TICKET_SCHEMA), ticket_stamp(&b));
+    assert!(!b.d.board.ticket(b.worker).unwrap().hand_raised(), "the merge is free");
+}
+
+/// A mark another computer of the seat states is that computer's to lower,
+/// with sharing off and this computer signed out. One stated as this computer's
+/// own has no owner once its session is gone, and none comes down while the
+/// sharing state cannot be read.
+#[test]
+fn a_siblings_mark_is_not_without_an_owner() {
+    use crate::team::state::TeamState;
+    use mesimon_core::team::HelperMarks;
+    use mesimon_team::wire::Role;
+    let mut b = helper_bed("raise-sibling");
+    let [me, studio] = [(); 2].map(|()| mesimon_team::crypto::DeviceKeys::generate());
+    let id = mesimon_team::crypto::BoardId::random();
+    let mut state = TeamState::new(id, Role::Owner, false, "Dana".into());
+    state.pin_owner(me.public(), "Dana".into());
+    state.verified_owners.insert(studio.id().to_hex(), studio.public());
+    let marks = [(me.id(), mark(AUDIT, "mine")), (studio.id(), mark(REVIEW, "studio's"))];
+    let t = b.d.board.ticket_mut(b.worker).unwrap();
+    t.helper_hands = marks.iter().map(|(_, r)| r.clone()).collect();
+    store::save_ticket(&b.d.paths, t).unwrap();
+    let said = |(host, r): (mesimon_team::crypto::DeviceId, _)| {
+        (host.to_hex(), HelperMarks { n: 1, marks: vec![r] })
+    };
+    state.seat_marks.insert(b.worker, marks.into_iter().map(said).collect());
+    let shows = |b: &Bed| -> Vec<String> {
+        let board = store::load(&b.d.paths).unwrap().board;
+        let marks = &board.ticket(b.worker).unwrap().helper_hands;
+        marks.iter().map(|r| r.reason.clone()).collect()
+    };
+    save_board(&mut b);
+
+    // A sharing state that did not load says nothing of whose they are.
+    std::fs::write(b.d.paths.team_file(), "{").unwrap();
+    restart_board(&mut b);
+    assert_eq!(shows(&b).len(), 2);
+
+    state.save(&b.d.paths.team_file()).unwrap();
+    *b.d.team_state_for_test() = Some(state);
+    restart_board(&mut b);
+    assert_eq!(shows(&b), ["studio's"]);
+
+    // The board is not shared any more: there is no other computer.
+    std::fs::remove_file(b.d.paths.team_file()).unwrap();
+    *b.d.team_state_for_test() = None;
+    restart_board(&mut b);
+    assert!(shows(&b).is_empty());
+}
+
 /// How `sessions.json` came to be unread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Unread {

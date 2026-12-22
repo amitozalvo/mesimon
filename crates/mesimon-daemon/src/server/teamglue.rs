@@ -4132,10 +4132,13 @@ impl Daemon {
     }
 
     /// At start: a rename left aside before it that the load could not land
-    /// (T-1631): its writes wait here too, and it lands once it can.
+    /// (T-1631): its writes wait here too, and it lands once it can. The
+    /// sessions, the ledger and the sharing state are read by now, so a
+    /// helper's mark left with no owner comes down too (T-2032).
     pub(super) fn team_restore_stranded(&mut self) {
         self.team.stranded.extend(store::asides(&self.paths));
         self.team_land_stranded();
+        self.retire_unowned_marks();
     }
 
     /// Land each ticket a failed rename left aside, where the key its file
