@@ -54,7 +54,7 @@ fn helper_bed(name: &str) -> Bed {
 }
 
 fn slot(session: uuid::Uuid, role: &str, tier: &str) -> HelperSlot {
-    HelperSlot { session, role: role.into(), tier: tier.into() }
+    HelperSlot { session, role: role.into(), tier: tier.into(), def: None }
 }
 
 /// The crown's helper `role` on the worker's ticket, on `fable`, listed

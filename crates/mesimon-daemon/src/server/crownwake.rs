@@ -3659,7 +3659,7 @@ impl Daemon {
         self.owe_said(crown, crown.into(), WakeCause::Promotion, |w| w.promotion = Some(detail));
     }
 
-    /// `note_crown_wake`'s guards: never the crown's own ticket, and, an
+    /// `note_crown_wake`'s guards: never the crown itself, and, an
     /// answer aside, a worker a crown started, or a watched or held
     /// ticket's news.
     pub(super) fn crown_claims(
@@ -3669,7 +3669,8 @@ impl Daemon {
         cause: WakeCause,
     ) -> bool {
         let worker = worker.into();
-        if worker.ticket == crown {
+        // A helper beside the crown answers to its own starter (T-2033).
+        if worker == crown {
             return false;
         }
         // The crown's own ask (T-1609) is its news on any ticket.
@@ -3862,14 +3863,14 @@ impl Daemon {
     /// where a crown started this seat (`started_by`, T-927) or it watches
     /// or holds the ticket. Read off the record, so a seat
     /// already exited, which holds no agent seat, keeps its claim. Never the
-    /// crown's own ticket, nor one off the board.
+    /// crown's own seat, nor one off the board.
     fn death_claim(&self, rec: &SessionRecord) -> Option<(ulid::Ulid, SeatKey)> {
         let crown = self.board.crown_holder()?.id;
         let on_board = self.board.ticket(rec.ticket).is_some_and(|t| !t.is_archived());
         let claimed = rec.started_by.is_some()
             || self.watched_by_crown(rec.seat_key(), crown)
             || self.held_by_crown(rec.seat_key(), crown);
-        (rec.kind.is_agent() && rec.ticket != crown && on_board && claimed)
+        (rec.kind.is_agent() && rec.seat_key() != crown && on_board && claimed)
             .then_some((crown, rec.seat_key()))
     }
 
@@ -4062,7 +4063,7 @@ impl Daemon {
                 lights.push((s.id, light));
             }
             if let (Some(crown), Some(linger)) = (crown, linger) {
-                if crown != s.ticket
+                if s.seat_key() != crown
                     && (s.started_by.is_some() || committed)
                     && !self.lingered.contains(&s.id)
                 {

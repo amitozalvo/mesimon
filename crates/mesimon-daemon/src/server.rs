@@ -5328,13 +5328,15 @@ impl Daemon {
                 }
             }
             Command::ResumeSession { id, confirm } => {
-                let resp = self.resume_session_with_cleanup_ack(
-                    id,
-                    confirm,
-                    env.principal.is_human(),
-                    false,
-                    self.resume_cause(id),
-                );
+                let resp = self.bare_wake_waits(id).unwrap_or_else(|| {
+                    self.resume_session_with_cleanup_ack(
+                        id,
+                        confirm,
+                        env.principal.is_human(),
+                        false,
+                        self.resume_cause(id),
+                    )
+                });
                 if env.principal.is_human() {
                     self.person_woke(Some(id), &resp);
                 }
@@ -5358,7 +5360,7 @@ impl Daemon {
                 Err(message) => Response::Err { message },
             },
             Command::WakeSession { id } => {
-                let resp = self.wake_session(id);
+                let resp = self.bare_wake_waits(id).unwrap_or_else(|| self.wake_session(id));
                 self.person_woke(Some(id), &resp);
                 self.retype_title(&resp);
                 self.persist_and_notify();
@@ -17333,11 +17335,9 @@ impl Daemon {
                     reader,
                     record.frames_by_mod(),
                 );
-                if record.role.is_some() {
-                    learned |= self.costs.mark_helper(record.ticket, &path.to_string_lossy());
-                }
             }
         }
+        learned |= self.mark_helper_costs();
         if learned {
             self.persist_costs();
         }
@@ -17357,10 +17357,24 @@ impl Daemon {
         self.off_writer(move || Msg::CostScanned(crate::cost::scan(jobs, now_ms())));
     }
 
+    /// Every helper's transcript the ledger knows is known for a helper's
+    /// (T-2033), before a pull request is looked for in one or taken from one.
+    /// True when that is news of any.
+    fn mark_helper_costs(&mut self) -> bool {
+        let mut marked = false;
+        for record in self.board.sessions.iter().filter(|s| s.role.is_some()) {
+            if let Some((path, _)) = crate::cost::transcript_of(record) {
+                marked |= self.costs.mark_helper(record.ticket, &path.to_string_lossy());
+            }
+        }
+        marked
+    }
+
     /// A pass landed: fold it in, drop the tickets the board no longer has,
     /// save, and say so when a figure moved.
     fn on_cost_scanned(&mut self, done: Vec<crate::cost::Done>) {
         self.cost_scanning = false;
+        self.mark_helper_costs();
         let live: std::collections::HashSet<ulid::Ulid> =
             self.board.tickets.iter().map(|t| t.id).collect();
         let (applied, named) = self.costs.apply_named(done);
@@ -20742,7 +20756,7 @@ impl Daemon {
                         staged.lead_with_description();
                     }
                 }
-                if let Err(e) = store::save_ticket(&self.paths, &staged) {
+                if let Err(e) = self.save_noted_ticket(&staged) {
                     let restored = match previous {
                         Some(old) => store::save_note(&self.paths, &key, id, &old),
                         None => store::delete_note(&self.paths, &key, id),
@@ -21270,6 +21284,10 @@ impl Daemon {
                 Ok(()) => Response::Ok,
                 Err(message) => Response::Err { message },
             },
+            // A helper's bare wake that waited for the main checkout (T-2033).
+            QueuedSeat::Wake(id) if text.is_empty() => {
+                self.resume_session_for(id, false, plan, self.resume_cause(id))
+            }
             QueuedSeat::Wake(_) => self.prompt_sleeping(key, text, plan, ack),
             // The provider the start was accepted with, whatever changed
             // since; the ticket's tier gives it a model only where the two
@@ -24061,6 +24079,7 @@ impl Daemon {
         if !self.through_prs() || self.backfill_inflight || self.costs_barred {
             return;
         }
+        self.mark_helper_costs();
         let tickets: std::collections::HashSet<ulid::Ulid> =
             self.worktrees.keys().copied().collect();
         let jobs = self.costs.backfill_jobs(&tickets);
@@ -24076,6 +24095,7 @@ impl Daemon {
     /// the read that binds their PRs. O(urls) on the writer.
     fn on_backfilled(&mut self, found: Vec<crate::cost::Backfilled>) {
         self.backfill_inflight = false;
+        self.mark_helper_costs();
         let read = found.len();
         let added = self.costs.apply_backfill(found);
         self.journal.line(&format!(
@@ -25125,8 +25145,15 @@ impl Daemon {
     ) -> std::result::Result<(), String> {
         let name = mesimon_core::text::scrub_text(&slot.role);
         self.helper_tools_on(ticket)?;
-        if self.board.helper_named(&slot.role).is_none() {
+        let Some(def) = self.board.helper_named(&slot.role) else {
             return Err(format!("no helper {name} on this board"));
+        };
+        // Its prompt is the old one's (T-2033): never run under a new
+        // definition that took the name while the start waited.
+        if slot.def.as_ref().is_some_and(|id| *id != def.id) {
+            return Err(format!(
+                "{name} was replaced on this board after this start was asked for"
+            ));
         }
         let Some(tier) = self.tier_book().get(&slot.tier) else {
             return Err(format!("no tier {} on this machine", slot.tier));
@@ -25480,6 +25507,20 @@ impl Daemon {
         for r in resumes {
             let ticket = r.ticket;
             let key = self.seat_key_of(r.session, ticket);
+            // The tree it waited for was freed, and an agent works on the main
+            // checkout it goes to instead (T-2033): it waits there in turn.
+            if self.waits_for_root(r.session) {
+                // An empty wake never takes the place of queued words.
+                if r.prompt.is_none() && self.queued.iter().any(|q| q.key() == key) {
+                    continue;
+                }
+                let (seat, text) = (QueuedSeat::Wake(r.session), r.prompt.unwrap_or_default());
+                if let Err(message) = self.park_ask(key, seat, text, Asker::Person, false, r.plan) {
+                    eprintln!("mesimon: parked wake could not queue: {message}");
+                    self.feed.board("daemon", "resume_replay_failed", Some(ticket));
+                }
+                continue;
+            }
             let phone = r.prompt_receipt.is_some_and(|rid| self.control_rides(r.session, rid));
             let before = self.owed.get(&r.session).map(|o| o.receipt_id);
             match self.resume_session_for(r.session, r.confirm, r.plan, r.cause) {

@@ -22780,6 +22780,16 @@ impl App {
                         self.refresh_soon()?;
                         return Ok(());
                     }
+                    // A helper of a freed worktree takes its turn on the main
+                    // checkout (T-2033): say whose it waits for.
+                    Response::Queued { behind, asking, .. } => {
+                        let own = self.board.ticket(ticket).map(|t| t.short_key.clone());
+                        let own = own.unwrap_or_default();
+                        let (lead, now) = ("agent wakes", "waking agent");
+                        self.status = queued_status(lead, now, &behind, &asking, &own);
+                        self.refresh_soon()?;
+                        return Ok(());
+                    }
                     _ => return Ok(()),
                 }
             }

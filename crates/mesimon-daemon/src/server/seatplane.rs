@@ -933,7 +933,7 @@ impl Daemon {
                 changed = true;
             }
         }
-        let up = |t: &Ticket| !t.helper_hands.is_empty();
+        let up = Ticket::names_helpers;
         let needed = !disk.seat_marks.is_empty()
             || self.seat_primary_mark_kept_apart_in(&disk)
             || self.board.tickets.iter().any(up)

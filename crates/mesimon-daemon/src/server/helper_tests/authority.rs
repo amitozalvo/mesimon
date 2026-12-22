@@ -226,12 +226,9 @@ fn a_helpers_summary_is_not_the_tickets() {
     assert!(!view["summary"].to_string().contains("box 2"), "{view}");
 }
 
-/// A helper's transcript counts to the ticket's cost and binds no pull
-/// request to it: not from the pass, the unread tail or the backfill, and
-/// not once its record is gone.
-#[test]
-fn a_helpers_transcript_binds_no_pull_request() {
-    let mut b = helped("cost");
+/// The primary's transcript and Review's, on their records, each with a
+/// `gh pr create` that opened pull request 1 or 2.
+fn transcripts(b: &mut Bed) -> (tempfile::TempDir, Vec<String>) {
     let dir = tempfile::tempdir().unwrap();
     let mut paths = Vec::new();
     for (id, n) in [(SEAT, 1), (REVIEW, 2)] {
@@ -251,6 +248,16 @@ fn a_helpers_transcript_binds_no_pull_request() {
             Some(path.clone());
         paths.push(path);
     }
+    (dir, paths)
+}
+
+/// A helper's transcript counts to the ticket's cost and binds no pull
+/// request to it: not from the pass, the unread tail or the backfill, and
+/// not once its record is gone.
+#[test]
+fn a_helpers_transcript_binds_no_pull_request() {
+    let mut b = helped("cost");
+    let (_dir, paths) = transcripts(&mut b);
     let owned = ["https://github.com/o/r/pull/1".to_string()];
     assert_eq!(b.d.live_transcripts(b.worker), paths[..1]);
     for path in &paths {
@@ -281,4 +288,105 @@ fn a_helpers_transcript_binds_no_pull_request() {
     let ledger: crate::cost::Ledger = serde_json::from_str(&saved).unwrap();
     let tails: Vec<_> = ledger.tails(b.worker, &[]).into_iter().map(|(p, _)| p).collect();
     assert_eq!(tails, paths[..1]);
+}
+
+/// A mod's report of a turn can be the first the ledger hears of a transcript:
+/// the helper's is a helper's at once, so the backfill beside it reads the
+/// primary's alone and binds nothing of the helper's.
+#[test]
+fn a_helpers_first_turn_report_binds_no_pull_request() {
+    let mut b = helped("early");
+    let (_dir, paths) = transcripts(&mut b);
+    for id in [SEAT, REVIEW] {
+        let rec = b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        rec.road = Road::Mod;
+        assert!(rec.frames_by_mod());
+        b.d.on_mod_hook(HookFrame {
+            session: id.to_string(),
+            event: mesimon_core::road::MOD_USAGE.into(),
+            reason: None,
+            pane: None,
+            road: Road::Mod,
+            payload: serde_json::json!({"usage":
+                {"model":"claude-opus-5-5","input_tokens":1,"output_tokens":5}}),
+        });
+    }
+    let whole = std::collections::HashSet::from([b.worker]);
+    let tails: Vec<_> = b.d.costs.tails(b.worker, &[]).into_iter().map(|(p, _)| p).collect();
+    assert_eq!(tails, paths[..1], "known at the report itself");
+    assert_eq!(b.d.costs.backfill_jobs(&whole), [(b.worker, paths[0].clone())]);
+    let read = crate::cost::backfill(paths.iter().map(|p| (b.worker, p.clone())).collect());
+    assert_eq!(read.iter().map(|r| r.urls.len()).collect::<Vec<_>>(), [1, 1]);
+    b.d.on_backfilled(read);
+    assert_eq!(b.d.costs.opened_urls(b.worker), ["https://github.com/o/r/pull/1".to_string()]);
+}
+
+/// A pass or a backfill that read a helper's transcript before the ledger knew
+/// whose it was still binds nothing once it lands.
+#[test]
+fn a_read_that_began_before_the_helper_was_known_binds_nothing() {
+    for backfill in [false, true] {
+        let mut b = helped("late");
+        let (_dir, paths) = transcripts(&mut b);
+        for path in &paths {
+            b.d.costs.learn(b.worker, path, crate::cost::Reader::Claude, false);
+        }
+        assert_eq!(b.d.costs.tails(b.worker, &[]).len(), 2, "nobody's yet");
+        if backfill {
+            let jobs = paths.iter().map(|p| (b.worker, p.clone())).collect();
+            b.d.on_backfilled(crate::cost::backfill(jobs));
+        } else {
+            let read = crate::cost::scan(b.d.costs.jobs(), now_ms());
+            assert!(read.iter().all(|d| d.pr_urls.len() == 1), "read while it was anyone's");
+            b.d.on_cost_scanned(read);
+        }
+        let owned = ["https://github.com/o/r/pull/1".to_string()];
+        assert_eq!(b.d.costs.opened_urls(b.worker), owned, "backfill {backfill}");
+    }
+}
+
+/// Who a helper answers to is its own starter on the crown's ticket too: what
+/// `get_ticket` promises it, where it is told its ask goes and where the ask
+/// does go are one answer, whoever started the primary there.
+#[test]
+fn a_helper_beside_the_crown_answers_to_its_own_starter() {
+    for primary_by_crown in [false, true] {
+        let mut b = helped("beside");
+        b.d.board.crown = Some(b.worker);
+        for (id, by) in
+            [(SEAT, primary_by_crown.then_some(b.crown)), (REVIEW, Some(b.worker)), (AUDIT, None)]
+        {
+            b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap().started_by = by;
+        }
+        for (id, crowns) in [(REVIEW, true), (AUDIT, false)] {
+            let seat = SeatKey::helper(b.worker, id);
+            let seen = view(&mut b, id)["ticket"].clone();
+            assert_eq!(!seen["under_crown"].is_null(), crowns, "{seen}");
+            let route = seen["ask_route"].to_string();
+            assert_eq!(route.contains("wakes the crown"), crowns, "{route}");
+            assert_eq!(b.d.hand_is_the_crowns(seat), crowns);
+            ok(raise(&mut b, id));
+            assert_eq!(causes(&b, seat).contains(&WakeCause::Raised), crowns);
+            let persons = b.d.board.ticket(b.worker).unwrap().open_hands.len();
+            assert_eq!(persons, usize::from(!crowns), "the person's hand is Audit's alone");
+        }
+        // Its death is the crown's news by the same rule; the crown is not
+        // its own worker, whoever started it.
+        assert!(!b.d.hand_is_the_crowns(b.worker));
+        for id in [REVIEW, AUDIT, SEAT] {
+            set_state(&mut b, id, SessionState::Exited { reason: ExitReason::Crashed });
+            b.d.hear_turn_exit(id);
+        }
+        let died: Vec<_> =
+            b.d.crown_wakes
+                .iter()
+                .filter(|w| w.cause == WakeCause::Exited)
+                .map(|w| w.worker)
+                .collect();
+        assert_eq!(died, [SeatKey::helper(b.worker, REVIEW)]);
+    }
+}
+
+fn set_state(b: &mut Bed, id: uuid::Uuid, state: SessionState) {
+    b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap().set_state(state);
 }

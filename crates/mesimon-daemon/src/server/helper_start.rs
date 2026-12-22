@@ -43,6 +43,41 @@ impl Daemon {
         self.checkout_holders(&root).is_empty() && !self.checkout_unresolved(&root)
     }
 
+    /// Whether words or a wake for helper `id` wait for the main checkout
+    /// (T-2033): it runs there because its ticket's worktree was freed, and
+    /// another agent is at work on it or cannot be proved quiet. A helper of a
+    /// ticket set to the shared checkout is the person's to send to, as that
+    /// ticket's primary is.
+    pub(super) fn waits_for_root(&self, id: uuid::Uuid) -> bool {
+        let Some(rec) = self.board.session(id).filter(|s| s.role.is_some()) else { return false };
+        let cwd = if rec.state.has_pane() { rec.cwd.clone() } else { self.wake_cwd(rec) };
+        std::path::Path::new(&cwd) == self.paths.repo_root
+            && !self.shared_checkout(rec.ticket)
+            && (self.others_work_on(&cwd, id)
+                || self.board.sessions.iter().any(|s| {
+                    s.id != id
+                        && s.cwd == cwd
+                        && s.kind.is_agent()
+                        && s.state.has_pane()
+                        && matches!(s.state, SessionState::Unknown { .. })
+                }))
+    }
+
+    /// A wake with no words for a parked helper that has to wait for the main
+    /// checkout: queued behind the agent there, or behind the words already
+    /// queued for it. `None` wakes it now.
+    pub(super) fn bare_wake_waits(&mut self, id: uuid::Uuid) -> Option<Response> {
+        let rec = self.board.session(id)?;
+        if rec.state.has_pane() || rec.codex_stopping || !self.waits_for_root(id) {
+            return None;
+        }
+        let key = rec.seat_key();
+        if self.queued.iter().any(|q| q.key() == key) {
+            return Some(self.drain_ask_and_reply(key, "wake", false));
+        }
+        Some(self.enqueue_ask(key, QueuedSeat::Wake(id), String::new(), false, false))
+    }
+
     /// What a helper's start on the main checkout meets there: a person's
     /// waits in the queue behind the agent at work, any other is refused with
     /// who holds it. `None` starts it now.
@@ -145,7 +180,8 @@ impl Daemon {
         let prompt = mesimon_core::command::sanitize_prompt(
             &def.first_prompt(words.as_deref().unwrap_or_default()),
         )?;
-        let slot = HelperSlot { session: uuid::Uuid::new_v4(), role: def.name, tier };
+        let slot =
+            HelperSlot { session: uuid::Uuid::new_v4(), role: def.name, tier, def: Some(def.id) };
         Ok(self.spawn_in_seat(ticket, Some(slot), kind, true, prompt, SpawnSource::Ordinary, false))
     }
 
@@ -221,6 +257,9 @@ impl Daemon {
             if paned {
                 return Ok(Response::Spawned { id, fresh: false });
             }
+            if let Some(waits) = self.bare_wake_waits(id) {
+                return Ok(waits);
+            }
             let reply = self.resume_session_for(id, false, false, self.resume_cause(id));
             self.person_woke(Some(id), &reply);
             return Ok(reply);
@@ -231,9 +270,9 @@ impl Daemon {
                 || (self.tier_owed(id) && !self.session_at_rest(id));
             (QueuedSeat::Pane(id), waits)
         } else {
-            (QueuedSeat::Wake(id), self.helper_on_root(key.ticket) && !self.root_quiet())
+            (QueuedSeat::Wake(id), false)
         };
-        if waits {
+        if waits || self.waits_for_root(id) {
             return Ok(self.enqueue_ask(key, seat, text, false, false));
         }
         let reply = self.ahead_of_queue(key, "queued_ask_dropped", "local", |d| {

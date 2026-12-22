@@ -7,7 +7,8 @@
 //! for them in `SharedObject`. A ticket's policy shows only as the one-way
 //! `tainted` bit (T-1619); the owner's singletons carry the columns' shared
 //! settings, the key counter and the tag vocabulary.
-use mesimon_core::board::{Board, Column, TagRef, Ticket};
+use mesimon_core::board::{Board, Column, NoteMeta, TagRef, Ticket};
+use mesimon_core::helper::shared_helper_name;
 use mesimon_core::team::{
     RecordBody, RepoFingerprint, SharedAttachmentManifest, SharedBoard, SharedColumn,
     SharedColumns, SharedNote, SharedObject, SharedTags, SharedTicket, BOARD_OBJECT,
@@ -164,7 +165,42 @@ pub fn note_body_with(
     body: String,
     attachments: Vec<SharedAttachmentManifest>,
 ) -> RecordBody {
-    RecordBody::new(SharedObject::Note(SharedNote { ticket, body, deleted: false, attachments }))
+    RecordBody::new(SharedObject::Note(SharedNote {
+        ticket,
+        body,
+        deleted: false,
+        attachments,
+        helper: None,
+    }))
+}
+
+/// Note `meta` as it crosses: its body, the manifests, and the helper that
+/// wrote it (T-2033).
+pub fn note_record(
+    ticket: ulid::Ulid,
+    meta: &NoteMeta,
+    body: String,
+    attachments: Vec<SharedAttachmentManifest>,
+) -> RecordBody {
+    let helper = meta.helper.as_deref().map(shared_helper_name);
+    RecordBody::new(SharedObject::Note(SharedNote {
+        ticket,
+        body,
+        deleted: false,
+        attachments,
+        helper,
+    }))
+}
+
+/// The helper a note is kept as written by once `shared` lands on `held`, this
+/// board's copy (T-2033). A name once here stays: an edit from a build that
+/// knows no helpers comes without one. A note written here is no helper's on
+/// another computer's word.
+pub fn note_helper(held: Option<&NoteMeta>, shared: &SharedNote) -> Option<String> {
+    match held {
+        Some(n) if n.helper.is_some() || !n.created_by.starts_with("member:") => n.helper.clone(),
+        _ => shared.helper.as_deref().map(shared_helper_name),
+    }
 }
 
 pub fn note_tombstone(ticket: ulid::Ulid) -> RecordBody {

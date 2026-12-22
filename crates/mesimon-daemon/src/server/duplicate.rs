@@ -243,8 +243,9 @@ impl Daemon {
             for (note, body) in ticket.notes.iter().zip(content.bodies) {
                 store::save_note(&self.paths, &ticket.short_key, note.id, &body)?;
             }
-            store::save_ticket(&self.paths, &ticket)
-        })();
+            Ok(())
+        })()
+        .and_then(|()| self.save_noted_ticket(&ticket).map_err(anyhow::Error::msg));
         if let Err(e) = saved {
             let cleanup = store::delete_ticket_dir(&self.paths, &ticket.short_key);
             let detail = cleanup

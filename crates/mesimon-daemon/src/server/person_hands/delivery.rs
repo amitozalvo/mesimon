@@ -469,6 +469,10 @@ impl Daemon {
                 }
                 continue;
             }
+            // Words start a turn there (T-2033).
+            if self.waits_for_root(b.dest.session) {
+                continue;
+            }
             if b.unsafe_input || super::answers::command_input(&b.words) {
                 self.set_batch(&b, HandStatus::Queued, HandStatus::UnsafeInput, None);
                 continue;

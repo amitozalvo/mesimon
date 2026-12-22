@@ -145,13 +145,19 @@ pub struct HelperSlot {
     pub session: uuid::Uuid,
     pub role: String,
     pub tier: String,
+    /// The definition a start was asked with (`HelperDef::id`, T-2033): the
+    /// start runs only while the name is still that one's. `None` for a
+    /// session already on the board, whose definition may be gone, and for a
+    /// start an earlier build queued.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub def: Option<String>,
 }
 
 impl HelperSlot {
     /// The slot `rec` holds; `None` for a primary agent.
     pub fn of(rec: &SessionRecord) -> Option<Self> {
         let (role, tier) = (rec.role.clone()?, rec.tier_id().to_string());
-        Some(Self { session: rec.id, role, tier })
+        Some(Self { session: rec.id, role, tier, def: None })
     }
 
     /// Both are one place on a ticket, whichever session either is for.

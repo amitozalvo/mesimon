@@ -747,6 +747,12 @@ pub struct SharedNote {
     pub deleted: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<SharedAttachmentManifest>,
+    /// The helper that wrote it (T-2033, `NoteMeta::helper`): on every board
+    /// it is no ticket's description, Summary or pull request. A build before
+    /// it reads an agent's note, and an edit from there comes without the
+    /// name, which a board that has it keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<String>,
 }
 
 /// A ticket's key before the genesis owner numbers it: `P-` and the last
@@ -1257,6 +1263,7 @@ mod tests {
                     sha256: "ab".repeat(32),
                     chunks: 1,
                 }],
+                helper: Some("Review".into()),
             }),
             SharedObject::Columns(SharedColumns {
                 names: vec!["TODO".into()],

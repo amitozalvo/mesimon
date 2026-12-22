@@ -631,11 +631,11 @@ impl Daemon {
         true
     }
 
-    /// A ticket file is stamped for a helper's mark, or `seat_raised` alone says
-    /// what of one was synced; or may be again: one deleted has its undo, and
-    /// one a rename left aside is read as it lands.
+    /// A ticket file is stamped for a helper's mark or note, or `seat_raised`
+    /// alone says what of one was synced; or may be again: one deleted has its
+    /// undo, and one a rename left aside is read as it lands.
     fn team_tickets_need_stamp(&self) -> bool {
-        let up = |t: &Ticket| !t.helper_hands.is_empty();
+        let up = Ticket::names_helpers;
         self.seat_primary_mark_kept_apart()
             || self.board.tickets.iter().any(up)
             || self.grace.values().any(|g| up(&g.ticket))
@@ -643,8 +643,8 @@ impl Daemon {
                 && store::asides(&self.paths).iter().any(|id| self.board.ticket(*id).is_none()))
     }
 
-    /// `team.json` is stamped for the helpers' marks before a ticket file is, so
-    /// no older build finds the one without the other (T-2032). The stamp alone
+    /// `team.json` is stamped for the helpers' marks and notes before a ticket
+    /// file is, so no older build finds the one without the other (T-2032). The stamp alone
     /// is written: what this run has not saved yet waits for its own save. Asked
     /// of the file where the start could not read it: only a board with none is
     /// unshared, and one still unreadable refuses the ticket. Answers the stamp
@@ -671,9 +671,20 @@ impl Daemon {
         Ok(from)
     }
 
+    /// Save `t`, not on the board as it now is, whose notes may name a helper
+    /// (T-2033): `team.json` is stamped first, and has its stamp back where the
+    /// ticket is then not saved.
+    pub(super) fn save_noted_ticket(&mut self, t: &Ticket) -> Result<(), String> {
+        let from = if t.names_helpers() { self.team_stamp_helper_ticket()? } else { None };
+        store::save_ticket(&self.paths, t).map_err(|e| {
+            self.seat_rollback_ticket_save(Default::default(), from);
+            format!("{e:#}")
+        })
+    }
+
     /// The stamp `team.json` has is not the one it should: the last mark came
-    /// down, or the last ticket with a statement is gone. A file the start could
-    /// not read is only ever stamped up: this run knows no more of it.
+    /// down, the last helper's note is gone, or the last ticket with a
+    /// statement is. A file the start could not read is only ever stamped up: this run knows no more of it.
     fn team_restamp(&mut self) {
         if self.team.state.is_none() {
             self.seat_flush_pending_primary_marks(None);
@@ -2382,7 +2393,7 @@ impl Daemon {
                 }
                 state.enqueue(
                     ObjectId::from(n.id),
-                    project::note_body_with(t.id, body, manifests),
+                    project::note_record(t.id, n, body, manifests),
                     in_flight.as_deref(),
                 );
                 if let Some(p) = state.published.get_mut(&ObjectId::from(n.id).to_hex()) {
@@ -2786,12 +2797,12 @@ impl Daemon {
                 let Some(t) = self.board.ticket(note.ticket) else {
                     return Some(project::note_tombstone(note.ticket));
                 };
-                if !t.notes.iter().any(|n| n.id == ulid::Ulid::from(object)) {
+                let Some(meta) = t.note(ulid::Ulid::from(object)) else {
                     return Some(project::note_tombstone(note.ticket));
-                }
-                store::read_note(&self.paths, &t.short_key, ulid::Ulid::from(object))
+                };
+                store::read_note(&self.paths, &t.short_key, meta.id)
                     .ok()
-                    .map(|text| project::note_body(note.ticket, text))
+                    .map(|text| project::note_record(note.ticket, meta, text, Vec::new()))
             }
             _ => None,
         }
@@ -2868,7 +2879,7 @@ impl Daemon {
                             .unwrap_or_else(|| author.clone()),
                         edited_at: at.into(),
                         edited_by: author,
-                        helper: old.as_ref().and_then(|n| n.helper.clone()),
+                        helper: project::note_helper(old.as_ref(), note),
                         artifact: None,
                     })
                 };
@@ -2936,6 +2947,13 @@ impl Daemon {
                     next.notes.sort_by_key(|id| {
                         shared.notes.iter().position(|n| n == id).unwrap_or(usize::MAX)
                     });
+                    // As `lead_with_description` leaves them.
+                    let own = |id: &ulid::Ulid| {
+                        current.and_then(|t| t.note(*id)).is_some_and(|n| n.helper.is_none())
+                    };
+                    if let Some(at) = next.notes.iter().position(own) {
+                        next.notes[..=at].rotate_right(1);
+                    }
                 }
                 (Some(project::digest(&RecordBody::new(SharedObject::Ticket(next)))), Vec::new())
             }
@@ -3793,6 +3811,7 @@ impl Daemon {
             if !notes.is_empty() {
                 t.notes
                     .sort_by_key(|n| notes.iter().position(|id| *id == n.id).unwrap_or(usize::MAX));
+                t.lead_with_description();
             }
         }
         store::save_ticket(&self.paths, self.board.ticket(id).expect("existing ticket"))?;
@@ -3833,8 +3852,16 @@ impl Daemon {
         let now = applied_at.to_owned();
         let author = by.note_author();
         let rev = target_rev.expect("note content intent carries its local revision");
+        let helper = project::note_helper(updated.note(note), &shared);
+        // The copy just taken lacks the helper's name this board gave it: the
+        // next diff says it again, for the boards that read it from here.
+        let mut unnamed = false;
         match updated.notes.iter_mut().find(|n| n.id == note) {
             Some(n) => {
+                unnamed = helper.is_some()
+                    && shared.helper.is_none()
+                    && !n.created_by.starts_with("member:");
+                n.helper = helper;
                 n.name = name;
                 n.rev = rev;
                 n.edited_at = now;
@@ -3849,14 +3876,19 @@ impl Daemon {
                     created_by: author.clone(),
                     edited_at: now,
                     edited_by: author,
-                    helper: None,
+                    helper,
                     artifact: None,
                 });
             }
         }
-        store::save_ticket(&self.paths, &updated)?;
+        updated.lead_with_description();
+        self.save_noted_ticket(&updated).map_err(anyhow::Error::msg)?;
         *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
-        self.team.note_revs.insert(note, (rev, ticket));
+        if unnamed {
+            self.team.note_revs.remove(&note);
+        } else {
+            self.team.note_revs.insert(note, (rev, ticket));
+        }
         self.feed.board(by.actor(), "team_note", Some(ticket));
         self.team_await_attachments(ticket, note, note_author, &shared.attachments);
         self.broadcast();

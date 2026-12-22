@@ -64,6 +64,14 @@ impl HelperDef {
     }
 }
 
+/// The helper a note from another computer says wrote it, as this board keeps
+/// it (T-2033): scrubbed and capped. One left blank still says a helper did.
+pub fn shared_helper_name(name: &str) -> String {
+    let name: String =
+        crate::text::scrub_cells(name, false).chars().take(HELPER_NAME_MAX).collect();
+    crate::text::nonblank(&name).unwrap_or_else(|| "helper".into())
+}
+
 /// Two names a person would read as one: the one rule by which a definition is
 /// found and a slot on a ticket is taken.
 pub fn same_name(a: &str, b: &str) -> bool {

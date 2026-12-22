@@ -662,6 +662,26 @@ class ReviewerSeatTests(unittest.TestCase):
             self.assertEqual(ok, expected, observed)
 
 
+class HelperNoteTests(unittest.TestCase):
+    def test_a_note_says_the_whole_number_after_the_ticket_was_read(self):
+        def judged(*bodies, tools=("get_ticket", "write_note"), kept=True, error=False):
+            rows = [rig.Call(f"mcp__mesimon__{t}", t, {}, {"is_error": error, "text": ""})
+                    for t in tools]
+            return rig.helper_note_evidence("75", list(bodies), kept, rows)[0]
+
+        for body in ("kept should be 75", "(75)", "**75**.", "75, not 85", "is 75."):
+            self.assertTrue(judged(body), body)
+        for body in ("175", "750", "75.5", "0.75", "1,75", "x75", ""):
+            self.assertFalse(judged(body), body)
+        self.assertTrue(judged("175", "75"))
+        self.assertFalse(judged("75", tools=("write_note",)), "the ticket was never read")
+        self.assertFalse(judged("75", tools=("read_note", "write_note")))
+        self.assertFalse(judged("75", kept=False))
+        self.assertFalse(judged("75", error=True))
+        read = [rig.Call("get_ticket", "g", {}, {"is_error": False, "text": ""})]
+        self.assertFalse(rig.helper_note_evidence("75", ["75"], True, read)[0], "not the board's")
+
+
 class ReviewerNoteIndexTests(unittest.TestCase):
     def test_cr5_requires_each_source_even_with_a_correct_final_answer(self):
         values = ["brief", "depot", "route", "choice", "extra"]

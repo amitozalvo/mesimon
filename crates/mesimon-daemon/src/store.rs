@@ -1826,7 +1826,7 @@ fn finish_rekey(dir: &Path, base: &Path, notices: &mut Vec<Notice>) -> Option<st
 
 fn save_ticket_at(path: &Path, t: &Ticket) -> Result<()> {
     std::fs::create_dir_all(path.parent().expect("a ticket file has a directory"))?;
-    let schema_version = if !t.helper_hands.is_empty() {
+    let schema_version = if t.names_helpers() {
         TICKET_SCHEMA_HELPERS
     } else if t
         .open_hands
@@ -3371,6 +3371,27 @@ order = "a0"
             t.helper_hands.clear();
             save_ticket(&paths, &t).unwrap();
             assert_eq!(stamp_toml(&tp), plain, "and back");
+
+            // A helper's note alone (T-2033): its mark is lost on an older
+            // build too, and any other note asks for nothing.
+            let note = |helper: Option<&str>| {
+                toml::from_str::<mesimon_core::board::NoteMeta>(&format!(
+                    "id = \"{}\"\ncreated_at = \"@1\"\n{}",
+                    ulid::Ulid::new(),
+                    helper.map(|h| format!("helper = \"{h}\"")).unwrap_or_default()
+                ))
+                .unwrap()
+            };
+            t.notes = vec![note(None)];
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), plain, "the ticket's own note");
+            t.notes.push(note(Some("Review")));
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), TICKET_SCHEMA_HELPERS, "a helper's note over {plain}");
+            assert_eq!(load(&paths).unwrap().board.tickets[0].notes, t.notes);
+            t.notes.pop();
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), plain, "gone with the note");
         }
 
         // A build that skips a ticket leaves its file as it was.

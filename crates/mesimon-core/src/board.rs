@@ -3599,6 +3599,13 @@ impl Ticket {
         self.notes.iter().filter(|n| n.helper.is_none())
     }
 
+    /// Something on it names a helper: a mark for the crown, or a note one
+    /// wrote (T-2033). A build that knows no helpers drops both at its next
+    /// save, so the file is stamped past it while either is here.
+    pub fn names_helpers(&self) -> bool {
+        !self.helper_hands.is_empty() || self.notes.iter().any(|n| n.helper.is_some())
+    }
+
     /// One note by id, on this ticket only.
     pub fn note(&self, id: ulid::Ulid) -> Option<&NoteMeta> {
         self.notes.iter().find(|n| n.id == id)

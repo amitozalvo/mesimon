@@ -57,6 +57,15 @@ const READ_CAP: u64 = 32 << 20;
 /// Message ids remembered per conversation: a message's lines are adjacent.
 const RECENT: usize = 64;
 
+/// Whose turn a session's mod reports, and when (T-581).
+#[derive(Debug, Clone, Copy)]
+pub struct ModTurn {
+    pub subagent: bool,
+    /// The session is a helper's (T-2033).
+    pub helper: bool,
+    pub at_ms: u64,
+}
+
 /// How far one transcript has been read.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -333,11 +342,11 @@ impl Ledger {
         &mut self,
         ticket: ulid::Ulid,
         path: &str,
-        subagent: bool,
-        at_ms: u64,
+        by: ModTurn,
         model: &str,
         tokens: Tokens,
     ) -> bool {
+        let ModTurn { subagent, helper, at_ms } = by;
         // The entry stays inserted on every path, as before; only a write
         // unshares the ledger from a save in flight.
         let entry = self.tickets.entry(ticket).or_default();
@@ -346,7 +355,9 @@ impl Ledger {
                 return false;
             }
             let c = Arc::make_mut(entry).conversations.entry(path.to_string()).or_default();
-            Arc::make_mut(c).by_mod_since = Some(at_ms);
+            let c = Arc::make_mut(c);
+            c.by_mod_since = Some(at_ms);
+            c.helper |= helper;
             return true;
         }
         if tokens.is_empty() {
@@ -413,6 +424,10 @@ impl Ledger {
             let t = Arc::make_mut(t);
             if let Some(c) = t.conversations.get_mut(&b.path) {
                 Arc::make_mut(c).backfilled = true;
+                // Known for a helper's since the read went out (T-2033).
+                if c.helper {
+                    continue;
+                }
             }
             for url in b.urls {
                 if t.pr_urls.len() >= PR_URLS_CAP
@@ -471,6 +486,10 @@ impl Ledger {
             // A backfill that landed while this pass was out stands (T-810).
             cursor.backfilled |= t.conversations.get(&d.path).is_some_and(|c| c.backfilled);
             cursor.helper |= t.conversations.get(&d.path).is_some_and(|c| c.helper);
+            // The pass may have read it before it was known for a helper's
+            // (T-2033): what it names is still not the ticket's.
+            let (pr_urls, pr_acted) =
+                if cursor.helper { Default::default() } else { (d.pr_urls, d.pr_acted) };
             let fence = t.fence(&d.path);
             let reader = cursor.reader();
             if t.conversations.get(&d.path).map(Arc::as_ref) != Some(&cursor) {
@@ -478,8 +497,8 @@ impl Ledger {
                 moved = true;
             }
             // Every one kept, so `|` and never `||`.
-            let grew = d.pr_urls.into_iter().fold(false, |g, u| keep_named(&mut t.pr_urls, u) | g)
-                | d.pr_acted.into_iter().fold(false, |g, e| keep_named(&mut t.pr_acted, e) | g);
+            let grew = pr_urls.into_iter().fold(false, |g, u| keep_named(&mut t.pr_urls, u) | g)
+                | pr_acted.into_iter().fold(false, |g, e| keep_named(&mut t.pr_acted, e) | g);
             if grew {
                 moved = true;
                 if !named.contains(&d.ticket) {
@@ -1687,6 +1706,7 @@ mod tests {
         let ms = |hh_mm_ss: &str| {
             mesimon_core::usage::rfc3339_ms(&format!("2026-10-01T{hh_mm_ss}Z")).unwrap()
         };
+        let by = |subagent: bool, at: &str| ModTurn { subagent, helper: false, at_ms: ms(at) };
         std::fs::write(&main, format!("{}\n", line_at("m1", 100, "16:00:00"))).unwrap();
         let t = ulid::Ulid::new();
         let mut ledger = Ledger::default();
@@ -1700,8 +1720,8 @@ mod tests {
         let turn = Tokens { input: 1, output: 100, write_5m: 10, ..Tokens::default() };
         // A subagent's turn before the fence is the tail's; the first main
         // turn sets the fence and adds nothing (its lines were read).
-        assert!(!ledger.count_mod(t, &path, true, ms("16:00:01"), "claude-opus-5-5", turn));
-        assert!(ledger.count_mod(t, &path, false, ms("16:00:02"), "claude-opus-5-5", turn));
+        assert!(!ledger.count_mod(t, &path, by(true, "16:00:01"), "claude-opus-5-5", turn));
+        assert!(ledger.count_mod(t, &path, by(false, "16:00:02"), "claude-opus-5-5", turn));
         assert_eq!(ledger.view(NOW).next().unwrap().tokens, 111);
         // The next turn: the tail reads it into the check, the mod's report
         // into the hours, its writes at the hour the transcript showed.
@@ -1718,12 +1738,11 @@ mod tests {
         assert!(ledger.count_mod(
             t,
             &path,
-            true,
-            ms("16:00:05"),
+            by(true, "16:00:05"),
             "claude-opus-5-5",
             Tokens { input: 1, output: 5, write_5m: 10, ..Tokens::default() }
         ));
-        assert!(ledger.count_mod(t, &path, false, ms("16:00:06"), "claude-opus-5-5", turn));
+        assert!(ledger.count_mod(t, &path, by(false, "16:00:06"), "claude-opus-5-5", turn));
         let l = &ledger.tickets[&t];
         assert_eq!(l.check, Check { by_mod: 127, by_tail: 127 });
         assert_eq!(ledger.view(NOW).next().unwrap().tokens, 111 + 127, "each turn once");

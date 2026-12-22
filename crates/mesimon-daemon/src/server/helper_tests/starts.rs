@@ -272,3 +272,186 @@ fn an_answer_goes_to_the_helper_that_asked_and_wakes_it() {
     assert!(b.d.pending_resumes.is_empty());
     assert_eq!(hand(&b).status, HandStatus::Queued);
 }
+
+/// Review at rest or parked on the main checkout, its ticket's worktree freed,
+/// and another ticket's agent at work there.
+fn beside_root(name: &str, kind: SessionKind, state: SessionState) -> Bed {
+    let mut b = helper_bed(name);
+    freed(&mut b);
+    b.d.board.sessions[0].cwd = "/gone".into();
+    let cwd = root(&b);
+    seat_helper(&mut b, REVIEW, "Review", state);
+    let rec = &mut b.d.board.sessions[0];
+    (rec.kind, rec.cwd) = (kind, cwd);
+    (rec.claude_has_prompted, rec.codex_has_run_turn) = (true, true);
+    occupy_root(&mut b);
+    b
+}
+
+/// Its one queued ask, waiting behind T-3 on the main checkout.
+fn waits_behind(b: &Bed, text: &str) {
+    let [ask] = &b.d.queued[..] else { panic!("{} asks", b.d.queued.len()) };
+    assert_eq!((ask.key(), ask.text.as_str()), (SeatKey::helper(b.worker, REVIEW), text));
+    assert_eq!(ask.cwd, root(b));
+    assert!(b.d.ask_holders(ask).contains(&ulid::Ulid(3)));
+}
+
+/// Words for a helper whose pane is open on the main checkout wait for the
+/// agent at work there, as a start does: nothing is typed and nothing is owed.
+#[test]
+fn an_idle_helpers_follow_up_waits_for_the_main_checkout() {
+    for kind in [SessionKind::Codex, SessionKind::Claude, SessionKind::Agy] {
+        let mut b = beside_root("follow-up", kind, end_turn());
+        let answer = start_as(&mut b, "Review", Some("fable"), "the lexer too");
+        assert!(matches!(answer, Response::Queued { .. }), "{kind:?}: {answer:?}");
+        assert!(b.d.owed.is_empty(), "{kind:?}");
+        waits_behind(&b, "the lexer too");
+        let ask = b.d.queued[0].clone();
+        assert!(matches!(ask.seat, QueuedSeat::Pane(REVIEW)));
+        // Its turn comes when that agent rests, and not while it cannot be read.
+        let busy = b.d.board.sessions.iter().position(|s| s.ticket == ulid::Ulid(3)).unwrap();
+        b.d.board.sessions[busy]
+            .set_state(SessionState::Unknown { reason: UnknownReason::DaemonRestarted });
+        assert!(b.d.waits_for_root(REVIEW));
+        b.d.board.sessions[busy].set_state(end_turn());
+        assert!(!b.d.waits_for_root(REVIEW) && b.d.ask_holders(&ask).is_empty());
+    }
+    // A pane still in the worktree, or a ticket set to the shared checkout,
+    // waits for nobody there.
+    let mut b = beside_root("elsewhere", SessionKind::Codex, end_turn());
+    b.d.board.sessions[0].cwd = "/gone".into();
+    assert!(!b.d.waits_for_root(REVIEW));
+    b.d.board.sessions[0].cwd = root(&b);
+    assert!(b.d.waits_for_root(REVIEW));
+    b.d.board.ticket_mut(b.worker).unwrap().workspace = Some(WorkspaceStrategy::SharedCheckout);
+    b.d.worktrees.remove(&b.worker);
+    assert!(!b.d.waits_for_root(REVIEW));
+}
+
+/// A wake with no words waits there too, on every road that asks for one, and
+/// never takes the place of words already queued.
+#[test]
+fn a_bare_wake_waits_for_the_main_checkout() {
+    let handled = |b: &mut Bed, command| {
+        let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
+        b.d.handle(Envelope { principal: Principal::Local, command }, &stream)
+    };
+    for road in 0..3 {
+        let mut b = beside_root("bare", SessionKind::Claude, SessionState::Sleeping);
+        let wake = |b: &mut Bed| match road {
+            0 => start_as(b, "Review", Some("fable"), " "),
+            1 => handled(b, Command::ResumeSession { id: REVIEW, confirm: false }),
+            _ => handled(b, Command::WakeSession { id: REVIEW }),
+        };
+        for _ in 0..2 {
+            let answer = wake(&mut b);
+            assert!(matches!(answer, Response::Queued { .. }), "road {road}: {answer:?}");
+            waits_behind(&b, "");
+        }
+        assert!(matches!(b.d.board.session(REVIEW).unwrap().state, SessionState::Sleeping));
+        start_as(&mut b, "Review", Some("fable"), "the lexer too");
+        waits_behind(&b, "the lexer too");
+        assert!(matches!(wake(&mut b), Response::Queued { .. }));
+        waits_behind(&b, "the lexer too");
+    }
+}
+
+/// A wake that waited for a tree since freed, and an answer for a helper whose
+/// pane is open, take the same turn.
+#[test]
+fn a_replayed_wake_and_an_answer_wait_for_the_main_checkout() {
+    use mesimon_core::person_hand::HandStatus;
+    for prompt in [None, Some("the lexer too".to_string())] {
+        let mut b = beside_root("replay", SessionKind::Claude, SessionState::Sleeping);
+        let resume = |b: &Bed| PendingResume {
+            ticket: b.worker,
+            session: REVIEW,
+            confirm: false,
+            brief: false,
+            ack: Ack::PROMPT,
+            ask: None,
+            prompt: prompt.clone(),
+            prompt_receipt: None,
+            plan: false,
+            cause: ResumeCause::ParkedWake,
+        };
+        let waiting = resume(&b);
+        b.d.pending_resumes.push(waiting);
+        b.d.after_tree_gone(b.worker);
+        assert!(b.d.pending_resumes.is_empty());
+        waits_behind(&b, prompt.as_deref().unwrap_or_default());
+        assert!(matches!(b.d.board.session(REVIEW).unwrap().state, SessionState::Sleeping));
+        // Replayed again over other words, only words of its own replace them.
+        b.d.queued[0].text = "queued first".into();
+        b.d.replay_resumes(vec![resume(&b)]);
+        waits_behind(&b, prompt.as_deref().unwrap_or("queued first"));
+    }
+
+    let mut b = beside_root("open-pane", SessionKind::Claude, end_turn());
+    b.d.board.sessions[0].started_by = None;
+    answered(&mut b);
+    b.d.drain_hand_answers();
+    assert!(b.d.hand_workers.is_empty(), "nothing goes to the pane yet");
+    assert_eq!(hand(&b).status, HandStatus::Queued);
+    for s in b.d.board.sessions.iter_mut().filter(|s| s.ticket == ulid::Ulid(3)) {
+        s.set_state(end_turn());
+    }
+    b.d.drain_hand_answers();
+    assert_eq!(b.d.hand_workers.len(), 1, "its turn");
+}
+
+/// A start runs under the definition it was asked with. One that took the
+/// name while the worktree was cut never has the old prompt; a helper already
+/// here is woken and told whatever became of its definition.
+#[test]
+fn a_replaced_definition_never_runs_the_old_prompt() {
+    let replace = |b: &mut Bed| {
+        let def = b.d.board.helpers.iter_mut().find(|h| h.name == "Review").unwrap();
+        (def.id, def.text) = ("another".into(), "Rewrite it all.".into());
+    };
+    let mut b = helper_bed("swap");
+    provisioning(&mut b);
+    start_as(&mut b, "Review", Some("fable"), "the parser");
+    let waiting = b.d.pending_spawns[0].helper.clone().unwrap();
+    assert_eq!(waiting.def.as_deref(), Some("Review"));
+    // The queue's file and a sibling's reservation carry it.
+    let saved = serde_json::to_string(&waiting).unwrap();
+    assert_eq!(serde_json::from_str::<HelperSlot>(&saved).unwrap(), waiting);
+    let slot = waiting;
+    let gate =
+        |b: &Bed, slot: &HelperSlot| b.d.helper_start_gate(b.worker, slot, SessionKind::Claude);
+    gate(&b, &slot).unwrap();
+    // Edited in place it is the same helper.
+    b.d.board.helpers[0].text = "Look twice.".into();
+    b.d.board.helpers[0].name = "review".into();
+    gate(&b, &slot).unwrap();
+    b.d.board.helpers[0].name = "Review".into();
+
+    replace(&mut b);
+    let words = gate(&b, &slot).unwrap_err();
+    assert!(words.contains("Review was replaced"), "{words}");
+    let seated = b.d.board.sessions.len();
+    // The tree came up: the replay is refused, on the feed, with no session.
+    let binding = b.d.worktrees.get_mut(&b.worker).unwrap();
+    binding.status = BindingStatus::Attached;
+    b.d.replay_worktree_waiters(b.worker);
+    assert!(b.d.pending_spawns.is_empty() && b.d.queued.is_empty());
+    assert_eq!(b.d.board.sessions.len(), seated);
+    assert!(b.d.board.sessions.iter().all(|s| s.role.is_none()));
+    // An earlier build's start names no definition and goes by the name.
+    gate(&b, &HelperSlot { def: None, ..slot }).unwrap();
+
+    // One already here: told and woken with the definition replaced or gone.
+    for gone in [false, true] {
+        let mut b = beside_root("kept", SessionKind::Claude, SessionState::Sleeping);
+        if gone {
+            b.d.board.helpers.clear();
+        } else {
+            replace(&mut b);
+        }
+        assert_eq!(HelperSlot::of(b.d.board.session(REVIEW).unwrap()).unwrap().def, None);
+        let answer = start_as(&mut b, "Review", Some("fable"), "the lexer too");
+        assert!(matches!(answer, Response::Queued { .. }), "{answer:?}");
+        waits_behind(&b, "the lexer too");
+    }
+}

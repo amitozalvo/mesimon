@@ -68794,7 +68794,14 @@ sends it yet.
   its own for a helper (`HELPER_UNDER_CROWN`): it is told nothing of branches.
 - `NoteMeta.helper` is the name of the helper that made a note. Who owns it is
   `created_by`, which already named the session and no edit moves, so there is
-  no second creator field. A helper changes the notes it made; a primary every
+  no second creator field. The name crosses to paired computers and teammates
+  (`SharedNote.helper`): there too the note is no description, Summary or pull
+  request, and no agent's to change. An edit from a build without the field
+  loses it on the wire, never on a board that has it, and the board that wrote
+  the note sends it again.
+- A ticket with a helper's note is saved at schema 10 and `team.json` at 5, by
+  T-2032's order (`Ticket::names_helpers`, `save_noted_ticket`): an older build
+  leaves the ticket alone and shares nothing. Both go back with the last note. A helper changes the notes it made; a primary every
   note but a helper's; a person and the crown any, and both stamps stay.
 - The description is the first note that is not a helper's
   (`Ticket::description`), and `own_notes()` is the one predicate behind the
@@ -68802,7 +68809,9 @@ sends it yet.
   reads `NoteRow.helper`.
 - A helper's transcript is marked in the cost ledger (`Cursor.helper`), kept
   with the file: its tokens are the ticket's, and a pull request it opens or
-  acts on binds nowhere, in the pass, the unread tail or the backfill.
+  acts on binds nowhere, in the pass, the unread tail or the backfill. A mod's
+  turn report can be the first word of a transcript, so it marks it too, and
+  a read already under way is judged again as it lands.
 - The first prompt is the helper's text, a blank line, the starter's words. A
   start on a `(name, tier)` already there tells that helper instead, and needs
   no definition. With no tier it is the one the helper is on here, else the
@@ -68814,6 +68823,13 @@ sends it yet.
   it. When the primary waits for the tree too, the tree is cut for both.
   Resuming a conversation from another folder was measured on Claude Code
   2.1.355: `--resume` finds it by id.
+- Words for a helper whose pane is open on that checkout, a wake with no words,
+  a replayed wake and a person's answer wait there too (`waits_for_root`).
+- A start carries its definition's id (`HelperSlot.def`): a definition that took
+  the name while the start waited never runs the old prompt. A helper already
+  here needs no definition to be woken.
+- Who a helper answers to is `started_by` on the crown's own ticket too:
+  `crown_claims` leaves out the crown's seat, not its ticket.
 - A person's answer to a parked helper's hand wakes it, once its checkout is
   free, and stays queued until it takes words. One that cannot be woken shows
   the answer as undeliverable. A parked primary still waits for the person.
@@ -68827,9 +68843,8 @@ two would have to agree. *Reading ownership off `helper`, the name:* two helpers
 can share a name on two tiers. *Dropping helper transcripts from the ledger:*
 the ticket's cost would miss them.
 
-**Limits.** A ticket saved by an older build loses `helper` on its notes, and a
-paired computer is not sent it: such a note reads as an agent's. A bare wake of a
-helper on the main checkout goes at once, as any wake there does.
+**Limits.** A computer on an older build reads a helper's shared note as an
+agent's on its own board until it is updated.
 
 Tests: `server/helper_tests/{authority,starts}.rs`, the phone's in
 `mesophon/t1527_remote_awake_tests/helpers.rs`, `tools/helper_e2e.rs` (Claude on

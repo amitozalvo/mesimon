@@ -1068,13 +1068,17 @@ impl Daemon {
     fn on_mod_usage(&mut self, session: uuid::Uuid, frame: &HookFrame) {
         let Some(rec) = self.board.session(session) else { return };
         let (ticket, by_mod, path) = (rec.ticket, rec.frames_by_mod(), rec.transcript_path.clone());
+        let helper = rec.role.is_some();
         let now = now_ms();
         let quota = frame.payload.get("rateLimits").is_some_and(|l| self.usage.merge_mod(l, now));
         let counted = by_mod
             && match (path, frame.payload.get("usage").and_then(mesimon_core::cost::mod_turn)) {
                 (Some(path), Some((model, tokens))) => {
                     let subagent = frame.payload.get("agentId").is_some_and(|a| a.is_string());
-                    self.costs.count_mod(ticket, &path, subagent, now, &model, tokens)
+                    // The report can be the first word of the transcript: its
+                    // cursor is a helper's from the start (T-2033).
+                    let by = crate::cost::ModTurn { subagent, helper, at_ms: now };
+                    self.costs.count_mod(ticket, &path, by, &model, tokens)
                 }
                 _ => false,
             };

@@ -6420,7 +6420,7 @@ fn one_helper_slot_is_reserved_once_while_the_ticket_waits_for_its_number() {
     let tier = mesimon_core::tier::builtin_id(mesimon_core::board::AgentProvider::ClaudeCode);
     let mut start = |session: u128, role: &str| {
         let session = uuid::Uuid::from_u128(session);
-        let slot = HelperSlot { session, role: role.into(), tier: tier.into() };
+        let slot = HelperSlot { session, role: role.into(), tier: tier.into(), def: None };
         let source = SpawnSource::Ordinary;
         b.d.spawn_in_seat(t, Some(slot), SessionKind::Claude, true, None, source, false)
     };
@@ -7466,7 +7466,7 @@ fn an_undone_delete_keeps_what_each_computer_stated() {
 /// ticket it skipped goes out as deleted.
 fn older_start(b: &mut Bed) {
     let path = b.d.paths.team_file();
-    b.d.board.tickets.retain(|t| t.helper_hands.is_empty());
+    b.d.board.tickets.retain(|t| !t.names_helpers());
     if team_stamp(b) > 4 {
         b.d.team.state = None;
     } else {
@@ -7581,6 +7581,262 @@ fn the_sharing_state_is_stamped_ahead_of_the_ticket() {
     assert_eq!((team_stamp(&b), on_disk(&b).helper_hands.len()), (5, 1));
     b.d.save_ticket_change(t, |t| drop(t.set_mark(key, None))).unwrap();
     assert_eq!(team_stamp(&b), 5, "the ticket first");
+    b.d.team_tick();
+    assert_eq!(team_stamp(&b), 4);
+}
+
+/// A helper's note as another board wrote it.
+fn helpers_note(t: ulid::Ulid, body: &str) -> RecordBody {
+    let RecordBody { schema, object: SharedObject::Note(mut note) } =
+        project::note_body(t, body.into())
+    else {
+        unreachable!()
+    };
+    note.helper = Some("Review".into());
+    RecordBody { schema, object: SharedObject::Note(note) }
+}
+
+fn note_sent(b: &Bed, n: ulid::Ulid) -> mesimon_core::team::SharedNote {
+    match b.outbound(ObjectId::from(n)) {
+        Some(RecordBody { object: SharedObject::Note(note), .. }) => note,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn helper_of(b: &Bed, t: ulid::Ulid, n: ulid::Ulid) -> Option<String> {
+    b.d.board.ticket(t).unwrap().note(n).unwrap().helper.clone()
+}
+
+/// An agent on `t`: a helper by the name of `role`, or the primary.
+fn seat_agent(b: &mut Bed, t: ulid::Ulid, n: u128, role: Option<&str>) -> uuid::Uuid {
+    use mesimon_core::board::SessionRecord;
+    let (id, state) = (uuid::Uuid::from_u128(n), SessionState::Running);
+    let mut rec = SessionRecord::new(id, SessionKind::Claude, t, vec![], "/r".into(), state);
+    rec.role = role.map(Into::into);
+    b.d.board.sessions.push(rec);
+    id
+}
+
+fn agent_writes(b: &mut Bed, by: uuid::Uuid, note: Option<ulid::Ulid>, text: &str) -> Response {
+    b.d.handle_agent(by, Command::AgentWriteNote { note, text: text.into(), key: None })
+}
+
+fn new_note(answer: Response) -> ulid::Ulid {
+    match answer {
+        Response::NoteWritten { note: Some(id) } => id,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// T-2033: one ticket on two boards. What a helper writes on the first is a
+/// helper's on the second: no description, no Summary, no pull request, and
+/// nothing the second board's own agents may change.
+#[test]
+fn a_helpers_note_is_a_helpers_on_a_teammates_board() {
+    const PR: &str = "https://github.com/o/r/pull/456";
+    let (mut a, mut b) = (Bed::owner().sharing(), Bed::new());
+    let t = ulid::Ulid::new();
+    let kai = DeviceKeys::generate();
+    a.with_writer(&kai, Role::Contributor);
+    a.apply(a.record_by(&kai, ObjectId::from(t), 1, 0, ticket("review me")));
+    a.d.team.caps = Some(seat::Capabilities::default());
+    let helper = seat_agent(&mut a, t, 5, Some("Review"));
+    let summary = format!("## Summary\n- [ ] merge it\n{PR}\n");
+    let n = new_note(agent_writes(&mut a, helper, None, &summary));
+    a.d.team_after_broadcast();
+    let sent = note_sent(&a, n);
+    assert_eq!(sent.helper.as_deref(), Some("Review"));
+
+    // As it goes over the wire, onto a ticket with no description.
+    let sent: RecordBody = serde_json::from_str(
+        &serde_json::to_string(&RecordBody::new(SharedObject::Note(sent))).unwrap(),
+    )
+    .unwrap();
+    b.apply(b.record(t, 1, 0, ticket("review me")));
+    b.apply(b.record(n, 1, 0, sent));
+    let ticket_here = b.d.board.ticket(t).unwrap().clone();
+    assert_eq!(helper_of(&b, t, n).as_deref(), Some("Review"));
+    assert_eq!(ticket_here.notes[0].created_by, "member:Amit");
+    assert!(ticket_here.description().is_none(), "the ticket still has no description");
+    assert!(b.d.description_body(t).is_none());
+    assert_eq!(b.d.open_boxes(t), 0);
+    assert!(b.d.summary_prs_of(t).is_empty());
+
+    // Neither the primary there nor a helper of the same name changes it.
+    let primary = seat_agent(&mut b, t, 7, None);
+    let same_name = seat_agent(&mut b, t, 8, Some("Review"));
+    for by in [primary, same_name] {
+        for text in ["taken over", ""] {
+            let answer = agent_writes(&mut b, by, Some(n), text);
+            assert!(matches!(answer, Response::Err { .. }), "{answer:?}");
+        }
+    }
+    assert_eq!(b.note(t, n), summary);
+    // A helper there writes its own, and never the description that comes.
+    let own = new_note(agent_writes(&mut b, same_name, None, "mine"));
+    let brief = ulid::Ulid::new();
+    b.apply(b.record(brief, 1, 0, project::note_body(t, "The brief".into())));
+    let ticket_here = b.d.board.ticket(t).unwrap();
+    assert_eq!(ticket_here.notes[0].id, brief, "it leads the list, last to arrive");
+    assert_eq!(b.d.description_body(t).as_deref(), Some("The brief"));
+    new_note(agent_writes(&mut b, same_name, Some(own), "mine again"));
+    let answer = agent_writes(&mut b, same_name, Some(brief), "taken over");
+    assert!(matches!(answer, Response::Err { .. }), "{answer:?}");
+}
+
+/// T-2033: the note order a teammate's record gives a ticket never puts a
+/// helper's first, and the intent saved ahead of it expects the same order.
+#[test]
+fn a_teammates_note_order_keeps_the_description_first() {
+    let mut b = Bed::new();
+    let (t, brief, theirs) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    b.apply(b.record(t, 1, 0, ticket("order")));
+    b.apply(b.record(theirs, 1, 0, helpers_note(t, "# Review")));
+    b.apply(b.record(brief, 1, 0, project::note_body(t, "The brief".into())));
+    let r = b.record(t, 2, 0, with("order", |s| s.notes = vec![theirs, brief]));
+    b.apply(r.clone());
+    let ids: Vec<_> = b.d.board.ticket(t).unwrap().notes.iter().map(|n| n.id).collect();
+    assert_eq!(ids, [brief, theirs]);
+    let here = b.d.board.ticket(t).unwrap().clone();
+    let body = with("order", |s| s.notes = vec![theirs, brief]);
+    let by = Principal::Remote { member: "Amit".into() };
+    let (expected, _) = b.d.team_expected_local_digest(r.object, &body, &by, None, "@1");
+    assert_eq!(expected, Some(project::digest(&b.d.team_ticket_body(&here))));
+}
+
+/// T-2033: an edit from a build that knows no helpers comes without the name.
+/// The board that has it keeps it, and the one the note was written on says it
+/// again for the rest; a name never lands on a note written here.
+#[test]
+fn a_helpers_name_outlives_an_older_builds_edit() {
+    let mut b = Bed::new();
+    let (t, n) = (ulid::Ulid::new(), ulid::Ulid::new());
+    b.apply(b.record(t, 1, 0, ticket("edited")));
+    b.apply(b.record(n, 1, 0, helpers_note(t, "first")));
+    let edited = b.record(n, 2, 0, project::note_body(t, "second".into()));
+    assert_eq!(b.d.team_receive_record(edited.clone()), ApplyOutcome::Applied);
+    assert_eq!((b.note(t, n).as_str(), helper_of(&b, t, n)), ("second", Some("Review".into())));
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(n)).is_none(), "its own board says it again, not this one");
+    // The name learned late: the note first came through the older build.
+    let late = ulid::Ulid::new();
+    b.apply(b.record(late, 1, 0, project::note_body(t, "plain".into())));
+    b.apply(b.record(late, 2, 0, helpers_note(t, "named")));
+    assert_eq!(helper_of(&b, t, late).as_deref(), Some("Review"));
+
+    // On the board it was written on.
+    let mut a = Bed::owner().sharing();
+    a.d.team.caps = Some(seat::Capabilities::default());
+    let kai = DeviceKeys::generate();
+    a.with_writer(&kai, Role::Contributor);
+    a.apply(a.record_by(&kai, ObjectId::from(t), 1, 0, ticket("edited")));
+    let helper = seat_agent(&mut a, t, 5, Some("Review"));
+    let primary = seat_agent(&mut a, t, 6, None);
+    let theirs = new_note(agent_writes(&mut a, helper, None, "first"));
+    let own = new_note(agent_writes(&mut a, primary, None, "mine"));
+    a.d.team_after_broadcast();
+    for (note, body) in
+        [(theirs, project::note_body(t, "second".into())), (own, helpers_note(t, "yours now"))]
+    {
+        a.accept(ObjectId::from(note));
+        assert!(a.outbound(ObjectId::from(note)).is_none());
+        a.apply(a.record_by(&kai, ObjectId::from(note), 2, 0, body));
+        a.d.team_after_broadcast();
+    }
+    assert_eq!(a.note(t, theirs), "second");
+    assert_eq!(helper_of(&a, t, theirs).as_deref(), Some("Review"));
+    let again = note_sent(&a, theirs);
+    assert_eq!((again.body.as_str(), again.helper.as_deref()), ("second", Some("Review")));
+    assert_eq!(helper_of(&a, t, own), None, "a note written here is not a helper's");
+}
+
+/// T-2033: a helper's note stamps the ticket and `team.json` as its mark does:
+/// the sharing state first, neither where it cannot be, and both back once the
+/// last one is gone. The older build then deletes nothing, and shares again.
+#[test]
+fn a_helpers_note_is_stamped_past_an_older_build() {
+    let mut b = Bed::owner().sharing();
+    let t = ulid::Ulid::new();
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    b.apply(b.record_by(&kai, ObjectId::from(t), 1, 0, ticket("noted")));
+    b.d.team_save();
+    let stamps = |b: &Bed| {
+        let key = &b.d.board.ticket(t).unwrap().short_key;
+        let file = b.d.paths.board_dir.join("board/tickets").join(key).join("ticket.toml");
+        let toml: toml::Value = toml::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        (team_stamp(b), toml["schema_version"].as_integer().unwrap())
+    };
+    let (plain, helpers) =
+        ((4, i64::from(store::TICKET_SCHEMA)), (5, i64::from(store::TICKET_SCHEMA_HELPERS)));
+    let helper = seat_agent(&mut b, t, 5, Some("Review"));
+    let primary = seat_agent(&mut b, t, 6, None);
+    new_note(agent_writes(&mut b, primary, None, "The plan"));
+    b.d.team_tick();
+    assert_eq!(stamps(&b), plain, "no helper's note, no bump");
+
+    // `team.json` cannot be written: no note either, on disk or in memory.
+    let tmp = b.d.paths.team_file().with_extension("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    let refused = agent_writes(&mut b, helper, None, "# Review");
+    assert!(matches!(refused, Response::Err { .. }), "{refused:?}");
+    std::fs::remove_dir(&tmp).unwrap();
+    assert_eq!((stamps(&b), b.d.board.ticket(t).unwrap().notes.len()), (plain, 1));
+    // The ticket cannot be: `team.json` has its stamp back.
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let folder = store::ticket_path(&b.d.paths, &key).with_extension("tmp");
+    std::fs::create_dir(&folder).unwrap();
+    let refused = agent_writes(&mut b, helper, None, "# Review");
+    assert!(matches!(refused, Response::Err { .. }), "{refused:?}");
+    std::fs::remove_dir(&folder).unwrap();
+    assert_eq!((stamps(&b), b.d.board.ticket(t).unwrap().notes.len()), (plain, 1));
+    assert_eq!(b.state().schema_version, 4);
+
+    let n = new_note(agent_writes(&mut b, helper, None, "# Review"));
+    assert_eq!(stamps(&b), helpers, "before any other save of either");
+    // The next saves keep both stamps, and the file whose note it is.
+    b.d.team_tick();
+    b.d.team_save();
+    assert_eq!(stamps(&b), helpers);
+    let loaded = store::load(&b.d.paths).unwrap().board;
+    assert_eq!(loaded.ticket(t).unwrap().note(n).unwrap().helper.as_deref(), Some("Review"));
+
+    // The build before skips the ticket, so it must share nothing either.
+    let (before, here) = (std::fs::read(b.d.paths.team_file()).unwrap(), b.d.board.clone());
+    older_start(&mut b);
+    assert!(b.d.team.state.is_none() && b.d.board.ticket(t).is_none());
+    assert_eq!(std::fs::read(b.d.paths.team_file()).unwrap(), before);
+    b.d.board = here;
+    b.d.team_read_state();
+
+    // The last one gone: the older build shares this board again.
+    assert!(matches!(agent_writes(&mut b, helper, Some(n), ""), Response::NoteWritten { .. }));
+    b.d.team_tick();
+    assert_eq!(stamps(&b), plain);
+    older_start(&mut b);
+    assert!(b.d.team.state.is_some() && b.d.board.ticket(t).is_some());
+}
+
+/// T-2033: a helper's note that arrives stamps this board's files as one
+/// written here does, and gives the stamp back where the ticket is not saved.
+#[test]
+fn a_helpers_note_from_a_teammate_is_stamped_too() {
+    let mut b = Bed::new();
+    let (t, n) = (ulid::Ulid::new(), ulid::Ulid::new());
+    b.apply(b.record(t, 1, 0, ticket("noted")));
+    b.d.team_save();
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let folder = store::ticket_path(&b.d.paths, &key).with_extension("tmp");
+    std::fs::create_dir(&folder).unwrap();
+    let r = b.record(n, 1, 0, helpers_note(t, "# Review"));
+    assert_eq!(b.d.team_receive_record(r), ApplyOutcome::Deferred);
+    assert_eq!(team_stamp(&b), 4);
+    assert!(b.d.board.ticket(t).unwrap().notes.is_empty());
+    std::fs::remove_dir(&folder).unwrap();
+    b.d.team_retry_pending_records();
+    assert_eq!(helper_of(&b, t, n).as_deref(), Some("Review"));
+    assert_eq!(team_stamp(&b), 5);
+    b.apply(b.record(n, 2, 0, project::note_tombstone(t)));
     b.d.team_tick();
     assert_eq!(team_stamp(&b), 4);
 }
