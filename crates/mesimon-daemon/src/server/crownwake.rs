@@ -4501,21 +4501,22 @@ impl Daemon {
     /// so is a box whose pane the seat no longer has (parked, exited, or
     /// replaced): no later pane is the paste's, and none is read for it.
     pub(super) fn watch_agy_wake_boxes(&mut self, now: u64) -> bool {
-        let mut moved = false;
-        let mut sids = Vec::new();
-        let panes: Vec<Option<String>> =
-            self.crown_agy_wakes.iter().map(|w| self.pane_of(w.session)).collect();
-        for (w, pane) in self.crown_agy_wakes.iter_mut().zip(panes) {
+        // Read first, written after: a `&mut` marks the ledger (T-839), and
+        // this runs on every tick.
+        let (mut lost, mut sids) = (Vec::new(), Vec::new());
+        for (i, w) in self.crown_agy_wakes.iter().enumerate() {
             let expired = matches!(w.seen, AgyBox::Emptied(_)) && !w.seen.witnessed(now);
-            let gone = w.watched() && pane.as_deref() != Some(w.pane.as_str());
+            let gone = w.watched() && !self.agy_wake_pane(w);
             if expired || gone {
-                w.seen = AgyBox::Lost;
-                moved = true;
-            }
-            if w.watched() {
+                lost.push(i);
+            } else if w.watched() {
                 sids.extend(self.board.session(w.session).map(|s| s.sid16()));
             }
         }
+        for i in &lost {
+            self.crown_agy_wakes[*i].seen = AgyBox::Lost;
+        }
+        let moved = !lost.is_empty();
         for sid in sids {
             self.want_person(&sid);
         }

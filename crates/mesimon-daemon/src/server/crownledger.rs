@@ -989,6 +989,40 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\n  \"schema_version\": 2\n}");
     }
 
+    /// A tick that finds nothing new builds no ledger (T-839): with every
+    /// kind of record standing, no stage may take a source for writing.
+    #[test]
+    fn an_idle_tick_leaves_the_ledger_clean() {
+        let mut b = crate::server::crownask::ledger_tests::bed("idle-tick");
+        let (worker, seat) = (SeatKey::primary(b.worker), b.seat);
+        let now = mesimon_core::clock::now_ms();
+        let agy = serde_json::json!({
+            "delivery": ulid::Ulid::new(), "session": seat, "pane": "100:%1",
+            "text": "T-2 finished", "telling": {}, "look": true,
+            "wakes": [{"worker": worker, "cause": "finished", "finished": false, "late": false}],
+        });
+        b.d.crown_agy_wakes.push(serde_json::from_value(agy).unwrap());
+        b.d.crown_heard.insert(worker, Heard::default());
+        b.d.turns_open.insert(worker);
+        b.d.turn_asks.insert(worker, TurnAsk::Crown(b.crown));
+        b.d.lingered.insert(seat);
+        b.d.crown_watched.insert(b.worker);
+        let hand = ToldHand { id: None, reason: "which key?".into(), told_ms: now };
+        b.d.crown_hands.insert(worker, hand);
+        let expect = serde_json::json!({"expect_secs": 3600, "began_ms": now, "session": seat});
+        b.d.crown_expects.insert(worker, serde_json::from_value(expect).unwrap());
+        b.d.persist_crown();
+        assert!(!b.d.ledger_dirty());
+        // A tick's own save clears the marks: with writes barred they stay.
+        b.d.crown_barred = true;
+        for tick in 1..=8 {
+            b.d.on_tick();
+            assert!(!b.d.ledger_dirty(), "tick {tick}");
+        }
+        assert_eq!(b.d.crown_agy_wakes.len(), 1, "the wake was there to be looked at");
+        assert!(b.d.crown_heard.contains_key(worker) && b.d.crown_expects.contains_key(worker));
+    }
+
     /// The seam only shortens the window (T-1004): a zero, a value past the
     /// default (which would overflow the clock's sum) or one unreadable is
     /// the default.
