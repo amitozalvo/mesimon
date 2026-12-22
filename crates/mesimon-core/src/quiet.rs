@@ -216,6 +216,11 @@ pub fn still_awake(kind: SessionKind, why: &str) -> String {
     format!("{who} still awake — {why}")
 }
 
+/// What a snooze and an archive say over a helper that is awake (T-2034).
+pub fn helper_awake(name: &str) -> String {
+    format!("{name} is still awake ∙ sleep it first")
+}
+
 /// Tickets with a working claude — deduped, in session order — plus every
 /// ticket in `owed` (the daemon's one ledger of pastes it made whose
 /// `UserPromptSubmit` has not landed, T-244: the turn is coming, the hook

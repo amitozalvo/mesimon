@@ -43,12 +43,13 @@ pub const FOR_HELPER: &str = "\
 This session was started by mesimon as a helper on a
 ticket, beside the ticket's own agent. The first prompt
 is the helper's text and the words of whoever started
-it. get_ticket reads the ticket, list_board the board
-and read_note a note. write_note adds a note of this
-helper's own, and only its own notes are its to edit.
-raise_hand asks whoever started it, and lower_hand takes
-that back. The ticket's column, tags, title and
-description belong to its own agent and the person.";
+it. get_ticket reads the ticket, list_board the board,
+read_note a note and read_attachment a picture or file
+on one. write_note adds a note of this helper's own, and
+only its own notes are its to edit. raise_hand asks
+whoever started it, and lower_hand takes that back. The
+ticket's column, tags, title and description belong to
+its own agent and the person.";
 
 /// The brief for a session: a helper's, or the ticket's own agent's.
 pub fn text(helper: bool) -> &'static str {

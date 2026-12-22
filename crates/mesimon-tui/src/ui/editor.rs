@@ -578,7 +578,7 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
                 }
             }
             if let Some(m) = meta {
-                let who = super::ticket::author_word(&m.edited_by, app);
+                let who = super::ticket::note_author(m, app);
                 let when = created_at_epoch_ms(&m.edited_at)
                     .map(|ms| format!(" {}", age_ago(now, ms)))
                     .unwrap_or_default();
@@ -629,8 +629,8 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
                 ctx_spans.push(Span::styled(format!("{} ∙ ", heading(app, ed)), dim2));
             }
             match target {
-                AskTarget::Ticket(ticket) => {
-                    if let Some(t) = app.board.ticket(*ticket) {
+                AskTarget::Ticket(_) | AskTarget::Session(..) | AskTarget::Offer { .. } => {
+                    if let Some(t) = target.ticket().and_then(|t| app.board.ticket(t)) {
                         ctx_spans.push(Span::styled(t.short_key.clone(), dim1));
                         ctx_spans.push(Span::styled(" ∙ ".to_string(), dim2));
                     }
@@ -666,11 +666,8 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
                 Span::styled(said, dim1)
             });
             // `^r` (T-443): the tier the words switch the agent to.
-            let ticket = match target {
-                AskTarget::Ticket(t) => Some(*t),
-                AskTarget::Column(_, _) => None,
-            };
-            if let Some(word) = app.field_tier_word(ticket, tier.as_deref()) {
+            let one = target.ticket().is_some().then_some(target);
+            if let Some(word) = app.field_tier_word(one, tier.as_deref()) {
                 ctx_spans.push(Span::styled(format!(" ∙ {word}"), dim1));
             }
             let fc = app.frame_ctx();
@@ -724,8 +721,8 @@ fn heading_word(app: &App, ed: &Editor) -> &'static str {
         EditorPurpose::Hand { .. } => "RAISED HAND",
         // Who the words reach — the one-line field's own hint, in capitals.
         // A shell line (T-1211) is a command the agents' boxes run.
-        EditorPurpose::Ask { target: AskTarget::Ticket(_), .. }
-            if App::shell_line(ed.body.as_str()) =>
+        EditorPurpose::Ask { target, .. }
+            if target.ticket().is_some() && App::shell_line(ed.body.as_str()) =>
         {
             "SHELL COMMAND"
         }
@@ -734,8 +731,11 @@ fn heading_word(app: &App, ed: &Editor) -> &'static str {
         {
             "SHELL COMMAND FOR EVERY AGENT"
         }
-        EditorPurpose::Ask { target: AskTarget::Ticket(_), .. } => "ASK AGENT",
         EditorPurpose::Ask { target: AskTarget::Column(_, _), .. } => "ASK EVERY AGENT",
+        // A helper by its name (T-2034).
+        EditorPurpose::Ask { target, .. } => app
+            .target_helper(target)
+            .map_or("ASK AGENT", |n| mesimon_core::keymap::HelperWords::of(&n).heading()),
         EditorPurpose::CrownDoc { scope, .. } => scope.heading(),
         EditorPurpose::Note { ticket, note } => {
             let t = app.board.ticket(*ticket);
@@ -767,16 +767,20 @@ fn body_hint(app: &App, ed: &Editor) -> &'static str {
         // grown field does not read as an ordinary ask (user 2026-09-23:
         // "not to distract the user from the actual thing that's going to
         // happen").
-        EditorPurpose::Ask { target: AskTarget::Ticket(_), review: Some(r), .. }
-            if r.is_reject() =>
+        EditorPurpose::Ask { target, review: Some(r), .. }
+            if target.ticket().is_some() && r.is_reject() =>
         {
             return "send plan back ∙ tell agy what to change"
         }
-        EditorPurpose::Ask { target: AskTarget::Ticket(_), accept_plan: true, .. } => {
+        EditorPurpose::Ask { target, accept_plan: true, .. } if target.ticket().is_some() => {
             return "accept the plan ∙ words go right after"
         }
-        EditorPurpose::Ask { target: AskTarget::Ticket(_), .. } => return "ask agent",
         EditorPurpose::Ask { target: AskTarget::Column(_, _), .. } => return "ask every agent",
+        EditorPurpose::Ask { target, .. } => {
+            return app
+                .target_helper(target)
+                .map_or("ask agent", |n| mesimon_core::keymap::HelperWords::of(&n).ask())
+        }
     };
     if describes {
         "describe it"

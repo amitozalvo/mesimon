@@ -511,28 +511,35 @@ impl App {
             return None;
         }
         let Mode::Input {
-            purpose:
-                InputPurpose::Prompt {
-                    target: AskTarget::Ticket(t),
-                    review: None,
-                    walk: None,
-                    tier,
-                    ..
-                },
+            purpose: InputPurpose::Prompt { target, review: None, walk: None, tier, .. },
             buffer,
         } = &self.mode
         else {
             return None;
         };
-        Some((*t, self.ask_provider(*t, tier.as_deref()), buffer))
+        let ticket = target.ticket()?;
+        Some((ticket, self.ask_provider(target, ticket, tier.as_deref()), buffer))
     }
 
     /// The agent an ask to this ticket goes to: the staged `^r` tier's,
     /// else the seat's.
-    fn ask_provider(&self, ticket: ulid::Ulid, tier: Option<&str>) -> AgentProvider {
+    fn ask_provider(
+        &self,
+        target: &AskTarget,
+        ticket: ulid::Ulid,
+        tier: Option<&str>,
+    ) -> AgentProvider {
         let book = self.tiers();
+        let own = match target {
+            AskTarget::Session(seat, id) if !seat.is_primary() => {
+                self.board.session(*id).and_then(|s| s.kind.provider())
+            }
+            AskTarget::Offer { tier, .. } => book.get(tier).map(|t| t.provider),
+            _ => None,
+        };
         tier.and_then(|id| book.get(id))
             .map(|t| t.provider)
+            .or(own)
             .unwrap_or_else(|| book.seat_provider(ticket))
     }
 

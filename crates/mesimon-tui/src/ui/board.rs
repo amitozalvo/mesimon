@@ -134,7 +134,8 @@ pub(super) fn card_peek(
     // `min_by_key` keeps the first of equal keys, as the stable sort did.
     let s = sessions
         .iter()
-        .filter(|s| crate::peek::preview_path(s).is_some())
+        // The ticket's own agent's words, never a helper's (T-2034).
+        .filter(|s| s.role.is_none() && crate::peek::preview_path(s).is_some())
         .min_by_key(|s| (mesimon_core::attention::rank(&s.state), s.id))?;
     let pk = app.peek_cache.displayed(s)?;
     // The activity row is a claim about NOW: a parked, finished or waiting
@@ -146,16 +147,27 @@ pub(super) fn card_peek(
     })
 }
 
+/// The sessions `ticket`'s card is drawn from: the live ones, one whose
+/// resume failed, and a helper that ended with its hand still up (T-2034),
+/// so the card its hand lights says whose it is.
 fn ticket_sessions(app: &App, ticket: ulid::Ulid) -> Vec<&SessionRecord> {
+    let asked = app.board.ticket(ticket).filter(|t| t.hand_raised());
+    let asks = |s: &SessionRecord| {
+        s.role.is_some() && asked.is_some_and(|t| card::asks_here(t, s, &app.proposals.elsewhere))
+    };
     let mut sessions: Vec<_> = app
         .board
         .sessions
         .iter()
-        .filter(|s| s.ticket == ticket && (s.state.is_live() || s.resume_failure().is_some()))
+        .filter(|s| s.ticket == ticket)
+        .filter(|s| s.state.is_live() || s.resume_failure().is_some() || asks(s))
         .collect();
     if sessions.iter().any(|s| !s.state.is_live()) {
         let current = app.board.agent_or_corpse(ticket).map(|s| s.id);
-        sessions.retain(|s| s.state.is_live() || Some(s.id) == current);
+        let helpers: Vec<_> = app.board.helper_corpses(ticket).map(|s| s.id).collect();
+        sessions.retain(|s| {
+            s.state.is_live() || Some(s.id) == current || helpers.contains(&s.id) || asks(s)
+        });
     }
     sessions
 }
@@ -274,22 +286,16 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
     // the title line the way a rename does: the ticket is not what is being
     // edited here, it is who the text is going to — so it has to stay whole
     // and stay on screen while the sentence is typed.
-    type Prompted<'a> = (&'a EditBuffer, bool, bool, bool, bool, Option<&'a str>);
+    type Prompted<'a> = (&'a AskTarget, &'a EditBuffer, bool, bool, bool, bool, Option<&'a str>);
     let prompt_of = |t: &Ticket| -> Option<Prompted> {
         match editing {
             Some((
                 InputPurpose::Prompt {
-                    target: AskTarget::Ticket(ticket),
-                    queued,
-                    immediately,
-                    accept_plan,
-                    plan,
-                    tier,
-                    ..
+                    target, queued, immediately, accept_plan, plan, tier, ..
                 },
                 buf,
-            )) if *ticket == t.id => {
-                Some((buf, *queued, *immediately, *accept_plan, *plan, tier.as_deref()))
+            )) if target.ticket() == Some(t.id) => {
+                Some((target, buf, *queued, *immediately, *accept_plan, *plan, tier.as_deref()))
             }
             _ => None,
         }
@@ -518,13 +524,13 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         // the field is added under it. That order is the point: what you are
         // about to talk to stays legible while you type at it.
         let field = prompt_of(t).filter(|_| !left).map(
-            |(buf, queued, immediately, accept_plan, plan, tier)| {
+            |(target, buf, queued, immediately, accept_plan, plan, tier)| {
                 // The prompt rows and the delivery row, shared with the
                 // ticket page (T-476): the cursor is on its line's row.
                 let (rows, x_off, y_off) = card::render_ask_field(
                     &ctx,
                     app,
-                    t.id,
+                    target,
                     buf,
                     (queued, immediately),
                     accept_plan,

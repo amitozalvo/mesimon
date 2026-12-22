@@ -121,7 +121,8 @@ impl App {
     }
 
     pub(crate) fn tier_name(&self, id: &str) -> String {
-        self.tiers().get(id).map(|t| t.name).unwrap_or_else(|| id.to_string())
+        let name = self.tiers().get(id).map(|t| t.name).unwrap_or_else(|| id.to_string());
+        scrub_cells(&name, false)
     }
 
     // ------------------------------------------------------------ the cycle
@@ -144,20 +145,27 @@ impl App {
             | Mode::Editor(Editor { purpose: EditorPurpose::Compose { .. }, .. }) => {
                 book.cycle(None).len() > 1
             }
-            Mode::Input {
-                purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. },
-                ..
+            Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
+            | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. })
+                if target.ticket().is_some() =>
+            {
+                self.target_ring(target).0.len() > 1
             }
-            | Mode::Editor(Editor {
-                purpose: EditorPurpose::Ask { target: AskTarget::Ticket(t), .. },
-                ..
-            }) => book.ring(*t).len() > 1,
             Mode::Editor(Editor {
                 purpose: EditorPurpose::Note { ticket, .. },
                 reading: false,
                 ..
             }) => self.unstarted(*ticket) && book.cycle(None).len() > 1,
             Mode::Input { .. } | Mode::Editor(_) => false,
+            _ if matches!(self.rail_row(), Some(RailRow::HelperOffer(_))) => {
+                book.cycle(None).len() > 1
+            }
+            _ if self.selected_helper().is_some() => self
+                .selected_helper()
+                .and_then(|(_, id)| self.board.session(id))
+                .is_some_and(|s| book.cycle(s.kind.provider()).len() > 1),
+            // A helper's hand is no row of the ticket's own agent's.
+            _ if matches!(self.rail_hand(), Some((h, _)) if self.hand_is_helpers(&h)) => false,
             _ => self.subject().is_some_and(|t| self.unstarted(t) && book.cycle(None).len() > 1),
         }
     }
@@ -203,6 +211,50 @@ impl App {
         Ok(())
     }
 
+    /// The helper whose own row the page's cursor is on (T-2034).
+    pub(crate) fn selected_helper(&self) -> Option<(ulid::Ulid, uuid::Uuid)> {
+        match self.rail_row() {
+            Some(RailRow::Session(s)) if s.role.is_some() => Some((s.ticket, s.id)),
+            _ => None,
+        }
+    }
+
+    fn hand_is_helpers(&self, hand: &VisitHand) -> bool {
+        self.ticket_page().and_then(|t| self.hand_asker(t, hand)).is_some_and(|s| s.role.is_some())
+    }
+
+    /// `^r` / `^R` on a helper's row (T-2034): that helper to its provider's
+    /// next tier, at once. A tier the ticket already has it on is refused in
+    /// words and nothing moves; the next press steps on from there.
+    pub(super) fn cycle_helper_tier(
+        &mut self,
+        ticket: ulid::Ulid,
+        id: uuid::Uuid,
+        back: bool,
+    ) -> Result<()> {
+        if !self.catch_up()? {
+            return Ok(());
+        }
+        let Some(seat) = self.board.bound_session(ticket, id).map(SessionRecord::seat_key) else {
+            self.refuse(ticket, mesimon_core::command::BOUND_SESSION_GONE);
+            return Ok(());
+        };
+        let target = AskTarget::Session(seat, id);
+        let base = self.target_ring(&target).1;
+        let mut pick = self.tier_refused.take().filter(|(s, _)| *s == id).map(|(_, t)| t);
+        self.step_field_tier(Some(&target), &mut pick, back);
+        let to = pick.unwrap_or_else(|| base.clone());
+        if let Some(taken) = self.tier_taken(&target, &to) {
+            self.tier_refused = Some((id, to));
+            self.refuse(ticket, format!("{taken} ∙ ^r again for the next"));
+            return Ok(());
+        }
+        if to == base {
+            return Ok(());
+        }
+        self.apply_field_tier(&target, &to)
+    }
+
     /// A blank send that carries only a field's `^r` pick (T-1269): the
     /// ticket switches to it, as a send with words would, and the status
     /// says what that does to the seat. The board and the page no longer
@@ -211,15 +263,37 @@ impl App {
     ///
     /// The pick is laid on the card at once (T-1131), as a digit's tag is
     /// (T-911), and the card names it for a moment.
-    pub(super) fn apply_field_tier(&mut self, id: ulid::Ulid, pick: &str) -> Result<()> {
+    ///
+    /// A field bound to one session (T-2034) moves that one alone, and is
+    /// refused once another has its seat. A helper's pick is its own, never
+    /// the ticket's.
+    pub(super) fn apply_field_tier(&mut self, target: &AskTarget, pick: &str) -> Result<()> {
+        let Some(id) = target.ticket() else { return Ok(()) };
         let book = self.tiers();
         let Some(to) = book.get(pick) else { return Ok(()) };
+        if let AskTarget::Session(seat, session) = target {
+            if !seat.is_primary() {
+                let name = self.target_helper(target).unwrap_or_default();
+                let words = self.seat_press_words(&name, &name, self.board.seat(*seat), &to);
+                let (session, tier) = (*session, to.id);
+                match self.req(Command::SetSessionTier { ticket: id, session, tier }) {
+                    Response::Err { message } => self.refuse(id, message),
+                    _ => {
+                        self.refresh_soon()?;
+                        self.status = words;
+                    }
+                }
+                return Ok(());
+            }
+        }
         let stored = book.stored_pick(&to.id);
         let words = self.tier_press_words(id, &to);
-        match self.req(Command::SetTicketTier {
-            id,
-            tier: Some(to.id.clone()),
-            only_if_empty: false,
+        let tier = to.id.clone();
+        match self.req(match target {
+            AskTarget::Session(_, session) => {
+                Command::SetSessionTier { ticket: id, session: *session, tier }
+            }
+            _ => Command::SetTicketTier { id, tier: Some(tier), only_if_empty: false },
         }) {
             Response::Err { message } => self.status = message,
             _ => {
@@ -237,15 +311,25 @@ impl App {
     /// its idle — or already runs it.
     fn tier_press_words(&self, ticket: ulid::Ulid, to: &Tier) -> String {
         let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
-        let head = format!("{key} ∙ {}", to.name);
+        self.seat_press_words(&key, keymap::AGENT_WORD, self.board.live_agent(ticket), to)
+    }
+
+    fn seat_press_words(
+        &self,
+        head: &str,
+        word: &str,
+        seat: Option<&SessionRecord>,
+        to: &Tier,
+    ) -> String {
+        let head = scrub_cells(&format!("{head} ∙ {}", to.name), false);
+        let summary = scrub_cells(&to.summary(), false);
         if self.missing_agent(to) {
             return format!("{head} ∙ not installed here ∙ ^r again for the next");
         }
-        let word = keymap::AGENT_WORD;
-        match self.board.live_agent(ticket) {
-            None => format!("{head} ∙ its {word} starts on {}", to.summary()),
+        match seat {
+            None => format!("{head} ∙ its {word} starts on {summary}"),
             Some(rec) if rec.state == SessionState::Sleeping => {
-                format!("{head} ∙ wakes on {}", to.summary())
+                format!("{head} ∙ wakes on {summary}")
             }
             Some(rec) if launched(rec) == to.id => format!("{head} ∙ already running on it"),
             Some(rec) if between_turns(rec) => format!("{head} ∙ switches in a moment"),
@@ -257,15 +341,27 @@ impl App {
         self.tiers().new_ticket_tier(self.shell_env.installed_agents.as_deref())
     }
 
-    fn missing_agent(&self, tier: &Tier) -> bool {
+    /// A helper session's name as drawn (T-2034); None for the ticket's own
+    /// agent and a shell.
+    pub(crate) fn helper_name(&self, s: &SessionRecord) -> Option<String> {
+        s.role.as_deref().map(|r| scrub_cells(r, false))
+    }
+
+    /// The tier that tells one helper from another of its name, always said.
+    pub(crate) fn helper_tier(&self, s: &SessionRecord) -> String {
+        self.tier_name(s.tier_id())
+    }
+
+    pub(crate) fn missing_agent(&self, tier: &Tier) -> bool {
         self.shell_env.installed_agents.as_ref().is_some_and(|a| !a.contains(&tier.provider))
     }
 
     fn field_agent_name(&self, tier: Tier) -> String {
+        let name = scrub_cells(&tier.name, false);
         if self.missing_agent(&tier) {
-            format!("{} ∙ not installed here", tier.name)
+            format!("{name} ∙ not installed here")
         } else {
-            tier.name
+            name
         }
     }
 
@@ -275,14 +371,14 @@ impl App {
     /// as it was.
     pub(super) fn step_field_tier(
         &mut self,
-        ticket: Option<ulid::Ulid>,
+        target: Option<&AskTarget>,
         pick: &mut Option<String>,
         back: bool,
     ) {
-        let book = self.tiers();
-        let (ring, base) = match ticket {
-            Some(t) => (book.ring(t), book.of_ticket(t).id),
+        let (ring, base) = match target {
+            Some(t) => self.target_ring(t),
             None => {
+                let book = self.tiers();
                 let base = self.new_ticket_tier();
                 let mut ring = book.cycle(None);
                 if !ring.iter().any(|t| t.id == base.id) {
@@ -304,24 +400,84 @@ impl App {
         };
         let next = ring[i].clone();
         *pick = (next.id != base).then(|| next.id.clone());
-        self.status = if self.missing_agent(&next) {
-            format!("{} ∙ not installed here ∙ ^r again for the next", next.name)
+        self.status = if let Some(taken) = target.and_then(|t| self.tier_taken(t, &next.id)) {
+            taken
+        } else if self.missing_agent(&next) {
+            format!("{} ∙ ^r again for the next", self.field_agent_name(next))
         } else {
-            format!("{} ∙ {}", next.name, next.summary())
+            scrub_cells(&format!("{} ∙ {}", next.name, next.summary()), false)
         };
+    }
+
+    /// What an ask field's `^r` steps through and the tier its target is on
+    /// without a pick: the ticket's for its own agent, a helper's own for a
+    /// helper (T-2034), and every tier for one not started yet.
+    fn target_ring(&self, target: &AskTarget) -> (Vec<Tier>, String) {
+        let book = self.tiers();
+        match target {
+            AskTarget::Ticket(t) => (book.ring(*t), book.of_ticket(*t).id),
+            AskTarget::Session(seat, _) if seat.is_primary() => {
+                (book.ring(seat.ticket), book.of_ticket(seat.ticket).id)
+            }
+            AskTarget::Session(_, id) => self.board.session(*id).map_or_else(
+                || (Vec::new(), String::new()),
+                |s| (book.cycle(s.kind.provider()), book.launch_record(s).id),
+            ),
+            AskTarget::Offer { tier, .. } => (book.cycle(None), tier.clone()),
+            AskTarget::Column(..) => (Vec::new(), String::new()),
+        }
+    }
+
+    /// Why helper `target` cannot move to `tier` (T-2034): the ticket has the
+    /// same helper there. The daemon's own refusal, said at the key.
+    pub(super) fn tier_taken(&self, target: &AskTarget, tier: &str) -> Option<String> {
+        let AskTarget::Session(seat, id) = target else { return None };
+        let role = self.board.session(*id)?.role.as_deref()?;
+        self.board.helper_in_slot(seat.ticket, role, tier).filter(|s| s.id != *id).map(|_| {
+            format!(
+                "this ticket already has {} ({})",
+                scrub_cells(role, false),
+                self.tier_name(tier)
+            )
+        })
+    }
+
+    /// The tier a helper's offer starts on (T-2034): where `^r` left it, else
+    /// the board's default, as `+ agent session` opens on.
+    pub(crate) fn offer_tier(
+        &self,
+        ticket: ulid::Ulid,
+        helper: &mesimon_core::helper::HelperDef,
+    ) -> Tier {
+        let book = self.tiers();
+        self.offer_tiers
+            .get(&(ticket, helper.id.clone()))
+            .and_then(|id| book.get(id))
+            .unwrap_or_else(|| book.default_tier())
+    }
+
+    /// `^r` / `^R` on a helper's offer (T-2034): the next tier it would start
+    /// on. Nothing is sent: the offer is this client's until Enter.
+    pub(super) fn step_offer_tier(&mut self, ticket: ulid::Ulid, id: &str, back: bool) {
+        let Some(helper) = self.board.helper_def(id).cloned() else { return };
+        let at = self.offer_tier(ticket, &helper).id;
+        let target = AskTarget::Offer { ticket, helper: helper.name, tier: at.clone() };
+        let mut pick = None;
+        self.step_field_tier(Some(&target), &mut pick, back);
+        self.offer_tiers.insert((ticket, helper.id), pick.unwrap_or(at));
     }
 
     /// The word a field's row wears for its pick: the tier's name, where it
     /// is not what the ticket — or a new ticket — runs on anyway.
     pub(crate) fn field_tier_word(
         &self,
-        ticket: Option<ulid::Ulid>,
+        target: Option<&AskTarget>,
         pick: Option<&str>,
     ) -> Option<String> {
         let pick = pick?;
         let book = self.tiers();
-        let base = match ticket {
-            Some(t) => book.of_ticket(t).id,
+        let base = match target {
+            Some(t) => self.target_ring(t).1,
             None => self.new_ticket_tier().id,
         };
         (pick != base).then(|| {
@@ -370,16 +526,21 @@ impl App {
     }
 
     /// The card's "what mesimon does next" row while a switch is owed.
-    pub(crate) fn tier_owed_row(&self, ticket: ulid::Ulid) -> Option<String> {
-        let rec = self.board.live_agent(ticket)?;
-        let want = self.tiers().of_ticket(ticket).name;
+    pub(crate) fn tier_owed_row(&self, key: impl Into<SeatKey>) -> Option<String> {
+        let key = key.into();
+        let rec = self.board.seat(key)?;
+        let want = if key.is_primary() {
+            self.tiers().of_ticket(key.ticket).name
+        } else {
+            self.tiers().launch_record(rec).name
+        };
         if rec.tier_wake {
             return Some(format!("switching to {want}"));
         }
         if !(rec.tier_owed && rec.state.has_pane()) {
             return None;
         }
-        Some(if self.ticket_queued(ticket) {
+        Some(if self.ticket_queued(key) {
             "switches ∙ then asks".to_string()
         } else {
             format!("switches to {want}")
@@ -410,15 +571,11 @@ impl App {
     /// ticket's pick moved since it launched (`next launch → opus`) — on
     /// every agent row, parked, exited or from before tiers alike. None for
     /// a pane the board only watches, which it never launches.
-    pub(crate) fn session_tier_badge(
-        &self,
-        ticket: ulid::Ulid,
-        s: &SessionRecord,
-    ) -> Option<String> {
+    pub(crate) fn session_tier_badge(&self, s: &SessionRecord) -> Option<String> {
         if !s.kind.is_agent() || s.observe_only() {
             return None;
         }
-        let next = self.tiers().launch(ticket, s.kind);
+        let next = self.tiers().launch_record(s);
         let name = scrub_cells(&next.name, false);
         if s.tier_wake {
             return Some(format!("switching to {name}"));

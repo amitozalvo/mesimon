@@ -31,7 +31,7 @@ CROWN_STEPS = set("""
     crown_away crown_rest crown_compact queue_in_compaction merge_with_notice await_notice_finish
 """.split())
 BOARD_STEPS = set("""
-    person_start helper_start rebase terminal_capture terminal_close person_note reviewer_notes restart_drop_mod phone_allow phone_deny
+    person_start helper_start helper_file rebase terminal_capture terminal_close person_note reviewer_notes restart_drop_mod phone_allow phone_deny
     peer_board peer_stop hold_branch free_branch train_on train_off binary_moved
     block_train binary_back restart restart_old_claude restart_mods_off restart_dead_launch
     async_review restart_plain gate_pipeline gate_off doctor_mcp doctor forge_lab forge_off
@@ -139,6 +139,8 @@ def validate_case(case):
             check_worker_base()
             if not case.get("helper"):
                 fail("helper_start needs the case's helper text")
+        if action == "helper_file" and "helper_start" not in seen_steps:
+            fail("helper_file needs helper_start first")
         if action in WORKER_STEPS:
             targets = keys if action in ("forge_prs", "forge_merge_all", "forge_archived") else ["key"]
             for key in targets:

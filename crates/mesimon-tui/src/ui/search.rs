@@ -473,7 +473,7 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
             if lines.len() >= inner.height as usize {
                 break;
             }
-            let who = super::ticket::author_word(&n.edited_by, app);
+            let who = super::ticket::note_author(n, app);
             let age = created_at_epoch_ms(&n.edited_at)
                 .map(|ms| age_slot(now, ms, false))
                 .unwrap_or_default();

@@ -493,6 +493,31 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uploads: Vec<ulid::Ulid>,
     },
+    /// `PromptSession` for one agent of the ticket and no other (T-2034): the
+    /// ticket page's field, bound to the session picked in the rail. A command
+    /// of its own, so an older daemon refuses it rather than hand a helper's
+    /// words to the primary agent. Refused, with nothing sent, once `session`
+    /// no longer holds its seat on `ticket`.
+    PromptSessionBound {
+        ticket: ulid::Ulid,
+        session: uuid::Uuid,
+        text: String,
+        #[serde(default)]
+        queued: bool,
+        #[serde(default)]
+        immediately: bool,
+        #[serde(default)]
+        accept_plan: bool,
+        #[serde(default)]
+        plan: bool,
+        /// The tier these words are for, by `SetSessionTier`'s rules.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tier: Option<String>,
+        #[serde(default)]
+        resend: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        uploads: Vec<ulid::Ulid>,
+    },
     /// Atomically remove a waiting prompt and return its words for editing.
     TakeQueuedAsk {
         ticket: ulid::Ulid,
@@ -1101,6 +1126,16 @@ pub enum Command {
         /// stale-snapshot races). Ask-field switches leave this `false`.
         #[serde(default)]
         only_if_empty: bool,
+    },
+    /// Move one agent of the ticket to another tier of its provider, and no
+    /// other (T-2034): refused once `session` no longer holds its seat on
+    /// `ticket`. The primary's is the ticket's pick (`SetTicketTier`). A
+    /// helper's is half of what it is on the ticket: a tier the same helper
+    /// already has there refuses it, and the ticket's pick is untouched.
+    SetSessionTier {
+        ticket: ulid::Ulid,
+        session: uuid::Uuid,
+        tier: String,
     },
     /// Create or edit a tier on one layer (T-443), keyed by `tier.id`. A
     /// board-scope save of a machine tier's id is that board's override.
@@ -1981,6 +2016,10 @@ pub fn too_long_words(what: &str, bytes: usize) -> String {
 /// A new direct send was refused before writing to the occupied input.
 pub const PROMPT_WAITING: &str = "a prompt is already waiting for this session";
 
+/// Words bound to a session that lost its seat (T-2034): they go to nobody
+/// else.
+pub const BOUND_SESSION_GONE: &str = "that session is no longer on this ticket ∙ nothing was sent";
+
 /// Why a send into a pane is refused while its agent waits on a person
 /// (T-420): a paste there lands in the dialog as its answer.
 pub const ANSWER_IN_PANE_FIRST: &str = "the agent is waiting on you ∙ answer it in the pane first";
@@ -2161,6 +2200,8 @@ impl Command {
             // The ticket, never the text: the feed records that the user
             // asked, not what they asked.
             PromptSession { ticket, .. }
+            | PromptSessionBound { ticket, .. }
+            | SetSessionTier { ticket, .. }
             | TakeQueuedAsk { ticket }
             | ConfirmQueuedAsk { ticket, .. }
             | SendQueuedAsk { ticket, .. }
@@ -4485,6 +4526,11 @@ pub struct Pending {
     /// Absent from an older daemon parses as none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_board: Option<String>,
+    /// The helper these words are for, by session (T-2034): its own row on
+    /// the ticket page shows them and the card's row does not. Absent for the
+    /// primary agent, and from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<uuid::Uuid>,
     /// On the crown's wake row (T-414): the short keys of the tickets whose
     /// news it will carry, still to land in the crown's session — a
     /// worker's turn, hand or answer, its pull request's forge news. The

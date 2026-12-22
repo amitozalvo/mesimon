@@ -264,6 +264,7 @@ fn a_ctrl_click_on_a_pointed_key_opens_its_ticket() {
 fn ask_open(app: &mut App, words: &str) {
     app.mode = Mode::Input {
         purpose: InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Ticket(ulid_n(3)),

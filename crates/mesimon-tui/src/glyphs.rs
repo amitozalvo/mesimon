@@ -619,6 +619,40 @@ pub(crate) fn is_ready(rec: &SessionRecord) -> bool {
         && !is_launching(rec)
 }
 
+/// The mark helper `rec` wears on a closed card (T-2034), None while it is
+/// quiet: it needs someone (`asks`: a hand of its own is up), it failed, or
+/// it is at work. Finished, parked and idle say nothing there.
+pub(crate) fn helper_mark(
+    rec: &SessionRecord,
+    asks: bool,
+    tier: Tier,
+    spin: usize,
+) -> Option<(char, Register)> {
+    let waits = matches!(rec.confidence, Confidence::High | Confidence::Medium)
+        && matches!(display_state(rec), SessionState::RequiresAction { .. });
+    if waits && !asks {
+        return Some(match display_state(rec) {
+            SessionState::RequiresAction { reason: Reason::Plan } => {
+                (plan_mark(tier), Register::Attn)
+            }
+            _ => ('!', Register::Attn),
+        });
+    }
+    if asks || rec.unsent_words().is_some() || (rec.tasks_need_you && rec.state.on_tasks()) {
+        return Some(('!', Register::Attn));
+    }
+    if rec.resume_failure().is_some()
+        || matches!(
+            rec.state,
+            SessionState::Failed { .. } | SessionState::Exited { reason: ExitReason::Crashed }
+        )
+    {
+        return Some(('x', Register::Err));
+    }
+    (is_compacting(rec) || is_working(rec) || is_launching(rec))
+        .then(|| session_glyph(rec, tier, spin))
+}
+
 /// The card's aggregate state glyph, or None when nothing is abnormal —
 /// a normal card starts its title at T[0] (07 §4.1).
 ///
@@ -658,6 +692,18 @@ pub(crate) fn card_glyph(
     if has_attn {
         return Some((if all_plan { plan_mark(tier) } else { '!' }, Register::Attn));
     }
+    // Past needs-you the mark is the ticket's own agent's (T-2034): what a
+    // helper is at is its own row's (`helper_mark`).
+    let own: Vec<&SessionRecord>;
+    let sessions = if sessions.iter().any(|s| s.role.is_some()) {
+        own = sessions.iter().copied().filter(|s| s.role.is_none()).collect();
+        if own.is_empty() {
+            return terminal_busy.then(|| (spinner(tier, spin), Register::Grey));
+        }
+        &own[..]
+    } else {
+        sessions
+    };
     if sessions.iter().any(|s| {
         matches!(
             s.state,

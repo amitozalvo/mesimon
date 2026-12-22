@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use mesimon_core::board::{SessionKind, SessionRecord, SessionState, StopReason};
+use mesimon_core::seat::SeatKey;
 
 use super::App;
 
@@ -167,8 +168,8 @@ impl App {
     /// `/mcp`, `/tasks`, `/agents`, `/config`, `/model`) or a full-screen
     /// viewer (`ArtifactDetailModel`, `TaskDetailModel`, `SubagentDetailModel`),
     /// where a pasted prompt would go to the menu instead of the composer.
-    pub(crate) fn agy_menu_held(&self, ticket: ulid::Ulid) -> bool {
-        let Some(rec) = self.board.live_agent(ticket) else { return false };
+    pub(crate) fn agy_menu_held(&self, key: impl Into<SeatKey>) -> bool {
+        let Some(rec) = self.board.seat(key) else { return false };
         rec.kind == SessionKind::Agy
             && !booting(rec)
             && !rec.on_trust_dialog()
@@ -182,19 +183,20 @@ impl App {
     /// line, a paste, or `/artifact`. The title a start typed (`typed_title`, or the part
     /// of it the box shows) is mesimon's, and so are a launch's undelivered
     /// words, which Shift+Enter sends again.
-    pub(crate) fn box_held(&self, ticket: ulid::Ulid) -> bool {
-        let Some(rec) = self.board.live_agent(ticket) else { return false };
+    pub(crate) fn box_held(&self, key: impl Into<SeatKey>) -> bool {
+        let key = key.into();
+        let Some(rec) = self.board.seat(key) else { return false };
         // A launch's own words, waiting on the Enter mesimon owes them.
         if booting(rec) {
             return false;
         }
-        if self.agy_menu_held(ticket) {
+        if self.agy_menu_held(key) {
             return true;
         }
         let Some(text) = self.live_shot(rec.id).and_then(|s| s.box_text()) else { return false };
         let norm = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
         let typed = rec.typed_title.as_deref().is_some_and(|t| norm(t).starts_with(&norm(&text)));
-        !typed && self.unsent_of(ticket).is_none()
+        !typed && self.unsent_of(key).is_none()
     }
 
     /// A wake of `ticket`'s conversation gave way to its agent's box a

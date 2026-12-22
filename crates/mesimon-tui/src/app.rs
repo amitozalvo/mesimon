@@ -46,6 +46,7 @@ use mesimon_core::command::{
 };
 use mesimon_core::keymap::{self, Ctx, HeaderChip, Key, Scope, Verb};
 use mesimon_core::prefs::PrefKey;
+use mesimon_core::seat::SeatKey;
 use mesimon_core::snooze::Preset;
 use ratatui::crossterm::event::{
     self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton,
@@ -1801,6 +1802,9 @@ impl Editor {
 #[derive(Debug, Clone, Copy)]
 pub enum RailRow<'a> {
     Session(&'a mesimon_core::board::SessionRecord),
+    /// The offer to start a helper of the board's that this ticket does not
+    /// have (T-2034), on the tier `App::offer_tier` says.
+    HelperOffer(&'a mesimon_core::helper::HelperDef),
     /// The offer to start the ticket's claude (T-300): no record behind it,
     /// Enter spawns. It is the rail's first row on a ticket with no session
     /// — ahead of the notes, deliberately (the user's ask): what a ticket
@@ -1930,6 +1934,9 @@ enum RailKey {
     Note(ulid::Ulid),
     /// The ticket's one `!` terminal, whichever pane it is.
     Terminal,
+    /// A helper's offer, by its definition; the session it became, once it
+    /// is started.
+    HelperOffer(String),
 }
 
 /// One row of the ticket page's NEEDS YOU list for this visit (phase 1).
@@ -2399,6 +2406,9 @@ struct PendingSpawnFocus {
     kind: SessionKind,
     since: u64,
     resume: Option<(uuid::Uuid, Instant)>,
+    /// The helper it waits for, by its slot (T-2034); `None` is the ticket's
+    /// own agent, and a wake by id.
+    helper: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2474,7 +2484,21 @@ pub enum InputPurpose {
         /// The pictures `^v` put in the field as `[Image #N]` (T-1210),
         /// held here until the send puts up the ones the words still name.
         images: Vec<crate::image_paste::DraftImage>,
+        /// Which opening of the field this is (T-2034), as `Editor`'s is the
+        /// room's: a clipboard or file read answers the one it began in, and
+        /// never the next field, whomever that asks.
+        draft_id: ulid::Ulid,
     },
+}
+
+/// What a send gives back when it is refused.
+enum Kept {
+    /// The words as they were sent, where the refusal is one to try again.
+    Words,
+    /// The field or room as it stood, for words whose pictures went up first.
+    Draft(Mode),
+    /// The same, for a send that puts its files up itself.
+    Files(Mode),
 }
 
 /// Which action a bound agy plan field performs on Enter.
@@ -2504,9 +2528,63 @@ impl PlanReview {
 /// destination stays whole on screen while the sentence is typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AskTarget {
+    /// The ticket's own agent, whoever that is at the send: the board's
+    /// field, and the ticket page's over a seat with nobody in it.
     Ticket(ulid::Ulid),
+    /// The one session the ticket page had selected (T-2034), and the seat it
+    /// was in. Its words go to it or to nobody.
+    Session(SeatKey, uuid::Uuid),
+    /// A helper the ticket does not have, on the tier its offer names: the
+    /// send starts it.
+    Offer {
+        ticket: ulid::Ulid,
+        helper: String,
+        tier: String,
+    },
     Column(String, std::collections::BTreeMap<uuid::Uuid, String>),
 }
+
+impl AskTarget {
+    /// The one ticket it asks; `None` for a column.
+    pub(crate) fn ticket(&self) -> Option<ulid::Ulid> {
+        match self {
+            Self::Ticket(ticket) | Self::Offer { ticket, .. } => Some(*ticket),
+            Self::Session(seat, _) => Some(seat.ticket),
+            Self::Column(..) => None,
+        }
+    }
+
+    /// The seat whose queue, plan and tier the field reads; `None` where
+    /// nobody is asked yet (an offer) or many are (a column).
+    pub(crate) fn seat(&self) -> Option<SeatKey> {
+        match self {
+            Self::Ticket(ticket) => Some(SeatKey::primary(*ticket)),
+            Self::Session(seat, _) => Some(*seat),
+            Self::Offer { .. } | Self::Column(..) => None,
+        }
+    }
+}
+
+/// Whom a ticket page's kept words are for (T-1262, T-2034): one session, a
+/// ticket whose agent nobody had started, or a helper nobody had started, on
+/// the tier the field showed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DraftFor {
+    Session(ulid::Ulid, uuid::Uuid),
+    Unstarted(ulid::Ulid),
+    Offer(ulid::Ulid, String, String),
+}
+
+impl DraftFor {
+    fn ticket(&self) -> ulid::Ulid {
+        match self {
+            Self::Session(t, _) | Self::Unstarted(t) | Self::Offer(t, ..) => *t,
+        }
+    }
+}
+
+/// The ask key on an ended agent's row while another holds its seat (T-2034).
+const SEAT_TAKEN: &str = "another agent has taken over ∙ ask it on its own row";
 
 /// The `^t` tail's state. Unlike the delete and archive chords this is a
 /// place you stay: an axis stays picked so the next digit can pick another
@@ -2994,9 +3072,15 @@ pub struct App {
     /// that instant, where the press was looking, not the title.
     pub box_refused: Option<Instant>,
     /// The ticket page's ask field left with `^]` (T-1262): its words and
-    /// pictures by ticket, named on the page's closed box (`edit draft`)
+    /// pictures by seat, named on the page's closed box (`edit draft`)
     /// and put back in the field by the page's next Shift+Enter. Memory only.
-    pub page_drafts: std::collections::HashMap<ulid::Ulid, PageDraft>,
+    pub page_drafts: std::collections::HashMap<DraftFor, PageDraft>,
+    /// The tier `^r` left a helper's offer on (T-2034), by its ticket and
+    /// definition; the board's default until then.
+    offer_tiers: std::collections::HashMap<(ulid::Ulid, String), String>,
+    /// The tier `^r` was last refused on a helper's row (T-2034), which the
+    /// next press steps on from.
+    tier_refused: Option<(uuid::Uuid, String)>,
     /// The person's own queued entry the ask field reopened on (T-1872):
     /// its ticket and `Pending::entry`. A blank Enter drops exactly that
     /// entry and nothing that took its place.
@@ -3757,6 +3841,8 @@ impl App {
             tier_flash: None,
             refused: None,
             box_refused: None,
+            offer_tiers: Default::default(),
+            tier_refused: None,
             page_drafts: Default::default(),
             field_entry: None,
             layout_pause: None,
@@ -4501,12 +4587,9 @@ impl App {
                 self.tip_area.borrow().is_some()
             }
             (
-                Mode::Input {
-                    purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. },
-                    ..
-                },
+                Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. },
                 Screen::Ticket { ticket, .. },
-            ) => t == ticket,
+            ) => target.ticket() == Some(*ticket),
             (Mode::Editor(ed), _) => ed.reading,
             _ => false,
         }
@@ -4707,10 +4790,14 @@ impl App {
             Mode::Editor(Editor {
                 purpose:
                     EditorPurpose::Note { ticket, .. }
-                    | EditorPurpose::CrownDoc { ticket: Some(ticket), .. }
-                    | EditorPurpose::Ask { target: AskTarget::Ticket(ticket), .. },
+                    | EditorPurpose::CrownDoc { ticket: Some(ticket), .. },
                 ..
             }) => Some(*ticket),
+            Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. })
+                if target.ticket().is_some() =>
+            {
+                target.ticket()
+            }
             _ => self.merge_dialog.as_ref().map(|d| d.ticket),
         }
     }
@@ -5401,11 +5488,12 @@ impl App {
                 }
             }
         }
-        let Some(&PendingSpawnFocus { ticket, kind, since, resume }) =
+        let Some(PendingSpawnFocus { ticket, kind, since, resume, helper }) =
             self.pending_spawn_focus.as_ref()
         else {
             return Ok(());
         };
+        let (ticket, kind, since, resume) = (*ticket, *kind, *since, *resume);
         let fresh = self.landing > since;
         let resume_expired = resume.is_some_and(|(_, deadline)| Instant::now() >= deadline);
         // An older board cannot settle a parked focus. An expired wake
@@ -5425,7 +5513,13 @@ impl App {
                 .rail_sessions(ticket)
                 .into_iter()
                 .find(|s| {
-                    s.kind == kind && resume.is_none_or(|(id, _)| s.id == id) && s.state.has_pane()
+                    s.kind == kind
+                        && match (helper, resume) {
+                            (Some((role, tier)), _) => s.in_slot(ticket, role, tier),
+                            (None, Some((id, _))) => s.id == id,
+                            (None, None) => s.role.is_none(),
+                        }
+                        && s.state.has_pane()
                 })
                 .map(|s| s.id)
             {
@@ -6546,10 +6640,9 @@ impl App {
                 self.mode = Mode::Normal;
                 self.status = "ticket gone ∙ note discarded".into();
             }
-            Mode::Editor(Editor {
-                purpose: EditorPurpose::Ask { target: AskTarget::Ticket(ticket), .. },
-                ..
-            }) if self.board.ticket(*ticket).is_none() => {
+            Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. })
+                if target.ticket().is_some_and(|t| self.board.ticket(t).is_none()) =>
+            {
                 self.mode = Mode::Normal;
                 self.status = "ticket gone ∙ ask discarded".into();
             }
@@ -9286,6 +9379,7 @@ impl App {
                 .then_some(TailKey::Session(s.id)),
             RailRow::Terminal(t) => TailKey::terminal(t),
             RailRow::NewAgent
+            | RailRow::HelperOffer(_)
             | RailRow::RemoteSeat
             | RailRow::Hand(_)
             | RailRow::CrownDoc(_)
@@ -9342,6 +9436,7 @@ impl App {
         match self.rail_row()? {
             RailRow::Note(n) => Some(n.id),
             RailRow::NewAgent
+            | RailRow::HelperOffer(_)
             | RailRow::RemoteSeat
             | RailRow::Terminal(_)
             | RailRow::Session(_)
@@ -10425,10 +10520,19 @@ impl App {
 
     /// Existing sessions can wait for idle; empty shared-checkout seats
     /// can wait to start. Empty worktrees still provision directly.
-    pub(crate) fn ask_queueable(&self, ticket: ulid::Ulid) -> bool {
-        self.shared_checkout(ticket)
-            || self.board.live_agent(ticket).is_some()
-            || self.board.dead_agent(ticket).is_some()
+    pub(crate) fn ask_queueable(&self, key: impl Into<SeatKey>) -> bool {
+        let key = key.into();
+        (key.is_primary() && self.shared_checkout(key.ticket))
+            || self.board.seat_or_corpse(key).is_some()
+    }
+
+    /// `ask_queueable` for whatever a field is on. An offer's words are the
+    /// helper's first prompt, which waits for nothing.
+    pub(crate) fn target_queueable(&self, target: &AskTarget) -> bool {
+        match target {
+            AskTarget::Column(name, _) => self.column_ask_queueable(name),
+            _ => target.seat().is_some_and(|k| self.ask_queueable(k)),
+        }
     }
 
     /// Does the column hold a seat a blank ask could start? The one thing
@@ -10516,8 +10620,8 @@ impl App {
     /// words may be bound for a pane, a parked claude or a session that does
     /// not exist yet (`Pending::is_queued_ask`).
     /// The ticket's paned agent sits on its plan dialog (T-420): the `≡`.
-    pub(crate) fn ticket_plan_ready(&self, ticket: ulid::Ulid) -> bool {
-        self.board.plan_seat(ticket).is_some_and(|s| s.on_plan_dialog())
+    pub(crate) fn ticket_plan_ready(&self, key: impl Into<SeatKey>) -> bool {
+        self.board.plan_seat(key).is_some_and(|s| s.on_plan_dialog())
     }
 
     fn review_plan(
@@ -10562,8 +10666,14 @@ impl App {
     }
 
     /// The active trust question, including its scope, for the card and page.
-    fn trust_row(&self, ticket: ulid::Ulid) -> Option<&'static str> {
-        let seat = self.board.pane_target(ticket).filter(|s| s.on_trust_dialog())?;
+    fn trust_row(&self, key: impl Into<SeatKey>) -> Option<&'static str> {
+        let key = key.into();
+        let seat = self.board.pane_of(key).filter(|s| s.on_trust_dialog())?;
+        // `w` accepts the ticket's own agent's dialog; a helper's is answered
+        // in its pane.
+        if !key.is_primary() {
+            return Some("open pane to answer");
+        }
         if seat.kind == SessionKind::Codex {
             let failed = seat.detail.as_deref() == Some(mesimon_daemon::trust_dialog::NOT_ACCEPTED);
             return Some(match (failed, seat.codex_trust_ready) {
@@ -10594,15 +10704,15 @@ impl App {
     /// fact the board holds; a session that entered it from inside its
     /// pane is not known to be planning, and its field opens at the
     /// board's default.
-    pub(crate) fn ticket_planning(&self, ticket: ulid::Ulid) -> bool {
-        self.board.pane_target(ticket).is_some_and(|s| {
+    pub(crate) fn ticket_planning(&self, key: impl Into<SeatKey>) -> bool {
+        self.board.pane_of(key).is_some_and(|s| {
             s.kind != SessionKind::Agy && !s.on_plan_dialog() && s.launched_in_plan()
         })
     }
 
     /// The ask field's ring has an `accept plan` stop for this ticket.
-    pub(crate) fn ticket_plan_able(&self, ticket: ulid::Ulid) -> bool {
-        self.board.plan_seat(ticket).is_some()
+    pub(crate) fn ticket_plan_able(&self, key: impl Into<SeatKey>) -> bool {
+        self.board.plan_seat(key).is_some()
     }
 
     /// Any seat in the column that can take an `accept plan` (T-429): the
@@ -10640,8 +10750,9 @@ impl App {
         )
     }
 
-    pub(crate) fn ask_mode_cycles(&self, ticket: ulid::Ulid) -> bool {
-        self.ask_queueable(ticket) && (!self.ticket_plan_ready(ticket) || self.field_agy_plan())
+    pub(crate) fn ask_mode_cycles(&self, target: &AskTarget) -> bool {
+        self.target_queueable(target)
+            && (!target.seat().is_some_and(|k| self.ticket_plan_ready(k)) || self.field_agy_plan())
     }
 
     pub(crate) fn sending_plan_back(&self) -> bool {
@@ -10708,10 +10819,7 @@ impl App {
     /// a parked agent's wake, an empty seat's start and a column's many
     /// seats have no turn to cut into.
     pub(crate) fn immediate_able(&self, target: &AskTarget) -> bool {
-        match target {
-            AskTarget::Ticket(t) => self.board.send_now_seat(*t).is_some(),
-            AskTarget::Column(_, _) => false,
-        }
+        target.seat().is_some_and(|k| self.board.send_now_seat(k).is_some())
     }
 
     /// Would Enter at this field cut into a running turn (T-1188)? At
@@ -10733,12 +10841,9 @@ impl App {
             && !queued
             && !accept_plan
             && !plan
-            && match target {
-                AskTarget::Ticket(t) => {
-                    self.board.send_now_seat(*t).is_some_and(mesimon_core::quiet::is_working)
-                }
-                AskTarget::Column(_, _) => false,
-            }
+            && target.seat().is_some_and(|k| {
+                self.board.send_now_seat(k).is_some_and(mesimon_core::quiet::is_working)
+            })
     }
 
     /// The open field's `ask_interrupts`, for the footer's Enter word.
@@ -10781,13 +10886,13 @@ impl App {
         let Some(target) = target else {
             return true;
         };
-        let AskTarget::Ticket(t) = target else {
+        let Some(seat) = target.seat() else {
             return false;
         };
-        if self.ticket_plan_able(*t) {
+        if self.ticket_plan_able(seat) {
             return false;
         }
-        match self.board.live_agent(*t) {
+        match self.board.seat(seat) {
             None => true,
             Some(rec) => match rec.state {
                 SessionState::Sleeping => true,
@@ -10855,8 +10960,10 @@ impl App {
         // A column (T-429) keeps the three-stop ring even with a dialog up:
         // the other seats in it can still take the words now or queued.
         let (able, ready) = match target {
-            AskTarget::Ticket(t) => (self.ticket_plan_able(*t), self.ticket_plan_ready(*t)),
             AskTarget::Column(name, _) => (self.column_plan_able(name), false),
+            _ => target
+                .seat()
+                .map_or((false, false), |k| (self.ticket_plan_able(k), self.ticket_plan_ready(k))),
         };
         if ready {
             *accept_plan = true;
@@ -10883,32 +10990,48 @@ impl App {
     /// The ticket's first queued entry is the person's own words (T-1872):
     /// the field reopens on them, Shift+Enter edits them, the box shows
     /// them. Anyone else's queued words are never the input's.
-    pub(crate) fn ticket_queued(&self, ticket: ulid::Ulid) -> bool {
-        self.pending_of(ticket).is_some_and(|p| p.is_persons())
+    pub(crate) fn ticket_queued(&self, key: impl Into<SeatKey>) -> bool {
+        self.pending_of(key).is_some_and(|p| p.is_persons())
     }
 
     /// The entry a `^y` or `^u` acts on (T-1872): the ticket's first row,
     /// when it is the person's own or held for their send, by its entry.
     /// `None` for an older daemon's row without one.
-    fn key_entry(&self, ticket: ulid::Ulid) -> Option<u64> {
-        self.pending_of(ticket).map(|p| p.entry).filter(|e| *e != 0)
+    fn key_entry(&self, key: impl Into<SeatKey>) -> Option<u64> {
+        self.pending_of(key).map(|p| p.entry).filter(|e| *e != 0)
     }
 
     /// The ticket's queued ask waits on a person's send (`Pending::is_held`,
     /// T-551): the card names `^y` / `^u` beside its row.
-    pub(crate) fn ticket_held(&self, ticket: ulid::Ulid) -> bool {
-        self.pending_of(ticket).is_some_and(|p| p.is_held())
+    pub(crate) fn ticket_held(&self, key: impl Into<SeatKey>) -> bool {
+        self.pending_of(key).is_some_and(|p| p.is_held())
     }
 
     /// What the ticket's agent never got (T-570): the words of a launch
     /// that gave up, while its seat has a pane to resend them into.
-    pub(crate) fn unsent_of(&self, ticket: ulid::Ulid) -> Option<&mesimon_core::board::Unsent> {
-        self.board.pane_target(ticket).and_then(|s| s.unsent_words())
+    pub(crate) fn unsent_of(
+        &self,
+        key: impl Into<SeatKey>,
+    ) -> Option<&mesimon_core::board::Unsent> {
+        self.board.pane_of(key).and_then(|s| s.unsent_words())
     }
 
-    /// The snapshot's entry for what mesimon owes this ticket, if any.
-    pub(crate) fn pending_of(&self, ticket: ulid::Ulid) -> Option<&mesimon_core::command::Pending> {
-        self.pending.iter().find(|p| p.ticket == ticket)
+    /// The snapshot's rows for what mesimon owes this seat: a ticket's are
+    /// its own agent's and the merge train's, never a helper's (T-2034).
+    pub(crate) fn pending_rows(
+        &self,
+        key: impl Into<SeatKey>,
+    ) -> impl Iterator<Item = &mesimon_core::command::Pending> + Clone {
+        let key = key.into();
+        self.pending.iter().filter(move |p| p.ticket == key.ticket && p.helper == key.helper)
+    }
+
+    /// The first of them, if any.
+    pub(crate) fn pending_of(
+        &self,
+        key: impl Into<SeatKey>,
+    ) -> Option<&mesimon_core::command::Pending> {
+        self.pending_rows(key).next()
     }
 
     /// Does the card wear the owed mark?
@@ -10960,8 +11083,8 @@ impl App {
     /// working and counts the rest, so the row stays one row. A ticket taken
     /// off the train (T-227) says `auto-merge ∙ off` only where the armed
     /// train reaches it now or when its turn ends.
-    pub(crate) fn pending_row(&self, ticket: ulid::Ulid) -> Option<String> {
-        self.owed_words(ticket, false, false, true)
+    pub(crate) fn pending_row(&self, key: impl Into<SeatKey>) -> Option<String> {
+        self.owed_words(key, false, false, true)
     }
 
     /// The ticket page's owed row (T-1589): `pending_row`'s words without
@@ -10971,17 +11094,18 @@ impl App {
     /// and whether the queued ask's keys belong beside it: they act on the
     /// ticket's first queued ask, so they ride only that ask's words or a
     /// row that leads (trust, unsent).
-    pub(crate) fn page_owed_row(&self, ticket: ulid::Ulid) -> Option<(String, bool)> {
-        let words = self.owed_words(ticket, false, true, false)?;
-        if self.repository_trust(ticket) {
+    pub(crate) fn page_owed_row(&self, key: impl Into<SeatKey>) -> Option<(String, bool)> {
+        let key = key.into();
+        let words = self.owed_words(key, false, true, false)?;
+        if self.board.pane_of(key).is_some_and(|s| s.on_repository_trust()) {
             return Some((words, false));
         }
-        let leads = self.board.pane_target(ticket).is_some_and(|s| s.agy_pane_review())
-            || self.trust_row(ticket).is_some()
-            || self.unsent_of(ticket).is_some()
-            || self.tier_owed_row(ticket).is_some();
+        let leads = self.board.pane_of(key).is_some_and(|s| s.agy_pane_review())
+            || self.trust_row(key).is_some()
+            || self.unsent_of(key).is_some()
+            || self.tier_owed_row(key).is_some();
         let keys = leads
-            || self.owed_pending(ticket, true).is_some_and(|p| p.is_queued_ask() && !p.in_flight);
+            || self.owed_pending(key, true).is_some_and(|p| p.is_queued_ask() && !p.in_flight);
         Some((words, keys))
     }
 
@@ -10993,10 +11117,10 @@ impl App {
     /// the tasks row and the manual-merge words are then what is owed.
     pub(crate) fn owed_pending(
         &self,
-        ticket: ulid::Ulid,
+        key: impl Into<SeatKey>,
         skip: bool,
     ) -> Option<&mesimon_core::command::Pending> {
-        let mut rows = self.pending.iter().filter(|p| p.ticket == ticket);
+        let mut rows = self.pending_rows(key);
         if !skip {
             return rows.next();
         }
@@ -11018,57 +11142,143 @@ impl App {
     /// (`strike::waiting_label`): a crown's words, a linked board's, the
     /// news the crown's wake carries.
     pub(crate) fn wake_mark(&self, ticket: ulid::Ulid) -> bool {
-        self.pending.iter().any(|p| p.ticket == ticket && corner_counts(p))
+        self.pending_rows(ticket).any(corner_counts)
     }
 
-    /// The page's ask field just opened blank on `id` (T-1262): the words
+    /// Whose kept words a field on `target` opens on: that session's own, or
+    /// those written before it was started, for the agent it now is. Never
+    /// those for a session it replaced or for another tier (T-2034).
+    fn draft_for(&self, target: &AskTarget) -> Option<DraftFor> {
+        let ticket = target.ticket()?;
+        let (own, before) = match target {
+            AskTarget::Session(seat, id) => {
+                let before = if seat.is_primary() {
+                    Some(DraftFor::Unstarted(ticket))
+                } else {
+                    self.board.session(*id).and_then(|s| {
+                        Some(DraftFor::Offer(ticket, s.role.clone()?, s.tier_id().to_string()))
+                    })
+                };
+                (DraftFor::Session(ticket, *id), before)
+            }
+            AskTarget::Offer { helper, tier, .. } => {
+                (DraftFor::Offer(ticket, helper.clone(), tier.clone()), None)
+            }
+            _ => (DraftFor::Unstarted(ticket), None),
+        };
+        [Some(own), before].into_iter().flatten().find(|d| self.page_drafts.contains_key(d))
+    }
+
+    /// Whether a field on the page can still open on the words kept for `d`:
+    /// not once their session is off its ticket, or the helper they would
+    /// have started is there on another tier alone.
+    fn draft_opens(&self, d: &DraftFor) -> bool {
+        match d {
+            DraftFor::Session(ticket, id) => self.board.bound_session(*ticket, *id).is_some(),
+            DraftFor::Unstarted(_) => true,
+            DraftFor::Offer(ticket, name, tier) => {
+                let named = |s: &&mesimon_core::board::SessionRecord| {
+                    s.role.as_deref().is_some_and(|r| mesimon_core::helper::same_name(r, name))
+                };
+                self.board.helper_in_slot(*ticket, name, tier).is_some()
+                    || !self
+                        .board
+                        .live_helpers(*ticket)
+                        .chain(self.board.helper_corpses(*ticket))
+                        .any(|s| named(&s))
+            }
+        }
+    }
+
+    /// Words kept for a session that is gone open in no field again: they go
+    /// to `↑`, and the status says so. True when there were any.
+    fn lost_drafts(&mut self, ticket: ulid::Ulid) -> bool {
+        let lost: Vec<DraftFor> = self
+            .page_drafts
+            .keys()
+            .filter(|d| d.ticket() == ticket && !self.draft_opens(d))
+            .cloned()
+            .collect();
+        let mut any = false;
+        for d in lost {
+            let words = self.page_drafts.remove(&d).map(|d| d.text).unwrap_or_default();
+            if !words.trim().is_empty() {
+                self.remember_prompt(&words);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// The page's ask field just opened blank on `target` (T-1262): the words
     /// `^]` kept when the page was left go back in, lines and pictures
     /// with them, and are no longer kept. A field that opened on words (a
     /// queued ask) leaves the draft kept.
-    fn restore_page_draft(&mut self, id: ulid::Ulid) {
-        if !matches!(self.screen, Screen::Ticket { .. }) || !self.page_drafts.contains_key(&id) {
+    fn restore_page_draft(&mut self, asked: &AskTarget) {
+        if !matches!(self.screen, Screen::Ticket { .. }) {
             return;
         }
+        if asked.ticket().is_some_and(|t| self.lost_drafts(t)) {
+            self.status = "your draft was for an agent that is gone ∙ ↑ has its words".into();
+        }
+        let Some(kept) = self.draft_for(asked) else { return };
         let Mode::Input { purpose: InputPurpose::Prompt { target, images, review, .. }, buffer } =
             &mut self.mode
         else {
             return;
         };
-        if *target != AskTarget::Ticket(id) || !buffer.as_str().is_empty() || !images.is_empty() {
+        if target != asked || !buffer.as_str().is_empty() || !images.is_empty() {
             return;
         }
-        let Some(draft) = self.page_drafts.remove(&id) else { return };
+        let Some(draft) = self.page_drafts.remove(&kept) else { return };
         *buffer = history_field(&draft.text, false);
         *images = draft.images;
         *review = draft.review;
     }
 
     /// The page's ask field left without sending (T-1262): its words and
-    /// pictures kept for the page's next Shift+Enter (`restore_page_draft`);
-    /// a blank field keeps nothing. `^]` leaves this way, and so does a
-    /// ctrl+click on a key above the field (T-1655).
+    /// pictures kept for the page's next Shift+Enter on the same seat
+    /// (`restore_page_draft`); a blank field keeps nothing. `^]` leaves this
+    /// way, and so does a ctrl+click on a key above the field (T-1655).
     fn keep_page_draft(&mut self, purpose: &InputPurpose, buffer: EditBuffer) {
-        let InputPurpose::Prompt { target: AskTarget::Ticket(id), images, review, tier, .. } =
-            purpose
-        else {
+        let InputPurpose::Prompt { target, images, review, tier, .. } = purpose else {
             return;
+        };
+        let kept = match target {
+            AskTarget::Session(seat, id) => DraftFor::Session(seat.ticket, *id),
+            AskTarget::Ticket(ticket) => DraftFor::Unstarted(*ticket),
+            AskTarget::Offer { ticket, helper, tier: shown } => {
+                // The offer keeps the tier picked in its field, so the row
+                // and these words are still for the same one.
+                let on = tier.as_ref().unwrap_or(shown);
+                let def = self.board.helpers.iter().find(|h| h.name == *helper);
+                if let (Some(id), true) = (def.map(|h| h.id.clone()), tier.is_some()) {
+                    self.offer_tiers.insert((*ticket, id), on.clone());
+                }
+                DraftFor::Offer(*ticket, helper.clone(), on.clone())
+            }
+            AskTarget::Column(..) => return,
         };
         if tier.is_some() {
             self.status.clear();
         }
         let text = buffer.into_text();
         if text.trim().is_empty() && images.is_empty() {
-            self.page_drafts.remove(id);
+            self.page_drafts.remove(&kept);
         } else {
             self.page_drafts
-                .insert(*id, PageDraft { text, images: images.clone(), review: review.clone() });
+                .insert(kept, PageDraft { text, images: images.clone(), review: review.clone() });
         }
     }
 
-    /// The draft `^]` kept for `ticket`'s page (T-1262).
+    /// The draft `^]` kept for the agent of `ticket` (T-1262).
     #[cfg(test)]
     pub(crate) fn page_draft(&self, ticket: ulid::Ulid) -> Option<&str> {
-        self.page_drafts.get(&ticket).map(|d| d.text.as_str())
+        let own = self.board.agent_or_corpse(ticket).map(|s| DraftFor::Session(ticket, s.id));
+        own.into_iter()
+            .chain([DraftFor::Unstarted(ticket)])
+            .find_map(|d| self.page_drafts.get(&d))
+            .map(|d| d.text.as_str())
     }
 
     /// A person's queued ask as the ticket page's closed box shows it
@@ -11078,20 +11288,21 @@ impl App {
     /// their row), for an ask with no words (an accept), and while the row
     /// leads with something else (the trust dialog, an unsent launch, a
     /// tier switch).
-    pub(crate) fn boxed_ask(&self, ticket: ulid::Ulid) -> Option<(&str, String)> {
-        let p = self.pending_of(ticket)?;
+    pub(crate) fn boxed_ask(&self, key: impl Into<SeatKey>) -> Option<(&str, String)> {
+        let key = key.into();
+        let p = self.pending_of(key)?;
         let words = p.text.as_deref().filter(|t| !t.trim().is_empty())?;
         // The box is the person's alone (T-1872): a linked board's or the
         // crown's queued words wait in the page's corner instead.
         if !p.is_persons()
             || p.is_held()
-            || self.trust_row(ticket).is_some()
-            || self.unsent_of(ticket).is_some()
-            || self.tier_owed_row(ticket).is_some()
+            || self.trust_row(key).is_some()
+            || self.unsent_of(key).is_some()
+            || self.tier_owed_row(key).is_some()
         {
             return None;
         }
-        Some((words, self.pending_row(ticket)?))
+        Some((words, self.pending_row(key)?))
     }
 
     /// `pending_row`'s words; `split` puts a newline in place of ` ∙ `
@@ -11102,33 +11313,39 @@ impl App {
     /// with every turn and moved the whole page a row each time.
     fn owed_words(
         &self,
-        ticket: ulid::Ulid,
+        key: impl Into<SeatKey>,
         split: bool,
         skip: bool,
         tasks: bool,
     ) -> Option<String> {
+        let key = key.into();
+        let ticket = key.ticket;
         // The agent stands on its folder trust dialog (T-844): nothing
         // starts until the folder is trusted, and the row asks the question
         // the dialog asks, the accept key beside it (`w confirm`). The
         // author, on `w trust workspace` in the footer alone: "users won't
         // be able to understand what to do".
-        if self.board.pane_target(ticket).is_some_and(|s| s.agy_pane_review()) {
+        if self.board.pane_of(key).is_some_and(|s| s.agy_pane_review()) {
             return Some("review in agy's pane".into());
         }
-        if let Some(row) = self.trust_row(ticket) {
+        if let Some(row) = self.trust_row(key) {
             return Some(if split { row.into() } else { row.replace('\n', " ∙ ") });
         }
         // The first prompt never went (T-570): nothing else waits on this
         // seat until it does, and the resend key rides under the words.
-        if let Some(unsent) = self.unsent_of(ticket) {
+        if let Some(unsent) = self.unsent_of(key) {
             return Some(unsent.word().to_string());
         }
         // A tier switch the seat owes (T-443) is what happens next, whatever
         // else waits: it carries a queued ask with it.
-        if let Some(row) = self.tier_owed_row(ticket) {
+        if let Some(row) = self.tier_owed_row(key) {
             return Some(row);
         }
-        let Some(p) = self.owed_pending(ticket, skip) else {
+        let Some(p) = self.owed_pending(key, skip) else {
+            // The train and the tasks row are the ticket's own agent's.
+            if !key.is_primary() {
+                return None;
+            }
             if let Some(row) = self.tasks_row(ticket).filter(|_| tasks) {
                 return Some(row);
             }
@@ -11201,7 +11418,7 @@ impl App {
         // (T-429), the row names it — `accepts plan ∙ after T-3` — and
         // `accepting plan` is only ever the press that goes next.
         if p.accept_plan && p.action == A::Ask && !p.in_flight {
-            return Some(match (self.ticket_plan_ready(ticket), after) {
+            return Some(match (self.ticket_plan_ready(key), after) {
                 (true, Some(a)) if others => format!("accepts plan ∙ {a}"),
                 (true, _) => "accepting plan".into(),
                 (false, _) => "queued ∙ accepts plan".into(),
@@ -12174,10 +12391,13 @@ impl App {
     /// under way, or words kept on a ticket page. The keyboard's `U` never
     /// reaches these; a restart from the phone follows only where it would.
     pub(crate) fn holds_input(&self) -> bool {
-        let kept = self
-            .page_drafts
-            .values()
-            .any(|d| !d.text.trim().is_empty() || !d.images.is_empty() || d.review.is_some());
+        // Words for an agent that has since left its ticket open no field.
+        let kept = self.page_drafts.iter().any(|(d, draft)| {
+            self.draft_opens(d)
+                && (!draft.text.trim().is_empty()
+                    || !draft.images.is_empty()
+                    || draft.review.is_some())
+        });
         kept || self.text_field()
             || !matches!(
                 self.scope(),
@@ -12319,9 +12539,17 @@ impl App {
         // Every frame's read lets a page pick go once the cursor is off its
         // session, the page left included (T-1143).
         let _ = self.page_selected();
+        // Whom the ask key asks (T-2034), and the seat the prompt fields
+        // below read: the page's helper row's, else the ticket's own agent's.
+        let asked = subject.map(|t| self.ask_target(t));
+        let seat = asked.as_ref().and_then(AskTarget::seat);
+        let helper = asked
+            .as_ref()
+            .and_then(|a| self.target_helper(a))
+            .map(|name| keymap::HelperWords::of(&name));
         // Read once: three fields below ask each of these.
-        let launching = subject.is_some_and(|t| self.launch_parked(t));
-        let box_held = subject.is_some_and(|t| self.box_held(t));
+        let launching = subject.is_some_and(|t| helper.is_none() && self.launch_parked(t));
+        let box_held = seat.is_some_and(|k| self.box_held(k));
         let editor = match &self.mode {
             Mode::Editor(e) => Some(e),
             _ => None,
@@ -12416,15 +12644,17 @@ impl App {
                 .is_some_and(|t| subject == Some(t) && !self.visit_hands(t).is_empty()),
             // The daemon's spawn gate, the same fact: `live_agent` counts a
             // parked one, which holds the seat.
-            ticket_has_agent: subject.is_some_and(|t| self.board.live_agent(t).is_some()),
+            ticket_has_agent: seat.is_some_and(|k| self.board.seat(k).is_some()),
             ticket_remote_held: subject.is_some_and(|t| self.remote_run(t).is_some()),
             // A pane, not merely a session: `is_live()` counts a parked one,
             // and a prompt needs somewhere to be typed. Mirrors the daemon's
             // `prompt_target`, which is what actually picks the session.
-            ticket_promptable: subject.is_some_and(|t| self.board.pane_target(t).is_some()),
+            ticket_promptable: seat.is_some_and(|k| self.board.pane_of(k).is_some()),
             // The daemon's `seat_of`, the same fact (T-1119): a corpse the
             // rail still shows is what the ask resumes.
-            ticket_dead_agent: subject.is_some_and(|t| self.board.dead_agent(t).is_some()),
+            ticket_dead_agent: seat.is_some_and(|k| {
+                self.board.seat(k).is_none() && self.board.seat_or_corpse(k).is_some()
+            }),
             ticket_awake: subject.map(|t| self.board.ticket_awake_sessions(t) > 0).unwrap_or(false),
             ticket_archived: subject
                 .and_then(|t| self.board.ticket(t))
@@ -12518,8 +12748,8 @@ impl App {
             preview_scrolls: self.preview_scrolls(),
             ticket_links: self.page_links_on_screen(),
             link_picked: self.pick_live(),
-            link_askable: subject.is_some_and(|t| {
-                !self.ticket_queued(t) && self.unsent_of(t).is_none() && !launching && !box_held
+            link_askable: seat.is_some_and(|k| {
+                !self.ticket_queued(k) && self.unsent_of(k).is_none() && !launching && !box_held
             }),
             update_ready: self.update_ready(),
             // A binary already waiting on disk outranks a download: reload
@@ -12568,6 +12798,8 @@ impl App {
             ticket_launching: launching,
             ticket_box_held: box_held,
             sel_terminal: matches!(row, Some(RailRow::Terminal(_))),
+            helper,
+            sel_helper_offer: matches!(row, Some(RailRow::HelperOffer(_))),
             ticket_rail_rows: match self.screen {
                 Screen::Ticket { ticket, .. } => self.rail_rows(ticket).len(),
                 _ => 0,
@@ -12631,23 +12863,8 @@ impl App {
                 Mode::Input { purpose: InputPurpose::Prompt { .. }, .. }
             ),
             prompt_history: !self.prompt_history.is_empty(),
-            ask_queueable: match &self.mode {
-                Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
-                | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. }) => {
-                    match target {
-                        AskTarget::Ticket(t) => self.ask_queueable(*t),
-                        AskTarget::Column(name, _) => self.column_ask_queueable(name),
-                    }
-                }
-                _ => false,
-            },
-            ask_immediate_able: match &self.mode {
-                Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
-                | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. }) => {
-                    self.immediate_able(target)
-                }
-                _ => false,
-            },
+            ask_queueable: self.open_ask().is_some_and(|t| self.target_queueable(t)),
+            ask_immediate_able: self.open_ask().is_some_and(|t| self.immediate_able(t)),
             ask_interrupts: self.field_interrupts(),
             ask_shell: self.field_shell(),
             checkout_busy: subject.is_some_and(|t| self.checkout_busy(t)),
@@ -12664,16 +12881,10 @@ impl App {
                         ..
                     })
             ),
-            ask_plan_able: match &self.mode {
-                Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
-                | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. }) => {
-                    match target {
-                        AskTarget::Ticket(t) => self.ticket_plan_able(*t),
-                        AskTarget::Column(name, _) => self.column_plan_able(name),
-                    }
-                }
-                _ => false,
-            },
+            ask_plan_able: self.open_ask().is_some_and(|t| match t {
+                AskTarget::Column(name, _) => self.column_plan_able(name),
+                _ => t.seat().is_some_and(|k| self.ticket_plan_able(k)),
+            }),
             ask_agy_plan: self.field_agy_plan(),
             ask_agy_review: self.sending_plan_back(),
             // The answer sheet's (T-1607): `sheet_ctx` fills them below.
@@ -12710,46 +12921,30 @@ impl App {
                 }) => false,
                 Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
                 | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. }) => {
-                    match target {
-                        AskTarget::Ticket(t) => self.ticket_plan_ready(*t),
-                        AskTarget::Column(_, _) => false,
-                    }
+                    target.seat().is_some_and(|k| self.ticket_plan_ready(k))
                 }
                 _ => false,
             },
-            ask_ticket: matches!(
-                &self.mode,
-                Mode::Input {
-                    purpose: InputPurpose::Prompt { target: AskTarget::Ticket(_), .. },
-                    ..
-                } | Mode::Editor(Editor {
-                    purpose: EditorPurpose::Ask { target: AskTarget::Ticket(_), .. },
-                    ..
-                })
-            ),
+            ask_ticket: self.open_ask().is_some_and(|t| t.ticket().is_some()),
             ask_menu: menu.as_ref().is_some_and(|m| !m.rows.is_empty()),
             ask_menu_unknown: menu.as_ref().is_some_and(|m| m.rows.is_empty()),
             ask_menu_sends: menu.as_ref().is_some_and(|m| m.enter == askmenu::Enter::Send),
             ask_menu_tab: menu.as_ref().is_some_and(|m| m.tab),
             ask_menu_walk: menu.as_ref().is_some_and(|m| m.walks),
             page_asking: matches!(self.screen, Screen::Ticket { .. })
-                && matches!(
-                    &self.mode,
-                    Mode::Input {
-                        purpose: InputPurpose::Prompt { target: AskTarget::Ticket(_), .. },
-                        ..
-                    }
-                ),
-            ticket_draft: self.ticket_page().is_some_and(|t| self.page_drafts.contains_key(&t)),
-            ticket_queued: subject.is_some_and(|t| self.ticket_queued(t)),
-            ticket_held: subject.is_some_and(|t| self.ticket_held(t)),
-            ticket_unsent: subject.is_some_and(|t| self.unsent_of(t).is_some()),
-            ticket_plan_ready: subject.is_some_and(|t| self.ticket_plan_ready(t)),
+                && matches!(self.mode, Mode::Input { .. })
+                && self.open_ask().is_some_and(|t| t.ticket().is_some()),
+            ticket_draft: self.ticket_page().is_some()
+                && asked.as_ref().is_some_and(|a| self.draft_for(a).is_some()),
+            ticket_queued: seat.is_some_and(|k| self.ticket_queued(k)),
+            ticket_held: seat.is_some_and(|k| self.ticket_held(k)),
+            ticket_unsent: seat.is_some_and(|k| self.unsent_of(k).is_some()),
+            ticket_plan_ready: seat.is_some_and(|k| self.ticket_plan_ready(k)),
             codex_trust: subject
                 .and_then(|t| self.board.pane_target(t))
                 .is_some_and(|s| s.kind == SessionKind::Codex && s.on_trust_dialog()),
             ticket_trust_ready: subject.is_some_and(|t| self.ticket_trust_ready(t)),
-            ticket_planning: subject.is_some_and(|t| self.ticket_planning(t)),
+            ticket_planning: seat.is_some_and(|k| self.ticket_planning(k)),
             plan_able: match &self.mode {
                 Mode::Input { purpose: InputPurpose::Create { .. }, .. }
                 | Mode::Editor(Editor { purpose: EditorPurpose::Compose { .. }, .. }) => {
@@ -14232,10 +14427,19 @@ impl App {
             Verb::CrownTour => self.open_tour(),
             // `^r` / `^R` on an unstarted ticket (T-1535): cycles and saves
             // at once; seated tickets remain gated off by the keymap and
-            // `cycle_ticket_tier` (T-1269).
+            // `cycle_ticket_tier` (T-1269). A helper's row is that helper's
+            // (T-2034).
             v @ (Verb::TierNext | Verb::TierPrev) => {
-                if let Some(id) = self.subject() {
-                    self.cycle_ticket_tier(id, v == Verb::TierPrev)?;
+                let back = v == Verb::TierPrev;
+                if let (Some(ticket), Some(RailRow::HelperOffer(h))) =
+                    (self.ticket_page(), self.rail_row())
+                {
+                    let id = h.id.clone();
+                    self.step_offer_tier(ticket, &id, back);
+                } else if let Some((ticket, id)) = self.selected_helper() {
+                    self.cycle_helper_tier(ticket, id, back)?;
+                } else if let Some(id) = self.subject() {
+                    self.cycle_ticket_tier(id, back)?;
                 }
             }
             Verb::TierModelName => self.type_tier_model(),
@@ -14368,7 +14572,7 @@ impl App {
             }
             Verb::SendQueuedAsk => {
                 if let Some(ticket) = self.subject() {
-                    let entry = self.key_entry(ticket);
+                    let entry = self.ask_target(ticket).seat().and_then(|k| self.key_entry(k));
                     match self.req(Command::SendQueuedAsk { ticket, entry }) {
                         Response::Err { message } => self.refuse(ticket, message),
                         _ => self.status = "queued prompt sent now".into(),
@@ -14381,7 +14585,7 @@ impl App {
                 // ^u drop it immediately"); Shift+Enter is the road to edit
                 // them. It took them back into the editor before.
                 if let Some(ticket) = self.subject() {
-                    let entry = self.key_entry(ticket);
+                    let entry = self.ask_target(ticket).seat().and_then(|k| self.key_entry(k));
                     match self.req(Command::DropQueuedAsk { ticket, entry }) {
                         Response::Err { message } => self.refuse(ticket, message),
                         _ => self.status = "queued ask dropped".into(),
@@ -14854,6 +15058,7 @@ impl App {
                                     == mesimon_core::board::FollowUpMode::Queue);
                         self.mode = Mode::Input {
                             purpose: InputPurpose::Prompt {
+                                draft_id: ulid::Ulid::new(),
                                 review: None,
                                 images: Vec::new(),
                                 target: AskTarget::Column(name.clone(), self.board.column_tickets(&name).iter()
@@ -14870,10 +15075,19 @@ impl App {
                         };
                     }
                 } else if let Some(id) = self.subject() {
-                    if ctx.ticket_unsent {
-                        return self.resend_unsent(id);
+                    let target = self.ask_target(id);
+                    let seat = target.seat();
+                    // Another session has this row's seat (T-2034): what the
+                    // field would open on and send is that one's.
+                    if self.target_gone(&target).is_some() {
+                        self.status = SEAT_TAKEN.into();
+                        self.shake(id);
+                        return Ok(());
                     }
-                    let review = self.board.pane_target(id)
+                    if ctx.ticket_unsent {
+                        return self.resend_unsent(target);
+                    }
+                    let review = seat.and_then(|k| self.board.pane_of(k))
                         .filter(|s| s.kind == SessionKind::Agy && s.on_plan_dialog())
                         .and_then(|s| s.agy_plan_request.clone().map(|request| PlanReview {
                             session: s.id,
@@ -14883,24 +15097,25 @@ impl App {
                     // The entry the field opens on, if any (T-1872).
                     self.field_entry = None;
                     if ctx.ticket_queued && review.is_none() {
-                        self.field_entry = self.pending_of(id).map(|p| (id, p.entry));
+                        let waiting = seat.and_then(|k| self.pending_of(k)).cloned();
+                        self.field_entry = waiting.as_ref().map(|p| (id, p.entry));
                         // An ask is waiting: the field reopens on its words,
                         // at `queued`. Enter re-queues, a blank Enter drops.
                         // Words written in the room (T-380) have lines, and
                         // a one-line field would flatten them on the way
                         // back — so they reopen in the room, as they were.
                         let text =
-                            self.pending_of(id).and_then(|p| p.text.clone()).unwrap_or_default();
+                            waiting.as_ref().and_then(|p| p.text.clone()).unwrap_or_default();
                         // The flag it carries reopens with it (T-420): a
                         // held ask comes back clean on Enter, and one
                         // waiting to accept a plan keeps waiting to.
-                        let accept_plan = self.pending_of(id).is_some_and(|p| p.accept_plan);
-                        let plan = self.pending_of(id).is_some_and(|p| p.plan);
+                        let accept_plan = waiting.as_ref().is_some_and(|p| p.accept_plan);
+                        let plan = waiting.as_ref().is_some_and(|p| p.plan);
                         // The crown's held level (T-600, T-601) reopens as
                         // the crown meant it.
-                        let deliver = self.pending_of(id).map(|p| p.deliver).unwrap_or_default();
+                        let deliver = waiting.as_ref().map(|p| p.deliver).unwrap_or_default();
                         let (queued, immediately) = Self::field_level(deliver);
-                        let target = AskTarget::Ticket(id);
+                        let target = target.clone();
                         if text.contains('\n') {
                             let mut ed = self.ask_room(
                                 target,
@@ -14916,6 +15131,7 @@ impl App {
                         } else {
                             self.mode = Mode::Input {
                                 purpose: InputPurpose::Prompt {
+                                    draft_id: ulid::Ulid::new(),
                                     review: None,
                                     images: Vec::new(),
                                     target,
@@ -14947,9 +15163,10 @@ impl App {
                             };
                         self.mode = Mode::Input {
                             purpose: InputPurpose::Prompt {
+                                draft_id: ulid::Ulid::new(),
                                 review,
                                 images: Vec::new(),
-                                target: AskTarget::Ticket(id),
+                                target: target.clone(),
                                 walk: None,
                                 queued,
                                 immediately: false,
@@ -14970,11 +15187,12 @@ impl App {
                         // checkout. Nothing spawns until Enter.
                         self.mode = Mode::Input {
                             purpose: InputPurpose::Prompt {
+                                draft_id: ulid::Ulid::new(),
                                 review: None,
                                 images: Vec::new(),
-                                target: AskTarget::Ticket(id),
+                                target: target.clone(),
                                 walk: None,
-                                queued: ctx.checkout_busy,
+                                queued: ctx.checkout_busy && seat.is_some(),
                                 immediately: false,
                                 accept_plan: false,
                                 plan: false,
@@ -14983,7 +15201,7 @@ impl App {
                             buffer: EditBuffer::new(mesimon_core::command::PROMPT_MAX_BYTES),
                         };
                     }
-                    self.restore_page_draft(id);
+                    self.restore_page_draft(&target);
                 }
             }
             Verb::Sleep => self.sleep_verb(scope, ctx)?,
@@ -15628,6 +15846,7 @@ impl App {
         match self.rail_row()? {
             RailRow::Session(s) => Some(s.id),
             RailRow::NewAgent
+            | RailRow::HelperOffer(_)
             | RailRow::RemoteSeat
             | RailRow::Terminal(_)
             | RailRow::Hand(_)
@@ -16095,6 +16314,10 @@ impl App {
                     // then focus — so the two cannot drift.
                     if matches!(self.rail_row(), Some(RailRow::NewAgent)) {
                         return self.spawn_and_focus(ticket, self.agent_kind_for(ticket));
+                    }
+                    if let Some(RailRow::HelperOffer(h)) = self.rail_row() {
+                        let (name, tier) = (h.name.clone(), self.offer_tier(ticket, h).id);
+                        return self.start_offered(ticket, name, tier);
                     }
                     // The terminal's row (T-2030): the page's own `!`.
                     if matches!(self.rail_row(), Some(RailRow::Terminal(_))) {
@@ -17807,7 +18030,9 @@ impl App {
             return Ok(());
         }
 
-        let sid = hot.or_else(|| self.board.agent_or_corpse(ticket).map(|s| s.id));
+        // Straight into a pane is the ticket's own agent's, asleep or not: a
+        // helper at work is entered on the page (T-2034).
+        let sid = self.board.agent_or_corpse(ticket).map(|s| s.id);
         if let Some(sid) = sid {
             self.focus_session(sid)?;
         } else {
@@ -17880,12 +18105,16 @@ impl App {
         let wake = !ctx.ticket_awake;
         // Sleeping the ticket parks its AGENTS; a shell's sleep is its close
         // (T-366), and a bulk gesture must not end shells on the way — the
-        // rail's own `x` on the shell's row is the explicit close.
+        // rail's own `x` on the shell's row is the explicit close. Its helpers
+        // sleep with it (T-2034), what crashed is left as it is, and a wake is
+        // the ticket's own agent's alone.
         let ids: Vec<uuid::Uuid> = self
             .rail_sessions(id)
             .iter()
-            .filter(|s| matches!(s.state, SessionState::Sleeping) == wake)
-            .filter(|s| wake || s.kind.is_agent())
+            .filter(|s| match wake {
+                true => s.state == SessionState::Sleeping && s.role.is_none(),
+                false => s.kind.is_agent() && s.state.has_pane(),
+            })
             .map(|s| s.id)
             .collect();
         if ids.is_empty() {
@@ -18282,15 +18511,10 @@ impl App {
             return Ok(());
         }
         if matches!(verb, Some(Verb::Save | Verb::SaveStart)) {
-            if let InputPurpose::Prompt {
-                review: Some(review),
-                target: AskTarget::Ticket(ticket),
-                images,
-                ..
-            } = &purpose
-            {
-                if review.mode != PlanReviewMode::Prompt {
-                    let ticket = *ticket;
+            if let InputPurpose::Prompt { review: Some(review), target, images, .. } = &purpose {
+                if let Some(ticket) =
+                    target.ticket().filter(|_| review.mode != PlanReviewMode::Prompt)
+                {
                     if !images.is_empty() {
                         self.status = "plan feedback takes text".into();
                         self.mode = Mode::Input { purpose, buffer };
@@ -18311,6 +18535,15 @@ impl App {
                         words,
                         Mode::Input { purpose, buffer },
                     );
+                }
+            }
+            // The field stays, words and all, where its send could reach
+            // nobody (T-2034).
+            if let InputPurpose::Prompt { target, tier, images, .. } = &purpose {
+                let words = buffer.as_str().trim();
+                if self.refuses_send(target, tier.as_deref(), words, !images.is_empty()) {
+                    self.mode = Mode::Input { purpose, buffer };
+                    return Ok(());
                 }
             }
         }
@@ -18346,8 +18579,8 @@ impl App {
             // A picture still being read keeps the field open (T-1210), as
             // it keeps the room open: sent now, the words would go without it.
             Some(Verb::Save) | Some(Verb::SaveStart)
-                if matches!(purpose, InputPurpose::Prompt { .. })
-                    && self.pending_paste.as_ref().is_some_and(|p| p.holds_field()) =>
+                if matches!(&purpose, InputPurpose::Prompt { draft_id, .. }
+                        if self.pending_paste.as_ref().is_some_and(|p| p.holds(*draft_id))) =>
             {
                 self.status = "clipboard read pending".into();
             }
@@ -18373,7 +18606,9 @@ impl App {
                 return Ok(());
             }
             Some(Verb::EditorPaste) if matches!(purpose, InputPurpose::Prompt { .. }) => {
-                self.read_clipboard_into_field(&buffer);
+                if let InputPurpose::Prompt { draft_id, .. } = &purpose {
+                    self.read_clipboard_into_field(*draft_id, &buffer);
+                }
             }
             // The composer's `^v` grows into the room and reads there.
             Some(Verb::Describe) | Some(Verb::EditorPaste) => {
@@ -18484,9 +18719,9 @@ impl App {
                 let back = v == Verb::TierPrev;
                 match &mut purpose {
                     InputPurpose::Create { tier, .. } => self.step_field_tier(None, tier, back),
-                    InputPurpose::Prompt { target: AskTarget::Ticket(t), tier, .. } => {
-                        let t = *t;
-                        self.step_field_tier(Some(t), tier, back)
+                    InputPurpose::Prompt { target, tier, .. } if target.ticket().is_some() => {
+                        let target = target.clone();
+                        self.step_field_tier(Some(&target), tier, back)
                     }
                     _ => {}
                 }
@@ -18954,16 +19189,16 @@ impl App {
                 let back = v == Verb::TierPrev;
                 match &mut ed.purpose {
                     EditorPurpose::Compose { tier, .. } => self.step_field_tier(None, tier, back),
-                    EditorPurpose::Ask { target: AskTarget::Ticket(t), tier, .. } => {
-                        let t = *t;
-                        self.step_field_tier(Some(t), tier, back)
+                    EditorPurpose::Ask { target, tier, .. } if target.ticket().is_some() => {
+                        let target = target.clone();
+                        self.step_field_tier(Some(&target), tier, back)
                     }
                     EditorPurpose::Note { ticket, .. } => {
                         let ticket = *ticket;
                         self.mode = Mode::Editor(ed);
                         return self.cycle_ticket_tier(ticket, back);
                     }
-                    EditorPurpose::Ask { target: AskTarget::Column(..), .. }
+                    EditorPurpose::Ask { .. }
                     | EditorPurpose::CrownDoc { .. }
                     | EditorPurpose::Hand { .. } => {}
                 }
@@ -19079,13 +19314,12 @@ impl App {
     fn edit_file_name(&self, ed: &Editor) -> String {
         match &ed.purpose {
             EditorPurpose::Compose { .. } => "new-ticket.md".into(),
-            EditorPurpose::Ask { target: AskTarget::Ticket(ticket), .. } => {
-                let key =
-                    self.board.ticket(*ticket).map(|t| t.short_key.as_str()).unwrap_or("ticket");
-                format!("ask-{key}.md")
-            }
             EditorPurpose::Ask { target: AskTarget::Column(name, _), .. } => {
                 format!("ask-{}.md", mesimon_core::workspace::slug(name))
+            }
+            EditorPurpose::Ask { target, .. } => {
+                let ticket = target.ticket().and_then(|t| self.board.ticket(t));
+                format!("ask-{}.md", ticket.map_or("ticket", |t| t.short_key.as_str()))
             }
             EditorPurpose::CrownDoc { scope, .. } => format!("{}-CROWN.md", scope.word()),
             EditorPurpose::Hand { .. } => "hand.md".into(),
@@ -19278,8 +19512,9 @@ impl App {
             text.lines().map(|line| format!("> {line}")).collect::<Vec<_>>().join("\n")
         );
         let queued = self.board.pane_target(ticket).is_some() || self.ctx().checkout_busy;
-        let mut editor =
-            self.ask_room(AskTarget::Ticket(ticket), queued, false, false, false, None, &text);
+        // The ticket's own agent (T-2034): the one there now, by its id.
+        let target = self.ask_target(ticket);
+        let mut editor = self.ask_room(target, queued, false, false, false, None, &text);
         editor.shell_capture = true;
         self.mode = Mode::Editor(editor);
         self.status = "captured output ready to send ∙ esc discards".into();
@@ -19303,10 +19538,12 @@ impl App {
         text: &str,
     ) -> Editor {
         let title = match &target {
-            AskTarget::Ticket(t) => {
-                self.board.ticket(*t).map(|t| t.title.clone()).unwrap_or_default()
-            }
             AskTarget::Column(name, _) => name.to_uppercase(),
+            _ => target
+                .ticket()
+                .and_then(|t| self.board.ticket(t))
+                .map(|t| t.title.clone())
+                .unwrap_or_default(),
         };
         let mut body = TextArea::new(mesimon_core::command::PROMPT_MAX_BYTES);
         body.paste(text);
@@ -19339,6 +19576,7 @@ impl App {
         };
         self.mode = Mode::Input {
             purpose: InputPurpose::Prompt {
+                draft_id: ed.draft_id,
                 review,
                 target,
                 walk: None,
@@ -19359,13 +19597,12 @@ impl App {
     /// (T-402), into `ed`'s body once it answers — a picture as `[Image
     /// #N]`, text as text. One read at a time, and only into the body.
     fn read_clipboard_into(&mut self, ed: &Editor) {
-        if self.pending_paste.is_some() {
+        let landing =
+            crate::image_paste::Landing::Editor { draft: ed.draft_id, body: ed.body.clone() };
+        if self.reading_for(&landing) {
             self.status = "clipboard read already pending".into();
         } else if ed.focus == Field::Body {
-            match crate::image_paste::start(crate::image_paste::Landing::Editor {
-                draft: ed.draft_id,
-                body: ed.body.clone(),
-            }) {
+            match crate::image_paste::start(landing) {
                 Ok(pending) => {
                     self.pending_paste = Some(pending);
                     self.status = "reading clipboard".into();
@@ -19391,7 +19628,7 @@ impl App {
             self.mode = Mode::Normal;
             return Ok(());
         };
-        if let (Some(review), AskTarget::Ticket(ticket)) = (review, &target) {
+        if let (Some(review), Some(ticket)) = (review, target.ticket()) {
             if review.mode != PlanReviewMode::Prompt {
                 if !ed.images.is_empty() {
                     self.status = "plan feedback takes text".into();
@@ -19405,7 +19642,7 @@ impl App {
                     self.mode = Mode::Editor(ed);
                     return Ok(());
                 }
-                return self.review_plan(*ticket, review, accept, words, Mode::Editor(ed));
+                return self.review_plan(ticket, review, accept, words, Mode::Editor(ed));
             }
         }
         if ed.shell_capture {
@@ -19413,7 +19650,8 @@ impl App {
                 self.mode = Mode::Editor(ed);
                 return Ok(());
             }
-            if matches!(&target, AskTarget::Ticket(ticket) if self.board.live_agent(*ticket).is_none())
+            if target.seat().is_some_and(|k| self.board.seat(k).is_none())
+                && self.target_gone(&target).is_none()
             {
                 self.status =
                     "no agent on this ticket; start one before sending shell output".into();
@@ -19425,9 +19663,13 @@ impl App {
         // The field's blank send with a `^r` pick (T-1269), in the room: the
         // switch alone.
         if text.is_empty() && !accept_plan && ed.images.is_empty() {
-            if let (AskTarget::Ticket(ticket), Some(pick)) = (&target, &tier) {
+            if let (Some(_), Some(pick)) = (target.seat(), &tier) {
+                if self.refuses_send(&target, Some(pick), "", false) {
+                    self.mode = Mode::Editor(ed);
+                    return Ok(());
+                }
                 self.mode = Mode::Normal;
-                return self.apply_field_tier(*ticket, pick);
+                return self.apply_field_tier(&target, pick);
             }
         }
         if text.is_empty() && !accept_plan {
@@ -19440,8 +19682,13 @@ impl App {
             self.mode = Mode::Editor(ed);
             return Ok(());
         }
+        if self.refuses_send(&target, tier.as_deref(), &text, !ed.images.is_empty()) {
+            self.mode = Mode::Editor(ed);
+            return Ok(());
+        }
         if ed.images.iter().any(|i| i.file.is_some()) {
             let purpose = InputPurpose::Prompt {
+                draft_id: ulid::Ulid::new(),
                 review: None,
                 images: ed.images.clone(),
                 target,
@@ -19453,7 +19700,7 @@ impl App {
                 tier,
             };
             self.mode = Mode::Normal;
-            return self.commit_prompt_draft(purpose, text, vec![], Some(Mode::Editor(ed)));
+            return self.commit_prompt_draft(purpose, text, vec![], Kept::Files(Mode::Editor(ed)));
         }
         // The pictures the words name go up first (T-853), as a note's do,
         // and the words go linked to them; a refusal keeps the room open
@@ -19467,8 +19714,10 @@ impl App {
             }
         };
         self.mode = Mode::Normal;
-        let sent = self.commit_prompt(
+        let kept = if uploads.is_empty() { Kept::Words } else { Kept::Draft(Mode::Editor(ed)) };
+        let sent = self.commit_prompt_draft(
             InputPurpose::Prompt {
+                draft_id: ulid::Ulid::new(),
                 review: None,
                 images: Vec::new(),
                 target,
@@ -19481,6 +19730,7 @@ impl App {
             },
             text,
             uploads.clone(),
+            kept,
         );
         if !uploads.is_empty() {
             let _ = self.req(Command::DiscardAttachmentUploads { uploads });
@@ -21920,14 +22170,16 @@ impl App {
                 }
                 return Ok(());
             }
-            if let InputPurpose::Prompt {
-                target: AskTarget::Ticket(ticket),
-                queued,
-                accept_plan,
-                ref review,
-                ..
-            } = purpose
+            if let InputPurpose::Prompt { ref target, queued, accept_plan, ref review, .. } =
+                purpose
             {
+                let target = target.clone();
+                let Some(ticket) = target.ticket() else { return Ok(()) };
+                // A helper starts on its own prompt (T-2034), on the tier the
+                // field shows.
+                let Some(seat) = target.seat() else {
+                    return self.commit_prompt(purpose, title, Vec::new());
+                };
                 // A blank field at `accept plan` (T-420) is the accept
                 // itself — "accept the plan, ask nothing" — and commits.
                 if accept_plan {
@@ -21942,7 +22194,7 @@ impl App {
                     if !r.is_reject() {
                         if let InputPurpose::Prompt { tier: Some(pick), .. } = &purpose {
                             let pick = pick.clone();
-                            return self.apply_field_tier(ticket, &pick);
+                            return self.apply_field_tier(&target, &pick);
                         }
                     }
                     self.status =
@@ -21958,12 +22210,12 @@ impl App {
                 // An EMPTY seat can commit a blank field: there the prompt is
                 // the ticket's own title and brief, which is what the press
                 // does with no field at all on a quiet checkout (T-294).
-                let starts = self.empty_seat(ticket);
+                let starts = seat.is_primary() && self.empty_seat(ticket);
                 // A plain-started unprompted seat (`"send the brief"`, T-603)
                 // sends its brief even when `^r` also picked a tier, so the
                 // seat relaunches/runs the brief on that tier rather than only
                 // setting `SetTicketTier` with no words.
-                if !self.ticket_queued(ticket) && self.ticket_unprompted(ticket) {
+                if !self.ticket_queued(seat) && self.ticket_unprompted(seat) {
                     let mut purpose = purpose;
                     if let InputPurpose::Prompt { queued, .. } = &mut purpose {
                         *queued = false;
@@ -21977,7 +22229,7 @@ impl App {
                 // the ticket's tier (T-1535).
                 if let InputPurpose::Prompt { tier: Some(pick), .. } = &purpose {
                     let pick = pick.clone();
-                    return self.apply_field_tier(ticket, &pick);
+                    return self.apply_field_tier(&target, &pick);
                 }
                 // Over a WAITING entry a blank Enter is how it comes off the
                 // board (T-241), and on the one seat that could commit
@@ -22008,7 +22260,7 @@ impl App {
                 }
                 // The brief goes now, whatever the toggle: the seat has no
                 // turn to wait for (the daemon's rule, said on the wire).
-                if self.ticket_unprompted(ticket) {
+                if self.ticket_unprompted(seat) {
                     let mut purpose = purpose;
                     if let InputPurpose::Prompt { queued, .. } = &mut purpose {
                         *queued = false;
@@ -22157,23 +22409,42 @@ impl App {
     /// daemon sends it again — the brief read anew and what rode with it —
     /// clearing a composer the failed start left text in. No field: the
     /// words were decided when the agent was started.
-    fn resend_unsent(&mut self, ticket: ulid::Ulid) -> Result<()> {
-        let answer = self.req(Command::PromptSession {
-            ticket,
-            text: String::new(),
-            queued: false,
-            immediately: false,
-            accept_plan: false,
-            plan: false,
-            tier: None,
-            recipient: None,
-            resend: true,
-            uploads: Vec::new(),
+    fn resend_unsent(&mut self, target: AskTarget) -> Result<()> {
+        let Some(ticket) = target.ticket() else { return Ok(()) };
+        let helper = self.target_helper(&target);
+        let answer = self.req(match target {
+            AskTarget::Session(_, session) => Command::PromptSessionBound {
+                ticket,
+                session,
+                text: String::new(),
+                queued: false,
+                immediately: false,
+                accept_plan: false,
+                plan: false,
+                tier: None,
+                resend: true,
+                uploads: Vec::new(),
+            },
+            _ => Command::PromptSession {
+                ticket,
+                text: String::new(),
+                queued: false,
+                immediately: false,
+                accept_plan: false,
+                plan: false,
+                tier: None,
+                recipient: None,
+                resend: true,
+                uploads: Vec::new(),
+            },
         });
         self.status = match answer {
             // What is true is that the words are on their way to the box;
             // the card says when the agent takes them.
-            Response::Ok => "resending".into(),
+            Response::Ok => match helper {
+                Some(name) => format!("resending to {name}"),
+                None => "resending".into(),
+            },
             Response::Err { message } => {
                 self.shake(ticket);
                 message
@@ -22189,7 +22460,7 @@ impl App {
         text: String,
         uploads: Vec<ulid::Ulid>,
     ) -> Result<()> {
-        self.commit_prompt_draft(purpose, text, uploads, None)
+        self.commit_prompt_draft(purpose, text, uploads, Kept::Words)
     }
 
     fn commit_prompt_draft(
@@ -22197,12 +22468,20 @@ impl App {
         purpose: InputPurpose,
         text: String,
         uploads: Vec<ulid::Ulid>,
-        retry: Option<Mode>,
+        kept: Kept,
     ) -> Result<()> {
-        let agy = matches!(&purpose, InputPurpose::Prompt { target: AskTarget::Ticket(id), .. }
-            if self.board.pane_target(*id).is_some_and(|s| s.kind == SessionKind::Agy));
+        let (retry, drafted) = match kept {
+            Kept::Words => (None, None),
+            Kept::Draft(mode) => (None, Some(mode)),
+            Kept::Files(mode) => (Some(mode), None),
+        };
+        let with_pictures = drafted.is_some();
+        let agy = matches!(&purpose, InputPurpose::Prompt { target, .. }
+            if target.seat().and_then(|k| self.board.pane_of(k))
+                .is_some_and(|s| s.kind == SessionKind::Agy));
         let recovery = match &purpose {
-            InputPurpose::Prompt { target: AskTarget::Ticket(_), .. } if retry.is_none() => {
+            InputPurpose::Prompt { .. } if drafted.is_some() => drafted,
+            InputPurpose::Prompt { target, .. } if retry.is_none() && target.ticket().is_some() => {
                 Some(Mode::Input {
                     purpose: purpose.clone(),
                     buffer: EditBuffer::from_text(
@@ -22226,43 +22505,58 @@ impl App {
         else {
             return Ok(());
         };
-        if !text.is_empty() && retry.is_none() {
+        // With pictures, once they are the ticket's: a refusal's links are to
+        // nothing.
+        let sent_words = with_pictures.then(|| text.clone());
+        if !text.is_empty() && retry.is_none() && !with_pictures {
             self.remember_prompt(&text);
         }
-        let ticket = match target {
-            AskTarget::Ticket(ticket) => ticket,
+        let target = match target {
             AskTarget::Column(name, requests) => {
                 return self.commit_column_prompt(name, text, queued, accept_plan, requests);
             }
+            one => one,
         };
+        let Some(ticket) = target.ticket() else { return Ok(()) };
+        let helper = self.target_helper(&target);
+        // The seat the words are for; none while the helper is only offered.
+        let key = target.seat();
         // The person's field is theirs (T-1872): words that match the
         // crown's queued words are still the person's, never a confirmation
         // of the crown's (T-1760's road is `^y` now).
         // An accept (T-420) is always a queued entry on the daemon — the
         // press is its clock's — so the receipt is `Queued`, and the status
         // says what the card will: accepting now, or when the plan comes.
-        let accept_now = accept_plan && self.ticket_plan_ready(ticket);
-        let had = self.ticket_queued(ticket);
+        let accept_now = accept_plan && key.is_some_and(|k| self.ticket_plan_ready(k));
+        let had = key.is_some_and(|k| self.ticket_queued(k));
         // Which seat the words are bound for, asked BEFORE they travel: the
         // daemon's answer comes back as a `Response` that cannot tell a
         // started claude from a woken one.
         // A corpse the rail still shows (T-1119) is resumed, not started
         // beside: the daemon's `seat_of` reads the same record.
-        let dead = self.board.dead_agent(ticket);
-        let resuming = dead.is_some();
-        let seat = dead.or_else(|| self.board.live_agent(ticket));
+        let seat = key.and_then(|k| self.board.seat_or_corpse(k));
+        let resuming = key.is_some_and(|k| self.board.seat(k).is_none()) && seat.is_some();
         let starting = seat.is_none();
         let before = seat.map_or(0, |s| s.completion_seq);
-        let waking = !starting && self.board.pane_target(ticket).is_none();
+        let waking = !starting && key.is_some_and(|k| self.board.pane_of(k).is_none());
         let (wakes, woke) = if resuming { ("resumes", "resumed") } else { ("wakes", "woke") };
         let own = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
-        let word = keymap::AGENT_WORD;
+        let word = helper.clone().unwrap_or_else(|| keymap::AGENT_WORD.to_string());
         // Plan mode (T-434) rides every receipt: on a claude pane it is a
         // park and a wake, so the words for that seat change too; a codex
         // pane takes `/plan` where it stands (T-847).
         let mode = if plan { " in plan mode" } else { "" };
         let codex_pane =
-            self.board.pane_target(ticket).is_some_and(|s| s.kind == SessionKind::Codex);
+            key.and_then(|k| self.board.pane_of(k)).is_some_and(|s| s.kind == SessionKind::Codex);
+        // A helper's parked words say whose they are, as its sent ones do.
+        let parked = match &helper {
+            Some(name) => format!("queued for {name}"),
+            None => "queued".to_string(),
+        };
+        let accepting = match &helper {
+            Some(name) => format!("accepting {name}'s plan"),
+            None => "accepting plan".to_string(),
+        };
         let (lead, first) = match (starting, waking, plan) {
             (true, _, _) => (format!("{word} starts{mode}"), format!("{word} starts next{mode}")),
             (_, true, _) => (format!("{word} {wakes}{mode}"), format!("{word} {wakes} next{mode}")),
@@ -22270,33 +22564,62 @@ impl App {
             (_, _, true) => {
                 (format!("{word} restarts{mode}"), format!("{word} restarts next{mode}"))
             }
-            _ => ("queued".into(), "queued ∙ sends next".into()),
+            _ => (parked.clone(), format!("{parked} ∙ sends next")),
         };
         let blank = text.is_empty();
         // A blank field at a seat that never took a prompt (T-603) sends
         // the ticket's brief, and the receipt names it.
-        let ask = if blank && !starting && self.ticket_unprompted(ticket) {
-            "brief sent"
-        } else {
-            "asked"
+        // A helper's receipt says whom the words went to (T-2034), and a
+        // blank one's are its own prompt.
+        let ask = match &helper {
+            Some(_) if blank => "on its prompt".to_string(),
+            Some(name) if !starting => format!("asked {name}"),
+            None if blank && !starting && key.is_some_and(|k| self.ticket_unprompted(k)) => {
+                "brief sent".to_string()
+            }
+            _ => "asked".to_string(),
         };
         // The field's `^r` pick (T-443) rides every receipt: the words go
         // to the agent on that tier.
+        let tier = match &target {
+            AskTarget::Offer { tier: offered, .. } => tier.or_else(|| Some(offered.clone())),
+            _ => tier,
+        };
         let on_tier = tier.as_deref().map(|t| format!(" ∙ on {}", self.tier_name(t)));
         let immediately = immediately && !queued && !accept_plan;
         let synchronous = !uploads.is_empty();
-        let command = Command::PromptSession {
-            ticket,
-            text,
-            queued,
-            immediately,
-            accept_plan,
-            plan,
-            tier,
-            recipient: None,
-            resend: false,
-            uploads,
+        let command = match &target {
+            AskTarget::Offer { helper, .. } => {
+                Command::StartHelper { ticket, helper: helper.clone(), tier, text }
+            }
+            AskTarget::Session(_, session) => Command::PromptSessionBound {
+                ticket,
+                session: *session,
+                text,
+                queued,
+                immediately,
+                accept_plan,
+                plan,
+                tier,
+                resend: false,
+                uploads,
+            },
+            _ => Command::PromptSession {
+                ticket,
+                text,
+                queued,
+                immediately,
+                accept_plan,
+                plan,
+                tier,
+                recipient: None,
+                resend: false,
+                uploads,
+            },
         };
+        // A send that reached nobody comes back whole: these words were for
+        // one session, and nobody else is offered them.
+        let bound = helper.is_some();
         let finish = move |app: &mut App, answer: Response| -> Result<()> {
             let refused = matches!(answer, Response::Err { .. });
             let mut fresh = None;
@@ -22313,20 +22636,23 @@ impl App {
                 Response::Ok if immediately => format!("{ask} immediately"),
                 // A codex pane takes `/plan` before the words (T-847).
                 Response::Ok if plan => format!("{ask}{mode}"),
-                Response::Ok => ask.into(),
+                Response::Ok => ask,
                 // Parked HELD (T-565): its agent is on a question, so the words,
                 // and any accept they carry, wait for the answer and a person's
                 // send.
                 Response::Queued { held: Some(why), .. } => {
-                    format!("queued ∙ held ∙ {why} ∙ answer it, then you send")
+                    format!("{parked} ∙ held ∙ {why} ∙ answer it, then you send")
                 }
-                Response::Queued { .. } if accept_plan && blank && accept_now => {
-                    "accepting plan".into()
+                Response::Queued { .. } if accept_plan && blank && accept_now => accepting,
+                Response::Queued { .. } if accept_plan && blank => {
+                    format!("{parked} ∙ accepts plan")
                 }
-                Response::Queued { .. } if accept_plan && blank => "queued ∙ accepts plan".into(),
                 // With words (T-420): they go the moment the approval is
                 // confirmed, so the receipt is not the idle queue's.
-                Response::Queued { .. } if accept_now => "accepting plan ∙ then asks".into(),
+                Response::Queued { .. } if accept_now => format!("{accepting} ∙ then asks"),
+                Response::Queued { .. } if accept_plan && bound => {
+                    format!("{parked} ∙ accepts plan ∙ then asks")
+                }
                 Response::Queued { .. } if accept_plan => "accepts plan ∙ then asks".into(),
                 // Parked: name what it waits on, the way the card does.
                 Response::Queued { behind, asking, .. } => {
@@ -22353,16 +22679,25 @@ impl App {
                 }
                 // Its worktree is being rebuilt under the wake (T-278);
                 // the words ride the parked wake.
+                Response::Provisioning if starting && bound => {
+                    format!("provisioning worktree ∙ {word} starts when ready ∙ {ask}")
+                }
                 Response::Provisioning => {
                     format!("provisioning worktree ∙ {word} wakes when ready ∙ {ask}")
                 }
                 Response::Err { message } => message,
                 _ => String::new(),
             };
+            if let Some(words) = sent_words.filter(|_| !refused) {
+                app.remember_prompt(&words);
+            }
             if refused {
-                if let Some(mode) =
-                    recovery.filter(|_| agy || app.status == mesimon_core::command::PROMPT_WAITING)
-                {
+                let keeps = agy
+                    || bound
+                    || with_pictures
+                    || app.status == mesimon_core::command::PROMPT_WAITING
+                    || app.status == mesimon_core::command::BOUND_SESSION_GONE;
+                if let Some(mode) = recovery.filter(|_| keeps) {
                     app.recover_submission(mode);
                 }
                 app.shake(ticket);
@@ -22495,13 +22830,36 @@ impl App {
     /// UN-wakeable kind: a crash, a logout, or a session that never wrote a
     /// transcript; a clean exit is `Sleeping` and never reaches this branch.
     /// Older corpses re-import through the drawer.
+    ///
+    /// The ticket's helpers (T-2034) stand under its own agent, each on a row
+    /// of its own; with any on the rail, whoever exited goes under them all.
     pub fn rail_sessions(&self, ticket: ulid::Ulid) -> Vec<&mesimon_core::board::SessionRecord> {
+        let (mut rows, exited) = self.rail_groups(ticket);
+        rows.extend(exited);
+        rows
+    }
+
+    /// `rail_sessions` over and under the `$ terminal` row.
+    pub(crate) fn rail_groups(
+        &self,
+        ticket: ulid::Ulid,
+    ) -> (Vec<&mesimon_core::board::SessionRecord>, Vec<&mesimon_core::board::SessionRecord>) {
         let corpse = self.board.rail_corpse(ticket).map(|s| s.id);
-        self.board
-            .sessions
-            .iter()
-            .filter(|s| s.ticket == ticket && (s.state.is_live() || Some(s.id) == corpse))
-            .collect()
+        let own = self.board.sessions.iter().filter(|s| s.ticket == ticket && s.role.is_none());
+        let mut rows: Vec<_> = own.filter(|s| s.state.is_live() || Some(s.id) == corpse).collect();
+        let mut exited: Vec<_> = self.board.helper_corpses(ticket).collect();
+        let seated: Vec<_> = self.board.live_helpers(ticket).collect();
+        if !(seated.is_empty() && exited.is_empty()) {
+            if let Some(i) = rows.iter().position(|s| Some(s.id) == corpse) {
+                exited.insert(0, rows.remove(i));
+            }
+            // Under the ticket's own agent and over its shells, whichever of
+            // those came first.
+            rows.sort_by_key(|s| !s.kind.is_agent());
+            let at = rows.iter().take_while(|s| s.kind.is_agent()).count();
+            rows.splice(at..at, seated);
+        }
+        (rows, exited)
     }
 
     /// The ticket page's rail: the hands for the person first (phase 1,
@@ -22516,14 +22874,17 @@ impl App {
         // ticket asks of the person, row by row.
         let mut rows: Vec<RailRow<'_>> =
             (0..self.visit_hands(ticket).len()).map(RailRow::Hand).collect();
-        rows.extend(self.rail_sessions(ticket).into_iter().map(RailRow::Session));
+        let (seated, exited) = self.rail_groups(ticket);
+        rows.extend(seated.into_iter().map(RailRow::Session));
         // The ticket's terminal, under the sessions and before the offer
         // (T-366): it is a shell the ticket already has, not one it could
         // start.
         if let Some(t) = self.terminal_of(ticket) {
             rows.push(RailRow::Terminal(t));
         }
+        rows.extend(exited.into_iter().map(RailRow::Session));
         rows.extend(self.agent_seat_row(ticket));
+        rows.extend(self.helper_offers(ticket).into_iter().map(RailRow::HelperOffer));
         rows.extend(self.ticket_crown_rows(ticket).into_iter().map(|c| match c {
             CrownRow::Doc(m) => RailRow::CrownDoc(m),
             CrownRow::Ghost(s) => RailRow::CrownGhost(s),
@@ -22632,6 +22993,7 @@ impl App {
             RailRow::CrownGhost(s) => RailKey::CrownDoc(s),
             RailRow::Note(n) => RailKey::Note(n.id),
             RailRow::Terminal(_) => RailKey::Terminal,
+            RailRow::HelperOffer(h) => RailKey::HelperOffer(h.id.clone()),
             RailRow::NewAgent | RailRow::RemoteSeat => return None,
         })
     }
@@ -22640,7 +23002,17 @@ impl App {
         let (Some(held), Screen::Ticket { ticket, .. }) = (held, &self.screen) else { return };
         let ticket = *ticket;
         let hands = self.visit_hands(ticket);
+        let started = match &held {
+            RailKey::HelperOffer(id) => self.board.helper_def(id).map(|h| h.name.clone()),
+            _ => None,
+        };
         let at = self.rail_rows(ticket).iter().position(|row| match (row, &held) {
+            (RailRow::HelperOffer(h), RailKey::HelperOffer(id)) => h.id == *id,
+            (RailRow::Session(s), RailKey::HelperOffer(_)) => s
+                .role
+                .as_deref()
+                .zip(started.as_deref())
+                .is_some_and(|(a, b)| mesimon_core::helper::same_name(a, b)),
             (RailRow::Session(s), RailKey::Session(id)) => s.id == *id,
             (RailRow::Hand(i), RailKey::Hand(id)) => hands.get(*i).is_some_and(|h| h.id == *id),
             (RailRow::CrownDoc(c), RailKey::CrownDoc(s)) => c.scope == *s,
@@ -22762,8 +23134,8 @@ impl App {
     /// Whether the ticket's claude has never taken a prompt (T-603): the
     /// daemon's `unprompted`, read off the snapshot. A blank ask there sends
     /// the ticket's brief.
-    pub(crate) fn ticket_unprompted(&self, ticket: ulid::Ulid) -> bool {
-        self.board.live_agent(ticket).is_some_and(|r| r.unprompted)
+    pub(crate) fn ticket_unprompted(&self, key: impl Into<SeatKey>) -> bool {
+        self.board.seat(key).is_some_and(|r| r.unprompted)
     }
 
     /// A remote seat keeps its preview. Locally, Enter resumes the exited
@@ -22780,6 +23152,195 @@ impl App {
         } else {
             self.empty_seat(ticket).then_some(RailRow::NewAgent)
         }
+    }
+
+    /// The board's helpers this ticket does not have yet (T-2034), each a
+    /// `+ reviewer` row: none where the daemon would refuse the start.
+    pub(crate) fn helper_offers(
+        &self,
+        ticket: ulid::Ulid,
+    ) -> Vec<&mesimon_core::helper::HelperDef> {
+        let tools_off = !self.board.mcp_tools
+            || self
+                .board
+                .ticket(ticket)
+                .and_then(|t| self.board.column(&t.column))
+                .is_some_and(|c| c.settings.agent_tools == mesimon_core::board::AgentTools::Off);
+        if self.board.helpers.is_empty()
+            || tools_off
+            || self.content_only()
+            || self.remote_run(ticket).is_some()
+            || self.board.ticket(ticket).is_none_or(|t| t.is_archived())
+        {
+            return Vec::new();
+        }
+        let mut offers = self.board.valid_helpers();
+        offers.retain(|h| {
+            !self
+                .board
+                .live_helpers(ticket)
+                .chain(self.board.helper_corpses(ticket))
+                .filter_map(|s| s.role.as_deref())
+                .any(|role| mesimon_core::helper::same_name(role, &h.name))
+        });
+        offers
+    }
+
+    /// Whom the ticket page's selected row is about, where it is a helper
+    /// (T-2034): its session, or the hand it raised, or the offer to start it.
+    fn page_helper(&self, ticket: ulid::Ulid) -> Option<AskTarget> {
+        let seated = |s: &mesimon_core::board::SessionRecord| {
+            s.role.is_some().then(|| AskTarget::Session(s.seat_key(), s.id))
+        };
+        match self.rail_row()? {
+            RailRow::Session(s) => seated(s),
+            RailRow::Hand(_) => {
+                let (hand, _) = self.rail_hand()?;
+                self.hand_asker(ticket, &hand).and_then(seated)
+            }
+            RailRow::HelperOffer(h) => Some(AskTarget::Offer {
+                ticket,
+                helper: h.name.clone(),
+                tier: self.offer_tier(ticket, h).id,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Whom the ask key on `ticket` asks (T-2034). An open field keeps the one
+    /// it opened on. On the ticket's page it is the selected row's session,
+    /// and for a row that is no agent's the ticket's own agent, by its id
+    /// where it has one. Anywhere else it is the ticket's own agent, whoever
+    /// that is when the words arrive.
+    pub(crate) fn ask_target(&self, ticket: ulid::Ulid) -> AskTarget {
+        if let Some(open) = self.open_ask().filter(|t| t.ticket() == Some(ticket)) {
+            return open.clone();
+        }
+        if self.ticket_page() != Some(ticket) {
+            return AskTarget::Ticket(ticket);
+        }
+        // An agent's row is that agent and no other: an earlier one kept
+        // beside the ticket's new one is refused (`target_gone`), never
+        // answered with the new one.
+        if let Some(RailRow::Session(s)) = self.rail_row() {
+            if s.kind.is_agent() {
+                return AskTarget::Session(s.seat_key(), s.id);
+            }
+        }
+        self.page_helper(ticket).unwrap_or_else(|| {
+            self.board.agent_or_corpse(ticket).map_or(AskTarget::Ticket(ticket), |s| {
+                AskTarget::Session(SeatKey::primary(ticket), s.id)
+            })
+        })
+    }
+
+    /// The open ask field's target, one-line or grown into the room.
+    pub(crate) fn open_ask(&self) -> Option<&AskTarget> {
+        match &self.mode {
+            Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
+            | Mode::Editor(Editor { purpose: EditorPurpose::Ask { target, .. }, .. }) => {
+                Some(target)
+            }
+            _ => None,
+        }
+    }
+
+    /// The name of the helper `target` asks, as it is drawn; `None` where it
+    /// is the ticket's own agent or a column's.
+    pub(crate) fn target_helper(&self, target: &AskTarget) -> Option<String> {
+        let name = match target {
+            AskTarget::Offer { helper, .. } => helper.clone(),
+            AskTarget::Session(seat, id) if !seat.is_primary() => {
+                self.board.session(*id).and_then(|s| s.role.clone()).unwrap_or("helper".into())
+            }
+            _ => return None,
+        };
+        Some(mesimon_core::text::scrub_cells(&name, false))
+    }
+
+    /// Why a send to `target` would reach nobody (T-2034): the session it was
+    /// opened on has lost its seat. Never answered with who is there now.
+    fn target_gone(&self, target: &AskTarget) -> Option<&'static str> {
+        match target {
+            AskTarget::Session(seat, id) => self
+                .board
+                .bound_session(seat.ticket, *id)
+                .is_none()
+                .then_some(mesimon_core::command::BOUND_SESSION_GONE),
+            _ => None,
+        }
+    }
+
+    /// A send that would reach nobody, or that the daemon could only refuse
+    /// (T-2034): the status says why, the words are kept for `↑`, and the
+    /// caller keeps its field.
+    fn refuses_send(
+        &mut self,
+        target: &AskTarget,
+        tier: Option<&str>,
+        words: &str,
+        attached: bool,
+    ) -> bool {
+        let why = if let Some(gone) = self.target_gone(target) {
+            gone.to_string()
+        } else if let Some(taken) = tier.and_then(|t| self.tier_taken(target, t)) {
+            taken
+        } else if let (AskTarget::Offer { .. }, Some(name), true) =
+            (target, self.target_helper(target), attached)
+        {
+            format!("start {name} first ∙ then attach files")
+        } else {
+            return false;
+        };
+        if !words.is_empty() {
+            self.remember_prompt(words);
+        }
+        self.status = why;
+        if let Some(ticket) = target.ticket() {
+            self.shake(ticket);
+        }
+        true
+    }
+
+    /// Enter on a helper's offer (T-2034): start it on the offer's tier and
+    /// step into its pane, as `+ agent session` does.
+    fn start_offered(&mut self, ticket: ulid::Ulid, helper: String, tier: String) -> Result<()> {
+        let kind = self.tiers().get(&tier).map(|t| t.provider.session_kind());
+        let name = mesimon_core::text::scrub_cells(&helper, false);
+        match self.req(Command::StartHelper {
+            ticket,
+            helper: helper.clone(),
+            tier: Some(tier.clone()),
+            text: String::new(),
+        }) {
+            Response::Spawned { id, .. } => {
+                self.refresh()?;
+                self.focus_session(id)?;
+            }
+            Response::Provisioning => {
+                self.status = format!("provisioning worktree ∙ {name} starts when ready");
+                if let Some(kind) = kind {
+                    self.pending_spawn_focus = Some(PendingSpawnFocus {
+                        ticket,
+                        kind,
+                        since: self.snapshot_sent,
+                        resume: None,
+                        helper: Some((helper, tier)),
+                    });
+                }
+                self.refresh_soon()?;
+            }
+            Response::Queued { behind, asking, .. } => {
+                let own = self.board.ticket(ticket).map(|t| t.short_key.clone());
+                let (lead, now) = (format!("{name} starts"), format!("{name} starts next"));
+                self.status =
+                    queued_status(&lead, &now, &behind, &asking, &own.unwrap_or_default());
+                self.refresh_soon()?;
+            }
+            Response::Err { message } => self.refuse(ticket, message),
+            _ => self.refresh_soon()?,
+        }
+        Ok(())
     }
 
     pub fn new_agent_row(&self, ticket: ulid::Ulid) -> bool {
@@ -22802,6 +23363,7 @@ impl App {
                     kind,
                     since: self.snapshot_sent,
                     resume: None,
+                    helper: None,
                 });
                 self.refresh_soon()?;
             }
@@ -22881,6 +23443,7 @@ impl App {
                             kind,
                             since: self.snapshot_sent,
                             resume: Some((sid, Instant::now() + crate::client::RESPONSE_WAIT)),
+                            helper: None,
                         });
                         self.refresh_soon()?;
                         return Ok(());
@@ -23695,6 +24258,58 @@ pub(crate) mod test_support {
     impl Transport for FakeTransport {
         fn request(&mut self, command: Command) -> Result<Response> {
             self.sent.borrow_mut().push(format!("{command:?}"));
+            // Words bound to a session (T-2034) reach that one or nobody; the
+            // rest of the fake answers them as the ticket's.
+            let command = match command {
+                Command::PromptSessionBound { ticket, session, .. }
+                    if self.board.bound_session(ticket, session).is_none() =>
+                {
+                    let message = mesimon_core::command::BOUND_SESSION_GONE.into();
+                    return Ok(Response::Err { message });
+                }
+                Command::PromptSessionBound {
+                    ticket,
+                    text,
+                    queued,
+                    immediately,
+                    accept_plan,
+                    plan,
+                    tier,
+                    resend,
+                    uploads,
+                    ..
+                } => Command::PromptSession {
+                    ticket,
+                    text,
+                    queued,
+                    immediately,
+                    accept_plan,
+                    plan,
+                    tier,
+                    recipient: None,
+                    resend,
+                    uploads,
+                },
+                Command::SetSessionTier { ticket, session, tier } => {
+                    match self.board.bound_session(ticket, session).map(|s| s.role.is_some()) {
+                        None => {
+                            let message = mesimon_core::command::BOUND_SESSION_GONE.into();
+                            return Ok(Response::Err { message });
+                        }
+                        Some(false) => Command::SetTicketTier {
+                            id: ticket,
+                            tier: Some(tier),
+                            only_if_empty: false,
+                        },
+                        Some(true) => {
+                            let mut seats = self.board.sessions.iter_mut();
+                            seats.find(|s| s.id == session).unwrap().tier = tier;
+                            return Ok(Response::Ok);
+                        }
+                    }
+                }
+                command => command,
+            };
             match command {
                 Command::UploadAttachment { upload, .. } => {
                     return Ok(Response::AttachmentUploaded {
@@ -24263,6 +24878,7 @@ pub(crate) mod test_support {
                             from_board: None,
                             news_from: Vec::new(),
                             entry: 0,
+                            helper: None,
                             boards: false,
                         });
                         return Ok(Response::Queued { behind: waits_on, asking, held });
@@ -25466,6 +26082,7 @@ mod tests {
                         | Command::LowerHandById { .. }
                         | Command::CreateTicketWithNote { .. }
                         | Command::PromptSession { .. }
+                        | Command::PromptSessionBound { .. }
                         | Command::PromptColumn { .. }
                 ),
                 "background operation used the input thread: {command:?}"
@@ -27371,7 +27988,7 @@ mod tests {
             App::new(Box::new(Stopping(shutdown.clone())), PathBuf::from("/nonexistent"), theme())
                 .unwrap();
         kept.page_drafts.insert(
-            ulid::Ulid(7),
+            DraftFor::Unstarted(ulid::Ulid(7)),
             PageDraft { review: None, text: "a kept ask".into(), images: Vec::new() },
         );
         kept.absorb(Snapshot { restarting: true, ..Snapshot::default() });
@@ -30495,6 +31112,7 @@ mod tests {
         let mut app = app_three_columns();
         app.mode = Mode::Input {
             purpose: InputPurpose::Prompt {
+                draft_id: ulid::Ulid::new(),
                 review: None,
                 images: Vec::new(),
                 target: AskTarget::Ticket(ulid::Ulid(1)),
@@ -33325,7 +33943,8 @@ mod tests {
         assert!(
             matches!(
                 app.mode,
-                Mode::Input { purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. }, .. } if t == ulid::Ulid(1)
+                Mode::Input { purpose: InputPurpose::Prompt { target: AskTarget::Session(seat, _), .. }, .. }
+                    if seat == SeatKey::primary(ulid::Ulid(1))
             ),
             "{:?}",
             app.mode
@@ -33774,6 +34393,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
@@ -33957,10 +34577,14 @@ mod tests {
         // A read already pending keeps the key off the desktop clipboard
         // (the test has none), and the field stays a field.
         let (_keep, dead) = std::sync::mpsc::channel();
+        let Mode::Input { purpose: InputPurpose::Prompt { draft_id, .. }, .. } = &app.mode else {
+            panic!("no field: {:?}", app.mode)
+        };
+        let draft = *draft_id;
         app.pending_paste = Some(crate::image_paste::Pending {
             started: Instant::now(),
             timed_out: false,
-            landing: crate::image_paste::Landing::Field(EditBuffer::new(8)),
+            landing: crate::image_paste::Landing::Field { draft, buffer: EditBuffer::new(8) },
             result: dead,
         });
         // Exercise the Windows/Claude Code chord through the same dispatch
@@ -34000,7 +34624,9 @@ mod tests {
         struct RefuseOnce(Box<dyn Transport>, bool);
         impl Transport for RefuseOnce {
             fn request(&mut self, cmd: Command) -> Result<Response> {
-                if matches!(cmd, Command::PromptSession { .. }) && !self.1 {
+                if matches!(cmd, Command::PromptSession { .. } | Command::PromptSessionBound { .. })
+                    && !self.1
+                {
                     self.1 = true;
                     return Ok(Response::Err { message: "test refusal".into() });
                 }
@@ -34465,6 +35091,7 @@ mod tests {
                 from_board: None,
                 news_from: Vec::new(),
                 entry: 0,
+                helper: None,
                 boards: false,
             }];
             app.pending_row(ulid::Ulid(1))
@@ -34784,12 +35411,24 @@ mod tests {
         sent.borrow_mut().clear();
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert_eq!(
-            crate::ui::card::ask_placeholder(&app, ulid::Ulid(1), false, true, None),
+            crate::ui::card::ask_placeholder(
+                &app,
+                &AskTarget::Ticket(ulid::Ulid(1)),
+                false,
+                true,
+                None
+            ),
             "enter drops"
         );
         app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
         assert_eq!(
-            crate::ui::card::ask_placeholder(&app, ulid::Ulid(1), false, true, Some("01QUICK")),
+            crate::ui::card::ask_placeholder(
+                &app,
+                &AskTarget::Ticket(ulid::Ulid(1)),
+                false,
+                true,
+                Some("01QUICK")
+            ),
             "enter sets tier"
         );
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -35085,6 +35724,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         });
 
@@ -35293,6 +35933,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         }];
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("agent asked ∙ you send"));
@@ -35324,6 +35965,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         }];
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
@@ -35365,6 +36007,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         }];
         assert!(app.ctx().ticket_queued);
@@ -35402,6 +36045,7 @@ mod tests {
                 from_board: board.map(Into::into),
                 news_from: Vec::new(),
                 entry: 7,
+                helper: None,
                 boards: false,
             };
         for (by, board) in [(Some("T-2"), None), (None, Some("simbly"))] {
@@ -35466,6 +36110,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         }];
         assert!(app.ctx().ticket_queued);
@@ -35611,6 +36256,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         };
         let news = |held: Option<&str>| Pending {
@@ -35618,6 +36264,7 @@ mod tests {
             held: held.map(String::from),
             news_from: vec!["T-12".into()],
             entry: 0,
+            helper: None,
             boards: false,
             ..pend(CrownWake)
         };
@@ -35765,6 +36412,7 @@ mod tests {
                 from_board: None,
                 news_from: Vec::new(),
                 entry: 0,
+                helper: None,
                 boards: false,
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
@@ -35795,6 +36443,7 @@ mod tests {
                 from_board: None,
                 news_from: Vec::new(),
                 entry: 0,
+                helper: None,
                 boards: false,
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
@@ -35826,6 +36475,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         }];
         assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("T-411 asks ∙ you send"));
@@ -35941,6 +36591,7 @@ mod tests {
                 from_board: None,
                 news_from: Vec::new(),
                 entry: 0,
+                helper: None,
                 boards: false,
             }];
             app.pending_row(ulid::Ulid(1)).unwrap()
@@ -36468,7 +37119,13 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         app.handle_key(KeyCode::Char('r'), KeyModifiers::CONTROL).unwrap();
         assert_eq!(
-            crate::ui::card::ask_placeholder(&app, ulid::Ulid(1), false, false, Some("01QUICK")),
+            crate::ui::card::ask_placeholder(
+                &app,
+                &AskTarget::Ticket(ulid::Ulid(1)),
+                false,
+                false,
+                Some("01QUICK")
+            ),
             "send the brief"
         );
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
@@ -42644,12 +43301,18 @@ mod tests {
         app: &mut App,
         result: std::result::Result<crate::image_paste::Pasted, String>,
     ) {
-        let Mode::Input { buffer, .. } = &app.mode else { panic!("no field: {:?}", app.mode) };
+        let Mode::Input { purpose: InputPurpose::Prompt { draft_id, .. }, buffer } = &app.mode
+        else {
+            panic!("no field: {:?}", app.mode)
+        };
         let (tx, rx) = std::sync::mpsc::channel();
         app.pending_paste = Some(crate::image_paste::Pending {
             started: Instant::now(),
             timed_out: false,
-            landing: crate::image_paste::Landing::Field(buffer.clone()),
+            landing: crate::image_paste::Landing::Field {
+                draft: *draft_id,
+                buffer: buffer.clone(),
+            },
             result: rx,
         });
         tx.send(result).unwrap();
@@ -43607,6 +44270,12 @@ mod tests {
         for (code, mods) in keys {
             let after = |text: &str| {
                 let (mut app, sent) = page_field(SessionKind::Claude, text);
+                // Two openings of the field, told apart by nothing else.
+                if let Mode::Input { purpose: InputPurpose::Prompt { draft_id, .. }, .. } =
+                    &mut app.mode
+                {
+                    *draft_id = ulid::Ulid(0);
+                }
                 sent.borrow_mut().clear();
                 app.handle_key(code, mods).unwrap();
                 let drafts: Vec<String> =
@@ -43955,7 +44624,10 @@ mod tests {
         }
         fn request_detached(&mut self, command: Command) -> Receiver<Result<Response>> {
             let (tx, rx) = std::sync::mpsc::channel();
-            let prompt = matches!(command, Command::PromptSession { .. });
+            let prompt = matches!(
+                command,
+                Command::PromptSession { .. } | Command::PromptSessionBound { .. }
+            );
             let answer = self.inner.request(command);
             if prompt {
                 self.held.borrow_mut().push(tx);

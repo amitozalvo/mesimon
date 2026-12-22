@@ -94,14 +94,14 @@ fn land<B: Lands>(
 
 fn file_target(mode: &Mode) -> Option<(ulid::Ulid, Landing)> {
     match mode {
-        Mode::Input {
-            purpose: InputPurpose::Prompt { target: AskTarget::Ticket(ticket), .. },
-            buffer,
-        } => Some((*ticket, Landing::Field(buffer.clone()))),
-        Mode::Editor(ed) if ed.focus == Field::Body => match ed.purpose {
-            EditorPurpose::Ask { target: AskTarget::Ticket(ticket), .. } => {
-                Some((ticket, Landing::Editor { draft: ed.draft_id, body: ed.body.clone() }))
-            }
+        Mode::Input { purpose: InputPurpose::Prompt { target, draft_id, .. }, buffer } => {
+            Some((target.ticket()?, Landing::Field { draft: *draft_id, buffer: buffer.clone() }))
+        }
+        Mode::Editor(ed) if ed.focus == Field::Body => match &ed.purpose {
+            EditorPurpose::Ask { target, .. } => Some((
+                target.ticket()?,
+                Landing::Editor { draft: ed.draft_id, body: ed.body.clone() },
+            )),
             _ => None,
         },
         _ => None,
@@ -111,8 +111,8 @@ fn file_target(mode: &Mode) -> Option<(ulid::Ulid, Landing)> {
 impl App {
     pub(super) fn choose_prompt_file(&mut self, previous: Mode) {
         self.mode = previous;
-        let Some((ticket, _)) = file_target(&self.mode) else { return };
-        if self.pending_paste.is_some() {
+        let Some((ticket, landing)) = file_target(&self.mode) else { return };
+        if self.reading_for(&landing) {
             self.status = "a read is pending".into();
             return;
         }
@@ -145,7 +145,19 @@ impl App {
         }
     }
 
-    pub(super) fn poll_image_paste(&mut self) -> bool {
+    /// Whether a read for `landing` is out. One for a field or room left
+    /// since is nobody's (T-2034): it holds nothing up, and it is dropped.
+    pub(super) fn reading_for(&mut self, landing: &Landing) -> bool {
+        self.pending_paste = self.pending_paste.take().filter(|p| p.landing.same_place(landing));
+        self.pending_paste.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reads(&self) -> bool {
+        self.pending_paste.is_some()
+    }
+
+    pub(crate) fn poll_image_paste(&mut self) -> bool {
         let Some(pending) = &mut self.pending_paste else { return false };
         let result = match pending.result.try_recv() {
             Ok(result) => result,
@@ -218,7 +230,7 @@ impl App {
             }
             (
                 Mode::Input { purpose: InputPurpose::Prompt { images, walk, .. }, buffer },
-                Landing::Field(was),
+                Landing::Field { buffer: was, .. },
             ) => {
                 if *buffer != was {
                     CHANGED.into()
@@ -246,12 +258,12 @@ impl App {
     /// `^v` in the ask field (T-1210): the clipboard read the room's `^v`
     /// starts, landing in the field itself — a picture as `[Image #N]`,
     /// text as text — so a picture never grows the field into the room.
-    pub(super) fn read_clipboard_into_field(&mut self, buffer: &EditBuffer) {
-        self.start_field_paste(Landing::Field(buffer.clone()));
+    pub(super) fn read_clipboard_into_field(&mut self, draft: ulid::Ulid, buffer: &EditBuffer) {
+        self.start_field_paste(Landing::Field { draft, buffer: buffer.clone() });
     }
 
     pub(super) fn start_field_paste(&mut self, landing: Landing) {
-        if self.pending_paste.is_some() {
+        if self.reading_for(&landing) {
             self.status = "clipboard read already pending".into();
             return;
         }
@@ -274,7 +286,7 @@ impl App {
                     purpose: purpose.clone(),
                     buffer: history_field(&text, self.board_field()),
                 };
-                return self.commit_prompt_draft(purpose, text, Vec::new(), Some(retry));
+                return self.commit_prompt_draft(purpose, text, Vec::new(), Kept::Files(retry));
             }
         }
         let images = match &mut purpose {
@@ -286,7 +298,16 @@ impl App {
         }
         match self.upload_draft(&text, &images, mesimon_core::command::PROMPT_MAX_BYTES) {
             Ok((linked, _, uploads)) => {
-                let sent = self.commit_prompt(purpose, linked, uploads.clone());
+                // What a refusal gives back is the draft, never the links to
+                // uploads it threw away.
+                let mut kept = purpose.clone();
+                if let InputPurpose::Prompt { images: held, .. } = &mut kept {
+                    *held = images;
+                }
+                let kept =
+                    Mode::Input { purpose: kept, buffer: history_field(&text, self.board_field()) };
+                let sent =
+                    self.commit_prompt_draft(purpose, linked, uploads.clone(), Kept::Draft(kept));
                 if !uploads.is_empty() {
                     let _ = self.req(Command::DiscardAttachmentUploads { uploads });
                 }
@@ -321,7 +342,10 @@ fn landing_open(mode: &Mode, landing: &Landing) -> bool {
     match (mode, landing) {
         (Mode::Normal, Landing::Hand { .. }) => true,
         (Mode::Editor(ed), Landing::Editor { draft, .. }) => ed.draft_id == *draft,
-        (Mode::Input { purpose: InputPurpose::Prompt { .. }, .. }, Landing::Field(_)) => true,
+        (
+            Mode::Input { purpose: InputPurpose::Prompt { draft_id, .. }, .. },
+            Landing::Field { draft, .. },
+        ) => draft_id == draft,
         _ => false,
     }
 }

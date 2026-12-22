@@ -24,6 +24,8 @@ mod ask_menu;
 mod companion;
 mod cost;
 mod duplicate;
+#[path = "tests/helpers.rs"]
+mod helpers;
 mod phase1_contract;
 #[path = "tests/rail_shin.rs"]
 mod rail_shin;
@@ -5360,6 +5362,7 @@ fn golden_column_prompt_field_120() {
     }
     app.mode = Mode::Input {
         purpose: crate::app::InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Column("in progress".into(), Default::default()),
@@ -5400,6 +5403,7 @@ fn golden_column_prompt_field_now_120() {
     app.cursor_row = None;
     app.mode = Mode::Input {
         purpose: crate::app::InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Column("in progress".into(), Default::default()),
@@ -5441,6 +5445,7 @@ fn golden_column_prompt_field_start_120() {
     );
     app.mode = Mode::Input {
         purpose: crate::app::InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Column("todo".into(), Default::default()),
@@ -5471,6 +5476,7 @@ fn golden_prompt_field_start_120() {
     app.cursor_row = Some(0);
     app.mode = Mode::Input {
         purpose: crate::app::InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Ticket(ulid_n(1)),
@@ -5514,6 +5520,7 @@ fn the_prompt_field_offers_the_brief_to_a_seat_that_never_took_a_prompt() {
     app.cursor_row = Some(0);
     app.mode = Mode::Input {
         purpose: crate::app::InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Ticket(ulid_n(1)),
@@ -5561,6 +5568,7 @@ fn golden_queued_start_open_120() {
         from_board: None,
         news_from: Vec::new(),
         entry: 0,
+        helper: None,
         boards: false,
     }];
     app.cursor_col = 0;
@@ -5588,6 +5596,7 @@ fn pending_ask(ticket: u128, waits_on: &[&str]) -> mesimon_core::command::Pendin
         from_board: None,
         news_from: Vec::new(),
         entry: 0,
+        helper: None,
         boards: false,
     }
 }
@@ -6050,6 +6059,7 @@ fn golden_train_120() {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         },
         mesimon_core::command::Pending {
@@ -6069,6 +6079,7 @@ fn golden_train_120() {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         },
     ];
@@ -6127,6 +6138,7 @@ fn golden_train_blocked_120() {
         from_board: None,
         news_from: Vec::new(),
         entry: 0,
+        helper: None,
         boards: false,
     }];
     app.cursor_col = 2;
@@ -6770,6 +6782,7 @@ fn train_manual_in_reach_shows_the_hold() {
         from_board: None,
         news_from: Vec::new(),
         entry: 0,
+        helper: None,
         boards: false,
     };
     app.pending = vec![candidate.clone()];
@@ -7013,6 +7026,7 @@ fn test_an_emptied_queued_ask_says_enter_drops() {
         from_board: None,
         news_from: Vec::new(),
         entry: 0,
+        helper: None,
         boards: false,
     }];
     ask_field_on(&mut app, ulid_n(3), "", true, false);
@@ -10227,6 +10241,7 @@ fn ask_field_on(app: &mut App, on: ulid::Ulid, text: &str, queued: bool, immedia
     }
     app.mode = Mode::Input {
         purpose: InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Ticket(on),
@@ -10246,8 +10261,8 @@ fn ask_field_on(app: &mut App, on: ulid::Ulid, text: &str, queued: bool, immedia
 #[test]
 fn a_helpers_note_is_never_called_the_description() {
     let mut b = fixture(false);
-    let mut theirs = note_meta(300, "Review findings", "agent:0000");
-    theirs.helper = Some("Review".into());
+    let mut theirs = note_meta(300, "Findings", "agent:0000");
+    theirs.helper = Some("reviewer".into());
     let rail = |b: Board| {
         let mut app = app_graphite(b);
         app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
@@ -10256,11 +10271,14 @@ fn a_helpers_note_is_never_called_the_description() {
     let t = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)).unwrap();
     t.notes = vec![theirs];
     let alone = rail(b.clone());
-    assert!(alone.contains("Review findings") && !alone.contains("description"), "{alone}");
+    assert!(alone.contains("Findings") && !alone.contains("description"), "{alone}");
     let t = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)).unwrap();
     t.notes.push(note_meta(301, "The brief", "local"));
     let both = rail(b);
-    assert!(both.contains("Review findings") && both.contains("description"), "{both}");
+    assert!(both.contains("Findings") && both.contains("description"), "{both}");
+    // Who wrote it is the helper, by name (T-2034), not `agent`.
+    let row = both.lines().find(|l| l.contains("Findings")).expect("its row");
+    assert!(row.contains("reviewer") && !row.contains("agent"), "{row}");
 }
 
 /// T-1410: the notes the board keeps for artifacts wear what they open on
@@ -10752,6 +10770,7 @@ fn test_no_banned_sgr() {
                 p.cursor_col = 1;
                 p.mode = Mode::Input {
                     purpose: crate::app::InputPurpose::Prompt {
+                        draft_id: ulid::Ulid::new(),
                         review: None,
                         images: Vec::new(),
                         target: crate::app::AskTarget::Ticket(ulid_n(3)),
@@ -11147,6 +11166,7 @@ fn test_no_drawn_structure() {
             }
             p.mode = Mode::Input {
                 purpose: crate::app::InputPurpose::Prompt {
+                    draft_id: ulid::Ulid::new(),
                     review: None,
                     images: Vec::new(),
                     target: crate::app::AskTarget::Ticket(ulid_n(3)),
@@ -13049,6 +13069,7 @@ fn test_overflow_keeps_a_tall_cards_prompt_visible() {
     app.peek = true;
     app.mode = Mode::Input {
         purpose: InputPurpose::Prompt {
+            draft_id: ulid::Ulid::new(),
             review: None,
             images: Vec::new(),
             target: crate::app::AskTarget::Ticket(ulid_n(7)),
@@ -17575,6 +17596,7 @@ fn the_crown_s_page_counts_what_is_still_to_arrive() {
         action: mesimon_core::command::PendingAction::CrownWake,
         news_from: keys.iter().map(|k| k.to_string()).collect(),
         entry: 0,
+        helper: None,
         boards: false,
         ..pending_ask(3, &[])
     };
@@ -20808,7 +20830,8 @@ fn a_kept_draft_is_named_on_the_closed_rule() {
     let (mut app, path) = app_live("tlive-draft", false);
     app.rich_keys = true;
     let plain = render(&app, 120, 30);
-    app.page_drafts.insert(ulid_n(3), draft("look at the diff first"));
+    app.page_drafts
+        .insert(crate::app::DraftFor::Unstarted(ulid_n(3)), draft("look at the diff first"));
     let lines = render(&app, 120, 30);
     assert!(!lines.iter().any(|l| l.contains("look at the diff")), "collapsed: {lines:#?}");
     let y = lines
@@ -20829,7 +20852,8 @@ fn a_kept_draft_is_named_on_the_closed_rule() {
     app.rich_keys = true;
     app.screen = Screen::Ticket { ticket: ulid_n(1), rail_idx: 0 };
     let plain = render(&app, 120, 30);
-    app.page_drafts.insert(ulid_n(1), draft("write the tests first"));
+    app.page_drafts
+        .insert(crate::app::DraftFor::Unstarted(ulid_n(1)), draft("write the tests first"));
     let lines = render(&app, 120, 30);
     let rule = box_rule(&plain).expect("the seat's box");
     assert!(lines[rule].contains("shift+enter  edit draft"), "{lines:#?}");
@@ -22779,6 +22803,7 @@ fn wake_board(mut b: Board) -> App {
             held: Some("leave or 10m idle".into()),
             news_from: vec!["T-5".into()],
             entry: 0,
+            helper: None,
             boards: false,
             ..pending_ask(3, &[])
         },
@@ -23111,6 +23136,7 @@ fn golden_ticket_others_queued_words() {
     let mine = Pending {
         text: Some("and tell simbly the cutover date".into()),
         entry: 1,
+        helper: None,
         ..pending_ask(3, &["T-3"])
     };
     let crown = Pending { by: Some("T-5".into()), sends: true, entry: 9, ..board(9) };

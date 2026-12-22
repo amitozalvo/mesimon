@@ -3561,14 +3561,19 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 record["failures"].append("the person's agent never finished the expected turns")
                 return False
             return True
-        if what == "helper_start":
+        if what in ("helper_start", "helper_file"):
             # The person starts the case's helper on the crown's tier, with
-            # the step's words (T-2033); the step ends at its first turn's end.
-            self.wire.set_workspace(test["ticket"], test["workspace"])
+            # the step's words (T-2033), or sends the idle helper `file`'s
+            # bytes with them (T-2034); the step ends at that turn's end.
             mark = len(self.feed_lines)
-            r = self.wire.request({"cmd": "start_helper", "ticket": test["ticket"], "helper": test["id"],
-                                   "tier": self.crown_tier["id"], "text": step.get("text", "")})
-            self.log(f"the person started a helper on {test['key']}: {r.get('resp')}")
+            if what == "helper_start":
+                self.wire.set_workspace(test["ticket"], test["workspace"])
+                r = self.wire.request({"cmd": "start_helper", "ticket": test["ticket"], "helper": test["id"],
+                                       "tier": self.crown_tier["id"], "text": step.get("text", "")})
+            else:
+                r = file_prompt(lambda cmd, **args: self.wire.request({"cmd": cmd, **args}), test["ticket"],
+                                step["file"], step["text"], session=self.helper_of(test)["id"])
+            self.log(f"the person's {what} on {test['key']}: {r.get('resp')}")
 
             def turn_ended():
                 rec = self.helper_of(test)

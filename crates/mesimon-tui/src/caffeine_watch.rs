@@ -321,6 +321,7 @@ mod tests {
             from_board: None,
             news_from: Vec::new(),
             entry: 0,
+            helper: None,
             boards: false,
         }
     }

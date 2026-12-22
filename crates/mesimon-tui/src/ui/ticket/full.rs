@@ -111,13 +111,15 @@ pub(super) fn heading(app: &App, rec: &mesimon_core::board::SessionRecord) -> Ve
     let (theme, tier) = (&app.theme, app.theme.glyph_tier());
     let (g, reg) = glyphs::session_glyph(rec, tier, app.spin_frame());
     let mark = glyphs::kind_mark(rec.kind, tier);
+    // A helper by its name and tier, as its rail row says them (T-2034).
+    let name = match app.helper_name(rec) {
+        Some(name) => format!("{name} ∙ {}", app.helper_tier(rec)),
+        None => rec.kind.word().to_string(),
+    };
     vec![
         Span::raw(" "),
         Span::styled(g.to_string(), crate::ui::card::register_style(theme, reg)),
-        Span::styled(
-            format!(" {mark} {}", rec.kind.word()),
-            theme.dim1().add_modifier(Modifier::BOLD),
-        ),
+        Span::styled(format!(" {mark} {name}"), theme.dim1().add_modifier(Modifier::BOLD)),
     ]
 }
 

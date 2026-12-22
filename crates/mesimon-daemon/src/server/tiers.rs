@@ -290,12 +290,32 @@ impl Daemon {
         Ok(())
     }
 
+    /// `Command::SetSessionTier`.
+    pub(super) fn set_session_tier(
+        &mut self,
+        ticket: ulid::Ulid,
+        session: uuid::Uuid,
+        tier: &str,
+    ) -> Response {
+        let applied = self.bound_seat(ticket, session).and_then(|seat| match seat.helper {
+            None => self.apply_ticket_tier(ticket, Some(tier.to_string())),
+            Some(_) => self.apply_helper_tier(session, tier),
+        });
+        match applied {
+            Ok(()) => {
+                self.persist_sessions();
+                self.broadcast();
+                Response::Ok
+            }
+            Err(message) => Response::Err { message },
+        }
+    }
+
     /// Move a helper to another tier (T-2032): its own record's, never the
     /// ticket's pick. The tier is half of its slot, so the record takes the
     /// new one at once, before the switch, and a slot another helper of the
     /// ticket holds or is starting in refuses it. A seat with a pane owes
     /// the switch as a primary's does. The caller persists and broadcasts.
-    #[cfg_attr(not(test), expect(dead_code, reason = "its key and tool come with T-426's UI"))]
     pub(super) fn apply_helper_tier(&mut self, id: uuid::Uuid, pick: &str) -> Result<(), String> {
         let Some(rec) = self.board.session(id) else { return Err("no such session".into()) };
         let Some(role) = rec.role.clone() else {

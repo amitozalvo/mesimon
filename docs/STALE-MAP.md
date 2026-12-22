@@ -69083,3 +69083,62 @@ A helper's note contributes no checklist rows or nested counts. A child
 mentioned only there cannot trigger a phone refresh. Index copies at
 publication and peer edits only after the ticket saves.
 The desktop story preview keeps the full-screen Tab hint.
+
+## Helpers on the ticket page and the closed card (T-2034, 2026-12-22)
+
+- **The rail:** the ticket's agent, its helpers by seat, its shells, the
+  terminal, then the exited, once the ticket has a helper; without one the order
+  is as it was (`App::rail_groups`). A helper's row is its name and always its
+  tier. A crashed helper is a row of its own that Enter resumes: it is no
+  `dead_agent` and the agent's offer stays.
+- **Offers:** `+ reviewer   on claude`, one for each helper the board defines and
+  the ticket has none of, on the board's default tier. `^r`/`^R` there steps this
+  client's pick (`App::offer_tiers`) and sends nothing; Enter sends
+  `StartHelper`. A second tier of a helper already here is not offered: its own
+  `^r` moves it, or a crown starts one.
+- **The ask field is bound to a session** (`AskTarget::Session`), the ticket's
+  agent included, and sends `PromptSessionBound`. A session that lost its seat
+  takes nothing (`BOUND_SESSION_GONE`), checked at the key and again in the
+  daemon; the field keeps its words. From the board the words are still the
+  ticket's agent's, whoever that is when they land. Every agent's row is bound,
+  so an ended agent kept beside its replacement is refused at the key. Drafts are
+  kept for one session, or one offer and tier (`DraftFor`): a helper just started
+  finds those written on its offer, and those for a session since replaced go to
+  `↑` and are said. A clipboard or file read answers the one opening of the field
+  it began in (`InputPurpose::Prompt.draft_id`). A send refused after its pictures
+  went up gives back the draft with the pictures, not links to nothing. Queued
+  entries carry their seat (`Pending.helper`).
+- `^r` on a helper, in its field or on its row, steps its own provider's tiers. A
+  tier alone is `SetSessionTier`, bound like the words, and the primary's field
+  sends it too: a pick never lands on the agent that took over. A tier the ticket
+  already has the helper on is refused, and on the row the next press steps past.
+- A receipt names the helper: sent, queued and resent alike.
+- Helpers may call `read_attachment` (eight tools, named in `brief.rs`): files go
+  with a helper's words, and it could not open them.
+- **The closed card** gains one row, `> reviewer ⠋  ✻ verifier x`, only for a
+  helper at work, compacting, failed or waiting on someone
+  (`glyphs::helper_mark`); those that need someone come first, so `+N` never
+  hides them. The card's own mark, reply, step and age read the ticket's agent
+  alone. A helper with a hand up, the person's or the crown's, has the row
+  whatever became of it (`card::asks_here`). Needs-you is the exception: it is
+  read off every session before anything else, which keeps the mark and the
+  header's `!N` one count.
+- A hand names its helper where it named a provider (`transcript::session_word`),
+  and a note's `who` is `NoteMeta.helper`.
+- Board `x` parks the agent and every helper with a pane, and wakes the agent
+  alone, as Enter straight into a pane enters it alone. Snooze and archive look
+  for an awake helper before parking anyone.
+
+**Refuted.** *Naming a helper by rewriting a conversation's `Asker::Own`:* that
+value is also what pairs a hand with its call in the file, so the hand would have
+been drawn twice; the name is put on where the head is drawn. *Drafts by seat, so
+a replacement finds them:* the words were for the agent that left.
+
+**Limits.** Files cannot go with a helper's first words (`StartHelper` carries
+none): the field says to start it first. A daemon from before this refuses the
+page's sends until `U`.
+
+Tests: `ui/tests/helpers.rs`, `server/helper_tests/bound.rs`,
+`tools/helper_e2e.rs`, and rig case HL2 (a file sent to a helper; Opus 5.6 opened
+it and wrote its note). No golden changed. README and PROMISES come with Slice 5.
+Full workspace suite is owed after merge.

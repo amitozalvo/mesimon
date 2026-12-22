@@ -720,7 +720,9 @@ pub(crate) fn page_label(app: &App, ticket: ulid::Ulid, now: u64) -> Option<Stri
 fn waiting_label(app: &App, ticket: ulid::Ulid) -> Option<String> {
     use mesimon_core::command::PendingAction;
     let tier = app.theme.glyph_tier();
-    let rows = app.pending.iter().filter(|p| p.ticket == ticket);
+    // The seat the page is on (T-2034): a helper's waits are its own row's.
+    let seat = app.ask_target(ticket).seat().unwrap_or_else(|| ticket.into());
+    let rows = app.pending_rows(seat);
     let asks = rows.clone().filter(|p| p.is_queued_ask());
     let crowns: Vec<&str> = asks.clone().filter_map(|p| p.by.as_deref()).collect();
     if let Some(key) = crowns.first() {

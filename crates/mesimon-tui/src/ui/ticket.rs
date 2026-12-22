@@ -23,8 +23,7 @@ use mesimon_core::person_hand::{HandResponse, OpenHand};
 
 use crate::app::launch::{self, Launch, Step};
 use crate::app::{
-    App, AskTarget, HandPin, HandPlacement, InputPurpose, Mode, RailRow, TailKey, TranscriptRoom,
-    View,
+    App, HandPin, HandPlacement, InputPurpose, Mode, RailRow, TailKey, TranscriptRoom, View,
 };
 use crate::creature::{self, Anim, Size};
 use crate::glyphs;
@@ -108,6 +107,15 @@ pub(super) fn author_word(by: &str, _app: &App) -> String {
         "phone".to_string()
     } else {
         "you".to_string()
+    }
+}
+
+/// Who last wrote note `n`: a helper by the name it wrote under (T-2034),
+/// else `author_word`.
+pub(super) fn note_author(n: &NoteMeta, app: &App) -> String {
+    match n.helper.as_deref() {
+        Some(helper) => mesimon_core::text::scrub_cells(helper, false),
+        None => author_word(&n.edited_by, app),
     }
 }
 
@@ -615,7 +623,10 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let full = app.page_full();
     let narrow = area.width < TWO_ZONE_MIN_W;
     let two_zone = !narrow || full;
-    let placement = queued_ask_placement(app, ticket.id, two_zone, row);
+    // Whose words the page shows and sends (T-2034): the selected row's
+    // helper, else the ticket's own agent.
+    let page_seat = app.ask_target(ticket.id).seat().unwrap_or_else(|| ticket.id.into());
+    let placement = queued_ask_placement(app, page_seat, two_zone, row);
     let ask_boxed = match &placement {
         QueuedAskPlacement::Box(ask) => Some(ask),
         _ => None,
@@ -623,7 +634,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     // A wake the top-right corner already counts is not said again here
     // (T-1589, `App::page_owed_row`).
     cost_clause.fit(&mut ident_spans, usize::from(area.width).saturating_sub(1));
-    if let Some((row, keys)) = app.page_owed_row(ticket.id).filter(|_| ask_boxed.is_none()) {
+    if let Some((row, keys)) = app.page_owed_row(page_seat).filter(|_| ask_boxed.is_none()) {
         // A partial pane redraw can lose the composer for one capture. With no
         // workspace row, use the subtitle so the pane keeps its dimensions.
         let in_subtitle = wt_spans.is_empty() && matches!(placement, QueuedAskPlacement::Subtitle);
@@ -811,21 +822,15 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     let ask = match &app.mode {
         Mode::Input {
             purpose:
-                InputPurpose::Prompt {
-                    target: AskTarget::Ticket(t),
-                    queued,
-                    immediately,
-                    accept_plan,
-                    plan,
-                    tier,
-                    ..
-                },
+                InputPurpose::Prompt { target, queued, immediately, accept_plan, plan, tier, .. },
             buffer,
-        } if *t == ticket_id => {
+        } if target.ticket() == Some(ticket_id) => {
             Some((buffer, *queued, *immediately, *accept_plan, *plan, tier.as_deref()))
         }
         _ => None,
     };
+    // The session the open field is bound to (T-2034), or would be.
+    let ask_target = app.ask_target(ticket_id);
     // The field's rows at the width they will be drawn at: the zone's in the
     // two-zone layout, the page's where the rail is the screen.
     let field_w = if two_zone && !full {
@@ -850,7 +855,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         super::card::render_ask_field(
             &ctx,
             app,
-            ticket_id,
+            &ask_target,
             buf,
             (queued, immediately),
             accept_plan,
@@ -948,7 +953,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         };
         // Before the notes, preview the local start or where to open the remote seat.
         let seat =
-            matches!(row, Some(RailRow::NewAgent | RailRow::RemoteSeat)).then_some(ticket_id);
+            matches!(row, Some(RailRow::NewAgent | RailRow::RemoteSeat | RailRow::HelperOffer(_)))
+                .then_some(ticket_id);
         // A hand the board keeps no record of its asker for (phase 1): that
         // hand alone, never another session's words.
         let alone = asked.as_ref().filter(|_| asker.is_none());
@@ -961,7 +967,10 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
                               // The launch (T-1156): this frame's view of it, drawn by the zone and
                               // acted out by the rail's shin. Asked every frame, so each step is
                               // stamped the frame it is first seen.
-        let launch = app.launch(ticket_id);
+                              // It is the ticket's own agent's: a helper's page has none (T-2034).
+        let launch = app.launch(ticket_id).filter(|_| {
+            sel.is_none_or(|s| s.role.is_none()) && !matches!(row, Some(RailRow::HelperOffer(_)))
+        });
         // The seat and a launch keep a closed box at the zone's foot
         // (T-1156), which the ask field opens in place, as the live window's.
         let boxed = seat.is_some() || sel.is_some_and(|s| launch.is_some() && launch::booting(s));
@@ -1152,7 +1161,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
                     }
                 }
                 let placeholder =
-                    super::card::ask_placeholder(app, ticket_id, accept_plan, queued, tier);
+                    super::card::ask_placeholder(app, &ask_target, accept_plan, queued, tier);
                 let draft_style = |row| {
                     surface
                         .as_ref()
@@ -1191,14 +1200,10 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
                     } else {
                         App::ask_mode_word(accept_plan, queued, immediately, plan)
                     };
-                    let tier_word = app.field_tier_word(Some(ticket_id), tier);
-                    let cycles = app.ask_mode_cycles(ticket_id);
-                    let interrupts = app.ask_interrupts(
-                        &crate::app::AskTarget::Ticket(ticket_id),
-                        (queued, immediately),
-                        accept_plan,
-                        plan,
-                    );
+                    let tier_word = app.field_tier_word(Some(&ask_target), tier);
+                    let cycles = app.ask_mode_cycles(&ask_target);
+                    let interrupts =
+                        app.ask_interrupts(&ask_target, (queued, immediately), accept_plan, plan);
                     // T-1188: the armed delete's flash, on its phase.
                     let lit = interrupts.then(|| theme.delete_lit(app.spin_frame()));
                     let shell = App::shell_line(buf.as_str());
@@ -2481,7 +2486,10 @@ fn draw_preview(
         lines.push(Line::default());
         // Hands no conversation here holds (phase 1) above the empty seat:
         // the page shows what its lower key acts on.
-        let seat_rows = empty_seat(app, ticket, area);
+        let seat_rows = match app.rail_row() {
+            Some(RailRow::HelperOffer(h)) => helper_seat(app, ticket, h, area),
+            _ => empty_seat(app, ticket, area),
+        };
         let room = (area.height as usize).saturating_sub(lines.len() + seat_rows.len() + 2);
         let held = unheld_blocks(app, ticket.id, (area.width as usize).saturating_sub(3), room);
         if !held.is_empty() {
@@ -2989,24 +2997,85 @@ fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Ve
             Line::from(Span::styled("   Open it there or via Remote Control.", theme.dim2())),
         ];
     }
-    let ctx = app.frame_ctx();
     let mut lines = vec![
         Line::default(),
         Line::from(Span::styled("   no agent yet", theme.dim1())),
         Line::default(),
     ];
-    // Each press, its key and verb in the footer's own spans, then what it
-    // does with the box's words; the two clauses line up.
-    let presses: Vec<(Vec<Span<'static>>, &str)> = [
-        (keymap::Verb::Act, "the title waits in its box, unsent"),
-        (keymap::Verb::Prompt, "your words go as its first prompt"),
-    ]
-    .into_iter()
-    .filter_map(|(verb, what)| {
-        let b = keymap::binding_for(keymap::Scope::Ticket, verb, &ctx)?;
-        Some((chrome::hint_spans(&[b], &ctx, &theme.rest, w.saturating_sub(3)), what))
-    })
-    .collect();
+    lines.extend(press_rows(
+        app,
+        w,
+        [
+            (keymap::Verb::Act, "the title waits in its box, unsent"),
+            (keymap::Verb::Prompt, "your words go as its first prompt"),
+        ],
+    ));
+    lines.push(Line::default());
+    for row in seat_rows(app, ticket) {
+        lines.push(Line::from(vec![
+            Span::raw("   "),
+            Span::styled(truncate(&row, w.saturating_sub(4)), theme.dim2()),
+        ]));
+    }
+    lines
+}
+
+/// What a helper's offer would start (T-2034): its name and tier, the
+/// prompt the board gives it, what each press sends, and what it may do.
+fn helper_seat(
+    app: &App,
+    ticket: &mesimon_core::board::Ticket,
+    helper: &mesimon_core::helper::HelperDef,
+    area: Rect,
+) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let w = area.width as usize;
+    let scrub = |s: &str| mesimon_core::text::scrub_cells(s, false);
+    let tier = app.offer_tier(ticket.id, helper);
+    let missing = if app.missing_agent(&tier) { super::card::MISSING_SUFFIX } else { "" };
+    let head = format!("{} ∙ on {}{missing}", scrub(&helper.name), scrub(&tier.name));
+    let row = |words: &str, ink: Style| {
+        Line::from(vec![Span::raw("   "), Span::styled(truncate(words, w.saturating_sub(4)), ink)])
+    };
+    let mut lines = vec![Line::default(), row(&head, theme.dim1())];
+    let prompt = crate::peek::sanitize(&helper.text);
+    for words in crate::peek::wrap(&prompt, w.saturating_sub(4), HELPER_PROMPT_ROWS) {
+        lines.push(row(&words, theme.dim2()));
+    }
+    lines.push(Line::default());
+    lines.extend(press_rows(
+        app,
+        w,
+        [
+            (keymap::Verb::Act, "it gets the words above and reads this ticket"),
+            (keymap::Verb::Prompt, "your words go with them"),
+        ],
+    ));
+    lines.push(Line::default());
+    lines.push(row(
+        "reads this ticket ∙ writes notes of its own ∙ can raise its hand",
+        theme.dim2(),
+    ));
+    lines.push(row("cannot move, tag or rename the ticket", theme.dim2()));
+    lines
+}
+
+/// How much of a helper's prompt its offer shows.
+const HELPER_PROMPT_ROWS: usize = 6;
+
+/// Each press, its key and verb in the footer's own spans, then what it
+/// does with the box's words; the two clauses line up.
+fn press_rows(app: &App, w: usize, presses: [(keymap::Verb, &str); 2]) -> Vec<Line<'static>> {
+    let theme = &app.theme;
+    let ctx = app.frame_ctx();
+    let mut lines = Vec::new();
+    let presses: Vec<(Vec<Span<'static>>, &str)> = presses
+        .into_iter()
+        .filter_map(|(verb, what)| {
+            let b = keymap::binding_for(keymap::Scope::Ticket, verb, &ctx)?;
+            Some((chrome::hint_spans(&[b], &ctx, &theme.rest, w.saturating_sub(3)), what))
+        })
+        .collect();
     let col = presses.iter().map(|(spans, _)| super::spans_width(spans)).max().unwrap_or(0) + 2;
     for (spans, what) in presses {
         let used = super::spans_width(&spans);
@@ -3018,13 +3087,6 @@ fn empty_seat(app: &App, ticket: &mesimon_core::board::Ticket, area: Rect) -> Ve
             theme.dim2(),
         ));
         lines.push(Line::from(row));
-    }
-    lines.push(Line::default());
-    for row in seat_rows(app, ticket) {
-        lines.push(Line::from(vec![
-            Span::raw("   "),
-            Span::styled(truncate(&row, w.saturating_sub(4)), theme.dim2()),
-        ]));
     }
     lines
 }
@@ -3178,8 +3240,8 @@ const FOOT_WORDS: u16 = 4;
 fn asking_here(app: &App, ticket: ulid::Ulid) -> bool {
     matches!(
         &app.mode,
-        Mode::Input { purpose: InputPurpose::Prompt { target: AskTarget::Ticket(t), .. }, .. }
-            if *t == ticket
+        Mode::Input { purpose: InputPurpose::Prompt { target, .. }, .. }
+            if target.ticket() == Some(ticket)
     )
 }
 
@@ -3309,7 +3371,7 @@ enum QueuedAskPlacement<'a> {
 /// A live pane can temporarily lose its composer while redrawing (T-1484).
 fn queued_ask_placement<'a>(
     app: &'a App,
-    ticket: ulid::Ulid,
+    seat: mesimon_core::seat::SeatKey,
     two_zone: bool,
     row: Option<RailRow<'_>>,
 ) -> QueuedAskPlacement<'a> {
@@ -3317,7 +3379,7 @@ fn queued_ask_placement<'a>(
     if !two_zone {
         return Workspace;
     }
-    let Some(ask) = app.boxed_ask(ticket) else { return Workspace };
+    let Some(ask) = app.boxed_ask(seat) else { return Workspace };
     match row {
         Some(RailRow::NewAgent) => Box(ask),
         Some(RailRow::Session(s)) if launch::booting(s) => Box(ask),
@@ -3903,7 +3965,13 @@ fn conversation_body(
                 width,
                 now,
                 hand.and_then(|h| h.closed.as_deref()),
-                t.asker_of(m),
+                // A helper's hand is under its name (T-2034).
+                match t.asker_of(m) {
+                    crate::transcript::Asker::Own if rec.role.is_some() => {
+                        crate::transcript::Asker::Other(crate::transcript::session_word(rec))
+                    }
+                    asker => asker,
+                },
                 source,
             )
         });
@@ -4308,7 +4376,7 @@ fn hand_blocks_picked(
     room: usize,
     splice_key: u64,
 ) -> HandLayout {
-    let own = crate::transcript::agent_word(rec.kind);
+    let own = crate::transcript::session_word(rec);
     let hands = standalone_hands(app, rec);
     let named: Vec<_> =
         hands.hands.into_iter().zip(hands.askers).map(|(h, a)| (h, a.word(own))).collect();
@@ -4520,7 +4588,7 @@ fn alone_layout(
         Some(rec) => crate::transcript::hands_for(&app.board, rec),
         None => crate::transcript::unheld_hands(&app.board, ticket),
     };
-    let own = asker.map_or("", |rec| crate::transcript::agent_word(rec.kind));
+    let own = asker.map_or("", crate::transcript::session_word);
     let mut one: Vec<_> = held
         .hands
         .into_iter()
@@ -5174,14 +5242,15 @@ fn keep_in_view(
 }
 
 /// A conversation's hands as `hand_blocks` draws them: the person's, and
-/// the crown's single worker mark where this session raised it, raise
-/// order, each with who asked it.
+/// the crown's marks (the worker's, a helper's) where this session raised
+/// one, raise order, each with who asked it.
 fn standalone_hands(
     app: &App,
     rec: &mesimon_core::board::SessionRecord,
 ) -> crate::transcript::BoardHands {
     let mut hands = crate::transcript::hands_for(&app.board, rec);
-    let raised = app.board.ticket(rec.ticket).and_then(|t| t.raised.as_ref());
+    let marks = app.board.ticket(rec.ticket).into_iter();
+    let marks: Vec<_> = marks.flat_map(|t| t.raised.iter().chain(&t.helper_hands)).collect();
     let newest = crate::transcript::orphans_holder(&app.board, rec.ticket);
     let asker_here = |by: &str| {
         app.board
@@ -5189,7 +5258,7 @@ fn standalone_hands(
             .iter()
             .any(|s| s.ticket == rec.ticket && mesimon_core::person_hand::is_author(by, s.id))
     };
-    if let Some(r) = raised.filter(|r| {
+    for r in marks.into_iter().filter(|r| {
         mesimon_core::person_hand::is_author(&r.by, rec.id)
             || (newest == Some(rec.id) && !asker_here(&r.by))
     }) {
@@ -5996,6 +6065,86 @@ fn draw_pill(
     app.hits.borrow_mut().record(rect, target);
 }
 
+/// A rail row that starts something (T-300, T-2034): its words, and at the
+/// right the tier it starts on.
+fn offer_row(
+    theme: &crate::theme::Theme,
+    label: &str,
+    tier_word: Option<String>,
+    selected: bool,
+    w: usize,
+) -> Line<'static> {
+    let name = truncate(label, w.saturating_sub(2));
+    let style = if selected {
+        Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
+    } else {
+        theme.dim2()
+    };
+    let text = format!(" {name}");
+    // The tier a start would take (T-1589, the subtitle's `on <tier>`
+    // until then), right-aligned where the sessions' ages stand: the
+    // tier is cut to the room the offer leaves, two cells of gap.
+    let on = tier_word.and_then(|t| {
+        let room = w.saturating_sub(text.width() + 2 + 3 + 1);
+        (room >= 3).then(|| format!("on {}", truncate(&t, room)))
+    });
+    let on_style = if selected { Style::default().fg(theme.sel.dim2) } else { theme.dim2() };
+    let on_w = on.as_ref().map_or(0, |o| o.width() + 1);
+    let pad = w.saturating_sub(text.width() + on_w);
+    let row_style = if selected { theme.ticket_selection() } else { Style::default() };
+    let mut spans = vec![Span::styled(text, style), Span::raw(" ".repeat(pad))];
+    if let Some(on) = on {
+        spans.push(Span::styled(on, on_style));
+        spans.push(Span::raw(" "));
+    }
+    Line::from(spans).style(row_style)
+}
+
+/// The cells a helper's name takes of `room` beside its tier (T-2034): the
+/// tier tells two of one name apart, so the name is what gives way, down to
+/// a third of the row.
+fn name_room(room: usize, tier: &str) -> usize {
+    room.saturating_sub(tier.width()).max(room / 3)
+}
+
+/// The ticket's `!` terminal, alive (T-366): a ghost row under the
+/// sessions — the person's own shell, dimmed because the board does not
+/// manage it. It wears the shell's mark and the command running in it
+/// (the spinner while one runs, which is the same busy the card shows).
+fn terminal_row(
+    app: &App,
+    t: &mesimon_core::command::TerminalItem,
+    selected: bool,
+    w: usize,
+) -> Line<'static> {
+    let theme = &app.theme;
+    let tier = theme.glyph_tier();
+    let busy = t.foreground.is_some();
+    let g = if busy {
+        glyphs::spinner(tier, app.spin_frame())
+    } else if tier == glyphs::Tier::Ascii {
+        '.'
+    } else {
+        '◦'
+    };
+    let mark = glyphs::kind_mark(SessionKind::Bash, tier);
+    let name = t.foreground.as_deref().unwrap_or("terminal");
+    let name = format!(" {mark} {}", truncate(name, w.saturating_sub(4)));
+    let name_style = if selected {
+        Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
+    } else {
+        theme.dim2()
+    };
+    let row_style = if selected { theme.ticket_selection() } else { Style::default() };
+    let pad = w.saturating_sub(1 + name.width());
+    Line::from(vec![
+        Span::styled(g.to_string(), if busy { theme.dim2() } else { theme.dim3() }),
+        Span::styled(name, name_style),
+        Span::raw(" ".repeat(pad)),
+    ])
+    .style(row_style)
+}
+
 /// Draws the rail and returns the rows it wrote: what the shin under it
 /// (T-1143) measures its room by. `keep`: the heights the notes may end
 /// at to leave the shin its rows (T-1605), most room for it first; the
@@ -6012,7 +6161,11 @@ fn draw_rail(
 ) -> usize {
     let theme = &app.theme;
     let tier = theme.glyph_tier();
-    let rail = app.rail_sessions(ticket_id);
+    let (seated, exited) = app.rail_groups(ticket_id);
+    // The exited stand under the terminal once the ticket has a helper
+    // (T-2034).
+    let above = seated.len();
+    let rail: Vec<_> = seated.into_iter().chain(exited).collect();
     let crown_rows = app.ticket_crown_rows(ticket_id);
     // A live proposal's `CROWN.md` says so on its row (T-1573 S5).
     let proposed_docs = app.proposed_targets().docs;
@@ -6030,9 +6183,12 @@ fn draw_rail(
     let seat = app.agent_seat_row(ticket_id);
     // The ticket's terminal (T-366) sits between the sessions and the offer.
     let ghost = app.terminal_of(ticket_id);
-    let ghost_at = sessions_start + rail.len();
-    let offer_at = ghost_at + usize::from(ghost.is_some());
-    let notes_start = offer_at + usize::from(seat.is_some());
+    let ghost_at = sessions_start + above;
+    let offer_at = sessions_start + rail.len() + usize::from(ghost.is_some());
+    // The helpers the board defines and this ticket has none of (T-2034).
+    let offers = app.helper_offers(ticket_id);
+    let helpers_at = offer_at + usize::from(seat.is_some());
+    let notes_start = helpers_at + offers.len();
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     // Each row's lines and its `rail_idx`, for the mouse (T-716).
@@ -6187,7 +6343,12 @@ fn draw_rail(
             .collect()
     };
     for (i, s) in rail.iter().enumerate() {
-        let selected = sessions_start + i == rail_idx;
+        if let Some(t) = ghost.filter(|_| i == above) {
+            owners.push((lines.len(), lines.len() + 1, ghost_at));
+            lines.push(terminal_row(app, t, ghost_at == rail_idx, w));
+        }
+        let row_at = sessions_start + i + usize::from(ghost.is_some() && i >= above);
+        let selected = row_at == rail_idx;
         let at = lines.len();
         let (g, reg) = glyphs::session_glyph(s, tier, app.spin_frame());
         let glyph_style = super::card::register_style(theme, reg);
@@ -6198,7 +6359,14 @@ fn draw_rail(
         // Never the title an agent or a shell set for itself: it was the
         // agent's summary of its conversation, and noise here.
         let foreground = s.foreground.as_deref().map(|f| mesimon_core::text::scrub_cells(f, false));
+        // A helper is its name and its tier whatever it runs (T-2034): the
+        // two together are what tells one from another.
         let (head, tier_word) = match foreground {
+            _ if s.role.is_some() => {
+                let name = app.helper_name(s).unwrap_or_default();
+                let on = app.helper_tier(s);
+                (truncate(&name, name_room(w.saturating_sub(12), &on)), Some(on))
+            }
             Some(f) => (f, None),
             None => (s.kind.word().to_string(), app.session_tier_word(s)),
         };
@@ -6305,7 +6473,7 @@ fn draw_rail(
             }
             // The tier switch the seat owes, or the tier its next launch
             // takes (T-1589), last: an action word is never the one cut.
-            let tier_badge = app.session_tier_badge(ticket_id, s);
+            let tier_badge = app.session_tier_badge(s);
             if let Some(b) = tier_badge.as_deref() {
                 badges.push(b);
             }
@@ -6318,43 +6486,12 @@ fn draw_rail(
                 );
             }
         }
-        owners.push((at, lines.len(), sessions_start + i));
+        owners.push((at, lines.len(), row_at));
     }
 
-    // The ticket's `!` terminal, alive (T-366): a ghost row under the
-    // sessions — the person's own shell, dimmed because the board does not
-    // manage it. It wears the shell's mark and the command running in it
-    // (the spinner while one runs, which is the same busy the card shows).
-    if let Some(t) = ghost {
-        let selected = ghost_at == rail_idx;
-        let at = lines.len();
-        let busy = t.foreground.is_some();
-        let g = if busy {
-            glyphs::spinner(tier, app.spin_frame())
-        } else if tier == glyphs::Tier::Ascii {
-            '.'
-        } else {
-            '◦'
-        };
-        let mark = glyphs::kind_mark(SessionKind::Bash, tier);
-        let name = t.foreground.as_deref().unwrap_or("terminal");
-        let name = format!(" {mark} {}", truncate(name, w.saturating_sub(4)));
-        let name_style = if selected {
-            Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
-        } else {
-            theme.dim2()
-        };
-        let row_style = if selected { theme.ticket_selection() } else { Style::default() };
-        let pad = w.saturating_sub(1 + name.width());
-        lines.push(
-            Line::from(vec![
-                Span::styled(g.to_string(), if busy { theme.dim2() } else { theme.dim3() }),
-                Span::styled(name, name_style),
-                Span::raw(" ".repeat(pad)),
-            ])
-            .style(row_style),
-        );
-        owners.push((at, lines.len(), ghost_at));
+    if let Some(t) = ghost.filter(|_| rail.len() == above) {
+        owners.push((lines.len(), lines.len() + 1, ghost_at));
+        lines.push(terminal_row(app, t, ghost_at == rail_idx, w));
     }
 
     // The offer to start the ticket's claude (T-300), under the sessions and
@@ -6371,30 +6508,21 @@ fn draw_rail(
         } else {
             (format!("+ {} session", keymap::AGENT_WORD), app.offer_tier_word(ticket_id))
         };
-        let name = truncate(&label, w.saturating_sub(2));
-        let style = if selected {
-            Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)
-        } else {
-            theme.dim2()
-        };
-        let text = format!(" {name}");
-        // The tier a start would take (T-1589, the subtitle's `on <tier>`
-        // until then), right-aligned where the sessions' ages stand: the
-        // tier is cut to the room the offer leaves, two cells of gap.
-        let on = tier_word.and_then(|t| {
-            let room = w.saturating_sub(text.width() + 2 + 3 + 1);
-            (room >= 3).then(|| format!("on {}", truncate(&t, room)))
-        });
-        let on_style = if selected { Style::default().fg(theme.sel.dim2) } else { theme.dim2() };
-        let on_w = on.as_ref().map_or(0, |o| o.width() + 1);
-        let pad = w.saturating_sub(text.width() + on_w);
-        let row_style = if selected { theme.ticket_selection() } else { Style::default() };
-        let mut spans = vec![Span::styled(text, style), Span::raw(" ".repeat(pad))];
-        if let Some(on) = on {
-            spans.push(Span::styled(on, on_style));
-            spans.push(Span::raw(" "));
+        lines.push(offer_row(theme, &label, tier_word, selected, w));
+    }
+
+    // A helper the board defines and the ticket has none of (T-2034), as the
+    // agent's own offer: Enter starts it on the tier at the right.
+    for (i, h) in offers.iter().enumerate() {
+        let selected = helpers_at + i == rail_idx;
+        if selected {
+            cursor_at = Some(lines.len());
         }
-        lines.push(Line::from(spans).style(row_style));
+        owners.push((lines.len(), lines.len() + 1, helpers_at + i));
+        let tier = mesimon_core::text::scrub_cells(&app.offer_tier(ticket_id, h).name, false);
+        let label = format!("+ {}", mesimon_core::text::scrub_cells(&h.name, false));
+        let label = truncate(&label, name_room(w.saturating_sub(7), &tier));
+        lines.push(offer_row(theme, &label, Some(tier), selected, w));
     }
 
     // What is left of the sessions' own keys: `x`, only on a selected row.
@@ -6526,7 +6654,7 @@ fn draw_rail(
             }
             let j = idx - crown_rows.len();
             let n = &notes[j];
-            let who = author_word(&n.edited_by, app);
+            let who = note_author(n, app);
             let age = created_at_epoch_ms(&n.edited_at)
                 .map(|ms| age_slot(now, ms, false))
                 .unwrap_or_default();

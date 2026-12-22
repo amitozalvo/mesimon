@@ -86,7 +86,7 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
     assert_eq!(launch_tools(&h.paths.tmux_sock(), &rec).as_deref(), Some("helper"));
     let mut shim = Shim::ready_with(&h.paths.orch_sock(), helper, &["--tools", "helper"]);
     let listed = shim.rpc("tools/list", json!({}));
-    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7, "{listed}");
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 8, "{listed}");
     let note = shim.call_ok("write_note", json!({"text":"# Found\nmesimon-note-3"}));
     let refused = shim.call_err("move_ticket", json!({"to_column":"DONE"}));
     assert!(refused.contains("not available to a helper"), "{refused}");
@@ -103,6 +103,55 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
     hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", "{\"source\":\"resume\"}");
     hears(&h, "mesimon-more-4");
     assert!(c.record(primary).state.has_pane(), "the primary was left as it was");
+
+    // Words bound to it (T-2034) are typed into its pane, and into nobody's
+    // once the session they name is not the ticket's.
+    h.prompt_turn(&mut c, helper);
+    h.end_turn(&mut c, helper);
+    let ask = |session, text: &str| Command::PromptSessionBound {
+        ticket,
+        session,
+        text: text.into(),
+        queued: false,
+        immediately: false,
+        accept_plan: false,
+        plan: false,
+        tier: None,
+        resend: false,
+        uploads: Vec::new(),
+    };
+    let sent = c.request(ask(helper, "mesimon-bound-5"));
+    assert!(!matches!(sent, Response::Err { .. }), "{sent:?}");
+    hears(&h, "mesimon-bound-5");
+
+    // What goes with the words is the helper's to read.
+    let Response::AttachmentUploaded { upload } = c.request(Command::UploadAttachment {
+        file: Some(mesimon_core::attachment::FileUpload { ticket, name: "sums.txt".into() }),
+        upload: None,
+        offset: 0,
+        data: "bWVzaW1vbi1maWxlLTc=".into(), // mesimon-file-7
+        complete: true,
+    }) else {
+        panic!("not uploaded")
+    };
+    h.prompt_turn(&mut c, helper);
+    h.end_turn(&mut c, helper);
+    let mut with_file = ask(helper, &format!("see [sums.txt](mesimon-attachment:{upload})"));
+    if let Command::PromptSessionBound { uploads, .. } = &mut with_file {
+        uploads.push(upload);
+    }
+    let sent = c.request(with_file);
+    assert!(!matches!(sent, Response::Err { .. }), "{sent:?}");
+    let read =
+        shim.call("read_attachment", json!({ "attachment": upload.to_string(), "offset": 0 }));
+    assert!(read.to_string().contains("mesimon-file-7"), "{read}");
+    match c.request(ask(uuid::Uuid::from_u128(9), "mesimon-lost-6")) {
+        Response::Err { message } => {
+            assert_eq!(message, mesimon_core::command::BOUND_SESSION_GONE)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!h.got().contains("mesimon-lost-6"));
 }
 
 #[test]

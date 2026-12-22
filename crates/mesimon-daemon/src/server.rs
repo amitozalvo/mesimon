@@ -220,6 +220,7 @@ fn pending_row(ticket: ulid::Ulid, action: PendingAction) -> Pending {
         deliver: Deliver::Idle,
         person: None,
         from_board: None,
+        helper: None,
         news_from: Vec::new(),
         entry: 0,
         boards: false,
@@ -2450,6 +2451,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.steer_calls = matches!(
                     env.command,
                     Command::PromptSession { .. }
+                        | Command::PromptSessionBound { .. }
                         | Command::StartHelper { .. }
                         | Command::PromptColumn { .. }
                         | Command::MergeToAgent { .. }
@@ -4685,6 +4687,9 @@ impl Daemon {
             // command is about to refuse anyway, and inventing a session id
             // to authorize against would be the wrong kind of tidy.
             Command::PromptSession { recipient: Some(dest), .. } => Resource::Session { id: dest.session },
+            Command::PromptSessionBound { session, .. } | Command::SetSessionTier { session, .. } => {
+                Resource::Session { id: *session }
+            }
             Command::PromptSession { ticket, .. } => match self.prompt_target(*ticket) {
                 Some(id) => Resource::Session { id },
                 None => Resource::Board,
@@ -4785,6 +4790,12 @@ impl Daemon {
         // report it before the turn id, and agy's title before its prompt hook.
         let hand_ask = match &env.command {
             Command::PromptSession { ticket, .. } => Some(*ticket),
+            // A helper's words move no ticket (T-2032).
+            Command::PromptSessionBound { ticket, session, .. }
+                if self.seat_on(*ticket, *session) == Some(SeatKey::primary(*ticket)) =>
+            {
+                Some(*ticket)
+            }
             Command::SpawnSession { ticket, kind, submit_prompt: true, .. } if kind.is_agent() => {
                 Some(*ticket)
             }
@@ -4881,7 +4892,39 @@ impl Daemon {
             Command::MergeToAgent { id, request } => {
                 self.merge_to_agent(id, request, &Principal::Local, Ack::PROMPT)
             }
-            Command::PromptSession { ticket, recipient: None, resend: true, .. } => self.resend_unsent(ticket),
+            Command::PromptSession { ticket, recipient: None, resend: true, .. } => {
+                self.resend_unsent(ticket)
+            }
+            Command::PromptSessionBound {
+                ticket,
+                session,
+                text,
+                queued,
+                immediately,
+                accept_plan,
+                plan,
+                tier,
+                resend,
+                uploads,
+            } => {
+                let send = |d: &mut Self, key: SeatKey, text: String| {
+                    d.prompt_session(key, text, queued, immediately, accept_plan, plan, tier)
+                };
+                match self.bound_seat(ticket, session) {
+                    Err(message) => Response::Err { message },
+                    Ok(key) if resend => self.resend_unsent(key),
+                    Ok(key) => {
+                        let owner = crate::attachments::Owner::stream(stream);
+                        let parked = (!queued).then(|| self.parked_agent(key)).flatten();
+                        let refused = |r: &Response| matches!(r, Response::Err { .. });
+                        let resp = self
+                            .with_pictures(&owner, key, text, &uploads, |d, t| send(d, key, t), refused)
+                            .unwrap_or_else(|message| Response::Err { message });
+                        self.person_woke(parked, &resp);
+                        resp
+                    }
+                }
+            }
             Command::PromptSession {
                 ticket,
                 text,
@@ -5248,6 +5291,9 @@ impl Daemon {
                 Response::Ok
             }
             Command::MoveTicket { id, column, before } => self.move_ticket(id, column, before),
+            Command::SetSessionTier { ticket, session, tier } => {
+                self.set_session_tier(ticket, session, &tier)
+            }
             Command::StartHelper { ticket, helper, tier, text } => {
                 self.start_helper(ticket, &helper, tier, &text)
             }
@@ -8803,11 +8849,13 @@ impl Daemon {
     /// failed start left. A brief is the ticket's title and description read
     /// anew, as the first paste read them (T-117). The mark stays until the
     /// ack, so a resend that fails again still says so.
-    fn resend_unsent(&mut self, ticket: ulid::Ulid) -> Response {
-        if self.board.pane_target(ticket).is_some_and(|r| r.agy_starting()) {
+    fn resend_unsent(&mut self, key: impl Into<SeatKey>) -> Response {
+        let key = key.into();
+        let ticket = key.ticket;
+        if self.pane_of_seat(key).is_some_and(|r| r.agy_starting()) {
             return Response::Err { message: "agy is starting ∙ retry shortly".into() };
         }
-        let Some(rec) = self.board.pane_target(ticket) else {
+        let Some(rec) = self.pane_of_seat(key) else {
             return Response::Err {
                 message: "no live agent session on this ticket — start or wake one first".into(),
             };
@@ -17001,14 +17049,19 @@ impl Daemon {
                 deliver: q.deliver,
                 person: self.queued_person_word(q).map(str::to_string),
                 from_board: q.from_board.as_ref().map(|f| f.name.clone()),
+                helper: q.key().helper,
                 news_from: Vec::new(),
                 entry: q.queued_order,
                 boards: q.board_relaunch,
             })
             .collect();
-        for o in self.owed.values() {
+        for (id, o) in &self.owed {
             if o.ack.word == Ack::QUEUED.word && o.staged_queue.is_none() {
-                out.push(Pending { in_flight: true, ..pending_row(o.ticket, PendingAction::Ask) });
+                out.push(Pending {
+                    in_flight: true,
+                    helper: self.seat_key_of(*id, o.ticket).helper,
+                    ..pending_row(o.ticket, PendingAction::Ask)
+                });
             }
         }
         // The wake the crown is owed (T-414), after the queue's rows so a
@@ -20866,7 +20919,7 @@ impl Daemon {
     #[allow(clippy::too_many_arguments)]
     fn prompt_session(
         &mut self,
-        ticket: ulid::Ulid,
+        key: impl Into<SeatKey>,
         text: String,
         queued: bool,
         immediately: bool,
@@ -20874,14 +20927,21 @@ impl Daemon {
         plan: bool,
         tier: Option<String>,
     ) -> Response {
-        if self.board.live_agent(ticket).is_some_and(|rec| rec.observe_only()) {
+        let key = key.into();
+        let ticket = key.ticket;
+        if key.helper.is_some() {
+            if let Err(message) = self.helper_tools_on(ticket) {
+                return Response::Err { message };
+            }
+        }
+        if self.board.seat(key).is_some_and(|rec| rec.observe_only()) {
             return Response::Err {
                 message: "external session — resume it to take over before sending a prompt".into(),
             };
         }
         if !queued
             && !accept_plan
-            && self.board.pane_target(ticket).is_some_and(|s| self.merge_input_out(s.id))
+            && self.pane_of_seat(key).is_some_and(|s| self.merge_input_out(s.id))
         {
             return Response::Err { message: PROMPT_WAITING.into() };
         }
@@ -20889,20 +20949,34 @@ impl Daemon {
         // seat is read: an empty seat starts on it, a parked one wakes on
         // it, and a pane owes the switch these words then ride.
         if let Some(pick) = tier {
-            if let Err(message) = self.apply_ticket_tier(ticket, Some(pick)) {
+            let applied = match key.helper {
+                None => self.apply_ticket_tier(ticket, Some(pick)),
+                Some(id) => self.apply_helper_tier(id, &pick),
+            };
+            if let Err(message) = applied {
                 return Response::Err { message };
             }
             self.persist_sessions();
         }
-        if accept_plan && self.board.pane_target(ticket).is_some_and(|s| s.kind == SessionKind::Agy)
-        {
+        if accept_plan && self.pane_of_seat(key).is_some_and(|s| s.kind == SessionKind::Agy) {
             return Response::Err { message: "open the current agy plan to decide it".into() };
         }
-        let seat = self.seat_of(ticket);
+        let seat = match key.helper {
+            None => self.seat_of(ticket),
+            Some(_) => match self.seat_or_corpse(key) {
+                Some(rec) if rec.state.has_pane() => QueuedSeat::Pane(rec.id),
+                Some(rec) => QueuedSeat::Wake(rec.id),
+                None => {
+                    let message = mesimon_core::command::BOUND_SESSION_GONE.into();
+                    return Response::Err { message };
+                }
+            },
+        };
         // A pane that owes a switch takes its words through the relaunch,
         // and the relaunch waits for idle: sent now at a working pane, the
         // words queue behind the turn instead of landing on the old tier.
         let queued = queued
+            || key.helper.is_some_and(|id| self.helper_words_wait(id))
             || self.recutting(ticket)
             || matches!(seat, QueuedSeat::Pane(id) if self.board.session(id).is_some_and(|r| r.agy_starting()))
             || matches!(seat, QueuedSeat::Pane(id) if self.tier_owed(id) && !self.session_at_rest(id));
@@ -20946,6 +21020,17 @@ impl Daemon {
             Ok(words) => words,
             Err(message) => return Response::Err { message },
         };
+        // A helper that never took a prompt is still owed its own (T-2034),
+        // ahead of the words and in place of none.
+        let words = match key.helper.and_then(|id| self.helper_first_prompt(id)) {
+            Some(def) => match mesimon_core::command::sanitize_prompt(
+                &def.first_prompt(words.as_deref().unwrap_or_default()),
+            ) {
+                Ok(words) => words,
+                Err(message) => return Response::Err { message },
+            },
+            None => words,
+        };
         let text = match (words, &seat) {
             (Some(text), _) => text,
             (None, QueuedSeat::Start(..)) => String::new(),
@@ -20953,7 +21038,9 @@ impl Daemon {
             // and no words, and goes the moment the press is in.
             (None, QueuedSeat::Pane(_)) if accept_plan => String::new(),
             // A seat that never took a prompt (T-603): blank is its brief.
-            (None, QueuedSeat::Pane(id) | QueuedSeat::Wake(id)) if self.unprompted(*id) => {
+            (None, QueuedSeat::Pane(id) | QueuedSeat::Wake(id))
+                if key.is_primary() && self.unprompted(*id) =>
+            {
                 if self.hand_input_reserved(*id) {
                     return Response::Err { message: PROMPT_WAITING.into() };
                 }
@@ -20963,12 +21050,12 @@ impl Daemon {
             (None, _) => return Response::Err { message: "nothing to send".into() },
         };
         if queued || accept_plan || (!immediately && self.running_codex_slash(&seat, &text)) {
-            return self.enqueue_ask(ticket, seat, text, accept_plan, plan);
+            return self.enqueue_ask(key, seat, text, accept_plan, plan);
         }
         // Immediately (T-601) is Claude Code's send-now: refused at an agent
         // that has none, and at a dialog, whose keys it would press.
         if immediately {
-            if let Some(why) = self.immediate_refusal(ticket) {
+            if let Some(why) = self.immediate_refusal(key) {
                 return Response::Err {
                     message: format!("{} {why}", mesimon_core::keymap::AGENT_WORD),
                 };
@@ -20984,8 +21071,8 @@ impl Daemon {
         // Sending now while an ask waits is the user talking to the agent
         // ahead of it: the waiting words are theirs to drop, and they just
         // did (the TUI's status says so).
-        self.ahead_of_queue(ticket, "queued_ask_dropped", "local", |d| {
-            d.deliver(ticket, seat, text, Ack::PROMPT, plan, immediately)
+        self.ahead_of_queue(key, "queued_ask_dropped", "local", |d| {
+            d.deliver(key, seat, text, Ack::PROMPT, plan, immediately)
         })
     }
 
@@ -23264,8 +23351,9 @@ impl Daemon {
     /// that go by themselves — a linked board's, the crown's the board lets
     /// it send — wait in the page's corner where no key reaches them, and
     /// a key never falls through to a later entry behind them.
-    fn actionable_head(&self, ticket: ulid::Ulid) -> Option<usize> {
-        let i = self.queued.iter().position(|q| q.key() == ticket)?;
+    fn actionable_head(&self, key: impl Into<SeatKey>) -> Option<usize> {
+        let key = key.into();
+        let i = self.queued.iter().position(|q| q.key() == key)?;
         let q = &self.queued[i];
         (q.persons() || q.held_for_person()).then_some(i)
     }
@@ -23275,10 +23363,14 @@ impl Daemon {
     /// or changed acts on nothing, never on the entry now in their place,
     /// even one with the same author and words. `None` is an older client's
     /// ticket-only command, which takes the actionable head. A refusal is
-    /// its words.
+    /// its words. An entry drawn on a helper's row is that helper's (T-2034);
+    /// any other is judged at the primary agent's.
     fn person_target(&self, ticket: ulid::Ulid, entry: Option<u64>) -> Result<usize, String> {
-        let Some(i) = self.actionable_head(ticket) else {
-            return Err(self.nothing_of_yours_words(ticket).into());
+        let key = entry
+            .and_then(|e| self.queued.iter().find(|q| q.ticket == ticket && q.queued_order == e))
+            .map_or(SeatKey::primary(ticket), QueuedAsk::key);
+        let Some(i) = self.actionable_head(key) else {
+            return Err(self.nothing_of_yours_words(key).into());
         };
         if entry.is_some_and(|e| e != self.queued[i].queued_order) {
             return Err(QUEUED_WORDS_CHANGED.into());
@@ -23292,8 +23384,9 @@ impl Daemon {
         Response::Err { message: self.nothing_of_yours_words(ticket).into() }
     }
 
-    fn nothing_of_yours_words(&self, ticket: ulid::Ulid) -> &'static str {
-        let others = self.queued.iter().any(|q| q.key() == ticket);
+    fn nothing_of_yours_words(&self, key: impl Into<SeatKey>) -> &'static str {
+        let key = key.into();
+        let others = self.queued.iter().any(|q| q.key() == key);
         if others {
             NOTHING_OF_YOURS_QUEUED
         } else {
@@ -23304,7 +23397,7 @@ impl Daemon {
     /// A person's `^y` (T-1872): the entry they saw, sent now.
     fn person_send_queued(&mut self, ticket: ulid::Ulid, entry: Option<u64>) -> Response {
         match self.person_target(ticket, entry) {
-            Ok(_) => self.send_queued_ask(ticket),
+            Ok(i) => self.send_queued_ask(self.queued[i].key()),
             Err(message) => Response::Err { message },
         }
     }
@@ -23334,8 +23427,8 @@ impl Daemon {
             Ok(i) => i,
             Err(message) => return Response::Err { message },
         };
-        let order = self.queued[i].queued_order;
-        if self.take_queued_where(ticket, |q| q.queued_order == order, "person").is_none() {
+        let (key, order) = (self.queued[i].key(), self.queued[i].queued_order);
+        if self.take_queued_where(key, |q| q.queued_order == order, "person").is_none() {
             return Response::Err { message: NOTHING_OF_YOURS_QUEUED.into() };
         }
         self.feed.board("local", "queued_ask_dropped", Some(ticket));
@@ -23527,7 +23620,14 @@ impl Daemon {
             Some(_) => {}
         }
         if self.board.ticket_awake_sessions(id) > 0 {
-            return Response::Err { message: "sessions still awake — sleep them first".into() };
+            let helper = self.board.live_helpers(id).find(|s| s.state.has_pane());
+            let message = match helper.and_then(|s| s.role.as_deref()) {
+                Some(name) => {
+                    mesimon_core::quiet::helper_awake(&mesimon_core::text::scrub_text(name))
+                }
+                None => "sessions still awake — sleep them first".into(),
+            };
+            return Response::Err { message };
         }
         if self.terminal_holds(id) {
             return Response::Err { message: mesimon_core::quiet::TERMINAL_OPEN.into() };
@@ -23722,6 +23822,16 @@ impl Daemon {
             .filter(|s| s.ticket == id && s.state.has_pane())
             .map(|s| (s.id, s.kind))
             .collect();
+        // A helper keeps the ticket on the board (T-2034): it is put to sleep
+        // by name first, never by a snooze of the ticket it works on.
+        if let Some(name) = self
+            .board
+            .live_helpers(id)
+            .find(|s| s.state.has_pane())
+            .and_then(|s| s.role.as_deref().map(mesimon_core::text::scrub_text))
+        {
+            return Response::Err { message: mesimon_core::quiet::helper_awake(&name) };
+        }
         for (sid, kind) in &awake {
             let Some(rec) = self.board.session(*sid) else { continue };
             if let Err(why) = self.sleep_eligible(rec, now, false, Park::Automatic).and_then(|_| {
@@ -25241,24 +25351,13 @@ impl Daemon {
 
     /// The session in a seat, where it has a pane: the one a prompt reaches.
     pub(super) fn pane_of_seat(&self, key: impl Into<SeatKey>) -> Option<&SessionRecord> {
-        let key = key.into();
-        match key.helper {
-            None => self.board.pane_target(key.ticket),
-            Some(_) => self.board.seat(key).filter(|s| s.state.has_pane()),
-        }
+        self.board.pane_of(key)
     }
 
     /// The session in a seat, or the one that exited there and can go on. A
     /// helper's is never the ticket's `dead_agent` (T-2032).
     pub(super) fn seat_or_corpse(&self, key: impl Into<SeatKey>) -> Option<&SessionRecord> {
-        let key = key.into();
-        match key.helper {
-            None => self.board.agent_or_corpse(key.ticket),
-            Some(id) => self
-                .board
-                .session(id)
-                .filter(|s| s.ticket == key.ticket && (s.holds_agent_seat() || s.is_corpse())),
-        }
+        self.board.seat_or_corpse(key)
     }
 
     /// M4 workspace resolution. `Ok(None)` = provisioning queued/in flight.

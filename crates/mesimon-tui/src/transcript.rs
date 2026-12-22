@@ -152,7 +152,9 @@ pub(crate) fn hand_of(
     ticket: ulid::Ulid,
     session: uuid::Uuid,
 ) -> Option<Hand> {
-    let raised = board.ticket(ticket)?.raised.as_ref()?;
+    let t = board.ticket(ticket)?;
+    let marks = t.raised.iter().filter(|r| r.ms_for(session).is_some());
+    let raised = marks.chain(t.helper_hands.iter().filter(|r| r.is_by(session))).next()?;
     Some(Hand { ms: raised.ms_for(session)?, reason: raised.reason.clone() })
 }
 
@@ -350,7 +352,7 @@ impl From<Vec<PersonHand>> for BoardHands {
 /// The asker an author names on `board`: its session's kind, else nobody.
 pub(crate) fn asker_of(board: &mesimon_core::board::Board, by: &str) -> Asker {
     match board.sessions.iter().find(|s| mesimon_core::person_hand::is_author(by, s.id)) {
-        Some(s) => Asker::Other(agent_word(s.kind)),
+        Some(s) => Asker::Other(session_word(s)),
         None => Asker::Unknown,
     }
 }
@@ -439,9 +441,21 @@ pub(crate) fn agent_word(kind: SessionKind) -> &'static str {
     }
 }
 
+/// Who `rec` is on a hand (T-2034): a helper by its name, the ticket's own
+/// agent by its provider.
+pub(crate) fn session_word(rec: &SessionRecord) -> &'static str {
+    match rec.role.as_deref() {
+        Some(role) => {
+            let name = mesimon_core::text::scrub_cells(role, false);
+            &mesimon_core::keymap::HelperWords::of(&name).name
+        }
+        None => agent_word(rec.kind),
+    }
+}
+
 /// `person_hands_of` for a session record.
 pub(crate) fn hands_for(board: &mesimon_core::board::Board, rec: &SessionRecord) -> BoardHands {
-    person_hands_of(board, rec.ticket, rec.id, agent_word(rec.kind))
+    person_hands_of(board, rec.ticket, rec.id, session_word(rec))
 }
 
 /// How far a board hand's clock may sit from its call's record and still
@@ -700,7 +714,9 @@ pub(crate) fn session_of(
 /// Whether `s` is a row on its ticket page's rail: live, or the rail's
 /// one corpse (`App::rail_sessions`' rule).
 fn on_rail(board: &mesimon_core::board::Board, s: &SessionRecord) -> bool {
-    s.state.is_live() || board.rail_corpse(s.ticket).is_some_and(|c| c.id == s.id)
+    s.state.is_live()
+        || board.rail_corpse(s.ticket).is_some_and(|c| c.id == s.id)
+        || (s.role.is_some() && board.helper_corpses(s.ticket).any(|c| c.id == s.id))
 }
 
 /// Whether the hand author `asker` is a conversation on `ticket`'s rail.

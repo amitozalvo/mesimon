@@ -65,9 +65,9 @@ pub struct Pending {
 pub enum Landing {
     /// The body of the editor with this draft id.
     Editor { draft: Ulid, body: crate::text::TextArea },
-    /// The ask field itself (T-1210): a picture stays in the field rather
-    /// than growing it into the ask room.
-    Field(crate::text::EditBuffer),
+    /// The ask field with this draft id (T-1210): a picture stays in the
+    /// field rather than growing it into the ask room.
+    Field { draft: Ulid, buffer: crate::text::EditBuffer },
     Hand {
         operation: uuid::Uuid,
         scope: mesimon_core::keymap::Scope,
@@ -76,15 +76,28 @@ pub enum Landing {
     },
 }
 
-impl Pending {
-    /// A read still awaited for the editor with draft `draft`.
-    pub fn holds(&self, draft: Ulid) -> bool {
-        !self.timed_out && matches!(&self.landing, Landing::Editor { draft: d, .. } if *d == draft)
+impl Landing {
+    /// The same field or room, whatever has been typed there since.
+    pub fn same_place(&self, other: &Landing) -> bool {
+        match (self, other) {
+            (Landing::Editor { draft: a, .. }, Landing::Editor { draft: b, .. })
+            | (Landing::Field { draft: a, .. }, Landing::Field { draft: b, .. }) => a == b,
+            (
+                Landing::Hand { operation: a, scope: at, step: s, .. },
+                Landing::Hand { operation: b, scope: bt, step: t, .. },
+            ) => (a, at, s) == (b, bt, t),
+            _ => false,
+        }
     }
+}
 
-    /// A read still awaited for the ask field.
-    pub fn holds_field(&self) -> bool {
-        !self.timed_out && matches!(self.landing, Landing::Field(_))
+impl Pending {
+    /// A read still awaited for the editor or the ask field with draft
+    /// `draft`.
+    pub fn holds(&self, draft: Ulid) -> bool {
+        !self.timed_out
+            && matches!(&self.landing, Landing::Editor { draft: d, .. }
+                | Landing::Field { draft: d, .. } if *d == draft)
     }
 }
 
@@ -478,7 +491,9 @@ pub(crate) fn send_prompt(
     mut request: impl FnMut(mesimon_core::command::Command) -> Result<mesimon_core::command::Response>,
 ) -> Result<mesimon_core::command::Response> {
     use mesimon_core::command::{Command, Response, PROMPT_MAX_BYTES};
-    let Command::PromptSession { text, uploads, .. } = &mut command else {
+    let (Command::PromptSession { text, uploads, .. }
+    | Command::PromptSessionBound { text, uploads, .. }) = &mut command
+    else {
         anyhow::bail!("attachments require a ticket prompt");
     };
     let (linked, _, ids) = match upload(text, draft, PROMPT_MAX_BYTES, &mut request) {

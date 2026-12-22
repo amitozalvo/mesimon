@@ -1682,6 +1682,13 @@ pub struct Ctx {
     /// alive, a row under the sessions. Enter steps into it and `x` closes
     /// it; it is no session of the ticket (T-2030).
     pub sel_terminal: bool,
+    /// The page's cursor is on a helper (T-2034): its session's row, the
+    /// offer to start it, or a hand it raised. The ask words then name it,
+    /// and the seat facts above (`ticket_has_agent`, `ticket_queued`, ...)
+    /// are that helper's. `None` is the ticket's own agent.
+    pub helper: Option<&'static HelperWords>,
+    /// The rail cursor is on the offer to start `helper`.
+    pub sel_helper_offer: bool,
     // ---- worktree ----
     pub has_worktree: bool,
     /// The SUBJECT ticket's workspace is still open to change: no session
@@ -2526,6 +2533,53 @@ fn copy_hint(c: &Ctx) -> &'static str {
     }
 }
 
+/// The page's words about one helper (T-2034), with its name where the ticket
+/// agent's say `agent`. A hint is a `&'static str`, so each name's words are
+/// made once and kept: a board has a handful of names, each of them bounded.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HelperWords {
+    pub name: String,
+    ask: String,
+    heading: String,
+    wake_ask: String,
+    resume_ask: String,
+    start: String,
+    start_ask: String,
+}
+
+impl HelperWords {
+    /// `name`'s words. The name is drawn as given: the caller scrubs it.
+    pub fn of(name: &str) -> &'static HelperWords {
+        static KEPT: std::sync::Mutex<Vec<&'static HelperWords>> =
+            std::sync::Mutex::new(Vec::new());
+        let mut kept = KEPT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(words) = kept.iter().find(|w| w.name == name) {
+            return words;
+        }
+        let words: &'static HelperWords = Box::leak(Box::new(HelperWords {
+            name: name.to_string(),
+            ask: format!("ask {name}"),
+            heading: format!("ASK {}", name.to_uppercase()),
+            wake_ask: format!("wake + ask {name}"),
+            resume_ask: format!("resume + ask {name}"),
+            start: format!("start {name}"),
+            start_ask: format!("start + ask {name}"),
+        }));
+        kept.push(words);
+        words
+    }
+
+    /// An ask field on this helper, empty: `ask reviewer`.
+    pub fn ask(&self) -> &str {
+        &self.ask
+    }
+
+    /// The same ask grown into the editor: `ASK REVIEWER`.
+    pub fn heading(&self) -> &str {
+        &self.heading
+    }
+}
+
 /// The ask key's word for ONE seat, at every stage of it: the board card's
 /// Shift+Enter and the ticket page's (T-476) say the same thing, because
 /// they open the same field on the same seat.
@@ -2553,15 +2607,16 @@ fn ask_hint(c: &Ctx) -> Option<&'static str> {
         // extra thing the press does, then the ask.
         "accept plan + ask"
     } else if c.ticket_has_agent && !c.ticket_promptable {
-        "wake + ask agent"
+        c.helper.map_or("wake + ask agent", |h| &h.wake_ask)
     } else if c.ticket_has_agent {
-        "ask agent"
+        c.helper.map_or("ask agent", |h| &h.ask)
     } else if c.ticket_dead_agent {
         // A crashed (killed, logged-out) claude whose conversation is still
         // there (T-1119): the press resumes it with the words, as a wake
         // does, so the conversation the person was in goes on.
-        "resume + ask agent"
-    } else if c.ticket_remote_held {
+        c.helper.map_or("resume + ask agent", |h| &h.resume_ask)
+    } else if c.ticket_remote_held || (c.helper.is_some() && !c.sel_helper_offer) {
+        // Nobody to start: another computer's ticket, or a helper that left.
         return None;
     } else {
         // An empty seat (T-379): the press opens the field, and the daemon
@@ -2570,7 +2625,7 @@ fn ask_hint(c: &Ctx) -> Option<&'static str> {
         // extra thing the press does, then the ask. Until T-379 a quiet
         // checkout spawned on the title with no field (`ask the agent the
         // title`), and only a busy one (T-294) stopped to open it.
-        "start + ask agent"
+        c.helper.map_or("start + ask agent", |h| &h.start_ask)
     })
 }
 
@@ -2586,6 +2641,25 @@ fn workspace_hint(c: &Ctx) -> &'static str {
 
 fn unstarted_tier_avail(c: &Ctx) -> bool {
     c.has_ticket && c.unstarted() && c.tier_cycle
+}
+
+/// The ticket page's `^r`: the selected row's, a helper's own or its offer's
+/// (T-2034). The ticket's seated agent steps its tier in its ask field alone
+/// (T-1269).
+fn page_tier_avail(c: &Ctx) -> bool {
+    match c.helper {
+        Some(_) => c.tier_cycle,
+        None => unstarted_tier_avail(c),
+    }
+}
+
+/// A helper on the ticket keeps its provider, so `^r` walks its tiers alone.
+fn page_tier_hint(c: &Ctx) -> &'static str {
+    if c.helper.is_some() && !c.sel_helper_offer {
+        "tier"
+    } else {
+        "agent/tier"
+    }
 }
 
 fn editor_tier_avail(c: &Ctx) -> bool {
@@ -3864,7 +3938,9 @@ static TICKET: &[Binding] = &[
         verb: Verb::Act,
         show: "enter",
         hint: |c| {
-            if c.sel_new_agent {
+            if let Some(helper) = c.helper.filter(|_| c.sel_helper_offer) {
+                &helper.start
+            } else if c.sel_new_agent {
                 "start agent"
             } else if c.sel_crown_ghost && c.crown_ghost_previewed {
                 "add starter"
@@ -3900,6 +3976,7 @@ static TICKET: &[Binding] = &[
                 || c.sel_crown_doc
                 || c.sel_crown_ghost
                 || c.sel_new_agent
+                || c.sel_helper_offer
                 || c.sel_terminal
         },
         class: Class::Plain,
@@ -4101,12 +4178,13 @@ static TICKET: &[Binding] = &[
         // The board's `^r` on the ticket page (T-443, T-1535): same verb, same
         // press, gated on `empty_seat` so seated tickets stay protected
         // (T-1269). Drawn beside the tier on the state row, where it operates,
-        // so overlay-only in the footer.
+        // so overlay-only in the footer. On a helper (T-2034) it moves that
+        // helper, and on its offer the tier the offer starts on.
         keys: &[Key::Ctrl('r')],
         verb: Verb::TierNext,
         show: "^r",
-        hint: |_| "agent/tier",
-        avail: unstarted_tier_avail,
+        hint: page_tier_hint,
+        avail: page_tier_avail,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,
@@ -4120,7 +4198,7 @@ static TICKET: &[Binding] = &[
         verb: Verb::TierPrev,
         show: "^R",
         hint: |_| "tier back",
-        avail: |c| unstarted_tier_avail(c) && c.rich_keys,
+        avail: |c| page_tier_avail(c) && c.rich_keys,
         class: Class::Plain,
         group: Group::Sessions,
         mutates: true,

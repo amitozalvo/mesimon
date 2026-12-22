@@ -2454,6 +2454,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // ticket id, so an agent could not even address its own without
         // guessing one — and it must not address its own either.
         | Command::PromptSession { .. }
+        | Command::PromptSessionBound { .. }
         // N input boxes at once (T-378): the same thing, a column wide.
         | Command::PromptColumn { .. }
         | Command::TakeQueuedAsk { .. }
@@ -2544,6 +2545,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // capability, the person's to choose — an agent that could pick its
         // own tier, or define one, would be writing its own budget.
         | Command::SetTicketTier { .. }
+        | Command::SetSessionTier { .. }
         | Command::SaveTier { .. }
         | Command::DeleteTier { .. }
         | Command::MoveTier { .. }
@@ -2725,12 +2727,14 @@ pub fn tier_admits(tier: AgentTools, cmd: &Command) -> bool {
 }
 
 /// The tools of a ticket's helper (T-2033), whatever its column's rung short
-/// of `Off`: it reads the board, keeps its own notes and raises its own hand.
+/// of `Off`: it reads the board and what is attached to it, keeps its own notes
+/// and raises its own hand.
 /// Everything that acts on the ticket or the board is the primary's.
-pub const HELPER_TOOLS: [&str; 7] = [
+pub const HELPER_TOOLS: [&str; 8] = [
     "get_ticket",
     "list_board",
     "read_note",
+    "read_attachment",
     "write_note",
     "edit_note",
     "raise_hand",
@@ -2746,6 +2750,7 @@ pub fn helper_admits(cmd: &Command) -> bool {
             | Command::AgentReadTicket { .. }
             | Command::AgentListBoard
             | Command::AgentReadNote { .. }
+            | Command::AgentReadAttachment { .. }
             | Command::AgentWriteNote { .. }
             | Command::AgentWriteNoteGuarded { .. }
             | Command::AgentEditNote { .. }
@@ -2931,7 +2936,7 @@ mod tests {
         }
     }
 
-    /// T-2033: a helper is listed and admitted its seven, by name and by
+    /// T-2033: a helper is listed and admitted its eight, by name and by
     /// command alike, on every rung but `Off`.
     #[test]
     fn a_helper_has_its_own_set_on_every_rung_but_off() {
@@ -2953,7 +2958,12 @@ mod tests {
         assert_eq!(listed, want);
         assert_eq!(
             allowed_tool_names(ToolSet::Helper),
-            ["mcp__mesimon__get_ticket", "mcp__mesimon__list_board", "mcp__mesimon__read_note"]
+            [
+                "mcp__mesimon__get_ticket",
+                "mcp__mesimon__list_board",
+                "mcp__mesimon__read_note",
+                "mcp__mesimon__read_attachment"
+            ]
         );
     }
 
@@ -5503,6 +5513,19 @@ mod tests {
                 tier: None,
                 text: "look".into(),
             },
+            Command::PromptSessionBound {
+                ticket: t,
+                session: s,
+                text: "do the thing".into(),
+                queued: false,
+                immediately: false,
+                accept_plan: false,
+                plan: false,
+                tier: None,
+                resend: false,
+                uploads: Vec::new(),
+            },
+            Command::SetSessionTier { ticket: t, session: s, tier: "opus".into() },
             Command::PromptSession {
                 ticket: t,
                 text: "do the thing".into(),

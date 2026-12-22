@@ -353,22 +353,33 @@ const SHELL_SHORT: &str = " ∙ shell";
 /// and the ticket page's, over a pane (`ticket::composer_row`, T-1143).
 pub(crate) fn ask_placeholder(
     app: &crate::app::App,
-    ticket: ulid::Ulid,
+    target: &crate::app::AskTarget,
     accept_plan: bool,
     queued: bool,
     tier: Option<&str>,
 ) -> &'static str {
-    let starts = app.board.live_agent(ticket).is_none();
-    let tier_picked = app.field_tier_word(Some(ticket), tier).is_some();
+    // A helper by its name (T-2034): the field says whom it asks.
+    let helper = app.target_helper(target).map(|n| mesimon_core::keymap::HelperWords::of(&n));
+    let Some(seat) = target.seat() else {
+        return if helper.is_some() { "start on its prompt" } else { "ask agent" };
+    };
+    let starts = app.board.seat(seat).is_none();
+    let tier_picked = app.field_tier_word(Some(target), tier).is_some();
     if app.sending_plan_back() {
         "tell agy what to change"
     } else if accept_plan {
         "enter accepts the plan"
-    } else if app.ticket_queued(ticket) && !app.field_agy_plan() && !(starts && !queued) {
+    } else if app.ticket_queued(seat) && !app.field_agy_plan() && !(starts && !queued) {
         if tier_picked {
             "enter sets tier"
         } else {
             "enter drops"
+        }
+    } else if let Some(h) = helper {
+        if app.ticket_unprompted(seat) {
+            "send its prompt"
+        } else {
+            h.ask()
         }
     } else if starts {
         if tier_picked {
@@ -376,7 +387,7 @@ pub(crate) fn ask_placeholder(
         } else {
             "start on the title"
         }
-    } else if app.ticket_unprompted(ticket) {
+    } else if app.ticket_unprompted(seat) {
         "send the brief"
     } else {
         "ask agent"
@@ -401,22 +412,21 @@ pub(crate) fn ask_placeholder(
 pub(super) fn render_ask_field(
     ctx: &CardCtx,
     app: &crate::app::App,
-    ticket: ulid::Ulid,
+    target: &crate::app::AskTarget,
     buffer: &EditBuffer,
     (queued, immediately): (bool, bool),
     accept_plan: bool,
     plan: bool,
     tier: Option<&str>,
 ) -> (Vec<Line<'static>>, u16, u16) {
-    let placeholder = ask_placeholder(app, ticket, accept_plan, queued, tier);
+    let placeholder = ask_placeholder(app, target, accept_plan, queued, tier);
     let (mut rows, x_off, y_off) = render_prompt_rows(ctx, buffer, placeholder, ASK_LINES);
     // The delivery row, where the ask can wait (2026-09-04): after the
     // field, so the cursor row is unchanged. Plan mode (T-434) shows on the
     // same row, so a seat that cannot wait — a worktree ticket's empty seat
     // — still gets the row while the flag is on.
-    let tier_word = app.field_tier_word(Some(ticket), tier);
-    if app.ask_queueable(ticket) || plan || tier_word.is_some() {
-        let target = crate::app::AskTarget::Ticket(ticket);
+    let tier_word = app.field_tier_word(Some(target), tier);
+    if app.target_queueable(target) || plan || tier_word.is_some() {
         rows.extend(render_ask_mode(
             ctx,
             if app.sending_plan_back() {
@@ -424,9 +434,9 @@ pub(super) fn render_ask_field(
             } else {
                 crate::app::App::ask_mode_word(accept_plan, queued, immediately, plan)
             },
-            app.ask_mode_cycles(ticket),
+            app.ask_mode_cycles(target),
             tier_word.as_deref(),
-            app.ask_interrupts(&target, (queued, immediately), accept_plan, plan),
+            app.ask_interrupts(target, (queued, immediately), accept_plan, plan),
             crate::app::App::shell_line(buffer.as_str()),
         ));
     }
@@ -1021,6 +1031,11 @@ pub(super) fn render(
     // A pending move's trail is semi-transparent everything — even an attn
     // card demotes while its ghost is in hand (the ghost carries the weight).
     let attn_card = !trail && matches!(glyph, Some((_, Register::Attn)));
+    // Past its mark, which a helper's needs-you raises, the card reads the
+    // ticket's own agent (T-2034): a helper has a row of its own.
+    let all = sessions;
+    let own: Vec<&SessionRecord> = all.iter().copied().filter(|s| s.role.is_none()).collect();
+    let sessions = &own[..];
     // A moving card's ghost (T-817) keeps the accordion `selected` gave it
     // under the cursor, which rode the card away: the rows, not the cursor.
     let cursorish = (selected || held) && !fading && !ghost;
@@ -1047,7 +1062,7 @@ pub(super) fn render(
             Some((_, Register::Err)) => BarWeight::Live(Register::Err),
             Some((_, Register::Calm)) => BarWeight::Live(Register::Calm),
             Some((_, Register::Dormant)) => BarWeight::Dormant,
-            _ if sessions.iter().any(|s| s.state.has_pane()) => BarWeight::Live(Register::Grey),
+            _ if all.iter().any(|s| s.state.has_pane()) => BarWeight::Live(Register::Grey),
             _ => BarWeight::Dormant,
         }
     };
@@ -1328,7 +1343,7 @@ pub(super) fn render(
     // once the last tick's wave has crossed. A shell keeps no job.
     let finished = |s: &&crate::app::TicketSummary| {
         s.count.done == s.count.total
-            && !sessions.iter().any(|r| r.kind.is_agent() && r.state.has_pane())
+            && !all.iter().any(|r| r.kind.is_agent() && r.state.has_pane())
     };
     let under = summary
         // A table row's bar says it (T-1240).
@@ -1615,6 +1630,27 @@ pub(super) fn render(
     if !drew_line2 && brief_w > 0 {
         lines.push(brief_row(brief.clone()));
     }
+    // The helpers at work, in trouble or waiting on someone (T-2034), under
+    // whatever the card says of itself; the cursor's card lists every
+    // session instead. A quiet helper is the ticket page's.
+    if !(selected || trail || held || doomed || ctx.row) {
+        let marked: Vec<_> = all
+            .iter()
+            .filter(|s| s.role.is_some())
+            .filter_map(|s| {
+                let asks = asks_here(ticket, s, ctx.elsewhere);
+                glyphs::helper_mark(s, asks, tier, ctx.spin).map(|mark| (*s, mark))
+            })
+            .collect();
+        if !marked.is_empty() {
+            let mut row = bar_spans();
+            row.push(Span::raw(" ".repeat(1 + glyph_cells)));
+            row.extend(helper_spans(theme, marked, t_cells.saturating_sub(glyph_cells), cursorish));
+            let used = super::spans_width(&row);
+            row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
+            lines.push(Line::from(row).style(acc_style));
+        }
+    }
 
     // A table row (T-1240) asked open takes one line under its title, never
     // the accordion: what the next key does to it (the armed snooze), what
@@ -1785,7 +1821,7 @@ pub(super) fn render(
     let ship_words = ship_row.filter(|_| selected);
     let accordion = selected
         && (wt.is_some_and(|w| w.detail.is_some())
-            || !sessions.is_empty()
+            || !all.is_empty()
             || meta_row
             || snooze.is_some()
             || owed_row.is_some()
@@ -1993,16 +2029,18 @@ pub(super) fn render(
         // session — so only a card with more lists them: each its mark, its
         // name (the OSC-0 title, else the kind word) and its glyph, in rank
         // order, and what does not fit counted. Their ages are the page's.
-        let mut ranked: Vec<&&SessionRecord> = sessions.iter().collect();
-        ranked.sort_by_key(|s| (rank(&s.state), s.id));
-        if selected && ranked.len() > 1 {
+        // The ticket's own agent leads its helpers (T-2034), and a helper
+        // alone is listed too: line 1 is never about one.
+        let mut ranked: Vec<&&SessionRecord> = all.iter().collect();
+        ranked.sort_by_key(|s| (s.role.is_some(), rank(&s.state), s.id));
+        if selected && (ranked.len() > 1 || ranked.iter().any(|s| s.role.is_some())) {
             let mut row = vec![Span::raw("  ")];
             let mut used = 2;
             for (i, s) in ranked.iter().enumerate() {
                 let mark = glyphs::kind_mark(s.kind, tier);
                 // The provider's word, never the title the agent set
                 // (T-1589): the key row already names a tier off the default.
-                let word = truncate(s.kind.word(), SESSION_WORD);
+                let word = session_word(s);
                 let entry = format!("{mark} {word} ");
                 let (g, reg) = glyphs::session_glyph(s, tier, ctx.spin);
                 let gap = if i == 0 { 0 } else { 2 };
@@ -2163,6 +2201,47 @@ const OWED_WORDS_MIN: usize = 10;
 /// The most cells a session's name takes on the card's sessions row.
 const SESSION_WORD: usize = 10;
 
+/// A session's name on a card: its provider's word, a helper's own name.
+fn session_word(s: &SessionRecord) -> String {
+    match s.role.as_deref() {
+        Some(role) => truncate(&mesimon_core::text::scrub_cells(role, false), SESSION_WORD),
+        None => truncate(s.kind.word(), SESSION_WORD),
+    }
+}
+
+/// The closed card's helpers in `room` cells (T-2034): `> reviewer ⠋  ✻
+/// verifier ⠋`, those that need someone first, so what does not fit and is
+/// counted (`+N`) is never the one the card's `!` is about.
+fn helper_spans(
+    theme: &Theme,
+    mut marked: Vec<(&SessionRecord, (char, Register))>,
+    room: usize,
+    cursorish: bool,
+) -> Vec<Span<'static>> {
+    let tier = theme.glyph_tier();
+    let quiet = Style::default().fg(if cursorish { theme.sel.dim2 } else { theme.rest.dim2 });
+    marked.sort_by_key(|(s, (_, reg))| (*reg != Register::Attn, *reg != Register::Err, s.id));
+    let count = marked.len();
+    let mut row = Vec::new();
+    let mut used = 0;
+    for (i, (s, (g, reg))) in marked.into_iter().enumerate() {
+        let entry = format!("{} {} ", glyphs::kind_mark(s.kind, tier), session_word(s));
+        let gap = if i == 0 { 0 } else { 2 };
+        let w = gap + entry.width() + 1;
+        let left = count - i - 1;
+        let more = if left > 0 { format!(" +{left}").width() } else { 0 };
+        if i > 0 && used + w + more > room {
+            row.push(Span::styled(format!(" +{}", count - i), quiet));
+            break;
+        }
+        row.push(Span::raw(" ".repeat(gap)));
+        row.push(Span::styled(entry, quiet));
+        row.push(Span::styled(g.to_string(), register_style(theme, reg)));
+        used += w;
+    }
+    row
+}
+
 /// A box as the card and the dialog draw it: ticked wears the board's own
 /// check (the note draws it the same, `rich.rs`), open is empty, and the
 /// fold row's "some of them" is a dash. ASCII keeps `[x]`.
@@ -2233,6 +2312,20 @@ fn underline_row(
         }
     }
     out
+}
+
+/// Whether helper `s` has a hand up (T-2034): one the person answers here,
+/// or its mark for the crown. Each lights the card whatever the helper is at.
+pub(super) fn asks_here(
+    ticket: &Ticket,
+    s: &SessionRecord,
+    elsewhere: &std::collections::HashSet<String>,
+) -> bool {
+    ticket.helper_hands.iter().any(|r| r.is_by(s.id))
+        || ticket
+            .open_hands
+            .iter()
+            .any(|h| here(h, elsewhere) && mesimon_core::person_hand::is_author(&h.by, s.id))
 }
 
 /// Does this card need you — a usable-confidence attention session, the

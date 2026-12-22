@@ -6,6 +6,7 @@
 //! checkout as any other agent on it does.
 
 use super::*;
+use mesimon_core::command::BOUND_SESSION_GONE;
 use mesimon_core::helper::{same_name, HelperDef};
 
 impl Daemon {
@@ -15,6 +16,39 @@ impl Daemon {
     pub(super) fn helper_on_root(&self, ticket: ulid::Ulid) -> bool {
         self.worktrees.get(&ticket).is_some_and(|b| b.status == BindingStatus::Evicted)
             && !self.tree_busy(&ticket)
+    }
+
+    /// The seat words bound to `session` go to (T-2034), while it is still the
+    /// one there: the agent that has the seat, or the one that ended in it
+    /// with nobody in its place.
+    pub(super) fn bound_seat(
+        &self,
+        ticket: ulid::Ulid,
+        session: uuid::Uuid,
+    ) -> Result<SeatKey, String> {
+        self.board
+            .bound_session(ticket, session)
+            .map(SessionRecord::seat_key)
+            .ok_or_else(|| BOUND_SESSION_GONE.to_string())
+    }
+
+    /// Words for helper `id` wait in the queue rather than go now: it is still
+    /// starting, is owed other words, or waits for the main checkout.
+    pub(super) fn helper_words_wait(&self, id: uuid::Uuid) -> bool {
+        let Some(rec) = self.board.session(id) else { return false };
+        (rec.state.has_pane()
+            && (matches!(rec.state, SessionState::Spawning)
+                || rec.agy_starting()
+                || self.owed.contains_key(&id)
+                || (self.tier_owed(id) && !self.session_at_rest(id))))
+            || self.waits_for_root(id)
+    }
+
+    /// The definition whose text helper `id` was never given.
+    pub(super) fn helper_first_prompt(&self, id: uuid::Uuid) -> Option<HelperDef> {
+        let rec = self.board.session(id)?;
+        let def = self.board.helper_named(rec.role.as_deref()?)?;
+        self.first_prompt_owed(rec).then(|| def.clone())
     }
 
     /// The folder `rec`'s next wake runs in.
@@ -161,7 +195,7 @@ impl Daemon {
             None => self.helper_tier_here(ticket, name)?,
         };
         if let Some(id) = self.board.helper_in_slot(ticket, name, &tier).map(|s| s.id) {
-            return self.tell_helper(id, def, words);
+            return self.tell_helper(id, words);
         }
         let Some(def) = def else {
             return Err(format!(
@@ -237,17 +271,11 @@ impl Daemon {
 
     /// New words for a helper already on its ticket, or none: its pane as it
     /// stands, or a plain wake.
-    fn tell_helper(
-        &mut self,
-        id: uuid::Uuid,
-        def: Option<HelperDef>,
-        words: Option<String>,
-    ) -> Result<Response, String> {
+    fn tell_helper(&mut self, id: uuid::Uuid, words: Option<String>) -> Result<Response, String> {
         let rec = self.board.session(id).ok_or("no such session")?;
         let (key, paned) = (rec.seat_key(), rec.state.has_pane());
-        let starting = matches!(rec.state, SessionState::Spawning) || rec.agy_starting();
         // A conversation that never took its first prompt is still owed it.
-        let words = match def.filter(|_| self.first_prompt_owed(rec)) {
+        let words = match self.helper_first_prompt(id) {
             Some(def) => mesimon_core::command::sanitize_prompt(
                 &def.first_prompt(words.as_deref().unwrap_or_default()),
             )?,
@@ -264,15 +292,8 @@ impl Daemon {
             self.person_woke(Some(id), &reply);
             return Ok(reply);
         };
-        let (seat, waits) = if paned {
-            let waits = starting
-                || self.owed.contains_key(&id)
-                || (self.tier_owed(id) && !self.session_at_rest(id));
-            (QueuedSeat::Pane(id), waits)
-        } else {
-            (QueuedSeat::Wake(id), false)
-        };
-        if waits || self.waits_for_root(id) {
+        let seat = if paned { QueuedSeat::Pane(id) } else { QueuedSeat::Wake(id) };
+        if self.helper_words_wait(id) {
             return Ok(self.enqueue_ask(key, seat, text, false, false));
         }
         let reply = self.ahead_of_queue(key, "queued_ask_dropped", "local", |d| {

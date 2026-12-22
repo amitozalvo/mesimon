@@ -5258,8 +5258,8 @@ impl Board {
     /// The pane seat that can take an `accept plan` (T-420): on the plan
     /// dialog, or launched planning. The daemon's column press and the
     /// TUI's ask field read this one answer.
-    pub fn plan_seat(&self, ticket: ulid::Ulid) -> Option<&SessionRecord> {
-        self.pane_target(ticket).filter(|s| {
+    pub fn plan_seat(&self, key: impl Into<crate::seat::SeatKey>) -> Option<&SessionRecord> {
+        self.pane_of(key).filter(|s| {
             if s.kind == SessionKind::Agy {
                 s.on_plan_dialog() && s.agy_plan_request.is_some()
             } else {
@@ -5276,8 +5276,18 @@ impl Board {
     /// and the daemon's `PromptSession`/`ask_agent` refusal reads it: one
     /// predicate, so the field never offers a stop the daemon refuses nor
     /// hides one it would take.
-    pub fn send_now_seat(&self, ticket: ulid::Ulid) -> Option<&SessionRecord> {
-        self.pane_target(ticket).filter(|s| s.takes_send_now())
+    pub fn send_now_seat(&self, key: impl Into<crate::seat::SeatKey>) -> Option<&SessionRecord> {
+        self.pane_of(key).filter(|s| s.takes_send_now())
+    }
+
+    /// The pane words for the agent on seat `key` go to: `pane_target`, and
+    /// the same for one helper (T-2034).
+    pub fn pane_of(&self, key: impl Into<crate::seat::SeatKey>) -> Option<&SessionRecord> {
+        let key = key.into();
+        match key.helper {
+            None => self.pane_target(key.ticket),
+            Some(_) => self.seat(key).filter(|s| s.state.has_pane()),
+        }
     }
 
     /// The record of session `id`, in any state.
@@ -5326,6 +5336,39 @@ impl Board {
             None => self.live_agent(key.ticket),
             Some(id) => self.session(id).filter(|s| s.ticket == key.ticket && s.holds_agent_seat()),
         }
+    }
+
+    /// The agent of seat `key` as a word to it lands: the one holding it, else
+    /// the one that ended in it, whose conversation the word resumes.
+    pub fn seat_or_corpse(&self, key: impl Into<crate::seat::SeatKey>) -> Option<&SessionRecord> {
+        let key = key.into();
+        match key.helper {
+            None => self.agent_or_corpse(key.ticket),
+            Some(id) => self.session(id).filter(|s| s.ticket == key.ticket && s.stands()),
+        }
+    }
+
+    /// `session`, while it is still the one in its seat on `ticket`: what
+    /// words bound to it (T-2034) may reach. A session replaced since, or
+    /// gone, is `None`, and never answered with the one there now.
+    pub fn bound_session(&self, ticket: ulid::Ulid, session: uuid::Uuid) -> Option<&SessionRecord> {
+        let key = self.session(session).filter(|s| s.ticket == ticket)?.seat_key();
+        self.seat_or_corpse(key).filter(|s| s.id == session)
+    }
+
+    /// The ticket's helpers that ended and hold no seat (T-2034), in spawn
+    /// order: each slot's latest, while nobody else is in the slot. The rail
+    /// keeps each on a row of its own, where `Enter` resumes it; none of them
+    /// is the ticket's `dead_agent`.
+    pub fn helper_corpses(&self, ticket: ulid::Ulid) -> impl Iterator<Item = &SessionRecord> {
+        self.sessions.iter().filter(move |s| {
+            s.ticket == ticket
+                && s.is_corpse()
+                && !s.holds_agent_seat()
+                && s.role.as_deref().is_some_and(|role| {
+                    self.helper_in_slot(ticket, role, s.tier_id()).is_some_and(|h| h.id == s.id)
+                })
+        })
     }
 
     /// The ticket's corpse, the one the ticket page's rail keeps: the latest

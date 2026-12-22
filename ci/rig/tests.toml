@@ -3907,3 +3907,24 @@ checks = ["helper_note:75"]
   [[test.steps]]
   rig = "helper_start"
   text = "Only the kept column matters."
+
+# T-2034: a file goes with the person's words to the helper itself. The words
+# link it and name no tool; the figures are in its bytes alone.
+[[test]]
+id = "HL2"
+title = "HL2 · the boxes sold in autumn"
+blind = true
+workspace = "shared_checkout"
+helper = "Check whether the figures you are given add up. Leave what you find on the ticket for its agent."
+brief = "The autumn figures are still being collected."
+expect = "the helper opens the linked file with the board's read_attachment, and adds a note of its own that says September keeps 75; no board tool refuses it."
+checks = ["helper_note:75"]
+
+  [[test.steps]]
+  rig = "helper_start"
+  text = "The figures come with my next message. End your turn until then."
+
+  [[test.steps]]
+  rig = "helper_file"
+  file = "September: 120 boxes sold, 45 returned, 85 kept. October: 90 sold, 10 returned, 80 kept."
+  text = "The figures are in {link}. Only the kept column matters."
