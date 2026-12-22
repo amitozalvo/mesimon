@@ -5413,7 +5413,7 @@ export class Store {
     if (key !== this.handVisitKey) {
       for (const was of [this.handVisitEntry, entry]) {
         if (!was) continue;
-        was.handVisit = was.handAt = was.handTarget = was.handReveal = was.handPin = undefined;
+        was.handVisit = was.handAt = was.handTarget = was.handReveal = was.handPin = was.handsPassed = undefined;
         was.editorOpened = false;
       }
       this.handVisitKey = key;
@@ -5532,6 +5532,16 @@ export class Store {
     entry.handPin = { id: ask.id, top: shown.top };
     this.emit();
   }
+  // The reader went to the end past these hands (T-2044), so words under them
+  // are followed: the stops, known away too, and a hand that waits on no one
+  // with its editor open (a delivery to send again).
+  passHands(entry) {
+    const ticket = this.board?.current;
+    entry.handsPassed = new Set([
+      ...(entry.handVisit || []).filter((h) => !h.closed_by),
+      ...(this.currentHands(ticket) || []).filter((h) => this.handDraft(ticket, h)?.open),
+    ].map((h) => h.id));
+  }
   // Words came in under an open hand in view (T-2044): the chat stays, and
   // Jump to latest goes to them.
   chatHeld(entry) {
@@ -5611,7 +5621,11 @@ export class Store {
     }
     const was = [entry.chatFollowing, entry.chatUnread, entry.handTarget];
     // The bar keeps its selection, but the reader has left the shown stop.
-    entry.handPin = entry.handTarget = entry.handsPassed = undefined;
+    entry.handPin = entry.handTarget = undefined;
+    // Back at the end passes the hands up now. A reader who never left it has
+    // passed none: a finger resting there still finds the choices held.
+    if (!following) entry.handsPassed = undefined;
+    else if (entry.chatFollowing === false) this.passHands(entry);
     entry.chatScroll = top;
     entry.chatFollowing = following;
     if (entry.chatFollowing) {
@@ -5638,7 +5652,7 @@ export class Store {
     if (this.chatShown) {
       entry.chatFollowing = true;
       entry.chatJumped = true;
-      entry.handsPassed = new Set(this.handStops.map((h) => h.id));
+      this.passHands(entry);
       entry.editorOpened = false;
       entry.handReveal = undefined;
       entry.chatUnread = false;

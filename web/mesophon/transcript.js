@@ -1729,14 +1729,20 @@ export class ChatViewport {
 
   // Whether words came in under an open hand whose controls are in view:
   // the end would take them from the reader before they choose (T-2044). A
-  // card still loading its own choices has its foot out of view, and follows,
-  // as does the chat once the reader jumped past the hand to the latest words.
+  // card that grows by its own choices, late or with its foot out of view,
+  // follows, as does the chat once the reader went past the hand to the end.
   wordsUnderHand() {
     const { node, entry } = this;
     if (!(node.scrollHeight > this.contentHeight)) return false;
     const { box } = chatBox(node);
     return [...node.querySelectorAll(".decision-open")].some((el) => {
-      if (entry.handsPassed?.has(el.closest("[data-hand]")?.dataset.hand)) return false;
+      const row = el.closest("[data-hand]");
+      if (!row || entry.handsPassed?.has(row.dataset.hand)) return false;
+      // Something to read under the card: a hidden section and the step's
+      // line are always there, and are not words.
+      let below = row.nextElementSibling;
+      while (below && (below.classList.contains("chat-doing") || !below.getClientRects().length)) below = below.nextElementSibling;
+      if (!below) return false;
       const { top, bottom, height } = el.getBoundingClientRect();
       return bottom > box.top && bottom <= box.bottom + 1 && (top >= box.top - 1 || height > box.height);
     });

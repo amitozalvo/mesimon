@@ -3933,6 +3933,35 @@ test("following drops the editor target but keeps the hand bar selection", () =>
   assert.equal(entry.handAt, "h1", "the bar still knows the selection");
 });
 
+test("going back to the end, by hand or by Jump, passes every hand open then (T-2044)", () => {
+  const { store } = handStore();
+  Object.defineProperty(store, "chatShown", { value: true });
+  const entry = store.entry;
+  const passed = () => entry.handsPassed && [...entry.handsPassed].sort();
+  // At the end all along: a finger that moves nothing has passed no hand.
+  store.chatScrolled({ top: 600, following: true });
+  assert.equal(passed(), undefined);
+  store.chatHeld(entry);
+  store.chatScrolled({ top: 600, following: true });
+  assert.deepEqual(passed(), ["h1", "h2", "h3"]);
+  store.chatScrolled({ top: 598, following: true });
+  assert.deepEqual(passed(), ["h1", "h2", "h3"], "still at the end");
+  store.chatScrolled({ top: 300, following: false });
+  assert.equal(passed(), undefined, "scrolled up, they are held again");
+  // A delivery to send again waits on no one, so it is no stop of the bar; its
+  // open editor counts, and a hand closed or not open does not.
+  const ticket = { id: "t", hand_board: "b", person_hands: ["resend", "shut"].map((id) => ({ id, waits: false })) };
+  Object.assign(store, { board: { current: ticket }, active: { pin: { board: "b", grant: "g" } }, handDrafts: new Map() });
+  store.handDraft(ticket, { id: "resend" }, true).open = true;
+  store.handDraft(ticket, { id: "shut" }, true).open = false;
+  entry.handVisit = [{ id: "h1" }, { id: "h2", closed_by: "person" }];
+  store.latest();
+  assert.deepEqual(passed(), ["h1", "resend"]);
+  store.chatScrolled({ top: 300, following: false });
+  store.chatScrolled({ top: 600, following: true });
+  assert.deepEqual(passed(), ["h1", "resend"]);
+});
+
 test("scrolling up drops the open hand target even when following and unread stay unchanged", () => {
   const { store, emits } = handStore();
   Object.defineProperty(store, "chatShown", { value: true });

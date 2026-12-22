@@ -6148,6 +6148,7 @@ async function arriveFlow(browser, engineName, size, viewport) {
       await frames();
       assert(await chat.evaluate(n => n.scrollHeight - n.clientHeight - n.scrollTop < 2), "copying at the end does not interrupt following");
     }
+    if (size === "phone") await handFollowWalk(context);
     assert.equal(await page.evaluate(() => window.violations.length), 0, "no CSP report");
     assert.deepEqual(errors, []);
     console.log(`${engineName} ${size}: the thinking block, words crossing over, rows line by line under a follower and reduced motion passed`);
@@ -6156,6 +6157,130 @@ async function arriveFlow(browser, engineName, size, viewport) {
     throw error;
   } finally {
     await context.close();
+  }
+}
+
+// When a chat at its end stays under an open hand, and when it follows
+// (T-2044): words under a hand not passed hold it; the hand's own choices
+// landing late do not, nor words after the reader went to the end past it,
+// by Jump or by a finger, a hand that waits on no one included.
+async function handFollowWalk(context) {
+  const page = await context.newPage();
+  await page.addInitScript(() => fixture.features.push("hand_answers_v2", "hand_recovery_v1"));
+  const chat = page.locator("#chat"), jump = page.locator("#latest");
+  let lane;
+  const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 80)))));
+  const offEnd = () => chat.evaluate((n) => n.scrollHeight - n.clientHeight - n.scrollTop);
+  // One hand, `name`, after `rows` rows in a conversation of its own.
+  const raise = async (name, rows, hand = {}) => {
+    lane = chat.locator(`[data-hand="${name}"]`);
+    await page.evaluate(({ name, rows, hand }) => {
+      const t = fixture.tickets[0];
+      fixture.conversation = name;
+      fixture.transcript = Array.from({ length: rows }, (_, i) => ({ at: i * 10, ms: Date.now() - 60000 + i, kind: "reply", text: `Row ${i} of ${name}.` }));
+      fixture.decisionOptions = ["QA", "Review"];
+      delete t.agent.live;
+      t.hand_board = "board-a";
+      t.person_hands = [{ id: name, session: t.agent.session, asker: t.agent.provider, kind: "decision", reason: "Which lane?",
+        revision: 1, ms: Date.now(), status: "open", waits: true, action: "answer_decision", actions: ["answer"], ...hand }];
+      fixture.update();
+    }, { name, rows, hand });
+    await until(page, (last) => document.querySelector("#chat")?.textContent.includes(last), `Row ${rows - 1} of ${name}.`);
+  };
+  const say = async (lines) => {
+    await page.evaluate((lines) => {
+      fixture.tickets[0].agent.live = Array.from({ length: lines }, (_, i) => `Line ${i + 1}.`).join("\n\n");
+      fixture.update();
+    }, lines);
+    await chat.getByText(`Line ${lines}.`, { exact: true }).waitFor();
+    await frames();
+  };
+  const inChat = (el) => el.evaluate((n) => {
+    const r = n.getBoundingClientRect(), b = n.closest("#chat").getBoundingClientRect();
+    return r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+  });
+  const passed = async (what) => {
+    assert(await inChat(lane.locator(".decision-open")), `${what}: the hand is still in view`);
+    await say(7);
+    assert((await offEnd()) < 2, `${what}: the next words are followed`);
+    assert(await jump.isHidden(), `${what}: and no pill`);
+  };
+  const scroll = (by) => chat.evaluate((n, by) => { n.dispatchEvent(new WheelEvent("wheel")); n.scrollTop += by; }, by);
+  const toEnd = async () => {
+    await scroll(10000);
+    await until(page, () => document.querySelector("#latest").hidden);
+  };
+  // The pill hides over a hand's button (T-1888): off it first.
+  const toLatest = async () => {
+    if (!await jump.isVisible()) await scroll(80);
+    await jump.waitFor();
+    await page.waitForTimeout(510);
+    await jump.click();
+  };
+  const held = async (what) => assert.equal(await jump.evaluate((n) => n.hidden), false, `${what}: words under the hand hold the chat`);
+  try {
+    await page.goto(origin);
+    const card = page.locator('.ticket[data-id="ticket-0"]').first();
+    await card.waitFor();
+    await card.click();
+
+    // The choices land late, last in a conversation they make just longer
+    // than its box: the box is sized so only the padding under the card spills.
+    await raise("measured", 2);
+    await lane.locator(".decision-radios").waitFor();
+    await frames();
+    const spill = await chat.evaluate((n) => {
+      const pad = parseFloat(getComputedStyle(n).paddingBottom);
+      const foot = n.querySelector(".chat-rows").getBoundingClientRect().bottom - n.getBoundingClientRect().top + n.scrollTop + pad;
+      return n.clientHeight - foot;
+    });
+    const was = page.viewportSize();
+    await page.setViewportSize({ width: was.width, height: Math.round(was.height - spill - 6) });
+    await page.evaluate(() => { fixture.holdHandDetails = { late: true }; });
+    await raise("late", 2);
+    await until(page, () => fixture.heldHandDetails?.late?.length);
+    await frames();
+    assert.equal(await lane.locator(".decision-radios").count(), 0);
+    await page.evaluate(() => { fixture.holdHandDetails = undefined; fixture.heldHandDetails.late.splice(0).forEach((f) => f()); });
+    await lane.locator(".decision-radios").waitFor();
+    await frames();
+    const late = await chat.evaluate((n) => n.scrollHeight - n.clientHeight);
+    assert(late > 0 && late < 16, `the late choices spill by padding alone (${late})`);
+    assert(await jump.isHidden(), "late choices with nothing under them raise no pill");
+    assert((await offEnd()) < 2, "and the chat is at its end");
+    await page.setViewportSize(was);
+
+    // Words hold it; the reader's own scroll to the end follows them again.
+    for (const [name, go] of [["scrolled", toEnd], ["jumped", toLatest]]) {
+      await raise(name, 30);
+      await lane.locator(".decision-radios").waitFor();
+      await frames();
+      await say(5);
+      await held(name);
+      await go();
+      await frames();
+      await passed(name);
+    }
+
+    // A delivery to send again waits on no one, so the bar has no stop for it.
+    for (const [name, go] of [["resend-scrolled", toEnd], ["resend-jumped", toLatest]]) {
+      await page.evaluate((id) => {
+        fixture.reviewDetails = { original: { id, revision: 1, kind: "answer", text: "Start with the keyboard." } };
+      }, name);
+      await raise(name, 30, { kind: "question", action: "", actions: [], waits: false, status: "delivery_unknown",
+        review: { action: "resend", previous: "a376f24d-0617-431d-8ce1-009ba6ee4f4d" }, option: "Start with the keyboard." });
+      await page.waitForTimeout(510);
+      await lane.getByRole("button", { name: "Resend…", exact: true }).click();
+      await lane.getByText(/may reach .* twice/).waitFor();
+      await frames();
+      await say(5);
+      await held(name);
+      await go();
+      await frames();
+      await passed(name);
+    }
+  } finally {
+    await page.close();
   }
 }
 
