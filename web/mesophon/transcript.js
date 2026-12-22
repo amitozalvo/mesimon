@@ -1648,6 +1648,7 @@ export class ChatViewport {
     this.endGesture();
     const metrics = chatBox(this.node);
     this.screenHeight = metrics.screenHeight;
+    this.contentHeight = metrics.scrollHeight;
     const frame = chatGeometry(metrics);
     this.position = chatScrollStep({ top: frame.top, following: this.entry?.chatFollowing !== false }, frame, source);
     if (this.entry) this.entry.chatScroll = frame.top;
@@ -1726,6 +1727,21 @@ export class ChatViewport {
     return true;
   }
 
+  // Whether words came in under an open hand whose controls are in view:
+  // the end would take them from the reader before they choose (T-2044). A
+  // card still loading its own choices has its foot out of view, and follows,
+  // as does the chat once the reader jumped past the hand to the latest words.
+  wordsUnderHand() {
+    const { node, entry } = this;
+    if (!(node.scrollHeight > this.contentHeight)) return false;
+    const { box } = chatBox(node);
+    return [...node.querySelectorAll(".decision-open")].some((el) => {
+      if (entry.handsPassed?.has(el.closest("[data-hand]")?.dataset.hand)) return false;
+      const { top, bottom, height } = el.getBoundingClientRect();
+      return bottom > box.top && bottom <= box.bottom + 1 && (top >= box.top - 1 || height > box.height);
+    });
+  }
+
   focus(event) {
     if (!this.entry || !event.target.closest(".decision-open, #attention, input, textarea, select, [contenteditable]")) return;
     // A dialog's caret can scroll the chat without reclaiming a released hand.
@@ -1770,7 +1786,9 @@ export class ChatViewport {
     } else if (reveal) {
       store.handRevealed(entry, revealHand(this, reveal.id, entry.chatFollowing === false), reveal);
     } else if (!this.holdEditor(includeStep)) {
-      if (entry.chatFollowing !== false) {
+      if (entry.chatFollowing !== false && !reopen && this.wordsUnderHand()) {
+        store.chatHeld(entry);
+      } else if (entry.chatFollowing !== false) {
         const { remaining, max } = chatGeometry(chatBox(node));
         if (remaining >= 1) this.move(max);
         save = false;

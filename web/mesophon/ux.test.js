@@ -6077,18 +6077,20 @@ async function arriveFlow(browser, engineName, size, viewport) {
         fixture.update();
       });
       const lane = chat.locator('[data-hand="lane"]');
-      await lane.getByRole("button", { name: "Answer", exact: true }).click();
       const options = lane.locator(".decision-radios");
       await options.waitFor();
       await frames();
+      assert(await inView(options, "#chat"), "a hand that arrives is followed to its options");
       const choicesTop = (await options.boundingBox()).y;
       await agent({ live: "While choosing. ".repeat(80) });
       await chat.locator(".chat-live").waitFor();
       await frames();
       assert.equal((await options.boundingBox()).y, choicesTop, "arriving text leaves the unchosen options in view");
+      assert.match(await page.locator("#latest").innerText(), /New words/, "and says there are words below");
       await agent({ live: undefined });
       await chat.locator(".chat-live").waitFor({ state: "detached" });
       await lane.getByRole("radio", { name: "QA", exact: true }).check();
+      await lane.getByRole("button", { name: "Add a note", exact: true }).click();
       const note = lane.getByRole("textbox", { name: "Optional note" });
       const keyboard = height => page.evaluate(height => {
         Object.defineProperty(visualViewport, "height", { configurable: true, value: height });

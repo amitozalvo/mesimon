@@ -69471,15 +69471,23 @@ run directly and now run 11 and 3.
 
 **Correction to T-2042's matrix.** Its `220/222` hid more: a cell stops at its first red, so
 flows after `navigation` did not run in the two red cells. Two are red on clean `3473ffdb` too:
-- `arrive`, phone, both engines: it presses the removed `Answer`. With that repaired it fails
-  `ux.test.js:6088`: with a hand open and no option picked, arriving words scroll the choices
-  away (616 px measured). Holding the chat there, or changing the assertion, is the person's.
+- `arrive`, phone, both engines: it pressed the removed `Answer`, and behind that it had caught a
+  regression: with a hand open and no option picked, arriving words scrolled the choices away
+  (616 px measured). The press on `Answer` was what stopped the chat following its end; T-1930
+  opened the card without it. **Fixed on the person's word, "should stay still"**
+  (`transcript.js` `wordsUnderHand`, `store.js` `chatHeld`): when the conversation grows under an
+  open hand whose choices are in view, the chat stops following and offers `New words · Jump to
+  latest`. It stays so after the answer, as it does once an option is picked. A card whose foot
+  is out of view (its own choices still loading) is followed. *Refuted:* holding whenever an open
+  hand is in view: `decision`'s `pillOverWalk` jumps to the latest words with the hand open and
+  expects the next row followed, so a jump passes the hands it left (`handsPassed`) until the
+  reader scrolls.
 - `decision`, phone, case B8: intermittent. A hand's reveal can move the chat about 500 ms after
   an option is picked; likely, not caught at the failing size. Green on both engines only in a
   scratch copy with 1 s more before the press.
 
 **Open, performance.**
-- `merge_ticket` holds the writer: median 2.4 s, worst 4.9 s. Moving it is a decision.
+- `merge_ticket` holds the writer: median 2.4 s, worst 4.9 s. The person decided to move it: T-2045.
 - The writer stalls 1–3 s after a start. `shelf_tick` sealing notes is inferred; the new stage
   names will say, after one restart on this build.
 - The phone asks for the whole snapshot every 2 s (about 1.4 MB a minute), and each push carries
@@ -69498,8 +69506,8 @@ flows after `navigation` did not run in the two red cells. Two are red on clean 
    (a schema, so a decision).
 2. `From<Ulid> for SeatKey` and `PartialEq<Ulid>` let a caller forget helpers and compile: five or
    more T-2032 fixes and the Codex one above. Delete both. Mechanical and wide: land it alone.
-3. The phone suite: a cell hides every red after its first (small, first), two flows red, 18–20
-   minutes, no gate runs it.
+3. The phone suite: a cell hides every red after its first (small, first), `decision` is
+   intermittent, 18–20 minutes, no gate runs it.
 4. The TUI acts on the newest state, not on what was drawn: keep the `mouse::Target` of the press
    and require it at the release (about 40 lines).
 5. The phone works out what a turn is on from transcript rows (T-1996, three HOLDs): a wire field.
@@ -69515,7 +69523,10 @@ Of the fourteenth pass's eleven: 1 and 3 are fixed, 2 mostly, 4 partly; 5 to 11 
 
 **Checks.** `cargo ut`: 5,987 passed, before the rail fix; `ui::` 1,229 after it. The e2e suite
 once, on hooks, over 740: 739 passed; the red is the agy test above, green alone before its repair
-and four times in a row after. `node --test state.test.js assets.test.js`: 510. Phone flows, both
-engines: green but for the two reds above; desktop: eight flows, 16/16; tablet: none.
+and four times in a row after. `node --test state.test.js assets.test.js`: 510. Phone flows
+before the chat fix, both engines: green but for the two reds above; desktop: eight flows, 16/16;
+tablet: none. After the chat fix, the flows with a hand or a scrolling chat, each in its own
+process, both engines: phone 35 of 36 (the red is `decision` on WebKit, B8 again; Chromium's
+passed), desktop 10 of 10.
 `rig_peer_test.py` has one error, an example not built here. Not run: Clippy, the mod road, live
 rigs. `server.rs` changed, so the suite after merge is owed.

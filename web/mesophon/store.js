@@ -5532,6 +5532,13 @@ export class Store {
     entry.handPin = { id: ask.id, top: shown.top };
     this.emit();
   }
+  // Words came in under an open hand in view (T-2044): the chat stays, and
+  // Jump to latest goes to them.
+  chatHeld(entry) {
+    entry.chatFollowing = false;
+    entry.chatUnread = true;
+    this.emit();
+  }
   // System notifications cover new hands outside the conversation on
   // screen. The hand bar covers the conversation's own hands (T-1598).
   noticeHands(board) {
@@ -5604,7 +5611,7 @@ export class Store {
     }
     const was = [entry.chatFollowing, entry.chatUnread, entry.handTarget];
     // The bar keeps its selection, but the reader has left the shown stop.
-    entry.handPin = entry.handTarget = undefined;
+    entry.handPin = entry.handTarget = entry.handsPassed = undefined;
     entry.chatScroll = top;
     entry.chatFollowing = following;
     if (entry.chatFollowing) {
@@ -5631,6 +5638,7 @@ export class Store {
     if (this.chatShown) {
       entry.chatFollowing = true;
       entry.chatJumped = true;
+      entry.handsPassed = new Set(this.handStops.map((h) => h.id));
       entry.editorOpened = false;
       entry.handReveal = undefined;
       entry.chatUnread = false;
