@@ -2630,9 +2630,9 @@ impl Daemon {
             // to it, by the seat's resend or the restart's (T-722).
             words: owed(false)
                 || self.board.ticket(worker.ticket).is_some_and(|t| {
-                    t.open_hands
-                        .iter()
-                        .any(|h| h.answer_pending() && self.answer_seat(worker.ticket, h) == worker)
+                    t.open_hands.iter().any(|h| {
+                        h.answer_pending() && self.answer_seat(worker.ticket, h) == Some(worker)
+                    })
                 })
                 || self.queued.iter().any(|q| q.key() == worker)
                 || agent.and_then(SessionRecord::unsent_words).is_some_and(|u| !u.from_crown_ask),
@@ -2641,25 +2641,26 @@ impl Daemon {
             // not a question holding the worker for the person.
             hand: self.board.ticket(worker.ticket).is_some_and(|t| {
                 t.mark_of(worker).is_some_and(|r| !r.for_crown)
-                    || t.open_hands
-                        .iter()
-                        .any(|h| h.needs_person() && self.hand_seat(worker.ticket, &h.by) == worker)
+                    || t.open_hands.iter().any(|h| {
+                        h.needs_person() && self.hand_seat(worker.ticket, &h.by) == Some(worker)
+                    })
             }),
             dialog,
         }
     }
 
     /// The agent of `ticket` a pending answer is for: the one it was sent
-    /// to, else the one that asked. The ticket's own agent answers for a
-    /// session that is gone or sits on another ticket.
-    fn answer_seat(&self, ticket: ulid::Ulid, h: &mesimon_core::person_hand::OpenHand) -> SeatKey {
-        let to = h.current_response().and_then(|r| r.recipient.as_ref()).map(|to| to.session);
-        let by = h.by.strip_prefix("agent:").and_then(|id| id.parse().ok());
-        [to, by]
-            .into_iter()
-            .flatten()
-            .find_map(|id| self.seat_on(ticket, id))
-            .unwrap_or(SeatKey::primary(ticket))
+    /// to, else the one that asked. `None` once both are gone from the board:
+    /// the answer then holds the ticket's merge and no agent's finish.
+    fn answer_seat(
+        &self,
+        ticket: ulid::Ulid,
+        h: &mesimon_core::person_hand::OpenHand,
+    ) -> Option<SeatKey> {
+        h.current_response()
+            .and_then(|r| r.recipient.as_ref())
+            .and_then(|to| self.seat_on(ticket, to.session))
+            .or_else(|| self.hand_seat(ticket, &h.by))
     }
 
     /// Send a look at the worker's work to a thread: the flags sample for a

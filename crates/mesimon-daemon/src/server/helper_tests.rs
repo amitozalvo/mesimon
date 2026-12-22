@@ -1052,15 +1052,58 @@ fn a_pending_answer_holds_only_its_recipients_finish() {
     assert!(finish(&mut b).is_empty(), "its own is");
 }
 
+/// A removed helper's unread answer or hand holds the merge and silences no
+/// agent that is still here.
+#[test]
+fn a_removed_helpers_answer_silences_nobody() {
+    use mesimon_core::person_hand::{HandStatus, OpenHand};
+    for status in [HandStatus::Waiting, HandStatus::AskerUnavailable] {
+        let mut b = helper_bed("answer-gone");
+        seat_helper(&mut b, REVIEW, "Review", end_turn());
+        let (to, _) = asker(&mut b, REVIEW);
+        let hand: OpenHand = serde_json::from_value(serde_json::json!({
+            "id": "h", "by": format!("agent:{REVIEW}"), "status": status,
+            "ask": { "kind": "question", "why": "why" },
+            "responses": [{ "kind": "clarify", "recipient": to }],
+        }))
+        .unwrap();
+        b.d.board.ticket_mut(b.worker).unwrap().open_hands = vec![hand];
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+
+        let pending = b.d.pending_on(b.worker.into(), None);
+        assert!(!pending.words && !pending.hand, "{status:?}");
+        assert!(!b.d.seat_hand_raised(b.worker.into()), "{status:?}");
+        assert!(b.d.board.ticket(b.worker).unwrap().answer_pending(), "the merge still waits");
+
+        // The primary's turn ends: the look at its work lands, and is told.
+        let (tx, looked) = channel();
+        b.d.tx = tx;
+        b.d.board.sessions[0].set_state(end_turn());
+        b.d.turns_open.insert(b.worker);
+        b.d.apply_change(b.seat, &edge(SessionState::Running, end_turn()), None, None);
+        let probe = std::iter::from_fn(|| looked.recv_timeout(Duration::from_secs(10)).ok())
+            .find_map(|m| if let Msg::TurnProbed(p) = m { Some(p) } else { None })
+            .expect("the look at the primary's turn");
+        b.d.on_turn_probed(probe);
+        assert_eq!(causes(&b, b.worker), [WakeCause::Finished], "{status:?}");
+    }
+}
+
 /// A raise the last daemon saved and did not finish comes back for a helper
-/// still on the board, and for no other.
+/// still on the board. One gone takes its own saved mark with it, for good,
+/// and no other agent's.
 #[test]
 fn a_prepared_raise_of_a_removed_helper_is_not_finished() {
     for stands in [true, false] {
         let mut b = helper_bed("prepared");
         let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+        let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
         let raised = mark(REVIEW, "which file?");
-        b.d.board.ticket_mut(b.worker).unwrap().set_mark(helper, Some(raised.clone()));
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(b.worker, Some(mark(b.seat, "which key?")));
+        t.set_mark(audit, Some(mark(AUDIT, "which test?")));
+        t.set_mark(helper, Some(raised.clone()));
+        store::save_ticket(&b.d.paths, t).unwrap();
         let hand = crownwake::HandOccurrence::new(&raised, "which file?");
         *b.d.preparing_hand = Some((helper, hand));
         b.d.persist_crown();
@@ -1073,6 +1116,61 @@ fn a_prepared_raise_of_a_removed_helper_is_not_finished() {
         assert_eq!(b.d.open_crown_hands.contains_key(helper), stands);
         assert_eq!(causes(&b, helper).contains(&WakeCause::Raised), stands);
         assert!(!b.d.open_crown_hands.contains_key(b.worker));
+        let reloaded = store::load(&b.d.paths).unwrap().board;
+        let t = reloaded.ticket(b.worker).unwrap();
+        assert_eq!(t.mark_of(helper).is_some(), stands);
+        assert!(t.mark_of(b.worker).is_some() && t.mark_of(audit).is_some());
+        b.d.persist_crown();
+        let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
+        assert!(!serde_json::to_string(&ledger).unwrap().contains("preparing_hand"));
+    }
+}
+
+/// A mark raised again since is not the prepared one, and stays.
+#[test]
+fn only_the_prepared_mark_of_a_removed_helper_is_taken_down() {
+    let mut b = helper_bed("prepared-other");
+    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    let hand = crownwake::HandOccurrence::new(&mark(REVIEW, "which file?"), "which file?");
+    b.d.board.ticket_mut(b.worker).unwrap().set_mark(helper, Some(mark(REVIEW, "an earlier one")));
+    *b.d.preparing_hand = Some((helper, hand));
+    b.d.persist_crown();
+    b.d.board.sessions.retain(|s| s.id != REVIEW);
+    let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
+    b.d.restore_crown(ledger);
+    assert!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some());
+    assert!(b.d.preparing_hand.is_none());
+}
+
+/// A mark that cannot be saved off its ticket is tried again at the next start.
+#[test]
+fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
+    let mut b = helper_bed("prepared-retry");
+    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    let raised = mark(REVIEW, "which file?");
+    let hand = crownwake::HandOccurrence::new(&raised, "which file?");
+    let t = b.d.board.ticket_mut(b.worker).unwrap();
+    t.set_mark(helper, Some(raised));
+    store::save_ticket(&b.d.paths, t).unwrap();
+    *b.d.preparing_hand = Some((helper, hand));
+    b.d.persist_crown();
+    b.d.board.sessions.retain(|s| s.id != REVIEW);
+    // A rename under way refuses the ticket's write.
+    let aside = b.d.paths.board_dir.join(format!("board/tickets/.rekey-{}", b.worker));
+    std::fs::create_dir_all(&aside).unwrap();
+    for refused in [true, false] {
+        let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
+        b.d.restore_crown(ledger);
+        b.d.persist_crown();
+        assert_eq!(b.d.preparing_hand.is_some(), refused);
+        assert!(b.d.crown_wakes.is_empty() && !b.d.open_crown_hands.contains_key(helper));
+        let reloaded = store::load(&b.d.paths).unwrap().board;
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some(), refused);
+        if refused {
+            std::fs::remove_dir(&aside).unwrap();
+        } else {
+            assert!(reloaded.ticket(b.worker).unwrap().mark_of(helper).is_none());
+        }
     }
 }
 

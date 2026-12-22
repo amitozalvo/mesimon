@@ -60,6 +60,17 @@ pub(crate) fn seat_control_fits(c: &SharedSeatControl) -> bool {
         .is_ok_and(|b| b.len() <= SEAT_CONTROL_LIMIT)
 }
 
+/// A ticket's hands less its helpers' marks: all a build before helpers knew
+/// of them. No hand's detail leaves this computer (T-1884).
+fn primary_hands(t: &Ticket) -> SharedSeatHands {
+    SharedSeatHands {
+        ticket: t.id,
+        hands: t.person_hands().without_detail(),
+        raised: t.raised.clone(),
+        helper_marks: Default::default(),
+    }
+}
+
 /// Whether a worktree binding holds its ticket on this computer.
 fn holds_ticket(b: &worktree::Binding) -> bool {
     matches!(
@@ -759,16 +770,38 @@ impl Daemon {
         }
     }
 
-    /// A ticket's hands as this computer states them to its seat: no hand's
-    /// detail leaves it (T-1884).
+    /// The first start on a build that keeps the primary's mark apart
+    /// (`seat_raised`): where a ticket's hands are still what the older build
+    /// last synced, so is the mark. Read before anything here moves a hand,
+    /// since the one digest it kept cannot say which of them moved after.
+    pub(in crate::server) fn seat_seed_primary_marks(&mut self) {
+        // `team_start` loads the state for the run and reports a bad file.
+        let path = self.paths.team_file();
+        let Ok(Some(mut state)) = TeamState::load(&path) else { return };
+        let Some(seat) = state.seat_key(0) else { return };
+        let ids = crypto::derive_seat_id_key(&seat);
+        let mut seeded = false;
+        for t in &self.board.tickets {
+            let hex = ObjectId::seat_hands(&ids, t.id).to_hex();
+            if state.seat_raised.contains_key(&hex) {
+                continue;
+            }
+            if state.seat_digests.get(&hex).is_some_and(|d| *d == digest_of(&primary_hands(t))) {
+                state.seat_raised.insert(hex, digest_of(&t.raised));
+                seeded = true;
+            }
+        }
+        if seeded {
+            if let Err(e) = state.save(&path) {
+                self.journal.line(&format!("could not save the primary marks last synced: {e}"));
+            }
+        }
+    }
+
+    /// A ticket's hands as this computer states them to its seat.
     fn seat_hands_of(&self, t: &Ticket) -> SharedSeatHands {
         let marks = self.team.state.as_ref().and_then(|s| s.seat_marks.get(&t.id));
-        SharedSeatHands {
-            ticket: t.id,
-            hands: t.person_hands().without_detail(),
-            raised: t.raised.clone(),
-            helper_marks: marks.cloned().unwrap_or_default(),
-        }
+        SharedSeatHands { helper_marks: marks.cloned().unwrap_or_default(), ..primary_hands(t) }
     }
 
     /// Of a ticket's helper marks, the ones of sessions on this board: this
@@ -834,12 +867,9 @@ impl Daemon {
         // hand, never puts back one a sibling took down (T-2032).
         let changed_here = self.team.state.as_ref().is_none_or(|s| match s.seat_raised.get(hex) {
             Some(last) => *last != digest_of(&mine.raised),
-            // Last synced by a build that kept one digest of the whole and
-            // knew no helper's mark: one raised here since is not in it.
-            None => {
-                let known = SharedSeatHands { helper_marks: Default::default(), ..mine.clone() };
-                s.seat_digests.get(hex) != Some(&digest_of(&known))
-            }
+            // Last synced by a build that kept one digest of the whole, and
+            // already moved from it at the start (`seat_seed_primary_marks`).
+            None => s.seat_digests.get(hex) != Some(&digest_of(&primary_hands(t))),
         });
         let mut merged = seat_plane::merge_hands(&mine, theirs, changed_here);
         merged.hands.restore_detail(&kept);

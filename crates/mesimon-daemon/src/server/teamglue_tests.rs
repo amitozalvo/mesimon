@@ -6518,12 +6518,13 @@ fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
 }
 
 /// T-2032: the first sync after an update has one digest of the whole object,
-/// from a build that knew no helper's mark. A helper's mark raised here before
-/// the sibling's clear arrives is still no edit of the primary's.
+/// from a build that knew no helper's mark. A helper's hand raised here before
+/// the sibling's clear arrives, for the crown or for the person, is still no
+/// edit of the primary's mark.
 #[test]
 fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
     use mesimon_core::board::{Raised, SessionRecord};
-    for edited_here in [false, true] {
+    for route in ["crown", "person", "primary"] {
         let (mut b, studio, seat) = Bed::seat_pair();
         let t = ulid::Ulid::new();
         b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
@@ -6548,23 +6549,36 @@ fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
         let state = b.d.team.state.as_mut().unwrap();
         assert!(state.seat_digests.contains_key(&id.to_hex()));
         state.seat_raised.clear();
-        b.restart_state();
+        state.save(&b.d.paths.team_file()).unwrap();
+        // The update's first start.
+        b.d.seat_seed_primary_marks();
+        b.d.team.state = TeamState::load(&b.d.paths.team_file()).unwrap();
 
-        b.d.save_ticket_change(t, |t| {
-            t.set_mark(key, Some(mark(5, "mine")));
-            if edited_here {
-                t.raised = Some(mark(1, "primary, again"));
-            }
+        b.d.save_ticket_change(t, |t| match route {
+            "crown" => drop(t.set_mark(key, Some(mark(5, "mine")))),
+            "person" => t.open_hands.push(mesimon_core::person_hand::OpenHand {
+                id: "h".into(),
+                by: format!("agent:{helper}"),
+                at_ms: 1,
+                reason: "mine".into(),
+                ..Default::default()
+            }),
+            _ => t.raised = Some(mark(1, "primary, again")),
         })
         .unwrap();
         b.d.team_seat_outgoing();
-        assert!(b.outbound(id).is_some(), "the helper's mark is on its way");
+        assert!(b.outbound(id).is_some(), "{route}: the change is on its way");
         let cleared = SharedSeatHands { ticket: t, ..Default::default() };
         let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(cleared));
         assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
         let shown = b.d.board.ticket(t).unwrap();
-        assert_eq!(shown.raised.is_some(), edited_here, "only an edit of it stands");
-        assert_eq!(shown.helper_hands.len(), 1);
+        assert_eq!(
+            shown.raised.is_some(),
+            route == "primary",
+            "{route}: only an edit of it stands"
+        );
+        let mine = shown.helper_hands.len() + shown.open_hands.len();
+        assert_eq!(mine, usize::from(route != "primary"), "{route}: the helper's stands");
     }
 }
 

@@ -279,6 +279,28 @@ impl Daemon {
         }
     }
 
+    /// A prepared raise whose helper is gone since is not finished, and the
+    /// mark it had already saved comes off the ticket: no agent is left to
+    /// lower it, and it would light the card and hold the train for good. Only
+    /// that very mark goes. One that cannot be saved off keeps the intent for
+    /// the next start.
+    fn drop_orphan_raise(&mut self, ledger: &mut Ledger) {
+        let Some((worker, hand)) =
+            ledger.preparing_hand.take_if(|(worker, _)| !helper_stands(&self.board, worker))
+        else {
+            return;
+        };
+        let saved =
+            self.board.ticket(worker.ticket).is_some_and(|t| hand.matches(t.mark_of(worker)));
+        let cleared = !saved
+            || self
+                .save_ticket_change(worker.ticket, |t| {
+                    t.set_mark(worker, None);
+                })
+                .is_ok();
+        *self.preparing_hand = (!cleared).then_some((worker, hand));
+    }
+
     /// Read the ledger back at start. What the last daemon was told of each
     /// worker comes back for the crown it was kept for, and every worker it
     /// names — a baseline, a turn open, an ask in flight — is owed one look
@@ -288,6 +310,7 @@ impl Daemon {
         // No file reads as the empty ledger, which is then not written.
         ledger.schema_version = ledger.write_schema();
         self.crown_written = serde_json::to_string_pretty(&ledger).unwrap_or_default();
+        self.drop_orphan_raise(&mut ledger);
         let Some(crown) = self.board.crown.filter(|c| ledger.crown == Some(*c)) else {
             return;
         };
@@ -513,13 +536,10 @@ impl Daemon {
         // still contains the previous hand and wake. Identical projections already
         // satisfy the new intent, including two replacements in the same second.
         if let Some((worker, hand)) = ledger.preparing_hand {
-            // A helper gone since takes its raise with it, as its hands above.
-            let stands = helper_stands(&self.board, &worker);
-            if stands
-                && self
-                    .board
-                    .ticket(worker.ticket)
-                    .is_some_and(|t| !t.is_archived() && hand.matches(t.mark_of(worker)))
+            if self
+                .board
+                .ticket(worker.ticket)
+                .is_some_and(|t| !t.is_archived() && hand.matches(t.mark_of(worker)))
             {
                 self.commit_prepared_hand(worker, hand);
             }

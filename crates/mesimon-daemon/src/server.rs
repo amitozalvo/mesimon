@@ -2026,6 +2026,8 @@ pub fn run(paths: Paths) -> Result<()> {
         .collect();
     d.seed_shell_env();
     d.crown_docs.refresh(&d.paths);
+    // Before anything below moves a hand from where the last daemon left it.
+    d.seat_seed_primary_marks();
     // The crown's ledger (T-602): what it was told, and what it is owed.
     d.restore_crown(crown_ledger);
     // A v7 `[raised]` the crown does not claim is a hand for the person.
@@ -24944,11 +24946,14 @@ impl Daemon {
     }
 
     /// The seat that raised a person's hand on `ticket`: `by` is the hand's
-    /// author, `agent:<session>` for an agent's own.
-    pub(super) fn hand_seat(&self, ticket: ulid::Ulid, by: &str) -> SeatKey {
-        by.strip_prefix("agent:")
-            .and_then(|id| id.parse().ok())
-            .map_or(SeatKey::primary(ticket), |id| self.seat_key_of(id, ticket))
+    /// author, `agent:<session>` for an agent's own. `None` for a session gone
+    /// from the board: whether it was a helper's went with its record, so its
+    /// hand holds the ticket and no one agent of it.
+    pub(super) fn hand_seat(&self, ticket: ulid::Ulid, by: &str) -> Option<SeatKey> {
+        match by.strip_prefix("agent:").and_then(|id| id.parse().ok()) {
+            Some(id) => self.board.session(id).map(SessionRecord::seat_key),
+            None => Some(SeatKey::primary(ticket)),
+        }
     }
 
     /// A hand of this seat's own is up: the crown's mark on it, or one it
@@ -24959,7 +24964,7 @@ impl Daemon {
             t.mark_of(key).is_some()
                 || t.open_hands
                     .iter()
-                    .any(|h| h.needs_person() && self.hand_seat(t.id, &h.by) == key)
+                    .any(|h| h.needs_person() && self.hand_seat(t.id, &h.by) == Some(key))
         })
     }
 

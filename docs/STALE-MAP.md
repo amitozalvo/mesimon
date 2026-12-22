@@ -68599,12 +68599,19 @@ later slices call.
 - `park_ask` refuses a helper's start whose slot is taken or already queued:
   found only at the drain, the first words queued were lost.
 - An answer on its way holds back the finish of the agent it is for
-  (`answer_seat`). The merge still waits for any answer of the ticket.
+  (`answer_seat`). The merge still waits for any answer of the ticket. An answer
+  or a hand whose agent's record is gone is no agent's: read as the primary's,
+  it silenced the primary for good.
 - Staged words name their helper in `queue.json`, and a prepared raise is
   finished only for a helper still on the board, so a restart that lost the
-  record gives the ticket's own agent neither.
-- The first sync after an update compares the older build's one digest with the
-  ticket's hands less the helpers' marks, which that build never had.
+  record gives the ticket's own agent neither. The mark that raise had saved
+  comes off the ticket with it (`drop_orphan_raise`), since nobody is left to
+  lower it and it would hold the train.
+- The first start after an update reads the primary's synced mark off the older
+  build's one digest (`seat_seed_primary_marks`), before anything moves a hand.
+  *Refuted:* comparing that digest later without the helpers' marks, since a
+  helper's hand for the person moved it all the same. Hands the older build had
+  not synced when it stopped still read as edited here, as they did.
 - Merging by hand and by the train still waits for every agent of the ticket.
   `y` copies no helper. Attaching a helper's conversation from the drawer is
   refused: it would make it the ticket's own agent.
