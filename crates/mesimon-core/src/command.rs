@@ -1455,8 +1455,8 @@ pub enum Command {
     },
 
     /// `PaneTail` for the `!` terminal (T-366): the ticket page previews the
-    /// ticket's terminal, which has no session id to ask by — the ticket names it, exactly as `OpenTerminal`
-    /// finds it. Denied to agents by the same rule as `PaneTail`.
+    /// ticket's terminal, which has no session id to ask by — the ticket names
+    /// it, exactly as `OpenTerminal` finds it. Denied to agents by the same rule as `PaneTail`.
     TerminalTail {
         ticket: Option<ulid::Ulid>,
         lines: u16,

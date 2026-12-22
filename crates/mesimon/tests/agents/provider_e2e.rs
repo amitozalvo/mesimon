@@ -19,8 +19,6 @@ use mesimon_core::command::{
 use mesimon_core::Principal;
 use serde_json::{json, Value};
 
-const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
-
 struct Fixture {
     owner: TestFixture,
     repo: PathBuf,
@@ -57,13 +55,7 @@ impl Fixture {
         let repo = owner.dir.join("repo");
         let git_root = if root_repo { repo.clone() } else { repo.join("child") };
         init_repo(&git_root, "README.md", "Provider fixture.\n");
-        let runtime = owner.dir.join("fake-codex-runtime.py");
-        std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-        std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .unwrap();
-        owner.set_env("MESIMON_CODEX_RUNTIME_BIN", runtime);
-        owner.set_env("MESIMON_CODEX_BIN", owner.dir.join("must-not-launch-real-codex"));
-        owner.set_env("MESIMON_CODEX_HOME", owner.dir.join("synthetic-codex-home"));
+        owner.fake_codex();
         owner.set_env("MESIMON_PANE_QUIET_MS", "600000");
         owner.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
         if enable_spawn_failure || env.iter().any(|(key, _)| *key == "MESIMON_TEST_LEGACY_FOCUS") {
@@ -118,9 +110,7 @@ os.execv({tmux}, [{tmux}]+args)
     }
 
     fn control(&self, id: uuid::Uuid, value: Value) {
-        let path = mesimon_daemon::agents::codex::snapshot_path(&self.paths, id);
-        let control = PathBuf::from(format!("{}.control", path.display()));
-        mesimon_daemon::agents::codex::write_json(&control, &value).unwrap();
+        codex_control(&self.paths, id, &value);
     }
 
     fn claude_idle(&self, c: &mut TestClient, id: uuid::Uuid) {

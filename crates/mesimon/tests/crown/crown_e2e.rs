@@ -3119,25 +3119,15 @@ fn a_crown_a_person_stopped_holds_its_wake_and_its_hand() {
 /// Codex wraps the box mid-token (`boxed`).
 #[test]
 fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_with_env(
         "crown_codex_box",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
     h.restart();
     let tmux_sock = h.paths.tmux_sock();
@@ -3153,9 +3143,7 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
         // Each instruction differs from the last, or the runtime skips it.
         draws.set(draws.get() + 1);
         value["n"] = json!(draws.get());
-        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
-        let control = std::path::PathBuf::from(format!("{}.control", path.display()));
-        mesimon_daemon::agents::codex::write_json(&control, &value).unwrap();
+        codex_control(&h.paths, id, &value);
     };
     // The box as Codex draws it: the `›` row, wrapped rows indented two
     // cells where the row is full, inside a word as it must, the cursor
@@ -3719,13 +3707,9 @@ fn a_codex_crown_s_wake_waits_for_a_person_and_never_sends_their_words() {
 /// paste's own sample leaves the unedited wake the board's.
 #[test]
 fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_with_env(
         "crown_codex_idle",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[
             ("MESIMON_NO_TAG_SEED", "1"),
             ("MESIMON_PANE_QUIET_MS", "600000"),
@@ -3735,13 +3719,7 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.restart();
     let tmux_sock = h.paths.tmux_sock();
     let mut c = h.client("crown_codex_idle");
@@ -3755,9 +3733,7 @@ fn a_codex_crown_s_wake_goes_past_an_idle_client_and_enters_only_its_own_box() {
     let control = |id: uuid::Uuid, mut value: serde_json::Value| {
         draws.set(draws.get() + 1);
         value["n"] = json!(draws.get());
-        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
-        let control = std::path::PathBuf::from(format!("{}.control", path.display()));
-        mesimon_daemon::agents::codex::write_json(&control, &value).unwrap();
+        codex_control(&h.paths, id, &value);
     };
     // The box as Codex draws it (see the T-918 test above): wrapped inside
     // a word, the cursor after the last word; empty, its placeholder.
@@ -12725,13 +12701,9 @@ fn a_wake_s_receipt_names_what_waits_and_it_goes_once() {
 /// a batch are refused for a codex in words.
 #[test]
 fn the_crown_answers_a_codex_worker_s_question() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_with_env(
         "crown_codex",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
@@ -12739,13 +12711,7 @@ fn the_crown_answers_a_codex_worker_s_question() {
     init_repo(&h.repo, "a.txt", "hello\n");
     // The fake Codex runtime lives beside the Claude stub, named to the
     // daemon on a restart (its env is read at spawn).
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
     h.restart();
     let mut c = h.client("crown_codex");
@@ -12758,9 +12724,7 @@ fn the_crown_answers_a_codex_worker_s_question() {
         *s == SessionState::RequiresAction { reason: mesimon_core::board::Reason::Question }
     };
     let control = |id: uuid::Uuid, value: serde_json::Value| {
-        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
-        let control = std::path::PathBuf::from(format!("{}.control", path.display()));
-        mesimon_daemon::agents::codex::write_json(&control, &value).unwrap();
+        codex_control(&h.paths, id, &value);
     };
     let screen = |row: usize| {
         let mark = |n: usize| if n == row { "›" } else { " " };
@@ -12899,24 +12863,15 @@ fn the_crown_answers_a_codex_worker_s_question() {
 
 #[test]
 fn a_crown_compact_ask_wakes_a_sleeping_codex_and_settles_once() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
     let Some(h) = Harness::boot_with_env(
         "crown_codex_compact",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, include_str!("../common/fake_codex_runtime.py")).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
     h.restart();
     let mut c = h.client("crown_codex_compact");
@@ -12931,9 +12886,7 @@ fn a_crown_compact_ask_wakes_a_sleeping_codex_and_settles_once() {
         Response::Ok
     ));
     let (session, _, _) = crown_starts_on_worktree(&mut c, crown_session, worker, &key);
-    let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, session);
-    let control_path = std::path::PathBuf::from(format!("{}.control", path.display()));
-    let control = |value| mesimon_daemon::agents::codex::write_json(&control_path, &value).unwrap();
+    let control = |value| codex_control(&h.paths, session, &value);
     c.await_state(session, "Codex at its composer", |s| matches!(s, SessionState::Idle { .. }));
     assert!(matches!(c.crown_sleep(crown_session, &key), Response::AgentTicketUpdated { .. }));
     c.await_state(session, "the worker sleeping", |s| *s == SessionState::Sleeping);
@@ -12985,33 +12938,21 @@ fn a_crown_compact_ask_wakes_a_sleeping_codex_and_settles_once() {
 /// reports a turn of the same id fails a turn of its own.
 #[test]
 fn a_codex_worker_s_failed_turns_are_told_by_turn() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_with_env(
         "crown_codex_failed",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.restart();
     let hook_sock = h.paths.hook_sock();
     let mut c = h.client("crown_codex_failed");
     let feed = h.paths.state_dir.join("activity.jsonl");
     let control = |id: uuid::Uuid, value: serde_json::Value| {
-        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
-        let control = std::path::PathBuf::from(format!("{}.control", path.display()));
-        mesimon_daemon::agents::codex::write_json(&control, &value).unwrap();
+        codex_control(&h.paths, id, &value);
     };
     let a = c.create_ticket("coordinate");
     let w = c.create_ticket("mesimon-probe-936 codex worker");
@@ -13140,34 +13081,22 @@ fn a_codex_worker_s_failed_turns_are_told_by_turn() {
 /// still heard (`a_worker_mid_turn_across_a_restart_delivers_at_its_real_end`).
 #[test]
 fn a_codex_seat_whose_pane_died_has_no_turn_open_after_a_restart() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_with_env(
         "crown_codex_died",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.restart();
     let hook_sock = h.paths.hook_sock();
     let tmux_sock = h.paths.tmux_sock();
     let mut c = h.client("crown_codex_died");
     let feed = h.paths.state_dir.join("activity.jsonl");
     let control = |id: uuid::Uuid, value: serde_json::Value| {
-        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
-        let control = std::path::PathBuf::from(format!("{}.control", path.display()));
-        mesimon_daemon::agents::codex::write_json(&control, &value).unwrap();
+        codex_control(&h.paths, id, &value);
     };
     let a = c.create_ticket("coordinate");
     let w = c.create_ticket("mesimon-probe-936 codex worker");
@@ -15978,25 +15907,15 @@ fn expectation_restart(name: &str, part: Part) {
 /// replaced by another during the restart wakes nobody.
 #[test]
 fn a_codex_expectation_outlives_a_restart_by_its_turn_id() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_with_env(
         "crown_codex_expect",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
     h.restart();
     let mut c = h.client("crown_codex_expect");
@@ -16008,9 +15927,7 @@ fn a_codex_expectation_outlives_a_restart_by_its_turn_id() {
         // Each instruction differs from the last, or the runtime skips it.
         draws.set(draws.get() + 1);
         value["n"] = json!(draws.get());
-        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, id);
-        let control = std::path::PathBuf::from(format!("{}.control", path.display()));
-        mesimon_daemon::agents::codex::write_json(&control, &value).unwrap();
+        codex_control(&h.paths, id, &value);
     };
     let running = json!({"state": "running"});
     let idle = json!({"state": "idle", "stop_reason": "end_turn"});
@@ -18175,13 +18092,7 @@ fn check_hand_work(codex: bool) {
     };
     init_repo(&h.repo, "base.txt", "base\n");
     if codex {
-        let runtime = h.dir.join("fake-codex-runtime.py");
-        std::fs::write(&runtime, include_str!("../common/fake_codex_runtime.py")).unwrap();
-        std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .unwrap();
-        h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-        h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-        h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+        h.fake_codex();
         h.restart();
     }
     let mut c = h.client(name);
@@ -18199,14 +18110,7 @@ fn check_hand_work(codex: bool) {
     }
     let (ws, path, _) = crown_starts_on_worktree(&mut c, sa, worker, &key);
     let tip = git(&path, &["rev-parse", "HEAD"]);
-    let control = |v| {
-        let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, ws);
-        mesimon_daemon::agents::codex::write_json(
-            &std::path::PathBuf::from(format!("{}.control", path.display())),
-            &v,
-        )
-        .unwrap();
-    };
+    let control = |value| codex_control(&h.paths, ws, &value);
     let timeout = std::time::Duration::from_secs(15);
     if codex {
         wait_until(timeout, "Codex launch", || {

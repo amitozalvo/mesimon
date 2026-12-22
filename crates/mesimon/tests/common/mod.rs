@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use mesimon_core::board::{Board, SessionKind, SessionState, WorkspaceStrategy};
 use mesimon_core::command::{
     AgentBoardView, AgentTicketView, Command, CrownTouch, Deliver, Envelope, Event, ExternalItem,
-    GraceItem, Pending, RepoGit, Resources, Response, WorktreeItem,
+    GraceItem, Pending, RepoGit, Resources, Response, TerminalItem, WorktreeItem,
 };
 use mesimon_core::diff::FileEntry;
 use mesimon_core::Principal;
@@ -99,6 +99,9 @@ pub fn test_road() -> &'static str {
 /// The in-pane half of the stand-in engine for the mod road (T-574).
 pub const FAKE_CLAUDE_MOD: &str = include_str!("fake_claude_mod.py");
 
+/// The stand-in for Codex's runtime (T-846), staged by [`TestFixture::fake_codex`].
+const FAKE_CODEX: &str = include_str!("fake_codex_runtime.py");
+
 /// A test's mark that its stub runs the stand-in engine beside it whatever
 /// road the daemon's seam names (`TestFixture::spawn`); never in a child's
 /// environment.
@@ -155,6 +158,18 @@ impl TestFixture {
         self.env
             .borrow_mut()
             .insert(key.into(), value.as_ref().to_str().expect("test env is UTF-8").into());
+    }
+
+    /// The next daemon's Codex is the stand-in, and no road leads to an
+    /// installed one.
+    pub fn fake_codex(&self) {
+        let runtime = self.dir.join("fake-codex-runtime.py");
+        std::fs::write(&runtime, FAKE_CODEX).unwrap();
+        std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .unwrap();
+        self.set_env("MESIMON_CODEX_RUNTIME_BIN", runtime);
+        self.set_env("MESIMON_CODEX_BIN", self.dir.join("must-not-launch-real-codex"));
+        self.set_env("MESIMON_CODEX_HOME", self.dir.join("synthetic-codex-home"));
     }
 
     pub fn paths(&self, repo: &Path) -> mesimon_daemon::Paths {
@@ -593,6 +608,28 @@ impl TestClient {
         None
     }
 
+    /// `ticket`'s `!` terminal, as the board lists it.
+    pub fn terminal(&mut self, ticket: ulid::Ulid) -> Option<TerminalItem> {
+        match self.request(Command::Snapshot) {
+            Response::Board { terminals, .. } => {
+                terminals.into_iter().find(|t| t.ticket == Some(ticket))
+            }
+            other => panic!("expected a board, got {other:?}"),
+        }
+    }
+
+    /// `x` on the terminal row the board drew, once its shell is through its
+    /// startup.
+    pub fn close_terminal(&mut self, ticket: ulid::Ulid) {
+        let pane_key = self.terminal(ticket).unwrap().pane_key.unwrap();
+        wait_until_says(
+            Duration::from_secs(10),
+            "the terminal to close",
+            || self.request(Command::CloseTerminal { ticket, pane_key: pane_key.clone() }),
+            |r| matches!(r, Response::Ok),
+        );
+    }
+
     /// Poll until `id` reaches a state the predicate accepts, or give up.
     pub fn await_state(
         &mut self,
@@ -844,6 +881,21 @@ pub fn tmux(sock: &Path) -> Proc {
     cmd
 }
 
+/// Every pane on the private server: `(session name, cwd, dead)`.
+pub fn list_panes(sock: &Path) -> Vec<(String, String, bool)> {
+    let out = tmux(sock)
+        .args(["list-panes", "-a", "-F", "#{session_name}|#{pane_current_path}|#{pane_dead}"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| {
+            let mut it = l.splitn(3, '|');
+            Some((it.next()?.to_string(), it.next()?.to_string(), it.next()? == "1"))
+        })
+        .collect()
+}
+
 /// The command line a session's pane was started with: the launcher, its
 /// `--set` variables and the agent's argv.
 pub fn pane_start(tmux_sock: &Path, rec: &mesimon_core::board::SessionRecord) -> String {
@@ -896,6 +948,14 @@ pub struct Harness {
     pub paths: mesimon_daemon::Paths,
     pub stub: Option<PathBuf>,
     fixture: TestFixture,
+}
+
+/// What the stand-in Codex runtime of `session` publishes or draws next. One
+/// equal to the last is skipped.
+pub fn codex_control(paths: &mesimon_daemon::Paths, session: uuid::Uuid, value: &Value) {
+    let path = mesimon_daemon::agents::codex::snapshot_path(paths, session);
+    let control = PathBuf::from(format!("{}.control", path.display()));
+    mesimon_daemon::agents::codex::write_json(&control, value).unwrap();
 }
 
 /// The feed rows naming `ticket` whose command is exactly `cmd`.
@@ -1004,8 +1064,6 @@ while True:
 /// `prompt` of a `UserPromptSubmit` (T-135).
 pub const TASK_NOTIFICATION: &str = r#"{"prompt":"<task-notification>\n<task-id>bqvffdb91</task-id>\n<status>completed</status>\n<summary>Background command \"cargo ut\" completed (exit code 0)</summary>\n</task-notification>"}"#;
 
-/// A claude stub that appends every line it reads to `got.txt` beside it,
-/// so a test reads what reached the pane ([`Harness::got`]).
 /// A Claude stub that reads its launch words and says nothing.
 pub const SILENT_STUB: &str =
     "#!/bin/sh\nstty -icanon 2>/dev/null\ncat | while IFS= read -r line; do :; done\n";
@@ -1018,6 +1076,8 @@ pub const CROWN_ENV: &[(&str, &str)] = &[
     ("MESIMON_WT_REFRESH_TICKS", "4"),
 ];
 
+/// A claude stub that appends every line it reads to `got.txt` beside it,
+/// so a test reads what reached the pane ([`Harness::got`]).
 pub const RECORDING_STUB: &str =
     "#!/bin/sh\nstty -icanon 2>/dev/null\ncat | while IFS= read -r line; do \
                               printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
@@ -1159,6 +1219,11 @@ impl Harness {
     /// here and restarts.
     pub fn set_env(&self, key: &str, value: impl AsRef<std::ffi::OsStr>) {
         self.fixture.set_env(key, value);
+    }
+
+    /// [`TestFixture::fake_codex`], for the daemon the next `restart` boots.
+    pub fn fake_codex(&self) {
+        self.fixture.fake_codex();
     }
 
     /// One turn of `sid`, by its hooks: a prompt, `running`, a `Stop`,

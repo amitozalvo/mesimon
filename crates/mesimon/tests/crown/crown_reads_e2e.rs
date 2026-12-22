@@ -340,25 +340,15 @@ fn the_crown_s_slash_command_is_typed_into_a_claude_worker_s_box() {
 /// the road Codex 0.164.0 was measured to run the command from.
 #[test]
 fn the_crown_s_slash_command_is_pasted_and_entered_in_a_codex_worker_s_box() {
-    const STUB: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\n\
-                        cat | while IFS= read -r line; do \
-                        printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_with_env(
         "crown_slash_codex",
-        Some(STUB),
+        Some(RECORDING_STUB),
         &[("MESIMON_NO_TAG_SEED", "1"), ("MESIMON_PANE_QUIET_MS", "600000")],
     ) else {
         return;
     };
     init_repo(&h.repo, "a.txt", "hello\n");
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
+    h.fake_codex();
     h.restart();
     let mut c = h.client("crown_slash_codex");
     let a = c.create_ticket("coordinate");
@@ -402,13 +392,8 @@ fn the_crown_s_slash_command_is_pasted_and_entered_in_a_codex_worker_s_box() {
     // The title's turn goes in and ends: the ask waits for W's idle.
     let submits = h.dir.join(format!("{ws}.submits"));
     wait_until(Duration::from_secs(10), "W's first turn", || submits.exists());
-    let path = mesimon_daemon::agents::codex::snapshot_path(&h.paths, ws);
-    let control = std::path::PathBuf::from(format!("{}.control", path.display()));
-    mesimon_daemon::agents::codex::write_json(
-        &control,
-        &json!({"state": {"state": "idle", "stop_reason": "end_turn"}, "turn_id": "synthetic-turn-1"}),
-    )
-    .unwrap();
+    let ended = json!({"state": {"state": "idle", "stop_reason": "end_turn"}, "turn_id": "synthetic-turn-1"});
+    codex_control(&h.paths, ws, &ended);
     c.await_state(ws, "W's first turn ended", |s| matches!(s, SessionState::Idle { .. }));
     let input = h.dir.join(format!("{ws}.input"));
     let text = || String::from_utf8_lossy(&std::fs::read(&input).unwrap_or_default()).to_string();

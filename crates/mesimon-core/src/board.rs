@@ -1212,14 +1212,10 @@ impl SessionRecord {
     /// The two records are one seat of one ticket: both its primary agent's,
     /// or both the same helper on the same tier.
     pub fn shares_seat(&self, other: &SessionRecord) -> bool {
-        self.ticket == other.ticket
-            && match (&self.role, &other.role) {
-                (None, None) => true,
-                (Some(a), Some(b)) => {
-                    crate::helper::same_name(a, b) && self.tier_id() == other.tier_id()
-                }
-                _ => false,
-            }
+        match &self.role {
+            None => self.ticket == other.ticket && other.role.is_none(),
+            Some(role) => other.in_slot(self.ticket, role, self.tier_id()),
+        }
     }
 
     /// A retiring runtime still owns its ticket and conversation until cleanup

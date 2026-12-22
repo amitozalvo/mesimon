@@ -1774,7 +1774,6 @@ impl Builder<'_, '_> {
     /// so the sheet shows exactly what Approve writes.
     fn helper(&mut self, m: &Map<String, Value>, why: &str) -> Result<(), String> {
         let remove = flag(m, "remove")?;
-        let taken = |b: &Board| b.helpers.clone();
         match m.get("helper") {
             Some(Value::Object(h)) => {
                 fields(h, &["name", "text"])?;
@@ -1786,7 +1785,7 @@ impl Builder<'_, '_> {
                     name: text_of(h, "name")?.unwrap_or("").to_string(),
                     text: text_of(h, "text")?.unwrap_or("").to_string(),
                 };
-                let helper = HelperDef::checked(raw, &taken(self.w.board))?;
+                let helper = HelperDef::checked(raw, &self.w.board.helpers)?;
                 self.push(Op::NewHelper { helper, at: None }, why)
             }
             Some(Value::String(word)) => {
@@ -1817,7 +1816,7 @@ impl Builder<'_, '_> {
                         Some(_) => return Err(format!("{} is text", field.key())),
                     }
                 }
-                let next = HelperDef::checked(next, &taken(self.w.board))?;
+                let next = HelperDef::checked(next, &self.w.board.helpers)?;
                 for field in HelperField::ALL.into_iter().filter(|f| set.contains_key(f.key())) {
                     let value = field.of(&next).to_string();
                     self.push(
@@ -2443,9 +2442,10 @@ fn fits(text: &[char], width: usize) -> usize {
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
     let mut out = Vec::new();
-    let mut rest: Vec<char> = text.chars().collect();
+    let text: Vec<char> = text.chars().collect();
+    let mut rest = &text[..];
     loop {
-        let room = fits(&rest, width);
+        let room = fits(rest, width);
         if room == rest.len() {
             break;
         }
@@ -2454,11 +2454,12 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         // The spaces a row is cut at are the break, on neither side of it.
         let end = rest[..cut].iter().rposition(|c| *c != ' ').map_or(0, |i| i + 1);
         out.push(rest[..end].iter().collect());
-        rest = rest[cut..].iter().skip_while(|c| **c == ' ').copied().collect();
+        rest = &rest[cut..];
+        rest = &rest[rest.iter().take_while(|c| **c == ' ').count()..];
     }
     // What is left after a cut may be only the spaces the line ended on.
     if !rest.is_empty() || out.is_empty() {
-        out.push(rest.into_iter().collect());
+        out.push(rest.iter().collect());
     }
     out
 }
@@ -2516,14 +2517,9 @@ pub fn doc_diff(
 ) -> Vec<DiffRow> {
     match p.changes.get(i).map(|c| &c.op) {
         Some(Op::CrownDoc { scope, text }) => diff_rows(w.doc(*scope).text, text, width, context),
-        Some(op) => match prompt_change(op, w.board) {
-            Some((before, after)) => {
-                let whole = before.lines().count() + after.lines().count();
-                diff_rows(before, after, width, whole)
-            }
-            None => Vec::new(),
-        },
-        _ => Vec::new(),
+        op => op.and_then(|op| prompt_change(op, w.board)).map_or_else(Vec::new, |(old, new)| {
+            diff_rows(old, new, width, old.lines().count() + new.lines().count())
+        }),
     }
 }
 

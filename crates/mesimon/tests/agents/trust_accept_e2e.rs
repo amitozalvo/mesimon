@@ -420,15 +420,11 @@ fn one_board_press_trusts_hooks_directly_or_after_the_folder() {
 }
 
 fn codex_trust(back: Option<&str>, hooks: bool) {
-    const FAKE_RUNTIME: &str = include_str!("../common/fake_codex_runtime.py");
     let Some(h) = Harness::boot_bare("trustcodex", None, &[]) else { return };
     init_repo(&h.repo, "a.txt", "hello\n");
     // The runtime lives beside the board, named to the daemon on a restart
     // (its env is read at spawn), and opens on the trust dialog.
-    let runtime = h.dir.join("fake-codex-runtime.py");
-    std::fs::write(&runtime, FAKE_RUNTIME).unwrap();
-    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
-        .unwrap();
+    h.fake_codex();
     let review = hooks.then(|| {
         include_str!("../../../mesimon-daemon/src/fixtures/codex-trust-0.177.3/hooks-80.txt")
             .replace('\n', "\r\n")
@@ -443,9 +439,6 @@ fn codex_trust(back: Option<&str>, hooks: bool) {
         serde_json::json!({"screen": screen, "cursor": null, "hook_review": review}).to_string(),
     )
     .unwrap();
-    h.set_env("MESIMON_CODEX_RUNTIME_BIN", &runtime);
-    h.set_env("MESIMON_CODEX_BIN", h.dir.join("must-not-launch-real-codex"));
-    h.set_env("MESIMON_CODEX_HOME", h.dir.join("synthetic-codex-home"));
     h.set_env("MESIMON_PANE_QUIET_MS", "600000");
     h.set_env("MESIMON_SLEEP_MIN_AGE_MS", "0");
     h.restart();

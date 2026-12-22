@@ -2447,9 +2447,10 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // T1 ANNOTATE: notes on the caller's OWN ticket. Unlike a tag, a
         // note is what D10 enumerated a tier for, and it is the one channel
         // through which the ticket's description reaches the agent without
-        // a token entering its conversation. A `key` on a write is the crown's road (T-411, T-609): the daemon's `crown_target`
-        // refuses it for every caller not wearing the crown. A `key` on a
-        // note or attachment read is every agent's (T-1089, `read_target`).
+        // a token entering its conversation. A `key` on a write is the
+        // crown's road (T-411, T-609): the daemon's `crown_target` refuses
+        // it for every caller not wearing the crown. A `key` on a note or
+        // attachment read is every agent's (T-1089, `read_target`).
         | Command::AgentReadAttachment { .. }
         | Command::AgentReadNote { .. }
         | Command::AgentWriteNote { .. }
@@ -3060,9 +3061,8 @@ mod tests {
         for set in [ToolSet::Helper, ToolSet::Tier(AgentTools::Read), off] {
             assert_eq!(ToolSet::parse(set.word()), Some(set));
         }
-        let listed: Vec<_> =
+        let mut listed: Vec<String> =
             tools_for(ToolSet::Helper).iter().map(|t| t["name"].as_str().unwrap().into()).collect();
-        let mut listed: Vec<String> = listed;
         listed.sort();
         let mut want = HELPER_TOOLS.map(String::from).to_vec();
         want.sort();
@@ -5435,9 +5435,10 @@ mod tests {
         for c in &allowed {
             assert!(agent_allows(c), "{c:?} should be in the tier");
         }
-        // `get_ticket` with a key, guarded `write_note`, and `accept_plan` with a change (T-943),
-        // and the four that take a helper (T-2036), are commands of their own; `help` (T-1105) is none, answered by
-        // the shim from text compiled in.
+        // `get_ticket` with a key, guarded `write_note`, `accept_plan` with a
+        // change (T-943) and the four that take a helper (T-2036) are commands
+        // of their own; `help` (T-1105) is none, answered by the shim from
+        // text compiled in.
         assert_eq!(allowed.len(), tools().len() + 4 - 1);
         // The peer carrier and the links are nobody's tool (T-733).
         assert!(!agent_allows(&Command::PeerAsk {

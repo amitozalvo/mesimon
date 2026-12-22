@@ -167,12 +167,6 @@ fn a_terminal_close_leaves_the_writer_free_and_a_replacement_alive() {
         Response::Board { terminals, .. } => terminals.first().and_then(|t| t.pane_key.clone()),
         other => panic!("{other:?}"),
     };
-    let refused = |r: Response, words: &str| {
-        assert!(
-            matches!(&r, Response::Err { message } if message.contains(words)),
-            "{words}: {r:?}"
-        );
-    };
     let r = observer.request(Command::OpenTerminal { ticket: Some(ticket) });
     assert!(matches!(r, Response::Attach { .. }), "{r:?}");
     assert!(matches!(observer.request(Command::TerminalEnd), Response::Ok));
@@ -190,9 +184,9 @@ fn a_terminal_close_leaves_the_writer_free_and_a_replacement_alive() {
     wait_until(Duration::from_secs(10), "the kill's barrier", || reached.exists());
     responsive(&mut observer);
     assert!(closing.try_recv().is_err(), "the kill is still held");
-    refused(observer.request(close.clone()), "already closing");
-    refused(observer.request(Command::OpenTerminal { ticket: Some(ticket) }), "closing");
-    refused(
+    err_containing(observer.request(close.clone()), "already closing");
+    err_containing(observer.request(Command::OpenTerminal { ticket: Some(ticket) }), "closing");
+    err_containing(
         observer.request(Command::ArchiveTicket { id: ticket }),
         mesimon_core::quiet::TERMINAL_OPEN,
     );
@@ -201,7 +195,7 @@ fn a_terminal_close_leaves_the_writer_free_and_a_replacement_alive() {
     real(&["new-session", "-d", "-s", &name, "/bin/sh"]);
     std::fs::remove_file(&marker).unwrap();
     let answer = closing.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
-    refused(answer, "the terminal changed");
+    err_containing(answer, "the terminal changed");
     real(&["has-session", "-t", &format!("={name}")]);
     wait_until(Duration::from_secs(10), "the replacement's own key", || {
         key_of(&mut observer).is_some_and(|now| now != key)

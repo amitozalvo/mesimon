@@ -25,17 +25,6 @@ fn board_of(resp: Response) -> (Board, Vec<WorktreeItem>) {
     }
 }
 
-/// `x` on the ticket's terminal row, once its shell is through its startup.
-fn close_terminal(c: &mut TestClient, ticket: ulid::Ulid) {
-    let Response::Board { terminals, .. } = c.request(Command::Snapshot) else { panic!("board") };
-    let open = terminals.iter().find(|t| t.ticket == Some(ticket)).unwrap();
-    let pane_key = open.pane_key.clone().unwrap();
-    wait_until(Duration::from_secs(10), "the idle terminal to close", || {
-        let close = Command::CloseTerminal { ticket, pane_key: pane_key.clone() };
-        matches!(c.request(close), Response::Ok)
-    });
-}
-
 #[test]
 fn promotion_is_person_local_fast_forward_and_refuses_a_diverged_main() {
     use mesimon_core::command::{PendingAction, PromotionOutcome};
@@ -140,27 +129,6 @@ fn promotion_is_person_local_fast_forward_and_refuses_a_diverged_main() {
                 .count()
                 == 1
     });
-}
-
-/// Every pane on the private server: `(session name, cwd, dead)`.
-fn list_panes(sock: &std::path::Path) -> Vec<(String, String, bool)> {
-    let out = tmux(sock)
-        .args(["list-panes", "-a", "-F", "#{session_name}|#{pane_current_path}|#{pane_dead}"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut it = l.splitn(3, '|');
-            Some((it.next()?.to_string(), it.next()?.to_string(), it.next()? == "1"))
-        })
-        .collect()
-}
-
-fn git(repo: &std::path::Path, args: &[&str]) -> String {
-    let out = Proc::new("git").arg("-C").arg(repo).args(args).output().unwrap();
-    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 fn wait_wt_status(
@@ -410,7 +378,7 @@ fn m4_worktree_lifecycle() {
         c.request(Command::DeleteTicket { id: t1, discard_worktree: false }),
         mesimon_core::quiet::TERMINAL_OPEN,
     );
-    close_terminal(&mut c, t1);
+    c.close_terminal(t1);
     assert!(matches!(
         c.request(Command::DeleteTicket { id: t1, discard_worktree: false }),
         Response::Ok
@@ -498,7 +466,7 @@ fn m4_worktree_lifecycle() {
         c.request(Command::DeleteTicket { id: t2, discard_worktree: true }),
         mesimon_core::quiet::TERMINAL_OPEN,
     );
-    close_terminal(&mut c, t2);
+    c.close_terminal(t2);
     assert!(matches!(
         c.request(Command::DeleteTicket { id: t2, discard_worktree: true }),
         Response::Ok

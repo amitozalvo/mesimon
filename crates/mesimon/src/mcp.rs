@@ -847,7 +847,7 @@ mod tests {
         let ask = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
         let set = ToolSet::parse("helper").unwrap();
         let r = handle_line(&ask, &PathBuf::from("/x"), uuid::Uuid::nil(), set).unwrap();
-        let names: Vec<_> = r["result"]["tools"]
+        let mut listed: Vec<_> = r["result"]["tools"]
             .as_array()
             .unwrap()
             .iter()
@@ -855,7 +855,6 @@ mod tests {
             .collect();
         let mut want = mcp::HELPER_TOOLS.to_vec();
         want.sort_unstable();
-        let mut listed = names.clone();
         listed.sort_unstable();
         assert_eq!(listed, want);
     }

@@ -112,15 +112,7 @@ fn duplicate_copies_content_below_source_without_starting_an_agent() {
         Response::Ok
     ));
     assert!(matches!(c.request(Command::SetManualMerge { id: source, on: true }), Response::Ok));
-    let session = match c.request(Command::SpawnSession {
-        ticket: source,
-        kind: SessionKind::Claude,
-        submit_prompt: false,
-        plan: false,
-    }) {
-        Response::Spawned { id, .. } => id,
-        other => panic!("{other:?}"),
-    };
+    let session = c.spawn_claude(source);
     // A live agent cannot reach the human duplication command.
     assert!(matches!(
         c.send(Principal::Agent { session }, Command::DuplicateTicket { id: source }),

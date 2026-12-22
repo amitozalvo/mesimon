@@ -18,13 +18,12 @@
 //! Exit codes (16 §8.2): 0 clean or warnings only, 1 any FAIL, 2 doctor itself
 //! failed.
 
-#[cfg(test)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
 use anyhow::Result;
 use mesimon_core::board::AgentProvider;
+use mesimon_core::text::plural;
 use mesimon_core::usage::{Problem, Usage};
 
 #[derive(PartialEq, Clone, Copy)]
@@ -119,8 +118,7 @@ fn render(sections: &[Section], verbose: bool) -> String {
     }
     let fails: usize = sections.iter().map(|s| count(s, Level::Fail)).sum();
     let warns: usize = sections.iter().map(|s| count(s, Level::Warn)).sum();
-    let plural = |n| if n == 1 { "" } else { "s" };
-    out.push_str(&format!("{fails} failure{}, {warns} warning{}", plural(fails), plural(warns)));
+    out.push_str(&format!("{}, {}", plural(fails, "failure"), plural(warns, "warning")));
     if fails + warns == 0 {
         out.push_str(".\n");
     } else {
@@ -245,9 +243,6 @@ fn environment(repo: &std::path::Path, verbose: bool) -> Section {
     // What `^k` opens a link with (T-256): the platform's opener, or
     // MESIMON_OPEN's; none is a note, since a link can still be copied.
     records.push(rec(Level::Note, "opener", mesimon_tui::opener_status()));
-    // Whether a ticket may grow its own shell session (T-300). Off by
-    // default, so the two keys that start one are inert — a line here is
-    // where a finger that remembers `s` finds out why.
     // How a snoozed ticket returns (T-74) — the third preference in the file.
     records.push(rec(Level::Note, "snooze", mesimon_tui::snooze_status()));
     // The rung the board's reply row was left on (T-365): `p`/`P` set it and
@@ -1782,6 +1777,8 @@ pub fn run(args: &[String]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     /// The private server line (T-690): the three states, and a kill line
     /// every piece of which sits inside doctor's measure, so `wrap` passes
     /// it through and it pastes as one command.

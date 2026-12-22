@@ -303,12 +303,7 @@ fn archive_reclaims_a_worktree_once_its_terminal_is_closed() {
     let terminal = format!("msmn-term-{id}");
     err_containing(c.request(Command::ArchiveTicket { id }), mesimon_core::quiet::TERMINAL_OPEN);
     assert!(path.exists(), "refused before anything is torn down");
-    let Response::Board { terminals, .. } = c.request(Command::Snapshot) else { panic!("board") };
-    let pane_key = terminals[0].pane_key.clone().unwrap();
-    wait_until(Duration::from_secs(10), "the idle terminal to close", || {
-        let close = Command::CloseTerminal { ticket: id, pane_key: pane_key.clone() };
-        matches!(c.request(close), Response::Ok)
-    });
+    c.close_terminal(id);
     assert!(matches!(c.request(Command::ArchiveTicket { id }), Response::Ok));
     wait_until(Duration::from_secs(20), "archive reclaims the worktree", || {
         !path.exists()

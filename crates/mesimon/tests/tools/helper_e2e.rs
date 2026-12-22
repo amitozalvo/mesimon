@@ -31,13 +31,12 @@ fn define_helper(h: &Harness) {
     assert_eq!(h.client("defined").board().helpers, [review()]);
 }
 
+fn start_review(ticket: ulid::Ulid, text: &str) -> Command {
+    Command::StartHelper { ticket, helper: "Review".into(), tier: None, text: text.into() }
+}
+
 fn start(c: &mut TestClient, ticket: ulid::Ulid, text: &str) -> uuid::Uuid {
-    let answer = c.request(Command::StartHelper {
-        ticket,
-        helper: "Review".into(),
-        tier: None,
-        text: text.into(),
-    });
+    let answer = c.request(start_review(ticket, text));
     assert!(!matches!(answer, Response::Err { .. }), "{answer:?}");
     wait_until(Duration::from_secs(20), "the helper's pane", || {
         c.sessions_of(ticket).iter().any(|s| s.role.is_some() && s.state.has_pane())
@@ -46,6 +45,11 @@ fn start(c: &mut TestClient, ticket: ulid::Ulid, text: &str) -> uuid::Uuid {
     helpers.retain(|s| s.role.is_some());
     assert_eq!(helpers.len(), 1, "one Review on one tier");
     helpers[0].id
+}
+
+fn session_start(h: &Harness, helper: uuid::Uuid, source: &str) {
+    let body = json!({ "source": source }).to_string();
+    hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", &body);
 }
 
 fn hears(h: &Harness, words: &str) {
@@ -84,8 +88,7 @@ fn a_prompt_that_quotes_a_conflict_is_delivered_after_a_restart() {
     assert_eq!(set_aside(&h), [""; 0]);
     let ticket = c.create_ticket("a merge to look at");
     let helper = start(&mut c, ticket, "mesimon-words-2");
-    let source = "{\"source\":\"startup\"}";
-    hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", source);
+    session_start(&h, helper, "startup");
     hears(&h, "mesimon-words-2");
     let got = h.got();
     let lines: Vec<_> = got.lines().map(str::trim).collect();
@@ -117,13 +120,8 @@ fn a_conflict_left_inside_a_prompt_starts_nobody() {
         assert_eq!(set_aside(&h).len(), n + 1, "{width} signs");
         assert_eq!(c.board().helpers, []);
         let ticket = c.create_ticket("nobody to start");
-        let start = Command::StartHelper {
-            ticket,
-            helper: "Review".into(),
-            tier: None,
-            text: String::new(),
-        };
-        let Response::Err { message } = c.request(start) else { panic!("it started") };
+        let answer = c.request(start_review(ticket, ""));
+        let Response::Err { message } = answer else { panic!("it started") };
         assert_eq!(message, "no helper Review on this board");
     }
 }
@@ -136,12 +134,7 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
     let ticket = c.create_ticket("two agents");
     let primary = c.spawn_claude(ticket);
     let helper = start(&mut c, ticket, "mesimon-words-2");
-    hook_send(
-        &h.paths.hook_sock(),
-        &helper.to_string(),
-        "SessionStart",
-        "{\"source\":\"startup\"}",
-    );
+    session_start(&h, helper, "startup");
     hears(&h, "mesimon-look-1");
     hears(&h, "mesimon-words-2");
     let got = h.got();
@@ -170,16 +163,11 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
     // Its definition deleted (T-2039), it is still told; no ticket starts one.
     assert!(matches!(c.request(Command::DeleteHelper { helper: review() }), Response::Ok));
     let other = c.create_ticket("no helper here");
-    let new = Command::StartHelper {
-        ticket: other,
-        helper: "Review".into(),
-        tier: None,
-        text: String::new(),
-    };
-    let Response::Err { message } = c.request(new) else { panic!("a deleted helper started") };
+    let answer = c.request(start_review(other, ""));
+    let Response::Err { message } = answer else { panic!("a deleted helper started") };
     assert_eq!(message, "no helper Review on this board");
     assert_eq!(start(&mut c, ticket, "mesimon-more-4"), helper);
-    hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", "{\"source\":\"resume\"}");
+    session_start(&h, helper, "resume");
     hears(&h, "mesimon-more-4");
     assert!(c.record(primary).state.has_pane(), "the primary was left as it was");
 
@@ -273,24 +261,17 @@ fn provider_bed(name: &str, provider: AgentProvider) -> Option<Harness> {
     let quiet = [("MESIMON_PANE_QUIET_MS", "600000")];
     let h = Harness::boot_staged(name, None, &quiet, |owner, repo| {
         init_repo(repo, "README.md", "helper fixture.\n");
-        let stand_in = |file: &str, body: &str| {
-            let path = owner.dir.join(file);
-            std::fs::write(&path, body).unwrap();
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-            std::fs::set_permissions(&path, mode).unwrap();
-            path
-        };
-        let agy = stand_in("fake_agy.py", include_str!("../common/fake_agy.py"));
+        let agy = owner.dir.join("fake_agy.py");
+        std::fs::write(&agy, include_str!("../common/fake_agy.py")).unwrap();
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&agy, mode).unwrap();
         let home = owner.dir.join("agy-home");
         std::fs::create_dir_all(&home).unwrap();
         let list = json!({ "trustedWorkspaces": [repo.display().to_string()] });
         std::fs::write(home.join("settings.json"), list.to_string()).unwrap();
         owner.set_env("MESIMON_AGY_BIN", agy);
         owner.set_env("MESIMON_AGY_HOME", home);
-        let codex = stand_in("fake_codex.py", include_str!("../common/fake_codex_runtime.py"));
-        owner.set_env("MESIMON_CODEX_RUNTIME_BIN", codex);
-        owner.set_env("MESIMON_CODEX_BIN", owner.dir.join("must-not-launch-real-codex"));
-        owner.set_env("MESIMON_CODEX_HOME", owner.dir.join("synthetic-codex-home"));
+        owner.fake_codex();
     })?;
     define_helper(&h);
     let mut c = h.client("provider");
@@ -384,11 +365,7 @@ fn the_crown_runs_a_helper_beside_a_primary() {
     });
     let helper = helper_of(&mut c).unwrap().id;
     assert_eq!(c.record(helper).started_by, Some(crown));
-    let boot = |source: &str| {
-        let body = format!("{{\"source\":\"{source}\"}}");
-        hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", &body);
-    };
-    boot("startup");
+    session_start(&h, helper, "startup");
     hears(&h, "mesimon-look-1");
     hears(&h, "mesimon-words-2");
 
@@ -446,7 +423,7 @@ fn the_crown_runs_a_helper_beside_a_primary() {
     assert_eq!(woken["helper"].as_str(), Some(name.as_str()), "{woken}");
     h.end_turn(&mut c, sa);
     wait_until(Duration::from_secs(20), "its pane again", || c.record(helper).state.has_pane());
-    boot("resume");
+    session_start(&h, helper, "resume");
     hears(&h, "mesimon-again-5");
     assert_eq!(c.sessions_of(ticket).iter().filter(|s| s.role.is_some()).count(), 1);
 }

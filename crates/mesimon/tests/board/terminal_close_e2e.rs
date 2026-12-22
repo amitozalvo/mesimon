@@ -16,7 +16,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use mesimon_core::board::SessionKind;
-use mesimon_core::command::{Command, Response, TerminalItem};
+use mesimon_core::command::{Command, Response};
 use mesimon_core::quiet::TERMINAL_OPEN;
 use mesimon_core::Principal;
 
@@ -42,17 +42,6 @@ fn live(sock: &Path) -> Vec<String> {
         .collect()
 }
 
-fn terminals(c: &mut TestClient) -> Vec<TerminalItem> {
-    match c.request(Command::Snapshot) {
-        Response::Board { terminals, .. } => terminals,
-        other => panic!("expected a board, got {other:?}"),
-    }
-}
-
-fn terminal(c: &mut TestClient, ticket: ulid::Ulid) -> Option<TerminalItem> {
-    terminals(c).into_iter().find(|t| t.ticket == Some(ticket))
-}
-
 fn send_keys(sock: &Path, target: &str, keys: &[&str]) {
     wait_until(Duration::from_secs(10), "the pane to take keys", || {
         tmux(sock)
@@ -69,17 +58,6 @@ fn open(c: &mut TestClient, ticket: Option<ulid::Ulid>) {
     let r = c.request(Command::OpenTerminal { ticket });
     assert!(matches!(r, Response::Attach { .. }), "{r:?}");
     assert!(matches!(c.request(Command::TerminalEnd), Response::Ok));
-}
-
-/// `x` on the row the board drew, once the shell is through its startup.
-fn close(c: &mut TestClient, ticket: ulid::Ulid) {
-    let key = terminal(c, ticket).unwrap().pane_key.unwrap();
-    wait_until_says(
-        Duration::from_secs(10),
-        "the terminal to close",
-        || c.request(Command::CloseTerminal { ticket, pane_key: key.clone() }),
-        |r| matches!(r, Response::Ok),
-    );
 }
 
 fn snooze(id: ulid::Ulid) -> Command {
@@ -110,7 +88,7 @@ fn the_tickets_terminal_is_listed_previewed_entered_and_closed() {
         other => panic!("expected the terminal's attach argv, got {other:?}"),
     }
     // Listed the moment it opens, by the pane it is; no record.
-    let item = terminal(&mut c, t).expect("listed");
+    let item = c.terminal(t).expect("listed");
     let key = item.pane_key.clone().expect("its opening read the pane");
     let exact = tmux(&sock)
         .args(["display-message", "-p", "-t", &format!("={term}:0.0"), "#{pid}:#{pane_id}"])
@@ -127,7 +105,7 @@ fn the_tickets_terminal_is_listed_previewed_entered_and_closed() {
 
     send_keys(&sock, &term, &["echo probe-$((3+4)); sleep 30", "Enter"]);
     wait_until(Duration::from_secs(10), "the foreground to be read", || {
-        terminal(&mut c, t).is_some_and(|i| i.foreground.as_deref() == Some("sleep"))
+        c.terminal(t).is_some_and(|i| i.foreground.as_deref() == Some("sleep"))
     });
     let lines = match c.request(Command::TerminalTail { ticket: Some(t), lines: 20 }) {
         Response::PaneTail { lines, .. } => lines,
@@ -139,7 +117,7 @@ fn the_tickets_terminal_is_listed_previewed_entered_and_closed() {
     err_containing(c.request(close_cmd(&key)), "still running a job (sleep)");
     send_keys(&sock, &term, &["C-z"]);
     wait_until(Duration::from_secs(10), "the job to stop", || {
-        terminal(&mut c, t).is_some_and(|i| i.foreground.is_none())
+        c.terminal(t).is_some_and(|i| i.foreground.is_none())
     });
     err_containing(c.request(close_cmd(&key)), "still running a job");
     assert!(live(&sock).contains(&term));
@@ -155,7 +133,7 @@ fn the_tickets_terminal_is_listed_previewed_entered_and_closed() {
         };
         let text = drive(transport, h.repo.clone(), t, None).unwrap();
         assert!(text.contains("probe-7"), "{text}");
-        assert_eq!(terminal(&mut c, t).unwrap().pane_key.as_deref(), Some(&*key));
+        assert_eq!(c.terminal(t).unwrap().pane_key.as_deref(), Some(&*key));
         assert!(!c.board().sessions.iter().any(|s| s.kind == SessionKind::Bash));
     }
 
@@ -169,17 +147,17 @@ fn the_tickets_terminal_is_listed_previewed_entered_and_closed() {
     .unwrap();
     assert_eq!(argv.last(), Some(&term));
     assert!(matches!(c.request(Command::TerminalEnd), Response::Ok));
-    assert_eq!(terminal(&mut c, t).unwrap().pane_key.as_deref(), Some(&*key));
+    assert_eq!(c.terminal(t).unwrap().pane_key.as_deref(), Some(&*key));
 
     // The job ended, `x` closes it: off the rail with the answer, and the
     // polls that follow never bring it back.
     send_keys(&sock, &term, &["kill %1; fg", "Enter"]);
     err_containing(c.request(close_cmd("1:%999")), "changed");
-    close(&mut c, t);
-    assert!(terminal(&mut c, t).is_none());
+    c.close_terminal(t);
+    assert!(c.terminal(t).is_none());
     assert!(!live(&sock).contains(&term));
     std::thread::sleep(Duration::from_secs(3));
-    assert!(terminal(&mut c, t).is_none());
+    assert!(c.terminal(t).is_none());
 
     // The next `!` is another shell, and a row drawn before it cannot end it.
     open(&mut c, Some(t));
@@ -187,7 +165,7 @@ fn the_tickets_terminal_is_listed_previewed_entered_and_closed() {
     // One the person left with `exit` is closed already.
     send_keys(&sock, &term, &["exit", "Enter"]);
     wait_until(Duration::from_secs(10), "the exited shell to leave the rail", || {
-        terminal(&mut c, t).is_none()
+        c.terminal(t).is_none()
     });
     assert!(matches!(c.request(close_cmd(&key)), Response::Ok));
     assert_eq!(c.board().sessions.len(), 1, "the agent's alone");
@@ -255,7 +233,7 @@ fn an_open_terminal_keeps_a_shared_checkout_ticket_on_the_board() {
     assert!(live(&sock).contains(&format!("msmn-term-{held}")));
 
     // Closed, each road takes it, and leaves no shell behind.
-    close(&mut c, held);
+    c.close_terminal(held);
     assert!(matches!(c.request(snooze(held)), Response::Ok));
     assert!(matches!(c.request(Command::UnarchiveTicket { id: held }), Response::Ok));
     assert!(matches!(c.request(Command::ArchiveTicket { id: held }), Response::Ok));
@@ -291,7 +269,7 @@ fn a_failing_tmux_neither_closes_nor_forgets_the_terminal() {
     let mut c = h.client("term-blind");
     let ticket = c.create_ticket("held");
     open(&mut c, Some(ticket));
-    let key = terminal(&mut c, ticket).unwrap().pane_key.unwrap();
+    let key = c.terminal(ticket).unwrap().pane_key.unwrap();
     std::fs::write(&blind, "").unwrap();
     err_containing(
         c.request(Command::CloseTerminal { ticket, pane_key: key.clone() }),
@@ -304,7 +282,7 @@ fn a_failing_tmux_neither_closes_nor_forgets_the_terminal() {
     };
     let before = listings();
     wait_until(Duration::from_secs(15), "the sampler to fail twice", || listings() >= before + 2);
-    assert_eq!(terminal(&mut c, ticket).unwrap().pane_key.as_deref(), Some(&*key));
+    assert_eq!(c.terminal(ticket).unwrap().pane_key.as_deref(), Some(&*key));
     refused(c.request(Command::ArchiveTicket { id: ticket }), TERMINAL_OPEN);
     refused(c.request(snooze(ticket)), TERMINAL_OPEN);
     refused(
@@ -313,7 +291,7 @@ fn a_failing_tmux_neither_closes_nor_forgets_the_terminal() {
     );
     std::fs::remove_file(&blind).unwrap();
     assert_eq!(live(&sock), [format!("msmn-term-{ticket}")]);
-    close(&mut c, ticket);
+    c.close_terminal(ticket);
     assert!(live(&sock).is_empty());
 }
 
@@ -336,7 +314,7 @@ fn an_open_terminal_keeps_a_worktree_ticket_on_the_board() {
         refused(c.request(command), TERMINAL_OPEN);
     }
     assert!(path.exists() && branch_exists(&h.repo, &branch));
-    close(&mut c, id);
+    c.close_terminal(id);
     assert!(matches!(
         c.request(Command::DeleteTicket { id, discard_worktree: true }),
         Response::Ok

@@ -27,17 +27,16 @@ pub struct Desk {
 pub fn read(board: &Board, ticket: Ulid, h: &OpenHand, desk: &Desk) -> Hand {
     let kind = Kind::of(h);
     let author: Option<Uuid> = h.by.strip_prefix("agent:").and_then(|id| id.parse().ok());
-    let here = author.and_then(|session| {
-        let rec = board.session(session)?;
-        Some(Recipient { session, conversation: rec.kind.conversation_key(rec)? })
-    });
+    let rec = author.and_then(|id| board.session(id));
+    let here = rec
+        .and_then(|s| Some(Recipient { session: s.id, conversation: s.kind.conversation_key(s)? }));
     // The asker itself, a helper as well as the primary (T-2032).
-    let seated = author.and_then(|id| board.session(id)).filter(|s| {
+    let seated = rec.filter(|s| {
         s.ticket == ticket && s.holds_agent_seat() && s.state.is_live() && !s.observe_only()
     });
     let seat = match (&here, seated) {
         (None, _) => {
-            let unknown = author.is_some_and(|id| board.session(id).is_none());
+            let unknown = author.is_some() && rec.is_none();
             if unknown && !h.conversation.is_empty() && desk.sibling {
                 Seat::Sibling
             } else {

@@ -66,6 +66,13 @@ pub fn scrub_text(raw: &str) -> String {
 /// lines, and the separate Enter submits them as one turn. Still only ever
 /// REMOVES — `'\n'` is `"\r\n"`'s own second byte.
 pub fn scrub_lines(raw: &str) -> String {
+    // Printable ASCII and its line breaks lose nothing, and the ticket page
+    // checks each helper's whole prompt several times a frame. Folded over
+    // bytes, with no early exit, the compiler vectorizes it (T-2044).
+    let odd = |b: u8| b != b'\n' && !(b' '..=b'~').contains(&b);
+    if raw.bytes().fold(0, |any, b| any | u8::from(odd(b))) == 0 {
+        return raw.to_string();
+    }
     raw.replace("\r\n", "\n")
         .chars()
         .filter(|&c| c == '\n' || (!c.is_control() && !is_format_hazard(c)))
@@ -174,6 +181,8 @@ mod tests {
         let dirty = "one\r\ntwo\rthree\n\nfour\u{1b}[31m\t\u{202e}";
         let out = scrub_lines(dirty);
         assert_eq!(out, "one\ntwothree\n\nfour[31m");
+        assert_eq!(scrub_lines("plain ~\n\nlines"), "plain ~\n\nlines");
+        assert_eq!(scrub_lines("plain\u{7f}"), "plain");
         let mut it = dirty.chars();
         assert!(out.chars().all(|c| it.any(|d| d == c)), "not a subsequence");
     }

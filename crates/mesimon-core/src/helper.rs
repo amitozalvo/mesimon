@@ -59,9 +59,7 @@ impl HelperDef {
         }
         Ok(name)
     }
-}
 
-impl HelperDef {
     /// A helper's first prompt (T-2033): its text, then the words of whoever
     /// started it, a blank line between.
     pub fn first_prompt(&self, words: &str) -> String {

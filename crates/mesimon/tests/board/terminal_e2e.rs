@@ -18,21 +18,6 @@ use mesimon_core::command::{Command, Response};
 
 const TERM: &str = "msmn-term";
 
-/// Every pane on the private server: `(session name, cwd, dead)`.
-fn list_panes(sock: &Path) -> Vec<(String, String, bool)> {
-    let out = tmux(sock)
-        .args(["list-panes", "-a", "-F", "#{session_name}|#{pane_current_path}|#{pane_dead}"])
-        .output()
-        .unwrap();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut it = l.splitn(3, '|');
-            Some((it.next()?.to_string(), it.next()?.to_string(), it.next()? == "1"))
-        })
-        .collect()
-}
-
 fn terminals(sock: &Path) -> Vec<(String, String, bool)> {
     list_panes(sock).into_iter().filter(|(name, _, _)| name == TERM).collect()
 }

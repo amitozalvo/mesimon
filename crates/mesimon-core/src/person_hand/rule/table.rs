@@ -576,8 +576,6 @@ mod tests {
         }
     }
 
-    /// For a change to a file's format alone: fold it again, the same cells
-    /// and outcomes, with no probe run.
     /// Names an intended change to a table, cell by cell: `HAND_RULE_WAS` and
     /// `HAND_RULE_IS` are two files of the space `HAND_RULE_SPACE` (`asks` or
     /// `proposals`). Run with `--ignored --nocapture`.
@@ -633,6 +631,8 @@ mod tests {
         }
     }
 
+    /// For a change to a file's format alone: fold it again, the same cells
+    /// and outcomes, with no probe run.
     #[test]
     #[ignore]
     fn refold_the_files() {
