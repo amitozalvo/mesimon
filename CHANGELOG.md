@@ -10,6 +10,86 @@ A heading whose version ends `unstable.N` is an unstable build's. A stable
 release's notes cover every unstable build before it, and a stable build's
 `Release notes` list stable releases alone.
 
+## v0.1.0-beta.30.unstable.1 — 2026-12-22
+
+### Upgrade
+
+- **Existing boards open in this release.** Mesimon preserves older
+  files and uses the new formats only where needed. Earlier builds
+  leave files with newer schemas untouched.
+- **Helpers use new state-file formats.** Definitions use `columns.toml`
+  schema 13, notes and raised hands use `ticket.toml` schema 10 and
+  queued requests use `queue.json` schema 9. The files `sessions.json`,
+  `crown.json` and `team.json` use schema 5 when they need to track
+  helpers or their raised hands.
+
+### Added
+
+- **Run helpers alongside a ticket’s agent.** Give each helper a name
+  and a prompt in **Settings › Agents › Helpers**. On the ticket page,
+  select its `+` row, choose a tier with `Ctrl+R` and press `Enter` to
+  start or `Shift+Enter` to add instructions. No helpers come preconfigured.
+- **Each helper has its own conversation, notes and questions.** Helpers
+  work in the ticket’s folder with their provider’s file permissions.
+  They can edit only their own notes and can’t move the ticket. Their
+  checklists and pull requests stay off the card. The card names busy
+  helpers and those needing attention. Answer questions in your phone’s
+  Inbox or message the helper from the computer.
+- **The crown can propose helpers, start them and ask them for work.**
+  You approve changes to helper definitions. If you started a helper,
+  the crown’s messages to it wait for you to send them.
+- **A Summary checklist can track other tickets.** Put another ticket’s
+  key by itself after a checkbox. The board and phone show its title and
+  tick the box while the ticket is archived or in a column with
+  **Needs merged branch**. If no column requires a merge, the last column
+  counts. The box reopens with the ticket. Add words after the key to
+  keep the box manual. Press `Ctrl+J` and then `Enter` on a linked row
+  to open the ticket.
+- **Press `Tab` on a ticket page to read the conversation full screen.**
+  Use `h` and `l` or the left and right arrows to jump between your
+  messages. The up and down arrows move between waiting hands. To see
+  one hand full screen, open it with `Enter` first, then press `Tab`.
+- **Choose what to copy when duplicating a ticket.** Press `y` on a card
+  or table row, edit the title and press `Enter`. **Notes** copies the
+  description, notes and saved attachments by default. Check **Worktree** to
+  keep local commits on independent branches. Uncommitted changes and
+  the agent stay on the original.
+
+### Changed
+
+- **A crashed agent stays available to resume.** Press `Enter` on its
+  row to resume, or duplicate the ticket to start fresh. You can no
+  longer dismiss the agent from the ticket page.
+- **On the board, `x` puts the ticket’s agent and helpers to sleep.**
+  Waking the ticket wakes its own agent alone. Put helpers to sleep
+  before archiving or snoozing the ticket.
+- **The ticket’s `!` terminal stays private.** Press `x` on its row to
+  close it once its jobs finish. Close it before archiving, snoozing or
+  deleting the ticket. Press `Shift+Enter` to put its output in a draft
+  for the agent. Shell sharing with the crown and the
+  `MESIMON_TICKET_SHELLS` setting are gone.
+- **Delete, archive or snooze a ticket from the board.** On the ticket
+  page, select a note and press `d` to see its name. Press `d` again to
+  delete that note. Any other key cancels.
+- **The crowned ticket stays in the column you choose.** Automatic
+  moves resume when you remove the crown.
+- **The ticket page shows one cost figure for the selected period.**
+  The board title drops the period label unless it needs to flag a
+  temporary switch to all-time costs.
+- **Long lists of tiers and boards now scroll** to keep the selected
+  entry and its details in view.
+
+### Fixed
+
+- **The crown learns which workers exited between turns.** After a
+  restart it gets one report, including who had background tasks running.
+- **Opening a terminal on the board leaves ticket terminals running.**
+- **Changing your selection cancels a pending confirmation.** A second
+  keypress can no longer confirm an action on a different item.
+- **Prompts can quote Git conflict markers.** Mesimon preserves quoted
+  examples when saving a prompt and detects unresolved conflicts inside
+  prompts in `columns.toml`.
+
 ## v0.1.0-beta.30 — 2026-12-21
 
 ### Added
