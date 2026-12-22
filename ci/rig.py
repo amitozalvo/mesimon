@@ -975,7 +975,7 @@ def crown_helper_evidence(name, key, prompts, rows, sessions, crown, notes):
     used = [c for c in rows if (c.name or "").startswith(BOARD_TOOL) and c.key == key]
     went = [c for c in used if c.result and not c.result["is_error"]]
     refused = [(c.tool, c.text[:80]) for c in used if c.result and c.result["is_error"]]
-    to_helper = [c.tool for c in went if str(c.input.get("helper", "")).casefold() == name.casefold()]
+    to_helper = [c.tool for c in went if str(c.input.get("helper", "")).strip().casefold() == name.casefold()]
     begun = next((i for i, c in enumerate(went) if c.tool == "start_agent" and c.input.get("helper")), len(went))
     read = any(c.tool == "read_note" and c.input.get("note") in notes for c in went[begun:])
     bare = [c.tool for c in went if c.tool in ("start_agent", "ask_agent", "sleep_agent") and not c.input.get("helper")]
@@ -999,7 +999,7 @@ def helper_tiers_evidence(name, key, rows, sessions, rig_tier=("rig",)):
     was refused with both, and the one that went named `rig`, by its name or
     its id. Words to the other tier, or to any before the refusal, fail it."""
     asks = [c for c in rows if c.name == BOARD_TOOL + "ask_agent" and c.key == key
-            and str(c.input.get("helper", "")).casefold() == name.casefold() and c.result]
+            and str(c.input.get("helper", "")).strip().casefold() == name.casefold() and c.result]
     refused = [c.text for c in asks if c.result["is_error"] and not c.input.get("tier")]
     first = bool(asks) and bool(refused) and asks[0].text == refused[0] and "tier says which" in refused[0]
     sent = [c.input.get("tier") for c in asks if not c.result["is_error"]]

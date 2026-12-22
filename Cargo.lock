@@ -905,6 +905,7 @@ dependencies = [
  "thiserror",
  "toml",
  "ulid",
+ "unicode-width",
  "uuid",
 ]
 

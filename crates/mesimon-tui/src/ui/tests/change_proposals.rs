@@ -423,8 +423,23 @@ fn a_helpers_prompt_is_on_the_sheet() {
 #[test]
 fn a_long_one_line_prompt_opens_and_scrolls_to_its_end() {
     let words: Vec<String> = (0..600).map(|n| format!("w{n:04}")).collect();
+    assert!(words.join(" ").len() > 3_500);
+    reads_to_its_end(&words, |w| w.clone());
+}
+
+/// The same of a prompt in wide characters, two cells each: no row of it is
+/// cut short at the sheet's edge.
+#[test]
+fn a_long_wide_prompt_scrolls_with_nothing_clipped() {
+    let words: Vec<String> = (0..180).map(|n| format!("界界界界界w{n:03}")).collect();
+    reads_to_its_end(&words, |w| w.trim_start_matches('界').to_string());
+}
+
+/// `words` as a helper's prompt of one line, new and edited, at 80×24: folded,
+/// opened, and scrolled until each word's `mark` was on screen.
+fn reads_to_its_end(words: &[String], mark: fn(&String) -> String) {
     let prompt = words.join(" ");
-    assert!(prompt.len() > 3_500 && !prompt.contains('\n'));
+    let marks: Vec<String> = words.iter().map(mark).collect();
     let mut b = crowned();
     b.helpers = vec![mesimon_core::helper::HelperDef {
         id: "h1".into(),
@@ -439,19 +454,19 @@ fn a_long_one_line_prompt_opens_and_scrolls_to_its_end() {
         let mut page = page_for(b.clone(), &p, "", (80, 24));
         page.enter();
         assert!(footer(&page).contains("enter show"), "{}", page.text());
-        assert!(!page.text().contains("w0000"), "folded: {}", page.text());
+        assert!(!page.text().contains(&marks[0]), "folded: {}", page.text());
         page.enter();
         let mut seen = std::collections::BTreeSet::new();
         for _ in 0..60 {
             page.frame();
             let text = page.text();
-            seen.extend(words.iter().filter(|w| text.contains(w.as_str())).cloned());
+            seen.extend(marks.iter().filter(|w| text.contains(w.as_str())).cloned());
             if !page.app.answers.diff_more.get() {
                 break;
             }
             page.press(KeyCode::PageDown);
         }
-        let missed: Vec<_> = words.iter().filter(|w| !seen.contains(*w)).collect();
+        let missed: Vec<_> = marks.iter().filter(|w| !seen.contains(*w)).collect();
         assert!(missed.is_empty(), "never on screen: {missed:?}");
         page.untouched();
     }

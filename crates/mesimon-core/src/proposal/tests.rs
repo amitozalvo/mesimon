@@ -1804,6 +1804,15 @@ fn a_default_naming_a_new_tier_keeps_its_key_across_a_renewal() {
     assert_eq!(coder.key(7), "", "no such change");
 }
 
+/// A row is as wide as it is drawn: a wide character takes two cells and a
+/// combining mark none, which stays on its letter's row.
+#[test]
+fn a_row_is_cut_by_its_cells() {
+    assert_eq!(wrap("界界界 界界界 界界", 8), ["界界界", "界界界", "界界"]);
+    assert_eq!(wrap(&"界".repeat(9), 9), ["界界界界", "界界界界", "界"]);
+    assert_eq!(wrap(&"e\u{301}".repeat(9), 8), ["e\u{301}".repeat(8), "e\u{301}".into()]);
+}
+
 #[test]
 fn a_line_that_ends_in_spaces_wraps_to_no_blank_row() {
     let padded = format!("{}{}", "word ".repeat(8), " ".repeat(30));

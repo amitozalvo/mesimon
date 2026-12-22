@@ -2731,7 +2731,12 @@ impl Daemon {
                 self.persist_sessions();
             }
         }
-        let Some(content) = content else { return };
+        let Some(content) = content else {
+            if interaction && !repeat {
+                self.retire_replaced_dialog(id);
+            }
+            return;
+        };
         // PermissionRequest may repeat the same PreToolUse payload. Keep its
         // identity stable while a browser is selecting that exact dialog.
         if repeat {
@@ -3227,6 +3232,27 @@ impl Daemon {
         if let Some(dialog) = self.control.dialogs.remove(&id) {
             self.control.dialog_edges.insert(id, (dialog.request, DialogEdge::Closed));
             self.control_changed();
+        }
+    }
+
+    /// The dialog drawn for `id` gave way to one the board cannot draw
+    /// (T-2036): its card, its handle and every answer on its way to it go
+    /// now. The provider's id may be the same one, so no edge is written
+    /// under it: it would read as the end of the next dialog of that id. An
+    /// answer whose keys are in goes too, or that dialog's own answer would
+    /// confirm it.
+    fn retire_replaced_dialog(&mut self, id: uuid::Uuid) {
+        if self.control.dialogs.remove(&id).is_none() {
+            return;
+        }
+        // The transcript may still hold the old call: not drawn again.
+        let spell = self.board.session(id).and_then(|s| s.state_changed_at).unwrap_or_default();
+        self.control.dialogs_read.insert(id, (spell, u64::MAX));
+        self.control_changed();
+        self.park_crown_plan(id);
+        let bound = self.control.dialog_deliveries.get(&id).is_some_and(|p| p.handle.is_some());
+        if let Some(pending) = bound.then(|| self.control.dialog_deliveries.remove(&id)).flatten() {
+            self.control_settle_dialog(id, pending, "unknown", Some("state_changed".into()), "");
         }
     }
 

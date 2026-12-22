@@ -504,6 +504,75 @@ fn a_walking_answer_ends_when_another_dialog_takes_its_id() {
     }
 }
 
+/// The hook a Claude helper's plan comes by, under the one id `9`.
+fn plan_hook(c: &mut Crowned, input: serde_json::Value) {
+    c.b.d.on_hook(HookFrame {
+        session: REVIEW.to_string(),
+        event: "PreToolUse".into(),
+        reason: None,
+        pane: None,
+        road: mesimon_core::road::Road::Hooks,
+        payload: serde_json::json!({
+            "tool_name": "ExitPlanMode", "tool_use_id": "9", "tool_input": input,
+        }),
+    });
+}
+
+/// A plan the board cannot draw takes the id of the one it drew: the old
+/// card and handle go with the hook, and so does the crown's accept or its
+/// words on their way, before any key. The next plan of that id is its own.
+#[test]
+fn a_plan_with_nothing_to_draw_retires_the_one_before_it() {
+    for accept in [true, false] {
+        let mut c = Crowned::new("crown-undrawn");
+        let plan = SessionState::RequiresAction { reason: Reason::Plan };
+        seat_helper(&mut c.b, REVIEW, "Review", plan);
+        let tests = serde_json::json!({ "plan": "add tests" });
+        plan_hook(&mut c, tests.clone());
+        let (request, seen) = shown_to_crown(&mut c);
+        let (key, seen) = ("T-2".to_string(), Some(seen));
+        // The primary is mid-turn in the one checkout, so an accept waits.
+        let answer = if accept {
+            Command::AgentAcceptPlan { key, seen, request: request.clone() }
+        } else {
+            let text = "Split it".into();
+            Command::AgentRevisePlan { key, seen, request: request.clone(), text }
+        };
+        no_err(c.b.d.handle_agent(c.me, answer));
+        assert_eq!(c.b.d.crown_plans.contains_key(&REVIEW), accept);
+        assert_eq!(c.b.d.dialog_delivery_pending(REVIEW), !accept);
+
+        plan_hook(&mut c, serde_json::json!({}));
+        let worker = c.b.worker;
+        assert_eq!(c.b.d.dialog_handle(REVIEW), None);
+        assert_eq!(c.b.d.dialog_of_handle(worker, &request), None);
+        assert!(!c.b.d.crown_plans.contains_key(&REVIEW), "the accept ends unpressed");
+        assert!(!c.b.d.dialog_delivery_pending(REVIEW), "the words end untyped");
+        let needs = c.read(worker).helpers[0].needs_you.clone();
+        assert!(needs.is_none_or(|n| n.request.is_none()), "nothing to answer is shown");
+        if accept {
+            c.b.d.feed.flush().unwrap();
+            let feed = std::fs::read_to_string(c.b.d.paths.activity_log()).unwrap();
+            let line = feed.lines().find(|l| l.contains("accept_plan")).unwrap();
+            assert!(line.contains("unknown"), "{line}");
+        }
+
+        // The checkout goes quiet: nothing is left to press, and the first
+        // plan drawn again is a new stop, not the end of the old one.
+        let primary = c.b.seat;
+        c.b.d.board.sessions.iter_mut().find(|s| s.id == primary).unwrap().set_state(end_turn());
+        assert!(!c.b.d.service_crown_plans());
+        plan_hook(&mut c, tests);
+        assert!(c.b.d.dialog_handle(REVIEW).is_some());
+        assert!(!c.b.d.crown_plans.contains_key(&REVIEW), "no accept comes back");
+        let (request, seen) = shown_to_crown(&mut c);
+        let again = Command::AgentAcceptPlan { key: "T-2".into(), seen: Some(seen), request };
+        no_err(c.b.d.handle_agent(c.me, again));
+        c.b.d.settle_crown_plans();
+        assert!(c.b.d.crown_plans.contains_key(&REVIEW), "its own accept is not ended");
+    }
+}
+
 /// `plan: true` gives a helper's plan whole, as it gives the primary's.
 #[test]
 fn a_read_with_plan_has_the_helpers_whole_plan() {

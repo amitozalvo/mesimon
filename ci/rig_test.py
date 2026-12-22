@@ -776,6 +776,10 @@ class CrownHelperTests(unittest.TestCase):
             self.assertFalse(judged(refused, other, sent), "the other tier after")
         self.assertFalse(judged(refused, self.call("ask_agent", wrong)), "the other tier alone")
         self.assertFalse(judged(sent, refused), "the right tier before it was refused")
+        # The board trims the name, so a padded one is words to the same helper.
+        padded = self.call("ask_agent", {"helper": " HL4 ", "tier": "rig"})
+        self.assertFalse(judged(padded, refused, sent), "a padded name before it was refused")
+        self.assertTrue(judged(refused, padded), "a padded name after it")
         stale = self.call("ask_agent", {"helper": "HL4", "tier": "rig"}, error=True, text="read it again")
         self.assertTrue(judged(refused, stale, sent), "a stale stamp it got past")
         self.assertFalse(judged(refused, sent, sessions=both[:1]))

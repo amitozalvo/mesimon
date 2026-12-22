@@ -26,6 +26,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use unicode_width::UnicodeWidthChar;
 
 use crate::board::{
     sanitize_column_description, sanitize_column_name, sanitize_environment, sanitize_note,
@@ -2426,16 +2427,30 @@ fn heading(lines: &[&str], at: usize) -> Option<String> {
     })
 }
 
-/// `text` cut into rows of at most `width` characters, at a space where
-/// one is in reach.
+/// How many of `text`'s first characters `width` cells hold: a wide one takes
+/// two, a combining mark none, and a tab the space it is drawn as.
+fn fits(text: &[char], width: usize) -> usize {
+    let mut used = 0;
+    let over = text.iter().position(|c| {
+        used += c.width().unwrap_or(1);
+        used > width
+    });
+    over.unwrap_or(text.len())
+}
+
+/// `text` cut into rows of at most `width` cells, at a space where one is in
+/// reach.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
     let mut out = Vec::new();
     let mut rest: Vec<char> = text.chars().collect();
-    while rest.len() > width {
+    loop {
+        let room = fits(&rest, width);
+        if room == rest.len() {
+            break;
+        }
         // A space right after the room's last cell is a place to cut too.
-        let cut =
-            rest[..=width].iter().rposition(|c| *c == ' ').filter(|i| *i > 0).unwrap_or(width);
+        let cut = rest[..=room].iter().rposition(|c| *c == ' ').filter(|i| *i > 0).unwrap_or(room);
         // The spaces a row is cut at are the break, on neither side of it.
         let end = rest[..cut].iter().rposition(|c| *c != ' ').map_or(0, |i| i + 1);
         out.push(rest[..end].iter().collect());
@@ -2449,7 +2464,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// A unified diff of two bodies as rows: each hunk under its heading with
-/// `context` lines around it, each text at most `width` characters wide.
+/// `context` lines around it, each text at most `width` cells wide.
 pub fn diff_rows(before: &str, after: &str, width: usize, context: usize) -> Vec<DiffRow> {
     let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
     let all = sides(&old, &new);

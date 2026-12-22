@@ -15,6 +15,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 similar.workspace = true
 thiserror.workspace = true
 ulid.workspace = true
+unicode-width.workspace = true
 uuid.workspace = true
 
 [features]

@@ -69305,6 +69305,17 @@ case; A the text before, B the cuts, C the final text, B with that line on
 - HL3 wants the helper's own note read after the start; HL4 fails words to the
   other tier, before the refusal or after.
 
+**Cold review, round 2.** Three edges, each with a test that fails without it.
+- A plan or question the board cannot draw (`tool_input: {}`) under the id of the
+  one it drew left the old card, its handle and a waiting accept standing. The hook
+  now takes all three down (`retire_replaced_dialog`), keys sent or not. *Refuted:*
+  a `Closed` edge for it, as other endings write: the id is the next dialog's too,
+  and its accept would end at once.
+- A diff's rows are cut by cells, not characters: at 80×24 a prompt in wide
+  characters lost the end of each row. `mesimon-core` takes `unicode-width` for it,
+  the one version the workspace already has.
+- HL3 and HL4 trim `helper` as the board does, so a padded name is judged too.
+
 Tests: `server/helper_tests/crown.rs`, `core/proposal/tests.rs`, `core/mcp.rs`,
 `ui/tests/change_proposals.rs`, `tools/helper_e2e.rs`. The e2es that sent a
 provider's request id now send the handle: that is the decision above. Slice 5
