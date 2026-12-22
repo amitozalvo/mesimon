@@ -6,7 +6,7 @@
 //! checkout as any other agent on it does.
 
 use super::*;
-use mesimon_core::command::BOUND_SESSION_GONE;
+use mesimon_core::command::{BOUND_SESSION_ENDED, BOUND_SESSION_GONE};
 use mesimon_core::helper::{same_name, HelperDef};
 
 impl Daemon {
@@ -20,16 +20,18 @@ impl Daemon {
 
     /// The seat words bound to `session` go to (T-2034), while it is still the
     /// one there: the agent that has the seat, or the one that ended in it
-    /// with nobody in its place.
+    /// with nobody in its place where the sender knew it had (`resume`).
     pub(super) fn bound_seat(
         &self,
         ticket: ulid::Ulid,
         session: uuid::Uuid,
+        resume: bool,
     ) -> Result<SeatKey, String> {
-        self.board
-            .bound_session(ticket, session)
-            .map(SessionRecord::seat_key)
-            .ok_or_else(|| BOUND_SESSION_GONE.to_string())
+        match self.board.bound_session(ticket, session) {
+            None => Err(BOUND_SESSION_GONE.to_string()),
+            Some(s) if !resume && !s.state.is_live() => Err(BOUND_SESSION_ENDED.to_string()),
+            Some(s) => Ok(s.seat_key()),
+        }
     }
 
     /// Words for helper `id` wait in the queue rather than go now: it is still

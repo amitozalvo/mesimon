@@ -5522,6 +5522,7 @@ mod tests {
                 accept_plan: false,
                 plan: false,
                 tier: None,
+                resume: false,
                 resend: false,
                 uploads: Vec::new(),
             },

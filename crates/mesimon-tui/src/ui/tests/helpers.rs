@@ -291,13 +291,13 @@ fn the_page_field_asks_the_selected_session() {
     };
     let (target, words) = open(&mut app, 31);
     assert!(
-        matches!(target, AskTarget::Session(seat, id) if seat.is_primary() && id == uuid_n(31))
+        matches!(target, AskTarget::Session(seat, id, _) if seat.is_primary() && id == uuid_n(31))
     );
     assert_eq!(words, "", "the agent's field is its own");
     key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     let (target, words) = open(&mut app, 34);
     assert!(
-        matches!(target, AskTarget::Session(seat, id) if !seat.is_primary() && id == uuid_n(34))
+        matches!(target, AskTarget::Session(seat, id, _) if !seat.is_primary() && id == uuid_n(34))
     );
     assert_eq!(words, "look again");
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -326,6 +326,63 @@ fn a_replaced_session_refuses_the_words_and_keeps_them() {
         assert_eq!(app.status, mesimon_core::command::BOUND_SESSION_GONE, "helper {helper}");
         assert!(matches!(&app.mode, Mode::Input { buffer, .. } if buffer.as_str() == "ship it"));
         assert!(!sent_has(&sent, "PromptSession"), "{:?}", sent.borrow());
+    }
+}
+
+/// The session is still on its row but ended while the words were typed
+/// (another client closed it): they start nothing and stay, whether this board
+/// has heard or only the daemon has. On the row of one already ended the key
+/// says `resume + ask`, and does.
+#[test]
+fn a_session_that_ends_under_the_field_takes_no_words() {
+    let killed = SessionState::Exited { reason: mesimon_core::board::ExitReason::Killed };
+    let end = |b: &mut Board, n: u128| {
+        b.sessions.iter_mut().find(|s| s.id == uuid_n(n)).unwrap().state = killed.clone();
+    };
+    for n in [34, 31] {
+        for heard in [true, false] {
+            for room in [false, true] {
+                let case = format!("session {n}, heard {heard}, room {room}");
+                let mut b = board();
+                seat(&mut b, 34, "reviewer", "astra", DONE);
+                let live = b.clone();
+                if !heard {
+                    end(&mut b, n);
+                }
+                let (mut app, sent) = logged(b);
+                *app.board_mut() = live;
+                open_on(&mut app, n);
+                type_in(&mut app, "ship it");
+                if heard {
+                    end(app.board_mut(), n);
+                }
+                if room {
+                    key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+                    key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+                } else {
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                }
+                assert_eq!(app.status, mesimon_core::command::BOUND_SESSION_ENDED, "{case}");
+                let words = match &app.mode {
+                    Mode::Input { buffer, .. } => buffer.as_str().to_string(),
+                    Mode::Editor(ed) => ed.body.as_str().to_string(),
+                    other => panic!("{case}: {other:?}"),
+                };
+                assert_eq!(words, "ship it", "{case}");
+                assert_eq!(sent_has(&sent, "PromptSession"), !heard, "{case}");
+                assert!(!sent_has(&sent, "resume: true"), "{case}: {:?}", sent.borrow());
+            }
+        }
+        let mut b = board();
+        seat(&mut b, 34, "reviewer", "astra", DONE);
+        end(&mut b, n);
+        let (mut app, sent) = logged(b);
+        open_on(&mut app, n);
+        type_in(&mut app, "go on");
+        key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let ask = last_with(&sent, "PromptSessionBound");
+        assert!(ask.contains("resume: true") && ask.contains("go on"), "{n}: {ask}");
+        assert_eq!(app.mode, Mode::Normal, "{n}: {}", app.status);
     }
 }
 
@@ -419,6 +476,64 @@ fn a_full_helper_row_counts_the_rest() {
     let (rows, _) = card(b);
     let row = rows.iter().find(|r| r.contains("auditor")).expect("its row").trim();
     assert_eq!(row, "✻ auditor !  > documenta~ ⠋ +2");
+}
+
+/// T-3's open card, the board's cursor on it, on a screen `width` wide.
+fn open_card(b: Board, width: u16) -> Vec<String> {
+    let mut app = app_graphite(b);
+    app.cursor_col = 1;
+    let lines = render(&app, width, 30);
+    let at = row_at(&lines, "Fix OSC-11");
+    let column = width as usize / 4;
+    lines[at..at + 6]
+        .iter()
+        .map(|l| l.chars().skip(column).take(column).collect::<String>().trim().to_string())
+        .collect()
+}
+
+/// The open card's sessions row has the helpers a closed card would name: a
+/// quiet one leaves it as it was, beside the agent and alone.
+#[test]
+fn a_quiet_helper_is_on_no_card() {
+    for alone in [false, true] {
+        let bare = || {
+            let mut b = board();
+            b.sessions.retain(|s| s.ticket != ulid_n(T3) || (!alone && s.id == uuid_n(31)));
+            b
+        };
+        for state in [DONE, SessionState::Sleeping, CRASHED] {
+            let mut b = bare();
+            seat(&mut b, 34, "reviewer", "astra", state.clone());
+            assert_eq!(card(b.clone()), card(bare()), "closed, {state:?}, alone {alone}");
+            for width in [120, 160] {
+                let case = format!("{width}, {state:?}, alone {alone}");
+                assert_eq!(open_card(b.clone(), width), open_card(bare(), width), "{case}");
+            }
+        }
+        let mut b = bare();
+        seat(&mut b, 34, "reviewer", "astra", SessionState::Running);
+        let want = if alone { "> reviewer ⠋" } else { "✻ claude ⠋  > reviewer ⠋" };
+        let rows = open_card(b, 120);
+        assert!(rows.iter().any(|r| r == want), "alone {alone}: {rows:#?}");
+    }
+}
+
+/// A crashed helper with its hand up is named on the card its hand lights,
+/// whoever else is on the ticket, the cursor on that card or not; a closed
+/// card never lists the ticket's own agent.
+#[test]
+fn a_helper_that_asks_is_named_beside_any_others() {
+    let mut b = board();
+    seat(&mut b, 33, "verifier", "fable", SessionState::Running);
+    seat(&mut b, 34, "reviewer", "astra", DONE);
+    seat(&mut b, 35, "reviewer", "sol", CRASHED);
+    b.ticket_mut(ulid_n(T3)).unwrap().open_hands = vec![hand(35, "Which key?")];
+    let (closed, _) = card(b.clone());
+    assert!(closed.iter().any(|r| r.trim().starts_with("> reviewer !")), "{closed:#?}");
+    assert!(!closed.iter().any(|r| r.contains("claude")), "{closed:#?}");
+    let open = open_card(b, 120);
+    assert!(open.iter().any(|r| r.starts_with("> reviewer !")), "{open:#?}");
+    assert!(!open.iter().any(|r| r.contains("claude")), "no room for all: {open:#?}");
 }
 
 /// A helper's hand names it where an agent's names its provider: the page's
@@ -566,6 +681,85 @@ fn a_late_paste_lands_in_no_other_field() {
     assert!(ask.contains("mine") && ask.contains(&uuid_n(31).to_string()), "{ask}");
 }
 
+/// An offer's tier is part of whom the words start: a read begun for one tier
+/// is dropped when `^r` picks another, in the field and in the room, and the
+/// start carries none of it.
+#[test]
+fn a_late_paste_does_not_follow_an_offer_to_another_tier() {
+    use crate::image_paste::{Pasted, TEST_CLIPBOARD};
+    let file = std::env::temp_dir().join(format!("mesimon-offer-{}.txt", ulid::Ulid::new()));
+    std::fs::write(&file, "figures").unwrap();
+    let words = |app: &App| match &app.mode {
+        Mode::Input { purpose: InputPurpose::Prompt { images, .. }, buffer } => {
+            (buffer.as_str().to_string(), images.len())
+        }
+        Mode::Editor(ed) => (ed.body.as_str().to_string(), ed.images.len()),
+        other => panic!("{other:?}"),
+    };
+    for room in [false, true] {
+        for from_file in [false, true] {
+            for back in ['r', 'R'] {
+                let case = format!("room {room}, file {from_file}, {back}");
+                let (mut app, sent) = page(board(), on_offer("reviewer"));
+                ask_key(&mut app);
+                type_in(&mut app, "look");
+                if room {
+                    key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+                }
+                if from_file {
+                    key(&mut app, KeyCode::Char('o'), KeyModifiers::CONTROL);
+                    app.on_paste(file.to_str().unwrap()).unwrap();
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                } else {
+                    TEST_CLIPBOARD.set(Some(Pasted::Text(" for the first tier".into())));
+                    key(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+                }
+                assert!(app.reads(), "{case}: {}", app.status);
+                key(&mut app, KeyCode::Char(back), KeyModifiers::CONTROL);
+                assert!(app.status.ends_with(" ∙ paste again"), "{case}: {}", app.status);
+                until_read(&mut app);
+                assert_eq!(words(&app), ("look".into(), 0), "{case}");
+                if room {
+                    key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+                } else {
+                    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+                }
+                let start = last_with(&sent, "StartHelper");
+                assert!(start.contains("text: \"look\""), "{case}: {start} {}", app.status);
+            }
+        }
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+/// A start on its way to a tier is the daemon's alone to know: its refusal
+/// moves nothing, and the next `^r` steps past that tier.
+#[test]
+fn a_tier_the_daemon_refuses_is_stepped_past() {
+    let mut b = board();
+    seat(&mut b, 34, "reviewer", "astra", DONE);
+    // The daemon has the slot; this board shows nobody in it.
+    let shown = b.clone();
+    seat(&mut b, 35, "reviewer", "sol", SessionState::Spawning);
+    let (mut app, sent) = page(b, on_session(34));
+    *app.board_mut() = shown;
+    let ring: Vec<String> =
+        app.tiers().cycle(Some(AgentProvider::Codex)).into_iter().map(|t| t.id).collect();
+    let at = ring.iter().position(|t| t == "sol").unwrap();
+    let asked = |sent: &Sent| {
+        let sent = sent.borrow();
+        let tiers = sent.iter().filter(|c| c.starts_with("SetSessionTier"));
+        tiers.map(|c| c.rsplit("tier: ").next().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert_eq!(app.status, "this ticket already has reviewer (sol) ∙ ^r again for the next");
+    assert_eq!(app.board.session(uuid_n(34)).unwrap().tier, "astra");
+    key(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+    let next = &ring[(at + 1) % ring.len()];
+    assert_eq!(next, "terra");
+    assert_eq!(asked(&sent), ["\"sol\" }", "\"terra\" }"]);
+}
+
 /// An ended agent's row beside the ticket's new agent asks neither.
 #[test]
 fn a_replaced_agents_row_asks_nobody() {
@@ -573,13 +767,13 @@ fn a_replaced_agents_row_asks_nobody() {
     seat(&mut b, 34, "reviewer", "astra", DONE);
     replace_primary(&mut b, 31, 98);
     let (mut app, sent) = page(b, on_session(31));
-    assert!(matches!(app.ask_target(ulid_n(T3)), AskTarget::Session(_, id) if id == uuid_n(31)));
+    assert!(matches!(app.ask_target(ulid_n(T3)), AskTarget::Session(_, id, _) if id == uuid_n(31)));
     ask_key(&mut app);
     assert_eq!(app.mode, Mode::Normal);
     assert_eq!(app.status, "another agent has taken over ∙ ask it on its own row");
     assert!(!sent_has(&sent, "PromptSession"), "{:?}", sent.borrow());
     let (target, _) = open_on(&mut app, 98);
-    assert!(matches!(target, AskTarget::Session(_, id) if id == uuid_n(98)));
+    assert!(matches!(target, AskTarget::Session(_, id, _) if id == uuid_n(98)));
 }
 
 /// Words kept with `^]` come back to the session or the tier they were for,
@@ -592,7 +786,7 @@ fn a_kept_draft_is_for_whom_it_was_written() {
     key(&mut app, KeyCode::Char(']'), KeyModifiers::CONTROL);
     replace_primary(app.board_mut(), 31, 98);
     let (target, words) = open_on(&mut app, 98);
-    assert!(matches!(target, AskTarget::Session(_, id) if id == uuid_n(98)));
+    assert!(matches!(target, AskTarget::Session(_, id, _) if id == uuid_n(98)));
     assert_eq!(words, "", "the new agent is not asked them");
     assert_eq!(app.status, "your draft was for an agent that is gone ∙ ↑ has its words");
     key(&mut app, KeyCode::Up, KeyModifiers::NONE);

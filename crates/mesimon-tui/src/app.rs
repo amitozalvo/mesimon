@@ -2532,8 +2532,10 @@ pub enum AskTarget {
     /// field, and the ticket page's over a seat with nobody in it.
     Ticket(ulid::Ulid),
     /// The one session the ticket page had selected (T-2034), and the seat it
-    /// was in. Its words go to it or to nobody.
-    Session(SeatKey, uuid::Uuid),
+    /// was in. Its words go to it or to nobody. The last says it had already
+    /// ended when it was picked, so the send resumes it; one that ends under
+    /// an open field is refused instead.
+    Session(SeatKey, uuid::Uuid, bool),
     /// A helper the ticket does not have, on the tier its offer names: the
     /// send starts it.
     Offer {
@@ -2545,11 +2547,16 @@ pub enum AskTarget {
 }
 
 impl AskTarget {
+    /// `s` and no other, as it stands now.
+    pub(crate) fn session(s: &mesimon_core::board::SessionRecord) -> Self {
+        Self::Session(s.seat_key(), s.id, !s.state.is_live())
+    }
+
     /// The one ticket it asks; `None` for a column.
     pub(crate) fn ticket(&self) -> Option<ulid::Ulid> {
         match self {
             Self::Ticket(ticket) | Self::Offer { ticket, .. } => Some(*ticket),
-            Self::Session(seat, _) => Some(seat.ticket),
+            Self::Session(seat, ..) => Some(seat.ticket),
             Self::Column(..) => None,
         }
     }
@@ -2559,7 +2566,7 @@ impl AskTarget {
     pub(crate) fn seat(&self) -> Option<SeatKey> {
         match self {
             Self::Ticket(ticket) => Some(SeatKey::primary(*ticket)),
-            Self::Session(seat, _) => Some(*seat),
+            Self::Session(seat, ..) => Some(*seat),
             Self::Offer { .. } | Self::Column(..) => None,
         }
     }
@@ -11151,7 +11158,7 @@ impl App {
     fn draft_for(&self, target: &AskTarget) -> Option<DraftFor> {
         let ticket = target.ticket()?;
         let (own, before) = match target {
-            AskTarget::Session(seat, id) => {
+            AskTarget::Session(seat, id, _) => {
                 let before = if seat.is_primary() {
                     Some(DraftFor::Unstarted(ticket))
                 } else {
@@ -11245,7 +11252,7 @@ impl App {
             return;
         };
         let kept = match target {
-            AskTarget::Session(seat, id) => DraftFor::Session(seat.ticket, *id),
+            AskTarget::Session(seat, id, _) => DraftFor::Session(seat.ticket, *id),
             AskTarget::Ticket(ticket) => DraftFor::Unstarted(*ticket),
             AskTarget::Offer { ticket, helper, tier: shown } => {
                 // The offer keeps the tier picked in its field, so the row
@@ -18719,9 +18726,11 @@ impl App {
                 let back = v == Verb::TierPrev;
                 match &mut purpose {
                     InputPurpose::Create { tier, .. } => self.step_field_tier(None, tier, back),
-                    InputPurpose::Prompt { target, tier, .. } if target.ticket().is_some() => {
+                    InputPurpose::Prompt { target, tier, draft_id, .. }
+                        if target.ticket().is_some() =>
+                    {
                         let target = target.clone();
-                        self.step_field_tier(Some(&target), tier, back)
+                        self.step_ask_tier(&target, *draft_id, tier, back)
                     }
                     _ => {}
                 }
@@ -19191,7 +19200,7 @@ impl App {
                     EditorPurpose::Compose { tier, .. } => self.step_field_tier(None, tier, back),
                     EditorPurpose::Ask { target, tier, .. } if target.ticket().is_some() => {
                         let target = target.clone();
-                        self.step_field_tier(Some(&target), tier, back)
+                        self.step_ask_tier(&target, ed.draft_id, tier, back)
                     }
                     EditorPurpose::Note { ticket, .. } => {
                         let ticket = *ticket;
@@ -22413,7 +22422,7 @@ impl App {
         let Some(ticket) = target.ticket() else { return Ok(()) };
         let helper = self.target_helper(&target);
         let answer = self.req(match target {
-            AskTarget::Session(_, session) => Command::PromptSessionBound {
+            AskTarget::Session(_, session, resume) => Command::PromptSessionBound {
                 ticket,
                 session,
                 text: String::new(),
@@ -22422,6 +22431,7 @@ impl App {
                 accept_plan: false,
                 plan: false,
                 tier: None,
+                resume,
                 resend: true,
                 uploads: Vec::new(),
             },
@@ -22592,7 +22602,7 @@ impl App {
             AskTarget::Offer { helper, .. } => {
                 Command::StartHelper { ticket, helper: helper.clone(), tier, text }
             }
-            AskTarget::Session(_, session) => Command::PromptSessionBound {
+            AskTarget::Session(_, session, resume) => Command::PromptSessionBound {
                 ticket,
                 session: *session,
                 text,
@@ -22601,6 +22611,7 @@ impl App {
                 accept_plan,
                 plan,
                 tier,
+                resume: *resume,
                 resend: false,
                 uploads,
             },
@@ -22696,7 +22707,8 @@ impl App {
                     || bound
                     || with_pictures
                     || app.status == mesimon_core::command::PROMPT_WAITING
-                    || app.status == mesimon_core::command::BOUND_SESSION_GONE;
+                    || app.status == mesimon_core::command::BOUND_SESSION_GONE
+                    || app.status == mesimon_core::command::BOUND_SESSION_ENDED;
                 if let Some(mode) = recovery.filter(|_| keeps) {
                     app.recover_submission(mode);
                 }
@@ -23190,7 +23202,7 @@ impl App {
     /// (T-2034): its session, or the hand it raised, or the offer to start it.
     fn page_helper(&self, ticket: ulid::Ulid) -> Option<AskTarget> {
         let seated = |s: &mesimon_core::board::SessionRecord| {
-            s.role.is_some().then(|| AskTarget::Session(s.seat_key(), s.id))
+            s.role.is_some().then(|| AskTarget::session(s))
         };
         match self.rail_row()? {
             RailRow::Session(s) => seated(s),
@@ -23224,13 +23236,11 @@ impl App {
         // answered with the new one.
         if let Some(RailRow::Session(s)) = self.rail_row() {
             if s.kind.is_agent() {
-                return AskTarget::Session(s.seat_key(), s.id);
+                return AskTarget::session(s);
             }
         }
         self.page_helper(ticket).unwrap_or_else(|| {
-            self.board.agent_or_corpse(ticket).map_or(AskTarget::Ticket(ticket), |s| {
-                AskTarget::Session(SeatKey::primary(ticket), s.id)
-            })
+            self.board.agent_or_corpse(ticket).map_or(AskTarget::Ticket(ticket), AskTarget::session)
         })
     }
 
@@ -23250,7 +23260,7 @@ impl App {
     pub(crate) fn target_helper(&self, target: &AskTarget) -> Option<String> {
         let name = match target {
             AskTarget::Offer { helper, .. } => helper.clone(),
-            AskTarget::Session(seat, id) if !seat.is_primary() => {
+            AskTarget::Session(seat, id, _) if !seat.is_primary() => {
                 self.board.session(*id).and_then(|s| s.role.clone()).unwrap_or("helper".into())
             }
             _ => return None,
@@ -23259,15 +23269,16 @@ impl App {
     }
 
     /// Why a send to `target` would reach nobody (T-2034): the session it was
-    /// opened on has lost its seat. Never answered with who is there now.
+    /// opened on has lost its seat, or ended under the field. Never answered
+    /// with who is there now, nor with a conversation started for the words.
     fn target_gone(&self, target: &AskTarget) -> Option<&'static str> {
-        match target {
-            AskTarget::Session(seat, id) => self
-                .board
-                .bound_session(seat.ticket, *id)
-                .is_none()
-                .then_some(mesimon_core::command::BOUND_SESSION_GONE),
-            _ => None,
+        let AskTarget::Session(seat, id, ended) = target else { return None };
+        match self.board.bound_session(seat.ticket, *id) {
+            None => Some(mesimon_core::command::BOUND_SESSION_GONE),
+            Some(s) if !ended && !s.state.is_live() => {
+                Some(mesimon_core::command::BOUND_SESSION_ENDED)
+            }
+            Some(_) => None,
         }
     }
 
@@ -24267,6 +24278,12 @@ pub(crate) mod test_support {
                     let message = mesimon_core::command::BOUND_SESSION_GONE.into();
                     return Ok(Response::Err { message });
                 }
+                Command::PromptSessionBound { session, resume: false, .. }
+                    if self.board.session(session).is_some_and(|s| !s.state.is_live()) =>
+                {
+                    let message = mesimon_core::command::BOUND_SESSION_ENDED.into();
+                    return Ok(Response::Err { message });
+                }
                 Command::PromptSessionBound {
                     ticket,
                     text,
@@ -24302,6 +24319,13 @@ pub(crate) mod test_support {
                             only_if_empty: false,
                         },
                         Some(true) => {
+                            let role = self.board.session(session).and_then(|s| s.role.clone());
+                            let role = role.unwrap_or_default();
+                            let there = self.board.helper_in_slot(ticket, &role, &tier);
+                            if there.is_some_and(|s| s.id != session) {
+                                let message = format!("this ticket already has {role} ({tier})");
+                                return Ok(Response::Err { message });
+                            }
                             let mut seats = self.board.sessions.iter_mut();
                             seats.find(|s| s.id == session).unwrap().tier = tier;
                             return Ok(Response::Ok);
@@ -33943,7 +33967,7 @@ mod tests {
         assert!(
             matches!(
                 app.mode,
-                Mode::Input { purpose: InputPurpose::Prompt { target: AskTarget::Session(seat, _), .. }, .. }
+                Mode::Input { purpose: InputPurpose::Prompt { target: AskTarget::Session(seat, ..), .. }, .. }
                     if seat == SeatKey::primary(ulid::Ulid(1))
             ),
             "{:?}",

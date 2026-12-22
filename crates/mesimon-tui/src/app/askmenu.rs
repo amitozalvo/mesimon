@@ -531,7 +531,7 @@ impl App {
     ) -> AgentProvider {
         let book = self.tiers();
         let own = match target {
-            AskTarget::Session(seat, id) if !seat.is_primary() => {
+            AskTarget::Session(seat, id, _) if !seat.is_primary() => {
                 self.board.session(*id).and_then(|s| s.kind.provider())
             }
             AskTarget::Offer { tier, .. } => book.get(tier).map(|t| t.provider),

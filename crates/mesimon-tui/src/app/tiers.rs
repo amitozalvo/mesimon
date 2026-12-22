@@ -225,7 +225,9 @@ impl App {
 
     /// `^r` / `^R` on a helper's row (T-2034): that helper to its provider's
     /// next tier, at once. A tier the ticket already has it on is refused in
-    /// words and nothing moves; the next press steps on from there.
+    /// words and nothing moves; the next press steps on from there. The daemon
+    /// alone knows of a start still on its way to that tier, so its refusal is
+    /// stepped past the same way.
     pub(super) fn cycle_helper_tier(
         &mut self,
         ticket: ulid::Ulid,
@@ -239,7 +241,7 @@ impl App {
             self.refuse(ticket, mesimon_core::command::BOUND_SESSION_GONE);
             return Ok(());
         };
-        let target = AskTarget::Session(seat, id);
+        let target = AskTarget::Session(seat, id, false);
         let base = self.target_ring(&target).1;
         let mut pick = self.tier_refused.take().filter(|(s, _)| *s == id).map(|(_, t)| t);
         self.step_field_tier(Some(&target), &mut pick, back);
@@ -252,7 +254,32 @@ impl App {
         if to == base {
             return Ok(());
         }
-        self.apply_field_tier(&target, &to)
+        if let Some(refused) = self.switch_helper(seat, id, &to)? {
+            self.tier_refused = Some((id, to));
+            self.refuse(ticket, format!("{refused} ∙ ^r again for the next"));
+        }
+        Ok(())
+    }
+
+    /// Move helper `session` to tier `pick`, its own and never the ticket's:
+    /// the daemon's words where it refuses.
+    fn switch_helper(
+        &mut self,
+        seat: SeatKey,
+        session: uuid::Uuid,
+        pick: &str,
+    ) -> Result<Option<String>> {
+        let Some(to) = self.tiers().get(pick) else { return Ok(None) };
+        let role = self.board.session(session).and_then(|s| self.helper_name(s));
+        let name = role.unwrap_or_default();
+        let words = self.seat_press_words(&name, &name, self.board.seat(seat), &to);
+        let set = Command::SetSessionTier { ticket: seat.ticket, session, tier: to.id };
+        if let Response::Err { message } = self.req(set) {
+            return Ok(Some(message));
+        }
+        self.refresh_soon()?;
+        self.status = words;
+        Ok(None)
     }
 
     /// A blank send that carries only a field's `^r` pick (T-1269): the
@@ -271,17 +298,10 @@ impl App {
         let Some(id) = target.ticket() else { return Ok(()) };
         let book = self.tiers();
         let Some(to) = book.get(pick) else { return Ok(()) };
-        if let AskTarget::Session(seat, session) = target {
+        if let AskTarget::Session(seat, session, _) = target {
             if !seat.is_primary() {
-                let name = self.target_helper(target).unwrap_or_default();
-                let words = self.seat_press_words(&name, &name, self.board.seat(*seat), &to);
-                let (session, tier) = (*session, to.id);
-                match self.req(Command::SetSessionTier { ticket: id, session, tier }) {
-                    Response::Err { message } => self.refuse(id, message),
-                    _ => {
-                        self.refresh_soon()?;
-                        self.status = words;
-                    }
+                if let Some(refused) = self.switch_helper(*seat, *session, &to.id)? {
+                    self.refuse(id, refused);
                 }
                 return Ok(());
             }
@@ -290,7 +310,7 @@ impl App {
         let words = self.tier_press_words(id, &to);
         let tier = to.id.clone();
         match self.req(match target {
-            AskTarget::Session(_, session) => {
+            AskTarget::Session(_, session, _) => {
                 Command::SetSessionTier { ticket: id, session: *session, tier }
             }
             _ => Command::SetTicketTier { id, tier: Some(tier), only_if_empty: false },
@@ -409,6 +429,23 @@ impl App {
         };
     }
 
+    /// `^r` in the ask field or room `draft`. On an offer the tier is part of
+    /// whom the words start (T-2034), so a clipboard or file read begun for
+    /// the tier left is dropped, and the status says so.
+    pub(super) fn step_ask_tier(
+        &mut self,
+        target: &AskTarget,
+        draft: ulid::Ulid,
+        pick: &mut Option<String>,
+        back: bool,
+    ) {
+        let before = pick.clone();
+        self.step_field_tier(Some(target), pick, back);
+        if matches!(target, AskTarget::Offer { .. }) && *pick != before && self.drop_read(draft) {
+            self.status.push_str(" ∙ paste again");
+        }
+    }
+
     /// What an ask field's `^r` steps through and the tier its target is on
     /// without a pick: the ticket's for its own agent, a helper's own for a
     /// helper (T-2034), and every tier for one not started yet.
@@ -416,10 +453,10 @@ impl App {
         let book = self.tiers();
         match target {
             AskTarget::Ticket(t) => (book.ring(*t), book.of_ticket(*t).id),
-            AskTarget::Session(seat, _) if seat.is_primary() => {
+            AskTarget::Session(seat, ..) if seat.is_primary() => {
                 (book.ring(seat.ticket), book.of_ticket(seat.ticket).id)
             }
-            AskTarget::Session(_, id) => self.board.session(*id).map_or_else(
+            AskTarget::Session(_, id, _) => self.board.session(*id).map_or_else(
                 || (Vec::new(), String::new()),
                 |s| (book.cycle(s.kind.provider()), book.launch_record(s).id),
             ),
@@ -431,7 +468,7 @@ impl App {
     /// Why helper `target` cannot move to `tier` (T-2034): the ticket has the
     /// same helper there. The daemon's own refusal, said at the key.
     pub(super) fn tier_taken(&self, target: &AskTarget, tier: &str) -> Option<String> {
-        let AskTarget::Session(seat, id) = target else { return None };
+        let AskTarget::Session(seat, id, _) = target else { return None };
         let role = self.board.session(*id)?.role.as_deref()?;
         self.board.helper_in_slot(seat.ticket, role, tier).filter(|s| s.id != *id).map(|_| {
             format!(

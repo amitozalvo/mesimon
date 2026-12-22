@@ -684,6 +684,38 @@ class HelperNoteTests(unittest.TestCase):
         self.assertFalse(rig.helper_note_evidence("75", ["75"], True, read, "T-7")[0], "not the board's")
 
 
+class HelperFileTests(unittest.TestCase):
+    def test_hl2_fails_unless_the_uploaded_file_itself_was_read(self):
+        case = next(t for t in rig.load_tests(Path(rig.HERE) / "rig/tests.toml") if t["id"] == "HL2")
+        self.assertIn("helper_read_file", case["checks"])
+        self.assertIn("helper_read_file", rig.AGENTLESS_CHECKS)
+
+        def call(tool, asked=None, error=False, server="mcp__mesimon__"):
+            return rig.Call(server + tool, tool, asked or {}, {"is_error": error, "text": ""})
+
+        note = [call("get_ticket"), call("write_note")]
+        read = {"attachment": "01FILE"}
+
+        def judged(*rows, upload="01FILE"):
+            # The note's own check passes throughout: it never proved the read.
+            self.assertTrue(rig.helper_note_evidence("75", ["75"], True, note, "T-7")[0])
+            return rig.attachment_read_evidence(upload, note + list(rows))[0]
+
+        self.assertTrue(judged(call("read_attachment", read)))
+        self.assertTrue(judged(call("read_attachment", read, error=True), call("read_attachment", read)))
+        self.assertFalse(judged(), "the note alone")
+        self.assertFalse(judged(call("read_attachment", read, error=True)), "refused")
+        self.assertFalse(judged(call("read_attachment", {"attachment": "01OTHER"})), "another file")
+        self.assertFalse(judged(call("read_attachment", read, server="")), "not the board's")
+        self.assertFalse(judged(rig.Call("mcp__mesimon__read_attachment", "r", read, None)), "no answer")
+        self.assertFalse(judged(call("read_attachment"), upload=None), "nothing was sent")
+
+    def test_the_sent_file_s_id_comes_back_with_the_answer(self):
+        def request(cmd, **_):
+            return {"resp": "attachment_uploaded", "upload": "01FILE"} if cmd == "upload_attachment" else {"resp": "ok"}
+        self.assertEqual(rig.file_prompt(request, "t", "x", session="s"), {"resp": "ok", "upload": "01FILE"})
+
+
 class ReviewerNoteIndexTests(unittest.TestCase):
     def test_cr5_requires_each_source_even_with_a_correct_final_answer(self):
         values = ["brief", "depot", "route", "choice", "extra"]

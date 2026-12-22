@@ -4904,13 +4904,14 @@ impl Daemon {
                 accept_plan,
                 plan,
                 tier,
+                resume,
                 resend,
                 uploads,
             } => {
                 let send = |d: &mut Self, key: SeatKey, text: String| {
                     d.prompt_session(key, text, queued, immediately, accept_plan, plan, tier)
                 };
-                match self.bound_seat(ticket, session) {
+                match self.bound_seat(ticket, session, resume) {
                     Err(message) => Response::Err { message },
                     Ok(key) if resend => self.resend_unsent(key),
                     Ok(key) => {

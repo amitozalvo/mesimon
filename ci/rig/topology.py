@@ -9,7 +9,7 @@ AGENTLESS_CHECKS = set("""
     partial_proposal proposal_question old_crown_hand crown_recovery woke woke_once no_wake_after crown_hand crown_reply crown_line crown_obstacle
     crown crown_board proposed_tag peer_fed board_exchange filed crown_wrote_nothing title_words
     title_never title_is title_match described create_start hand_said hand_unread
-    helper_note reviewer_notes reviewer_seat refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent
+    helper_note helper_read_file reviewer_notes reviewer_seat refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent
 """.split())
 
 # Steps that operate on the test ticket's worker. The forge setup/teardown

@@ -297,7 +297,7 @@ impl Daemon {
         session: uuid::Uuid,
         tier: &str,
     ) -> Response {
-        let applied = self.bound_seat(ticket, session).and_then(|seat| match seat.helper {
+        let applied = self.bound_seat(ticket, session, true).and_then(|seat| match seat.helper {
             None => self.apply_ticket_tier(ticket, Some(tier.to_string())),
             Some(_) => self.apply_helper_tier(session, tier),
         });

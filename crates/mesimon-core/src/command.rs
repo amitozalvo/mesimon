@@ -513,6 +513,11 @@ pub enum Command {
         /// The tier these words are for, by `SetSessionTier`'s rules.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tier: Option<String>,
+        /// The field was opened on a session that had already ended, whose
+        /// key says `resume + ask`. Without it, words for one that ended
+        /// since are refused rather than start its conversation again.
+        #[serde(default)]
+        resume: bool,
         #[serde(default)]
         resend: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2019,6 +2024,9 @@ pub const PROMPT_WAITING: &str = "a prompt is already waiting for this session";
 /// Words bound to a session that lost its seat (T-2034): they go to nobody
 /// else.
 pub const BOUND_SESSION_GONE: &str = "that session is no longer on this ticket ∙ nothing was sent";
+
+/// Words bound to a session that ended after they were begun (T-2034).
+pub const BOUND_SESSION_ENDED: &str = "that session ended ∙ nothing was sent";
 
 /// Why a send into a pane is refused while its agent waits on a person
 /// (T-420): a paste there lands in the dialog as its answer.

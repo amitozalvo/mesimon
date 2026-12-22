@@ -1631,21 +1631,24 @@ pub(super) fn render(
         lines.push(brief_row(brief.clone()));
     }
     // The helpers at work, in trouble or waiting on someone (T-2034), under
-    // whatever the card says of itself; the cursor's card lists every
-    // session instead. A quiet helper is the ticket page's.
+    // whatever the card says of itself; the cursor's card has them on its
+    // sessions row instead. A quiet helper is the ticket page's.
+    let marked: Vec<_> = all
+        .iter()
+        .filter(|s| s.role.is_some())
+        .filter_map(|s| {
+            let asks = asks_here(ticket, s, ctx.elsewhere);
+            glyphs::helper_mark(s, asks, tier, ctx.spin).map(|mark| (*s, mark))
+        })
+        .collect();
     if !(selected || trail || held || doomed || ctx.row) {
-        let marked: Vec<_> = all
-            .iter()
-            .filter(|s| s.role.is_some())
-            .filter_map(|s| {
-                let asks = asks_here(ticket, s, ctx.elsewhere);
-                glyphs::helper_mark(s, asks, tier, ctx.spin).map(|mark| (*s, mark))
-            })
-            .collect();
         if !marked.is_empty() {
             let mut row = bar_spans();
             row.push(Span::raw(" ".repeat(1 + glyph_cells)));
-            row.extend(helper_spans(theme, marked, t_cells.saturating_sub(glyph_cells), cursorish));
+            let ink = Style::default().fg(if cursorish { theme.sel.dim2 } else { theme.rest.dim2 });
+            let room = t_cells.saturating_sub(glyph_cells);
+            let helpers = helpers_first(marked.clone());
+            row.extend(session_spans(theme, helpers, room, ink, ink, None));
             let used = super::spans_width(&row);
             row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
             lines.push(Line::from(row).style(acc_style));
@@ -2029,38 +2032,23 @@ pub(super) fn render(
         // session — so only a card with more lists them: each its mark, its
         // name (the OSC-0 title, else the kind word) and its glyph, in rank
         // order, and what does not fit counted. Their ages are the page's.
-        // The ticket's own agent leads its helpers (T-2034), and a helper
-        // alone is listed too: line 1 is never about one.
-        let mut ranked: Vec<&&SessionRecord> = all.iter().collect();
-        ranked.sort_by_key(|s| (s.role.is_some(), rank(&s.state), s.id));
-        if selected && (ranked.len() > 1 || ranked.iter().any(|s| s.role.is_some())) {
-            let mut row = vec![Span::raw("  ")];
-            let mut used = 2;
-            for (i, s) in ranked.iter().enumerate() {
-                let mark = glyphs::kind_mark(s.kind, tier);
-                // The provider's word, never the title the agent set
-                // (T-1589): the key row already names a tier off the default.
-                let word = session_word(s);
-                let entry = format!("{mark} {word} ");
-                let (g, reg) = glyphs::session_glyph(s, tier, ctx.spin);
-                let gap = if i == 0 { 0 } else { 2 };
-                let w = gap + entry.width() + 1;
-                let left = ranked.len() - i - 1;
-                let more = if left > 0 { format!(" +{left}").width() } else { 0 };
-                if i > 0 && used + w + more > t_cells {
-                    row.push(Span::styled(format!(" +{}", ranked.len() - i), quiet));
-                    break;
-                }
-                if gap > 0 {
-                    row.push(Span::raw(" ".repeat(gap)));
-                }
-                row.push(Span::styled(entry, dim));
-                row.push(Span::styled(
-                    g.to_string(),
-                    if trail { faint } else { register_style(theme, reg) },
-                ));
-                used += w;
+        // The ticket's own agent leads the helpers a closed card would name
+        // (T-2034), one alone too: line 1 is never about a helper. Where they
+        // do not all fit it is the helpers' row alone, as on a closed card:
+        // line 1 has the agent, and nothing else names them.
+        let mut ranked = sessions.to_vec();
+        ranked.sort_by_key(|s| (rank(&s.state), s.id));
+        let mut listed: Vec<Marked> =
+            ranked.iter().map(|s| (*s, glyphs::session_glyph(s, tier, ctx.spin))).collect();
+        if selected && (listed.len() > 1 || !marked.is_empty()) {
+            let room = t_cells.saturating_sub(2);
+            let helpers = helpers_first(marked);
+            listed.extend(helpers.iter().copied());
+            if !helpers.is_empty() && sessions_width(&listed, tier) > room {
+                listed = helpers;
             }
+            let mut row = vec![Span::raw("  ")];
+            row.extend(session_spans(theme, listed, room, dim, quiet, trail.then_some(faint)));
             push(row);
         }
         // Where the work goes (T-829): the pull requests' marks under the
@@ -2209,23 +2197,44 @@ fn session_word(s: &SessionRecord) -> String {
     }
 }
 
-/// The closed card's helpers in `room` cells (T-2034): `> reviewer ⠋  ✻
-/// verifier ⠋`, those that need someone first, so what does not fit and is
-/// counted (`+N`) is never the one the card's `!` is about.
-fn helper_spans(
+/// A session and the mark it wears on the card's sessions row.
+type Marked<'a> = (&'a SessionRecord, (char, Register));
+
+/// Helpers in the order a card names them (T-2034): those that need someone,
+/// then those in trouble, so what does not fit and is counted (`+N`) is never
+/// the one the card's `!` is about.
+fn helpers_first(mut marked: Vec<Marked>) -> Vec<Marked> {
+    marked.sort_by_key(|(s, (_, reg))| (*reg != Register::Attn, *reg != Register::Err, s.id));
+    marked
+}
+
+fn session_entry(s: &SessionRecord, tier: Tier) -> String {
+    format!("{} {} ", glyphs::kind_mark(s.kind, tier), session_word(s))
+}
+
+/// The cells `session_spans` takes with room for them all.
+fn sessions_width(listed: &[Marked], tier: Tier) -> usize {
+    let entries: usize = listed.iter().map(|(s, _)| session_entry(s, tier).width() + 1).sum();
+    entries + 2 * listed.len().saturating_sub(1)
+}
+
+/// Sessions on one row of `room` cells, `> reviewer ⠋  ✻ verifier ⠋`: each its
+/// kind, its name (`ink`) and its mark, and what does not fit counted.
+/// `ghost` is every mark's ink on a move's trail.
+fn session_spans(
     theme: &Theme,
-    mut marked: Vec<(&SessionRecord, (char, Register))>,
+    listed: Vec<Marked>,
     room: usize,
-    cursorish: bool,
+    ink: Style,
+    quiet: Style,
+    ghost: Option<Style>,
 ) -> Vec<Span<'static>> {
     let tier = theme.glyph_tier();
-    let quiet = Style::default().fg(if cursorish { theme.sel.dim2 } else { theme.rest.dim2 });
-    marked.sort_by_key(|(s, (_, reg))| (*reg != Register::Attn, *reg != Register::Err, s.id));
-    let count = marked.len();
+    let count = listed.len();
     let mut row = Vec::new();
     let mut used = 0;
-    for (i, (s, (g, reg))) in marked.into_iter().enumerate() {
-        let entry = format!("{} {} ", glyphs::kind_mark(s.kind, tier), session_word(s));
+    for (i, (s, (g, reg))) in listed.into_iter().enumerate() {
+        let entry = session_entry(s, tier);
         let gap = if i == 0 { 0 } else { 2 };
         let w = gap + entry.width() + 1;
         let left = count - i - 1;
@@ -2234,9 +2243,11 @@ fn helper_spans(
             row.push(Span::styled(format!(" +{}", count - i), quiet));
             break;
         }
-        row.push(Span::raw(" ".repeat(gap)));
-        row.push(Span::styled(entry, quiet));
-        row.push(Span::styled(g.to_string(), register_style(theme, reg)));
+        if gap > 0 {
+            row.push(Span::raw(" ".repeat(gap)));
+        }
+        row.push(Span::styled(entry, ink));
+        row.push(Span::styled(g.to_string(), ghost.unwrap_or_else(|| register_style(theme, reg))));
         used += w;
     }
     row

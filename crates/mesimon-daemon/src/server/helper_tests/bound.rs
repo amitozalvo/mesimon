@@ -19,6 +19,7 @@ fn ask(b: &mut Bed, session: uuid::Uuid, text: &str, queued: bool, tier: Option<
         accept_plan: false,
         plan: false,
         tier: tier.map(Into::into),
+        resume: false,
         resend: false,
         uploads: Vec::new(),
     };
@@ -70,6 +71,38 @@ fn bound_words_reach_their_session_or_nobody() {
     }
     assert!(b.d.queued.is_empty() && b.d.owed.is_empty());
     assert_eq!(b.d.board.ticket(b.worker).unwrap().tier.as_deref(), Some("opus"));
+}
+
+/// A session that ended after its words were begun takes none of them, sent
+/// or queued, and no conversation is started for them. The field opened on
+/// one already ended says so, and its words resume it.
+#[test]
+fn words_for_a_session_that_ended_since_start_nothing() {
+    let mut b = helper_bed("bound-ended");
+    seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+    b.d.board.sessions[0].claude_has_prompted = true;
+    let primary = b.seat;
+    let states =
+        |b: &Bed| b.d.board.sessions.iter().map(|s| (s.id, s.state.clone())).collect::<Vec<_>>();
+    for reason in [ExitReason::Crashed, ExitReason::Killed] {
+        for session in [REVIEW, primary] {
+            let rec = b.d.board.sessions.iter_mut().find(|s| s.id == session).unwrap();
+            rec.set_state(SessionState::Exited { reason });
+            let before = states(&b);
+            for queued in [false, true] {
+                assert_eq!(
+                    message(ask(&mut b, session, "late", queued, None)),
+                    mesimon_core::command::BOUND_SESSION_ENDED,
+                    "{reason:?}, queued {queued}"
+                );
+            }
+            assert_eq!(states(&b), before, "{reason:?}: nothing woke or started");
+            assert!(b.d.queued.is_empty() && b.d.owed.is_empty());
+        }
+        for session in [REVIEW, primary] {
+            assert!(b.d.bound_seat(b.worker, session, true).is_ok(), "its own row resumes it");
+        }
+    }
 }
 
 /// The field's tier pick is the bound session's: a helper's moves its own
@@ -154,6 +187,7 @@ fn a_bound_resend_is_the_helpers_unsent_words() {
             accept_plan: false,
             plan: false,
             tier: None,
+            resume: false,
             resend: true,
             uploads: Vec::new(),
         };

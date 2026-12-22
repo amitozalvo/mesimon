@@ -152,6 +152,12 @@ impl App {
         self.pending_paste.is_some()
     }
 
+    /// Forget the read out for the field or room `draft`, and whether one was
+    /// still awaited there.
+    pub(super) fn drop_read(&mut self, draft: ulid::Ulid) -> bool {
+        self.pending_paste.take_if(|p| p.holds(draft)).is_some()
+    }
+
     #[cfg(test)]
     pub(crate) fn reads(&self) -> bool {
         self.pending_paste.is_some()

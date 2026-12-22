@@ -117,6 +117,7 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
         accept_plan: false,
         plan: false,
         tier: None,
+        resume: false,
         resend: false,
         uploads: Vec::new(),
     };
@@ -152,6 +153,19 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
         other => panic!("{other:?}"),
     }
     assert!(!h.got().contains("mesimon-lost-6"));
+
+    // Closed by another client under an open field: the words go to nobody,
+    // and its conversation is not started again for them.
+    assert!(matches!(c.request(Command::KillSession { id: helper }), Response::Ok));
+    c.await_state(helper, "exited", |s| matches!(s, SessionState::Exited { .. }));
+    match c.request(ask(helper, "mesimon-late-8")) {
+        Response::Err { message } => {
+            assert_eq!(message, mesimon_core::command::BOUND_SESSION_ENDED)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(c.record(helper).state, SessionState::Exited { .. }));
+    assert!(!h.got().contains("mesimon-late-8"));
 }
 
 #[test]

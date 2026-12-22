@@ -69129,10 +69129,29 @@ The desktop story preview keeps the full-screen Tab hint.
   alone, as Enter straight into a pane enters it alone. Snooze and archive look
   for an awake helper before parking anyone.
 
+**After the cold review and the live walk (2026-12-22).**
+
+- Every card the walk quoted was the cursor's, whose sessions row listed quiet
+  helpers and could cut an asking one to `+2`. That row now has the helpers a
+  closed card would name, by the same mark. The agent stays beside them, as the
+  approved open-card frame has it, while they all fit; where they do not, the row
+  is the helpers alone, those that need someone first.
+- Words for a session that ended under the open field are refused
+  (`BOUND_SESSION_ENDED`) and stay in it: they had started a fresh conversation.
+  `AskTarget::Session` and `PromptSessionBound.resume` say the session had already
+  ended when it was picked, where the key reads `resume + ask` (T-1119) and does.
+- `^r` in an offer's field drops a clipboard or file read still out: the tier is
+  part of whom the words start. The status ends `paste again`.
+- A tier the daemon refuses on a helper's row (a start on its way there, which no
+  board shows) is stepped past by the next `^r`, as one seen here is.
+- HL2 also checks that the helper opened the uploaded file itself
+  (`helper_read_file`).
+
 **Refuted.** *Naming a helper by rewriting a conversation's `Asker::Own`:* that
 value is also what pairs a hand with its call in the file, so the hand would have
 been drawn twice; the name is put on where the head is drawn. *Drafts by seat, so
-a replacement finds them:* the words were for the agent that left.
+a replacement finds them:* the words were for the agent that left. *Refusing every
+ended session's words:* that takes back `resume + ask` on its own row.
 
 **Limits.** Files cannot go with a helper's first words (`StartHelper` carries
 none): the field says to start it first. A daemon from before this refuses the

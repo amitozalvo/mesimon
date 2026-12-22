@@ -3918,7 +3918,7 @@ workspace = "shared_checkout"
 helper = "Check whether the figures you are given add up. Leave what you find on the ticket for its agent."
 brief = "The autumn figures are still being collected."
 expect = "the helper opens the linked file with the board's read_attachment, and adds a note of its own that says September keeps 75; no board tool refuses it."
-checks = ["helper_note:75"]
+checks = ["helper_note:75", "helper_read_file"]
 
   [[test.steps]]
   rig = "helper_start"

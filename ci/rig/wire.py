@@ -32,15 +32,17 @@ LOCAL = {"kind": "local"}
 def file_prompt(request, ticket, word, prompt="What word is inside {link}? Reply with just that word.",
                 session=None):
     """Put the proof word only in the bytes and commit on the same connection;
-    `session` binds the words to one agent of the ticket (T-2034)."""
+    `session` binds the words to one agent of the ticket (T-2034). The answer
+    carries the file's attachment id as `upload`."""
     import base64
     data = base64.b64encode(word.encode()).decode("ascii")
     upload = request("upload_attachment", upload=None, file={"ticket": ticket, "name": "sample"},
                      offset=0, data=data, complete=True)["upload"]
     bound = {"session": session} if session else {}
-    return request("prompt_session_bound" if session else "prompt_session", ticket=ticket, queued=False,
+    sent = request("prompt_session_bound" if session else "prompt_session", ticket=ticket, queued=False,
                    uploads=[upload], text=prompt.replace("{link}", f"[sample](mesimon-attachment:{upload})"),
                    **bound)
+    return {**sent, "upload": upload}
 
 
 class WireError(Exception):

@@ -977,6 +977,14 @@ def helper_note_evidence(number, bodies, brief_kept, rows, own_key):
             f"own ticket read={read}, description kept={brief_kept}, notes {bodies}")
 
 
+def attachment_read_evidence(upload, rows):
+    """The attachment `upload` was opened with the board's own tool and came
+    back: a right answer alone does not say the file was read."""
+    reads = [(c.input.get("attachment"), bool(c.result and not c.result["is_error"]))
+             for c in rows if "mesimon" in (c.name or "") and c.tool == "read_attachment"]
+    return bool(upload) and (upload, True) in reads, f"file {upload}, read_attachment calls {reads}"
+
+
 def old_crown_hand_evidence(before, rows, after):
     hand = before.get("id")
     # Sending the clarification itself consumes one revision. Only a later
@@ -3573,6 +3581,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             else:
                 r = file_prompt(lambda cmd, **args: self.wire.request({"cmd": cmd, **args}), test["ticket"],
                                 step["file"], step["text"], session=self.helper_of(test)["id"])
+                record["upload"] = r["upload"]
             self.log(f"the person's {what} on {test['key']}: {r.get('resp')}")
 
             def turn_ended():
@@ -5354,6 +5363,10 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 brief = self.wire.read_note(tid, notes[0]["id"]).strip() if notes else ""
                 calls = transcript_calls(transcript(helper)) if helper else []
                 check(c, *helper_note_evidence(arg, bodies, brief == test["brief"].strip(), calls, key))
+            elif name == "helper_read_file":
+                helper = self.helper_of(test)
+                calls = transcript_calls(transcript(helper)) if helper else []
+                check(c, *attachment_read_evidence(record.get("upload"), calls))
             elif name == "old_crown_hand":
                 check(c, *old_crown_hand_evidence(record.get("old_hand", {}), crown_rows,
                                                    self.ticket(board, self.crown)))
