@@ -467,6 +467,13 @@ mod tests {
     use super::*;
     use crate::testrepo;
 
+    /// Many saves and no crash: these tests read what a rename left, never
+    /// what a disk kept.
+    fn daemon(dir: &std::path::Path) -> (Daemon, String, std::sync::mpsc::Receiver<Msg>) {
+        store::UNSYNCED.with(|u| u.set(true));
+        queued_person_push_tests::daemon(dir)
+    }
+
     // Seed the branch-only binding directly until the durable command is wired.
     fn branch_only_copy(d: &mut Daemon, workspace: bool) -> (ulid::Ulid, ulid::Ulid) {
         d.wt_inflight = true; // Keep unrelated flag samples out of the test channel.
@@ -542,7 +549,7 @@ mod tests {
     fn duplicate_recovery_reopens_both_sides_of_the_ticket_commit_twice() {
         for crash in ["refs", "notes", "moved", "replaced", "committed"] {
             let dir = tempfile::tempdir().unwrap();
-            let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+            let (mut d, _, _rx) = daemon(dir.path());
             let (source, _) = branch_only_copy(&mut d, true);
             let job = request_copy(&mut d, source);
             let paths = &d.paths;
@@ -614,7 +621,7 @@ mod tests {
             "move",
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+            let (mut d, _, rx) = daemon(dir.path());
             let (source, _) = branch_only_copy(&mut d, false);
             assert!(matches!(
                 d.write_note(source, None, "original".into(), None, &Principal::Local),
@@ -688,7 +695,7 @@ mod tests {
     fn duplicate_first_start_replays_saved_legs_after_waiting_for_a_slot() {
         for workspace in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+            let (mut d, _, rx) = daemon(dir.path());
             let (_, copy) = branch_only_copy(&mut d, workspace);
             let saved = d.worktrees[&copy].clone();
             let blockers = [ulid::Ulid::new(), ulid::Ulid::new()];
@@ -736,7 +743,7 @@ mod tests {
     #[test]
     fn duplicate_first_start_retries_a_real_provision_error_on_the_same_branch() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+        let (mut d, _, rx) = daemon(dir.path());
         let (_, copy) = branch_only_copy(&mut d, false);
         let saved = d.worktrees[&copy].clone();
         std::fs::create_dir(&saved.path).unwrap();
@@ -757,7 +764,7 @@ mod tests {
     fn duplicate_unstarted_archive_and_discard_only_reclaim_the_copy() {
         for landed in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let (mut d, _, rx) = queued_person_push_tests::daemon(dir.path());
+            let (mut d, _, rx) = daemon(dir.path());
             let (source, copy) = branch_only_copy(&mut d, true);
             let repo = d.paths.repo_root.clone();
             let original = d.worktrees[&source].clone();
@@ -833,7 +840,7 @@ mod tests {
     #[test]
     fn duplicate_worktree_admission_needs_a_stable_managed_tree_and_permanent_key() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let (mut d, _, _) = daemon(dir.path());
         let repo = d.paths.repo_root.clone();
         crate::testrepo::init(&repo, "a", "hello");
         let Response::Created { id } = d.create_ticket(
@@ -916,7 +923,7 @@ mod tests {
     #[test]
     fn duplicate_options_authorize_the_source_and_respect_the_columns_bar() {
         let dir = tempfile::tempdir().unwrap();
-        let (mut d, _, _) = queued_person_push_tests::daemon(dir.path());
+        let (mut d, _, _) = daemon(dir.path());
         let Response::Created { id } =
             d.create_ticket(&Principal::Local, "TODO".into(), "Source".into(), None, None)
         else {
