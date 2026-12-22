@@ -418,6 +418,45 @@ fn a_helpers_prompt_is_on_the_sheet() {
     }
 }
 
+/// A helper's prompt of one line, 3.6 KB of it, folds behind Enter at the
+/// width it is drawn at, and every word of it is reached by scrolling.
+#[test]
+fn a_long_one_line_prompt_opens_and_scrolls_to_its_end() {
+    let words: Vec<String> = (0..600).map(|n| format!("w{n:04}")).collect();
+    let prompt = words.join(" ");
+    assert!(prompt.len() > 3_500 && !prompt.contains('\n'));
+    let mut b = crowned();
+    b.helpers = vec![mesimon_core::helper::HelperDef {
+        id: "h1".into(),
+        name: "reviewer".into(),
+        text: "Read the diff.".into(),
+    }];
+    for change in [
+        json!({"helper":{"name":"tester","text":prompt}}),
+        json!({"helper":"reviewer","set":{"text":prompt}}),
+    ] {
+        let p = built(&b, "", &[change], "Test every branch");
+        let mut page = page_for(b.clone(), &p, "", (80, 24));
+        page.enter();
+        assert!(footer(&page).contains("enter show"), "{}", page.text());
+        assert!(!page.text().contains("w0000"), "folded: {}", page.text());
+        page.enter();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..60 {
+            page.frame();
+            let text = page.text();
+            seen.extend(words.iter().filter(|w| text.contains(w.as_str())).cloned());
+            if !page.app.answers.diff_more.get() {
+                break;
+            }
+            page.press(KeyCode::PageDown);
+        }
+        let missed: Vec<_> = words.iter().filter(|w| !seen.contains(*w)).collect();
+        assert!(missed.is_empty(), "never on screen: {missed:?}");
+        page.untouched();
+    }
+}
+
 /// A change whose target moved since says what is there now, Approve is
 /// off with one sentence, and Reject still goes.
 #[test]

@@ -69285,6 +69285,26 @@ case; A the text before, B the cuts, C the final text, B with that line on
 
 `attachment_read_evidence` (HL2) now wants the board's own tool by its whole name.
 
+**Cold review, round 1** (T-1493). Each has a test that fails without it.
+- `structure::adopt` left `helpers` out, so the save after an Apply wrote the old
+  ones back over `columns.toml`.
+- An answer on its way (an accept that waits for the checkout, the crown's and a
+  phone's walks) holds to the board's handle and reads it again before each key. A
+  second dialog under the same provider id ends it, and stands.
+- `plan: true` gives a helper's plan whole. A blank `helper` is refused, never read
+  as none, and so is any `plan` on a helper's start.
+- agy's helper gets the words for its own plan; they went looking for the primary.
+- Undo puts removed helpers back last, in the order of the places they had: put
+  back in reverse, `[A, B]` out of `[A, B, C]` returned as `[A, C, B]`.
+- A diff is counted in rows at the width it is drawn at, so a prompt of one 3.6 KB
+  line folds, opens and scrolls at 80×24.
+- A helper's own notes are in its part of `seen`, and in nobody else's.
+- A helper whose worktree could not be made is named in the wake. The name is kept
+  on the wake, since the start that knew it is gone, and it outlives a restart,
+  which dropped the wake of a helper with no session.
+- HL3 wants the helper's own note read after the start; HL4 fails words to the
+  other tier, before the refusal or after.
+
 Tests: `server/helper_tests/crown.rs`, `core/proposal/tests.rs`, `core/mcp.rs`,
 `ui/tests/change_proposals.rs`, `tools/helper_e2e.rs`. The e2es that sent a
 provider's request id now send the handle: that is the decision above. Slice 5

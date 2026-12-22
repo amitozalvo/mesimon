@@ -11974,7 +11974,7 @@ impl Daemon {
                             if keyed_self.is_some() {
                                 view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
                             }
-                            self.crown_reads(&mut view, ticket);
+                            self.crown_reads(&mut view, ticket, keyed_self.is_some_and(|(p, _)| p));
                             if compact_crown {
                                 view.compact();
                                 view.description_from = None;
@@ -12055,7 +12055,7 @@ impl Daemon {
                         // and nothing of them.
                         if crowned {
                             view.asks_sent = self.board.ticket(target).map(|t| t.asks_sent);
-                            self.crown_reads(&mut view, target);
+                            self.crown_reads(&mut view, target, plan);
                             if !full {
                                 view.compact();
                                 if protocol >= 3 {
@@ -13431,8 +13431,8 @@ impl Daemon {
     /// (T-1277), so a stale receipt says what changed instead of asking
     /// for a read to find out.
     ///
-    /// A helper's are its hands alone (T-2036), and its hands and its notes
-    /// are no news of the ticket's.
+    /// A helper's are the notes it wrote and its hands (T-2036), and neither
+    /// is news of the ticket's.
     fn word_parts(&self, id: SeatKey) -> Vec<(&'static str, u64)> {
         use std::hash::{Hash, Hasher};
         let Some(t) = self.board.ticket(id.ticket) else { return Vec::new() };
@@ -13473,8 +13473,15 @@ impl Daemon {
                 }),
             ),
         ];
-        if !id.is_primary() {
-            return hands.into();
+        if let Some(helper) = id.helper {
+            let mine = Principal::Agent { session: helper }.note_author();
+            let notes = one(&|h| {
+                for n in t.notes.iter().filter(|n| n.created_by == mine) {
+                    n.id.to_string().hash(h);
+                    n.rev.hash(h);
+                }
+            });
+            return std::iter::once(("its notes", notes)).chain(hands).collect();
         }
         let mut parts = vec![
             ("its title", one(&|h| t.title.hash(h))),
@@ -15893,7 +15900,7 @@ impl Daemon {
     /// the session points at as the cost ledger's last pass left it, and the
     /// ticket's account as the card shows it. Facts with their `about`
     /// lines; an absent fact is absent with its line.
-    fn crown_reads(&mut self, view: &mut AgentTicketView, ticket: ulid::Ulid) {
+    fn crown_reads(&mut self, view: &mut AgentTicketView, ticket: ulid::Ulid, plan: bool) {
         let rec = self.board.agent_or_corpse(ticket);
         view.provider = rec.map(|s| s.kind.word().into());
         view.tier = rec.and_then(Self::seat_tier);
@@ -15904,7 +15911,7 @@ impl Daemon {
             self.work_notice_told(ticket, t.work_counts.reasons());
         }
         self.crown_observed(ticket, view.merge_state.as_deref());
-        view.helpers = self.helper_views(ticket);
+        view.helpers = self.helper_views(ticket, plan);
         // Unswitched (T-973): the crown armed it.
         view.overrun = self.overrun_view(ticket.into());
         if self.board.crown_context {
@@ -25499,7 +25506,7 @@ impl Daemon {
                     self.feed.board("daemon", "resume_replay_failed", Some(ticket));
                     if let ResumeCause::CrownTakeover(crown) = r.cause {
                         if self.board.is_crowned(crown) {
-                            self.hear_unstarted(crown, ticket, message);
+                            self.hear_unstarted(crown, key, message);
                         }
                     }
                     self.crown_ask_dropped(
@@ -25583,7 +25590,7 @@ impl Daemon {
                 // the tree was being cut, and nothing else would say it
                 // never was.
                 let crown = self.board.crown_holder().map(|t| t.id);
-                let mut by_crown = std::collections::BTreeSet::new();
+                let mut by_crown = std::collections::BTreeMap::new();
                 if let Some(c) = crown {
                     let spawns = self
                         .pending_spawns
@@ -25592,12 +25599,15 @@ impl Daemon {
                         .map(PendingSpawn::key)
                         .filter(|seat| *seat != c);
                     let resumes = self.pending_resumes.iter().filter(|r| r.ticket == ticket);
-                    by_crown.extend(spawns.chain(resumes.filter_map(|r| {
+                    let theirs = spawns.chain(resumes.filter_map(|r| {
                         let seat = self.seat_key_of(r.session, ticket);
                         let theirs = r.cause == ResumeCause::CrownTakeover(c)
                             || self.started_by_crown(seat, c);
                         theirs.then_some(seat)
-                    })));
+                    }));
+                    // Named now: a start's helper is known by the start alone,
+                    // which goes next.
+                    by_crown.extend(theirs.map(|seat| (seat, self.helper_words(seat))));
                 }
                 self.pending_spawns.retain(|s| s.ticket != ticket);
                 let failed: Vec<_> =
@@ -25611,10 +25621,11 @@ impl Daemon {
                 if let Some(b) = self.worktrees.get_mut(&ticket) {
                     b.status = BindingStatus::Error { stage, message };
                 }
-                for (c, seat) in
-                    crown.into_iter().flat_map(|c| by_crown.iter().map(move |s| (c, *s)))
-                {
-                    self.hear_unstarted(c, seat, format!("its worktree: {words}"));
+                for (seat, name) in by_crown {
+                    let why = format!("its worktree: {words}");
+                    if let Some(c) = crown {
+                        self.hear_unstarted_as(c, seat, &name, why);
+                    }
                 }
             }
         }
@@ -28594,9 +28605,10 @@ impl Daemon {
     fn cancel_pending_takeover(&mut self, id: uuid::Uuid) {
         let Some(r) = self.pending_resumes.iter_mut().find(|r| r.session == id) else { return };
         let ResumeCause::CrownTakeover(crown) = r.cause else { return };
-        let worker = r.ticket;
+        let ticket = r.ticket;
         r.cause = ResumeCause::ParkedWake;
         if self.board.is_crowned(crown) {
+            let worker = self.seat_key_of(id, ticket);
             self.hear_unstarted(
                 crown,
                 worker,

@@ -366,6 +366,7 @@ pub fn adopt(board: &mut Board, next: Board) {
     board.prompts = next.prompts;
     board.tiers = next.tiers;
     board.default_tier = next.default_tier;
+    board.helpers = next.helpers;
     board.setup_pending = next.setup_pending;
     board.workspace = next.workspace;
 }
@@ -742,6 +743,22 @@ mod tests {
         freeing.columns[done].settings.free_worktree = false;
         let fx = effects(&freeing, &old);
         assert!(fx.starts_freeing && !effects(&old, &freeing).starts_freeing);
+    }
+
+    /// T-2036: the board takes a saved structure's helpers with the rest, or
+    /// its next save writes the old ones back over the file.
+    #[test]
+    fn adopt_takes_the_helpers() {
+        let mut b = source();
+        let mut next = b.clone();
+        next.helpers = vec![crate::helper::HelperDef {
+            id: "h1".into(),
+            name: "reviewer".into(),
+            text: "Read the diff.".into(),
+        }];
+        let helpers = next.helpers.clone();
+        adopt(&mut b, next);
+        assert_eq!(b.helpers, helpers);
     }
 
     /// Round 2, B4: two tiers trading names is a valid board in whichever

@@ -402,3 +402,225 @@ fn the_setup_stamp_covers_the_helpers() {
     b.d.board.helpers.pop();
     assert!(before != reworded && reworded != b.d.setup_stamp());
 }
+
+fn plan_of(request: &str, markdown: &str) -> Dialog {
+    Dialog { request: request.into(), content: DialogContent::Plan { markdown: markdown.into() } }
+}
+
+/// A helper on the worker's ticket, stopped at a plan of `markdown`.
+fn at_plan(c: &mut Crowned, markdown: &str) -> SeatKey {
+    let plan = SessionState::RequiresAction { reason: Reason::Plan };
+    let helper = seat_helper(&mut c.b, REVIEW, "Review", plan);
+    c.b.d.stand_dialog(REVIEW, plan_of("9", markdown));
+    helper
+}
+
+/// The handle a read of the ticket gives for the helper's dialog.
+fn shown_to_crown(c: &mut Crowned) -> (String, String) {
+    let view = c.read(c.b.worker);
+    let handle = view.helpers[0].needs_you.as_ref().unwrap().request.clone().unwrap();
+    (handle, view.seen.unwrap())
+}
+
+/// An accept that waits for the checkout is for the plan the crown read. A
+/// second plan under the same provider id ends it, and is not accepted.
+#[test]
+fn a_waiting_accept_ends_when_another_plan_takes_its_id() {
+    for same in [true, false] {
+        let mut c = Crowned::new("crown-accept");
+        at_plan(&mut c, "# One\nadd the parser");
+        let (request, seen) = shown_to_crown(&mut c);
+        let accept = Command::AgentAcceptPlan { key: "T-2".into(), seen: Some(seen), request };
+        // The primary is mid-turn in the one checkout, so the press waits.
+        let taken = c.b.d.handle_agent(c.me, accept);
+        assert!(!matches!(taken, Response::Err { .. }), "{taken:?}");
+        assert!(c.b.d.crown_plans.contains_key(&REVIEW));
+
+        let next = if same { "# One\nadd the parser" } else { "# Two\ndelete the parser" };
+        c.b.d.stand_dialog(REVIEW, plan_of("9", next));
+        // Before anything is settled the press itself passes the new plan by.
+        let primary = c.b.seat;
+        let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == primary).unwrap();
+        rec.set_state(end_turn());
+        c.b.d.service_crown_plans();
+        assert_eq!(c.b.d.crown_plans[&REVIEW].tries, u8::from(same), "{next}");
+        c.b.d.settle_crown_plans();
+        assert_eq!(c.b.d.crown_plans.contains_key(&REVIEW), same, "{next}");
+        if !same {
+            c.b.d.feed.flush().unwrap();
+            let feed = std::fs::read_to_string(c.b.d.paths.activity_log()).unwrap();
+            let line = feed.lines().find(|l| l.contains("accept_plan")).unwrap();
+            assert!(line.contains("unknown"), "{line}");
+            assert!(c.b.d.dialog_handle(REVIEW).is_some(), "the new plan still stands");
+        }
+    }
+}
+
+/// The crown's answer to a question, and its words for a plan, on their way
+/// to the pane when another dialog takes the same provider id: no key goes
+/// in, and the new dialog still stands.
+#[test]
+fn a_walking_answer_ends_when_another_dialog_takes_its_id() {
+    for plan in [true, false] {
+        let mut c = Crowned::new("crown-walk");
+        let answer;
+        if plan {
+            at_plan(&mut c, "# One\nadd the parser");
+            let (request, seen) = shown_to_crown(&mut c);
+            answer = Command::AgentRevisePlan {
+                key: "T-2".into(),
+                seen: Some(seen),
+                request,
+                text: "Split it".into(),
+            };
+        } else {
+            let asking = SessionState::RequiresAction { reason: Reason::Question };
+            seat_helper(&mut c.b, REVIEW, "Review", asking);
+            c.b.d.stand_dialog(REVIEW, question());
+            let (request, seen) = shown_to_crown(&mut c);
+            answer = Command::AgentAnswerTicket {
+                key: "T-2".into(),
+                seen: Some(seen),
+                request,
+                index: Some(0),
+                text: None,
+                answers: None,
+            };
+        }
+        no_err(c.b.d.handle_agent(c.me, answer));
+        assert!(c.b.d.dialog_delivery_stands(REVIEW));
+        let mut other = question();
+        if plan {
+            other = plan_of("9", "# Two\ndelete the parser");
+        } else if let DialogContent::Questions { questions } = &mut other.content {
+            questions[0].question = "Which file is deleted?".into();
+        }
+        c.b.d.stand_dialog(REVIEW, other);
+        let handle = c.b.d.dialog_handle(REVIEW);
+        assert!(!c.b.d.dialog_delivery_stands(REVIEW));
+        c.b.d.control_tick_dialogs();
+        assert!(!c.b.d.dialog_delivery_pending(REVIEW), "plan {plan}");
+        assert_eq!(c.b.d.dialog_handle(REVIEW), handle, "the new dialog is not taken down");
+    }
+}
+
+/// `plan: true` gives a helper's plan whole, as it gives the primary's.
+#[test]
+fn a_read_with_plan_has_the_helpers_whole_plan() {
+    let mut c = Crowned::new("crown-plan");
+    let long = format!("# Plan\n{}the end", "one more step\n".repeat(2_000));
+    at_plan(&mut c, &long);
+    let read = |c: &mut Crowned, full, plan| {
+        let read = Command::AgentReadTicket { key: "T-2".into(), full, plan };
+        let answer = serde_json::to_value(c.b.d.handle_agent(c.me, read)).unwrap();
+        let v = if answer["inner"].is_null() { answer } else { answer["inner"].clone() };
+        v["ticket"]["helpers"][0]["needs_you"].clone()
+    };
+    let head = read(&mut c, false, false);
+    assert!(!head.to_string().contains("the end"), "a plain read has its head");
+    for full in [false, true] {
+        assert_eq!(read(&mut c, full, true)["plan"], long, "full {full}");
+    }
+}
+
+/// A note is part of its writer's stamp: the primary's is good after a
+/// helper's note, and the other helper's too.
+#[test]
+fn a_helpers_note_stales_only_that_helpers_stamp() {
+    let mut c = Crowned::new("crown-note-seen");
+    let review = seat_helper(&mut c.b, REVIEW, "Review", SessionState::Running);
+    let audit = seat_helper(&mut c.b, AUDIT, "Audit", SessionState::Running);
+    let worker = SeatKey::from(c.b.worker);
+    let good = |c: &Crowned, seen: &str| {
+        [worker, review, audit].map(|seat| c.b.d.check_seen(seat, Some(seen)).is_ok())
+    };
+    let write = |c: &mut Crowned, by, text: &str| {
+        let write = Command::AgentWriteNote { note: None, text: text.into(), key: None };
+        no_err(c.b.d.handle_agent(by, write));
+    };
+    let seen = c.seen();
+    assert_eq!(good(&c, &seen), [true; 3]);
+    write(&mut c, REVIEW, "# Found\none");
+    assert_eq!(good(&c, &seen), [true, false, true], "written");
+
+    let seen = c.seen();
+    let t = c.b.d.board.ticket_mut(c.b.worker).unwrap();
+    t.notes.iter_mut().find(|n| n.helper.is_some()).unwrap().rev += 1;
+    assert_eq!(good(&c, &seen), [true, false, true], "edited");
+
+    let seen = c.seen();
+    let primary = c.b.seat;
+    write(&mut c, primary, "# Mine\ntwo");
+    assert_eq!(good(&c, &seen), [false, true, true], "the primary's");
+}
+
+/// A worktree that could not be made is told of each agent that was to start
+/// in it by its own name, now and from the ledger of a daemon started again.
+#[test]
+fn a_failed_worktree_names_the_helper_that_could_not_start() {
+    let mut c = Crowned::new("crown-unstarted");
+    provisioning(&mut c.b);
+    no_err(c.start("Review", Some("fable"), "Only the parser."));
+    let failed = Err(("add".to_string(), "no space left".to_string()));
+    c.b.d.on_provisioned(c.b.worker, failed, Duration::ZERO, Vec::new());
+    assert!(c.b.d.pending_spawns.is_empty());
+    let told = |b: &Bed| {
+        let news = b.d.crown_wake_news();
+        assert!(news.contains("T-2 Review ∙ fable could not start"), "{news}");
+        assert!(news.contains("no space left"), "{news}");
+    };
+    told(&c.b);
+    c.b.d.persist_crown();
+    restart_ledger(&mut c.b);
+    told(&c.b);
+}
+
+/// agy's helper sends its plan back: the words go to the helper's pane, once
+/// agy has taken the rejection, and the primary's hears nothing.
+#[test]
+fn an_agy_helpers_plan_feedback_reaches_the_helper() {
+    let mut c = Crowned::new("crown-agy");
+    // A pane is named by the start of its session's id.
+    let review = uuid::Uuid::new_v4();
+    let helper = seat_helper(&mut c.b, review, "Review", end_turn());
+    let dir = c.b.d.paths.state_dir.clone();
+    let rule = "─".repeat(40);
+    // agy's empty box, the cursor in it.
+    let paint = format!(
+        "printf '{rule}\\r\\n> \\r\\n{rule}\\r\\n? for shortcuts\\033[2;3H'; exec sleep 30"
+    );
+    let argv = ["/bin/sh".to_string(), "-c".into(), paint];
+    let mut panes = Vec::new();
+    for id in [review, c.b.seat] {
+        let sid = c.b.d.board.session(id).unwrap().sid16();
+        let pane = c.b.d.backend.spawn(&sid, &dir, &argv).unwrap();
+        let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        rec.kind = SessionKind::Agy;
+        rec.agy_conversation_id = Some(id.to_string());
+        rec.pane_key = Some(pane);
+        rec.confidence = Confidence::High;
+        rec.set_state(end_turn());
+        panes.push(sid);
+    }
+    let screen = |c: &Crowned, i: usize| {
+        let read = c.b.d.backend.capture_input_screen(&panes[i]);
+        read.map(|s| s.lines.join("\n")).unwrap_or_default()
+    };
+    let wait = |c: &Crowned, i: usize, words: &str| {
+        let until = Instant::now() + Duration::from_secs(5);
+        while !screen(c, i).contains(words) {
+            assert!(Instant::now() < until, "no {words:?} on\n{}", screen(c, i));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    wait(&c, 0, ">");
+    wait(&c, 1, ">");
+    let settled = c.b.d.send_agy_revision(review, c.b.worker, (c.b.crown, c.me), "Split it");
+    assert_eq!(settled, Ok(()), "{}", screen(&c, 0));
+    assert_eq!(c.b.d.owed.get(&review).map(|o| o.seat), Some(helper));
+    assert!(!c.b.d.owed.contains_key(&c.b.seat));
+    assert_eq!(c.b.d.turn_asks.get(helper), Some(&TurnAsk::Crown(c.b.crown)));
+    assert!(c.b.d.turn_asks.get(c.b.worker).is_none());
+    wait(&c, 0, "Split it");
+    assert!(!screen(&c, 1).contains("Split it"));
+}

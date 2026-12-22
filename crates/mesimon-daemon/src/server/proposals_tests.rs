@@ -2802,3 +2802,60 @@ fn matching_a_saved_ahead_body_keeps_the_pre_images_with_or_without_id() {
         assert_eq!(b.file(&id).revision, b.hand(&id).revision);
     }
 }
+
+/// T-2036: a helper added, changed and removed by Apply is what the board
+/// runs on, what `columns.toml` says and what the next daemon reads, and Undo
+/// is the same the other way.
+#[test]
+fn helpers_applied_and_undone_are_what_the_disk_and_the_board_have() {
+    use mesimon_core::command::HelperAct;
+    use mesimon_core::helper::HelperDef;
+    let mut b = bed();
+    // A load writes the first tags into a file that never had them.
+    b.d.board.tags_seeded = true;
+    let def =
+        |id: &str, text: &str| HelperDef { id: id.into(), name: id.into(), text: text.into() };
+    b.d.board.helpers =
+        vec![def("docs", "Write."), def("lint", "Lint."), def("review", "Read the diff.")];
+    b.d.persist_columns();
+    let (file, setup, before) = (columns_file(&b), b.d.setup_stamp(), b.d.board.helpers.clone());
+    // The file is what the next daemon starts from.
+    let as_loaded = |b: &mut Bed| {
+        let live = (b.d.board.helpers.clone(), b.d.setup_stamp());
+        b.d.persist_columns();
+        let loaded = store::load(&b.d.paths).unwrap().board.helpers;
+        assert_eq!(loaded, live.0, "the disk and the board");
+        let running = std::mem::replace(&mut b.d.board.helpers, loaded);
+        assert_eq!(b.d.setup_stamp(), live.1);
+        b.d.board.helpers = running;
+        live
+    };
+    let start = |b: &mut Bed, name: &str| {
+        let act = HelperAct::Start { text: String::new(), expect_secs: None };
+        let key = b.d.board.ticket(b.crown).unwrap().short_key.clone();
+        let start = Command::AgentHelper { key, helper: name.into(), tier: None, seen: None, act };
+        val(b.d.handle_agent(b.session, start))
+    };
+
+    let id = b.applied(json!([
+        { "helper": "docs", "remove": true },
+        { "helper": { "name": "tester", "text": "Run it." } },
+        { "helper": "lint", "remove": true },
+        { "helper": "review", "set": { "text": "Read it twice." } },
+    ]));
+    let (now, applied) = as_loaded(&mut b);
+    let words: Vec<_> = now.iter().map(|h| (h.name.as_str(), h.text.as_str())).collect();
+    assert_eq!(words, [("review", "Read it twice."), ("tester", "Run it.")]);
+    assert_ne!(applied, setup);
+    let saved = columns_file(&b);
+    assert!(saved.contains("Read it twice.") && saved.contains("Run it."), "{saved}");
+    assert!(!saved.contains("Write.") && !saved.contains("Lint."), "{saved}");
+    err(&start(&mut b, "docs"), "no helper named docs");
+
+    let r = b.undo(&id);
+    assert_eq!(r["resp"], "hand_receipt", "{r}");
+    let (back, undone) = as_loaded(&mut b);
+    assert_eq!((back, undone), (before, setup));
+    assert_eq!(columns_file(&b), file, "columns.toml as before the Apply");
+    err(&start(&mut b, "tester"), "no helper named tester");
+}

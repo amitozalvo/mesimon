@@ -115,13 +115,21 @@ fn state_words(
     }
 }
 
+const DIFF_LEAD: &str = "      ";
+
+/// The columns a diff row's words have on a row of `width`: past the lead and
+/// the mark, one kept at the edge.
+fn diff_width(width: usize) -> usize {
+    width.saturating_sub(DIFF_LEAD.width() + 2 + 1).max(8)
+}
+
 /// A `CROWN.md` line's diff rows: `+` for an added line, `−` for a removed
 /// one, a list item's dash read as a bullet so it never reads as a removal.
 fn diff_rows(app: &App, lit: bool, c: &ChangeSheet, k: usize, width: usize) -> Vec<Built> {
     let theme = &app.theme;
     let w = app.proposal_world();
-    let lead = "      ";
-    let text_w = width.saturating_sub(lead.width() + 2 + 1).max(8);
+    let lead = DIFF_LEAD;
+    let text_w = diff_width(width);
     let minus = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "- " } else { "− " };
     let bullet = if theme.glyph_tier() == crate::glyphs::Tier::Ascii { "* " } else { "• " };
     let mut out = Vec::new();
@@ -188,6 +196,10 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
     let mut focus: Option<(usize, usize)> = None;
     let mut caret = None;
     app.answers.diff_head.set(None);
+    let diff_w = diff_width(width);
+    if app.answers.diff_width.replace(diff_w) != diff_w {
+        app.ctx_dirty();
+    }
     let row_of = |item: Item| if typing { None } else { items.iter().position(|it| *it == item) };
 
     let mut k = 0;
@@ -210,7 +222,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
             left.push(Span::styled(words, theme.dim1()));
         }
         let mut right = state_words(app, lit, c, l, who);
-        if l.diffs() && c.long_diff(k, &w) {
+        if l.diffs() && c.long_diff(k, &w, diff_w) {
             if !right.is_empty() {
                 right.push(Span::styled(" ∙ ".to_string(), theme.dim2()));
             }
@@ -241,7 +253,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
             }
             j += 1;
         }
-        if l.diffs() && c.diff_open(k, &w) {
+        if l.diffs() && c.diff_open(k, &w, diff_w) {
             out.extend(diff_rows(app, lit, c, k, width));
         }
         if selected {

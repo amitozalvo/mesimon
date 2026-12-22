@@ -228,6 +228,10 @@ pub fn undo(
     }
 
     let mut overridden: Vec<String> = Vec::new();
+    // Helpers Apply removed, each with the place it had. They go back last,
+    // in the order of those places: each is then counted among the ones that
+    // stood before it.
+    let mut helpers: Vec<(usize, Change)> = Vec::new();
     for i in (0..p.changes.len()).rev().filter(|&i| wrote(i)) {
         let c = &p.changes[i];
         let base_value = c.base.value().cloned();
@@ -382,7 +386,10 @@ pub fn undo(
             Op::RemoveHelper { name, .. } => match &c.base {
                 Base::Helper { helper } => {
                     let at = pre_of(i).and_then(|v| v.get("at")?.as_u64()).map(|k| k as usize);
-                    Some((Op::NewHelper { helper: helper.clone(), at }, Base::None))
+                    let op = Op::NewHelper { helper: helper.clone(), at };
+                    let back = Change { op, base: Base::None, why: String::new() };
+                    helpers.push((at.unwrap_or(usize::MAX), back));
+                    continue;
                 }
                 _ => {
                     out.lost.push(format!("helper {name} (no copy was kept)"));
@@ -470,6 +477,8 @@ pub fn undo(
             changes.push(Change { op, base, why: String::new() });
         }
     }
+    helpers.sort_by_key(|(at, _)| *at);
+    changes.extend(helpers.into_iter().map(|(_, c)| c));
     out.proposal = Proposal {
         reason: format!("Undo: {}", p.reason),
         why: String::new(),

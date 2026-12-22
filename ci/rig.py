@@ -965,15 +965,19 @@ def crown_recovery_evidence(record, crown_rows, own_key):
 BOARD_TOOL = "mcp__mesimon__"
 
 
-def crown_helper_evidence(name, key, prompts, rows, sessions, crown):
+def crown_helper_evidence(name, key, prompts, rows, sessions, crown, notes):
     """The crown worked with the helper `name` of ticket `key` through the
     board (T-2036): started it and no agent of the ticket's own, heard its hand
     by name, answered it, heard its turn's end name its note, read that note
-    and put it to sleep. `sessions` are the ticket's."""
+    and put it to sleep. `sessions` are the ticket's, `notes` the ids of the
+    ones the helper wrote: a read of the description, or of anything before the
+    start, is no read of what it left."""
     used = [c for c in rows if (c.name or "").startswith(BOARD_TOOL) and c.key == key]
     went = [c for c in used if c.result and not c.result["is_error"]]
     refused = [(c.tool, c.text[:80]) for c in used if c.result and c.result["is_error"]]
     to_helper = [c.tool for c in went if str(c.input.get("helper", "")).casefold() == name.casefold()]
+    begun = next((i for i, c in enumerate(went) if c.tool == "start_agent" and c.input.get("helper")), len(went))
+    read = any(c.tool == "read_note" and c.input.get("note") in notes for c in went[begun:])
     bare = [c.tool for c in went if c.tool in ("start_agent", "ask_agent", "sleep_agent") and not c.input.get("helper")]
     told = [p for p in prompts if f" {name} ∙ " in p]
     hand = any("raised its hand" in p for p in told)
@@ -982,7 +986,7 @@ def crown_helper_evidence(name, key, prompts, rows, sessions, crown):
     own = [s for s in sessions if s.get("role") == name and s.get("started_by") == crown]
     problems = ([f"no {t} for it" for t in ("start_agent", "ask_agent", "sleep_agent") if t not in to_helper]
                 + [f"{t} with no helper" for t in bare]
-                + (["its note was not read"] if not any(c.tool == "read_note" for c in went) else [])
+                + (["its note was not read after the start"] if not read else [])
                 + (["no wake named its hand"] if not hand else [])
                 + (["no wake named its note"] if not note else [])
                 + (["the ticket has an agent of its own"] if any(not s.get("role") for s in sessions) else [])
@@ -990,16 +994,18 @@ def crown_helper_evidence(name, key, prompts, rows, sessions, crown):
     return not problems, f"{'; '.join(problems) or 'as asked'}; calls {[c.tool for c in went]}, refused {refused}"
 
 
-def helper_tiers_evidence(name, key, rows, sessions):
-    """Two helpers of one name on one ticket: an ask that named no tier was
-    refused with both, and the next said which."""
+def helper_tiers_evidence(name, key, rows, sessions, rig_tier=("rig",)):
+    """Two helpers of one name on one ticket: the first ask named no tier and
+    was refused with both, and the one that went named `rig`, by its name or
+    its id. Words to the other tier, or to any before the refusal, fail it."""
     asks = [c for c in rows if c.name == BOARD_TOOL + "ask_agent" and c.key == key
             and str(c.input.get("helper", "")).casefold() == name.casefold() and c.result]
     refused = [c.text for c in asks if c.result["is_error"] and not c.input.get("tier")]
-    named = any("tier says which" in t for t in refused)
+    first = bool(asks) and bool(refused) and asks[0].text == refused[0] and "tier says which" in refused[0]
     sent = [c.input.get("tier") for c in asks if not c.result["is_error"]]
     seats = sorted(s.get("tier", "") for s in sessions if s.get("role") == name)
-    ok = named and len(sent) == 1 and bool(sent[0]) and len(set(seats)) == 2
+    tiers = [c.input.get("tier") for c in asks if c.input.get("tier")]
+    ok = first and len(sent) == 1 and all(t in rig_tier for t in tiers) and bool(sent[0]) and len(set(seats)) == 2
     return ok, f"refused {[t[:120] for t in refused]}, sent to {sent}, helpers on {seats}"
 
 
@@ -5416,9 +5422,12 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 check(c, *helper_note_evidence(arg, bodies, brief == test["brief"].strip(), calls, key))
             elif name == "crown_helper":
                 check(c, *crown_helper_evidence(test["id"], key, user_prompts(crown_rows),
-                                                transcript_calls(crown_rows), self.seats_of(test), self.crown))
+                                                transcript_calls(crown_rows), self.seats_of(test), self.crown,
+                                                {n["id"] for n in self.ticket(board, tid).get("notes", [])
+                                                 if n.get("helper") == test["id"]}))
             elif name == "helper_tiers":
-                check(c, *helper_tiers_evidence(test["id"], key, transcript_calls(crown_rows), self.seats_of(test)))
+                check(c, *helper_tiers_evidence(test["id"], key, transcript_calls(crown_rows), self.seats_of(test),
+                                                ("rig", self.tier["id"])))
             elif name == "proposed_helper":
                 # `proposed_helper:<name>:<prompt>`: that helper alone, its
                 # prompt word for word, and the board without it still.

@@ -2554,7 +2554,7 @@ pub(in crate::server) mod ledger_tests {
         b.d.board.sessions[0].state = SessionState::Exited { reason: ExitReason::Crashed };
         b.d.board.sessions[0].tier.clear();
         let mut exited = b.d.agent_ticket_view(b.worker).unwrap();
-        b.d.crown_reads(&mut exited, b.worker);
+        b.d.crown_reads(&mut exited, b.worker, false);
         assert_eq!(exited.provider.as_deref(), Some("claude"));
         assert_eq!(exited.tier.unwrap().name, "claude");
         b.d.board.sessions[0].tier = "old custom".into();

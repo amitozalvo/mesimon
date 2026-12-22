@@ -281,6 +281,9 @@ pub(crate) struct Answers {
     pub diff_more: std::cell::Cell<bool>,
     /// The open hand's detail: its motion, scroll and drawn rows (T-1884).
     pub open: super::hand_open::Open,
+    /// The columns a diff row's words had in the last frame, 0 before one:
+    /// how many rows a diff takes is counted at it.
+    pub diff_width: std::cell::Cell<usize>,
     /// Rows a page of the cursor's diff moves.
     pub diff_page: std::cell::Cell<usize>,
     /// The cursor's group head among the proposal's lines (the block's).

@@ -1934,12 +1934,26 @@ fn question_answer(item: &Value, n: usize) -> Result<crate::mesophon::QuestionAn
     }
 }
 
+/// Whether a call names a helper. A blank name is refused, never read as no
+/// name: that call would reach the ticket's own agent.
+fn names_helper(args: &Value) -> Result<bool, String> {
+    match opt_text(args, "helper", "")? {
+        None => Ok(false),
+        Some(name) if name.trim().is_empty() => {
+            Err("helper is blank: it is a helper's name, or left out for the ticket's own agent"
+                .into())
+        }
+        Some(_) => Ok(true),
+    }
+}
+
 /// `start_agent`, `ask_agent`, `sleep_agent` or `sample_agent` with `helper`
 /// (T-2036). What a helper has no use for is refused by name, never dropped.
 fn helper_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
     let act = match tool {
         "start_agent" => {
-            if flag(args, "plan")? {
+            // `false` as well: a helper has no plan mode to be left out of.
+            if args.get("plan").is_some_and(|v| !v.is_null()) {
                 return Err("a helper is not started in plan mode: plan goes without helper".into());
             }
             if opt_word(args, "workspace")?.is_some() {
@@ -2028,9 +2042,7 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             },
             seen: word(args, "seen")?,
         }),
-        "start_agent" | "ask_agent" | "sleep_agent" | "sample_agent"
-            if opt_word(args, "helper")?.is_some() =>
-        {
+        "start_agent" | "ask_agent" | "sleep_agent" | "sample_agent" if names_helper(args)? => {
             helper_call(name, args)
         }
         "ask_agent" | "sleep_agent" | "sample_agent" if opt_word(args, "tier")?.is_some() => {
@@ -4952,6 +4964,12 @@ mod tests {
         );
         for (tool, args, words) in [
             ("start_agent", json!({"helper": "r", "plan": true}), "plan goes without helper"),
+            ("start_agent", json!({"helper": "r", "plan": false}), "plan goes without helper"),
+            // Blank is no name, and never the ticket's own agent's.
+            ("start_agent", json!({"helper": "   ", "workspace": "worktree"}), "helper is blank"),
+            ("ask_agent", json!({"helper": " \n", "text": "x"}), "helper is blank"),
+            ("sleep_agent", json!({"helper": ""}), "helper is blank"),
+            ("sample_agent", json!({"helper": "\t"}), "helper is blank"),
             (
                 "start_agent",
                 json!({"helper": "r", "workspace": "worktree"}),

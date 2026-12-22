@@ -730,18 +730,24 @@ class CrownHelperTests(unittest.TestCase):
         self.assertIn("crown_helper", case["checks"])
         named = {"helper": "hl3"}
         steps = [self.call("start_agent", named), self.call("ask_agent", named),
-                 self.call("read_note", {"note": "n"}), self.call("sleep_agent", named)]
+                 self.call("read_note", {"note": "left"}), self.call("sleep_agent", named)]
         told = ['T-7 HL3 ∙ rig raised its hand: "Which month?"',
                 'T-7 HL3 ∙ rig ended its turn after your ask went in (ask 01A: taken, note "March")']
         seats = [{"role": "HL3", "started_by": "C", "tier": "rig"}]
 
         def judged(rows=steps, prompts=told, sessions=seats):
-            return rig.crown_helper_evidence("HL3", "T-7", prompts, rows, sessions, "C")[0]
+            return rig.crown_helper_evidence("HL3", "T-7", prompts, rows, sessions, "C", {"left"})[0]
 
         self.assertTrue(judged())
         self.assertTrue(judged([self.call("start_agent", named, error=True), *steps]), "a refusal it got past")
         for i in range(len(steps)):
             self.assertFalse(judged(steps[:i] + steps[i + 1:]), steps[i].tool)
+        start, ask, read, sleep = steps
+        brief = self.call("read_note", {"note": "description"})
+        self.assertTrue(judged([brief, *steps]), "its brief read first as well")
+        self.assertFalse(judged([brief, start, ask, sleep]), "the description before the start")
+        self.assertFalse(judged([start, ask, brief, sleep]), "the description after it")
+        self.assertFalse(judged([read, start, ask, sleep]), "a read before the start")
         self.assertFalse(judged([*steps, self.call("ask_agent")]), "words for the ticket's own agent")
         self.assertFalse(judged(prompts=told[1:]), "no hand")
         self.assertFalse(judged(prompts=[told[0], told[1].split(", note")[0] + ")"]), "no note named")
@@ -756,12 +762,22 @@ class CrownHelperTests(unittest.TestCase):
         sent = self.call("ask_agent", {"helper": "HL4", "tier": "rig"})
 
         def judged(*rows, sessions=both):
-            return rig.helper_tiers_evidence("HL4", "T-7", rows, sessions)[0]
+            return rig.helper_tiers_evidence("HL4", "T-7", rows, sessions, ("rig", "01RIG"))[0]
 
         self.assertTrue(judged(refused, sent))
         self.assertFalse(judged(sent), "never refused")
         self.assertFalse(judged(refused), "never sent")
         self.assertFalse(judged(refused, sent, sent), "sent twice")
+        self.assertTrue(judged(refused, self.call("ask_agent", {"helper": "HL4", "tier": "01RIG"})), "by its id")
+        wrong = {"helper": "HL4", "tier": "rig-crown"}
+        for error in (False, True):
+            other = self.call("ask_agent", wrong, error=error, text="stale" if error else "")
+            self.assertFalse(judged(other, refused, sent), "the other tier first")
+            self.assertFalse(judged(refused, other, sent), "the other tier after")
+        self.assertFalse(judged(refused, self.call("ask_agent", wrong)), "the other tier alone")
+        self.assertFalse(judged(sent, refused), "the right tier before it was refused")
+        stale = self.call("ask_agent", {"helper": "HL4", "tier": "rig"}, error=True, text="read it again")
+        self.assertTrue(judged(refused, stale, sent), "a stale stamp it got past")
         self.assertFalse(judged(refused, sent, sessions=both[:1]))
 
 

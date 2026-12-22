@@ -223,8 +223,9 @@ impl Daemon {
     }
 
     /// `ticket`'s helpers as the crown reads them: each its own hand, dialog,
-    /// words, turn and notes, as the ticket's fields say its primary's.
-    pub(super) fn helper_views(&self, ticket: ulid::Ulid) -> Vec<AgentHelperView> {
+    /// words, turn and notes, as the ticket's fields say its primary's. A plan
+    /// it waits on is whole with `plan`, as its primary's is (T-991).
+    pub(super) fn helper_views(&self, ticket: ulid::Ulid, plan: bool) -> Vec<AgentHelperView> {
         let crown = self.board.crown;
         let now = now_ms();
         let views = self.helpers_standing(ticket).zip(self.helper_rows(ticket));
@@ -251,7 +252,7 @@ impl Daemon {
                         .and_then(|t| t.mark_of(seat))
                         .map(|m| mesimon_core::text::scrub_text(&m.reason)),
                     told_hand: crown.and_then(|crown| self.told_hand_view(crown, seat)),
-                    needs_you: self.agent_needs_you(seat, false),
+                    needs_you: self.agent_needs_you(seat, plan),
                     asked: self.crown_asked_view(seat),
                     asks_sent: asks.map(|a| a.len()).filter(|n| *n > 0),
                     queued: Some(self.queued.iter().filter(|q| q.key() == seat).count())

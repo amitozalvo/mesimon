@@ -2643,3 +2643,26 @@ fn a_new_helper_is_known_without_its_minted_id_and_the_setup_stamp_covers_helper
         "no import carries a helper"
     );
 }
+
+/// Helpers removed together come back each to its own place, whichever one
+/// the proposal names first.
+#[test]
+fn undo_puts_removed_helpers_back_in_their_order() {
+    let names = |b: &Board| b.helpers.iter().map(|h| h.name.clone()).collect::<Vec<_>>();
+    for gone in [["a", "b"], ["b", "a"], ["a", "c"], ["c", "a"], ["b", "c"]] {
+        let mut fx = with_helpers();
+        fx.board.helpers = ["a", "b", "c"]
+            .map(|n| HelperDef { id: n.into(), name: n.into(), text: "Look.".into() })
+            .into();
+        let p = fx.proposal(json!([
+            {"helper": gone[0], "remove": true},
+            {"helper": {"name": "d", "text": "New."}},
+            {"helper": gone[1], "remove": true},
+        ]));
+        let (written, pre) = apply_recording(&mut fx, &p);
+        assert_eq!(fx.board.helpers.len(), 2, "{gone:?}");
+        let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+        assert!(plan.stands(), "{gone:?}: {:?}", plan.verdicts);
+        assert_eq!(names(&plan.board), ["a", "b", "c"], "{gone:?}");
+    }
+}

@@ -483,6 +483,11 @@ pub(super) struct CrownWake {
     /// said in the line's brackets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unstarted: Option<String>,
+    /// `helper_words` of a helper whose start failed (T-2036), as it was
+    /// known by that start: no record of it is left to name it by. Empty for
+    /// every other wake.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    helper: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exited: Option<mesimon_core::board::ExitReason>,
     /// Only for an exit found between turns at startup. The saved state
@@ -727,9 +732,13 @@ impl AgyWake {
         wakes.chain(self.telling.seats()).chain(self.hands.iter().map(|(seat, _)| seat))
     }
 
-    /// Keep what it says of the seats `keep` picks.
-    pub(super) fn retain(&mut self, keep: impl Fn(&SeatKey) -> bool) {
-        self.wakes.retain(|w| keep(&w.worker));
+    /// Keep what it says of the seats `keep` picks, and the wakes `also` does.
+    pub(super) fn retain(
+        &mut self,
+        keep: impl Fn(&SeatKey) -> bool,
+        also: impl Fn(&CrownWake) -> bool,
+    ) {
+        self.wakes.retain(|w| keep(&w.worker) || also(w));
         self.hands.retain(|(seat, _)| keep(seat));
         self.telling.retain(keep);
     }
@@ -1138,6 +1147,11 @@ pub(super) fn lingering_clause(l: Linger) -> String {
 }
 
 impl CrownWake {
+    /// It is of a helper that never started, and has its name.
+    pub(super) fn names_unstarted(&self) -> bool {
+        self.unstarted.is_some() && !self.helper.is_empty()
+    }
+
     pub(super) fn clear_hold_age(&self) {
         self.held_since.set(None);
     }
@@ -1234,6 +1248,7 @@ impl CrownWake {
             linger,
             late,
             unstarted: None,
+            helper: String::new(),
             exited: None,
             restart_exit_on_tasks: None,
             failed: None,
@@ -3859,13 +3874,28 @@ impl Daemon {
         why: String,
     ) {
         let worker = worker.into();
+        self.hear_unstarted_as(crown, worker, &self.helper_words(worker), why);
+    }
+
+    /// `hear_unstarted` of the agent `helper` names (`helper_words`), read
+    /// before its start was dropped.
+    pub(super) fn hear_unstarted_as(
+        &mut self,
+        crown: ulid::Ulid,
+        worker: SeatKey,
+        helper: &str,
+        why: String,
+    ) {
         if worker == crown {
             return;
         }
         let why = mesimon_core::text::scrub_text(&why);
         let why = mesimon_core::text::cap_bytes(&why, UNSTARTED_MAX_BYTES).to_string();
         self.expect_unstarted(worker);
-        self.owe_said(crown, worker, WakeCause::Unstarted, |w| w.unstarted = Some(why));
+        self.owe_said(crown, worker, WakeCause::Unstarted, |w| {
+            w.unstarted = Some(why);
+            w.helper = helper.to_string();
+        });
     }
 
     /// The crown that would hear `seat` die at its launch (T-1220): a seat
@@ -4828,7 +4858,10 @@ impl Daemon {
             let w = &w.sent_at(&t.column);
             // A helper's news names the helper: the key alone is its
             // ticket's primary agent.
-            let helper = self.helper_words(w.worker);
+            let mut helper = self.helper_words(w.worker);
+            if helper.is_empty() {
+                helper.clone_from(&w.helper);
+            }
             let mut event = if titled {
                 let title = mesimon_core::text::scrub_text(&t.title);
                 format!("{} \"{title}\"{helper} {}", t.short_key, w.clause())
@@ -4927,6 +4960,9 @@ pub(super) fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
                 first.restart_exit_on_tasks = w.restart_exit_on_tasks;
             }
             first.unstarted = w.unstarted.or(first.unstarted.take());
+            if !w.helper.is_empty() {
+                first.helper = w.helper;
+            }
             first.failed = w.failed.or(first.failed.take());
             first.promotion = w.promotion.or(first.promotion.take());
             first.unconfirmed = w.unconfirmed.or(first.unconfirmed.take());
@@ -6897,10 +6933,10 @@ pub(in crate::server) mod tests {
         let news = b.d.crown_wake_news();
         assert!(news.contains("2 reopens") && !news.contains("3 rounds"));
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert_eq!(view.work_notice.as_deref(), Some("2 reopens"));
         assert!(b.d.untold_work_notice(w).is_none());
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert!(view.work_notice.is_none());
         let news = b.d.crown_wake_news();
         assert!(!news.contains("rounds") && !news.contains("reopens"));
@@ -7885,7 +7921,7 @@ pub(in crate::server) mod tests {
         // The crown reads the ticket mid-turn: the merge is seen, the end is not.
         let mut view = b.d.agent_ticket_view(w).unwrap();
         assert_eq!(view.merge_state.as_deref(), Some("merged"));
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert!(!b.d.hear_stepped(), "the notice turn still runs");
         assert!(owed_for(&b.d, w).is_none());
         // Its end, a suite's result, is the crown's to hear, once.
@@ -7907,7 +7943,7 @@ pub(in crate::server) mod tests {
         sampled_branch(&mut b, "bbb", true);
         b.d.turn_asks.insert(w, TurnAsk::Merge);
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges(), "the read heard the merge");
         assert!(!b.d.hear_stepped(), "the notice turn still runs");
@@ -7923,7 +7959,7 @@ pub(in crate::server) mod tests {
         b.d.crown_heard.insert(w, heard(Some(ahead.clone()), Some(ahead)));
         sampled_branch(&mut b, "bbb", true);
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert!(!b.d.hear_stepped());
         assert!(owed_for(&b.d, w).is_none());
     }
@@ -7940,7 +7976,7 @@ pub(in crate::server) mod tests {
         // Constructing a board view alone observes no ticket's news.
         let mut view = b.d.agent_ticket_view(w).unwrap();
         assert!(owed_for(&b.d, w).is_some());
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert!(owed_for(&b.d, w).is_none());
         assert!(!b.d.hear_stepped());
         assert!(owed_for(&b.d, other).is_some());
@@ -8005,7 +8041,7 @@ pub(in crate::server) mod tests {
             let seat = uuid::Uuid::from_u128(1036);
             *b.d.crown_wake_entering = Some(in_box(b.crown, seat, "100:%9", vec![old]));
             let mut view = b.d.agent_ticket_view(w).unwrap();
-            b.d.crown_reads(&mut view, w);
+            b.d.crown_reads(&mut view, w, false);
             let mut newer =
                 branch(if cause == WakeCause::Merged { "bbb" } else { "aaa" }, "merged", 1, "DONE");
             if cause == WakeCause::Forge {
@@ -8033,7 +8069,7 @@ pub(in crate::server) mod tests {
             );
             b.d.crown_heard.get_mut(&w).unwrap().forging = Some(Forging { wake, since_ms: 0 });
             let mut view = b.d.agent_ticket_view(w).unwrap();
-            b.d.crown_reads(&mut view, w);
+            b.d.crown_reads(&mut view, w, false);
             let openings =
                 if opening { HashMap::from([(w, "opened #43".into())]) } else { HashMap::new() };
             assert_eq!(b.d.hear_forged(openings), opening);
@@ -8066,7 +8102,7 @@ pub(in crate::server) mod tests {
             Owed::default(),
         );
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         b.d.owe_turn_end(
             b.crown,
             w.into(),
@@ -8146,7 +8182,7 @@ pub(in crate::server) mod tests {
         // A later open PR can replace merge_state's standing merged word.
         let mut view = b.d.agent_ticket_view(w).unwrap();
         view.merge_state = Some("open PR #43".into());
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert!(b.d.hear_stepped(), "an internal merged flag was not returned");
     }
 
@@ -8160,7 +8196,7 @@ pub(in crate::server) mod tests {
         *b.d.crown_wake_entering = Some(in_box(b.crown, gone, "100:%9", wakes.clone()));
         b.d.crown_wakes_taken.push(in_box(b.crown, gone, "100:%9", wakes));
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         b.d.drain_crown_wakes(None);
         assert!(owed_for(&b.d, w).is_none());
         assert!(owed_for(&b.d, other).is_some());
@@ -8189,7 +8225,7 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         sampled_branch(&mut b, "aaa", false);
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         sampled_branch(&mut b, "aaa", true);
         b.d.crown_landed.push(w);
         assert!(b.d.hear_merges(), "a read before the merge cannot consume it");
@@ -8199,7 +8235,7 @@ pub(in crate::server) mod tests {
         sampled_branch(&mut b, "bbb", true);
         b.d.crown_landed.push(w);
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert!(!b.d.hear_merges(), "the read carried the merge before its wake was composed");
         assert!(owed_for(&b.d, w).is_none());
         assert!(!b.d.crown_watched.contains(&w));
@@ -8255,7 +8291,7 @@ pub(in crate::server) mod tests {
         assert!(!b.d.crown_watched.contains(&w));
         b.d.crown_watched.insert(w);
         let mut view = b.d.agent_ticket_view(w).unwrap();
-        b.d.crown_reads(&mut view, w);
+        b.d.crown_reads(&mut view, w, false);
         assert!(b.d.crown_watched.contains(&w), "the queued merge already ended its watch");
         assert!(owed_for(&b.d, w).is_none());
     }
@@ -8293,7 +8329,7 @@ pub(in crate::server) mod tests {
             let w = b.worker;
             b.d.enter_wake(b.crown, w.into(), cause, None, None, Owed::default());
             let mut view = b.d.agent_ticket_view(w).unwrap();
-            b.d.crown_reads(&mut view, w);
+            b.d.crown_reads(&mut view, w, false);
             assert_eq!(owed_for(&b.d, w).unwrap().cause, cause);
         }
     }

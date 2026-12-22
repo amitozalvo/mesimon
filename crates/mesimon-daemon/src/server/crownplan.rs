@@ -40,6 +40,9 @@ pub(super) struct CrownDialog {
     pub(super) who: String,
     /// The provider's id of the dialog; `None` where the handle names none.
     pub(super) request: Option<String>,
+    /// The handle itself. An answer that waits holds to it, not to the
+    /// provider's id, which a later dialog with other words may carry too.
+    pub(super) handle: String,
 }
 
 /// One crown accept on its way, keyed by the worker's session.
@@ -51,6 +54,8 @@ pub(super) struct CrownPlan {
     /// The worker's seat, and the plan dialog the call named.
     seat: SeatKey,
     request: String,
+    /// `CrownDialog::handle`, read again before every key.
+    handle: String,
     /// The call's reply, parked by the writer loop; `None` once a `queued`
     /// receipt answered it, or for a caller that is not the writer loop.
     reply: Option<Sender<ClientReply>>,
@@ -60,7 +65,7 @@ pub(super) struct CrownPlan {
     agy: AgyWalk,
     agy_confirmed: bool,
     /// Passes that found no dialog to press, and the last reason.
-    tries: u8,
+    pub(super) tries: u8,
     miss: &'static str,
     /// What the worker's turn was asked for before the press marked it the
     /// crown's, given back when the Enter left the dialog standing.
@@ -83,7 +88,8 @@ impl Daemon {
         tail: &str,
     ) -> std::result::Result<(CrownDialog, crownreceipt::Write), String> {
         let target = self.crown_target(own, key, false)?;
-        let named = self.dialog_of_handle(target, request.trim());
+        let handle = request.trim();
+        let named = self.dialog_of_handle(target, handle);
         let (seat, write) = match &named {
             Some((seat, _)) if !seat.is_primary() && self.session_is_crown(session) => {
                 self.check_seen(*seat, seen)?;
@@ -102,7 +108,8 @@ impl Daemon {
         };
         let key = self.board.ticket(target).map_or(key.into(), |t| t.short_key.clone());
         let who = self.seat_name(seat, &key);
-        Ok((CrownDialog { seat, key, who, request: named.map(|(_, raw)| raw) }, write))
+        let (request, handle) = (named.map(|(_, raw)| raw), handle.to_string());
+        Ok((CrownDialog { seat, key, who, request, handle }, write))
     }
 
     /// The crown's `accept_plan` (T-582), past the gates `handle_agent` runs
@@ -125,6 +132,7 @@ impl Daemon {
                 session,
                 seat: dialog.seat,
                 request,
+                handle: dialog.handle.clone(),
                 reply: None,
                 asked_at: now_ms(),
                 pressed: None,
@@ -149,7 +157,7 @@ impl Daemon {
         &self,
         dialog: &CrownDialog,
     ) -> std::result::Result<(uuid::Uuid, String), String> {
-        let CrownDialog { seat, who, key, request } = dialog;
+        let CrownDialog { seat, who, key, request, handle } = dialog;
         let Some(rec) = self.board.seat(*seat) else {
             return Err(format!("{key} has no agent, so no plan to accept"));
         };
@@ -196,6 +204,7 @@ impl Daemon {
         let Some(request) = request
             .as_ref()
             .filter(|r| self.control_plan(id).is_some_and(|(current, _)| current == r.as_str()))
+            .filter(|_| self.dialog_stands(id, handle))
         else {
             return Err("plan changed; read get_ticket again".into());
         };
@@ -276,7 +285,7 @@ impl Daemon {
             {
                 continue;
             }
-            if !self.crown_plan_allowed(plan, *id) {
+            if !self.crown_plan_allowed(plan, *id) || !self.dialog_stands(*id, &plan.handle) {
                 continue;
             }
             let Some(cwd) = self.board.sessions.iter().find(|s| s.id == *id).map(|s| s.cwd.clone())
@@ -382,7 +391,11 @@ impl Daemon {
             }
             if edge == Some(mesophon::DialogEdge::Answered) {
                 settled.push((*id, "unknown", Some("a_person_answered".into())));
-            } else if !at_plan || edge.is_some() || !self.crown_plan_allowed(plan, *id) {
+            } else if !at_plan
+                || edge.is_some()
+                || !self.crown_plan_allowed(plan, *id)
+                || !self.dialog_stands(*id, &plan.handle)
+            {
                 settled.push((*id, "unknown", Some("state_changed".into())));
             } else if plan.miss == PANE_IN_MODE {
                 settled.push((*id, "unknown", Some(PANE_IN_MODE.into())));

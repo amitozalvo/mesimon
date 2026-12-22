@@ -90,15 +90,16 @@ impl ChangeSheet {
             .collect()
     }
 
-    /// Whether line `k`'s diff is long enough to wait behind Enter.
-    pub fn long_diff(&self, k: usize, w: &proposal::World<'_>) -> bool {
-        self.diff(k, w, 4096).len() > SHORT_DIFF
+    /// Whether line `k`'s diff is long enough to wait behind Enter, in rows
+    /// `width` columns wide: one line of a prompt can be a screen of them.
+    pub fn long_diff(&self, k: usize, w: &proposal::World<'_>, width: usize) -> bool {
+        self.diff(k, w, width).len() > SHORT_DIFF
     }
 
     /// Whether line `k`'s diff is drawn: a short one always, a long one
     /// once opened.
-    pub fn diff_open(&self, k: usize, w: &proposal::World<'_>) -> bool {
-        !self.long_diff(k, w) || self.shown.contains(&k)
+    pub fn diff_open(&self, k: usize, w: &proposal::World<'_>, width: usize) -> bool {
+        !self.long_diff(k, w, width) || self.shown.contains(&k)
     }
 }
 
@@ -240,13 +241,18 @@ impl App {
         items.get(s.cursor.min(items.len().saturating_sub(1))).copied()
     }
 
+    /// The width a diff was last drawn at; wide before any frame.
+    fn diff_width(&self) -> usize {
+        Some(self.answers.diff_width.get()).filter(|w| *w > 0).unwrap_or(4096)
+    }
+
     /// What Enter on the cursor's row does, for the footer.
     pub(crate) fn change_enter_word(&self, s: &Sheet) -> &'static str {
         let Some(c) = s.change.as_ref() else { return "" };
         match Self::change_item(s) {
             Some(Item::Line(k)) => {
                 let w = self.proposal_world();
-                if !c.long_diff(k, &w) {
+                if !c.long_diff(k, &w, self.diff_width()) {
                     ""
                 } else if c.shown.contains(&k) {
                     "hide"
@@ -267,7 +273,7 @@ impl App {
         let Some(c) = s.change.as_ref() else { return Ok(()) };
         match Self::change_item(s) {
             Some(Item::Line(k)) => {
-                if c.long_diff(k, &self.proposal_world()) {
+                if c.long_diff(k, &self.proposal_world(), self.diff_width()) {
                     if let Some(c) = self.answers.sheet.as_mut().and_then(|s| s.change.as_mut()) {
                         if !c.shown.remove(&k) {
                             c.shown.insert(k);

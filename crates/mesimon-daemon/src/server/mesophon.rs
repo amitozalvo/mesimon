@@ -228,6 +228,11 @@ struct DialogDelivery {
     by: Deliverer,
     ticket: ulid::Ulid,
     request: String,
+    /// The board's handle for the dialog as the answer found it
+    /// (`dialog_handle`, set by `queue_dialog_answer`): another dialog under
+    /// the same `request` takes none of its keys. `None` for an approval, and
+    /// for the board's `w`, which names no dialog.
+    handle: Option<String>,
     answer: DeliveryAnswer,
     deadline: Instant,
     next: Instant,
@@ -271,6 +276,7 @@ impl DialogDelivery {
             by,
             ticket,
             request,
+            handle: None,
             answer,
             deadline: Instant::now() + walk,
             next: Instant::now(),
@@ -3251,9 +3257,68 @@ impl Daemon {
         Some(format!("dialog:{:016x}-{:08x}", hash(&named), hash(&content) as u32))
     }
 
+    /// Whether the dialog `handle` was made for is the one `session` stands at.
+    pub(super) fn dialog_stands(&self, session: uuid::Uuid, handle: &str) -> bool {
+        self.dialog_handle(session).as_deref() == Some(handle)
+    }
+
+    /// `delivery` on its way to the dialog `id` stands at now, and to no
+    /// other (`DialogDelivery::handle`).
+    fn queue_dialog_answer(&mut self, id: uuid::Uuid, mut delivery: DialogDelivery) {
+        delivery.handle = self.dialog_handle(id);
+        self.control.dialog_deliveries.insert(id, delivery);
+    }
+
+    /// The dialog `pending` answers, while it is the one it was queued for.
+    fn answered_dialog(&self, id: uuid::Uuid, pending: &DialogDelivery) -> Option<&api::Dialog> {
+        let dialog = self.control.dialogs.get(&id).filter(|d| d.request == pending.request)?;
+        let same = pending.handle.as_deref().is_none_or(|handle| self.dialog_stands(id, handle));
+        same.then_some(dialog)
+    }
+
     #[cfg(test)]
     pub(super) fn stand_dialog(&mut self, session: uuid::Uuid, dialog: api::Dialog) {
         self.control.dialogs.insert(session, dialog);
+    }
+
+    /// Whether the answer on its way to `session` still has its dialog.
+    #[cfg(test)]
+    pub(super) fn dialog_delivery_stands(&self, session: uuid::Uuid) -> bool {
+        let pending = &self.control.dialog_deliveries[&session];
+        self.delivery_standing(session, pending).is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn control_tick_dialogs(&mut self) {
+        self.control_deliver_dialogs();
+    }
+
+    /// The crown's words for agy session `id`'s plan, past the rejection its
+    /// prompt hook confirmed. `Err` is a delivery that did not go out.
+    #[cfg(test)]
+    pub(super) fn send_agy_revision(
+        &mut self,
+        id: uuid::Uuid,
+        ticket: ulid::Ulid,
+        (crown, session): (ulid::Ulid, uuid::Uuid),
+        text: &str,
+    ) -> Result<(), String> {
+        let rec = self.board.session(id).unwrap();
+        let lead = rec.agy_conversation_id.clone().unwrap();
+        let answer = text.to_string();
+        let mut pending = DialogDelivery::new(
+            Deliverer::Crown { crown, session, answer, reply: None, prior: None },
+            ticket,
+            format!("agy-plan/{lead}/1:2/proposal.md"),
+            DeliveryAnswer::Revise { text: text.into(), pane: None },
+            (3, Duration::from_secs(60)),
+        );
+        pending.walk.review_pane = rec.pane_key.clone();
+        self.send_artifact_feedback(id, pending, Instant::now());
+        match self.owed.contains_key(&id) {
+            true => Ok(()),
+            false => Err("not sent".into()),
+        }
     }
 
     /// The agent of `ticket` whose standing dialog `handle` names, and the
@@ -3267,8 +3332,7 @@ impl Daemon {
         let here = |id: &uuid::Uuid| self.board.session(*id).filter(|s| s.ticket == ticket);
         self.control.dialogs.iter().find_map(|(id, dialog)| {
             let rec = here(id)?;
-            (self.dialog_handle(*id).as_deref() == Some(handle))
-                .then(|| (rec.seat_key(), dialog.request.clone()))
+            self.dialog_stands(*id, handle).then(|| (rec.seat_key(), dialog.request.clone()))
         })
     }
 
@@ -3357,7 +3421,7 @@ impl Daemon {
         let Ok(ticket) = ulid::Ulid::from_string(ticket) else {
             return Reply::Rejected { message: "invalid ticket".into() };
         };
-        self.control.dialog_deliveries.insert(
+        self.queue_dialog_answer(
             id,
             DialogDelivery::new(
                 Deliverer::Phone { grant, device, command },
@@ -3432,7 +3496,7 @@ impl Daemon {
     ) -> Response {
         if self
             .board
-            .pane_target(ticket)
+            .pane_of(self.seat_key_of(id, ticket))
             .is_none_or(|s| s.id != id || !s.on_plan_dialog() || s.kind != SessionKind::Agy)
             || self.control_plan(id).is_none_or(|(r, _)| r != request)
         {
@@ -3481,7 +3545,7 @@ impl Daemon {
             }
             DeliveryAnswer::Dialog(answer)
         };
-        self.control.dialog_deliveries.insert(
+        self.queue_dialog_answer(
             id,
             DialogDelivery::new(
                 Deliverer::BoardReview { reply: None },
@@ -3680,6 +3744,8 @@ impl Daemon {
             }
             return;
         }
+        // The agent whose plan it was: a helper's as well as the primary's.
+        let seat = self.seat_key_of(id, pending.ticket);
         let authorized = match pending.by {
             Deliverer::Board | Deliverer::BoardReview { .. } => true,
             Deliverer::Phone { grant, device, .. } => {
@@ -3698,12 +3764,12 @@ impl Daemon {
                         .denied()
                     && self
                         .board
-                        .live_agent(pending.ticket)
+                        .seat(seat)
                         .is_some_and(|rec| rec.id == id && rec.started_by.is_some())
             }
         };
         let conversation = crate::agents::agy::artifacts::plan_lead(&pending.request);
-        let same_seat = self.board.pane_target(pending.ticket).is_some_and(|s| {
+        let same_seat = self.board.pane_of(seat).is_some_and(|s| {
             s.id == id
                 && !s.observe_only()
                 && s.pane_key == pending.walk.review_pane
@@ -3729,13 +3795,13 @@ impl Daemon {
             } else {
                 super::Ack::PROMPT
             };
-            let result = self.paste_at(pending.ticket, &text, ack, true);
+            let result = self.paste_at(seat, &text, ack, true);
             if result.is_ok() {
                 if let Some(crown) = crown_asker {
                     if let Some(owed) = self.owed.get_mut(&id) {
                         owed.asked = Some(TurnAsk::Crown(crown));
                     }
-                    self.mark_turn(self.seat_key_of(id, pending.ticket), TurnAsk::Crown(crown));
+                    self.mark_turn(seat, TurnAsk::Crown(crown));
                 }
             }
             let status = if result.is_ok() { ok_status } else { "unknown" };
@@ -4226,10 +4292,8 @@ impl Daemon {
                 if crate::agents::agy::artifacts::is_plan_request(&d.request) {
                     return matches!(d.by, Deliverer::BoardReview { .. });
                 }
-                self.control.dialogs.get(&session).is_some_and(|dlg| {
-                    dlg.request == d.request
-                        && matches!(dlg.content, api::DialogContent::Plan { .. })
-                })
+                self.answered_dialog(session, d)
+                    .is_some_and(|dlg| matches!(dlg.content, api::DialogContent::Plan { .. }))
             }
             _ => false,
         }
@@ -4276,12 +4340,9 @@ impl Daemon {
         pending: &'a DialogDelivery,
     ) -> Option<Standing<'a>> {
         match &pending.answer {
-            DeliveryAnswer::Dialog(response) => self
-                .control
-                .dialogs
-                .get(&id)
-                .filter(|d| d.request == pending.request)
-                .map(|d| Standing::Dialog(d, response)),
+            DeliveryAnswer::Dialog(response) => {
+                self.answered_dialog(id, pending).map(|d| Standing::Dialog(d, response))
+            }
             DeliveryAnswer::Approval { allow } => self
                 .control
                 .permissions
@@ -4289,18 +4350,12 @@ impl Daemon {
                 .filter(|p| p.walked() && p.projection.request == pending.request)
                 .map(|p| Standing::Approval(&p.projection, *allow)),
             DeliveryAnswer::Revise { text, .. } => self
-                .control
-                .dialogs
-                .get(&id)
-                .filter(|d| d.request == pending.request)
+                .answered_dialog(id, pending)
                 .filter(|d| matches!(d.content, api::DialogContent::Plan { .. }))
                 .map(|d| Standing::Revise(d, text)),
-            DeliveryAnswer::AcceptArtifactWithText { .. } => self
-                .control
-                .dialogs
-                .get(&id)
-                .filter(|d| d.request == pending.request)
-                .map(|d| Standing::Dialog(d, &AGY_ACCEPT_ANSWER)),
+            DeliveryAnswer::AcceptArtifactWithText { .. } => {
+                self.answered_dialog(id, pending).map(|d| Standing::Dialog(d, &AGY_ACCEPT_ANSWER))
+            }
         }
     }
 
@@ -4416,8 +4471,7 @@ impl Daemon {
         let kind = self.session_kind(id);
         let mut standing = false;
         let mut trust = false;
-        if let Some(dialog) = self.control.dialogs.get(&id).filter(|d| d.request == pending.request)
-        {
+        if let Some(dialog) = self.answered_dialog(id, &pending) {
             let question = matches!(dialog.content, api::DialogContent::Questions { .. });
             trust = matches!(dialog.content, api::DialogContent::Trust { .. });
             // A plan sent back may leave its words in the field (T-943),
@@ -4574,7 +4628,7 @@ impl Daemon {
         dialog: &CrownDialog,
         answer: CrownAnswer,
     ) -> std::result::Result<uuid::Uuid, String> {
-        let CrownDialog { seat, who, key, request } = dialog;
+        let CrownDialog { seat, who, key, request, .. } = dialog;
         let Some(rec) = self.board.seat(*seat) else {
             return Err(format!("{key} has no agent, so no question to answer"));
         };
@@ -4643,7 +4697,7 @@ impl Daemon {
         if self.control.dialog_deliveries.contains_key(&id) || self.control_input_in_flight(id) {
             return Err(format!("an answer for {who}'s question is already on its way"));
         }
-        self.control.dialog_deliveries.insert(
+        self.queue_dialog_answer(
             id,
             DialogDelivery::new(
                 Deliverer::Crown { crown, session, answer, reply: None, prior: None },
@@ -4736,7 +4790,7 @@ impl Daemon {
         if self.control_input_in_flight(id) {
             return Err(format!("words for {who} are on their way; its plan waits"));
         }
-        self.control.dialog_deliveries.insert(
+        self.queue_dialog_answer(
             id,
             DialogDelivery::new(
                 Deliverer::Crown { crown, session, answer: text.clone(), reply: None, prior: None },
@@ -18236,6 +18290,11 @@ fn crown_names(d: &Daemon, ticket: ulid::Ulid, key: &str, request: &str) -> Crow
         key: key.into(),
         who: format!("{key}'s agent"),
         request: raw.or_else(|| Some(request.into())),
+        handle: d
+            .board
+            .agent_or_corpse(ticket)
+            .and_then(|s| d.dialog_handle(s.id))
+            .unwrap_or_else(|| request.into()),
     }
 }
 
@@ -18669,6 +18728,42 @@ mod keys_resume_tests {
             .unwrap_err()
             .contains("never the crown"));
         assert!(d.control.dialog_deliveries.is_empty());
+    }
+
+    /// T-2036: a phone's answer is for the dialog it was given for. Another
+    /// one under the same provider id takes none of its keys, and stands.
+    #[test]
+    fn a_phones_answer_ends_when_another_dialog_takes_its_id() {
+        use mesimon_core::board::Reason;
+        let (_dir, mut d, _rx, ticket, id) = bed(true);
+        let (grant, device) = pair_phone(&mut d);
+        let by = Principal::Paired { device: device.to_hex(), grant: grant.to_hex() };
+        let plan = |words: &str| api::Dialog {
+            request: "9".into(),
+            content: api::DialogContent::Plan { markdown: words.into() },
+        };
+        d.board.sessions[0].set_state(SessionState::RequiresAction { reason: Reason::Plan });
+        d.stand_dialog(id, plan("add the parser"));
+        let sent = d.control_dialog_answer(
+            &by,
+            grant,
+            device,
+            1,
+            &ticket.to_string(),
+            &id.to_string(),
+            "9",
+            api::DialogAnswer::Accept,
+        );
+        assert!(!matches!(sent, Reply::Rejected { .. }), "{sent:?}");
+        assert!(d.dialog_delivery_stands(id));
+        d.stand_dialog(id, plan("delete the parser"));
+        assert!(!d.dialog_delivery_stands(id));
+        d.control_deliver_dialogs();
+        assert!(d.control.dialog_deliveries.is_empty(), "settled, no key pressed");
+        let api::DialogContent::Plan { markdown } = &d.control.dialogs[&id].content else {
+            panic!("the new plan")
+        };
+        assert_eq!(markdown, "delete the parser");
     }
 
     fn hook_screen() -> mesimon_backend_tmux::InputScreen {

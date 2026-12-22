@@ -674,9 +674,12 @@ impl Daemon {
         // One set aside keeps its part of a wake in delivery: what settles the
         // wake settles all of it.
         let kept = |w: &SeatKey| on_board(w) || self.set_aside(w);
+        // A helper that never started has no session, and its wake says so.
+        let unstarted =
+            |w: &CrownWake| w.names_unstarted() && self.board.ticket(w.worker.ticket).is_some();
         let entering: Option<Entering> =
             ledger.entering.filter(|e| e.crown == crown).map(|mut e| {
-                e.wakes.retain(|w| kept(&w.worker));
+                e.wakes.retain(|w| kept(&w.worker) || unstarted(w));
                 e.telling.retain(kept);
                 e
             });
@@ -684,7 +687,7 @@ impl Daemon {
             .agy_wakes
             .into_iter()
             .filter_map(|mut wake| {
-                wake.retain(kept);
+                wake.retain(kept, unstarted);
                 // The in-memory ack slot is gone. Keep the failure visible and
                 // still accept a matching late invocation from the same pane,
                 // and read the box on its next sample (T-1588).
@@ -700,7 +703,7 @@ impl Daemon {
             .into_iter()
             .filter(|e| e.crown == crown)
             .map(|mut e| {
-                e.wakes.retain(|w| kept(&w.worker));
+                e.wakes.retain(|w| kept(&w.worker) || unstarted(w));
                 e.telling.retain(kept);
                 e.wakes.iter_mut().for_each(|w| w.late = true);
                 e
@@ -860,7 +863,10 @@ impl Daemon {
                 self.crown_hands.remove(worker);
             }
         }
-        wakes.retain(|w| on_board(&w.worker));
+        wakes.retain(|w| {
+            on_board(&w.worker)
+                || w.names_unstarted() && self.board.ticket(w.worker.ticket).is_some()
+        });
         wakes.iter_mut().for_each(|w| w.late = true);
         crownwake::restore_wakes(&mut self.crown_wakes, wakes);
     }
