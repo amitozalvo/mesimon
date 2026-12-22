@@ -7,10 +7,11 @@
 //! `--no-optional-locks`. mesimon never writes the shared `.git/config`
 //! (12 §12.2.3) and never registers Claude Code's WorktreeCreate hook.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
@@ -1902,6 +1903,10 @@ fn compute_flags_on(
     };
     let counted = count_against(forge, &base, &base_tip.oid, &target, &target_tip);
     let mut budget = CONTENT_SCANS_PER_PASS;
+    let counts = Counts::of(repo);
+    if read_trouble.is_none() {
+        counts.keep(|branch| tips.contains_key(branch));
+    }
     let flags = inputs
         .iter()
         .filter(|i| !i.branch.is_empty())
@@ -1916,15 +1921,15 @@ fn compute_flags_on(
                 (_, "") => {
                     Err(anyhow::anyhow!("git rev-list: {}: not read in this sample", i.branch))
                 }
-                (from, to) => left_right(repo, from, to),
+                (from, to) => counts.ask(&i.branch, &base, from, to),
             };
             // A read that failed is the leg's word (T-754), never a clean
             // leg: the tips' failure first, else this count's.
             let trouble = read_trouble.clone().or_else(|| read.as_ref().err().map(git_trouble));
-            let counts = read.ok();
+            let read = read.ok();
             // The branch holds work past its cut (or past a pending recut's target).
             let touched = !tip.oid.is_empty() && Recut::touched(&i.base_oid, &i.recut, &tip.oid);
-            let (ancestor, mut ahead, mut ff) = match counts {
+            let (ancestor, mut ahead, mut ff) = match read {
                 Some((behind, ahead)) => (touched && ahead == 0, ahead, behind == 0),
                 None => (false, 0, false),
             };
@@ -1933,7 +1938,7 @@ fn compute_flags_on(
             let mut trouble = trouble;
             if !counted.is_empty() && trouble.is_none() {
                 // `counted` is set only where `target_tip` was captured.
-                match left_right(repo, &target_tip, &tip.oid) {
+                match counts.ask(&i.branch, &target, &target_tip, &tip.oid) {
                     Ok((behind, up_ahead)) => (ahead, ff) = (up_ahead, behind == 0),
                     Err(e) => trouble = Some(git_trouble(&e)),
                 }
@@ -2084,6 +2089,55 @@ fn count_against(
         target.to_string()
     } else {
         String::new()
+    }
+}
+
+/// The counts the last passes read, by repository, then by branch and the
+/// ref it was counted against: the captured pair and its (behind, ahead).
+/// Two commits' count never changes, and a pass over a board of many
+/// repositories forked one `rev-list` a leg every 10 s (T-2044).
+type Counted = HashMap<(String, String), ((String, String), (u32, u32))>;
+static COUNTED: Mutex<BTreeMap<PathBuf, Counted>> = Mutex::new(BTreeMap::new());
+
+/// One repository's part of `COUNTED`. A moved tip takes its branch's slot
+/// and a branch git no longer has loses it, so it stays as small as the
+/// repository's branches. A failed count is never kept.
+struct Counts<'a> {
+    repo: &'a Path,
+    /// A shallow history can still grow, and its counts with it; one that
+    /// cannot be told from here (`.git` is a file) is asked every time too.
+    kept: bool,
+}
+
+impl<'a> Counts<'a> {
+    fn of(repo: &'a Path) -> Self {
+        let git = repo.join(".git");
+        Self { repo, kept: git.is_dir() && !git.join("shallow").exists() }
+    }
+
+    fn keep(&self, live: impl Fn(&str) -> bool) {
+        let mut all = COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(counted) = all.get_mut(self.repo) {
+            counted.retain(|(branch, _), _| self.kept && live(branch));
+        }
+    }
+
+    /// `left_right(from, to)`, `branch`'s tip against `against`'s.
+    fn ask(&self, branch: &str, against: &str, from: &str, to: &str) -> Result<(u32, u32)> {
+        if !self.kept || from == to {
+            return left_right(self.repo, from, to);
+        }
+        let slot = (branch.to_owned(), against.to_owned());
+        let lock = || COUNTED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(((f, t), count)) = lock().get(self.repo).and_then(|c| c.get(&slot)) {
+            if f == from && t == to {
+                return Ok(*count);
+            }
+        }
+        let count = left_right(self.repo, from, to)?;
+        let pair = (from.to_owned(), to.to_owned());
+        lock().entry(self.repo.to_owned()).or_default().insert(slot, (pair, count));
+        Ok(count)
     }
 }
 
@@ -4528,6 +4582,70 @@ mod tests {
         // No repository here: asking git to count would fail.
         let oid = "a".repeat(40);
         assert_eq!(left_right(dir.path(), &oid, &oid).unwrap(), (0, 0));
+    }
+
+    /// A second pass over unmoved tips counts nothing again: it answers the
+    /// same with the repository's objects gone, where any `rev-list` fails. A
+    /// moved tip is counted afresh, a failed count is not kept, and a branch
+    /// that went, or a history that turns out shallow, keeps no count.
+    #[test]
+    fn a_pass_counts_a_pair_of_tips_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        testrepo::init(&repo, "a", "a");
+        let cut = branch_tip(&repo, "main");
+        for branch in ["work", "other"] {
+            testrepo::run(&repo, &["checkout", "-qb", branch, "main"]);
+            testrepo::commit(&repo, branch, "1", branch);
+        }
+        testrepo::run(&repo, &["checkout", "-q", "main"]);
+        testrepo::commit(&repo, "b", "b", "main moves");
+        let mut inputs = ["work", "other"].map(|branch| FlagInput {
+            landing_tip: None,
+            recut: None,
+            ticket: ulid::Ulid(1),
+            branch: branch.into(),
+            base_oid: cut.clone(),
+            seen: None,
+            since: String::new(),
+        });
+        let pass = |inputs: &[FlagInput], captured| {
+            compute_flags_on(&repo, "main", None, false, inputs, captured).flags
+        };
+        let counted = |f: &Flags| (f.ahead, f.ff, f.trouble.is_some());
+        let kept = || COUNTED.lock().unwrap().get(&repo).map_or(0, |c| c.len());
+        let first = pass(&inputs, branch_tips(&repo, None));
+        assert_eq!(first.iter().map(counted).collect::<Vec<_>>(), [(1, false, false); 2]);
+        assert_eq!(kept(), 2);
+        for (input, f) in inputs.iter_mut().zip(&first) {
+            input.seen = f.seen.clone();
+            input.landing_tip = Some((f.tip.clone(), f.contributed));
+        }
+
+        let captured = branch_tips(&repo, None);
+        testrepo::run(&repo, &["checkout", "-q", "work"]);
+        testrepo::commit(&repo, "work", "2", "more");
+        testrepo::run(&repo, &["checkout", "-q", "main"]);
+        let moved = branch_tips(&repo, None);
+        let (objects, aside) = (repo.join(".git/objects"), repo.join(".git/aside"));
+        std::fs::rename(&objects, &aside).unwrap();
+        assert_eq!(pass(&inputs, captured), first, "no count was asked again");
+        let blind = pass(&inputs, moved.clone());
+        assert!(blind[0].trouble.is_some(), "the moved tip is asked of git");
+        assert_eq!(blind[1], first[1]);
+        std::fs::rename(&aside, &objects).unwrap();
+        assert_eq!(
+            counted(&pass(&inputs, moved)[0]),
+            (2, false, false),
+            "the failure was not kept"
+        );
+
+        testrepo::run(&repo, &["branch", "-D", "other"]);
+        pass(&inputs[..1], branch_tips(&repo, None));
+        assert_eq!(kept(), 1);
+        std::fs::write(repo.join(".git/shallow"), "").unwrap();
+        pass(&inputs[..1], branch_tips(&repo, None));
+        assert_eq!(kept(), 0);
     }
 
     /// `compute_flags` says what the four single-question helpers said, per
