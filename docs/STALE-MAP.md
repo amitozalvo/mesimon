@@ -68650,7 +68650,14 @@ later slices call.
   `drop_orphan_raises`). *Refuted:* telling the two apart by the mark alone: two
   raises in one second with one preview share it, and the retry took the new one
   down. *Refuted:* letting the old clear go for any raise in the ledger: one
-  prepared and never written to the ticket left the told mark up for good.
+  prepared and never written to the ticket left the told mark up for good. The
+  crown can leave with both kept for a ticket off the board, so they are told
+  apart wherever a mark comes down (`drop_replaced_clears`). *Refuted:* asking
+  only the ledger being restored: an untold raise joins `orphan_raises` as its
+  crown leaves, and the clear beside it took its mark.
+- A Codex retry whose save is out asks again whether the checkout is quiet, and
+  spares only its own session (`others_work_on`). *Refuted:* sparing its ticket,
+  which started it beside a helper at work, or one with words on the way.
 - The start announces the queued entries that stand, each by itself
   (`sweep_restored_queue`). Asked by ticket, a helper's words announced the
   primary's dropped start as restored.

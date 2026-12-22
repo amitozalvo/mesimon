@@ -21245,8 +21245,24 @@ impl Daemon {
         cwd: Option<&str>,
         working: &dyn Fn(&mesimon_core::board::SessionRecord) -> bool,
     ) -> Vec<ulid::Ulid> {
-        let owed: std::collections::HashSet<ulid::Ulid> =
-            self.owed.values().map(|o| o.ticket).collect();
+        self.working_with(cwd, working, self.owed.values().map(|o| o.ticket).collect())
+    }
+
+    /// Whether anyone but the session `own` is at work on its checkout, or has
+    /// words of ours on the way there. Another agent of the same ticket is
+    /// another writer (T-2032).
+    fn others_work_on(&self, cwd: &str, own: uuid::Uuid) -> bool {
+        let working = |s: &SessionRecord| s.id != own && mesimon_core::quiet::is_working(s);
+        let owed = self.owed.iter().filter(|(id, _)| **id != own).map(|(_, o)| o.ticket).collect();
+        !self.working_with(Some(cwd), &working, owed).is_empty()
+    }
+
+    fn working_with(
+        &self,
+        cwd: Option<&str>,
+        working: &dyn Fn(&mesimon_core::board::SessionRecord) -> bool,
+        owed: std::collections::HashSet<ulid::Ulid>,
+    ) -> Vec<ulid::Ulid> {
         let mut out = mesimon_core::quiet::working_tickets_by(&self.board, &owed, cwd, working);
         for g in self.grace.values() {
             if !out.contains(&g.ticket.id)

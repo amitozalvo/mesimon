@@ -1747,20 +1747,27 @@ fn a_raise_after_a_refused_clear_is_the_next_crowns() {
         leave_crown(&mut b, CrownThen::Another);
         std::fs::remove_dir(&aside).unwrap();
         assert_eq!(b.d.orphan_raises.len(), 1, "{case}");
-        // The old hand went up this very second.
+        // Both hands go up in one second, and share their mark.
         let preview = mesimon_core::board::sanitize_reason(before).unwrap();
-        let old = mark(AUDIT, &preview);
+        let old = mesimon_core::board::Raised { at: "@1".into(), ..mark(AUDIT, &preview) };
         let mut hand = crownwake::HandOccurrence::new(&old, before);
         hand.clearing = true;
         *b.d.orphan_raises = vec![(audit, hand)];
         let t = b.d.board.ticket_mut(b.worker).unwrap();
-        t.set_mark(audit, Some(old));
+        t.set_mark(audit, Some(old.clone()));
         store::save_ticket(&b.d.paths, t).unwrap();
         let left = b.d.orphan_raises.to_vec();
 
         raise(&mut b, AUDIT, again);
         assert_eq!(causes(&b, audit), [WakeCause::Raised], "{case}");
         assert!(b.d.orphan_raises.is_empty(), "{case}");
+        let id = b.d.open_crown_hands.get(audit).unwrap().id;
+        let mut hand = crownwake::HandOccurrence::new(&old, again);
+        hand.id = id;
+        b.d.open_crown_hands.insert(audit, hand);
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(audit, Some(old));
+        store::save_ticket(&b.d.paths, t).unwrap();
         if matches!(retry, Retry::Stopped(_) | Retry::Lands) {
             *b.d.orphan_raises = left;
         }
@@ -1825,6 +1832,70 @@ fn a_raise_that_never_reached_the_ticket_keeps_no_told_mark() {
     assert_eq!(saved_mark(&b, audit), None);
     assert!(b.d.orphan_raises.is_empty() && b.d.open_crown_hands.is_empty());
     assert!(causes(&b, audit).is_empty());
+}
+
+/// Where the crown leaves a helper's told hand and the raise that replaced it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LeftWith {
+    /// The ticket is off the board, and lands while the daemon runs.
+    Lands,
+    /// The same, after one more start.
+    RestartsThenLands,
+    /// The ticket is there, and the daemon stopped before the ledger said that
+    /// the crown had left.
+    LedgerBehind,
+}
+
+/// The crown leaves with a helper's told hand still to come down and the raise
+/// that replaced it told to nobody. Where that raise reached the ticket its mark
+/// stays up, though the two share it; where it did not, the told mark comes down.
+#[test]
+fn an_untold_raise_outlives_its_crown_beside_the_clear_it_replaced() {
+    let lefts = [LeftWith::Lands, LeftWith::RestartsThenLands, LeftWith::LedgerBehind];
+    for (left, reached) in lefts.into_iter().flat_map(|l| [(l, true), (l, false)]) {
+        let case = format!("{left:?}, reached the ticket {reached}");
+        let mut b = helper_bed("raise-left");
+        let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
+        let long = |end: &str| format!("{} {end}", "x".repeat(450));
+        let preview = mesimon_core::board::sanitize_reason(&long("first")).unwrap();
+        let at = |at: &str| mesimon_core::board::Raised { at: at.into(), ..mark(AUDIT, &preview) };
+        let mut told = crownwake::HandOccurrence::new(&at("@1"), &long("first"));
+        told.clearing = true;
+        let next = at(if reached { "@1" } else { "@2" });
+        let next = crownwake::HandOccurrence::new(&next, &long("second"));
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(audit, Some(at("@1")));
+        store::save_ticket(&b.d.paths, t).unwrap();
+        store::save_ticket(&b.d.paths, b.d.board.ticket(b.crown).unwrap()).unwrap();
+        *b.d.preparing_hand = Some((audit, next));
+
+        if left == LeftWith::LedgerBehind {
+            b.d.open_crown_hands.insert(audit, told);
+            b.d.persist_crown();
+            save_board(&mut b);
+            // The stop finds the board without its crown, the ledger with it.
+            b.d.preparing_hand.take();
+            leave_crown(&mut b, CrownThen::Nobody);
+            assert_eq!(saved_ledger(&b)["crown"], b.crown.to_string(), "{case}");
+            restart_board(&mut b);
+        } else {
+            *b.d.orphan_raises = vec![(audit, told)];
+            let blocker = restart_aside(&mut b, |text| text);
+            leave_crown(&mut b, CrownThen::Nobody);
+            b.d.persist_crown();
+            if left == LeftWith::RestartsThenLands {
+                restart_board(&mut b);
+            }
+            assert_eq!(b.d.orphan_raises.len(), 2, "nothing to compare yet: {case}");
+            std::fs::remove_dir(&blocker).unwrap();
+            b.d.team_land_stranded();
+        }
+        assert!(b.d.board.crown.is_none(), "{case}");
+        assert_eq!(saved_mark(&b, audit), reached.then_some(preview), "{case}");
+        assert!(b.d.orphan_raises.is_empty() && b.d.crown_wakes.is_empty(), "{case}");
+        b.d.persist_crown();
+        assert_eq!(saved_ledger(&b), serde_json::json!({ "schema_version": 2 }), "{case}");
+    }
 }
 
 /// How `sessions.json` came to be unread.

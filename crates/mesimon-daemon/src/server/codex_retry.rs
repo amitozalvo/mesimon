@@ -305,10 +305,7 @@ impl Daemon {
         let held = runtime_hold
             || self.codex_retry_hold(ticket, &a).is_some()
             || self.checkout_unresolved(cwd)
-            || self
-                .working_by(Some(cwd), &mesimon_core::quiet::is_working)
-                .iter()
-                .any(|t| *t != ticket.ticket);
+            || self.others_work_on(cwd, id);
         if !held {
             return false;
         }
@@ -673,6 +670,63 @@ mod tests {
                 assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
                 assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1);
                 assert!(!b.d.drain_queue());
+            }
+        }
+    }
+
+    /// A helper of the same ticket starts a turn, or is sent words, while the
+    /// retry's save is out. It is another writer in the checkout: nothing
+    /// reaches the mailbox until it is done, and then one send does.
+    #[test]
+    fn a_retry_waits_for_a_helper_on_its_own_ticket() {
+        const HELPER: uuid::Uuid = uuid::Uuid::from_u128(0x2032);
+        for runs in [true, false] {
+            for during_save in [false, true] {
+                let case = format!("runs {runs}, during save {during_save}");
+                let name = format!("helper{}{}", runs as u8, during_save as u8);
+                let (mut b, ask, steer) = sent(&name);
+                let mut helper = b.d.board.sessions[0].clone();
+                (helper.id, helper.kind) = (HELPER, SessionKind::Claude);
+                helper.role = Some("Review".into());
+                helper.pane_key = Some("100:%9".into());
+                helper.codex_dispatch = None;
+                helper.pending_submit = false;
+                helper.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+                let key = helper.seat_key();
+                b.d.board.sessions.push(helper);
+                frame(&mut b);
+                refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
+                idle(&mut b);
+                sample(&mut b, "› ");
+                if during_save {
+                    assert!(b.d.drain_queue(), "the helper is quiet: {case}");
+                }
+                if runs {
+                    b.d.board.sessions[1].state = SessionState::Running;
+                } else {
+                    b.d.owed.insert(HELPER, Owed::pasted(key, Ack::PROMPT, now_ms()));
+                }
+                while !b.d.session_saves.idle() {
+                    b.d.sessions_saved(Ok(()));
+                }
+                // Words put back wait for a reading of their own; with it, only
+                // the checkout holds them.
+                sample(&mut b, "› ");
+                b.d.drain_queue();
+                assert!(!mailbox(&b).exists(), "{case}");
+                let v = b.d.crown_asked_view(b.worker.into()).unwrap();
+                assert_eq!(v.status, "queued", "{case} {v:?}");
+                assert!(v.why.contains("checkout is busy"), "{case} {v:?}");
+
+                b.d.owed.remove(&HELPER);
+                b.d.board.sessions[1].state =
+                    SessionState::Idle { stop_reason: StopReason::EndTurn };
+                sample(&mut b, "› ");
+                assert!(b.d.drain_queue(), "{case}");
+                assert!(matches!(frame(&mut b).action, Input::Start { text, .. } if text == WORDS));
+                assert_eq!(b.d.owed[&b.seat].ask, Some(ask), "{case}");
+                assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1, "{case}");
+                assert!(!b.d.drain_queue() && !mailbox(&b).exists(), "sent once: {case}");
             }
         }
     }

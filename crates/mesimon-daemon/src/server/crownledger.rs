@@ -303,6 +303,24 @@ fn missing_raises<'a>(
         .collect()
 }
 
+/// Let go of a clear in `orphans` whose seat has a raise nobody was told of on
+/// the ticket, among them or in `raises`: two raises in one second can share a
+/// mark, and it is the untold one's. A raise that never reached the ticket
+/// spares no clear. With the ticket off the board nothing can be told apart yet.
+fn drop_replaced_clears<'a>(
+    board: &Board,
+    orphans: &mut Vec<(SeatKey, crownwake::HandOccurrence)>,
+    raises: impl Iterator<Item = (&'a SeatKey, &'a crownwake::HandOccurrence)>,
+) {
+    let up = |(seat, hand): (&SeatKey, &crownwake::HandOccurrence)| {
+        let mark = board.ticket(seat.ticket).and_then(|t| t.mark_of(*seat));
+        (!hand.clearing && hand.matches(mark)).then_some(*seat)
+    };
+    let kept = orphans.iter().filter_map(|(seat, hand)| up((seat, hand)));
+    let untold: Vec<SeatKey> = kept.chain(raises.filter_map(up)).collect();
+    orphans.retain(|(seat, hand)| !hand.clearing || !untold.contains(seat));
+}
+
 // One mapping from saved fields to their tracked source and conversion.
 // Keep the crowned Ledger literal exhaustive: a new saved field must name
 // its tracked source here, so it joins both dirty checking and cleaning.
@@ -481,18 +499,11 @@ impl Daemon {
     /// nobody, and the mark it had saved comes off the ticket
     /// (`retire_orphan_raises`). `crown_left`: the ledger is of a crown the
     /// board no longer has.
-    /// One kept from before goes where the ledger has the seat's next raise,
-    /// saved on the ticket: two in one second can share a mark, and it is the
-    /// new one's. A next raise that never reached the ticket spares nothing.
     fn drop_orphan_raises(&mut self, ledger: &mut Ledger, crown_left: bool) {
         let mut orphans = std::mem::take(&mut *self.orphan_raises);
         orphans.append(&mut ledger.orphan_raises);
-        orphans.retain(|(seat, _)| {
-            let mark = self.board.ticket(seat.ticket).and_then(|t| t.mark_of(*seat));
-            let mut raises = ledger.raises().filter(|(worker, _)| *worker == seat);
-            !raises.any(|(_, hand)| !hand.clearing && hand.matches(mark))
-        });
         orphans.extend(missing_raises(&self.board, ledger.raises(), crown_left));
+        drop_replaced_clears(&self.board, &mut orphans, ledger.raises());
         let stands = |worker: &SeatKey| helper_stands(&self.board, worker);
         ledger.preparing_hand.take_if(|(worker, _)| !stands(worker));
         ledger.deferred_preparing.retain(|(worker, _)| stands(worker));
@@ -524,11 +535,13 @@ impl Daemon {
     /// goes. One that cannot be saved off waits for the next start, out of the
     /// way of the raises before it, and so does one whose helper is not known to
     /// be gone. One whose ticket is not on the board waits for it to land there.
+    /// The seat's next raise can be among them, untold when its crown left.
     pub(super) fn retire_orphan_raises(&mut self) {
         if self.orphan_raises.is_empty() {
             return;
         }
         let mut orphans = std::mem::take(&mut *self.orphan_raises);
+        drop_replaced_clears(&self.board, &mut orphans, std::iter::empty());
         orphans.retain(|(worker, hand)| {
             let Some(ticket) = self.board.ticket(worker.ticket) else {
                 return self.ticket_may_return(worker.ticket);
