@@ -4198,6 +4198,7 @@ impl Daemon {
         if !landed {
             return;
         }
+        self.retire_orphan_raises();
         // What waited on it goes now (T-1631): its notes' tickets, the
         // attachments whose chunks came while it was aside, the records
         // deferred meanwhile and the starts that waited on its key.

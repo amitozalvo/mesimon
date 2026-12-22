@@ -628,6 +628,12 @@ impl Telling {
     pub(super) fn seats(&self) -> impl Iterator<Item = &SeatKey> {
         self.columns.iter().map(|(seat, _)| seat).chain(&self.raised)
     }
+
+    /// Keep what it tells of the seats `keep` picks.
+    pub(super) fn retain(&mut self, keep: impl Fn(&SeatKey) -> bool) {
+        self.columns.retain(|(seat, _)| keep(seat));
+        self.raised.retain(keep);
+    }
 }
 
 /// The crown's wake pasted into a Codex crown's box (T-918) and not yet
@@ -715,6 +721,13 @@ impl AgyWake {
     pub(super) fn seats(&self) -> impl Iterator<Item = &SeatKey> {
         let wakes = self.wakes.iter().map(|w| &w.worker);
         wakes.chain(self.telling.seats()).chain(self.hands.iter().map(|(seat, _)| seat))
+    }
+
+    /// Keep what it says of the seats `keep` picks.
+    pub(super) fn retain(&mut self, keep: impl Fn(&SeatKey) -> bool) {
+        self.wakes.retain(|w| keep(&w.worker));
+        self.hands.retain(|(seat, _)| keep(seat));
+        self.telling.retain(keep);
     }
 
     /// Its box is being read: worth a look and unread, or witnessed.
@@ -4203,10 +4216,14 @@ impl Daemon {
         let now = now_ms();
         let mut needs_clear = false;
         for worker in raised {
-            let delivered = wakes
-                .iter()
-                .find(|w| w.worker == worker && w.cause == WakeCause::Raised)
-                .and_then(|w| w.hand_id);
+            // No wake of its hand went out, so no receipt reaches its mark: an
+            // idless one below is a legacy hand's, not a missing wake's.
+            let Some(wake) =
+                wakes.iter().find(|w| w.worker == worker && w.cause == WakeCause::Raised)
+            else {
+                continue;
+            };
+            let delivered = wake.hand_id;
             let mark = self.board.ticket(worker.ticket).and_then(|t| t.mark_of(worker));
             let Some(mark) = mark.filter(|r| r.for_crown) else { continue };
             let current =
@@ -4842,7 +4859,7 @@ fn hand_said(reason: &str) -> String {
 /// Put returned wakes before those owed meanwhile, folding each worker's
 /// newer news into its returned wake. Kept separate from delivery so the
 /// complete return fold can be checked without a live Codex box.
-fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
+pub(super) fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
     let since = std::mem::replace(owed, wakes);
     for w in since {
         if let Some(first) = owed.iter_mut().find(|o| o.worker == w.worker) {
@@ -5182,6 +5199,8 @@ pub(in crate::server) mod tests {
         };
         b.d.board.ticket_mut(b.worker).unwrap().raised = Some(hand.clone());
         let wake = b.d.crown_agy_wakes.last_mut().unwrap();
+        let told = CrownWake::new(b.worker.into(), WakeCause::Raised, None, None, Owed::default());
+        wake.wakes = vec![told];
         wake.telling.raised = vec![b.worker.into()];
         wake.hands = vec![(b.worker.into(), hand.clone())];
         hand

@@ -1262,6 +1262,241 @@ fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
     }
 }
 
+/// A whole restart: the board as its files say it, then the ledger.
+fn restart_board(b: &mut Bed) {
+    let loaded = store::load(&b.d.paths).unwrap();
+    b.d.board = loaded.board;
+    b.d.sessions_unread = loaded.sessions_unread;
+    b.d.sessions_barred = loaded.sessions_write_barred;
+    b.d.team.stranded.clear();
+    restart_ledger(b);
+    b.d.team_restore_stranded();
+    b.d.persist_crown();
+}
+
+/// The board and its sessions on disk, as a running daemon keeps them.
+fn save_board(b: &mut Bed) {
+    b.d.persist_columns();
+    store::save_sessions(&b.d.paths, &b.d.board).unwrap();
+}
+
+/// Why a load leaves a ticket off the board that has a file.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum OffBoard {
+    /// A rename left it aside, and its new key is taken.
+    Stranded,
+    /// The same, and it lands while the daemon runs.
+    LandsRunning,
+    /// Its file is a newer build's.
+    Newer,
+}
+
+/// A mark on a ticket the load could not read waits, start after start, until
+/// the ticket is back to compare it with, whether or not the crown is worn.
+#[test]
+fn a_removed_helpers_mark_waits_for_a_ticket_off_the_board() {
+    let whys = [OffBoard::Stranded, OffBoard::LandsRunning, OffBoard::Newer];
+    let cases = RAISES.into_iter().flat_map(|at| whys.map(|why| (at, why)));
+    for (at, why, uncrowned) in cases.flat_map(|(at, why)| [(at, why, false), (at, why, true)]) {
+        let case = format!("{at:?}, {why:?}, uncrowned {uncrowned}");
+        let mut b = helper_bed("raise-aside");
+        let (helper, audit) = raise_as_far_as(&mut b, at);
+        let primary = b.seat;
+        raise(&mut b, primary, "which key?");
+        if at == RaiseAt::Prepared {
+            // The slot the primary's raise took is this one's again.
+            let hand = b.d.board.ticket(b.worker).unwrap().mark_of(helper).unwrap().clone();
+            let hand = crownwake::HandOccurrence::new(&hand, "which file?");
+            *b.d.preparing_hand = Some((helper, hand));
+            b.d.persist_crown();
+        }
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+        save_board(&mut b);
+        let base = b.d.paths.board_dir.join("board/tickets");
+        let key = b.d.board.ticket(b.worker).unwrap().short_key.clone();
+        let taken = base.join("T-99");
+        let aside = base.join(format!(".rekey-{}", b.worker));
+        let file = base.join(&key).join("ticket.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        if why == OffBoard::Newer {
+            let at = text.find('\n').unwrap();
+            assert!(text.starts_with("schema_version"), "{text}");
+            std::fs::write(&file, format!("schema_version = 99{}", &text[at..])).unwrap();
+        } else {
+            let moved = text.replace(&format!("\"{key}\""), "\"T-99\"");
+            assert_ne!(moved, text);
+            std::fs::write(&file, moved).unwrap();
+            std::fs::rename(base.join(&key), &aside).unwrap();
+            std::fs::create_dir(&taken).unwrap();
+        }
+
+        for start in 0..3 {
+            restart_board(&mut b);
+            assert!(b.d.board.ticket(b.worker).is_none(), "{case}, start {start}");
+            assert!(b.d.orphan_raises.iter().any(|(w, _)| *w == helper), "{case}, start {start}");
+            assert_eq!(saved_ledger(&b)["schema_version"], 5, "{case}, start {start}");
+            if start == 0 && uncrowned {
+                assert!(matches!(b.d.uncrown(), Response::Ok));
+                b.d.persist_crown();
+            }
+        }
+
+        match why {
+            OffBoard::Newer => std::fs::write(&file, &text).unwrap(),
+            _ => std::fs::remove_dir(&taken).unwrap(),
+        }
+        if why == OffBoard::LandsRunning {
+            b.d.team_tick();
+            b.d.persist_crown();
+        } else {
+            restart_board(&mut b);
+        }
+        assert!(b.d.board.ticket(b.worker).is_some(), "{case}");
+        assert_eq!(saved_mark(&b, helper), None, "{case}");
+        assert_eq!(saved_mark(&b, b.worker).as_deref(), Some("which key?"), "{case}");
+        assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+        assert!(causes(&b, helper).is_empty() && b.d.orphan_raises.is_empty(), "{case}");
+        if uncrowned {
+            assert_eq!(saved_ledger(&b), serde_json::json!({ "schema_version": 2 }), "{case}");
+        }
+    }
+}
+
+/// How `sessions.json` came to be unread.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unread {
+    /// A newer build wrote it: left where it is, and not written.
+    Newer,
+    /// It does not parse: moved aside, and written anew.
+    Broken,
+}
+
+/// A start that cannot read `sessions.json` knows of no helper that is gone:
+/// their marks stay, and the ledger keeps what it says of them, through that
+/// run's own writes, for the start that reads the file. That one takes down
+/// the mark of the helper that really is gone and gives the other its own back.
+#[test]
+fn helpers_unread_at_a_start_keep_their_marks_and_their_ledger() {
+    let whys = [Unread::Newer, Unread::Broken];
+    let cases = RAISES.into_iter().flat_map(|at| whys.map(|why| (at, why)));
+    for (at, why, uncrowned) in cases.flat_map(|(at, why)| [(at, why, false), (at, why, true)]) {
+        let case = format!("{at:?}, {why:?}, uncrowned {uncrowned}");
+        let mut b = helper_bed("raise-unread");
+        let (helper, audit) = raise_as_far_as(&mut b, at);
+        let ask = TurnAsk::Crown(b.crown);
+        for seat in [helper, audit] {
+            b.d.turns_open.insert(seat);
+            b.d.turn_asks.insert(seat, ask);
+            b.d.crown_heard.entry(seat).or_default();
+        }
+        b.d.lingered.insert(AUDIT);
+        b.d.persist_crown();
+        // Review is gone by the time the file can be read again.
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+        save_board(&mut b);
+        let of_helpers = |b: &Bed| {
+            let ledger = saved_ledger(b);
+            let wakes: Vec<_> = (ledger["wakes"].as_array().into_iter().flatten())
+                .filter(|w| w["worker"].as_str().unwrap().contains('/'))
+                .cloned()
+                .collect();
+            let maps = ["turns_open", "asks", "heard", "lingered", "open_hands", "preparing_hand"]
+                .map(|field| ledger[field].clone());
+            (wakes, maps)
+        };
+        let kept = of_helpers(&b);
+        let good = std::fs::read_to_string(b.d.paths.sessions_file()).unwrap();
+        let bad = match why {
+            Unread::Newer => r#"{"schema_version":99,"sessions":[]}"#,
+            Unread::Broken => "[{",
+        };
+        for start in 0..2 {
+            std::fs::write(b.d.paths.sessions_file(), bad).unwrap();
+            restart_board(&mut b);
+            assert!(b.d.sessions_unread && b.d.board.sessions.is_empty(), "{case}");
+            assert!(b.d.crown_wakes.is_empty(), "none is told of them meanwhile: {case}");
+            // The restart's look at each worker, and a write of the run's own.
+            b.d.hear_restored();
+            b.d.crown_held.insert(b.worker);
+            b.d.persist_crown();
+            assert!(b.d.crown_saved(), "{case}");
+            assert_eq!(of_helpers(&b), kept, "{case}, start {start}");
+            assert_eq!(saved_ledger(&b)["schema_version"], 5, "{case}");
+            assert_eq!(saved_mark(&b, helper).as_deref(), Some("which file?"), "{case}");
+            assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+        }
+        if uncrowned {
+            assert!(matches!(b.d.uncrown(), Response::Ok));
+            b.d.persist_crown();
+            std::fs::write(b.d.paths.sessions_file(), bad).unwrap();
+            restart_board(&mut b);
+            assert_eq!(b.d.orphan_raises.len(), 2, "{case}");
+            assert_eq!(saved_mark(&b, helper).as_deref(), Some("which file?"), "{case}");
+        }
+
+        std::fs::write(b.d.paths.sessions_file(), good).unwrap();
+        restart_board(&mut b);
+        assert!(!b.d.sessions_unread, "{case}");
+        assert_eq!(saved_mark(&b, helper), None, "{case}");
+        assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+        assert!(causes(&b, helper).is_empty() && b.d.orphan_raises.is_empty(), "{case}");
+        if uncrowned {
+            assert_eq!(saved_ledger(&b), serde_json::json!({ "schema_version": 2 }), "{case}");
+        } else {
+            assert!(causes(&b, audit).contains(&WakeCause::Raised), "{case}");
+            assert!(b.d.open_crown_hands.contains_key(audit), "{case}");
+            assert_eq!(b.d.turn_asks.get(audit), Some(&ask), "{case}");
+            assert!(b.d.turns_open.contains(audit) && b.d.lingered.contains(&AUDIT), "{case}");
+        }
+    }
+}
+
+/// The crown's box holds a wake of two helpers' hands, and one helper is gone
+/// at the restart. The receipt takes down the other's hand and nothing of the
+/// one gone, whose mark was replaced since.
+#[test]
+fn a_receipt_reaches_no_mark_of_a_helper_whose_wake_is_gone() {
+    for filtered in [true, false] {
+        let mut b = helper_bed("raise-entered");
+        let (helper, audit) = raise_as_far_as(&mut b, RaiseAt::Open);
+        let telling = b.d.telling();
+        let wakes = std::mem::take(&mut *b.d.crown_wakes);
+        assert_eq!(wakes.len(), 2);
+        let seat = uuid::Uuid::from_u128(0x2034);
+        *b.d.crown_wake_entering = Some(crownwake::Entering {
+            crown: b.crown,
+            session: seat,
+            text: "two hands".into(),
+            wakes,
+            telling: telling.clone(),
+            person_came: false,
+            frame: None,
+            pane: None,
+            expires_ms: None,
+            parked: false,
+        });
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(helper, Some(mark(REVIEW, "a later one")));
+        store::save_ticket(&b.d.paths, t).unwrap();
+        b.d.persist_crown();
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+        *b.d.crown_wake_entering = None;
+        restart_ledger(&mut b);
+        let entering = b.d.crown_wake_entering.as_mut().unwrap();
+        assert_eq!(entering.wakes.len(), 1);
+        assert!(entering.telling.seats().all(|s| *s == audit));
+        if !filtered {
+            // The receipt itself asks for the wake, whatever the telling names.
+            entering.telling = telling;
+        }
+        b.d.wake_entered(seat);
+        assert_eq!(saved_mark(&b, helper).as_deref(), Some("a later one"), "{filtered}");
+        assert!(!b.d.crown_hands.contains_key(helper), "{filtered}");
+        assert_eq!(saved_mark(&b, audit), None, "{filtered}: the crown has it");
+        assert_eq!(b.d.crown_hands.get(audit).unwrap().reason, "which test?", "{filtered}");
+    }
+}
+
 /// A helper's record gone while the daemon runs leaves its raise in the file,
 /// through a write of the ledger and the crown's leaving, for the next start.
 #[test]

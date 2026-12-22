@@ -65,7 +65,7 @@ fn recheck_bound(seam: Option<&str>) -> u64 {
 
 /// The file. Every field defaults, so a ledger from an older build of this
 /// schema reads as what it held.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Ledger {
     schema_version: u32,
@@ -154,6 +154,68 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
+    /// Take out what it says of the seats `out` picks. A wake in delivery is
+    /// owed again there, as one whose seat is gone is. An `agy` wake stays
+    /// whole: its receipt matches one record of the words pasted.
+    fn split_off(&mut self, out: impl Fn(&SeatKey) -> bool) -> Ledger {
+        fn part<T>(map: &mut SeatMap<T>, out: impl Fn(&SeatKey) -> bool) -> SeatMap<T> {
+            let (taken, left): (Vec<_>, Vec<_>) =
+                std::mem::take(map).into_iter().partition(|(seat, _)| out(seat));
+            *map = left.into_iter().collect();
+            taken.into_iter().collect()
+        }
+        fn owed(wakes: &mut Vec<CrownWake>, out: impl Fn(&SeatKey) -> bool) -> Vec<CrownWake> {
+            let (taken, left) = std::mem::take(wakes).into_iter().partition(|w| out(&w.worker));
+            *wakes = left;
+            taken
+        }
+        let mut wakes = owed(&mut self.wakes, &out);
+        for e in self.entering.iter_mut().chain(&mut self.taken) {
+            crownwake::restore_wakes(&mut wakes, owed(&mut e.wakes, &out));
+            e.telling.retain(|seat| !out(seat));
+        }
+        let turns_open = self.turns_open.iter().filter(|seat| out(seat)).copied().collect();
+        self.turns_open.retain(|seat| !out(seat));
+        Ledger {
+            wakes,
+            heard: part(&mut self.heard, &out),
+            turns_open,
+            asks: part(&mut self.asks, &out),
+            hands: part(&mut self.hands, &out),
+            open_hands: part(&mut self.open_hands, &out),
+            preparing_hand: self.preparing_hand.take_if(|(seat, _)| out(seat)),
+            out_asks: part(&mut self.out_asks, &out),
+            expects: part(&mut self.expects, &out),
+            ..Ledger::default()
+        }
+    }
+
+    /// Put back what `split_off` took out.
+    fn absorb(&mut self, part: Ledger) {
+        fn join<T>(map: &mut SeatMap<T>, part: SeatMap<T>) {
+            for (seat, value) in part {
+                map.entry(seat).or_insert(value);
+            }
+        }
+        crownwake::restore_wakes(&mut self.wakes, part.wakes);
+        join(&mut self.heard, part.heard);
+        for seat in part.turns_open {
+            self.turns_open.insert(seat);
+        }
+        self.lingered.extend(part.lingered);
+        join(&mut self.asks, part.asks);
+        join(&mut self.hands, part.hands);
+        join(&mut self.open_hands, part.open_hands);
+        join(&mut self.out_asks, part.out_asks);
+        join(&mut self.expects, part.expects);
+        // The slot holds one. Another raise is in it only while it is saved.
+        if self.preparing_hand.is_none() {
+            self.preparing_hand = part.preparing_hand;
+        } else {
+            self.orphan_raises.extend(part.preparing_hand);
+        }
+    }
+
     fn names_a_helper(&self) -> bool {
         let entering = self.entering.iter().chain(&self.taken);
         let in_delivery = entering
@@ -208,7 +270,8 @@ fn helper_stands(board: &Board, seat: &SeatKey) -> bool {
 
 /// The raises of helpers gone from the board, prepared or finished, a clear
 /// under way included: each may have a mark on its ticket nobody is left to
-/// lower.
+/// lower. So may one whose ticket is not on the board, which the ledger keeps
+/// nowhere else until it is.
 fn missing_raises(
     board: &Board,
     preparing: &Option<(SeatKey, crownwake::HandOccurrence)>,
@@ -216,7 +279,10 @@ fn missing_raises(
 ) -> Vec<(SeatKey, crownwake::HandOccurrence)> {
     (preparing.iter().map(|(worker, hand)| (worker, hand)))
         .chain(open)
-        .filter(|(worker, _)| !helper_stands(board, worker))
+        .filter(|(worker, _)| {
+            let off_board = !worker.is_primary() && board.ticket(worker.ticket).is_none();
+            off_board || !helper_stands(board, worker)
+        })
         .map(|(worker, hand)| (*worker, hand.clone()))
         .collect()
 }
@@ -239,6 +305,9 @@ macro_rules! ledger_fields {
                     $($saved: $value,)+
                 }
             };
+            if let Some(unread) = &$this.unread_ledger {
+                ledger.absorb((**unread).clone());
+            }
             ledger.schema_version = ledger.write_schema();
             ledger
         }
@@ -306,28 +375,59 @@ impl Daemon {
     /// The crown is leaving with its hands: a missing helper's are kept for
     /// the next start to take off their tickets.
     pub(super) fn set_aside_missing_raises(&mut self) {
-        let missing = missing_raises(&self.board, &self.preparing_hand, &self.open_crown_hands);
+        let mut missing = missing_raises(&self.board, &self.preparing_hand, &self.open_crown_hands);
+        if let Some(unread) = self.unread_ledger.take() {
+            let raises = missing_raises(&self.board, &unread.preparing_hand, &unread.open_hands);
+            missing.extend(raises);
+        }
         if !missing.is_empty() {
             self.orphan_raises.extend(missing);
         }
     }
 
     /// A raise whose helper is gone since, prepared or finished, is told to
-    /// nobody, and the mark it had saved comes off the ticket: no agent is left
-    /// to lower it, and it would light the card and hold the train for good.
-    /// Only that very mark goes. One that cannot be saved off is kept for the
-    /// next start, out of the way of the raises before it.
+    /// nobody, and the mark it had saved comes off the ticket
+    /// (`retire_orphan_raises`). While the helpers' records could not be read
+    /// none is known to be gone: what the worn crown's ledger says of them is
+    /// kept aside whole instead.
     fn drop_orphan_raises(&mut self, ledger: &mut Ledger) {
+        let gone = |board: &Board, seat: &SeatKey| !helper_stands(board, seat);
+        self.unread_ledger = None;
+        if self.sessions_unread && self.board.crown.is_some() && ledger.crown == self.board.crown {
+            let mut unread = ledger.split_off(|seat| gone(&self.board, seat));
+            let missing = |id: &&uuid::Uuid| self.board.session(**id).is_none();
+            unread.lingered = ledger.lingered.iter().filter(missing).copied().collect();
+            self.unread_ledger = Some(Box::new(unread));
+        }
         let mut orphans = std::mem::take(&mut ledger.orphan_raises);
-        orphans.retain(|(worker, _)| !helper_stands(&self.board, worker));
         orphans.extend(missing_raises(&self.board, &ledger.preparing_hand, &ledger.open_hands));
-        ledger.preparing_hand.take_if(|(worker, _)| !helper_stands(&self.board, worker));
-        ledger.open_hands.retain(|worker, _| helper_stands(&self.board, worker));
+        ledger.preparing_hand.take_if(|(worker, _)| gone(&self.board, worker));
+        ledger.open_hands.retain(|worker, _| !gone(&self.board, worker));
+        *self.orphan_raises = orphans;
+        self.retire_orphan_raises();
+    }
+
+    /// Take the marks of `orphan_raises` off their tickets: no agent is left to
+    /// lower them, and each would light the card and hold the train for good.
+    /// Only the very mark kept goes. One that cannot be saved off waits for the
+    /// next start, out of the way of the raises before it, and so does one
+    /// whose helper is not known to be gone. One whose ticket is not on the
+    /// board waits for it to land there.
+    pub(super) fn retire_orphan_raises(&mut self) {
+        if self.orphan_raises.is_empty() {
+            return;
+        }
+        let mut orphans = std::mem::take(&mut *self.orphan_raises);
         orphans.retain(|(worker, hand)| {
-            let saved =
-                self.board.ticket(worker.ticket).is_some_and(|t| hand.matches(t.mark_of(*worker)));
-            saved
-                && self
+            let Some(ticket) = self.board.ticket(worker.ticket) else {
+                return self.grace.contains_key(&worker.ticket)
+                    || store::ticket_on_disk(&self.paths, worker.ticket);
+            };
+            if helper_stands(&self.board, worker) || !hand.matches(ticket.mark_of(*worker)) {
+                return false;
+            }
+            self.sessions_unread
+                || self
                     .save_ticket_change(worker.ticket, |t| {
                         t.set_mark(*worker, None);
                     })
@@ -433,6 +533,7 @@ impl Daemon {
             .filter(|e| e.crown == crown)
             .map(|mut e| {
                 e.wakes.retain(|w| on_board(&w.worker));
+                e.telling.retain(on_board);
                 e
             })
             .into();
@@ -440,7 +541,10 @@ impl Daemon {
             .agy_wakes
             .into_iter()
             .filter_map(|mut wake| {
-                wake.wakes.retain(|w| on_board(&w.worker));
+                // One not known to be gone keeps its part: the record is whole.
+                wake.retain(|w| {
+                    on_board(w) || (self.sessions_unread && !helper_stands(&self.board, w))
+                });
                 // The in-memory ack slot is gone. Keep the failure visible and
                 // still accept a matching late invocation from the same pane,
                 // and read the box on its next sample (T-1588).
@@ -457,6 +561,7 @@ impl Daemon {
             .filter(|e| e.crown == crown)
             .map(|mut e| {
                 e.wakes.retain(|w| on_board(&w.worker));
+                e.telling.retain(on_board);
                 e.wakes.iter_mut().for_each(|w| w.late = true);
                 e
             })

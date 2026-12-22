@@ -809,10 +809,19 @@ impl Daemon {
     }
 
     /// Of a ticket's helper marks, the ones of sessions on this board: this
-    /// computer's to state.
-    fn seat_own_marks(&self, marks: &[Raised]) -> Vec<Raised> {
-        let here = |r: &&Raised| self.board.sessions.iter().any(|s| r.is_by(s.id));
-        marks.iter().filter(here).cloned().collect()
+    /// computer's to state. While its sessions could not be read, so is every
+    /// mark no other computer has stated in `held`.
+    fn seat_own_marks(&self, marks: &[Raised], held: &seat_plane::SeatMarks) -> Vec<Raised> {
+        let me = self.seat_me().map(|me| me.to_hex()).unwrap_or_default();
+        let theirs = |r: &Raised| {
+            let mut others = held.iter().filter(|(host, _)| **host != me);
+            others.any(|(_, stated)| stated.marks.iter().any(|m| m.by == r.by))
+        };
+        let own = |r: &&Raised| {
+            self.board.sessions.iter().any(|s| r.is_by(s.id))
+                || (self.sessions_unread && !theirs(r))
+        };
+        marks.iter().filter(own).cloned().collect()
     }
 
     /// State this computer's helper marks where they moved, and take down the
@@ -827,8 +836,8 @@ impl Daemon {
             if held.is_none() && t.helper_hands.is_empty() {
                 continue;
             }
-            let own = self.seat_own_marks(&t.helper_hands);
             let mut marks = held.cloned().unwrap_or_default();
+            let own = self.seat_own_marks(&t.helper_hands, &marks);
             seat_plane::state_marks(&mut marks, &me, own.clone());
             let show = seat_plane::shown_marks(&marks, own, |h| siblings.iter().any(|s| s == h));
             if show != t.helper_hands {
@@ -889,8 +898,8 @@ impl Daemon {
             };
         }
         let siblings = self.seat_siblings();
-        let own = self.seat_own_marks(&shown);
         let mut marks = mine.helper_marks;
+        let own = self.seat_own_marks(&shown, &marks);
         if let Some(me) = self.seat_me().map(|me| me.to_hex()) {
             seat_plane::state_marks(&mut marks, &me, own.clone());
             seat_plane::merge_marks(&mut marks, &theirs.helper_marks);

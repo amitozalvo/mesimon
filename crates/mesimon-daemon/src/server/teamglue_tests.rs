@@ -55,6 +55,7 @@ impl Bed {
             git_fetch_every: Duration::from_secs(60),
             columns_barred: false,
             sessions_barred: false,
+            sessions_unread: false,
             sessions_written: String::new(),
             terminals: Default::default(),
             tx,
@@ -6515,6 +6516,82 @@ fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
     let said = sent(&b, id);
     assert!(said.helper_marks[&b.d.seat_me().unwrap().to_hex()].marks.is_empty());
     assert_eq!(shows(&b), (false, vec!["laptop's".into()]));
+}
+
+/// T-2032: a start that could not read `sessions.json` still states the marks
+/// of this computer's helpers, and shows them, whatever a sibling sends. A
+/// sibling's mark is not taken for one of them.
+#[test]
+fn helpers_unread_here_keep_their_marks_on_the_seat() {
+    use mesimon_core::board::{Raised, SessionRecord};
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+    let state = SessionState::Running;
+    let mut rec = SessionRecord::new(
+        uuid::Uuid::from_u128(5),
+        SessionKind::Claude,
+        t,
+        vec![],
+        "/r".into(),
+        state,
+    );
+    rec.role = Some("Review".into());
+    let key = rec.seat_key();
+    b.d.board.sessions.push(rec);
+    let mark = |by: u128, reason: &str| Raised {
+        at: "@1".into(),
+        by: format!("agent:{}", uuid::Uuid::from_u128(by)),
+        reason: reason.into(),
+        for_crown: true,
+    };
+    b.d.save_ticket_change(t, |t| {
+        t.set_mark(key, Some(mark(5, "mine")));
+    })
+    .unwrap();
+    b.d.team_seat_outgoing();
+    let id = b.d.seat_hands_object(t).unwrap();
+    b.accept(id);
+    let of = |n, marks| mesimon_core::team::HelperMarks { n, marks };
+    let theirs = |n, marks| {
+        let mut theirs = SharedSeatHands { ticket: t, ..Default::default() };
+        theirs.helper_marks.insert(studio.id().to_hex(), of(n, marks));
+        SharedObject::SeatHands(theirs)
+    };
+    let shows = |b: &Bed| -> Vec<String> {
+        let marks = &b.d.board.ticket(t).unwrap().helper_hands;
+        marks.iter().map(|r| r.reason.clone()).collect()
+    };
+    let me = b.d.seat_me().unwrap().to_hex();
+    let stated = |b: &Bed| b.state().seat_marks[&t][&me].clone();
+    let before = stated(&b);
+    assert_eq!(before.marks.len(), 1);
+
+    // The restart that cannot read them.
+    b.restart_state();
+    let sessions = std::mem::take(&mut *b.d.board.sessions);
+    b.d.sessions_unread = true;
+    b.d.team_seat_outgoing();
+    let r = b.seat_record(&studio, &seat, id, 2, theirs(1, vec![mark(7, "studio's")]));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    b.d.team_seat_outgoing();
+    assert_eq!(shows(&b), ["mine", "studio's"]);
+    assert_eq!(stated(&b), before, "stated as it was, the studio's not among them");
+    b.accept(id);
+    let r = b.seat_record(&studio, &seat, id, 4, theirs(2, Vec::new()));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    assert_eq!(shows(&b), ["mine"], "the studio still takes its own down");
+    assert_eq!(stated(&b), before);
+
+    // Read again, and the helper gone: this computer says so.
+    b.restart_state();
+    b.d.sessions_unread = false;
+    *b.d.board.sessions = sessions;
+    b.d.team_seat_outgoing();
+    assert_eq!((shows(&b).len(), stated(&b)), (1, before));
+    b.d.board.sessions.retain(|s| s.seat_key() != key);
+    b.d.team_seat_outgoing();
+    assert!(shows(&b).is_empty() && stated(&b).marks.is_empty());
 }
 
 /// T-2032: the first sync after an update has one digest of the whole object,

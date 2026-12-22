@@ -68605,7 +68605,7 @@ later slices call.
 - Staged words name their helper in `queue.json`, and a prepared raise is
   finished only for a helper still on the board, so a restart that lost the
   record gives the ticket's own agent neither. The mark that raise had saved
-  comes off the ticket with it (`drop_orphan_raises`), since nobody is left to
+  comes off the ticket with it (`retire_orphan_raises`), since nobody is left to
   lower it and it would hold the train. One whose ticket refuses the write waits
   in `orphan_raises` for the next start. *Refuted:* keeping it in
   `preparing_hand`, which the primary's next raise overwrote. An uncrowned board's
@@ -68614,6 +68614,23 @@ later slices call.
   (`missing_raises`), at the start and where the crown leaves. *Refuted:* leaving
   a missing helper's open hand out of the file, which lost the only record of the
   mark on its ticket.
+  A raise whose ticket the load left off the board (a rename left it aside, or
+  its file is a newer build's: `store::ticket_on_disk`) waits there until the
+  ticket is back, and is compared as it lands (`team_land_stranded`) or at the
+  next start.
+- A start that could not read `sessions.json` (`Loaded::sessions_unread`, moved
+  aside or not) knows of no helper that is gone. No mark comes down, this
+  computer still states its helpers' marks to its seat (any mark no sibling
+  stated), and what the ledger says of them is kept aside whole
+  (`unread_ledger`) and written back for the start that reads the file. After a
+  file moved aside that is the next start, which reads the new one. *Refuted:*
+  taking them for present that run: the restart's look (`hear_restored`) spent
+  their open turns and asks. *Refuted:* barring `crown.json` for the run, which
+  refuses every worker's hand.
+- What a wake in the crown's box tells of a helper that is gone goes with its
+  wake (`Telling::retain`), and a receipt takes a mark down only for a hand's
+  wake that went out. An absent wake read as a legacy one without an id, and
+  took down a mark raised since.
 - The first start after an update reads the primary's synced mark off the older
   build's one digest (`seat_seed_primary_marks`), before anything moves a hand.
   Where that start cannot save them they are carried into the run's state

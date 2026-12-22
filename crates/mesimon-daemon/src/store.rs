@@ -456,6 +456,9 @@ pub struct Loaded {
     /// file, or a quarantine rename that failed. Nothing may persist it.
     pub columns_write_barred: bool,
     pub sessions_write_barred: bool,
+    /// `sessions.json` was there and could not be read, moved aside or not:
+    /// a session missing from the board is not one that is gone (T-2032).
+    pub sessions_unread: bool,
 }
 
 /// A versioned state file's text read as `T`. `Err((Some(v), _))` is a file
@@ -814,10 +817,11 @@ fn load_ticket(tp: &Path, notices: &mut Vec<Notice>) -> Option<Ticket> {
     None
 }
 
-/// Load `sessions.json`. Returns the records and whether writes are barred.
-fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, bool) {
+/// Load `sessions.json`. Returns the records, whether writes are barred, and
+/// whether a file was there that could not be read.
+fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, bool, bool) {
     if !sf.is_file() {
-        return (Vec::new(), false);
+        return (Vec::new(), false, sf.exists());
     }
     let text = match std::fs::read_to_string(sf) {
         Ok(t) => t,
@@ -827,7 +831,7 @@ fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, b
                     .with_path(sf.display())
                     .with_detail(e.to_string()),
             );
-            return (Vec::new(), true);
+            return (Vec::new(), true, true);
         }
     };
 
@@ -840,7 +844,7 @@ fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, b
             // column 13 §13.10.3 requires. A legacy file is a bare array.
             if v.is_array() {
                 match serde_json::from_value::<Vec<SessionRecord>>(v) {
-                    Ok(recs) => return (recs, false),
+                    Ok(recs) => return (recs, false, false),
                     Err(e) => e.to_string(),
                 }
             } else {
@@ -848,10 +852,10 @@ fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, b
                 match verdict(found, SESSIONS_SCHEMA_HELPERS) {
                     Verdict::Newer(n) => {
                         notices.push(future_notice(sf, n, SESSIONS_SCHEMA_HELPERS));
-                        return (Vec::new(), true);
+                        return (Vec::new(), true, true);
                     }
                     Verdict::Load => match serde_json::from_value::<SessionsFile>(v) {
-                        Ok(f) => return (f.sessions, false),
+                        Ok(f) => return (f.sessions, false, false),
                         Err(e) => e.to_string(),
                     },
                 }
@@ -866,7 +870,7 @@ fn load_sessions(sf: &Path, notices: &mut Vec<Notice>) -> (Vec<SessionRecord>, b
         quarantine_notice(sf, moved.as_deref(), fault)
             .with_detail("live panes survive on the tmux server; mesimon re-adopts what it can"),
     );
-    (Vec::new(), barred)
+    (Vec::new(), barred, true)
 }
 
 /// Whether a board with no tags is given the starters at load.
@@ -946,7 +950,8 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
         save_columns(paths, &board)?;
     }
 
-    let (mut sessions, sessions_write_barred) = load_sessions(&paths.sessions_file(), &mut notices);
+    let (mut sessions, sessions_write_barred, sessions_unread) =
+        load_sessions(&paths.sessions_file(), &mut notices);
     for seat in &mut sessions {
         use mesimon_core::board::{Confidence, SessionState};
         if seat.plan_routed.is_none() {
@@ -983,7 +988,7 @@ pub fn load_with(paths: &Paths, seed_tags: bool) -> Result<Loaded> {
     }
     board.sessions = sessions.into();
 
-    Ok(Loaded { board, notices, columns_write_barred, sessions_write_barred })
+    Ok(Loaded { board, notices, columns_write_barred, sessions_write_barred, sessions_unread })
 }
 
 /// Open the daemon's log after the fallible startup work. board_detail
@@ -1626,6 +1631,20 @@ pub fn asides(paths: &Paths) -> Vec<ulid::Ulid> {
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_prefix(REKEY_PREFIX)?.parse().ok())
         .collect()
+}
+
+/// Whether the ticket `id` has a directory a load may yet read, though the
+/// board does not hold it: a rename left it aside, or its file is a newer
+/// build's.
+pub fn ticket_on_disk(paths: &Paths, id: ulid::Ulid) -> bool {
+    let names = |dir: std::fs::DirEntry| {
+        let text = std::fs::read_to_string(dir.path().join("ticket.toml")).ok()?;
+        let file: toml::Value = toml::from_str(&text).ok()?;
+        file.get("id")?.as_str()?.parse::<ulid::Ulid>().ok()
+    };
+    aside_dir(paths, id).exists()
+        || std::fs::read_dir(tickets_dir(paths))
+            .is_ok_and(|dirs| dirs.flatten().any(|dir| names(dir) == Some(id)))
 }
 
 /// The ticket at `short_key`, read as a load reads it.
@@ -2809,6 +2828,7 @@ order = "a0"
         assert_eq!(l.notices.len(), 1);
         assert_eq!(l.notices[0].kind, "quarantined");
         assert!(!l.sessions_write_barred, "the path is free again");
+        assert!(l.sessions_unread, "the records are not known to be gone");
         assert_eq!(quarantined(&paths.state_dir, "sessions.json").len(), 1);
         cleanup(&dir, &paths);
     }
@@ -2826,7 +2846,7 @@ order = "a0"
         assert!(paths.sessions_file().is_file());
         assert!(quarantined(&dir.join(".mesimon/board"), "columns.toml").is_empty());
         assert!(l.columns_write_barred);
-        assert!(l.sessions_write_barred);
+        assert!(l.sessions_write_barred && l.sessions_unread);
         assert_eq!(l.notices.iter().filter(|n| n.kind == "future_version").count(), 2);
         assert!(l.notices[0].text.contains("99"), "{}", l.notices[0].text);
         cleanup(&dir, &paths);

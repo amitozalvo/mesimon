@@ -861,6 +861,10 @@ pub struct Daemon {
     /// bar the corresponding save. Enforced at the `persist_*` chokepoints.
     columns_barred: bool,
     sessions_barred: bool,
+    /// `sessions.json` could not be read at the start: a helper missing from
+    /// the board is not known to be gone, so its marks and its part of the
+    /// ledger stand (T-2032).
+    sessions_unread: bool,
     worktrees_barred: bool,
     duplicate_wait: Option<duplicate::Job>,
     duplicate_busy: bool,
@@ -1322,9 +1326,14 @@ pub struct Daemon {
     open_crown_hands: Tracked<SeatMap<crownwake::HandOccurrence>>,
     preparing_hand: Tracked<Option<(SeatKey, crownwake::HandOccurrence)>>,
     /// Marks of helpers gone from the board that could not be saved off their
-    /// tickets (`drop_orphan_raises`), for the next start to try again. Apart
+    /// tickets (`retire_orphan_raises`), or whose ticket is not on the board
+    /// yet, for its landing or the next start to try again. Apart
     /// from `preparing_hand`, which the next raise takes (T-2032).
     orphan_raises: Tracked<Vec<(SeatKey, crownwake::HandOccurrence)>>,
+    /// What the ledger says of helpers whose records could not be read
+    /// (`sessions_unread`), written back as it was for the start that reads
+    /// them. Set at the start and let go with the crown, both of which write.
+    unread_ledger: Option<Box<crownledger::Ledger>>,
     /// Workers the restored ledger names, owed one look after the restart
     /// (T-602, `hear_restored`), with the turn the last daemon did not
     /// judge; let go at `crown_recheck_until`.
@@ -1693,8 +1702,13 @@ pub fn run(paths: Paths) -> Result<()> {
     // Recover only previously authorized local imports, on this sole writer,
     // before any client can observe or edit their partially accepted tickets.
     let import_notices = store::imports::recover(&paths);
-    let store::Loaded { mut board, mut notices, mut columns_write_barred, sessions_write_barred } =
-        store::load(&paths)?;
+    let store::Loaded {
+        mut board,
+        mut notices,
+        mut columns_write_barred,
+        sessions_write_barred,
+        sessions_unread,
+    } = store::load(&paths)?;
     notices.extend(import_notices);
 
     // Reconcile persisted records against the live private server (D24).
@@ -2011,6 +2025,7 @@ pub fn run(paths: Paths) -> Result<()> {
         git_fetch_every,
         columns_barred: columns_write_barred,
         sessions_barred: sessions_write_barred,
+        sessions_unread,
         sessions_written,
         terminals: shells::Terminals::seeded(&snap, inspected),
         tx: tx.clone(),
@@ -2636,6 +2651,7 @@ struct Seed {
     git_fetch_every: Duration,
     columns_barred: bool,
     sessions_barred: bool,
+    sessions_unread: bool,
     sessions_written: String,
     terminals: shells::Terminals,
     tx: Sender<Msg>,
@@ -2694,6 +2710,7 @@ impl Daemon {
             git_fetch_every,
             columns_barred,
             sessions_barred,
+            sessions_unread,
             sessions_written,
             terminals,
             tx,
@@ -2729,6 +2746,7 @@ impl Daemon {
             duplicate_busy: false,
             columns_barred,
             sessions_barred,
+            sessions_unread,
             worktrees_barred,
             queue_barred,
             started_barred,
@@ -2884,6 +2902,7 @@ impl Daemon {
             open_crown_hands: Default::default(),
             preparing_hand: Default::default(),
             orphan_raises: Default::default(),
+            unread_ledger: None,
             crown_recheck: SeatMap::new(),
             crown_recheck_until: 0,
             crown_barred,
@@ -29747,6 +29766,7 @@ mod queued_person_push_tests {
             git_fetch_every: Duration::from_secs(60),
             columns_barred: false,
             sessions_barred: false,
+            sessions_unread: false,
             sessions_written: String::new(),
             terminals: Default::default(),
             tx,
