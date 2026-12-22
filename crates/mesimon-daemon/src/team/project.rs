@@ -165,13 +165,17 @@ pub fn note_body_with(
     body: String,
     attachments: Vec<SharedAttachmentManifest>,
 ) -> RecordBody {
-    RecordBody::new(SharedObject::Note(SharedNote {
-        ticket,
-        body,
-        deleted: false,
-        attachments,
-        helper: None,
-    }))
+    note_by(ticket, body, attachments, None)
+}
+
+fn note_by(
+    ticket: ulid::Ulid,
+    body: String,
+    attachments: Vec<SharedAttachmentManifest>,
+    helper: Option<String>,
+) -> RecordBody {
+    let note = SharedNote { ticket, body, deleted: false, attachments, helper };
+    RecordBody::new(SharedObject::Note(note))
 }
 
 /// Note `meta` as it crosses: its body, the manifests, and the helper that
@@ -182,14 +186,7 @@ pub fn note_record(
     body: String,
     attachments: Vec<SharedAttachmentManifest>,
 ) -> RecordBody {
-    let helper = meta.helper.as_deref().map(shared_helper_name);
-    RecordBody::new(SharedObject::Note(SharedNote {
-        ticket,
-        body,
-        deleted: false,
-        attachments,
-        helper,
-    }))
+    note_by(ticket, body, attachments, meta.helper.as_deref().map(shared_helper_name))
 }
 
 /// The helper a note is kept as written by once `shared` lands on `held`, this

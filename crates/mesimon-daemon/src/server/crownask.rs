@@ -1544,7 +1544,7 @@ impl Daemon {
         if !(sends && deliver.at_once()) {
             return Steer::No;
         }
-        let Some(s) = self.board.sessions.iter().find(|s| s.id == *id) else { return Steer::No };
+        let Some(s) = self.board.session(*id) else { return Steer::No };
         match s.state {
             SessionState::Running if !crownwake::guessed(s) => Steer::Admits,
             SessionState::Running

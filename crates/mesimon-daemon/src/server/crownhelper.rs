@@ -9,6 +9,7 @@
 //! a watch, which hands over a ticket's primary, says nothing of a helper. The
 //! crown's own ticket has helpers like any other.
 
+use super::helper_start::behind_prompt;
 use super::*;
 use mesimon_core::command::{AgentHelperRow, AgentHelperView, AgentTicketChange, HelperAct};
 use mesimon_core::helper::same_name;
@@ -38,6 +39,16 @@ impl Daemon {
         ticket: ulid::Ulid,
     ) -> impl Iterator<Item = &SessionRecord> {
         self.board.live_helpers(ticket).chain(self.board.helper_corpses(ticket))
+    }
+
+    /// Those of them named `name`: one for each tier it is on.
+    pub(super) fn helpers_named<'a>(
+        &'a self,
+        ticket: ulid::Ulid,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a SessionRecord> {
+        self.helpers_standing(ticket)
+            .filter(move |s| s.role.as_deref().is_some_and(|r| same_name(r, name)))
     }
 
     /// `reviewer ∙ astra`: a helper as every road to the crown names it.
@@ -88,12 +99,7 @@ impl Daemon {
 
     /// The board's helpers as a refusal lists them.
     fn helpers_here(&self) -> String {
-        let names: Vec<String> = self
-            .board
-            .valid_helpers()
-            .iter()
-            .map(|h| mesimon_core::text::scrub_text(&h.name))
-            .collect();
+        let names = self.board_helper_names();
         if names.is_empty() {
             "this board has no helpers; a person adds one in Settings, or propose_change does"
                 .into()
@@ -113,10 +119,7 @@ impl Daemon {
         name: &str,
         tier: Option<&str>,
     ) -> std::result::Result<Option<uuid::Uuid>, String> {
-        let here: Vec<&SessionRecord> = self
-            .helpers_standing(target)
-            .filter(|s| s.role.as_deref().is_some_and(|r| same_name(r, name)))
-            .collect();
+        let here: Vec<&SessionRecord> = self.helpers_named(target, name).collect();
         let found: Vec<&SessionRecord> = match tier {
             Some(tier) => {
                 let named = |s: &&&SessionRecord| {
@@ -160,11 +163,8 @@ impl Daemon {
                 "{key}'s {said} is still starting; get_ticket's helpers say when it is up"
             );
         }
-        let tiers: Vec<String> = self
-            .helpers_standing(target)
-            .filter(|s| s.role.as_deref().is_some_and(|r| same_name(r, name)))
-            .map(|s| self.tier_name(s.tier_id()))
-            .collect();
+        let tiers: Vec<String> =
+            self.helpers_named(target, name).map(|s| self.tier_name(s.tier_id())).collect();
         if let (Some(tier), false) = (tier, tiers.is_empty()) {
             return format!(
                 "{key}'s {said} is on {}, not on {}; start_agent first",
@@ -355,12 +355,7 @@ impl Daemon {
         text: &str,
     ) -> std::result::Result<Option<String>, String> {
         let words = mesimon_core::command::sanitize_prompt(text)?;
-        match self.helper_first_prompt(id) {
-            Some(def) => mesimon_core::command::sanitize_prompt(
-                &def.first_prompt(words.as_deref().unwrap_or_default()),
-            ),
-            None => Ok(words),
-        }
+        behind_prompt(self.helper_first_prompt(id).as_ref(), words)
     }
 
     /// Why the crown neither parks nor wakes helper `rec`: a person started
@@ -393,9 +388,7 @@ impl Daemon {
             None => book.default_tier(),
         };
         let words = mesimon_core::command::sanitize_prompt(&text)?;
-        let prompt = mesimon_core::command::sanitize_prompt(
-            &def.first_prompt(words.as_deref().unwrap_or_default()),
-        )?;
+        let prompt = behind_prompt(Some(&def), words)?;
         let slot = HelperSlot {
             session: uuid::Uuid::new_v4(),
             role: def.name,

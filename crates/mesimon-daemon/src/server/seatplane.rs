@@ -855,9 +855,9 @@ impl Daemon {
         if self.team.state.is_some() || self.team.pending_primary_marks.is_empty() {
             return undo;
         }
-        let tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
         // Each pending ticket's hands now, where its mark is still the one read.
-        let now: BTreeMap<ulid::Ulid, String> = tickets
+        let now: BTreeMap<ulid::Ulid, String> = self
+            .tickets_and_undo()
             .filter(|t| t.raised.is_some())
             .filter(|t| {
                 let pending = self.team.pending_primary_marks.get(&t.id);
@@ -933,11 +933,9 @@ impl Daemon {
                 changed = true;
             }
         }
-        let up = Ticket::names_helpers;
         let needed = !disk.seat_marks.is_empty()
             || self.seat_primary_mark_kept_apart_in(&disk)
-            || self.board.tickets.iter().any(up)
-            || self.grace.values().any(|g| up(&g.ticket));
+            || self.tickets_and_undo().any(Ticket::names_helpers);
         let back = from.filter(|_| !needed && disk.schema_version == TEAM_SCHEMA_HELPERS);
         if let Some(from) = back {
             disk.schema_version = from;
@@ -958,6 +956,11 @@ impl Daemon {
         }
     }
 
+    /// The board's tickets, and each deleted one its undo can still bring back.
+    pub(in crate::server) fn tickets_and_undo(&self) -> impl Iterator<Item = &Ticket> {
+        self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket))
+    }
+
     /// A primary's mark is up as last synced while its ticket's other hands
     /// have moved since: `seat_raised` alone says so. Without it the mark reads
     /// as edited here (`seat_take_hands`), and the next start cannot read it
@@ -967,16 +970,14 @@ impl Daemon {
         if let Some(state) = self.team.state.as_ref() {
             return self.seat_primary_mark_kept_apart_in(state);
         }
-        let mut tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
-        tickets.any(|t| t.raised.is_some())
+        self.tickets_and_undo().any(|t| t.raised.is_some())
             && TeamState::load(&self.paths.team_file())
                 .is_ok_and(|s| s.is_some_and(|s| self.seat_primary_mark_kept_apart_in(&s)))
     }
 
     /// `seat_primary_mark_kept_apart`, asked of `state`.
     fn seat_primary_mark_kept_apart_in(&self, state: &TeamState) -> bool {
-        let tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
-        let mut up = tickets.filter(|t| t.raised.is_some()).peekable();
+        let mut up = self.tickets_and_undo().filter(|t| t.raised.is_some()).peekable();
         if up.peek().is_none() {
             return false;
         }

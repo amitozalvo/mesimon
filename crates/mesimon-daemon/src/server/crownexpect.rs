@@ -341,7 +341,7 @@ impl Daemon {
     /// that begins it. Anything else begins unbound, and the turn's own id
     /// binds it when it comes (`expect_heard`, `expect_observed`).
     fn turn_key(&self, session: uuid::Uuid) -> Option<TurnKey> {
-        let rec = self.board.sessions.iter().find(|s| s.id == session)?;
+        let rec = self.board.session(session)?;
         if rec.kind == SessionKind::Codex {
             let id = rec.codex_turn_id.clone()?;
             return Some(TurnKey { by: Engine::Codex, id });
@@ -572,7 +572,7 @@ impl Daemon {
             return false;
         }
         if let Some(id) = e.session {
-            let Some(seat) = self.board.sessions.iter().find(|s| s.id == id) else {
+            let Some(seat) = self.board.session(id) else {
                 return false;
             };
             if seat.state.has_pane() {
@@ -627,7 +627,7 @@ impl Daemon {
         let now = now_ms();
         let running = |e: &Expect| {
             e.session
-                .and_then(|id| self.board.sessions.iter().find(|s| s.id == id))
+                .and_then(|id| self.board.session(id))
                 .is_some_and(|s| s.state == SessionState::Running)
         };
         let due: Vec<(SeatKey, Overrun, bool)> = self

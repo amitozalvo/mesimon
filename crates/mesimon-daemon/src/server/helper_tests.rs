@@ -103,6 +103,14 @@ fn queued(b: &Bed, session: uuid::Uuid, seat: QueuedSeat) -> QueuedAsk {
     }
 }
 
+/// Words waiting for the primary and for the reviewer.
+fn queue_for_both(b: &mut Bed) {
+    for id in [b.seat, REVIEW] {
+        let q = queued(b, id, QueuedSeat::Pane(id));
+        b.d.queued.push(q);
+    }
+}
+
 fn mark(by: uuid::Uuid, reason: &str) -> mesimon_core::board::Raised {
     let by = format!("agent:{by}");
     mesimon_core::board::Raised { at: now_iso(), by, reason: reason.into(), for_crown: true }
@@ -198,10 +206,7 @@ fn parking_a_helper_clears_nothing_of_the_primarys() {
     let t = b.d.board.ticket_mut(b.worker).unwrap();
     t.set_mark(b.worker, Some(mark(b.seat)));
     t.set_mark(helper, Some(mark(REVIEW)));
-    for id in [b.seat, REVIEW] {
-        let q = queued(&b, id, QueuedSeat::Pane(id));
-        b.d.queued.push(q);
-    }
+    queue_for_both(&mut b);
 
     b.d.park_record(REVIEW, now_ms(), Park::Deliberate);
     b.d.sweep_queue();
@@ -376,16 +381,12 @@ fn starts_on_one_ticket_never_stand_in_for_each_other() {
     let waiting: Vec<_> = b.d.pending_spawns.iter().map(PendingSpawn::key).collect();
     assert_eq!(waiting, [SeatKey::helper(b.worker, REVIEW), b.worker.into()], "one each");
 
-    let refused = |answer| match answer {
-        Response::Err { message } => message,
-        other => panic!("{other:?}"),
-    };
     let again = slot(uuid::Uuid::new_v4(), "Review", "fable");
-    assert!(refused(start(&mut b, Some(again))).contains("already starting"));
+    assert!(message(start(&mut b, Some(again))).contains("already starting"));
     let corpse = slot(uuid::Uuid::new_v4(), "Audit", "fable");
-    assert!(refused(start(&mut b, Some(corpse))).contains("resume it instead"));
+    assert!(message(start(&mut b, Some(corpse))).contains("resume it instead"));
     let unknown = slot(uuid::Uuid::new_v4(), "Nobody", "fable");
-    assert!(refused(start(&mut b, Some(unknown))).contains("no helper Nobody"));
+    assert!(message(start(&mut b, Some(unknown))).contains("no helper Nobody"));
     let other_tier = slot(uuid::Uuid::new_v4(), "Review", "opus");
     assert!(matches!(start(&mut b, Some(other_tier)), Response::Provisioning));
 }
@@ -421,10 +422,7 @@ fn a_resume_waits_only_for_its_own_seat() {
 fn queued_words_belong_to_one_seat() {
     let mut b = helper_bed("queue");
     let helper = seat_helper(&mut b, REVIEW, "Review", end_turn());
-    for id in [b.seat, REVIEW] {
-        let q = queued(&b, id, QueuedSeat::Pane(id));
-        b.d.queued.push(q);
-    }
+    queue_for_both(&mut b);
     assert!(!b.d.sweep_queue(), "both seats stand");
     assert!(b.d.forget_queued(helper, "why", "local", "person"));
     let left: Vec<_> = b.d.queued.iter().map(QueuedAsk::key).collect();
@@ -451,10 +449,7 @@ fn a_deleted_tickets_queued_words_are_gone_after_an_undo() {
     let mut b = helper_bed("queue-delete");
     seat_helper(&mut b, REVIEW, "Review", end_turn());
     b.d.board.sessions.iter_mut().find(|s| s.id == b.seat).unwrap().set_state(end_turn());
-    for id in [b.seat, REVIEW] {
-        let q = queued(&b, id, QueuedSeat::Pane(id));
-        b.d.queued.push(q);
-    }
+    queue_for_both(&mut b);
     let start = QueuedSeat::Start(AgentProvider::ClaudeCode, Some(slot(AUDIT, "Audit", "fable")));
     let start = queued(&b, AUDIT, start);
     b.d.queued.push(start);
@@ -785,13 +780,9 @@ fn a_helpers_staged_words_are_its_own() {
     q.staged_at = Some(8);
     b.d.queued.push(q);
     b.d.steer_calls = Some(Vec::new());
-    let refused = |answer| match answer {
-        Response::Err { message } => message,
-        other => panic!("{other:?}"),
-    };
-    assert!(refused(b.d.dispatch_staged_queue(0, REVIEW)).contains("original launch unavailable"));
+    assert!(message(b.d.dispatch_staged_queue(0, REVIEW)).contains("original launch unavailable"));
     b.d.queued[0].staged_at = Some(7);
-    assert!(refused(b.d.dispatch_staged_queue(0, b.seat)).contains("original launch unavailable"));
+    assert!(message(b.d.dispatch_staged_queue(0, b.seat)).contains("original launch unavailable"));
     let sent = b.d.dispatch_staged_queue(0, REVIEW);
     assert!(matches!(sent, Response::Ok), "{sent:?}");
     assert_eq!(b.d.owed.get(&REVIEW).unwrap().seat, helper);
@@ -814,10 +805,6 @@ fn a_helpers_staged_words_are_its_own() {
 /// by one that exited, by a start still waiting.
 #[test]
 fn a_slot_is_one_slot_however_its_name_is_spelled() {
-    let refused = |answer| match answer {
-        Response::Err { message } => message,
-        other => panic!("{other:?}"),
-    };
     let other = |role: &str| Some(slot(AUDIT, role, "fable"));
     for (state, verb) in [
         (SessionState::Running, "focus it"),
@@ -826,19 +813,19 @@ fn a_slot_is_one_slot_however_its_name_is_spelled() {
     ] {
         let mut b = helper_bed("case");
         seat_helper(&mut b, REVIEW, "Review", state);
-        assert!(refused(start(&mut b, other("REVIEW"))).contains(verb));
+        assert!(message(start(&mut b, other("REVIEW"))).contains(verb));
     }
     let mut b = helper_bed("case-waiting");
     provisioning(&mut b);
     let first = start(&mut b, Some(slot(REVIEW, "Review", "fable")));
     assert!(matches!(first, Response::Provisioning), "{first:?}");
-    assert!(refused(start(&mut b, other("review"))).contains("already starting"));
+    assert!(message(start(&mut b, other("review"))).contains("already starting"));
     b.d.pending_spawns.clear();
     let start_seat =
         QueuedSeat::Start(AgentProvider::ClaudeCode, Some(slot(REVIEW, "Review", "fable")));
     let q = queued(&b, REVIEW, start_seat);
     b.d.queued.push(q);
-    assert!(refused(start(&mut b, other("rEVIEW"))).contains("already starting"));
+    assert!(message(start(&mut b, other("rEVIEW"))).contains("already starting"));
     let elsewhere = start(&mut b, Some(slot(AUDIT, "review", "opus")));
     assert!(matches!(elsewhere, Response::Provisioning), "another tier: {elsewhere:?}");
 }
@@ -849,10 +836,7 @@ fn each_agents_queued_row_names_its_own_wait() {
     let mut b = helper_bed("rows");
     seat_helper(&mut b, REVIEW, "Review", end_turn());
     b.d.board.sessions[1].set_state(end_turn());
-    for id in [b.seat, REVIEW] {
-        let q = queued(&b, id, QueuedSeat::Pane(id));
-        b.d.queued.push(q);
-    }
+    queue_for_both(&mut b);
     for (held, waits) in [(b.seat, REVIEW), (REVIEW, b.seat)] {
         for q in &mut b.d.queued {
             q.held = matches!(q.seat, QueuedSeat::Pane(id) if id == held).then_some("held");

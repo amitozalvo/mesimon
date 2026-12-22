@@ -635,10 +635,8 @@ impl Daemon {
     /// alone says what of one was synced; or may be again: one deleted has its
     /// undo, and one a rename left aside is read as it lands.
     fn team_tickets_need_stamp(&self) -> bool {
-        let up = Ticket::names_helpers;
         self.seat_primary_mark_kept_apart()
-            || self.board.tickets.iter().any(up)
-            || self.grace.values().any(|g| up(&g.ticket))
+            || self.tickets_and_undo().any(Ticket::names_helpers)
             || (self.team.state.as_ref().is_some_and(|s| s.schema_version > TEAM_SCHEMA)
                 && store::asides(&self.paths).iter().any(|id| self.board.ticket(*id).is_none()))
     }
@@ -4510,17 +4508,18 @@ impl Daemon {
         plan: bool,
     ) -> Option<Response> {
         // One seat's, whichever session each attempt would make.
-        let same_seat = |other: &Option<HelperSlot>| match (other, helper) {
-            (None, None) => true,
-            (Some(o), Some(h)) => o.same_place(&h.role, &h.tier),
-            _ => false,
+        let same_start = |s: &KeySpawn| {
+            let same_seat = match (&s.helper, helper) {
+                (None, None) => true,
+                (Some(o), Some(h)) => o.same_place(&h.role, &h.tier),
+                _ => false,
+            };
+            s.ticket == ticket && same_seat && s.kind == kind
         };
         if !self.team_key_pending(ticket) {
             // Renamed just now, or numbered: this start is the one that
             // runs, and a queued one for the same seat would be a second.
-            self.team
-                .key_spawns
-                .retain(|s| !(s.ticket == ticket && same_seat(&s.helper) && s.kind == kind));
+            self.team.key_spawns.retain(|s| !same_start(s));
             return None;
         }
         if !(self.team_local_owner() && self.team_online()) {
@@ -4535,12 +4534,7 @@ impl Daemon {
             source,
             plan,
         };
-        if !self
-            .team
-            .key_spawns
-            .iter()
-            .any(|s| s.ticket == ticket && same_seat(&s.helper) && s.kind == kind)
-        {
+        if !self.team.key_spawns.iter().any(same_start) {
             self.team.key_spawns.push(spawn);
         }
         // The leader numbers a teammate's ticket by itself; any owner

@@ -36,8 +36,8 @@ impl Seen {
 
     pub(super) fn helper(seen: &str, helper: uuid::Uuid) -> Option<&str> {
         let id = Self::id(helper);
-        let parts = seen.trim().split('+').skip(1).filter_map(|p| p.split_once(':'));
-        parts.into_iter().find(|(who, _)| *who == id).map(|(_, stamp)| stamp)
+        let mut parts = seen.trim().split('+').skip(1).filter_map(|p| p.split_once(':'));
+        parts.find(|(who, _)| *who == id).map(|(_, stamp)| stamp)
     }
 
     /// `seen` with `seat`'s part now `stamp`.
@@ -332,8 +332,7 @@ impl Daemon {
         if self.frame_words.as_deref().is_some_and(mesimon_core::adopt::is_task_notification) {
             return;
         }
-        let Some(s) = self.board.sessions.iter().find(|s| s.id == session && s.kind.is_agent())
-        else {
+        let Some(s) = self.board.session(session).filter(|s| s.kind.is_agent()) else {
             return;
         };
         let ticket = s.seat_key();

@@ -7,7 +7,21 @@
 
 use super::*;
 use mesimon_core::command::{BOUND_SESSION_ENDED, BOUND_SESSION_GONE};
-use mesimon_core::helper::{same_name, HelperDef};
+use mesimon_core::helper::HelperDef;
+
+/// `words` behind the helper's own prompt, where `def` is the one its
+/// conversation never took.
+pub(super) fn behind_prompt(
+    def: Option<&HelperDef>,
+    words: Option<String>,
+) -> Result<Option<String>, String> {
+    match def {
+        Some(def) => mesimon_core::command::sanitize_prompt(
+            &def.first_prompt(words.as_deref().unwrap_or_default()),
+        ),
+        None => Ok(words),
+    }
+}
 
 impl Daemon {
     /// Whether a helper of `ticket` runs on the main checkout because the
@@ -217,9 +231,7 @@ impl Daemon {
             })?
             .provider
             .session_kind();
-        let prompt = mesimon_core::command::sanitize_prompt(
-            &def.first_prompt(words.as_deref().unwrap_or_default()),
-        )?;
+        let prompt = behind_prompt(Some(&def), words)?;
         let slot =
             HelperSlot { session: uuid::Uuid::new_v4(), role: def.name, tier, def: Some(def.id) };
         Ok(self.spawn_in_seat(ticket, Some(slot), kind, true, prompt, SpawnSource::Ordinary, false))
@@ -243,12 +255,8 @@ impl Daemon {
     fn helper_tier_here(&self, ticket: ulid::Ulid, name: &str) -> Result<String, String> {
         let on_ticket = |seated: bool| {
             let mut tiers: Vec<String> = self
-                .board
-                .sessions
-                .iter()
-                .filter(|s| s.ticket == ticket)
-                .filter(|s| s.role.as_deref().is_some_and(|r| same_name(r, name)))
-                .filter(|s| if seated { s.holds_agent_seat() } else { s.is_corpse() })
+                .helpers_named(ticket, name)
+                .filter(|s| s.holds_agent_seat() == seated)
                 .map(|s| s.tier_id().to_string())
                 .collect();
             tiers.sort();
@@ -281,12 +289,7 @@ impl Daemon {
         let rec = self.board.session(id).ok_or("no such session")?;
         let (key, paned) = (rec.seat_key(), rec.state.has_pane());
         // A conversation that never took its first prompt is still owed it.
-        let words = match self.helper_first_prompt(id) {
-            Some(def) => mesimon_core::command::sanitize_prompt(
-                &def.first_prompt(words.as_deref().unwrap_or_default()),
-            )?,
-            None => words,
-        };
+        let words = behind_prompt(self.helper_first_prompt(id).as_ref(), words)?;
         let Some(text) = words else {
             if paned {
                 return Ok(Response::Spawned { id, fresh: false });

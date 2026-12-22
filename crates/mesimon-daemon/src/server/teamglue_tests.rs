@@ -73,15 +73,7 @@ impl Bed {
         let mut state = TeamState::new(BoardId::random(), Role::Contributor, true, "Amit".into());
         state.pin_owner(author.public(), "Amit".into());
         let local = d.team.device.as_ref().unwrap().keys().unwrap();
-        state.verified_members.insert(
-            local.id().to_hex(),
-            VerifiedMember {
-                public: local.public(),
-                display_name: "Dana".into(),
-                role: Role::Contributor,
-                active: true,
-            },
-        );
+        state.verified_members.insert(local.id().to_hex(), contributor(&local, "Dana"));
         state.add_key(0, &BoardKey::generate());
         state.members.push(Member {
             device: author.id(),
@@ -169,6 +161,28 @@ fn block(path: &std::path::Path) {
 fn unblock(path: &std::path::Path) {
     std::fs::remove_dir(path).unwrap();
     std::fs::rename(path.with_extension("backup"), path).unwrap();
+}
+
+/// A rename of `t` to `T-9` that stopped with its directory aside. Answers
+/// the key it had and the directory of them all.
+fn rename_half_done(b: &Bed, t: ulid::Ulid) -> (String, std::path::PathBuf) {
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let base = b.d.paths.board_dir.join("board/tickets");
+    let aside = base.join(format!(".rekey-{t}"));
+    std::fs::rename(base.join(&key), &aside).unwrap();
+    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
+    std::fs::write(aside.join("ticket.toml"), text.replace(&key, "T-9")).unwrap();
+    (key, base)
+}
+
+/// A hand agent `by` raised for the crown.
+fn mark(by: u128, reason: &str) -> mesimon_core::board::Raised {
+    mesimon_core::board::Raised {
+        at: "@1".into(),
+        by: format!("agent:{}", uuid::Uuid::from_u128(by)),
+        reason: reason.into(),
+        for_crown: true,
+    }
 }
 
 fn ticket(title: &str) -> RecordBody {
@@ -707,15 +721,12 @@ fn later_pages_can_supply_deferred_author_key_and_parent_after_restart() {
     let mut b = Bed::new();
     // Missing peer authority must not remove the invite-pinned owner.
     b.author = DeviceKeys::generate();
-    b.d.team.state.as_mut().unwrap().verified_members.insert(
-        b.author.id().to_hex(),
-        VerifiedMember {
-            public: b.author.public(),
-            display_name: "Peer".into(),
-            role: Role::Contributor,
-            active: true,
-        },
-    );
+    b.d.team
+        .state
+        .as_mut()
+        .unwrap()
+        .verified_members
+        .insert(b.author.id().to_hex(), contributor(&b.author, "Peer"));
     let (t, n) = (ulid::Ulid::new(), ulid::Ulid::new());
     let note = b.record(n, 3, 0, project::note_body(t, "later dependencies".into()));
     let parent = b.record(t, 1, 0, ticket("parent"));
@@ -1427,6 +1438,10 @@ fn owner_pin(keys: &DeviceKeys, name: &str, active: bool) -> VerifiedMember {
     VerifiedMember { public: keys.public(), display_name: name.into(), role: Role::Owner, active }
 }
 
+fn contributor(keys: &DeviceKeys, name: &str) -> VerifiedMember {
+    VerifiedMember { role: Role::Contributor, ..owner_pin(keys, name, true) }
+}
+
 fn seat_directory(
     members: &[VerifiedMember],
     certs: &[SeatCert],
@@ -1668,12 +1683,7 @@ fn an_offline_member_keeps_a_key_from_an_unknown_owner_only_through_the_chain() 
     let studio = DeviceKeys::generate();
     let board = b.board();
     let k1 = BoardKey::generate();
-    let contributor = VerifiedMember {
-        public: me.public(),
-        display_name: "Dana".into(),
-        role: Role::Contributor,
-        active: true,
-    };
+    let contributor = contributor(&me, "Dana");
     b.d.team.state.as_mut().unwrap().members.push(Member {
         device: studio.id(),
         public: studio.public(),
@@ -2089,12 +2099,7 @@ fn an_offline_member_catches_up_across_two_rotations_by_different_owners() {
         row(&laptop, "Laptop", MemberStatus::Revoked),
         row(&desk, "Desk", MemberStatus::Active),
     ]);
-    let contributor = VerifiedMember {
-        public: me.public(),
-        display_name: "Dana".into(),
-        role: Role::Contributor,
-        active: true,
-    };
+    let contributor = contributor(&me, "Dana");
     let certs = [
         SeatCert::sign(&a, board, laptop.public(), 0, 1),
         SeatCert::sign(&laptop, board, desk.public(), 1, 2),
@@ -3791,12 +3796,7 @@ fn a_directory_by_a_co_owner_not_yet_verified_applies_through_the_chain() {
         .unwrap()
         .members
         .extend([row(&laptop, Role::Owner), row(&rogue, Role::Owner)]);
-    let kai = VerifiedMember {
-        public: me.public(),
-        display_name: "Dana".into(),
-        role: Role::Contributor,
-        active: true,
-    };
+    let kai = contributor(&me, "Dana");
     let members =
         [owner_pin(&b.author, "Amit", true), owner_pin(&laptop, "Amit", true), kai.clone()];
     let cert = SeatCert::sign(&b.author, board, laptop.public(), 0, 1);
@@ -4566,12 +4566,7 @@ fn a_certificate_taken_before_its_issuers_revocation_falls_with_the_issuer() {
     let stolen = DeviceKeys::generate();
     let planted = DeviceKeys::generate();
     let board = b.board();
-    let contributor = VerifiedMember {
-        public: me.public(),
-        display_name: "Dana".into(),
-        role: Role::Contributor,
-        active: true,
-    };
+    let contributor = contributor(&me, "Dana");
     let certs = [
         SeatCert::sign(&a, board, stolen.public(), 0, 1),
         // Signed by the stolen computer at an epoch past its revocation.
@@ -4726,12 +4721,7 @@ fn a_ticket_left_aside_by_a_rename_takes_no_write_until_it_lands() {
     let mut b = Bed::new();
     let t = ulid::Ulid::new();
     b.apply(b.record(t, 1, 0, ticket("renamed")));
-    let key = b.d.board.ticket(t).unwrap().short_key.clone();
-    let base = b.d.paths.board_dir.join("board/tickets");
-    let aside = base.join(format!(".rekey-{t}"));
-    std::fs::rename(base.join(&key), &aside).unwrap();
-    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
-    std::fs::write(aside.join("ticket.toml"), text.replace(&key, "T-9")).unwrap();
+    let (key, base) = rename_half_done(&b, t);
     std::fs::create_dir_all(base.join("T-9")).unwrap();
     b.d.team.stranded.insert(t);
     let refused = b.d.write_note(t, None, "words".into(), None, &Principal::Local);
@@ -4880,12 +4870,7 @@ fn a_rename_left_aside_before_a_restart_is_stranded_and_lands_onto_the_board() {
     let mut b = Bed::new();
     let t = ulid::Ulid::new();
     b.apply(b.record(t, 1, 0, ticket("renamed")));
-    let key = b.d.board.ticket(t).unwrap().short_key.clone();
-    let base = b.d.paths.board_dir.join("board/tickets");
-    let aside = base.join(format!(".rekey-{t}"));
-    std::fs::rename(base.join(&key), &aside).unwrap();
-    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
-    std::fs::write(aside.join("ticket.toml"), text.replace(&key, "T-9")).unwrap();
+    let (key, base) = rename_half_done(&b, t);
     std::fs::create_dir_all(base.join("T-9")).unwrap();
     // A restart: nothing in memory says so; the directory does.
     b.d.team.stranded.clear();
@@ -5010,12 +4995,7 @@ fn a_tenure_whose_admission_no_longer_holds_opens_no_key() {
     let stolen = DeviceKeys::generate();
     let planted = DeviceKeys::generate();
     let board = b.board();
-    let contributor = VerifiedMember {
-        public: me.public(),
-        display_name: "Dana".into(),
-        role: Role::Contributor,
-        active: true,
-    };
+    let contributor = contributor(&me, "Dana");
     let mut certs = vec![
         SeatCert::sign(&a, board, stolen.public(), 0, 1),
         SeatCert::sign(&stolen, board, planted.public(), 2, 2),
@@ -5231,12 +5211,7 @@ fn a_landed_ticket_takes_its_saved_taint_before_it_is_on_the_board() {
         store::save_ticket(&b.d.paths, &live).unwrap();
     }
     b.d.team.state.as_mut().unwrap().tainted_tickets.insert(t);
-    let key = b.d.board.ticket(t).unwrap().short_key.clone();
-    let base = b.d.paths.board_dir.join("board/tickets");
-    let aside = base.join(format!(".rekey-{t}"));
-    std::fs::rename(base.join(&key), &aside).unwrap();
-    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
-    std::fs::write(aside.join("ticket.toml"), text.replace(&key, "T-9")).unwrap();
+    rename_half_done(&b, t);
     // A restart: the load never read it.
     b.d.board.tickets.retain(|x| x.id != t);
     b.d.team.stranded.clear();
@@ -5366,12 +5341,7 @@ fn a_poisoned_entry_date_gives_way_to_the_founders_certificate() {
     let rogue = DeviceKeys::generate();
     let c = DeviceKeys::generate();
     let board = b.board();
-    let contributor = VerifiedMember {
-        public: me.public(),
-        display_name: "Dana".into(),
-        role: Role::Contributor,
-        active: true,
-    };
+    let contributor = contributor(&me, "Dana");
     let mut certs = vec![
         SeatCert::sign(&a, board, rogue.public(), 0, 1),
         SeatCert::sign(&rogue, board, c.public(), u32::MAX - 1, 2),
@@ -6442,7 +6412,7 @@ fn one_helper_slot_is_reserved_once_while_the_ticket_waits_for_its_number() {
 /// mark takes none down.
 #[test]
 fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
-    use mesimon_core::board::{Raised, SessionRecord};
+    use mesimon_core::board::SessionRecord;
     let (mut b, studio, seat) = Bed::seat_pair();
     let laptop = DeviceKeys::generate();
     b.with_seat_mate(&laptop);
@@ -6454,12 +6424,6 @@ fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
     rec.role = Some("Review".into());
     let key = rec.seat_key();
     b.d.board.sessions.push(rec);
-    let mark = |by: u128, reason: &str| Raised {
-        at: "@1".into(),
-        by: format!("agent:{}", uuid::Uuid::from_u128(by)),
-        reason: reason.into(),
-        for_crown: true,
-    };
     let sent = |b: &Bed, id| match b.outbound(id) {
         Some(RecordBody { object: SharedObject::SeatHands(sent), .. }) => sent,
         other => panic!("{other:?}"),
@@ -6526,7 +6490,7 @@ fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
 /// sibling's mark is not taken for one of them.
 #[test]
 fn helpers_unread_here_keep_their_marks_on_the_seat() {
-    use mesimon_core::board::{Raised, SessionRecord};
+    use mesimon_core::board::SessionRecord;
     let (mut b, studio, seat) = Bed::seat_pair();
     let t = ulid::Ulid::new();
     b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
@@ -6542,12 +6506,6 @@ fn helpers_unread_here_keep_their_marks_on_the_seat() {
     rec.role = Some("Review".into());
     let key = rec.seat_key();
     b.d.board.sessions.push(rec);
-    let mark = |by: u128, reason: &str| Raised {
-        at: "@1".into(),
-        by: format!("agent:{}", uuid::Uuid::from_u128(by)),
-        reason: reason.into(),
-        for_crown: true,
-    };
     b.d.save_ticket_change(t, |t| {
         t.set_mark(key, Some(mark(5, "mine")));
     })
@@ -6604,7 +6562,7 @@ fn helpers_unread_here_keep_their_marks_on_the_seat() {
 /// whose it is.
 #[test]
 fn a_landed_tickets_marks_stay_with_the_computer_that_stated_them() {
-    use mesimon_core::board::{Raised, SessionRecord};
+    use mesimon_core::board::SessionRecord;
     let (mut b, studio, seat) = Bed::seat_pair();
     let t = ulid::Ulid::new();
     b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
@@ -6613,12 +6571,6 @@ fn a_landed_tickets_marks_stay_with_the_computer_that_stated_them() {
         let mut rec = SessionRecord::new(id, SessionKind::Claude, t, vec![], "/r".into(), state);
         rec.role = Some(role.into());
         rec
-    };
-    let mark = |by: u128, reason: &str| Raised {
-        at: "@1".into(),
-        by: format!("agent:{}", uuid::Uuid::from_u128(by)),
-        reason: reason.into(),
-        for_crown: true,
     };
     let rec = helper(5, "Review");
     let key = rec.seat_key();
@@ -6716,7 +6668,7 @@ fn a_landed_tickets_marks_stay_with_the_computer_that_stated_them() {
 /// read.
 #[test]
 fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
-    use mesimon_core::board::{Raised, SessionRecord};
+    use mesimon_core::board::SessionRecord;
     let routes = ["crown", "person", "primary"];
     for (route, refused) in routes.into_iter().flat_map(|r| [(r, false), (r, true)]) {
         let (mut b, studio, seat) = Bed::seat_pair();
@@ -6729,12 +6681,6 @@ fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
         rec.role = Some("Review".into());
         let key = rec.seat_key();
         b.d.board.sessions.push(rec);
-        let mark = |by: u128, reason: &str| Raised {
-            at: "@1".into(),
-            by: format!("agent:{}", uuid::Uuid::from_u128(by)),
-            reason: reason.into(),
-            for_crown: true,
-        };
         b.d.save_ticket_change(t, |t| t.raised = Some(mark(1, "primary"))).unwrap();
         b.d.team_seat_outgoing();
         let id = b.d.seat_hands_object(t).unwrap();
@@ -6819,20 +6765,15 @@ fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
         b.d.team_save();
         assert_eq!(team_stamp(&b), 4, "{case}: a start reads it again");
 
-        let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
-        let reads_again = || {
-            std::fs::remove_dir(&path).unwrap();
-            std::fs::rename(&away, &path).unwrap();
-        };
+        let path = b.d.paths.team_file();
         if unread {
-            std::fs::rename(&path, &away).unwrap();
-            std::fs::create_dir(&path).unwrap();
+            block(&path);
             b.d.team.state = None;
             b.d.team_read_state();
             assert!(b.d.team.state.is_none(), "{case}");
         }
         if case == "reads before" {
-            reads_again();
+            unblock(&path);
             b.d.team_tick();
             assert_eq!(team_stamp(&b), 4, "{case}: nothing moved yet");
         }
@@ -6853,7 +6794,7 @@ fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
         raise(&mut b).unwrap();
         let stamp = if edited { 4 } else { 5 };
         if case == "reads after" {
-            reads_again();
+            unblock(&path);
             assert_eq!(team_stamp(&b), 4, "{case}: the hand is saved all the same");
             b.d.team_tick();
         }
@@ -6894,17 +6835,11 @@ fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
 /// helper's mark beside it or not, so the studio's clear still takes it down.
 #[test]
 fn a_persons_hand_keeps_the_mark_an_older_build_synced_past_an_unreadable_start() {
-    use mesimon_core::board::{Raised, SessionRecord};
+    use mesimon_core::board::SessionRecord;
     for helper in [false, true] {
         let (mut b, studio, seat) = Bed::seat_pair();
         let t = ulid::Ulid::new();
         b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
-        let mark = |by: u128, reason: &str| Raised {
-            at: "@1".into(),
-            by: format!("agent:{}", uuid::Uuid::from_u128(by)),
-            reason: reason.into(),
-            for_crown: true,
-        };
         b.d.save_ticket_change(t, |t| t.raised = Some(mark(1, "primary"))).unwrap();
         b.d.team_seat_outgoing();
         let id = b.d.seat_hands_object(t).unwrap();
@@ -6914,15 +6849,13 @@ fn a_persons_hand_keeps_the_mark_an_older_build_synced_past_an_unreadable_start(
         // Offline: the older build, then this one, which cannot read the file.
         let caps = b.d.team.caps.take();
         older_start(&mut b);
-        let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
-        std::fs::rename(&path, &away).unwrap();
-        std::fs::create_dir(&path).unwrap();
+        let path = b.d.paths.team_file();
+        block(&path);
         b.d.team.state = None;
         b.d.seat_seed_primary_marks();
         b.d.team_read_state();
         assert!(b.d.team.state.is_none());
-        std::fs::remove_dir(&path).unwrap();
-        std::fs::rename(&away, &path).unwrap();
+        unblock(&path);
         b.d.team_tick();
         let mut kept = TeamState::load(&path).unwrap().unwrap();
         assert!(kept.seat_digests.contains_key(&id.to_hex()) && kept.seat_raised.is_empty());
@@ -6983,17 +6916,10 @@ fn a_persons_hand_keeps_the_mark_an_older_build_synced_past_an_unreadable_start(
 /// the hands before the first edit, and the studio's clear still takes it down.
 #[test]
 fn a_mark_that_could_not_be_kept_apart_is_kept_by_the_tick() {
-    use mesimon_core::board::Raised;
     let (mut b, studio, seat) = Bed::seat_pair();
     let t = ulid::Ulid::new();
     b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
-    let primary = Raised {
-        at: "@1".into(),
-        by: format!("agent:{}", uuid::Uuid::from_u128(1)),
-        reason: "primary".into(),
-        for_crown: true,
-    };
-    b.d.save_ticket_change(t, |t| t.raised = Some(primary)).unwrap();
+    b.d.save_ticket_change(t, |t| t.raised = Some(mark(1, "primary"))).unwrap();
     b.d.team_seat_outgoing();
     let id = b.d.seat_hands_object(t).unwrap();
     b.accept(id);
@@ -7002,14 +6928,12 @@ fn a_mark_that_could_not_be_kept_apart_is_kept_by_the_tick() {
     // Offline: the older build, then this one, which cannot read the file.
     let caps = b.d.team.caps.take();
     older_start(&mut b);
-    let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
-    std::fs::rename(&path, &away).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    let path = b.d.paths.team_file();
+    block(&path);
     b.d.team.state = None;
     b.d.seat_seed_primary_marks();
     b.d.team_read_state();
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&away, &path).unwrap();
+    unblock(&path);
     assert!(b.d.team.state.is_none());
 
     let hand = |b: &mut Bed, id: &str| {
@@ -7082,27 +7006,19 @@ fn unloaded_after_an_older_build(tickets: usize) -> (Bed, Vec<ulid::Ulid>) {
     let ids: Vec<_> = (0..tickets).map(|_| ulid::Ulid::new()).collect();
     for (n, t) in ids.iter().enumerate() {
         b.apply(b.record_by(&studio, ObjectId::from(*t), 1 + n as u64, 0, ticket("asks")));
-        let mark = mesimon_core::board::Raised {
-            at: "@1".into(),
-            by: format!("agent:{}", uuid::Uuid::from_u128(1 + n as u128)),
-            reason: "primary".into(),
-            for_crown: true,
-        };
-        b.d.save_ticket_change(*t, |t| t.raised = Some(mark)).unwrap();
+        b.d.save_ticket_change(*t, |t| t.raised = Some(mark(1 + n as u128, "primary"))).unwrap();
         b.d.team_seat_outgoing();
         b.accept(b.d.seat_hands_object(*t).unwrap());
     }
     b.d.team_save();
     b.d.team.caps = None;
     older_start(&mut b);
-    let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
-    std::fs::rename(&path, &away).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    let path = b.d.paths.team_file();
+    block(&path);
     b.d.team.state = None;
     b.d.seat_seed_primary_marks();
     b.d.team_read_state();
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&away, &path).unwrap();
+    unblock(&path);
     assert!(b.d.team.state.is_none() && team_stamp(&b) == 4);
     (b, ids)
 }
@@ -7279,7 +7195,7 @@ struct Marked {
 
 impl Marked {
     fn new(hands: Vec<mesimon_core::person_hand::OpenHand>) -> Self {
-        use mesimon_core::board::{Raised, SessionRecord};
+        use mesimon_core::board::SessionRecord;
         let (mut b, studio, seat) = Bed::seat_pair();
         let t = ulid::Ulid::new();
         b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
@@ -7288,12 +7204,6 @@ impl Marked {
         rec.role = Some("Review".into());
         let key = rec.seat_key();
         b.d.board.sessions.push(rec);
-        let mark = |by: u128, reason: &str| Raised {
-            at: "@1".into(),
-            by: format!("agent:{}", uuid::Uuid::from_u128(by)),
-            reason: reason.into(),
-            for_crown: true,
-        };
         b.d.save_ticket_change(t, |t| {
             t.set_mark(key, Some(mark(5, "mine")));
             t.open_hands = hands;
@@ -7552,16 +7462,14 @@ fn the_sharing_state_is_stamped_ahead_of_the_ticket() {
 
     // There, and unreadable as the daemon starts: not the same as not shared.
     let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
-    std::fs::rename(&path, &away).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    block(&path);
     b.d.team.state = None;
     b.d.team_read_state();
     assert!(b.d.team.state.is_none());
     assert!(raise(&mut b).is_err());
     assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().hand_raised());
     // It reads again, and is stamped though this run shares nothing.
-    std::fs::remove_dir(&path).unwrap();
-    std::fs::rename(&away, &path).unwrap();
+    unblock(&path);
     assert_eq!(team_stamp(&b), 4);
     raise(&mut b).unwrap();
     assert_eq!((team_stamp(&b), on_disk(&b).helper_hands.len()), (5, 1));

@@ -231,13 +231,16 @@ impl Ledger {
         prepared.map(|(worker, hand)| (worker, hand)).chain(&self.open_hands)
     }
 
+    /// The wakes on their way to a Claude or Codex crown, or taken by it.
+    fn pasted(&self) -> impl Iterator<Item = &Entering> {
+        self.entering.iter().chain(&self.taken)
+    }
+
     fn names_a_helper(&self) -> bool {
-        let entering = self.entering.iter().chain(&self.taken);
-        let in_delivery = entering
-            .flat_map(|e| e.wakes.iter().map(|w| &w.worker).chain(e.telling.seats()))
-            .chain(self.agy_wakes.iter().flat_map(crownwake::AgyWake::seats));
+        let in_delivery = self.pasted().flat_map(Entering::seats);
         (self.wakes.iter().map(|w| &w.worker))
             .chain(in_delivery)
+            .chain(self.agy_wakes.iter().flat_map(crownwake::AgyWake::seats))
             .chain(self.heard.keys())
             .chain(self.turns_open.iter())
             .chain(self.asks.keys())
@@ -251,9 +254,7 @@ impl Ledger {
 
     fn write_schema(&self) -> u32 {
         let in_delivery = self
-            .entering
-            .iter()
-            .chain(&self.taken)
+            .pasted()
             .flat_map(|e| &e.wakes)
             .chain(self.agy_wakes.iter().flat_map(|e| &e.wakes));
         let causes: Vec<_> = self.wakes.iter().chain(in_delivery).map(|w| w.cause).collect();
@@ -281,6 +282,11 @@ pub(super) fn load_or_recover(paths: &Paths) -> (Ledger, Vec<Notice>, bool) {
 /// (`missing_raises`). The primary's part is its ticket's, not a session's.
 fn helper_stands(board: &Board, seat: &SeatKey) -> bool {
     seat.helper.is_none_or(|id| board.session(id).is_some())
+}
+
+/// Its ticket is on the board, and its helper where it names one.
+fn seat_on_board(board: &Board, seat: &SeatKey) -> bool {
+    board.ticket(seat.ticket).is_some() && helper_stands(board, seat)
 }
 
 /// The raises of helpers gone from the board, prepared or finished, a clear
@@ -364,14 +370,14 @@ impl Daemon {
     ledger_fields! {
         self;
         wakes: crown_wakes => self.crown_wakes.to_vec(),
-        heard: crown_heard => self.crown_heard.iter().map(|(w, h)| (*w, h.clone())).collect(),
-        turns_open: turns_open => self.turns_open.iter().copied().collect(),
-        asks: turn_asks => self.turn_asks.iter().map(|(w, a)| (*w, *a)).collect(),
+        heard: crown_heard => (*self.crown_heard).clone(),
+        turns_open: turns_open => (*self.turns_open).clone(),
+        asks: turn_asks => (*self.turn_asks).clone(),
         lingered: lingered => self.lingered.iter().copied().collect(),
         watched: crown_watched => self.crown_watched.iter().copied().collect(),
         held: crown_held => self.crown_held.iter().copied().collect(),
         hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
-        open_hands: open_crown_hands => self.open_crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
+        open_hands: open_crown_hands => (*self.open_crown_hands).clone(),
         preparing_hand: preparing_hand => (*self.preparing_hand).clone(),
         // `ledger` puts all of the deferred part back in, these too.
         deferred_preparing: deferred_ledger => Vec::new(),
@@ -380,7 +386,7 @@ impl Daemon {
         taken: crown_wakes_taken => self.crown_wakes_taken.to_vec(),
         agy_wakes: crown_agy_wakes => self.crown_agy_wakes.to_vec(),
         out_asks: crown_asks => self.kept_crown_asks(),
-        expects: crown_expects => self.crown_expects.iter().map(|(t, e)| (*t, e.clone())).collect(),
+        expects: crown_expects => (*self.crown_expects).clone(),
         rules: crown_rules => self.crown_rules.kept(self.crown_docs.view_digest()),
     }
 
@@ -621,13 +627,9 @@ impl Daemon {
         let Some(crown) = self.board.crown.filter(|c| ledger.crown == Some(*c)) else {
             return;
         };
-        let on_board =
-            |w: &SeatKey| self.board.ticket(w.ticket).is_some() && helper_stands(&self.board, w);
-        self.lingered = ledger
-            .lingered
-            .into_iter()
-            .filter(|id| self.board.sessions.iter().any(|s| s.id == *id))
-            .collect();
+        let on_board = |w: &SeatKey| seat_on_board(&self.board, w);
+        self.lingered =
+            ledger.lingered.into_iter().filter(|id| self.board.session(*id).is_some()).collect();
         self.turns_open = ledger.turns_open.into_iter().filter(on_board).collect();
         // Watches the board's switch now refuses come back as none (T-1532,
         // round 2): the switch is on disk with the board, the ledger only at
@@ -653,7 +655,7 @@ impl Daemon {
         // the runtime's first observation. One still waiting on its submit's
         // `entered` comes back as before.
         let found = |e: &Expect| {
-            let seat = e.session.and_then(|id| self.board.sessions.iter().find(|s| s.id == id));
+            let seat = e.session.and_then(|id| self.board.session(id));
             match (e.turn.as_ref().map(|k| k.by), seat) {
                 (Some(Engine::Codex), Some(s)) if s.kind == SessionKind::Codex => Found::Unverified,
                 (Some(Engine::Prompt), Some(s)) if s.kind == SessionKind::Claude => {
@@ -679,8 +681,7 @@ impl Daemon {
             |w: &CrownWake| w.names_unstarted() && self.board.ticket(w.worker.ticket).is_some();
         let entering: Option<Entering> =
             ledger.entering.filter(|e| e.crown == crown).map(|mut e| {
-                e.wakes.retain(|w| kept(&w.worker) || unstarted(w));
-                e.telling.retain(kept);
+                e.retain(kept, unstarted);
                 e
             });
         let agy_wakes: Vec<_> = ledger
@@ -703,8 +704,7 @@ impl Daemon {
             .into_iter()
             .filter(|e| e.crown == crown)
             .map(|mut e| {
-                e.wakes.retain(|w| kept(&w.worker) || unstarted(w));
-                e.telling.retain(kept);
+                e.retain(kept, unstarted);
                 e.wakes.iter_mut().for_each(|w| w.late = true);
                 e
             })
@@ -825,8 +825,7 @@ impl Daemon {
         open_hands: SeatMap<crownwake::HandOccurrence>,
         mut wakes: Vec<CrownWake>,
     ) {
-        let on_board =
-            |w: &SeatKey| self.board.ticket(w.ticket).is_some() && helper_stands(&self.board, w);
+        let on_board = |w: &SeatKey| seat_on_board(&self.board, w);
         // An archived worker's hand was forgotten as it went (T-922); one
         // still on file came from a ledger written before that.
         let showing = |w: &SeatKey| {

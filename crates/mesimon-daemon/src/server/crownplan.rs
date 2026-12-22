@@ -288,8 +288,7 @@ impl Daemon {
             if !self.crown_plan_allowed(plan, *id) || !self.dialog_stands(*id, &plan.handle) {
                 continue;
             }
-            let Some(cwd) = self.board.sessions.iter().find(|s| s.id == *id).map(|s| s.cwd.clone())
-            else {
+            let Some(cwd) = self.board.session(*id).map(|s| s.cwd.clone()) else {
                 continue;
             };
             if seen.contains(&cwd) || !self.crown_plan_quiet(plan.crown, &cwd) {
@@ -404,7 +403,7 @@ impl Daemon {
             } else if plan.tries >= PLAN_ACCEPT_TRIES {
                 settled.push((*id, "unknown", Some(miss_word(plan.miss).into())));
             } else if plan.reply.is_some() && now >= plan.asked_at + CROWN_PLAN_WAIT_MS {
-                let cwd = self.board.sessions.iter().find(|s| s.id == *id).map(|s| s.cwd.clone());
+                let cwd = self.board.session(*id).map(|s| s.cwd.clone());
                 let holders = cwd.map(|c| self.crown_plan_holders(plan.crown, &c));
                 let keys = self.keys_of(&holders.unwrap_or_default());
                 let why = if keys.is_empty() {

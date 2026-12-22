@@ -282,6 +282,16 @@ impl Told {
             None => !self.tip.is_empty(),
         }
     }
+
+    fn merged(&self) -> bool {
+        self.merge == Some("merged")
+    }
+
+    /// The branch read merged at `tip`: what the crown has heard needs no
+    /// second telling.
+    fn merged_at(&self, tip: &str) -> bool {
+        self.merged() && self.tip == tip
+    }
 }
 
 /// A worktree branch as one look saw it, legs folded: what a wake says of
@@ -726,6 +736,22 @@ pub(super) struct AgyWake {
     pub(super) seen: AgyBox,
 }
 
+impl Entering {
+    pub(super) fn seats(&self) -> impl Iterator<Item = &SeatKey> {
+        self.wakes.iter().map(|w| &w.worker).chain(self.telling.seats())
+    }
+
+    /// `AgyWake::retain`.
+    pub(super) fn retain(
+        &mut self,
+        keep: impl Fn(&SeatKey) -> bool,
+        also: impl Fn(&CrownWake) -> bool,
+    ) {
+        self.wakes.retain(|w| keep(&w.worker) || also(w));
+        self.telling.retain(keep);
+    }
+}
+
 impl AgyWake {
     pub(super) fn seats(&self) -> impl Iterator<Item = &SeatKey> {
         let wakes = self.wakes.iter().map(|w| &w.worker);
@@ -1160,16 +1186,12 @@ impl CrownWake {
     /// merged at another tip. With nothing heard before, `absent_from`.
     fn merged_since_from(&self, absent_from: bool) -> bool {
         self.to.as_ref().is_some_and(|to| {
-            to.merge == Some("merged")
-                && self
-                    .from
-                    .as_ref()
-                    .map_or(absent_from, |from| from.merge != Some("merged") || from.tip != to.tip)
+            to.merged() && self.from.as_ref().map_or(absent_from, |from| !from.merged_at(&to.tip))
         })
     }
 
     fn to_merged(&self) -> bool {
-        self.to.as_ref().is_some_and(|to| to.merge == Some("merged"))
+        self.to.as_ref().is_some_and(Told::merged)
     }
 
     /// Nothing rides the wake beside its cause and delta: no numbers, no
@@ -1196,10 +1218,7 @@ impl CrownWake {
 
     fn merge_fact_at(&self, tip: &str) -> bool {
         matches!(self.cause, WakeCause::Merged | WakeCause::Delivered)
-            && self
-                .to
-                .as_ref()
-                .is_some_and(|to| to.merge == Some("merged") && to.tip == tip && to.forge.is_none())
+            && self.to.as_ref().is_some_and(|to| to.merged_at(tip) && to.forge.is_none())
             && self.ask.is_none()
             && self.plain()
     }
@@ -1690,11 +1709,11 @@ pub(super) fn due(cause: Option<WakeCause>, held: Option<WakeCause>, pending: &P
 /// `merged`; or it never heard of this tip, and the merge is the delivery
 /// line with `merged` in its delta.
 pub(super) fn merge_verdict(started: bool, heard: &Heard, now: &Told) -> Option<WakeCause> {
-    if !started || now.merge != Some("merged") {
+    if !started || !now.merged() {
         return None;
     }
     let told = heard.told.as_ref();
-    if told.is_some_and(|t| t.merge == Some("merged") && t.tip == now.tip) {
+    if told.is_some_and(|t| t.merged_at(&now.tip)) {
         return None;
     }
     let known = told.is_some_and(Told::mergeable)
@@ -1720,9 +1739,8 @@ pub(super) fn unturned(
     told: Option<&Told>,
     now: &Told,
 ) -> Option<WakeCause> {
-    let merged = |t: &Told| t.merge == Some("merged");
     match cause {
-        Some(WakeCause::Delivered) if !merged(now) || told.is_some_and(merged) => None,
+        Some(WakeCause::Delivered) if !now.merged() || told.is_some_and(Told::merged) => None,
         cause => cause,
     }
 }
@@ -1762,7 +1780,7 @@ fn changes(before: Option<&Told>, now: &Told, head: bool) -> Vec<String> {
         _ => {}
     }
     if let Some(b) = before.filter(|b| b.merge.is_some() && now.merge.is_some()) {
-        if now.merge != Some("merged") {
+        if !now.merged() {
             out.extend(ahead_words(b, now));
         }
     }
@@ -1963,8 +1981,7 @@ impl Heard {
         // A merge (T-1071) where the branch reads merged at a tip the crown
         // was not told merged: a delivery held while a step runs, its branch
         // still ahead, is none, and nor is a step that never landed.
-        let merge = now.merge == Some("merged")
-            && !self.told.as_ref().is_some_and(|t| t.merge == Some("merged") && t.tip == now.tip);
+        let merge = now.merged() && !self.told.as_ref().is_some_and(|t| t.merged_at(&now.tip));
         let from = self.told.replace(now.clone());
         if let Some(mut w) = self.stepped.take() {
             w.absorb(cause, from, Some(now), Owed { late, merge, ..Owed::default() });
@@ -2011,7 +2028,7 @@ impl Heard {
             return self.step_over(column);
         }
         self.notice = false;
-        let told = self.told.clone().filter(|t| t.merge == Some("merged"))?;
+        let told = self.told.clone().filter(Told::merged)?;
         let owed = Owed { finished: true, late: self.restored, ..Owed::default() };
         let mut wake =
             CrownWake::new(worker, WakeCause::Finished, Some(told.clone()), Some(told), owed);
@@ -2809,14 +2826,13 @@ impl Daemon {
             if self.crown_claims(helper, crown, cause) {
                 let end =
                     Owed { ask: AskSaid::of(asked), tasks, turn_end: true, ..Owed::default() };
-                self.enter_wake(crown, helper, cause, None, None, end);
-                if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == helper) {
+                self.enter_said(crown, helper, cause, end, |w| {
                     for note in notes {
                         if !w.notes.contains(&note) {
                             w.notes.push(note);
                         }
                     }
-                }
+                });
                 self.drain_crown_wakes(None);
                 self.broadcast();
             }
@@ -2955,7 +2971,7 @@ impl Daemon {
         // Work the merged notice's turn left on the branch (T-1203): a fix
         // forward after the merge, which a rebase turn's new tip is not.
         // The crown was told this branch merged, and it is ahead again.
-        let merged_tip = heard.told.as_ref().filter(|t| t.merge == Some("merged")).map(|t| &t.tip);
+        let merged_tip = heard.told.as_ref().filter(|t| t.merged()).map(|t| &t.tip);
         if merge_step
             && cause.is_none()
             && now.mergeable()
@@ -3149,7 +3165,7 @@ impl Daemon {
         now: Told,
         late: bool,
     ) -> bool {
-        if now.merge != Some("merged") {
+        if !now.merged() {
             self.hold_for_step(worker, cause, now, late);
             return false;
         }
@@ -3242,15 +3258,34 @@ impl Daemon {
     /// The branch as the train's last sample saw it, folded like a look.
     pub(super) fn sampled(&self, worker: ulid::Ulid) -> Option<BranchLook> {
         let branch = &self.worktrees.get(&worker)?.branch;
+        let agg = self.wt_agg.get(&worker)?;
         Some(BranchLook {
-            tip: self.wt_agg.get(&worker)?.tip.clone(),
+            tip: agg.tip.clone(),
             base_tip: self.base_tip_of(worker).to_string(),
-            ahead: self.wt_agg.get(&worker).map_or(0, |a| a.ahead),
-            legs: self.wt_repos.get(&worker).map(|l| leg_aheads(l)).unwrap_or_default(),
-            merged: self.wt_agg.get(&worker).is_some_and(|a| a.merged),
-            needs_rebase: self.wt_agg.get(&worker).is_some_and(|a| a.needs_rebase),
+            ahead: agg.ahead,
+            legs: self.sampled_legs(worker),
+            merged: agg.merged,
+            needs_rebase: agg.needs_rebase,
             conflict: self.wt_conflicts.contains(branch),
         })
+    }
+
+    fn sampled_legs(&self, worker: ulid::Ulid) -> Vec<(String, u32)> {
+        self.wt_repos.get(&worker).map(|l| leg_aheads(l)).unwrap_or_default()
+    }
+
+    /// The same sample as what the crown is told, whether or not the ticket
+    /// still has a tree.
+    fn sampled_told(&self, worker: ulid::Ulid, column: String, forge: Option<String>) -> Told {
+        let agg = self.wt_agg.get(&worker);
+        Told {
+            tip: agg.map(|a| a.tip.clone()).unwrap_or_default(),
+            merge: agg.map(|a| worktree::merge_word(a.merged, a.needs_rebase, a.ahead)),
+            ahead: agg.map_or(0, |a| a.ahead),
+            legs: self.sampled_legs(worker),
+            column,
+            forge,
+        }
     }
 
     /// Deliveries and finished turns held for the merge train that it will
@@ -3296,7 +3331,7 @@ impl Daemon {
                     heard.deferred = None;
                     heard.judged = Some(now.clone());
                     let from = heard.told.replace(now.clone());
-                    self.owe_crown_wake(crown, worker, cause, from, Some(now), false);
+                    self.owe_wake(crown, worker, cause, from, Some(now), Owed::default());
                     woke = true;
                 }
                 Due::Step(cause) => woke |= self.wake_during_step(crown, worker, cause, now, false),
@@ -3360,7 +3395,7 @@ impl Daemon {
     /// A landing already held for the step says that end itself.
     pub(super) fn await_notice_turn(&mut self, worker: ulid::Ulid) {
         let Some(h) = self.crown_heard.get_mut(worker) else { return };
-        if h.stepped.is_some() || !h.told.as_ref().is_some_and(|t| t.merge == Some("merged")) {
+        if h.stepped.is_some() || !h.told.as_ref().is_some_and(Told::merged) {
             return;
         }
         h.notice = true;
@@ -3397,14 +3432,7 @@ impl Daemon {
             let Some(column) = self.board.ticket(worker).map(|t| t.column.clone()) else {
                 continue;
             };
-            let now = Told {
-                tip: self.wt_agg.get(&worker).map(|a| a.tip.clone()).unwrap_or_default(),
-                merge: Some("merged"),
-                ahead: self.wt_agg.get(&worker).map_or(0, |a| a.ahead),
-                legs: self.wt_repos.get(&worker).map(|l| leg_aheads(l)).unwrap_or_default(),
-                column,
-                forge: None,
-            };
+            let now = self.sampled_told(worker, column, None);
             let heard = self.crown_heard.get(worker).cloned().unwrap_or_default();
             // A delivery held for the train is this crown's to hear (T-554),
             // whatever became of the seat since.
@@ -3488,7 +3516,7 @@ impl Daemon {
         let worker = worker.into();
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
         if self.crown_claims(worker, crown, cause) {
-            self.owe_crown_wake(crown, worker, cause, from, to, false);
+            self.owe_wake(crown, worker, cause, from, to, Owed::default());
         }
     }
 
@@ -3590,12 +3618,11 @@ impl Daemon {
     ) {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
         let hand_turn = self.follow_hand(worker, session);
-        self.enter_wake(crown, worker, WakeCause::Raised, None, None, Owed::default());
-        if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
+        self.enter_said(crown, worker, WakeCause::Raised, Owed::default(), |w| {
             w.hand = Some(reason.into());
             w.hand_id = id;
             w.hand_turn = hand_turn;
-        }
+        });
     }
 
     fn current_turn_id<'a>(&'a self, seat: &'a SessionRecord) -> Option<&'a str> {
@@ -3753,24 +3780,10 @@ impl Daemon {
     }
 
     /// `note_crown_wake` past its guards: for a caller that judged the
-    /// crown's claim on the worker itself. `finished`: the wake waited for
-    /// its merge step's turn to end (T-596), and a fold keeps saying so.
-    fn owe_crown_wake(
-        &mut self,
-        crown: ulid::Ulid,
-        worker: SeatKey,
-        cause: WakeCause,
-        from: Option<Told>,
-        to: Option<Told>,
-        finished: bool,
-    ) {
-        self.owe_wake(crown, worker, cause, from, to, Owed { finished, ..Owed::default() });
-    }
-
-    /// `owe_crown_wake`, with what rides the wake beside its cause: a
-    /// lingering wake's numbers (T-599), and whether it was owed across a
-    /// restart (T-602) — so is any wake about a worker no look has reached
-    /// since one.
+    /// crown's claim on the worker itself. `owed` is what rides the wake
+    /// beside its cause: a lingering wake's numbers (T-599), and whether it
+    /// was owed across a restart (T-602) — so is any wake about a worker no
+    /// look has reached since one.
     pub(super) fn owe_wake(
         &mut self,
         crown: ulid::Ulid,
@@ -3960,11 +3973,10 @@ impl Daemon {
             let Some(rec) = self.board.session(id) else { continue };
             let SessionState::Exited { reason } = rec.state else { continue };
             let Some((crown, worker)) = self.death_claim(rec) else { continue };
-            self.enter_wake(crown, worker, WakeCause::Exited, None, None, Owed::default());
-            if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
+            self.enter_said(crown, worker, WakeCause::Exited, Owed::default(), |w| {
                 w.exited = Some(reason);
                 w.restart_exit_on_tasks = Some(on_tasks);
-            }
+            });
         }
     }
 
@@ -4022,12 +4034,24 @@ impl Daemon {
         cause: WakeCause,
         say: impl FnOnce(&mut CrownWake),
     ) {
-        self.enter_wake(crown, worker, cause, None, None, Owed::default());
+        self.enter_said(crown, worker, cause, Owed::default(), say);
+        self.drain_crown_wakes(None);
+        self.broadcast();
+    }
+
+    /// `owe_said` without the delivery, as `enter_wake` is `owe_wake`'s.
+    fn enter_said(
+        &mut self,
+        crown: ulid::Ulid,
+        worker: SeatKey,
+        cause: WakeCause,
+        owed: Owed,
+        say: impl FnOnce(&mut CrownWake),
+    ) {
+        self.enter_wake(crown, worker, cause, None, None, owed);
         if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == worker) {
             say(w);
         }
-        self.drain_crown_wakes(None);
-        self.broadcast();
     }
 
     /// A lost ask has no turn to come (T-1609, T-2004):
@@ -4175,22 +4199,14 @@ impl Daemon {
             let Some(column) = self.board.ticket(worker).map(|t| t.column.clone()) else {
                 continue;
             };
-            let agg = self.wt_agg.get(&worker);
-            let now = Told {
-                tip: agg.map(|a| a.tip.clone()).unwrap_or_default(),
-                merge: agg.map(|a| worktree::merge_word(a.merged, a.needs_rebase, a.ahead)),
-                ahead: agg.map_or(0, |a| a.ahead),
-                legs: self.wt_repos.get(&worker).map(|l| leg_aheads(l)).unwrap_or_default(),
-                column,
-                forge: Some(words),
-            };
+            let now = self.sampled_told(worker, column, Some(words));
             let landing = self.crown_landed.contains(&worker)
-                && now.merge == Some("merged")
+                && now.merged()
                 && !self
                     .crown_heard
                     .get(worker)
                     .and_then(|h| h.told.as_ref())
-                    .is_some_and(|t| t.merge == Some("merged") && t.tip == now.tip);
+                    .is_some_and(|t| t.merged_at(&now.tip));
             let cause = if landing { WakeCause::Merged } else { WakeCause::Forge };
             match due(Some(cause), None, &self.pending_on(worker.into(), None)) {
                 Due::Step(cause) => {
@@ -4276,7 +4292,7 @@ impl Daemon {
             }
         }
         for wake in wakes.iter().filter(|wake| wake.reports_merge()) {
-            if let Some(to) = wake.to.as_ref().filter(|to| to.merge == Some("merged")) {
+            if let Some(to) = wake.to.as_ref().filter(|to| to.merged()) {
                 self.consume_merge_news(wake.worker, &to.tip);
             }
         }
@@ -4306,8 +4322,7 @@ impl Daemon {
             }
             let mark = self.board.ticket(worker.ticket).and_then(|t| t.mark_of(worker));
             let Some(mark) = mark.filter(|r| r.for_crown) else { continue };
-            let current =
-                self.open_crown_hands.get(worker).filter(|hand| hand.matches(Some(mark)));
+            let current = self.open_crown_hands.get(worker).filter(|hand| hand.matches(Some(mark)));
             if delivered != current.map(|h| h.id) {
                 continue;
             }
@@ -4622,8 +4637,6 @@ impl Daemon {
         }
     }
 
-    /// A merge receipt handles only its merge, never unrelated turn,
-    /// failure, dialog or forge news folded alongside it.
     /// The worker's last sample where it read merged, as a `Told` in the
     /// card's column now.
     fn sampled_merged_told(&self, worker: ulid::Ulid) -> Option<Told> {
@@ -4658,6 +4671,8 @@ impl Daemon {
         }
     }
 
+    /// A merge receipt handles only its merge, never unrelated turn,
+    /// failure, dialog or forge news folded alongside it.
     pub(super) fn crown_observed_merge(&mut self, worker: ulid::Ulid) {
         let Some(now) = self.sampled_merged_told(worker) else { return };
         self.consume_merge_news(worker.into(), &now.tip);
@@ -4686,18 +4701,12 @@ impl Daemon {
         let took_held = stepping && held.is_some_and(|w| w.finished && w.says_merge());
         let first_heard = stepping
             && held.is_none()
-            && now.as_ref().is_some_and(|n| {
-                !told.is_some_and(|t| t.merge == Some("merged") && t.tip == n.tip)
-            })
+            && now.as_ref().is_some_and(|n| !told.is_some_and(|t| t.merged_at(&n.tip)))
             && (h.is_some_and(|h| h.deferred.is_some()) || self.crown_hears(worker, crown));
         self.consume_crown_news(worker.into(), |w| {
-            w.turn_news()
-                && (merge == Some("merged")
-                    || w.to.as_ref().is_none_or(|to| to.merge != Some("merged")))
+            w.turn_news() && (merge == Some("merged") || !w.to_merged())
         });
-        if now.as_ref().is_some_and(|t| t.merge == Some("merged"))
-            && self.crown_landed.contains(&worker)
-        {
+        if now.is_some() && self.crown_landed.contains(&worker) {
             self.crown_landed.retain(|w| *w != worker);
             self.end_merge_watch(worker);
         }
