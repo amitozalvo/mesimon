@@ -315,7 +315,7 @@ mod tests {
         );
 
         // No index results yet. Both marks disagree with current progress.
-        d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
+        d.subtasks.mode = Subtasks::CURRENT;
         let full = read(&mut d, true);
         let done = json!({"note":note, "text":"T-12", "done":true, "child_key":"T-12",
                           "child_title":"Launch copy", "child_state":"live"});
@@ -360,7 +360,6 @@ mod tests {
             by: "local".into(),
             needs_you: false,
         });
-        d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
         let read = |d: &mut Daemon| {
             let response =
                 d.handle_agent_for_reader(session, Command::AgentGetTicket { full: false }, 6);
@@ -400,8 +399,7 @@ mod tests {
         d.board.column_mut("IN PROGRESS").unwrap().settings.requires_ticked = true;
         let body = "## Summary\n- [x] T-2\n- [x] Approve T-2";
         let note = write(&mut d, story, None, body).unwrap();
-        assert_eq!(d.open_boxes(story), 0, "production still follows the saved mark");
-        d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
+        assert_eq!(d.open_boxes(story), 1, "the open child overrides the saved tick");
         assert_eq!(
             d.column_gate(story, "IN PROGRESS").unwrap(),
             "sub-task T-2 (REVIEW) is still open before IN PROGRESS"
@@ -433,7 +431,6 @@ mod tests {
         let (mut d, _, _rx) = daemon(dir.path());
         let a = add(&mut d, "T-1", "REVIEW");
         let b = add(&mut d, "T-2", "DONE");
-        d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
         write(&mut d, a, None, "# Summary\n- [ ] T-2\n- [ ] T-2\n- [x] T-1\n- [x] T-99");
         write(&mut d, b, None, "# Summary\n- [ ] T-1");
         assert_eq!(d.open_boxes(a), 2);
@@ -457,9 +454,10 @@ mod tests {
         let alias = mesimon_core::team::provisional_key_wide(child, 12);
         d.board.ticket_mut(child).unwrap().short_key = alias.clone();
         let body = format!("## Summary\n- [ ] {}", alias.to_ascii_uppercase());
+        d.subtasks = Index::start(Subtasks::Off, &d.paths, &d.board, &d.tx);
         let note = write(&mut d, a, None, &body).unwrap();
         let other = write(&mut d, a, None, &body).unwrap();
-        d.subtasks = Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
+        d.subtasks = Index::start(Subtasks::CURRENT, &d.paths, &d.board, &d.tx);
         let settle = |d: &mut Daemon| {
             d.settle_subtasks(&rx);
             d.subtasks

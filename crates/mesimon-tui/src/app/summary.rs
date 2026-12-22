@@ -234,7 +234,10 @@ impl App {
         let note = self.board.tickets.iter().find_map(|t| t.note(id).map(|n| (t.id, n)));
         let owner = note.map(|(id, _)| id);
         let mut children = Vec::new();
-        let rows = text.filter(|_| note.is_none_or(|(_, n)| n.helper.is_none())).map(|body| {
+        let rows = text.map(|body| {
+            if note.is_some_and(|(_, n)| n.helper.is_some()) {
+                return Vec::new();
+            }
             summary::extract(body)
                 .into_iter()
                 .enumerate()

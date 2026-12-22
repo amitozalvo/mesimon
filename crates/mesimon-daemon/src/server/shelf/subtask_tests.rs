@@ -1,6 +1,5 @@
 use super::*;
 use crate::server::queued_person_push_tests::{daemon, worker_ticket};
-use mesimon_core::summary::Subtasks;
 use mesimon_team::crypto::DeviceKeys;
 use ulid::Ulid;
 
@@ -43,7 +42,6 @@ fn only_saved_lines_authorize_answers_and_late_reads_cannot_revive_them() {
     let other = save(&mut d, story, None, "# More\n- [ ] T-2\n# Summary\n- [ ] T-2");
     let before = d.control_notes(&phone(), &story.to_string());
     assert!(serde_json::to_value(&before).unwrap().get("subtasks").is_none());
-    d.subtasks = subtasks::Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
     assert!(rows(&d, &phone(), story).is_empty());
     d.settle_subtasks(&rx);
     let answers = rows(&d, &phone(), story);
@@ -73,12 +71,43 @@ fn only_saved_lines_authorize_answers_and_late_reads_cannot_revive_them() {
 }
 
 #[test]
+fn copied_story_indexes_only_its_own_notes_and_drops_newly_attributed_helper_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut d, _, rx) = daemon(dir.path());
+    let story = add(&mut d, "T-1");
+    add(&mut d, "T-2");
+    let other = add(&mut d, "T-3");
+    d.board.next_key = 3;
+    d.board.ticket_mut(story).unwrap().order = "b0".into();
+    save(&mut d, story, None, "# Summary\n- [ ] T-2");
+    let body = "# Summary\n- [ ] T-3";
+    let note = save(&mut d, story, None, body);
+    d.settle_subtasks(&rx);
+    assert_eq!(rows(&d, &phone(), story).len(), 2);
+    // A peer can supply missing helper provenance on a later save.
+    let t = d.board.ticket_mut(story).unwrap();
+    t.notes.iter_mut().find(|n| n.id == note).unwrap().helper = Some("Review".into());
+    d.subtasks.saved(t, note, body);
+    let response = d.duplicate_ticket(&Principal::Local, story);
+    let Response::Created { id } = response else { panic!("{response:?}") };
+    d.settle_subtasks(&rx);
+    for parent in [story, id] {
+        assert_eq!(d.open_boxes(parent), 1);
+        let answers = rows(&d, &phone(), parent);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(answers[0].key, "T-2");
+    }
+    let before = [story, id].map(|p| stamp(&d, &phone(), p));
+    d.board.ticket_mut(other).unwrap().title = "Helper only".into();
+    assert_eq!([story, id].map(|p| stamp(&d, &phone(), p)), before);
+}
+
+#[test]
 fn hidden_and_missing_have_identical_answers_and_stamps_even_after_an_owner_read() {
     let dir = tempfile::tempdir().unwrap();
     let (mut d, _, rx) = daemon(dir.path());
     let story = add(&mut d, "T-1");
     save(&mut d, story, None, "## Summary\n- [x] T-2");
-    d.subtasks = subtasks::Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
     d.settle_subtasks(&rx);
     let member = Principal::Remote { member: "Dana".into() };
     let read =
@@ -135,7 +164,6 @@ fn both_stories_refresh_live_and_on_the_shelf_without_a_note_edit() {
         .unwrap(),
     );
     d.control.keys = Some(host);
-    d.subtasks = subtasks::Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
     let observe = |d: &mut Daemon| {
         let (build, _) = d.shelf_plan().unwrap();
         let (Reply::Board { tickets, .. }, _) = d.shelf_board_snapshot() else { panic!() };
@@ -226,7 +254,6 @@ fn escaped_titles_fit_the_remaining_reply_budget_without_displacing_the_descript
     d.board.ticket_mut(child).unwrap().title = format!("\u{202e}{}", "\"".repeat(2045));
     let text = format!("# Summary\n{}{}", "- [ ] T-2\n".repeat(10), "\\".repeat(19_800));
     save(&mut d, story, None, &text);
-    d.subtasks = subtasks::Index::start(Subtasks::On, &d.paths, &d.board, &d.tx);
     d.settle_subtasks(&rx);
     let reply = d.control_notes(&phone(), &story.to_string());
     assert!(serde_json::to_vec(&reply).unwrap().len() <= 48 * 1024);

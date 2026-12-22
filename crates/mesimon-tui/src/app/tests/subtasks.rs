@@ -6,7 +6,6 @@ use ulid::Ulid;
 
 fn story(text: &str) -> App {
     let (mut app, _) = app_with_notes_state(None, &[(90, text)]);
-    app.subtasks = Subtasks::On;
     assert!(app.poll_summaries());
     app
 }
@@ -24,6 +23,7 @@ fn first(app: &App) -> SummaryRow {
 fn only_whole_keys_follow_the_live_board_and_the_source_stays_literal() {
     let text = "## Summary\n- [x] T-2\n- [ ] T-3\n- [x] T-3: title\n- [x] T-1";
     let (mut off, _) = app_with_notes_state(None, &[(90, text)]);
+    off.subtasks = Subtasks::Off;
     off.poll_summaries();
     let raw = off.ticket_summary(Ulid(1)).unwrap();
     assert_eq!(raw.count.done, 3);
@@ -52,6 +52,29 @@ fn only_whole_keys_follow_the_live_board_and_the_source_stays_literal() {
         matches!(first(&app).child, Some(SummaryChild::Linked { title, .. }) if &*title == "new title")
     );
     assert!(app.summary_wanted.is_empty());
+}
+
+#[test]
+fn helper_boxes_never_supply_a_nested_count_or_request_an_archived_child() {
+    let mut board = board_three_columns();
+    board.tickets[0].notes.push(note_meta(90, 1, "local"));
+    board.tickets[1].notes.push(note_meta(91, 1, "local"));
+    let mut helper = note_meta(92, 1, "agent");
+    helper.helper = Some("Review".into());
+    board.tickets[1].notes.push(helper);
+    let mut app = App::for_test_noted(
+        board,
+        theme(),
+        &[
+            (Ulid(90), "# Summary\n- [ ] T-2"),
+            (Ulid(91), "# Summary\n- [x] ready"),
+            (Ulid(92), "# Summary\n- [ ] T-99"),
+        ],
+    );
+    app.poll_summaries();
+    assert!(matches!(first(&app).child, Some(SummaryChild::Linked { nested: Some((1, 1)), .. })));
+    assert!(app.summary_wanted.is_empty());
+    assert!(app.note_subtasks(Ulid(92), 1).1.is_empty());
 }
 
 #[test]
@@ -109,7 +132,6 @@ fn promoted_aliases_land_by_requested_spelling_and_leave_on_restore() {
 fn idle_snapshots_frames_and_prose_never_ask_for_keys_or_bodies() {
     let text = "## Summary\n- [ ] T-2\n- [x] T-404\n- [ ] T-55: title\n- [ ] see T-77";
     let (mut app, sent) = app_with_notes_state(None, &[(90, text)]);
-    app.subtasks = Subtasks::On;
     app.poll_summaries();
     app.want_key("T-99"); // An ordinary reader previously asked for this mention.
     assert!(app.poll_key_resolve());
@@ -320,7 +342,6 @@ fn reconnect_drops_inflight_answers_even_if_both_daemons_have_the_same_token() {
 fn manual_tick_in_a_mixed_story_keeps_the_child_and_pulses_before_the_snapshot() {
     let (mut app, sent) =
         app_with_notes_state(None, &[(90, "## Summary\n- [ ] T-3\n- [ ] Approve T-3")]);
-    app.subtasks = Subtasks::On;
     app.poll_summaries();
     app.open_summary();
     app.summary_pulses.clear();
@@ -346,7 +367,6 @@ fn manual_tick_in_a_mixed_story_keeps_the_child_and_pulses_before_the_snapshot()
 #[test]
 fn a_manual_row_rewritten_as_a_child_before_space_cannot_be_ticked() {
     let (mut app, sent) = app_with_notes_state(None, &[(90, "## Summary\n- [ ] T-2")]);
-    app.subtasks = Subtasks::On;
     app.remember_note(Ulid(90), 1, Some("## Summary\n- [ ] check T-2".into()));
     app.open_summary();
     assert!(app.ctx().summary_on_task);
@@ -359,7 +379,6 @@ fn a_manual_row_rewritten_as_a_child_before_space_cannot_be_ticked() {
 fn asking_about_a_child_quotes_only_its_key() {
     let (mut app, _) =
         app_with_notes_state(Some(SessionState::Running), &[(90, "## Summary\n- [ ] T-2")]);
-    app.enable_subtasks();
     app.poll_summaries();
     app.open_summary();
     press(&mut app, 'a');

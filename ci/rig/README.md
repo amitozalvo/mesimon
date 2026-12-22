@@ -563,7 +563,8 @@ on all three arms for this case. All three initial runs hit the default
 stop before the crown and workers settled.
 
 Run the offline tests, then build from the reviewed pre-activation commit.
-`story_build.py` exports ceeebba3 under `target/rig` and prints its directory.
+`story_build.py` exports the rebased Slice 7 (`1fbd612d`) under `target/rig` and
+prints its directory. The original comparison used `ceeebba3` before the rebase.
 Set `out` to that directory. All three exported binaries enable the classifier.
 A keeps the old wording, B replaces the note tool description and full summary
 explanation, and C adds the role sentence group at the end of the role.

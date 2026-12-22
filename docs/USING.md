@@ -468,30 +468,35 @@ nothing on one. The ticket page, the transcript and the note reader walk the sam
 `ctrl-n` / `ctrl-p`; there `c` copies the picked one and `enter` puts it in the ask field after
 `!`.
 
-A note section headed `Summary` is the ticket's checklist. Write it in the description or let the
-agent write it in a note of its own:
+A section headed `Summary` in the description or a note adds boxes to the ticket's checklist.
+A helper's checklist stays in its own note.
 
 ```markdown
 ## Summary
-redirect fixed; e2e next
-- [x] rewrite the redirect to keep the return path
-- [ ] add the e2e for the return path
-- [ ] release note
+- [ ] T-12
+- [ ] T-13
+- [ ] Approve the screenshots for T-12
 ```
 
-Only what sits under that heading counts, so an agent's working list under any other heading
-stays in the note. The agent reads the same rows, ticked or not, in `get_ticket`'s answer, with a
-line that says what the heading does, so "put a checklist on the ticket" needs no explaining. On the board the card wears the boxes as an underline, as far along as they
-are ticked; with the replies shown (`p`) the cursor card lists the open boxes under the
-reply, and a line with no box is read first, as the one-line summary. `ctrl-j`, on the board or on
-a ticket page, lists every row: `space` ticks or unticks a box, `enter` opens a link in the line (a web address first) or, without one, the note at that
-line, `a` (or `shift+enter`) opens the ask field with the line quoted so you can ask the agent
-about it, and `c` copies it. A tick is refused when the agent rewrote the note since the dialog
-read it; open the dialog again. A change to the boxes, yours or the agent's, sweeps across the
-card's underline; a tick that finishes the list sweeps it twice. Settings › Appearance ›
-`Summary on cards` chooses how much the cards show: `full` is the underline and the rows,
-`hover` the rows under the selected card only, `none` nothing on the cards (`ctrl-j` still
-lists it).
+**Story checklists.** Put just the key of another ticket on this board after a box
+to make it a sub-task. The board shows its current title and ticks the box while the
+ticket is archived or in a column with **Needs merged branch**. If no column requires
+a merge, the last column counts. A snooze keeps the column's result. A missing key or
+the story's own key stays open.
+
+The tick clears when the sub-task reopens. The board ignores the saved mark and leaves
+the note unchanged. Add words, as in the screenshot approval above, to keep the box manual.
+
+The card's underline shows progress. With replies shown (`p`), the selected card lists open
+boxes under the reply. The agent reads the same progress in `get_ticket`. On the board or
+a ticket page, `ctrl-j` lists every row. `space` ticks or unticks a manual box. If the note
+has changed, open the dialog again. `enter` opens the linked ticket or a link in the line
+(a web address first). Without a link it opens the note at that line.
+`a` (or `shift+enter`) opens the ask field with the line quoted, and `c` copies it.
+A tick that finishes the list sweeps across the card's underline twice.
+Settings › Appearance › `Summary on cards` chooses how much the cards show. `full` shows
+the underline and the rows, `hover` shows rows under the selected card only, and `none`
+hides the checklist on cards (`ctrl-j` still lists it).
 
 Terminal.app uses a plain underline for the completed portion; the unfinished portion is
 bare. Text and background colors stay in RGB. The color sweep requires independently

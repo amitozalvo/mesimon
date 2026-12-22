@@ -20,8 +20,7 @@
 
 use crate::board::{Board, Ticket};
 
-/// One switch for all readers. Keep the stored marks authoritative until
-/// the card, phone, agents and gates can change together (T-2017).
+/// The card, phone, agent reads and checklist gates share one mode (T-2017).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Subtasks {
     Off,
@@ -29,7 +28,7 @@ pub enum Subtasks {
 }
 
 impl Subtasks {
-    pub const CURRENT: Self = Self::Off;
+    pub const CURRENT: Self = Self::On;
 
     /// Only the entire trimmed item, never a link found in its prose.
     pub fn key(self, row: &Row) -> Option<&str> {
@@ -292,10 +291,10 @@ mod tests {
             "```\n- [ ] T-4\n```\n## More\n- [ ] T-5",
         ));
         assert_eq!(
-            rows.iter().filter_map(|r| Subtasks::On.key(r)).collect::<Vec<_>>(),
+            rows.iter().filter_map(|r| Subtasks::CURRENT.key(r)).collect::<Vec<_>>(),
             ["T-2", "P-3hvtrs8y"]
         );
-        assert!(rows.iter().all(|r| Subtasks::CURRENT.key(r).is_none()));
+        assert!(rows.iter().all(|r| Subtasks::Off.key(r).is_none()));
     }
 
     #[test]

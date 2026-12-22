@@ -2824,6 +2824,18 @@ function storyPhone(t) {
   return { ...made, child, reply, row, book, boxes };
 }
 
+test("a helper's Summary supplies neither automatic rows nor manual presses", t => {
+  const { store, ticket, base, reply, row, book, boxes } = storyPhone(t);
+  store.onNotes("notes:x:one", reply);
+  const seen = { ...boxes()[1], note: row.id, rev: row.rev };
+  const helper = { ...row, helper: true };
+  book.read(ticket.id, { note: helper, text: reply.description });
+  assert.deepEqual(boxes(), []);
+  store.tickSummary(ticket.id, row.id, seen.line, seen);
+  assert.equal(base.sent.some(request => request.op === "write_note"), false);
+  assert.deepEqual(store.noteMail.items, []);
+});
+
 test("subtask presses and obsolete manual presses send no edit and queue no letter", t => {
   const { store, base, entry, ticket, row, reply, book, boxes, mail, last } = storyPhone(t);
   store.onNotes("notes:x:one", reply);

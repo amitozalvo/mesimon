@@ -69070,3 +69070,16 @@ tick. On the work-left case it marked the finished copy with a check
 symbol and named only screenshot approval as outstanding. The prose
 checks missed both answers. Even crediting them leaves the gate closed.
 The ticket note compares all 14 pairs. Production remains off.
+
+## Story checklists, slice 9 · Arm A (T-2017, 2026-12-22)
+
+The owner chose Arm A. Key-only Summary rows now follow the linked ticket
+on the desktop, phone, agent reads and checklist gates. The guide shows
+how to keep an approval manual. The tool descriptions, full summary
+explanation and crown role keep their existing words. B and B2 missed
+the launch-card threshold on Opus and prompted unsolicited tracking.
+
+A helper's note contributes no checklist rows or nested counts. A child
+mentioned only there cannot trigger a phone refresh. Index copies at
+publication and peer edits only after the ticket saves.
+The desktop story preview keeps the full-screen Tab hint.

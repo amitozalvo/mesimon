@@ -1,4 +1,4 @@
-//! T-2017. Enable automatic boxes only in these fixtures.
+//! T-2017. Automatic boxes under the production settings.
 use super::*;
 use crate::app::{EditorPurpose, LinkTarget};
 use ratatui::crossterm::event::MouseButton;
@@ -17,7 +17,6 @@ fn story(body: &str) -> App {
         Theme::new(Flavor::Graphite, Profile::TrueColor),
         &[(ulid_n(90), body), (ulid_n(91), "## Summary\n- [x] ready")],
     );
-    app.enable_subtasks();
     app.poll_summaries();
     app.poll_key_resolve();
     app.summary_pulses.clear();

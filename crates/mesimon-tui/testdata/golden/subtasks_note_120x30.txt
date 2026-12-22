@@ -2,7 +2,7 @@
 
  TODO for >1y ∙ created >1y ago
 
-  DESCRIPTION                                                                              SESSIONS                  0
+  DESCRIPTION                                                           tab full screen    SESSIONS                  0
 
    Summary                                                                                 + agent session   on claude
    [ ] T-2 Prepare launch 1/1                                                              ^r agent/tier

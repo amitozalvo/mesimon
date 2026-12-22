@@ -24814,10 +24814,6 @@ pub(crate) mod test_support {
             Self::for_test_logged(board, theme, false).0
         }
 
-        pub(crate) fn enable_subtasks(&mut self) {
-            self.subtasks = mesimon_core::summary::Subtasks::On;
-        }
-
         /// `for_test` with note bodies the fake daemon serves and takes
         /// (T-696): a tick in the summary dialog reads and writes through it.
         pub(crate) fn for_test_noted(

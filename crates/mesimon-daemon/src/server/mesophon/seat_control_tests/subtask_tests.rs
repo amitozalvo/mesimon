@@ -31,9 +31,16 @@ fn connect(b: &mut Bed, enabled: bool) -> Channel {
 }
 
 #[test]
+fn disabled_subtasks_are_absent_from_the_phone_handshake() {
+    let mut b = bed(&[]);
+    b.d.subtasks.mode = Subtasks::Off;
+    let _ = connect(&mut b, false);
+}
+
+#[test]
 fn paired_notes_fit_the_existing_channel_and_joined_boards_keep_archive_privacy() {
     let mut b = bed(&[]);
-    let _ = connect(&mut b, false);
+    let mut remote = connect(&mut b, true);
     let story = Ulid::new();
     let child = Ulid::new();
     let state = b.d.team_state_for_test().take();
@@ -49,11 +56,9 @@ fn paired_notes_fit_the_existing_channel_and_joined_boards_keep_archive_privacy(
     ));
     assert!(matches!(b.d.archive_ticket(child, &Principal::Local), Response::Ok));
     *b.d.team_state_for_test() = state;
-    b.d.subtasks = subtasks::Index::start(Subtasks::On, &b.d.paths, &b.d.board, &b.d.tx);
     b.d.control.dirty = false;
     b.d.settle_subtasks(&b.rx);
     assert!(b.d.control.dirty, "an early live Notes read gets refreshed");
-    let mut remote = connect(&mut b, true);
     let by = Principal::Paired { grant: b.grant.to_hex(), device: b.phone.id().to_hex() };
     let reply = b.d.control_notes(&by, &story.to_string());
     let Reply::Notes { subtasks, .. } = &reply else { panic!() };

@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 WORDS = Path(__file__).with_name("story_words.json")
-BASE = "ceeebba3"
+BASE = "1fbd612d856a41bd2b1aab1ffb30f8bb644f9f1e"
 
 
 def wording(source, arm):
