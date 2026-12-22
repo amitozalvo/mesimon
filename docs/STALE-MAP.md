@@ -68658,6 +68658,14 @@ later slices call.
 - A Codex retry whose save is out asks again whether the checkout is quiet, and
   spares only its own session (`others_work_on`). *Refuted:* sparing its ticket,
   which started it beside a helper at work, or one with words on the way.
+- A crown's ask that goes back on the queue (`requeue_crown_ask`) asks
+  `crown_ask_hold` of the seat it was for. Asked by ticket, a helper the crown
+  started waited for a person's send wherever the primary was absent or a
+  person's.
+- Deleting a ticket drops the queued words of every agent of it, a queued start's
+  included. *Refuted:* leaving a helper's to the sweep: an undo that came before
+  it sent them. An archive and a snooze name no seat and drop nothing
+  themselves: the sweep takes every entry of a ticket off the board.
 - The start announces the queued entries that stand, each by itself
   (`sweep_restored_queue`). Asked by ticket, a helper's words announced the
   primary's dropped start as restored.

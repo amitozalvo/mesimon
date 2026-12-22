@@ -434,6 +434,46 @@ fn queued_words_belong_to_one_seat() {
     assert!(b.d.seat_stands(SeatKey::helper(b.worker, AUDIT), &reserved));
 }
 
+/// Row 6. A deleted ticket takes every agent's queued words with it, those of
+/// a start that has no record yet included, so an undo before the next sweep
+/// sends none of them. Another ticket's stay.
+#[test]
+fn a_deleted_tickets_queued_words_are_gone_after_an_undo() {
+    let mut b = helper_bed("queue-delete");
+    seat_helper(&mut b, REVIEW, "Review", end_turn());
+    b.d.board.sessions.iter_mut().find(|s| s.id == b.seat).unwrap().set_state(end_turn());
+    for id in [b.seat, REVIEW] {
+        let q = queued(&b, id, QueuedSeat::Pane(id));
+        b.d.queued.push(q);
+    }
+    let start = QueuedSeat::Start(AgentProvider::ClaudeCode, Some(slot(AUDIT, "Audit", "fable")));
+    let start = queued(&b, AUDIT, start);
+    b.d.queued.push(start);
+    let other = ulid::Ulid(3);
+    let mut unrelated = queued(&b, b.seat, QueuedSeat::Start(AgentProvider::ClaudeCode, None));
+    unrelated.ticket = other;
+    // A person's to send, so the drain leaves it where it is.
+    (unrelated.by, unrelated.sends) = (Some(b.crown), false);
+    b.d.queued.push(unrelated);
+
+    // The start's words alone are kept in the file.
+    let saved = |b: &Bed| {
+        let (entries, _, barred) = crate::askqueue::load_or_recover(&b.d.paths);
+        (barred, entries.len())
+    };
+    b.d.persist_queue();
+    assert_eq!(saved(&b), (false, 1));
+
+    assert!(matches!(b.d.delete_ticket(b.worker, false), Response::Ok));
+    let left = |b: &Bed| b.d.queued.iter().map(QueuedAsk::key).collect::<Vec<_>>();
+    assert_eq!(left(&b), [SeatKey::primary(other)]);
+    assert!(matches!(b.d.restore_ticket(b.worker), Response::Ok));
+    b.d.drain_queue();
+    assert_eq!(left(&b), [SeatKey::primary(other)]);
+    assert!(b.d.owed.is_empty() && b.d.pending_spawns.is_empty(), "nothing went out");
+    assert_eq!(saved(&b), (false, 0), "nor after a restart");
+}
+
 /// Row 6 (D2). Its own background task holds no agent's words; another
 /// agent's in the checkout does, on the same ticket too.
 #[test]

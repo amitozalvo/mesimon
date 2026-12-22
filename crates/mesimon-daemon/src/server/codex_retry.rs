@@ -455,9 +455,15 @@ mod tests {
 
     const WORDS: &str = "keep the same words";
     fn sent(name: &str) -> (Bed, ulid::Ulid, uuid::Uuid) {
+        sent_as(name, None)
+    }
+    /// `sent`, the agent asked being the ticket's helper `role`, if named.
+    fn sent_as(name: &str, role: Option<&str>) -> (Bed, ulid::Ulid, uuid::Uuid) {
         let mut b = bed(name);
         let d = &mut b.d;
         let r = &mut d.board.sessions[0];
+        r.role = role.map(Into::into);
+        let key = r.seat_key();
         r.kind = SessionKind::Codex;
         r.started_by = Some(b.crown);
         r.codex_generation = Some(7);
@@ -471,14 +477,14 @@ mod tests {
                 ..Default::default()
             },
         );
-        d.crown_ask_queued(b.worker.into(), b.crown);
-        let mut owed = Owed::pasted(b.worker, Ack::QUEUED, now_ms());
+        d.crown_ask_queued(key, b.crown);
+        let mut owed = Owed::pasted(key, Ack::QUEUED, now_ms());
         owed.steer = Some(0);
         owed.sent = Some(Parked { text: WORDS.into(), brief: false, title: false });
         d.owed.insert(b.seat, owed);
-        d.crown_ask_sent(b.worker.into(), b.seat, true, Some(WORDS.into()));
-        let ask = d.crown_ask_sent_id(b.worker.into()).unwrap();
-        d.arm_codex_retry(b.worker.into());
+        d.crown_ask_sent(key, b.seat, true, Some(WORDS.into()));
+        let ask = d.crown_ask_sent_id(key).unwrap();
+        d.arm_codex_retry(key);
         d.owed.get_mut(&b.seat).unwrap().steer = None;
         assert!(d.dispatch_codex(b.seat, Input::Steer { turn: "old".into(), text: WORDS.into() }));
         let delivery = d.board.sessions[0].codex_dispatch.unwrap();
@@ -500,7 +506,8 @@ mod tests {
     fn idle(b: &mut Bed) {
         b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
         b.d.codex_ready.insert(b.seat);
-        b.d.crown_ask_turn_ended(b.worker.into(), None);
+        let key = b.d.board.sessions[0].seat_key();
+        b.d.crown_ask_turn_ended(key, None);
     }
     fn sample(b: &mut Bed, line: &str) {
         let now = now_ms();
@@ -535,6 +542,41 @@ mod tests {
         assert!(matches!(frame(&mut b).action, Input::Start { text, .. } if text == WORDS));
         assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
         assert!(b.d.board.sessions[0].unsent.as_ref().unwrap().from_crown_ask);
+    }
+
+    /// The crown's words to a helper it started go again on its say-so,
+    /// whoever started the ticket's primary agent, or with none there
+    /// (T-2032).
+    #[test]
+    fn a_helpers_missed_ask_is_sent_again_whoever_has_the_primary_seat() {
+        for persons_primary in [false, true] {
+            let name = format!("helper-retry-{}", persons_primary as u8);
+            let (mut b, ask, steer) = sent_as(&name, Some("Review"));
+            let helper = SeatKey::helper(b.worker, b.seat);
+            if persons_primary {
+                let mut rec = b.d.board.sessions[0].clone();
+                rec.id = uuid::Uuid::from_u128(0x2032);
+                rec.role = None;
+                rec.kind = SessionKind::Claude;
+                rec.started_by = None;
+                rec.pane_key = Some("100:%2".into());
+                codex_input::clear_dispatch(&mut rec);
+                rec.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+                b.d.board.sessions.push(rec);
+            }
+            assert!(!b.d.crown_watched.contains(&b.worker));
+            frame(&mut b);
+            assert!(refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false));
+            let waiting: Vec<_> = b.d.queued.iter().map(|q| (q.key(), q.sends)).collect();
+            assert_eq!(waiting, [(helper, true)], "persons_primary: {persons_primary}");
+            idle(&mut b);
+            sample(&mut b, "› ");
+            assert!(b.d.drain_queue());
+            assert!(matches!(frame(&mut b).action, Input::Start { text, .. } if text == WORDS));
+            assert_eq!(b.d.owed[&b.seat].ask, Some(ask));
+            b.d.drain_queue();
+            assert!(b.d.queued.is_empty() && !mailbox(&b).exists(), "sent once");
+        }
     }
 
     #[test]

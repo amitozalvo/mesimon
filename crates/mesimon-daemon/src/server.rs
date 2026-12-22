@@ -18259,7 +18259,13 @@ impl Daemon {
         self.moves.forget(id);
         self.train.forget(id);
         self.persist_train();
-        self.forget_queued(id, "queued_ask_dropped", "local", "board");
+        // Every agent's words, a queued start's with no record yet included: an
+        // undo can come before the next sweep, and would send what was left.
+        let seats: std::collections::BTreeSet<SeatKey> =
+            self.queued.iter().filter(|q| q.ticket == id).map(QueuedAsk::key).collect();
+        for seat in seats {
+            self.forget_queued(seat, "queued_ask_dropped", "local", "board");
+        }
         self.owed.retain(|_, o| o.ticket != id);
         self.drop_crown_if(id);
         // Sessions detach and keep running through the grace band (D21).
@@ -21677,7 +21683,7 @@ impl Daemon {
             .find(|s| s.id == session)
             .map(|s| s.cwd.clone())
             .unwrap_or_default();
-        let sends = self.crown_ask_hold(crown, target, &seat).is_none();
+        let sends = self.crown_ask_hold(crown, key, &seat).is_none();
         let held = self.session_asking(session).then_some("agent asked");
         self.queued.push(QueuedAsk {
             recipient: None,
