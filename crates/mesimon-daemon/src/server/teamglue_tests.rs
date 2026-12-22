@@ -6793,10 +6793,13 @@ fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
 /// leaves `seat_raised` alone to say the mark is not an edit. An older build
 /// started offline before the upload goes does not drop it, so the studio's
 /// clear still takes the mark down. An edit of the mark itself needs no stamp.
+/// Nor does it matter that this run's start could not read `team.json`, whether
+/// it reads again before the hand or after.
 #[test]
 fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
     use mesimon_core::board::Raised;
-    for edited in [false, true] {
+    for case in ["loaded", "edited", "reads before", "reads after"] {
+        let (edited, unread) = (case == "edited", case.starts_with("reads"));
         let (mut b, studio, seat) = Bed::seat_pair();
         let t = ulid::Ulid::new();
         b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
@@ -6811,8 +6814,25 @@ fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
         let id = b.d.seat_hands_object(t).unwrap();
         b.accept(id);
         b.d.team_save();
-        assert_eq!(team_stamp(&b), 4, "a start reads it again");
+        assert_eq!(team_stamp(&b), 4, "{case}: a start reads it again");
 
+        let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
+        let reads_again = || {
+            std::fs::remove_dir(&path).unwrap();
+            std::fs::rename(&away, &path).unwrap();
+        };
+        if unread {
+            std::fs::rename(&path, &away).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            b.d.team.state = None;
+            b.d.team_read_state();
+            assert!(b.d.team.state.is_none(), "{case}");
+        }
+        if case == "reads before" {
+            reads_again();
+            b.d.team_tick();
+            assert_eq!(team_stamp(&b), 4, "{case}: nothing moved yet");
+        }
         let raise = |b: &mut Bed| {
             b.d.save_ticket_change(t, |t| {
                 t.open_hands.push(mesimon_core::person_hand::OpenHand {
@@ -6829,10 +6849,16 @@ fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
         };
         raise(&mut b).unwrap();
         let stamp = if edited { 4 } else { 5 };
-        assert_eq!(team_stamp(&b), stamp, "before any other save of it");
+        if case == "reads after" {
+            reads_again();
+            assert_eq!(team_stamp(&b), 4, "{case}: the hand is saved all the same");
+            b.d.team_tick();
+        }
+        assert_eq!(team_stamp(&b), stamp, "{case}: before any other save of it");
+        assert_eq!(b.d.team.state.is_none(), unread, "{case}: nothing is shared meanwhile");
         b.d.team_seat_outgoing();
         b.d.team_save();
-        assert_eq!(team_stamp(&b), stamp);
+        assert_eq!(team_stamp(&b), stamp, "{case}");
 
         // Offline: the older build, then this one.
         let caps = b.d.team.caps.take();
@@ -6841,20 +6867,21 @@ fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
         b.d.seat_seed_primary_marks();
         b.d.team_read_state();
         b.d.team_save();
-        assert_eq!(team_stamp(&b), stamp);
+        assert_eq!(team_stamp(&b), stamp, "{case}");
 
         // Back, and the studio's clear is there before the upload.
         b.d.team.caps = caps;
-        assert!(b.outbound(id).is_some(), "still on its way");
+        b.d.team_seat_outgoing();
+        assert!(b.outbound(id).is_some(), "{case}: still on its way");
         let cleared = SharedSeatHands { ticket: t, ..Default::default() };
         let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(cleared));
         assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
         let shown = b.d.board.ticket(t).unwrap();
-        assert_eq!(shown.raised.is_some(), edited, "only an edit of it stands");
-        assert_eq!(shown.open_hands.len(), 1);
+        assert_eq!(shown.raised.is_some(), edited, "{case}: only an edit of it stands");
+        assert_eq!(shown.open_hands.len(), 1, "{case}");
         b.d.team_tick();
         b.d.team_save();
-        assert_eq!(team_stamp(&b), 4);
+        assert_eq!(team_stamp(&b), 4, "{case}");
     }
 }
 

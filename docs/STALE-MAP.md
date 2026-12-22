@@ -68718,6 +68718,8 @@ later slices call.
   *Refuted:* never counting it: an older build started offline there dropped it,
   the mark then read as edited here, and it beat the sibling's clear. A person's
   hand is not refused where that stamp cannot be written; the tick tries again.
+  A run whose start could not read the file asks the file itself, at the save
+  and on the tick, so one that reads again meanwhile is stamped too.
 - A `team.json` that is there and could not be read at the start is not an
   unshared board: a helper's mark is refused until the file reads and is stamped,
   though the run itself goes on sharing nothing. *Refuted:* taking no state in

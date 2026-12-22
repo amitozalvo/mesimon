@@ -802,21 +802,29 @@ impl Daemon {
         }
     }
 
-    /// The primary's mark is up as last synced while the ticket's other hands
+    /// A primary's mark is up as last synced while its ticket's other hands
     /// have moved since: `seat_raised` alone says so. Without it the mark reads
     /// as edited here (`seat_take_hands`), and the next start cannot read it
-    /// again (`seat_seed_primary_marks`).
-    pub(in crate::server) fn seat_primary_mark_kept_apart(&self, t: &Ticket) -> bool {
-        if t.raised.is_none() {
+    /// again (`seat_seed_primary_marks`). Asked of the file where the start
+    /// could not read it, since it may read by now.
+    pub(in crate::server) fn seat_primary_mark_kept_apart(&self) -> bool {
+        let tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
+        let up: Vec<&Ticket> = tickets.filter(|t| t.raised.is_some()).collect();
+        if up.is_empty() {
             return false;
         }
-        let (Some(state), Some(id)) = (self.team.state.as_ref(), self.seat_hands_object(t.id))
-        else {
-            return false;
+        let read = match self.team.state {
+            Some(_) => None,
+            None => TeamState::load(&self.paths.team_file()).ok().flatten(),
         };
-        let hex = id.to_hex();
-        state.seat_raised.get(&hex).is_some_and(|last| *last == digest_of(&t.raised))
-            && state.seat_digests.get(&hex) != Some(&digest_of(&primary_hands(t)))
+        let Some(state) = self.team.state.as_ref().or(read.as_ref()) else { return false };
+        let Some(seat) = state.seat_key(0) else { return false };
+        let ids = crypto::derive_seat_id_key(&seat);
+        up.into_iter().any(|t| {
+            let hex = ObjectId::seat_hands(&ids, t.id).to_hex();
+            state.seat_raised.get(&hex).is_some_and(|last| *last == digest_of(&t.raised))
+                && state.seat_digests.get(&hex) != Some(&digest_of(&primary_hands(t)))
+        })
     }
 
     /// A ticket's hands as this computer states them to its seat.

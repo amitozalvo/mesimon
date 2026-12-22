@@ -17847,7 +17847,7 @@ impl Daemon {
             self.team_stamp_helper_ticket()
         } else {
             // A person's hand is not refused for the stamp: the tick tries again.
-            if self.seat_primary_mark_kept_apart(&t) {
+            if t.raised.is_some() && self.seat_primary_mark_kept_apart() {
                 let _ = self.team_stamp_helper_ticket();
             }
             Ok(())

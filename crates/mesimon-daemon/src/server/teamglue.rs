@@ -630,8 +630,9 @@ impl Daemon {
     /// what of one was synced; or may be again: one deleted has its undo, and
     /// one a rename left aside is read as it lands.
     fn team_tickets_need_stamp(&self) -> bool {
-        let up = |t: &Ticket| !t.helper_hands.is_empty() || self.seat_primary_mark_kept_apart(t);
-        self.board.tickets.iter().any(up)
+        let up = |t: &Ticket| !t.helper_hands.is_empty();
+        self.seat_primary_mark_kept_apart()
+            || self.board.tickets.iter().any(up)
             || self.grace.values().any(|g| up(&g.ticket))
             || (self.team.state.as_ref().is_some_and(|s| s.schema_version > TEAM_SCHEMA)
                 && store::asides(&self.paths).iter().any(|id| self.board.ticket(*id).is_none()))
@@ -662,8 +663,15 @@ impl Daemon {
     }
 
     /// The stamp `team.json` has is not the one it should: the last mark came
-    /// down, or the last ticket with a statement is gone.
+    /// down, or the last ticket with a statement is gone. A file the start could
+    /// not read is only ever stamped up: this run knows no more of it.
     fn team_restamp(&mut self) {
+        if self.team.state.is_none() {
+            if self.seat_primary_mark_kept_apart() {
+                let _ = self.team_stamp_helper_ticket();
+            }
+            return;
+        }
         let helpers = self.team_tickets_need_stamp();
         if self.team.state.as_ref().is_some_and(|s| s.schema_for(helpers) != s.schema_version) {
             self.team_save();
