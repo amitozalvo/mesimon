@@ -256,6 +256,8 @@ pub(crate) struct Answers {
     /// The rows the page last gave the open hand's document: a lit run
     /// taller than it keeps its head and windows the rest (T-1633).
     pub room: std::cell::Cell<usize>,
+    /// How the last frame wrapped the written answer, for `↑` and `↓`.
+    pub wrap: std::cell::Cell<crate::text::Wrap>,
     /// This frame's splice of the open hand into its document.
     pub spliced: std::cell::Cell<Option<Spliced>>,
     /// The hand whose sheet this frame's splice drew (T-1884).
@@ -1598,6 +1600,7 @@ impl App {
                 self.ctx_dirty();
                 return Ok(());
             }
+            let wrap = self.answers.wrap.get();
             let buf = sh.typing().expect("live sheet has a text field");
             match (code, mods) {
                 _ if newline => buf.newline(),
@@ -1619,10 +1622,10 @@ impl App {
                     });
                 }
                 (KeyCode::Up, _) => {
-                    buf.up();
+                    buf.up(wrap);
                 }
                 (KeyCode::Down, _) => {
-                    buf.down();
+                    buf.down(wrap);
                 }
                 _ => reply_edit_key(buf, code, mods),
             }

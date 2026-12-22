@@ -395,37 +395,48 @@ impl EditBuffer {
         insert_clusters(&mut self.text, &mut self.cursor, self.limit, clean)
     }
 
-    /// Zero-based line the cursor is on.
-    pub(crate) fn cursor_line(&self) -> usize {
-        self.text[..self.cursor].matches('\n').count()
+    /// `↑` inside a field of rows (T-1191, T-2020): to the displayed row
+    /// above, at the nearest column. `false` on the first row, where the key
+    /// is the history's.
+    pub(crate) fn up(&mut self, wrap: Wrap) -> bool {
+        self.step_row(-1, wrap)
     }
 
-    /// `↑` inside a field of lines (T-1191): to the line above, at the
-    /// nearest column. `false` on the first line, where the key is the
-    /// history's.
-    pub(crate) fn up(&mut self) -> bool {
-        let start = self.line_start();
-        if start == 0 {
-            return false;
-        }
-        let col = self.text[start..self.cursor].width();
-        let above = self.text[..start - 1].rfind('\n').map_or(0, |i| i + 1);
-        self.cursor = boundary_at(&self.text, above, start - 1, col);
-        true
+    /// `↓` inside a field of rows: to the row below, at the nearest column.
+    /// `false` on the last row, where the key is the history's.
+    pub(crate) fn down(&mut self, wrap: Wrap) -> bool {
+        self.step_row(1, wrap)
     }
 
-    /// `↓` inside a field of lines: to the line below, at the nearest
-    /// column. `false` on the last line, where the key is the history's.
-    pub(crate) fn down(&mut self) -> bool {
-        let end = self.line_end();
-        if end == self.text.len() {
-            return false;
+    fn step_row(&mut self, delta: isize, wrap: Wrap) -> bool {
+        let (row, col) = self.cursor_cell(wrap);
+        let rows = AreaLayout::new(&self.text[wrap.skip(&self.text)..], wrap.width).rows.len();
+        let to = row.checked_add_signed(delta).filter(|to| *to < rows);
+        if let Some(to) = to {
+            self.place_at((to, col), wrap);
         }
-        let col = self.text[self.line_start()..self.cursor].width();
-        let below = end + 1;
-        let below_end = self.text[below..].find('\n').map_or(self.text.len(), |i| below + i);
-        self.cursor = boundary_at(&self.text, below, below_end, col);
-        true
+        to.is_some()
+    }
+
+    /// The displayed row the cursor is on and its cell along it.
+    pub(crate) fn cursor_cell(&self, wrap: Wrap) -> (usize, usize) {
+        let skip = wrap.skip(&self.text);
+        let (text, cursor) = (&self.text[skip..], self.cursor.saturating_sub(skip));
+        let layout = AreaLayout::new(text, wrap.width);
+        let row = layout.cursor_row(cursor);
+        (row, text[layout.rows[row].start..cursor].width())
+    }
+
+    /// Put the cursor at a displayed row and a cell along it (a click on a
+    /// field of rows, T-2020): past the last row is the last, past a row's
+    /// end its end.
+    pub(crate) fn place_at(&mut self, (row, col): (usize, usize), wrap: Wrap) {
+        let skip = wrap.skip(&self.text);
+        let text = &self.text[skip..];
+        let layout = AreaLayout::new(text, wrap.width);
+        let row = row.min(layout.rows.len() - 1);
+        let end = layout.row_end(text, row);
+        self.cursor = skip + boundary_at(text, layout.rows[row].start, end, col);
     }
 
     /// One typed character. Past the limit the key is inert: the same bound
@@ -502,10 +513,39 @@ impl EditBuffer {
     /// `!` are left out, as the daemon trims them (`App::shell_line`,
     /// T-2019). `None` without one.
     pub(crate) fn past_bang(&self) -> Option<(EditBuffer, bool)> {
-        let rest = self.text.trim_start().strip_prefix('!')?;
-        let past = self.text.len() - rest.len();
+        let past = bang_end(&self.text)?;
+        let text = self.text[past..].to_string();
         let cursor = self.cursor.saturating_sub(past);
-        Some((EditBuffer { text: rest.to_string(), cursor, limit: self.limit }, self.cursor < past))
+        Some((EditBuffer { text, cursor, limit: self.limit }, self.cursor < past))
+    }
+}
+
+/// The bytes up to and with the `!` that leads `text`, past any blanks
+/// (`EditBuffer::past_bang`). `None` without one.
+fn bang_end(text: &str) -> Option<usize> {
+    Some(text.len() - text.trim_start().strip_prefix('!')?.len())
+}
+
+/// How a field of rows was last drawn, for the keys and clicks that move by
+/// displayed row (T-2020): the cells its words wrap at, and whether a
+/// leading `!` is drawn as the caret, outside the words (`past_bang`). The
+/// default wraps nothing: a row per line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Wrap {
+    pub(crate) width: usize,
+    pub(crate) bang: bool,
+}
+
+impl Default for Wrap {
+    fn default() -> Self {
+        Self { width: usize::MAX, bang: false }
+    }
+}
+
+impl Wrap {
+    /// The bytes of `text` before its wrapped words.
+    fn skip(self, text: &str) -> usize {
+        bang_end(text).filter(|_| self.bang).unwrap_or(0)
     }
 }
 
@@ -538,44 +578,31 @@ pub(crate) fn edit_window(text: &str, w_before: usize, budget: usize) -> (String
     (shown, w_before.saturating_sub(skip) as u16)
 }
 
-/// The ask field's rows (T-1191): one row per line of the buffer, at most
-/// `max` of them, the window keeping the cursor's line on screen, each row
-/// scrolled sideways as the one-line field scrolls (`edit_window`) — the
-/// cursor's row to keep the cursor in it, the others from their start.
-/// Returns the rows, the cursor's column and the cursor's row among them.
-/// A one-line text is exactly `edit_window`'s single row.
-pub(crate) fn edit_rows(buf: &EditBuffer, budget: usize, max: usize) -> (Vec<String>, u16, usize) {
-    let at = buf.cursor_line();
-    let n = buf.as_str().split('\n').count();
-    let max = max.max(1);
+/// A text field's rows (T-1191, T-2020): its words wrapped at `wrap` as a
+/// note's are, at most `max` rows, the window keeping the cursor's. A row
+/// over `budget`, as one that is not wrapped can be, scrolls sideways
+/// (`edit_window`): the cursor's to keep the cursor in it, the others from
+/// their start. Returns the rows, the cursor's column and its row among them.
+pub(crate) fn edit_rows(
+    buf: &EditBuffer,
+    budget: usize,
+    wrap: usize,
+    max: usize,
+) -> (Vec<String>, u16, usize) {
+    let layout = AreaLayout::new(&buf.text, wrap);
+    let at = layout.cursor_row(buf.cursor);
+    let (max, n) = (max.max(1), layout.rows.len());
     let first = (at + 1).saturating_sub(max).min(n.saturating_sub(max));
     let mut cx = 0;
-    let rows = buf
-        .as_str()
-        .split('\n')
-        .enumerate()
-        .skip(first)
-        .take(max)
-        .map(|(i, line)| {
-            if i == at {
-                let (shown, x) = edit_window(line, buf.width_before_cursor(), budget);
-                cx = x;
-                shown
-            } else {
-                edit_window(line, 0, budget).0
-            }
-        })
-        .collect();
-    (rows, cx, at - first)
-}
-
-/// How many rows the ask field draws for a buffer under `max`: `edit_rows`'
-/// count, of a shell line's words from its `!` on (`EditBuffer::past_bang`).
-pub(crate) fn edit_rows_n(buf: &EditBuffer, max: usize) -> usize {
-    let text = buf.as_str();
-    let led = text.trim_start();
-    let drawn = if led.starts_with('!') { led } else { text };
-    drawn.split('\n').count().clamp(1, max.max(1))
+    let rows = layout.rows.iter().enumerate().skip(first).take(max).map(|(i, row)| {
+        let before = if i == at { buf.text[row.start..buf.cursor].width() } else { 0 };
+        let (shown, x) = edit_window(&buf.text[row.clone()], before, budget);
+        if i == at {
+            cx = x;
+        }
+        shown
+    });
+    (rows.collect(), cx, at - first)
 }
 
 /// A multi-line field: a note, not a title. One `String` with `'\n'` inside
@@ -824,13 +851,8 @@ impl TextArea {
     pub(crate) fn place(&mut self, row: usize, col: usize, width: usize) {
         let layout = self.wrapped_rows(width);
         let target = row.min(layout.rows.len() - 1);
-        let r = &layout.rows[target];
-        let end = if layout.rows.get(target + 1).is_some_and(|next| next.start == r.end) {
-            prev_boundary(&self.text, r.end)
-        } else {
-            r.end
-        };
-        self.cursor = boundary_at(&self.text, r.start, end, col);
+        let end = layout.row_end(&self.text, target);
+        self.cursor = boundary_at(&self.text, layout.rows[target].start, end, col);
         self.want_col = None;
     }
 
@@ -851,11 +873,7 @@ impl TextArea {
             return;
         }
         let row = &layout.rows[target];
-        let end = if layout.rows.get(target + 1).is_some_and(|next| next.start == row.end) {
-            prev_boundary(&self.text, row.end)
-        } else {
-            row.end
-        };
+        let end = layout.row_end(&self.text, target);
         let mut cursor = row.start;
         let mut cells = 0;
         for g in self.text[row.start..end].graphemes(true) {
@@ -918,6 +936,17 @@ impl AreaLayout {
             offset += line.len() + 1;
         }
         Self { rows }
+    }
+
+    /// The last place on `row` a cursor can stand: before a soft break,
+    /// which belongs to the row after it.
+    fn row_end(&self, text: &str, row: usize) -> usize {
+        let end = self.rows[row].end;
+        if self.rows.get(row + 1).is_some_and(|next| next.start == end) {
+            prev_boundary(text, end)
+        } else {
+            end
+        }
     }
 
     fn cursor_row(&self, cursor: usize) -> usize {
@@ -1306,17 +1335,45 @@ mod tests {
             }
             line.chars().for_each(|c| b.insert(c));
         }
-        assert_eq!(edit_rows(&b, 10, 6), (vec!["one".into(), "two".into(), "three".into()], 5, 2));
-        assert_eq!(edit_rows(&b, 10, 2), (vec!["two".into(), "three".into()], 5, 1));
-        assert!(b.up() && b.up() && !b.up(), "two lines up, then the history's");
-        assert_eq!(edit_rows(&b, 10, 2), (vec!["one".into(), "two".into()], 3, 0));
+        assert_eq!(
+            edit_rows(&b, 10, 10, 6),
+            (vec!["one".into(), "two".into(), "three".into()], 5, 2)
+        );
+        assert_eq!(edit_rows(&b, 10, 10, 2), (vec!["two".into(), "three".into()], 5, 1));
+        let (up, wrap) = (EditBuffer::up, Wrap { width: 10, bang: false });
+        assert!(up(&mut b, wrap) && up(&mut b, wrap) && !up(&mut b, wrap), "then the history's");
+        assert_eq!(edit_rows(&b, 10, 10, 2), (vec!["one".into(), "two".into()], 3, 0));
         b.home();
         assert_eq!(b.width_before_cursor(), 0);
-        assert_eq!(edit_rows_n(&b, 2), 2);
         let mut full = EditBuffer::new(1);
         full.insert('a');
         full.newline();
         assert_eq!(full.as_str(), "a", "no room, no break");
+    }
+
+    /// A long line wraps at words (T-2020), `↑`/`↓` going by displayed row;
+    /// one not wrapped scrolls sideways.
+    #[test]
+    fn edit_rows_wrap_a_long_line() {
+        let mut b = EditBuffer::from_text("one two three four".into(), 64);
+        let rows = |r: &[&str]| r.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(edit_rows(&b, 9, 9, 6), (rows(&["one two ", "three ", "four"]), 4, 2));
+        assert_eq!(edit_rows(&b, 9, usize::MAX, 6), (rows(&["hree four"]), 9, 0));
+        let wrap = Wrap { width: 9, bang: false };
+        assert!(b.up(wrap));
+        assert_eq!(edit_rows(&b, 9, 9, 6).1, 4);
+        assert!(b.up(wrap) && !b.up(wrap));
+        assert_eq!(b.cursor(), 4);
+        // Past a wrapped row's end is before its soft break, not the next row.
+        b.place_at((0, 40), wrap);
+        assert_eq!(edit_rows(&b, 9, 9, 6).2, 0);
+        // The default wraps nothing.
+        assert!(!b.down(Wrap::default()));
+        // A `!` drawn as the caret is no cell of the words.
+        let mut b = EditBuffer::from_text("!one two three".into(), 64);
+        let wrap = Wrap { width: 9, bang: true };
+        assert!(b.up(wrap));
+        assert_eq!(b.cursor(), 6);
     }
 
     #[test]

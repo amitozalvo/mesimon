@@ -3164,6 +3164,8 @@ pub struct App {
     /// Where the last frame drew the live window's rows (the pane's own
     /// glyphs and attributes, a picture the L1 laws know by position).
     pub live_rect: std::cell::Cell<Option<ratatui::layout::Rect>>,
+    /// How the last frame wrapped the ticket page's ask field.
+    pub(crate) ask_wrap: std::cell::Cell<crate::text::Wrap>,
     /// The last frame drew the zone's conversation muted, under a wake
     /// (T-1611): a picture until the agent is back, with no ask rows the
     /// pointer may take.
@@ -3891,6 +3893,7 @@ impl App {
             retiring_live: None,
             tmux_sock: None,
             live_rect: std::cell::Cell::new(None),
+            ask_wrap: Default::default(),
             preview_muted: std::cell::Cell::new(false),
             tip_area: std::cell::RefCell::new(None),
             tip_rise: std::cell::Cell::new(None),
@@ -7511,7 +7514,11 @@ impl App {
             Hit::Nothing => true,
             Hit::Spot(spot) => matches!(
                 spot.target,
-                Target::Field { .. } | Target::Title { .. } | Target::Body { .. } | Target::Lane(_)
+                Target::Field { .. }
+                    | Target::Ask { .. }
+                    | Target::Title { .. }
+                    | Target::Body { .. }
+                    | Target::Lane(_)
             ),
             Hit::Outside => false,
         }
@@ -7580,6 +7587,7 @@ impl App {
             Target::Tag(row, col) => self.point_tag(row, col),
             Target::File(i) => self.point_file(i),
             Target::Field { cursor_x } => self.point_field(at.0, cursor_x),
+            Target::Ask { at: from, cell } => self.point_ask(at, from, cell),
             Target::Title { x0, skip } => self.point_title(at.0, x0, skip),
             Target::Body { x0, y0, top } => self.point_body(at, (x0, y0), top),
             Target::Lane(_) => Ok(false),
@@ -7625,6 +7633,26 @@ impl App {
                 let from = buf.width_before_cursor() as isize;
                 let to = from + isize::from(x as i16) - isize::from(cursor_x as i16);
                 buf.place(to.max(0) as usize);
+            }
+            Ok(())
+        })
+    }
+
+    /// A click on the ticket page's ask field: the cursor goes to the row
+    /// and cell clicked, as the words wrap on screen.
+    fn point_ask(
+        &mut self,
+        at: (u16, u16),
+        from: (u16, u16),
+        cell: (usize, usize),
+    ) -> Result<bool> {
+        self.person(|app| {
+            let wrap = app.ask_wrap.get();
+            if let Some(buf) = app.line_field() {
+                let to = |cell: usize, at: u16, from: u16| {
+                    (cell + usize::from(at)).saturating_sub(usize::from(from))
+                };
+                buf.place_at((to(cell.0, at.1, from.1), to(cell.1, at.0, from.0)), wrap);
             }
             Ok(())
         })
@@ -18544,12 +18572,13 @@ impl App {
             return Ok(());
         };
         let word = crate::keys::word_wise(mods);
-        // The ask field holds lines (T-1191): `↑`/`↓` walk them first, and
-        // reach the history only from the first line and the last.
+        // The page's ask field holds rows (T-1191, T-2020): `↑`/`↓` walk
+        // them first, and reach the history only from the first and the last.
+        let wrap = if self.board_field() { Default::default() } else { self.ask_wrap.get() };
         if matches!(purpose, InputPurpose::Prompt { .. }) && mods.is_empty() {
             let moved = match code {
-                KeyCode::Up => buffer.up(),
-                KeyCode::Down => buffer.down(),
+                KeyCode::Up => buffer.up(wrap),
+                KeyCode::Down => buffer.down(wrap),
                 _ => false,
             };
             if moved {

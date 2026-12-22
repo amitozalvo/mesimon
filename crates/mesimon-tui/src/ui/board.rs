@@ -536,6 +536,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
                     accept_plan,
                     plan,
                     tier,
+                    card::AskRoom::UNWRAPPED,
                 );
                 let at = lines.len();
                 lines.extend(rows);

@@ -1197,6 +1197,21 @@ fn recovery_states_offer_only_what_they_can() {
     assert!(p.text().contains(&format!("Your answer ❯ {SILK}")), "the held words, to edit");
 }
 
+/// A written answer and a question back wrap like the ask field (T-2020).
+#[test]
+fn a_long_written_answer_wraps() {
+    let words = (1..=30).map(|n| format!("word{n:02}")).collect::<Vec<_>>().join(" ");
+    let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));
+    p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    p.typed(&words);
+    let text = p.text();
+    assert!((1..=30).all(|n| text.contains(&format!("word{n:02}"))), "{text}");
+    p.press(KeyCode::Up);
+    p.typed("HERE");
+    let text = p.text();
+    assert!(text.contains("HERE") && !text.contains("word30HERE"), "a row up: {text}");
+}
+
 #[test]
 fn words_outlive_a_changed_or_closed_ask_and_copy() {
     let mut p = Page::new(snapshot(vec![paper(), run()]), (120, 30));

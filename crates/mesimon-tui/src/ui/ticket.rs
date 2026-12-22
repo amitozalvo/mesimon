@@ -843,7 +843,17 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     if !full {
         app.full_page.rail_x.set(if two_zone { area.x + 1 + field_w } else { area.x });
     }
+    // A short page keeps rows for what the ask is about; left with one, the
+    // field scrolls sideways, as the board's.
+    let rows = usize::from(body_h.saturating_sub(ASK_KEEPS)).clamp(1, super::card::ASK_LINES);
+    let wrap = match ask {
+        _ if rows == 1 => usize::MAX,
+        Some(_) if two_zone => ask_width(app, ticket_id, row, field_w),
+        _ => super::card::prompt_budget(field_w),
+    };
+    let room = super::card::AskRoom { wrap, rows };
     let field = ask.map(|(buf, queued, immediately, accept_plan, plan, tier)| {
+        app.ask_wrap.set(crate::text::Wrap { width: wrap, bang: true });
         let ctx = CardCtx {
             theme,
             width: field_w,
@@ -862,7 +872,13 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             accept_plan,
             plan,
             tier,
+            room,
         )
+    });
+    // The rows its words take, the delivery rows aside.
+    let ask_rows = ask.map_or(1, |(buf, ..)| {
+        let view = buf.past_bang().map_or_else(|| buf.clone(), |(rest, _)| rest);
+        crate::text::edit_rows(&view, wrap, wrap, rows).0.len() as u16
     });
     // A field the body has no room for is not drawn; the mode word in the
     // footer still says ASK, and the keys still work.
@@ -882,7 +898,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         }
     };
     let draw_field = |f: &mut Frame, x: u16, y: u16| {
-        if let Some((rows, x_off, y_off)) = field.as_ref() {
+        if let (Some((rows, x_off, y_off)), Some((buf, ..))) = (field.as_ref(), ask) {
             f.render_widget(
                 Paragraph::new(rows.clone()),
                 Rect { x, y, width: field_w, height: field_rows },
@@ -893,7 +909,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             let y = y + *y_off;
             let at = (x + (*x_off).min(field_w.saturating_sub(1)), y);
             f.set_cursor_position(at);
-            super::field_spot(app, Rect { x, y, width: field_w, height: 1 }, at);
+            let words = Rect { x, y: top_row, width: field_w, height: ask_rows };
+            ask_spot(app, buf, words, x + super::card::PROMPT_LEAD, at);
             // The command list over the field (T-1761), and a command's
             // own hint after the cursor.
             super::askmenu::draw_hint(f.buffer_mut(), app, at, x + field_w);
@@ -971,14 +988,12 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         let boxed = seat.is_some() || sel.is_some_and(|s| launch.is_some() && launch::booting(s));
         let has_live_shot = sel.is_some_and(|s| app.live_shot(s.id).is_some());
         let hybrid = boxed || has_live_shot;
-        // The ask's lines past its first (T-1191): on a box the field is
+        // The ask's rows past its first (T-1191): on a box the field is
         // typed in, the box grows by them as the agent's own does, the
         // zone's content laid out that many rows shorter, so it moves up
         // rather than going under the field.
         let grow = match ask {
-            Some((buf, ..)) if hybrid && field.is_some() => {
-                (crate::text::edit_rows_n(buf, super::card::ASK_LINES) - 1) as u16
-            }
+            Some(_) if hybrid && field.is_some() => ask_rows - 1,
             _ => 0,
         };
         // The content keeps the rows over the field: a zone that overflows
@@ -1170,7 +1185,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
                             Style::default().fg(screen.body_ink(theme, None))
                         })
                 };
-                let (rows, cx, cy) = composer_row(theme, c, buf, placeholder, draft_style);
+                let (rows, cx, cy) = composer_row(theme, c, buf, placeholder, room, draft_style);
                 // The pane's own mark stays as the pane drew it: the row
                 // begins at its words' column; over a dialog, or with a
                 // shell line's `!` over the mark (T-1211), at the mark's.
@@ -1189,7 +1204,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
                 f.render_widget(Paragraph::new(rows), rect);
                 let at = (x + cx.min(rect.width.saturating_sub(1)), field_y + cy);
                 f.set_cursor_position(at);
-                super::field_spot(app, Rect { y: at.1, height: 1, ..rect }, at);
+                ask_spot(app, buf, rect, c.words_x + 1, at);
                 super::askmenu::draw_hint(f.buffer_mut(), app, at, rect.right());
                 // The delivery row under the words, the card's, across the
                 // pane's width on the selected ground: where the eye goes
@@ -1481,6 +1496,109 @@ fn preview_ground(f: &mut Frame, area: Rect, theme: &crate::theme::Theme) {
 }
 
 /// Draws the zone and returns the rows it wrote, capped at the zone's height.
+/// The page rows the ask field's words leave: its delivery rows, and the
+/// zone's heading with a row or two under it.
+const ASK_KEEPS: u16 = 6;
+
+/// The cells the page's ask field wraps at (T-2020): one number for a field
+/// under the content and for one typed on the box at the zone's foot, whose
+/// columns are the live pane's, so the rows laid out are the rows drawn.
+fn ask_width(app: &App, ticket: ulid::Ulid, row: Option<RailRow<'_>>, zone_w: u16) -> usize {
+    let own = super::card::prompt_budget(zone_w);
+    let sel = match row {
+        Some(RailRow::Session(s)) => Some(s),
+        Some(RailRow::Hand(i)) => {
+            app.visit_hands(ticket).into_iter().nth(i).and_then(|h| app.hand_asker(ticket, &h))
+        }
+        _ => None,
+    };
+    let Some((rec, shot)) = sel.and_then(|s| Some((s, app.live_shot(s.id)?))) else { return own };
+    let page = PanePage::of(app, rec, shot, zone_w);
+    own.min(composer_budget(page.words_col(page.shot.prompt_row()), page.box_cols())).max(1)
+}
+
+/// The ask field's rows, for a click to place its cursor (T-716, T-2020):
+/// its words start in column `words_x`. A cursor before a shell line's `!`
+/// stands on that mark, left of the words, whose first cell it counts as.
+fn ask_spot(
+    app: &App,
+    buf: &crate::text::EditBuffer,
+    rows: Rect,
+    words_x: u16,
+    cursor: (u16, u16),
+) {
+    let cell = buf.cursor_cell(app.ask_wrap.get());
+    let at = (cursor.0.max(words_x), cursor.1);
+    app.hits.borrow_mut().record(rows, crate::mouse::Target::Ask { at, cell });
+}
+
+/// The pane's screen as the page draws it, and the columns its box takes:
+/// read before the zone is laid out as well, as the ask field typed on that
+/// box wraps at them and the zone gives up the rows it takes (T-2020).
+struct PanePage {
+    shot: Rc<live::Shot>,
+    trust_keys: Option<usize>,
+    trust_anchor: Option<usize>,
+    edge: live::Background,
+    /// The pane's columns on the page.
+    width: u16,
+}
+
+impl PanePage {
+    fn of(
+        app: &App,
+        rec: &mesimon_core::board::SessionRecord,
+        shot: Rc<live::Shot>,
+        zone_w: u16,
+    ) -> Self {
+        let open = asking_here(app, rec.ticket);
+        let shot = if open && rec.kind == SessionKind::Agy && !rec.on_trust_dialog() {
+            app.live
+                .as_ref()
+                .filter(|live| live.session == rec.id)
+                .and_then(live::Live::redrawing_from)
+                .unwrap_or(shot)
+        } else {
+            shot
+        };
+        // The screen as the page shows it (T-1156): nothing under the box,
+        // whose place a row of the page's own facts takes, and the agent's
+        // key hints out of its status rows.
+        // On the folder trust dialog (T-1167) the page's keys answer it, not
+        // the dialog's: its pointer goes and its key row is the page's.
+        // The seam is found by the pointer, so a trust dialog's is read off
+        // the pane's own screen: `for_trust` only adds rows at the end.
+        let (page, trust_keys, edge) = app.live_page(&shot, rec.on_trust_dialog());
+        // So is any dialog's (T-1198): the page draws it without its pointer.
+        let trust_anchor =
+            (trust_keys.is_some() || shot.box_rows().is_none()).then(|| shot.anchor());
+        let width = zone_w - u16::from(ground::has_tide(&app.theme, &app.prefs));
+        // Decide fit before removing footer hints. If the figure is
+        // outside the zone, close the box by its rules and let the
+        // ordinary footer treatment move all the words, name included.
+        let shot = match page.beside_box() {
+            Some(cols) if page.art_edge() > usize::from(width) => {
+                Rc::new(shot.without_art(cols).for_page())
+            }
+            _ => page,
+        };
+        Self { shot, trust_keys, trust_anchor, edge, width }
+    }
+
+    /// The box's columns, its rule at the rows' drawn width: a capture from
+    /// before a resize is wider or narrower than the zone until the next.
+    fn box_cols(&self) -> usize {
+        let cols = self.shot.beside_box().unwrap_or(usize::from(self.shot.cols));
+        cols.min(usize::from(self.width))
+    }
+
+    /// The column the ask field's words start in: the pane's own on its
+    /// `prompt` row, the page's mark's over a dialog.
+    fn words_col(&self, prompt: Option<usize>) -> usize {
+        prompt.map_or(2, |p| live::words_col(&self.shot.rows[p].text))
+    }
+}
+
 #[allow(clippy::too_many_arguments)] // one call site; a params struct would just rename the args
 fn draw_preview(
     f: &mut Frame,
@@ -1813,38 +1931,9 @@ fn draw_preview(
         lines.push(Line::default());
         lines.push(Line::default());
         let closed = !asking_here(app, rec.ticket);
-        let shot = if !closed && rec.kind == SessionKind::Agy && !rec.on_trust_dialog() {
-            app.live
-                .as_ref()
-                .filter(|live| live.session == rec.id)
-                .and_then(live::Live::redrawing_from)
-                .unwrap_or(shot)
-        } else {
-            shot
-        };
-        // The screen as the page shows it (T-1156): nothing under the box,
-        // whose place a row of the page's own facts takes, and the agent's
-        // key hints out of its status rows.
-        // On the folder trust dialog (T-1167) the page's keys answer it, not
-        // the dialog's: its pointer goes and its key row is the page's.
-        // The seam is found by the pointer, so a trust dialog's is read off
-        // the pane's own screen: `for_trust` only adds rows at the end.
-        let (page, trust_keys, edge) = app.live_page(&shot, rec.on_trust_dialog());
-        // So is any dialog's (T-1198): the page draws it without its pointer.
-        let trust_anchor =
-            (trust_keys.is_some() || shot.box_rows().is_none()).then(|| shot.anchor());
-        let pane_width = area.width - u16::from(ground::has_tide(theme, &app.prefs));
-        // Decide fit before removing footer hints. If the figure is
-        // outside the zone, close the box by its rules and let the
-        // ordinary footer treatment move all the words, name included.
-        let bare;
-        let shot = match page.beside_box() {
-            Some(cols) if page.art_edge() > usize::from(pane_width) => {
-                bare = shot.without_art(cols).for_page();
-                &bare
-            }
-            _ => &*page,
-        };
+        let page = PanePage::of(app, rec, shot, area.width);
+        let PanePage { trust_keys, trust_anchor, edge, width: pane_width, .. } = page;
+        let shot = &*page.shot;
         let zone_h = (area.height as usize).saturating_sub(lines.len() + 1);
         // The screen as the page draws it (`Shot::view`): to its last row
         // with words or paint, an unpainted blank run as one row. The live
@@ -1908,9 +1997,7 @@ fn draw_preview(
         // Beside the companion the closed box keeps its rows, the art drawn
         // past its columns as the pane has it, and the box is those columns.
         let beside = shot.beside_box();
-        // The rule at the rows' drawn width: a capture from before a
-        // resize is wider or narrower than the zone until the next.
-        let box_w = beside.unwrap_or(usize::from(shot.cols)).min(usize::from(pane_width));
+        let box_w = page.box_cols();
         let rule_ink = page_rule_ink(theme);
         // The conversation's rows carry their gutter; a bare reply's get it
         // here. `tail` says which, as only the conversation follows its foot.
@@ -2241,7 +2328,7 @@ fn draw_preview(
         let right = area.x + box_w as u16;
         let composer = match prompt {
             Some((p, _)) => {
-                let words_x = area.x + live::words_col(&shot.rows[p].text) as u16;
+                let words_x = area.x + page.words_col(Some(p)) as u16;
                 // The box's bottom rule, as the pane draws it, is the row
                 // under the field: the delivery row is set into it.
                 let rule = boxed
@@ -2252,7 +2339,7 @@ fn draw_preview(
             }
             None => Composer {
                 x: area.x,
-                words_x: (area.x + 2).min(right - 1),
+                words_x: (area.x + page.words_col(None) as u16).min(right - 1),
                 right,
                 bare: true,
                 rule: None,
@@ -2572,8 +2659,15 @@ pub(super) struct Composer {
     pub rule: Option<char>,
 }
 
-/// The ask field on the pane's composer (T-1143), a row per line of it
-/// (T-1191). The typed words use a matched colour pair and start one cell
+/// The cells the typed words have on a composer whose words start `words`
+/// columns into it and which ends at `right`: one before them, as the pane
+/// has after its mark, and one past them for the cursor to rest on.
+fn composer_budget(words: usize, right: usize) -> usize {
+    right.saturating_sub(words + 2)
+}
+
+/// The ask field on the pane's composer (T-1143), its words wrapped in
+/// `room` (T-1191, T-2020). The typed words use a matched colour pair and start one cell
 /// past the pane's words' column. A dim placeholder fills an empty field,
 /// with spaces covering the rest of the pane's own placeholder through
 /// the edge. The rows start at the words' column, after the pane's own
@@ -2584,6 +2678,7 @@ fn composer_row(
     c: Composer,
     buffer: &crate::text::EditBuffer,
     placeholder: &str,
+    room: super::card::AskRoom,
     draft_style: impl Fn(u16) -> Style,
 ) -> (Vec<Line<'static>>, u16, u16) {
     // A shell line (T-1211): its `!` over the mark, red, the words after it,
@@ -2594,10 +2689,9 @@ fn composer_row(
     let marked = c.bare || bang.is_some();
     let lead = if marked { (c.words_x - c.x) as usize } else { 0 } + 1;
     let width = (c.right - c.words_x) as usize + lead - 1;
-    // One cell past the words for the cursor to rest on.
-    let budget = width.saturating_sub(lead + 1);
-    // A row per line of the ask (T-1191), at the first one's column.
-    let (shown, cx, cy) = crate::text::edit_rows(view, budget, super::card::ASK_LINES);
+    let budget = composer_budget(c.words_x as usize, c.right as usize);
+    // Every row at the first one's column.
+    let (shown, cx, cy) = crate::text::edit_rows(view, budget, room.wrap, room.rows);
     let rows = shown
         .into_iter()
         .enumerate()
@@ -6892,6 +6986,7 @@ mod composer_tests {
     use super::{composer_row, Composer};
     use crate::text::EditBuffer;
     use crate::theme::{Flavor, Profile, Theme};
+    use crate::ui::card::AskRoom;
     use ratatui::buffer::Buffer;
     use ratatui::layout::Rect;
     use ratatui::style::{Modifier, Style};
@@ -6910,9 +7005,10 @@ mod composer_tests {
         let dim = Style::default().add_modifier(Modifier::DIM | Modifier::ITALIC);
         buf.set_string(2, 0, "Summarize recent commits", dim);
         let typed = EditBuffer::from_text("a b c d e f g h i j k l m n o p".into(), 256);
-        let (rows, _, _) = composer_row(&theme, c, &typed, "› ask agent", |_| {
-            Style::default().fg(theme.rest.base)
-        });
+        let (rows, _, _) =
+            composer_row(&theme, c, &typed, "› ask agent", AskRoom::UNWRAPPED, |_| {
+                Style::default().fg(theme.rest.base)
+            });
         Paragraph::new(rows).render(Rect { x: 2, width: 38, ..area }, &mut buf);
         let cells: Vec<_> = (2..40).map(|x| &buf[(x, 0)]).collect();
         let row: String = cells.iter().map(|c| c.symbol()).collect();

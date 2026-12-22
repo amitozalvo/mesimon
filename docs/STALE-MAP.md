@@ -69601,3 +69601,30 @@ its `!` now shows the red `!` too.
 - **Refuted: that this change caused them.** That case alone, looped 12 times per engine on both
   stylesheets at once: WebKit failed 4 of 12 on main's and 3 of 12 on this one, Chromium 0 of 12
   on each. The flake is main's and is not repaired here.
+
+## A long prompt wraps in the ticket page's ask field (T-2020, 2026-12-23, "ticket page input field add new lines if user writes long prompts like in raised hand asks / notes")
+
+- **Changed.** The page's ask field scrolled a long line sideways (T-1191: "no wrap of a long
+  line"). It wraps at words now, as a hand's answer note does, to the same six rows
+  (`card::ASK_LINES`), the window keeping the cursor's row and the box growing by the rows the
+  words take. A hand's written answer and question back scrolled sideways too, against what
+  T-1891 gave notes; they wrap in their five rows. Only the drawing wraps: what is sent holds
+  the line breaks the person typed and no others.
+- **Keys and clicks go by displayed row.** `↑`/`↓` walk the wrapped rows and reach the history
+  from the first and the last (`text::Wrap`, the width the last frame drew at). A click lands on
+  any row (`Target::Ask`), where only the cursor's own took one. Home, End and `^u` keep the
+  typed line, as in the note editor. The click counts from the words, not from the cursor:
+  before a shell line's `!` (Home) the cursor stands on that mark, two cells left of the words,
+  and every click landed two cells late (cold review, 2026-12-23). Blanks before the `!` (T-2019)
+  are outside the wrapped words, as they are outside the drawn ones.
+- **One width for layout and drawing.** The zone gives up the field's rows before the pane's box
+  is drawn, and beside Claude Code's companion that box is narrower than the zone. `PanePage`
+  reads the pane once for both, and `ask_width` takes the narrower of the box and the card
+  renderer's row, so the rows laid out are the rows drawn.
+- **A short page** gives the field fewer rows (`ASK_KEEPS`): a field the body had no room for is
+  not drawn at all, which a long prompt could now have reached.
+- **Not changed.** The board's field is one row and scrolls (T-1212); titles, names and the
+  search query are one line.
+- **Tests.** `a_long_ask_wraps_on_the_ticket_page`, `a_long_ask_stays_on_a_short_page`,
+  `a_click_after_home_lands_in_a_wrapped_shell_line`, `a_long_written_answer_wraps`,
+  `edit_rows_wrap_a_long_line`. No golden changed.

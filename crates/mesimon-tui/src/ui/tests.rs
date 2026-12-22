@@ -18185,6 +18185,101 @@ fn an_ask_of_lines_grows_the_box_and_moves_the_zone_up() {
     let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
 }
 
+/// A prompt longer than the row wraps on the ticket page (T-2020), on the
+/// live pane's box and under a note alike: every word on screen, the box
+/// grown by the rows it takes. `↑` and a click go by displayed row. The
+/// board's field stays one row.
+#[test]
+fn a_long_ask_wraps_on_the_ticket_page() {
+    let words = (1..=30).map(|n| format!("word{n:02}")).collect::<Vec<_>>().join(" ");
+    let cursor = |app: &App| match &app.mode {
+        Mode::Input { buffer, .. } => buffer.cursor(),
+        _ => panic!("the field is open"),
+    };
+    let (live, path) = app_live("tlive-wrap", false);
+    for mut app in [live, ticket_prompting(2, "")] {
+        let ticket = ulid_n(3);
+        ask_field_on(&mut app, ticket, "word01", false, false);
+        let one = render(&app, 120, 30);
+        ask_field_on(&mut app, ticket, &words, false, false);
+        let lines = render(&app, 120, 30);
+        let all = lines.join("\n");
+        for n in 1..=30 {
+            assert!(all.contains(&format!("word{n:02}")), "word{n:02} is on screen:\n{all}");
+        }
+        let (x, y) = spot_of(&lines, "word01");
+        let (last_x, last_y) = spot_of(&lines, "word30");
+        assert!(last_y > y, "more rows than one:\n{all}");
+        let said = |l: &[String]| l.iter().position(|l| l.contains("now  shift+tab"));
+        assert_eq!(said(&lines), Some(usize::from(last_y) + 1), "the delivery row under:\n{all}");
+        assert!(said(&one).is_some());
+
+        // `↑` to the first row.
+        for _ in y..last_y {
+            app.handle_key(KeyCode::Up, KeyModifiers::NONE).unwrap();
+        }
+        assert!(cursor(&app) < words.find("word14").unwrap(), "on the first row");
+        assert!(render(&app, 120, 30).join("\n").contains("word30"), "the words are kept");
+        click(&mut app, (last_x, last_y));
+        assert_eq!(cursor(&app), words.find("word30").unwrap());
+        click(&mut app, (x + 2, y));
+        assert_eq!(cursor(&app), 2);
+    }
+    let mut board = app_graphite(fixture(false));
+    board.cursor_col = 1;
+    board.cursor_row = Some(0);
+    ask_field(&mut board, &words, false);
+    let lines = render(&board, 120, 30);
+    assert_eq!(lines.iter().filter(|l| l.contains("word")).count(), 1, "one row on a card");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// A click in a wrapped shell line lands on the cell clicked wherever the
+/// cursor stands (T-2020): after Home it is on the `!`, two cells left of
+/// the words, and every click landed two late. On the pane's box, under a
+/// note and over the rail's footer, a blank before the `!` or none.
+#[test]
+fn a_click_after_home_lands_in_a_wrapped_shell_line() {
+    let words = (1..=30).map(|n| format!("word{n:02}")).collect::<Vec<_>>().join(" ");
+    let (live, path) = app_live("tlive-bang", false);
+    let mut pages = vec![(live, 120, 30)];
+    pages.extend([(120, 30), (80, 24), (60, 20)].map(|(w, h)| (ticket_prompting(2, ""), w, h)));
+    for (mut app, w, h) in pages {
+        for lead in ["!", " !", "  !"] {
+            let line = format!("{lead}{words}");
+            for home in [false, true] {
+                // The window keeps the cursor's row: a word it shows after
+                // Home, on a row under the first.
+                for word in ["word01", "word12", "word18"] {
+                    ask_field(&mut app, &line, false);
+                    if home {
+                        app.handle_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
+                    }
+                    let lines = render(&app, w, h);
+                    click(&mut app, spot_of(&lines, word));
+                    app.handle_key(KeyCode::Char('X'), KeyModifiers::NONE).unwrap();
+                    let Mode::Input { buffer, .. } = &app.mode else { panic!("the field") };
+                    let want = line.replace(word, &format!("X{word}"));
+                    assert_eq!(buffer.as_str(), want, "{w}x{h} {lead:?} home={home}");
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
+/// The page's minimum height keeps a long ask on screen, in fewer rows.
+#[test]
+fn a_long_ask_stays_on_a_short_page() {
+    let words = "a prompt of many words ".repeat(40) + "theend";
+    for (w, h) in [(120, 20), (107, 20), (100, 20), (60, 20)] {
+        let mut app = ticket_prompting(3, "");
+        ask_field(&mut app, &words, false);
+        let text = render(&app, w, h).join("\n");
+        assert!(text.contains("theend"), "{w}x{h}:\n{text}");
+    }
+}
+
 /// An idle Claude Code pane over the conversation, its last reply drawn
 /// in the pane as well (`fresh` adds a sentence the transcript has not
 /// caught up with), then the turn's spinner line and the composer.
@@ -18346,7 +18441,7 @@ fn transcript_jump_to_bottom_clicks_while_an_ask_draft_is_open() {
     assert_eq!(draft_y, spot_of(&bottom, "hold this draft").1, "the draft keeps its row");
     let (draft_x, _) = spot_of(&top, "hold this draft");
     assert!(
-        matches!(app.hits.borrow().at(draft_x, draft_y), Hit::Spot(s) if matches!(s.target, Target::Field { .. }))
+        matches!(app.hits.borrow().at(draft_x, draft_y), Hit::Spot(s) if matches!(s.target, Target::Ask { .. }))
     );
     app.handle_key(KeyCode::Home, KeyModifiers::NONE).unwrap();
     app.handle_key(KeyCode::End, KeyModifiers::NONE).unwrap();

@@ -65,6 +65,9 @@ pub(crate) enum Target {
     /// The row of the one-line field being typed in, and the cell its
     /// cursor stands on: a click moves the cursor by the cells between.
     Field { cursor_x: u16 },
+    /// The rows of the ticket page's ask field: its words' `cell`, a row
+    /// and a cell along it, is drawn at `at`.
+    Ask { at: (u16, u16), cell: (usize, usize) },
     /// The composer's title: cell `x0` shows the title from `skip` cells in.
     Title { x0: u16, skip: u16 },
     /// A note body: cell `(x0, y0)` is displayed row `top`'s first cell.
@@ -90,6 +93,7 @@ impl Target {
             self,
             Target::Lane(_)
                 | Target::Field { .. }
+                | Target::Ask { .. }
                 | Target::Title { .. }
                 | Target::Body { .. }
                 | Target::Shin

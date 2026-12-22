@@ -880,8 +880,8 @@ fn row_lines(
     (out, caret)
 }
 
-/// A text field's rows under the bar: `label ❯ words`, its later rows under
-/// its words, at most five rows, the caret's kept in. Returns the lines and
+/// A text field's rows under the bar: `label ❯ words`, wrapped (T-2020), its
+/// later rows under its words, at most five rows, the caret's kept in. Returns the lines and
 /// the caret (line, cell from the bar).
 fn field_lines(
     app: &App,
@@ -894,8 +894,9 @@ fn field_lines(
     let mark = cursor_mark(theme);
     let lead = format!("  {label} {mark}");
     let pad = " ".repeat(lead.width());
-    let (rows, cx, cy) =
-        crate::text::edit_rows(buf, width.saturating_sub(lead.width() + 1).max(1), 5);
+    let room = width.saturating_sub(lead.width() + 1).max(1);
+    app.answers.wrap.set(crate::text::Wrap { width: room, bang: false });
+    let (rows, cx, cy) = crate::text::edit_rows(buf, room, room, 5);
     let head = || {
         vec![
             Span::raw("  "),

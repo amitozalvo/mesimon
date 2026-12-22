@@ -275,33 +275,54 @@ pub(super) fn render_prompt(
     buffer: &EditBuffer,
     placeholder: &str,
 ) -> (Line<'static>, u16) {
-    let (mut rows, x_off, _) = render_prompt_rows(ctx, buffer, placeholder, 1);
+    let one = AskRoom { rows: 1, ..AskRoom::UNWRAPPED };
+    let (mut rows, x_off, _) = render_prompt_rows(ctx, buffer, placeholder, one);
     (rows.remove(0), x_off)
 }
 
-/// The most rows the ask field's lines take (T-1191); past them the rows
-/// are a window that keeps the cursor's line.
+/// The most rows the ask field's words take (T-1191); past them the rows
+/// are a window that keeps the cursor's.
 pub(super) const ASK_LINES: usize = 6;
 
-/// `render_prompt`, a row per line of the buffer (T-1191): at most `max`,
-/// the caret on the first, the lines under it at the words' column. Returns
-/// the rows, the cursor's x offset and its row among them.
+/// The cells an ask field's words wrap at and the most rows they take.
+#[derive(Clone, Copy)]
+pub(super) struct AskRoom {
+    pub wrap: usize,
+    pub rows: usize,
+}
+
+impl AskRoom {
+    /// The board's fields: a long line scrolls sideways (T-1212).
+    pub(super) const UNWRAPPED: AskRoom = AskRoom { wrap: usize::MAX, rows: ASK_LINES };
+}
+
+/// The column a prompt row's words start in: past the bar-width indent, the
+/// pad, the caret and its space. The caret is what an empty field has to
+/// show; without it the state is an empty row.
+pub(super) const PROMPT_LEAD: u16 = crate::tags::BAR as u16 + 3;
+
+/// The cells a prompt row `width` wide has for its words, one kept for the
+/// cursor.
+pub(super) fn prompt_budget(width: u16) -> usize {
+    usize::from(width.saturating_sub(PROMPT_LEAD + 2))
+}
+
+/// `render_prompt`, the words laid in `room` (T-1191, T-2020): the caret
+/// on the first row, the rows under it at the words' column. Returns the
+/// rows, the cursor's x offset and its row among them.
 pub(super) fn render_prompt_rows(
     ctx: &CardCtx,
     buffer: &EditBuffer,
     placeholder: &str,
-    max: usize,
+    room: AskRoom,
 ) -> (Vec<Line<'static>>, u16, u16) {
     let theme = ctx.theme;
-    // Bar-width indent, pad, caret, space. The caret is what an empty field has to
-    // show; without it the state is an empty row.
-    let lead = crate::tags::BAR as u16 + 3;
-    let budget = (ctx.width as usize).saturating_sub(lead as usize + 2);
+    let budget = prompt_budget(ctx.width);
     // A shell line (T-1211): its `!` is the caret, red, the words after it.
     let bang = buffer.past_bang();
     let view = bang.as_ref().map_or(buffer, |(rest, _)| rest);
     let placeholder = if bang.is_some() { SHELL_PLACEHOLDER } else { placeholder };
-    let (shown, cx, cy) = edit_rows(view, budget, max);
+    let (shown, cx, cy) = edit_rows(view, budget, room.wrap, room.rows);
     let words = Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD);
     let rows = shown
         .into_iter()
@@ -328,7 +349,8 @@ pub(super) fn render_prompt_rows(
         })
         .collect();
     // A cursor before the `!` stands on it.
-    let x = if bang.is_some_and(|(_, at_bang)| at_bang) { lead - 2 } else { lead + cx };
+    let x =
+        if bang.is_some_and(|(_, at_bang)| at_bang) { PROMPT_LEAD - 2 } else { PROMPT_LEAD + cx };
     (rows, x, cy as u16)
 }
 
@@ -418,9 +440,10 @@ pub(super) fn render_ask_field(
     accept_plan: bool,
     plan: bool,
     tier: Option<&str>,
+    room: AskRoom,
 ) -> (Vec<Line<'static>>, u16, u16) {
     let placeholder = ask_placeholder(app, target, accept_plan, queued, tier);
-    let (mut rows, x_off, y_off) = render_prompt_rows(ctx, buffer, placeholder, ASK_LINES);
+    let (mut rows, x_off, y_off) = render_prompt_rows(ctx, buffer, placeholder, room);
     // The delivery row, where the ask can wait (2026-09-04): after the
     // field, so the cursor row is unchanged. Plan mode (T-434) shows on the
     // same row, so a seat that cannot wait — a worktree ticket's empty seat
