@@ -286,14 +286,10 @@ impl Daemon {
         // A wake accepted during removal gets the existing branch rebuilt before
         // adapter preparation or pane spawn. On refusal, replay against the tree
         // still standing instead of provisioning over it.
-        if self.pending_spawns.iter().any(|s| s.ticket == ticket)
-            || self.pending_resumes.iter().any(|r| r.ticket == ticket)
-        {
-            if outcome.evicted {
-                self.queue_provision(ticket);
-            } else {
-                self.replay_worktree_waiters(ticket);
-            }
+        if outcome.evicted {
+            self.after_tree_gone(ticket);
+        } else {
+            self.replay_worktree_waiters(ticket);
         }
         self.queue_worktree_flags();
         self.broadcast();

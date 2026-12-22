@@ -8267,6 +8267,7 @@ fn note_meta(n: u128, name: &str, by: &str) -> mesimon_core::board::NoteMeta {
         created_by: by.into(),
         edited_at: "@100".into(),
         edited_by: by.into(),
+        helper: None,
         artifact: None,
     }
 }
@@ -10237,6 +10238,28 @@ fn ask_field_on(app: &mut App, on: ulid::Ulid, text: &str, queued: bool, immedia
         },
         buffer,
     };
+}
+
+/// T-2033: a helper's note keeps its own name on the rail, first or not:
+/// the description is the ticket's own first note.
+#[test]
+fn a_helpers_note_is_never_called_the_description() {
+    let mut b = fixture(false);
+    let mut theirs = note_meta(300, "Review findings", "agent:0000");
+    theirs.helper = Some("Review".into());
+    let rail = |b: Board| {
+        let mut app = app_graphite(b);
+        app.screen = Screen::Ticket { ticket: ulid_n(3), rail_idx: 0 };
+        rail_cols(&render(&app, 120, 30)).join("\n")
+    };
+    let t = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)).unwrap();
+    t.notes = vec![theirs];
+    let alone = rail(b.clone());
+    assert!(alone.contains("Review findings") && !alone.contains("description"), "{alone}");
+    let t = b.tickets.iter_mut().find(|t| t.id == ulid_n(3)).unwrap();
+    t.notes.push(note_meta(301, "The brief", "local"));
+    let both = rail(b);
+    assert!(both.contains("Review findings") && both.contains("description"), "{both}");
 }
 
 /// T-1410: the notes the board keeps for artifacts wear what they open on

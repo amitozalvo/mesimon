@@ -41,15 +41,16 @@ fn main() -> Result<()> {
             if arg_value(&args, "--provider").as_deref()
                 == Some(mesimon_daemon::agents::agy::BRIEF_PROVIDER)
             {
-                println!("{}", mesimon_daemon::agents::agy::brief_answer());
-            } else if std::env::var("MESIMON_AGENT_BRIEF").as_deref() == Ok("1")
-                && !mesimon_daemon::agents::codex::session_is_crowned_from_env()
-            {
+                println!(
+                    "{}",
+                    mesimon_daemon::agents::agy::brief_answer(args.iter().any(|a| a == "--helper"))
+                );
+            } else if let Some(brief) = mesimon_daemon::agents::codex::brief_from_env() {
                 println!(
                     "{}",
                     serde_json::json!({"hookSpecificOutput": {
                         "hookEventName": "SessionStart",
-                        "additionalContext": mesimon_core::brief::TEXT,
+                        "additionalContext": brief,
                     }})
                 );
             }

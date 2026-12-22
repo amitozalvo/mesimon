@@ -25,7 +25,9 @@ export const isCrownRow = (r) => !!r && (r.crown === true || isCrownId(r.id));
 // an older host, the shelf or a forged reply opens nothing else.
 const PAGE_URL = /^https:\/\/claude\.ai\/(?:code\/)?artifact\/[A-Za-z0-9-]{1,64}$/;
 export const pageOf = (row) => (row && typeof row.opens === "string" && PAGE_URL.test(row.opens) ? row.opens : undefined);
-export const firstRegularRow = (rows) => (Array.isArray(rows) ? rows.find((r) => !isCrownRow(r)) : undefined);
+// The ticket's description: never a CROWN.md row, nor a helper's note.
+export const firstRegularRow = (rows) =>
+  Array.isArray(rows) ? rows.find((r) => !isCrownRow(r) && !r.helper) : undefined;
 
 // The notes of one board's tickets, as this browser last read them.
 export class NoteBook {

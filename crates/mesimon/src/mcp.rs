@@ -36,7 +36,7 @@ use mesimon_core::board::AgentTools;
 use mesimon_core::command::{
     AskRoad, AskWake, Command, Envelope, PeerAnswer, Response, StartPrompt,
 };
-use mesimon_core::mcp::{self, ToolCall};
+use mesimon_core::mcp::{self, ToolCall, ToolSet};
 use mesimon_core::Principal;
 use serde_json::{json, Value};
 
@@ -57,11 +57,12 @@ pub fn run(args: &[String]) -> ! {
     // The column's tier at spawn (T-117): what this process LISTS. Absent —
     // an argv persisted before the flag existed — lists everything; the
     // daemon decides at every call, so listing more never grants more.
-    let tier = val(args, "--tools").and_then(AgentTools::parse).unwrap_or(AgentTools::Full);
+    let tools =
+        val(args, "--tools").and_then(ToolSet::parse).unwrap_or(ToolSet::Tier(AgentTools::Full));
     // The mod's registration (T-577): what `$.tool.register` takes, no
     // daemon asked.
     if args.iter().any(|a| a == "--list") {
-        let list = serde_json::to_string(&mcp::registered_for(tier)).unwrap_or_default();
+        let list = serde_json::to_string(&mcp::registered_for(tools)).unwrap_or_default();
         println!("{list}");
         std::process::exit(0);
     }
@@ -95,7 +96,7 @@ pub fn run(args: &[String]) -> ! {
         if line.trim().is_empty() {
             continue;
         }
-        let Some(reply) = handle_line(&line, &sock, session, tier) else { continue };
+        let Some(reply) = handle_line(&line, &sock, session, tools) else { continue };
         let Ok(s) = serde_json::to_string(&reply) else { continue };
         // stdout is the protocol. Nothing else may ever be written here —
         // diagnostics go to stderr, which Claude Code logs.
@@ -112,7 +113,7 @@ fn handle_line(
     line: &str,
     sock: &std::path::Path,
     session: uuid::Uuid,
-    tier: AgentTools,
+    tools: ToolSet,
 ) -> Option<Value> {
     let msg: Value = serde_json::from_str(line).ok()?;
     let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
@@ -127,7 +128,7 @@ fn handle_line(
             Some(ok(id, mcp::initialize_result(client_protocol)))
         }
         "ping" => Some(ok(id, json!({}))),
-        "tools/list" => Some(ok(id, json!({ "tools": mcp::tools_for(tier) }))),
+        "tools/list" => Some(ok(id, json!({ "tools": mcp::tools_for(tools) }))),
         "tools/call" => Some(call_tool(id, &params, sock, session)),
         // Everything else, including the three that would otherwise become
         // injection surfaces: `skills/list` (registers SKILL.md bodies into
@@ -790,7 +791,7 @@ mod tests {
             &v.to_string(),
             &PathBuf::from("/nonexistent.sock"),
             uuid::Uuid::nil(),
-            AgentTools::Full,
+            ToolSet::Tier(AgentTools::Full),
         )
     }
 
@@ -811,6 +812,25 @@ mod tests {
             r["result"]["tools"].as_array().unwrap().len(),
             mesimon_core::mcp::tools().len()
         );
+    }
+
+    /// `--tools helper` lists a helper's own set (T-2033).
+    #[test]
+    fn tools_list_for_a_helper_is_its_allowlist() {
+        let ask = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string();
+        let set = ToolSet::parse("helper").unwrap();
+        let r = handle_line(&ask, &PathBuf::from("/x"), uuid::Uuid::nil(), set).unwrap();
+        let names: Vec<_> = r["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        let mut want = mcp::HELPER_TOOLS.to_vec();
+        want.sort_unstable();
+        let mut listed = names.clone();
+        listed.sort_unstable();
+        assert_eq!(listed, want);
     }
 
     /// T-1105: `help` is answered from text compiled in, with no daemon to
@@ -889,6 +909,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            helper: None,
             artifact: None,
         };
         let r = render(Response::Note { text: "# Why\n\nbecause".into(), meta });
@@ -1301,8 +1322,8 @@ mod tests {
 
     #[test]
     fn garbage_on_stdin_does_not_produce_a_reply() {
-        assert!(handle_line("not json", &PathBuf::from("/x"), uuid::Uuid::nil(), AgentTools::Full)
-            .is_none());
+        let full = ToolSet::Tier(AgentTools::Full);
+        assert!(handle_line("not json", &PathBuf::from("/x"), uuid::Uuid::nil(), full).is_none());
     }
 }
 

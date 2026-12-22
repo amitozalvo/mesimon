@@ -68774,3 +68774,64 @@ new mark put back the primary's mark a sibling had taken down.
 Tests: `server/helper_tests.rs` (one ticket, a primary and helpers), the seat,
 helper, tier, board, store and `seat_plane` unit tests. Full workspace suite is
 owed after merge.
+
+## What a helper may do, and how one starts (T-2033, 2026-12-22)
+
+Slice 2 of T-426. `Command::StartHelper { ticket, helper, tier, text }` starts,
+wakes or tells a helper. It is a person's command: no key and no agent tool
+sends it yet.
+
+- `mcp::ToolSet` is what a session lists and is served: a column's rung, or
+  `Helper`: `get_ticket`, `read_note`, `list_board`, `write_note`, `edit_note`,
+  `raise_hand`, `lower_hand`. The word `helper` rides `--tools`,
+  `MESIMON_MOD_TOOLS` and agy's config, and the daemon refuses the rest at every
+  call. A `read` column keeps the whole set, `off` takes it and starts no
+  helper. No file or shell tool is taken away on any provider. A shim older than
+  this build reads the word as `full` and lists tools the daemon then refuses.
+- `session_is_crown` asks for the primary on the crowned ticket. A helper beside
+  the crown passes none of its gates.
+- `under_crown` in `get_ticket` is the caller's own `started_by`, with words of
+  its own for a helper (`HELPER_UNDER_CROWN`): it is told nothing of branches.
+- `NoteMeta.helper` is the name of the helper that made a note. Who owns it is
+  `created_by`, which already named the session and no edit moves, so there is
+  no second creator field. A helper changes the notes it made; a primary every
+  note but a helper's; a person and the crown any, and both stamps stay.
+- The description is the first note that is not a helper's
+  (`Ticket::description`), and `own_notes()` is the one predicate behind the
+  Summary, its open boxes and its pull requests, here and in the TUI. The phone
+  reads `NoteRow.helper`.
+- A helper's transcript is marked in the cost ledger (`Cursor.helper`), kept
+  with the file: its tokens are the ticket's, and a pull request it opens or
+  acts on binds nowhere, in the pass, the unread tail or the backfill.
+- The first prompt is the helper's text, a blank line, the starter's words. A
+  start on a `(name, tier)` already there tells that helper instead, and needs
+  no definition. With no tier it is the one the helper is on here, else the
+  board's default. Startup tells it `brief::FOR_HELPER`.
+- On a ticket whose worktree was freed (`BindingStatus::Evicted`, whether or not
+  the branch merged) a helper runs on the main checkout and the tree stays gone.
+  There it is one more agent on that checkout: a person's start or words wait in
+  the queue behind the agent at work, a crown's start is refused with who holds
+  it. When the primary waits for the tree too, the tree is cut for both.
+  Resuming a conversation from another folder was measured on Claude Code
+  2.1.355: `--resume` finds it by id.
+- A person's answer to a parked helper's hand wakes it, once its checkout is
+  free, and stays queued until it takes words. One that cannot be woken shows
+  the answer as undeliverable. A parked primary still waits for the person.
+- A phone request that names a helper's session is refused in the helper's name,
+  a mailed prompt included, before anything reads or queues. Alerts read the
+  primary alone. A helper's hand is in the Inbox and answered there, with no
+  primary on the ticket too.
+
+**Refuted.** *A creator field of its own on the note:* `created_by` held it, and
+two would have to agree. *Reading ownership off `helper`, the name:* two helpers
+can share a name on two tiers. *Dropping helper transcripts from the ledger:*
+the ticket's cost would miss them.
+
+**Limits.** A ticket saved by an older build loses `helper` on its notes, and a
+paired computer is not sent it: such a note reads as an agent's. A bare wake of a
+helper on the main checkout goes at once, as any wake there does.
+
+Tests: `server/helper_tests/{authority,starts}.rs`, the phone's in
+`mesophon/t1527_remote_awake_tests/helpers.rs`, `tools/helper_e2e.rs` (Claude on
+both roads, Codex, agy), and rig case HL1. README and PROMISES come with Slice 5.
+Full workspace suite is owed after merge.

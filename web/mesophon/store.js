@@ -3774,16 +3774,16 @@ export class Store {
     const rows = entry?.rows || [];
     const panes = [{ kind: "transcript", name: "Transcript", key: "transcript" }];
     // `title` is the note's bare name; any `♛` CROWN.md rows on a crowned
-    // ticket lead read-only, and the first regular note is the description.
-    let seenRegular = false;
+    // ticket lead read-only, and the first note that is no helper's is the
+    // description.
+    const description = firstRegularRow(rows);
     rows.forEach((row) => {
       if (isCrownRow(row)) {
         const title = row.name || "CROWN.md";
         panes.push({ kind: "note", crown: true, name: title, title, key: row.id, row });
         return;
       }
-      const first = !seenRegular;
-      seenRegular = true;
+      const first = row === description;
       const title = first ? "Description" : row.name || "Untitled";
       panes.push({ kind: "note", name: first ? title : `Note · ${title}`, title, key: row.id, row });
     });

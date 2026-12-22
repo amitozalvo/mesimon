@@ -8,7 +8,7 @@ import { Markdown } from "./markdown.js";
 // A person's note reads a newline as a break, an agent's as a space, as the
 // desk's `Newline::of_note` reads them (T-626).
 const byPerson = (row) => !!row && row.by !== "agent";
-import { NOTE_MAX_BYTES, ago, isCrownRow, pageOf } from "./notes.js";
+import { NOTE_MAX_BYTES, ago, firstRegularRow, isCrownRow, pageOf } from "./notes.js";
 import { extract } from "./summary.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -150,7 +150,7 @@ export function NotesList({ store, ticket, panes }) {
     .filter(({ pane }) => pane.kind !== "transcript");
   const boxes = [];
   for (const { pane, pending, body } of rows) {
-    if (pane.kind !== "note" || pane.crown || isCrownRow(pane.row)) continue;
+    if (pane.kind !== "note" || pane.crown || isCrownRow(pane.row) || pane.row.helper) continue;
     for (const box of extract(body || "")) boxes.push({ ...box, note: pane.row.id, busy: !!pending });
   }
   const done = boxes.filter((b) => b.done).length;
@@ -307,7 +307,7 @@ export function NoteSheet({ store }) {
   });
   if (!draft) return html`<dialog id="note-sheet" class="compose" ref=${ref}></dialog>`;
   const bytes = new TextEncoder().encode(draft.text).length;
-  const hasRegular = (store.noteBook().entry(draft.ticket)?.rows || []).some((r) => !isCrownRow(r));
+  const hasRegular = !!firstRegularRow(store.noteBook().entry(draft.ticket)?.rows);
   const heading = draft.description ? "Description" : draft.note ? "Edit note" : hasRegular ? "New note" : "Description";
   const away = !store.live;
   return html`<dialog id="note-sheet" class="compose note-sheet" data-acts-on=${JSON.stringify(["note", draft.ticket, draft.note, draft.rev, draft.replaces])} ref=${ref} aria-labelledby="note-heading"

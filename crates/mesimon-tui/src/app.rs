@@ -19559,7 +19559,11 @@ impl App {
                 let (rev, first) = self
                     .board
                     .ticket(ticket)
-                    .and_then(|t| t.note(id).map(|n| (n.rev, created && t.notes[0].id == id)))
+                    .and_then(|t| {
+                        t.note(id).map(|n| {
+                            (n.rev, created && t.description().is_some_and(|d| d.id == id))
+                        })
+                    })
                     .unwrap_or((0, false));
                 self.remember_note(id, rev, Some(crate::peek::sanitize(&body)));
                 self.status = if first { "saved as the description" } else { "saved" }.into();
@@ -23605,6 +23609,7 @@ pub(crate) mod test_support {
                             edited_at: "1970-01-01T00:00:00Z".into(),
                             created_by: "local".into(),
                             edited_by: "local".into(),
+                            helper: None,
                             artifact: None,
                         });
                         self.notes.insert(id, text);
@@ -23861,6 +23866,7 @@ pub(crate) mod test_support {
                                 created_by: "local".into(),
                                 edited_at: "@1000".into(),
                                 edited_by: "local".into(),
+                                helper: None,
                                 artifact: None,
                             });
                             id
@@ -27423,6 +27429,7 @@ mod tests {
             created_by: by.into(),
             edited_at: "@1000".into(),
             edited_by: by.into(),
+            helper: None,
             artifact: None,
         }
     }

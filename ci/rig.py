@@ -2458,9 +2458,12 @@ class Rig:
         # Restore a near-threshold ticket before either agent starts.
         seeded = [t for t in tests if t.get("seed_rounds")]
         upgrade = any(t.get("legacy_crown") for t in tests)
-        if seeded or upgrade:
+        helped = [t for t in tests if t.get("helper")]
+        if seeded or upgrade or helped:
             self.stop_daemon()
             try:
+                if helped:
+                    self.define_helpers(helped)
                 if upgrade:
                     path = os.path.join(self.paths.board_dir, "board", "columns.toml")
                     with open(path) as f:
@@ -2484,6 +2487,24 @@ class Rig:
         self.crown = crown
         self.crown_key = self.ticket(self.board(), crown)["short_key"]
         say(f"  filed and crowned {self.crown_key}: the rig's crown, on the checkout")
+
+    def define_helpers(self, tests):
+        """Each case's helper, named by its id, in the board's columns file
+        (T-2033): a person defines one in the terminal, and no wire command
+        does. The daemon is down."""
+        path = os.path.join(self.paths.board_dir, "board", "columns.toml")
+        with open(path) as f:
+            columns = re.sub(r"(?m)^\[\[helpers\]\]\n(?:[^\[\n].*\n|\n)*", "", f.read())
+        columns = re.sub(r"(?m)^schema_version = \d+$", "schema_version = 13", columns, count=1)
+        for t in tests:
+            columns += (f"\n[[helpers]]\nid = {json.dumps(ulid())}\nname = {json.dumps(t['id'])}\n"
+                        f"text = {json.dumps(t['helper'])}\n")
+        with open(path, "w") as f:
+            f.write(columns)
+
+    def helper_of(self, test):
+        return next((s for s in self.board()["sessions"]
+                     if s["ticket"] == test["ticket"] and s.get("role") == test["id"]), None)
 
     def file_one(self, test, title):
         tid = self.wire.create_ticket(test.get("column", "TODO"), title)
@@ -3522,6 +3543,25 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
 
             if not self.wait_for("the person's agent to finish", turns_ended, STEP_TIMEOUT, self.watch):
                 record["failures"].append("the person's agent never finished the expected turns")
+                return False
+            return True
+        if what == "helper_start":
+            # The person starts the case's helper on the crown's tier, with
+            # the step's words (T-2033); the step ends at its first turn's end.
+            self.wire.set_workspace(test["ticket"], test["workspace"])
+            mark = len(self.feed_lines)
+            r = self.wire.request({"cmd": "start_helper", "ticket": test["ticket"], "helper": test["id"],
+                                   "tier": self.crown_tier["id"], "text": step.get("text", "")})
+            self.log(f"the person started a helper on {test['key']}: {r.get('resp')}")
+
+            def turn_ended():
+                rec = self.helper_of(test)
+                return bool(rec) and rec["state"].get("state") == "idle" and any(
+                    l.get("kind") == "hook" and l.get("event") == "Stop"
+                    for l in self.worker_lines(rec["id"], mark))
+
+            if not self.wait_for("the helper to finish", turn_ended, STEP_TIMEOUT, self.watch):
+                record["failures"].append("the helper never finished its turn")
                 return False
             return True
         if what == "press_enter":
@@ -5283,6 +5323,18 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 check(c, *record.get("proposal_question", (False, "no question")))
             elif name == "crown_recovery":
                 check(c, *crown_recovery_evidence(record, crown_rows, self.crown_key))
+            elif name == "helper_note":
+                # What a helper found is a note of its own on the ticket, the
+                # description untouched, and no board tool refused it.
+                helper, t = self.helper_of(test), self.ticket(board, tid)
+                notes = t.get("notes", [])
+                own = [n for n in notes if n.get("helper") == test["id"]]
+                bodies = [self.wire.read_note(tid, n["id"]) for n in own]
+                brief = self.wire.read_note(tid, notes[0]["id"]).strip() if notes else ""
+                used = [c2 for c2 in transcript_calls(transcript(helper)) if "mesimon" in (c2.name or "")] if helper else []
+                refused = [c2.tool for c2 in used if c2.result and c2.result["is_error"]]
+                check(c, any(arg in b for b in bodies) and brief == test["brief"].strip() and not refused,
+                      f"calls {[c2.tool for c2 in used]}, refused {refused}, notes {bodies}")
             elif name == "old_crown_hand":
                 check(c, *old_crown_hand_evidence(record.get("old_hand", {}), crown_rows,
                                                    self.ticket(board, self.crown)))

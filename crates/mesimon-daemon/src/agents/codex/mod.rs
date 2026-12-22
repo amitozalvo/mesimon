@@ -692,6 +692,26 @@ pub fn session_is_crowned_from_env() -> bool {
     session_is_crowned_with_ticket(Path::new(&board), Path::new(&state), id, ticket_key.as_deref())
 }
 
+/// `MESIMON_AGENT_BRIEF`: off, the worker's brief, or a helper's (T-2033),
+/// which is told whatever ticket the crown is on.
+fn brief_word(brief: bool, tools: mesimon_core::mcp::ToolSet) -> &'static str {
+    match (brief, tools) {
+        (false, _) => "0",
+        (true, mesimon_core::mcp::ToolSet::Helper) => "helper",
+        (true, _) => "1",
+    }
+}
+
+/// The brief a Codex `SessionStart` hook prints, read off the runtime's
+/// environment; `None` prints nothing.
+pub fn brief_from_env() -> Option<&'static str> {
+    match std::env::var("MESIMON_AGENT_BRIEF").as_deref() {
+        Ok("helper") => Some(mesimon_core::brief::text(true)),
+        Ok("1") if !session_is_crowned_from_env() => Some(mesimon_core::brief::text(false)),
+        _ => None,
+    }
+}
+
 fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<LaunchSpec, String> {
     if context.managed_git_worktree {
         // Codex 0.163.0's remote folder check needs a project config layer to
@@ -725,7 +745,7 @@ fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<Launch
     // `session_is_crowned_from_env()` dynamically on each `SessionStart`,
     // suppressing worker-only `brief::TEXT` while crowned and restoring it on
     // compaction if uncrowned live without relaunch (T-1511).
-    let brief = context.brief && context.tools != mesimon_core::board::AgentTools::Off;
+    let brief = context.brief && !context.tools.is_off();
     if brief {
         let command =
             serde_json::to_string(&format!("{quoted} agent-brief")).map_err(|e| e.to_string())?;
@@ -736,7 +756,7 @@ fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<Launch
             ),
         ]);
     }
-    if context.tools != mesimon_core::board::AgentTools::Off {
+    if !context.tools.is_off() {
         let config =
             crate::hook_settings::mcp_config(context.paths, &mesimon_bin(), id, context.tools);
         config_flags.extend(["-c".into(), mcp_config_flag(&config)]);
@@ -753,7 +773,7 @@ fn prepare(context: &LaunchContext<'_>, resume: Option<String>) -> Result<Launch
         resume,
         config_flags,
         env: vec![
-            ("MESIMON_AGENT_BRIEF".into(), if brief { "1" } else { "0" }.into()),
+            ("MESIMON_AGENT_BRIEF".into(), brief_word(brief, context.tools).into()),
             ("MESIMON_SESSION".into(), id.to_string()),
             ("MESIMON_GATE_BOARD".into(), context.paths.board_dir.display().to_string()),
             ("MESIMON_GATE_STATE".into(), context.paths.state_dir.display().to_string()),
@@ -2281,7 +2301,7 @@ mod tests {
                 cwd: &repo,
                 managed_git_worktree: false,
                 session,
-                tools: AgentTools::Full,
+                tools: AgentTools::Full.into(),
                 brief,
                 crowned,
                 column: ColumnSettings::default(),
@@ -2328,6 +2348,33 @@ mod tests {
             assert!(!off.config_flags.iter().any(|f| f.starts_with("hooks.SessionStart=")));
             assert!(off.env.contains(&("MESIMON_AGENT_BRIEF".into(), "0".into())));
         }
+
+        // A helper's (T-2033): its own brief word and tool set.
+        let ctx = LaunchContext {
+            paths: &paths,
+            cwd: &repo,
+            managed_git_worktree: false,
+            session,
+            tools: mesimon_core::mcp::ToolSet::Helper,
+            brief: true,
+            crowned: false,
+            column: ColumnSettings::default(),
+            plan: false,
+            tier: Tier::builtin(AgentProvider::Codex),
+            mod_dir: None,
+            road: mesimon_core::road::Road::Hooks,
+            hook_set: HookSet::Full,
+        };
+        let spec = Codex.start(&ctx, &session.to_string()).unwrap();
+        let cfg: RuntimeConfig =
+            serde_json::from_str(&std::fs::read_to_string(&spec.argv[3]).unwrap()).unwrap();
+        assert!(cfg.env.contains(&("MESIMON_AGENT_BRIEF".into(), "helper".into())));
+        let server =
+            cfg.config_flags.iter().find(|f| f.starts_with("mcp_servers.mesimon=")).unwrap();
+        assert!(
+            server.contains(r#""--tools", "helper""#) || server.contains(r#""--tools","helper""#),
+            "{server}"
+        );
 
         // Pre-flush spawn on an already-crowned ticket falls back to `ticket.toml`
         // via `MESIMON_TICKET`, then flips false on live uncrowning.

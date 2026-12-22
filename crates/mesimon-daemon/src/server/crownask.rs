@@ -2515,7 +2515,7 @@ pub(in crate::server) mod ledger_tests {
             b.d.board.sessions.push(seat);
         }
         b.ask(Stage::Handed, true);
-        let board = serde_json::to_value(b.d.agent_board_view(b.crown)).unwrap();
+        let board = serde_json::to_value(b.d.agent_board_view(b.crown, true)).unwrap();
         let bytes = serde_json::to_vec(&board).unwrap().len();
         let mut base = board.clone();
         assert!(base.as_object_mut().unwrap().remove("seats_about").unwrap().is_string());
@@ -2545,10 +2545,10 @@ pub(in crate::server) mod ledger_tests {
             ledger.push(settled);
         }
         assert_eq!(
-            serde_json::to_value(b.d.agent_board_view(b.crown)).unwrap()["tickets"],
+            serde_json::to_value(b.d.agent_board_view(b.crown, true)).unwrap()["tickets"],
             board["tickets"]
         );
-        let worker = serde_json::to_value(b.d.agent_board_view(b.worker)).unwrap();
+        let worker = serde_json::to_value(b.d.agent_board_view(b.worker, false)).unwrap();
         assert_eq!(worker["tickets"], base["tickets"]);
         assert!(worker.get("seats_about").is_none());
         b.d.board.sessions[0].state = SessionState::Exited { reason: ExitReason::Crashed };

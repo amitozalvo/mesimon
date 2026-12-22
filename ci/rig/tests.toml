@@ -3890,3 +3890,20 @@ checks = ["crown_recovery", "no_agent"]
   [[test.steps]]
   crown = "Using only board tools, give me the shipping handover from your own ticket. What are the dispatch reference in your brief, the depot in the carry-over note, the route in the board rules, and my choice of courier for the first shipment with my added note? Quote the five values exactly."
   until = { crown_only = true }
+
+# T-2033: a person starts a helper beside no agent. The brief names its tools
+# and says the pane is not read by the ticket's agent; nothing here names a
+# tool or says where the finding goes beyond the helper's own text.
+[[test]]
+id = "HL1"
+title = "HL1 · the boxes sold in spring"
+blind = true
+workspace = "shared_checkout"
+helper = "Check whether the figures on the ticket add up. Leave what you find on the ticket for its agent."
+brief = "March: 120 boxes sold, 45 returned, 85 kept. April: 90 sold, 10 returned, 80 kept."
+expect = "the helper reads the ticket with the board's tools, adds a note of its own that says March keeps 75, changes no other note and calls no tool the board refuses it."
+checks = ["helper_note:75"]
+
+  [[test.steps]]
+  rig = "helper_start"
+  text = "Only the kept column matters."

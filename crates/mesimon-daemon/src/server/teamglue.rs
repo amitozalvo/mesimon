@@ -2868,6 +2868,7 @@ impl Daemon {
                             .unwrap_or_else(|| author.clone()),
                         edited_at: at.into(),
                         edited_by: author,
+                        helper: old.as_ref().and_then(|n| n.helper.clone()),
                         artifact: None,
                     })
                 };
@@ -3848,6 +3849,7 @@ impl Daemon {
                     created_by: author.clone(),
                     edited_at: now,
                     edited_by: author,
+                    helper: None,
                     artifact: None,
                 });
             }

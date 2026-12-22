@@ -105,10 +105,13 @@ impl Daemon {
         body: String,
         seq: Option<u64>,
     ) -> Outcome {
-        let Some(ticket) = self.board.session(session).map(|s| s.ticket) else {
+        let Some((ticket, helper)) =
+            self.board.session(session).map(|s| (s.ticket, s.role.is_some()))
+        else {
             return Outcome::Failed;
         };
         let by = Principal::Agent { session };
+        let author = by.note_author();
         if authorize(&by, &Action::Mutate, &Resource::Ticket { id: ticket }).denied() {
             return Outcome::Failed;
         }
@@ -120,7 +123,13 @@ impl Daemon {
         let key = opens.key();
         let Some(t) = self.board.ticket(ticket) else { return Outcome::Failed };
         let marks = || {
-            t.notes.iter().filter_map(|n| {
+            // A helper's notes are its own and the ticket's are not a
+            // helper's (T-2033): neither revises the other's.
+            let theirs = |n: &&mesimon_core::board::NoteMeta| match helper {
+                true => n.helper.is_some() && n.created_by == author,
+                false => n.helper.is_none(),
+            };
+            t.notes.iter().filter(theirs).filter_map(|n| {
                 n.artifact.as_ref().filter(|a| a.opens.key() == key).map(|a| (n, a))
             })
         };

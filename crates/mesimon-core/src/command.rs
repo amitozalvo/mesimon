@@ -1228,6 +1228,19 @@ pub enum Command {
         column: String,
         before: Option<ulid::Ulid>,
     },
+    /// Start a helper on a ticket beside its primary agent (T-2033): the
+    /// board's definition `helper` by name, on `tier`, its prompt followed by
+    /// `text`. One already there on that tier is told `text` instead, woken
+    /// if it is parked. No `tier` is the one the helper is on here, else the
+    /// board's default.
+    StartHelper {
+        ticket: ulid::Ulid,
+        helper: String,
+        #[serde(default)]
+        tier: Option<String>,
+        #[serde(default)]
+        text: String,
+    },
     SpawnSession {
         ticket: ulid::Ulid,
         kind: SessionKind,
@@ -2153,6 +2166,7 @@ impl Command {
             | SendQueuedAsk { ticket, .. }
             | DropQueuedAsk { ticket, .. }
             | SpawnSession { ticket, .. }
+            | StartHelper { ticket, .. }
             | SaveNoteWithAttachments { ticket, .. }
             | WriteNote { ticket, .. }
             | NoteToAgent { ticket, .. } => m(Mutate, true, Some(*ticket)),

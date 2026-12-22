@@ -2709,6 +2709,7 @@ mod tests {
             created_by: String::new(),
             edited_at: String::new(),
             edited_by: by.into(),
+            helper: None,
             artifact: None,
         };
         for by in ["local", "device:phone", "member:dana"] {

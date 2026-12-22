@@ -53,6 +53,17 @@ impl HelperDef {
     }
 }
 
+impl HelperDef {
+    /// A helper's first prompt (T-2033): its text, then the words of whoever
+    /// started it, a blank line between.
+    pub fn first_prompt(&self, words: &str) -> String {
+        match crate::text::nonblank(words) {
+            Some(words) => format!("{}\n\n{words}", self.text),
+            None => self.text.clone(),
+        }
+    }
+}
+
 /// Two names a person would read as one: the one rule by which a definition is
 /// found and a slot on a ticket is taken.
 pub fn same_name(a: &str, b: &str) -> bool {
@@ -105,6 +116,13 @@ mod tests {
         assert!(!refused(def("2", &"é".repeat(16), "x")), "characters, not bytes");
         assert!(refused(def("2", "Docs", &"x".repeat(HELPER_TEXT_MAX_BYTES + 1))));
         assert!(!refused(def("2", "Docs", &"x".repeat(HELPER_TEXT_MAX_BYTES))));
+    }
+
+    #[test]
+    fn the_first_prompt_is_the_text_then_the_starters_words() {
+        let d = def("1", "Review", "Read the diff.");
+        assert_eq!(d.first_prompt("the auth part\n"), "Read the diff.\n\nthe auth part");
+        assert_eq!(d.first_prompt(" \n"), "Read the diff.");
     }
 
     #[test]

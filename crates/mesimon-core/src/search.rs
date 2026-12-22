@@ -770,6 +770,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            helper: None,
             artifact: None,
         };
         b.tickets[1].notes.push(meta(90));
@@ -861,6 +862,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            helper: None,
             artifact: None,
         });
         let mut bodies = bodies();
@@ -975,6 +977,7 @@ mod tests {
                 created_by: "local".into(),
                 edited_at: "@1".into(),
                 edited_by: "local".into(),
+                helper: None,
                 artifact: None,
             });
             bodies.insert(ulid_n(n + 5000), Body::new(&line.repeat(26)));

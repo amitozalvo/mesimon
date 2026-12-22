@@ -36,6 +36,29 @@ title. Do not start work without them. Work stays on
 this ticket; a ticket filed from here is worked by a
 session of its own, never this one.";
 
+/// What a ticket's helper is told in [`TEXT`]'s place (T-2033): what it is on
+/// the ticket and what the board lets it do there. What to do is its first
+/// prompt's, the helper's own text and the starter's words.
+pub const FOR_HELPER: &str = "\
+This session was started by mesimon as a helper on a
+ticket, beside the ticket's own agent. The first prompt
+is the helper's text and the words of whoever started
+it. get_ticket reads the ticket, list_board the board
+and read_note a note. write_note adds a note of this
+helper's own, and only its own notes are its to edit.
+raise_hand asks whoever started it, and lower_hand takes
+that back. The ticket's column, tags, title and
+description belong to its own agent and the person.";
+
+/// The brief for a session: a helper's, or the ticket's own agent's.
+pub fn text(helper: bool) -> &'static str {
+    if helper {
+        FOR_HELPER
+    } else {
+        TEXT
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,7 +69,7 @@ mod tests {
     /// bytes the user approved would not be the bytes on the argv.
     #[test]
     fn the_text_fits_the_dialog() {
-        for line in TEXT.lines() {
+        for line in TEXT.lines().chain(FOR_HELPER.lines()) {
             let cells = line.chars().count();
             assert!(cells <= WRAP, "`{line}` is {cells} cells; the dialog measures {WRAP}");
         }
@@ -58,6 +81,22 @@ mod tests {
     fn the_readme_shows_the_text() {
         let readme = include_str!("../../../README.md");
         assert!(readme.contains(&format!("```text\n{TEXT}\n```")), "README lost the brief");
+    }
+
+    /// T-2033: a helper's names its tools, and none that the board refuses it.
+    #[test]
+    fn the_helpers_text_names_its_own_tools_and_no_other() {
+        for tool in crate::mcp::tools() {
+            let name = tool["name"].as_str().unwrap();
+            if name == "help" {
+                continue; // a word of "helper"
+            }
+            let its_own = crate::mcp::HELPER_TOOLS.contains(&name);
+            // `edit_note` is said in words.
+            assert_eq!(FOR_HELPER.contains(name), its_own && name != "edit_note", "{name}");
+        }
+        assert!(FOR_HELPER.contains("mesimon") && !FOR_HELPER.ends_with('\n'));
+        assert_eq!((text(true), text(false)), (FOR_HELPER, TEXT));
     }
 
     /// It names the tool and who started the session, or it teaches nothing.

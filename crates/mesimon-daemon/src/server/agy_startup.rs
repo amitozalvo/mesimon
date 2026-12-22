@@ -524,7 +524,8 @@ impl Daemon {
         rec.launched_at = Some(now);
         rec.unsent = Some(mesimon_core::board::Unsent {
             text: prompt.unwrap_or_default(),
-            brief: true,
+            // A helper's prompt is its whole first turn (T-2033).
+            brief: rec.role.is_none(),
             ..Default::default()
         });
         rec.pending_submit = submit;
@@ -760,6 +761,7 @@ impl Daemon {
             Ok((pane, outcome)) => {
                 rec.pane_key = Some(pane);
                 let (ticket, seat) = (rec.ticket, rec.seat_key());
+                let brief = rec.role.is_none();
                 if rec.detail.as_deref() == Some("agy is starting") {
                     rec.detail = None;
                 }
@@ -774,7 +776,7 @@ impl Daemon {
                         Some(prompt) if submit && outcome == Publication::Ready => {
                             let text = prompt.text.clone();
                             rec.pending_submit = true;
-                            let parked = Parked { text, brief: true, title: true };
+                            let parked = Parked { text, brief, title: brief };
                             let words = self.launch_words(ticket, &parked);
                             let mut owed = Owed::pasted(seat, Ack::PROMPT, now_ms());
                             owed.resend_words = Some(words.clone());
@@ -783,8 +785,7 @@ impl Daemon {
                             self.agy_launch_input(id, token, words, None);
                         }
                         Some(prompt) if submit => {
-                            let parked =
-                                Parked { text: prompt.text.clone(), brief: true, title: true };
+                            let parked = Parked { text: prompt.text.clone(), brief, title: brief };
                             let words = self.launch_words(ticket, &parked);
                             self.park(id, ticket, parked, Ack::PROMPT);
                             self.owed

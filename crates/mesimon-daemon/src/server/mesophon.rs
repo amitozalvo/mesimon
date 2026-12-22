@@ -2248,8 +2248,11 @@ impl Daemon {
                     | api::Request::DismissProposal { .. }
             );
 
+        let helper = request_session(&command.request)
+            .and_then(|session| self.control_helper_refusal(&by, session));
         let mut measured: Option<Option<usize>> = None;
         let reply = match command.request {
+            _ if helper.is_some() => helper.expect("the guard read it"),
             api::Request::Foreground { ticket } => {
                 if authorize(&by, &Action::Read, &Resource::Board).denied() {
                     return self.control.answer(peer, command.id, Reply::Revoked);
@@ -4831,11 +4834,11 @@ impl Daemon {
     fn control_awareness(&mut self) {
         let Some(stored) = &self.control.stored else { return };
         let board = stored.board.to_hex();
-        // Each ticket's most urgent agent, the first of its rank as
+        // Each ticket's most urgent primary agent, the first of its rank as
         // `min_by_key` keeps it: one pass over the records, not one per
         // ticket (T-840).
         let mut urgent: HashMap<ulid::Ulid, &SessionRecord> = HashMap::new();
-        for s in self.board.sessions.iter().filter(|s| s.kind.is_agent()) {
+        for s in self.board.sessions.iter().filter(|s| s.kind.is_agent() && s.role.is_none()) {
             let held = urgent.entry(s.ticket).or_insert(s);
             if attention::rank(&s.state) < attention::rank(&held.state) {
                 *held = s;
@@ -6386,7 +6389,9 @@ impl Daemon {
         if let Some(tag) = &install {
             match self.host_restart.offer() {
                 Some(o) if o.brew => {
-                    return reject("Homebrew installed this mesimon ∙ brew upgrade mesimon installs it");
+                    return reject(
+                        "Homebrew installed this mesimon ∙ brew upgrade mesimon installs it",
+                    );
                 }
                 // The offer was weighed against the build that runs, never
                 // the file at its path, which may be newer still: that file
@@ -6395,7 +6400,9 @@ impl Daemon {
                     return reject("a new mesimon is already on your computer ∙ Restart runs it, nothing installed");
                 }
                 Some(o) if o.tag == *tag => {}
-                Some(o) => return reject(&format!("the offer is now {} ∙ nothing installed", o.tag)),
+                Some(o) => {
+                    return reject(&format!("the offer is now {} ∙ nothing installed", o.tag))
+                }
                 None => return reject("the offer changed ∙ nothing installed"),
             }
             let Some(releases) = self.host_restart.releases() else {
@@ -6816,6 +6823,9 @@ impl Daemon {
         let Some(ticket) = self.control_ticket(ticket) else {
             return reject("ticket unavailable");
         };
+        if let Some(refusal) = session.and_then(|s| self.control_helper_refusal(by, s)) {
+            return refusal;
+        }
         let id = match mail_prompt_seat(&self.board, ticket, session) {
             Ok(id) => id,
             Err(message) => return reject(message),
@@ -6874,7 +6884,9 @@ impl Daemon {
     /// a paired browser by the name it paired with, a teammate by theirs.
     pub(super) fn control_author(&self, meta: &mesimon_core::board::NoteMeta) -> String {
         let by = if meta.edited_by.is_empty() { &meta.created_by } else { &meta.edited_by };
-        if by.starts_with("agent:") {
+        if let Some(helper) = meta.helper.as_deref().filter(|_| *by == meta.created_by) {
+            mesimon_core::text::scrub_text(helper)
+        } else if by.starts_with("agent:") {
             mesimon_core::keymap::AGENT_WORD.into()
         } else if let Some(device) = by.strip_prefix("device:") {
             self.control
@@ -6912,6 +6924,7 @@ impl Daemon {
                     rev: meta.rev,
                     opens: None,
                     proposed: self.crown_doc_proposed(id, meta.scope),
+                    helper: false,
                 });
             }
         }
@@ -6956,6 +6969,7 @@ impl Daemon {
                         rev: meta.rev,
                         opens: None,
                         proposed: self.crown_doc_proposed(id, scope),
+                        helper: false,
                     },
                     text: text.to_owned(),
                 },
@@ -8108,6 +8122,24 @@ impl Daemon {
             n: r.n,
         });
         (doing, doing_row, said.as_deref().and_then(api::reply_line), live)
+    }
+    /// A phone reads and speaks to a ticket's primary agent alone (T-2033): a
+    /// request naming a helper's session is refused in the helper's name, and
+    /// never answered with the primary in its place. A helper's raised hand is
+    /// the Inbox's, answered there as any other.
+    fn control_helper_refusal(&self, by: &Principal, session: &str) -> Option<Reply> {
+        let id = uuid::Uuid::parse_str(session).ok()?;
+        let role = self.board.session(id)?.role.as_deref()?;
+        if authorize(by, &Action::Read, &Resource::Session { id }).denied() {
+            return Some(Reply::Revoked);
+        }
+        Some(Reply::Rejected {
+            message: format!(
+                "{} is a helper on this ticket: it is read and prompted at your terminal, and \
+                 its raised hands are in the Inbox",
+                mesimon_core::text::scrub_text(role)
+            ),
+        })
     }
     fn control_target(&self, ticket: &str, session: &str) -> Option<uuid::Uuid> {
         let ticket = ulid::Ulid::from_string(ticket).ok()?;
@@ -10738,6 +10770,23 @@ fn seat_refusal(board: &Board, ticket: ulid::Ulid) -> Option<&'static str> {
         None
     } else {
         Some("this ticket already has an agent")
+    }
+}
+
+/// The session a request reads or acts on, where it names one.
+fn request_session(request: &api::Request) -> Option<&str> {
+    match request {
+        api::Request::Dialog { session, .. }
+        | api::Request::Permission { session, .. }
+        | api::Request::Preview { session, .. }
+        | api::Request::Transcript { session, .. }
+        | api::Request::Prompt { session, .. }
+        | api::Request::SendNow { session, .. }
+        | api::Request::TakeBack { session, .. }
+        | api::Request::Park { session, .. }
+        | api::Request::Keys { session, .. }
+        | api::Request::Resume { session, .. } => Some(session),
+        _ => None,
     }
 }
 
@@ -15841,6 +15890,7 @@ Enter to select · ↑/↓ to navigate · Esc to cancel"#;
             created_by: "local".into(),
             edited_at: "@2".into(),
             edited_by: "agent:00000000-0000-0000-0000-000000000000".into(),
+            helper: None,
             artifact: None,
         };
         let t = Ticket {
@@ -17586,6 +17636,7 @@ mod board_fit_tests {
                 created_by: "local".into(),
                 edited_at: "@0".into(),
                 edited_by: "local".into(),
+                helper: None,
                 artifact: None,
             });
             if n <= 24 {
@@ -17813,7 +17864,9 @@ mod restart_tests {
         assert!(!d.host_restart.busy());
 
         // A binary that will not start stops nothing, and the phone says so.
-        assert!(matches!(d.control_restart(&phone, None), Reply::Delivery { ref status, .. } if status == "restarting"));
+        assert!(
+            matches!(d.control_restart(&phone, None), Reply::Delivery { ref status, .. } if status == "restarting")
+        );
         assert_eq!(d.control_host_update().stage.as_deref(), Some("restarting"));
         d.host_restart_ready(ready(&rx));
         let view = d.control_host_update();
@@ -17882,7 +17935,10 @@ mod restart_tests {
         // The offer itself, beside the file that runs: installed, then proven.
         d.exe_stamp = crate::exe_stamp_at(&exe);
         assert_eq!(d.control_host_update().release.as_deref(), Some("v0.1.0-beta.40"));
-        assert!(matches!(d.control_restart(&phone, Some("v0.1.0-beta.40".into())), Reply::Delivery { .. }));
+        assert!(matches!(
+            d.control_restart(&phone, Some("v0.1.0-beta.40".into())),
+            Reply::Delivery { .. }
+        ));
         assert_eq!(d.control_host_update().stage.as_deref(), Some("installing"));
         d.host_restart_ready(ready(&rx));
         assert!(d.host_restart.due.is_some(), "installed and proven: the stop is due");
@@ -20349,6 +20405,8 @@ mod t1518_tests {
 #[cfg(test)]
 mod t1527_remote_awake_tests {
     use super::*;
+
+    mod helpers;
 
     fn paired_daemon(
         dir: &std::path::Path,

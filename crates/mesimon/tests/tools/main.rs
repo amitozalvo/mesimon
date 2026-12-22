@@ -17,6 +17,7 @@ mod brief_offer_e2e;
 mod channel_cli;
 mod doctor_e2e;
 mod duplicate_e2e;
+mod helper_e2e;
 mod mcp_e2e;
 mod notes_e2e;
 mod phase1_contract_e2e;

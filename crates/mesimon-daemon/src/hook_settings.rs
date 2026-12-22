@@ -312,9 +312,9 @@ pub fn mcp_config_json(
     paths: &Paths,
     mesimon_bin: &Path,
     session: uuid::Uuid,
-    tier: mesimon_core::board::AgentTools,
+    tools: impl Into<mesimon_core::mcp::ToolSet>,
 ) -> String {
-    mcp_config(paths, mesimon_bin, session, tier).to_string()
+    mcp_config(paths, mesimon_bin, session, tools).to_string()
 }
 
 /// [`mcp_config_json`] as a value, for a seat that reads it from a file.
@@ -322,7 +322,7 @@ pub fn mcp_config(
     paths: &Paths,
     mesimon_bin: &Path,
     session: uuid::Uuid,
-    tier: mesimon_core::board::AgentTools,
+    tools: impl Into<mesimon_core::mcp::ToolSet>,
 ) -> Value {
     // Built through serde, never by formatting: a repo path containing a quote
     // would otherwise break the blob open.
@@ -340,7 +340,7 @@ pub fn mcp_config(
                     // The column's tier at spawn (T-117): what the shim
                     // LISTS. The daemon enforces at every call regardless,
                     // against the ticket's column as it stands then.
-                    "--tools", tier.word(),
+                    "--tools", tools.into().word(),
                 ],
             }
         }

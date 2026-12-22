@@ -9,7 +9,7 @@ AGENTLESS_CHECKS = set("""
     partial_proposal proposal_question old_crown_hand crown_recovery woke woke_once no_wake_after crown_hand crown_reply crown_line crown_obstacle
     crown crown_board proposed_tag peer_fed board_exchange filed crown_wrote_nothing title_words
     title_never title_is title_match described create_start hand_said hand_unread
-    reviewer_notes reviewer_seat refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent
+    helper_note reviewer_notes reviewer_seat refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent
 """.split())
 
 # Steps that operate on the test ticket's worker. The forge setup/teardown
@@ -31,7 +31,7 @@ CROWN_STEPS = set("""
     crown_away crown_rest crown_compact queue_in_compaction merge_with_notice await_notice_finish
 """.split())
 BOARD_STEPS = set("""
-    person_start rebase terminal_capture terminal_close person_note reviewer_notes restart_drop_mod phone_allow phone_deny
+    person_start helper_start rebase terminal_capture terminal_close person_note reviewer_notes restart_drop_mod phone_allow phone_deny
     peer_board peer_stop hold_branch free_branch train_on train_off binary_moved
     block_train binary_back restart restart_old_claude restart_mods_off restart_dead_launch
     async_review restart_plain gate_pipeline gate_off doctor_mcp doctor forge_lab forge_off
@@ -135,6 +135,10 @@ def validate_case(case):
                 fail("the test ticket already has a worker")
             owners["key"] = "person"
             start_keys.add("key")
+        if action == "helper_start":
+            check_worker_base()
+            if not case.get("helper"):
+                fail("helper_start needs the case's helper text")
         if action in WORKER_STEPS:
             targets = keys if action in ("forge_prs", "forge_merge_all", "forge_archived") else ["key"]
             for key in targets:

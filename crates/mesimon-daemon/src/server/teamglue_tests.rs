@@ -2916,6 +2916,7 @@ fn an_attachment_goes_as_chunks_before_its_note_and_arrives_verified() {
         created_by: "local".into(),
         edited_at: "@1".into(),
         edited_by: "local".into(),
+        helper: None,
         artifact: None,
     });
     let m = attachment_sync::manifest(&meta, &bytes);
@@ -3015,6 +3016,7 @@ fn local_note(b: &mut Bed, laptop: &DeviceKeys, text: &str) -> (ulid::Ulid, ulid
         created_by: "local".into(),
         edited_at: "@1".into(),
         edited_by: "local".into(),
+        helper: None,
         artifact: None,
     });
     (t, note)

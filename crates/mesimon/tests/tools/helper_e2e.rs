@@ -1,0 +1,203 @@
+//! A helper started for real (T-2033): its first prompt, the tools its launch
+//! lists and the daemon admits, a wake with new words, and the main checkout
+//! it runs in once its ticket's worktree was freed.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use crate::common;
+use common::*;
+use mesimon_core::board::{AgentProvider, SessionKind, SessionState};
+use mesimon_core::command::{Command, Response};
+use serde_json::json;
+use std::time::Duration;
+
+const STUB: &str = "#!/bin/sh\ntrap 'exit 0' TERM\nstty -icanon 2>/dev/null\n\
+                    cat | while IFS= read -r line; do \
+                    printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
+
+/// The board's one helper, written while no daemon is up: a person defines
+/// one in the terminal, which no command here does yet.
+fn define_helper(h: &Harness) {
+    // A board not changed yet has no columns file: a setting makes it.
+    let mut c = h.client("define");
+    let column = c.board().columns[0].clone();
+    let settings = mesimon_core::board::ColumnSettings {
+        description: Some("where work waits".into()),
+        ..column.settings
+    };
+    let set = Command::SetColumnSettings { name: column.name, settings };
+    assert!(matches!(c.request(set), Response::Ok));
+    drop(c);
+    h.restart_after(|| {
+        let file = h.paths.board_dir.join("board/columns.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let rest = text.split_once('\n').unwrap().1;
+        assert!(text.starts_with("schema_version = "), "{text}");
+        let helper =
+            "[[helpers]]\nid = \"01HELPER\"\nname = \"Review\"\ntext = \"mesimon-look-1\"\n";
+        std::fs::write(file, format!("schema_version = 13\n{rest}\n{helper}")).unwrap();
+    });
+}
+
+fn start(c: &mut TestClient, ticket: ulid::Ulid, text: &str) -> uuid::Uuid {
+    let answer = c.request(Command::StartHelper {
+        ticket,
+        helper: "Review".into(),
+        tier: None,
+        text: text.into(),
+    });
+    assert!(!matches!(answer, Response::Err { .. }), "{answer:?}");
+    wait_until(Duration::from_secs(20), "the helper's pane", || {
+        c.sessions_of(ticket).iter().any(|s| s.role.is_some() && s.state.has_pane())
+    });
+    let mut helpers = c.sessions_of(ticket);
+    helpers.retain(|s| s.role.is_some());
+    assert_eq!(helpers.len(), 1, "one Review on one tier");
+    helpers[0].id
+}
+
+fn hears(h: &Harness, words: &str) {
+    wait_until(Duration::from_secs(30), words, || h.got().contains(words));
+}
+
+#[test]
+fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
+    let Some(h) = Harness::boot("helper", Some(STUB)) else { return };
+    define_helper(&h);
+    let mut c = h.client("helper");
+    let ticket = c.create_ticket("two agents");
+    let primary = c.spawn_claude(ticket);
+    let helper = start(&mut c, ticket, "mesimon-words-2");
+    hook_send(
+        &h.paths.hook_sock(),
+        &helper.to_string(),
+        "SessionStart",
+        "{\"source\":\"startup\"}",
+    );
+    hears(&h, "mesimon-look-1");
+    hears(&h, "mesimon-words-2");
+    let got = h.got();
+    let lines: Vec<_> = got.lines().map(str::trim).collect();
+    let at = lines.iter().position(|l| l.ends_with("mesimon-look-1")).unwrap();
+    assert_eq!(lines[at + 1..=at + 2], ["", "mesimon-words-2"], "{got}");
+
+    let rec = c.record(helper);
+    assert_eq!((rec.kind, rec.role.as_deref()), (SessionKind::Claude, Some("Review")));
+    assert_eq!(launch_tools(&h.paths.tmux_sock(), &rec).as_deref(), Some("helper"));
+    let mut shim = Shim::ready_with(&h.paths.orch_sock(), helper, &["--tools", "helper"]);
+    let listed = shim.rpc("tools/list", json!({}));
+    assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 7, "{listed}");
+    let note = shim.call_ok("write_note", json!({"text":"# Found\nmesimon-note-3"}));
+    let refused = shim.call_err("move_ticket", json!({"to_column":"DONE"}));
+    assert!(refused.contains("not available to a helper"), "{refused}");
+    let mut own = Shim::ready(&h.paths.orch_sock(), primary);
+    let theirs = json!({"note":note["note"],"text":"taken"});
+    assert!(own.call_err("write_note", theirs).contains("the helper Review's"));
+
+    // Parked, then told more: the same helper wakes with the words.
+    h.prompt_turn(&mut c, helper);
+    h.end_turn(&mut c, helper);
+    assert!(matches!(c.request(Command::SleepSession { id: helper }), Response::Ok));
+    c.await_state(helper, "sleeping", |s| *s == SessionState::Sleeping);
+    assert_eq!(start(&mut c, ticket, "mesimon-more-4"), helper);
+    hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", "{\"source\":\"resume\"}");
+    hears(&h, "mesimon-more-4");
+    assert!(c.record(primary).state.has_pane(), "the primary was left as it was");
+}
+
+#[test]
+fn a_helper_reads_the_main_checkout_once_the_worktree_is_gone() {
+    let Some(h) = Harness::boot("helper-root", Some(STUB)) else { return };
+    init_repo(&h.repo, ".gitignore", "target/\n.mesimon/\n");
+    define_helper(&h);
+    let mut c = h.client("helper-root");
+    let (ticket, sid, branch, path) = ready(&mut c, "landed");
+    quiet(&mut c, ticket, sid);
+    git(&h.repo, &["merge", "--ff-only", &branch]);
+    let to_done = Command::MoveTicket { id: ticket, column: "DONE".into(), before: None };
+    assert!(matches!(c.request(to_done), Response::Ok));
+    wait_until(Duration::from_secs(30), "the worktree to be freed", || {
+        wt_of(&mut c, ticket).is_some_and(|w| w.status == "evicted")
+    });
+    let helper = start(&mut c, ticket, "");
+    let cwd = std::path::PathBuf::from(c.record(helper).cwd);
+    assert_eq!(cwd.canonicalize().unwrap(), h.repo.canonicalize().unwrap());
+    assert!(!path.exists(), "no tree was cut for it");
+    assert_eq!(wt_of(&mut c, ticket).unwrap().status, "evicted");
+}
+
+/// A board whose agents run on `provider`'s stand-in, with the helper on it.
+fn provider_bed(name: &str, provider: AgentProvider) -> Option<Harness> {
+    let quiet = [("MESIMON_PANE_QUIET_MS", "600000")];
+    let h = Harness::boot_staged(name, None, &quiet, |owner, repo| {
+        init_repo(repo, "README.md", "helper fixture.\n");
+        let stand_in = |file: &str, body: &str| {
+            let path = owner.dir.join(file);
+            std::fs::write(&path, body).unwrap();
+            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(&path, mode).unwrap();
+            path
+        };
+        let agy = stand_in("fake_agy.py", include_str!("../common/fake_agy.py"));
+        let home = owner.dir.join("agy-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let list = json!({ "trustedWorkspaces": [repo.display().to_string()] });
+        std::fs::write(home.join("settings.json"), list.to_string()).unwrap();
+        owner.set_env("MESIMON_AGY_BIN", agy);
+        owner.set_env("MESIMON_AGY_HOME", home);
+        let codex = stand_in("fake_codex.py", include_str!("../common/fake_codex_runtime.py"));
+        owner.set_env("MESIMON_CODEX_RUNTIME_BIN", codex);
+        owner.set_env("MESIMON_CODEX_BIN", owner.dir.join("must-not-launch-real-codex"));
+        owner.set_env("MESIMON_CODEX_HOME", owner.dir.join("synthetic-codex-home"));
+    })?;
+    define_helper(&h);
+    let mut c = h.client("provider");
+    assert!(matches!(c.request(Command::SetAgentProvider { provider }), Response::Ok));
+    Some(h)
+}
+
+#[test]
+fn an_agy_helper_takes_its_first_prompt_and_its_own_brief() {
+    let Some(h) = provider_bed("helper-agy", AgentProvider::Agy) else { return };
+    let mut c = h.client("helper-agy");
+    let ticket = c.create_ticket("agy helper");
+    let helper = start(&mut c, ticket, "mesimon-words-2");
+    assert_eq!(c.record(helper).kind, SessionKind::Agy);
+    let log = |name: &str| std::fs::read_to_string(h.dir.join(name)).unwrap_or_default();
+    wait_until(Duration::from_secs(30), "agy's first prompt", || {
+        !log("agy-prompts.jsonl").is_empty()
+    });
+    let first: serde_json::Value =
+        serde_json::from_str(log("agy-prompts.jsonl").lines().next().unwrap()).unwrap();
+    assert_eq!(first["text"], "mesimon-look-1\n\nmesimon-words-2");
+    let answers: Vec<serde_json::Value> = log("agy-stdout.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .filter_map(|v: serde_json::Value| serde_json::from_str(v["stdout"].as_str()?).ok())
+        .collect();
+    let told = |v: &serde_json::Value| {
+        v["injectSteps"][0]["systemMessage"]["systemMessage"] == mesimon_core::brief::FOR_HELPER
+    };
+    assert!(answers.iter().any(told), "{answers:?}");
+}
+
+#[test]
+fn a_codex_helper_takes_its_first_prompt_and_its_own_tools() {
+    let Some(h) = provider_bed("helper-codex", AgentProvider::Codex) else { return };
+    let mut c = h.client("helper-codex");
+    let ticket = c.create_ticket("codex helper");
+    let helper = start(&mut c, ticket, "mesimon-words-2");
+    let rec = c.record(helper);
+    assert_eq!(rec.kind, SessionKind::Codex);
+    let input = h.dir.join(format!("{helper}.input"));
+    wait_until(Duration::from_secs(30), "Codex's first prompt", || {
+        std::fs::read(&input).is_ok_and(|b| {
+            let text = String::from_utf8_lossy(&b).replace('\r', "\n");
+            text.contains("mesimon-look-1\n\nmesimon-words-2")
+        })
+    });
+    let config = rec.argv.iter().position(|a| a == "--config").unwrap();
+    let config = std::fs::read_to_string(&rec.argv[config + 1]).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    assert!(config["env"].to_string().contains(r#"["MESIMON_AGENT_BRIEF","helper"]"#), "{config}");
+}

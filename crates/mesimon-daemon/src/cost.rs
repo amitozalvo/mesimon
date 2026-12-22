@@ -70,6 +70,10 @@ pub struct Cursor {
     /// An agy sibling discovered through its parent's subagent metadata.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     agy_subagent: bool,
+    /// A helper's conversation, or one of its subagents' (T-2033): its tokens
+    /// are the ticket's, the pull requests it names are not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    helper: bool,
     #[serde(default)]
     pub offset: u64,
     /// The last Claude message ids counted, or agy steps.
@@ -249,6 +253,12 @@ pub struct Done {
 }
 
 impl Cursor {
+    /// A subagent's transcript or a thread's next file, not read yet: the
+    /// helper's its parent is.
+    fn child(&self) -> Self {
+        Cursor { helper: self.helper, ..Cursor::fresh(self.reader()) }
+    }
+
     /// Whose format the transcript is in, from the two kept bools.
     pub fn reader(&self) -> Reader {
         match (self.codex, self.agy) {
@@ -297,6 +307,18 @@ impl Ledger {
             Arc::make_mut(c).by_mod_since = None;
         } else {
             conversations.insert(path.to_owned(), Arc::new(Cursor::fresh(reader)));
+        }
+        true
+    }
+
+    /// `path` is a helper's conversation (T-2033). True when that is news.
+    pub fn mark_helper(&mut self, ticket: ulid::Ulid, path: &str) -> bool {
+        let Some(t) = self.tickets.get_mut(&ticket) else { return false };
+        if t.conversations.get(path).is_none_or(|c| c.helper) {
+            return false;
+        }
+        if let Some(c) = Arc::make_mut(t).conversations.get_mut(path) {
+            Arc::make_mut(c).helper = true;
         }
         true
     }
@@ -371,7 +393,10 @@ impl Ledger {
             .iter()
             .filter(|(id, _)| tickets.contains(id))
             .flat_map(|(id, t)| {
-                t.conversations.iter().filter(|(_, c)| !c.backfilled).map(|(p, _)| (*id, p.clone()))
+                t.conversations
+                    .iter()
+                    .filter(|(_, c)| !c.backfilled && !c.helper)
+                    .map(|(p, _)| (*id, p.clone()))
             })
             .collect()
     }
@@ -445,6 +470,7 @@ impl Ledger {
             cursor.by_mod_since = t.conversations.get(&d.path).and_then(|c| c.by_mod_since);
             // A backfill that landed while this pass was out stands (T-810).
             cursor.backfilled |= t.conversations.get(&d.path).is_some_and(|c| c.backfilled);
+            cursor.helper |= t.conversations.get(&d.path).is_some_and(|c| c.helper);
             let fence = t.fence(&d.path);
             let reader = cursor.reader();
             if t.conversations.get(&d.path).map(Arc::as_ref) != Some(&cursor) {
@@ -558,7 +584,7 @@ impl Ledger {
             .map(|t| {
                 t.conversations
                     .iter()
-                    .filter(|(_, c)| !c.agy_subagent)
+                    .filter(|(_, c)| !c.agy_subagent && !c.helper)
                     .map(|(p, c)| (p.clone(), c.clone()))
                     .collect()
             })
@@ -736,7 +762,7 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
             subagents(&j.path).into_iter().map(|path| Job {
                 ticket: j.ticket,
                 path,
-                cursor: Arc::new(Cursor::fresh(Reader::Claude)),
+                cursor: Arc::new(j.cursor.child()),
             })
         })
         .filter(|j| !known.contains(&j.path))
@@ -766,7 +792,7 @@ pub fn scan(jobs: Vec<Job>, now_ms: u64) -> Vec<Done> {
                 } else {
                     codex
                         .remove(&(ticket, segment.clone()))
-                        .unwrap_or_else(|| Arc::new(Cursor::fresh(Reader::Codex)))
+                        .unwrap_or_else(|| Arc::new(cursor.child()))
                 };
                 Job { ticket, path: segment, cursor }
             })
@@ -845,7 +871,7 @@ fn scan_agy(mut jobs: Vec<Job>, now_ms: u64, done: &mut Vec<Done>) {
             let (_, dir) = brain.as_ref()?;
             agy_dir(agy_dir(dir, &id.hyphenated().to_string())?, AGY_GENERATED)
         });
-        let ticket = job.ticket;
+        let (ticket, helper) = (job.ticket, job.cursor.helper);
         if !job.cursor.agy_subagent {
             done.extend(read(job, now_ms));
         } else if let Some(dir) = &generated {
@@ -862,7 +888,7 @@ fn scan_agy(mut jobs: Vec<Job>, now_ms: u64, done: &mut Vec<Done>) {
             }
             seen.insert((ticket, uuid));
             let path = root.join(id).join(AGY_LOG);
-            let cursor = Cursor { agy_subagent: true, ..Cursor::fresh(Reader::Agy) };
+            let cursor = Cursor { agy_subagent: true, helper, ..Cursor::fresh(Reader::Agy) };
             jobs.push(Job {
                 ticket,
                 path: path.to_string_lossy().into_owned(),
@@ -1015,7 +1041,11 @@ fn read_at_with(
         }
     }
     if len < cursor.offset {
-        cursor = Cursor { agy_subagent: cursor.agy_subagent, ..Cursor::fresh(cursor.reader()) };
+        cursor = Cursor {
+            agy_subagent: cursor.agy_subagent,
+            helper: cursor.helper,
+            ..Cursor::fresh(cursor.reader())
+        };
     }
     if let Some(prior) = prior.filter(|_| cursor.offset == 0) {
         cursor.totals = prior.totals;
@@ -1045,7 +1075,7 @@ fn read_at_with(
     let mut pr_urls = Vec::new();
     let mut pr_acted = Vec::new();
     for line in text.lines() {
-        if !cursor.agy_subagent {
+        if !cursor.agy_subagent && !cursor.helper {
             let named = named_on(line, &mut cursor.pending_create, &mut cursor.pending_act);
             pr_urls.extend(named.opened);
             pr_acted.extend(named.acted);

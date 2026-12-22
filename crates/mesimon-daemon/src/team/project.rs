@@ -331,6 +331,7 @@ mod tests {
                 created_by: "local".into(),
                 edited_at: "@1".into(),
                 edited_by: "local".into(),
+                helper: None,
                 artifact: None,
             }],
             archived: None,

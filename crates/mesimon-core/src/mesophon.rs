@@ -661,6 +661,10 @@ pub struct NoteRow {
     /// targets this `CROWN.md` row (T-1755).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub proposed: bool,
+    /// A helper's note (T-2033): never the ticket's description, and its
+    /// boxes are no part of the ticket's Summary.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub helper: bool,
 }
 
 impl NoteRow {
@@ -673,6 +677,7 @@ impl NoteRow {
             rev: meta.rev,
             opens: meta.artifact.as_ref().and_then(|a| a.opens.page()).map(str::to_owned),
             proposed: false,
+            helper: meta.helper.is_some(),
         }
     }
 }
@@ -2335,6 +2340,7 @@ mod tests {
             created_by: "local".into(),
             edited_at: "@1790845550".into(),
             edited_by: "local".into(),
+            helper: None,
             artifact: None,
         };
         let one = notes_stamp(&[meta(1)]);
@@ -2416,7 +2422,10 @@ mod tests {
     #[test]
     fn the_host_update_and_its_restart_speak_few_words() {
         let fresh = HostUpdate { build: "0.1.0-beta.31".into(), ..HostUpdate::default() };
-        assert_eq!(serde_json::to_value(&fresh).unwrap(), serde_json::json!({"build":"0.1.0-beta.31"}));
+        assert_eq!(
+            serde_json::to_value(&fresh).unwrap(),
+            serde_json::json!({"build":"0.1.0-beta.31"})
+        );
         let offered = HostUpdate {
             build: "0.1.0-beta.31".into(),
             rebuilt: true,

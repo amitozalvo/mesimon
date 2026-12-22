@@ -6415,7 +6415,7 @@ fn draw_rail(
     // Same shape as the sessions: a heading with the regular note count, any
     // user-authored `♛` CROWN.md rows on a crowned ticket at the very top
     // (T-1515), then one row per ticket note — mark, name (the note's first
-    // line, or `description` for `notes[0]`), then who last wrote it and when.
+    // line, or `description` for the ticket's own first), then who last wrote it and when.
     if has_notes {
         lines.push(Line::default());
         let mut head = vec![Span::styled(" NOTES", theme.dim1().add_modifier(Modifier::BOLD))];
@@ -6526,7 +6526,9 @@ fn draw_rail(
                 .unwrap_or_default();
             let tail = format!("{who} {age}");
             let budget = w.saturating_sub(4 + tail.width() + 1);
-            let label = if j == 0 { "description" } else { n.name.as_str() };
+            // A helper's note is never the description (T-2033).
+            let described = notes[..=j].iter().position(|n| n.helper.is_none());
+            let label = if described == Some(j) { "description" } else { n.name.as_str() };
             let name = truncate(label, budget);
             let name_style = if selected {
                 Style::default().fg(theme.sel.base).add_modifier(Modifier::BOLD)

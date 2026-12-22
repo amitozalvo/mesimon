@@ -2661,6 +2661,12 @@ pub struct NoteMeta {
     pub edited_at: String,
     #[serde(default)]
     pub edited_by: String,
+    /// The helper that created this note (T-2033), by the name it ran under;
+    /// `None` for a person's, the crown's and the ticket's own agent's. Kept,
+    /// with `created_by`, through every later write. A summary or a pull
+    /// request a helper wrote down is not the ticket's (`Ticket::own_notes`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<String>,
     /// What this note opens (T-1410): a page an agent published, or an agy
     /// artifact file. Set by the daemon's artifact writer alone; a write
     /// from a person, an agent or the phone revises the body and keeps it,
@@ -3571,9 +3577,26 @@ impl Ticket {
         self.tag_in(group).is_some_and(|t| t.name == name)
     }
 
-    /// `notes[0]`: the description, when the ticket has one.
+    /// `notes[0]`: the description, when the ticket has one. A helper's note
+    /// is never it.
     pub fn description(&self) -> Option<&NoteMeta> {
-        self.notes.first()
+        self.own_notes().next()
+    }
+
+    /// Put the description back at the head of the list, where every reader
+    /// that goes by place looks for it: a helper's note written first, or
+    /// left first by a deletion, stands behind it (T-2033).
+    pub fn lead_with_description(&mut self) {
+        if let Some(at) = self.notes.iter().position(|n| n.helper.is_none()) {
+            self.notes[..=at].rotate_right(1);
+        }
+    }
+
+    /// The notes that speak for the ticket (T-2033): every one but a
+    /// helper's. The one rule for whose `Summary` counts and whose pull
+    /// request is the ticket's.
+    pub fn own_notes(&self) -> impl DoubleEndedIterator<Item = &NoteMeta> {
+        self.notes.iter().filter(|n| n.helper.is_none())
     }
 
     /// One note by id, on this ticket only.

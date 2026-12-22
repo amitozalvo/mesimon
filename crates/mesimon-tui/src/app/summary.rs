@@ -55,7 +55,8 @@ pub struct SummaryRow {
 }
 
 /// Every summary row of a ticket, description first then note order, and
-/// the boxes counted.
+/// the boxes counted. A helper's note has none of the ticket's
+/// (`Ticket::own_notes`, T-2033).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TicketSummary {
     pub rows: Vec<SummaryRow>,
@@ -176,8 +177,7 @@ impl App {
             return Count::default();
         };
         Count::of_marks(
-            t.notes
-                .iter()
+            t.own_notes()
                 .filter_map(|n| self.summaries.get(&n.id))
                 .filter_map(|s| s.rows.as_ref())
                 .flat_map(|rows| rows.iter().map(|r| r.done)),
@@ -205,7 +205,7 @@ impl App {
     pub fn ticket_summary(&self, ticket: ulid::Ulid) -> Option<TicketSummary> {
         let t = self.board.ticket(ticket)?;
         let mut rows: Vec<SummaryRow> = Vec::new();
-        for meta in &t.notes {
+        for meta in t.own_notes() {
             let Some(s) = self.summaries.get(&meta.id).filter(|s| s.rev == meta.rev) else {
                 continue;
             };

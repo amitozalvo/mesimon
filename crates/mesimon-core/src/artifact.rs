@@ -294,6 +294,7 @@ mod tests {
             created_by: "agent:x".into(),
             edited_at: "@1".into(),
             edited_by: "agent:x".into(),
+            helper: None,
             artifact: Some(NoteArtifact {
                 rev: 3,
                 digest: "d".into(),

@@ -468,7 +468,8 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
             " NOTES".to_string(),
             theme.dim1().add_modifier(Modifier::BOLD),
         )));
-        for (j, n) in ticket.notes.iter().enumerate() {
+        let description = ticket.description().map(|d| d.id);
+        for n in &ticket.notes {
             if lines.len() >= inner.height as usize {
                 break;
             }
@@ -480,7 +481,7 @@ fn draw_preview(f: &mut Frame, app: &App, s: &Search, area: Rect) {
             // `notes[0]` IS the description, and a note's name is its first
             // line — which the card above may already be showing. The rail
             // says the row's ROLE there for the same reason (T-344).
-            let label = if j == 0 { "description" } else { n.name.as_str() };
+            let label = if description == Some(n.id) { "description" } else { n.name.as_str() };
             let budget = w.saturating_sub(4 + tail.width() + 1);
             let head = format!(" {} {}", crate::glyphs::note_mark(tier), truncate(label, budget));
             let used = head.width() + tail.width() + 1;

@@ -7,7 +7,7 @@ mod recovery;
 pub(crate) use recovery::failure_being_read;
 pub mod tail;
 
-use mesimon_core::board::{AgentTools, SessionRecord};
+use mesimon_core::board::SessionRecord;
 
 use super::{
     AgentAdapter, AgentCapabilities, AgentPreview, ExternalOwner, LaunchContext, LaunchSpec,
@@ -93,7 +93,7 @@ fn flags_from(context: &LaunchContext<'_>, from_plan: bool) -> Vec<String> {
     // server is named, and a registered tool goes through no permission
     // check, so there is no allow rule to pass either.
     let shim = context.road != mesimon_core::road::Road::Mod;
-    if context.tools != AgentTools::Off {
+    if !context.tools.is_off() {
         if shim {
             argv.extend([
                 "--mcp-config".into(),
@@ -106,7 +106,11 @@ fn flags_from(context: &LaunchContext<'_>, from_plan: bool) -> Vec<String> {
             ]);
         }
         if context.brief {
-            argv.extend([mesimon_core::brief::FLAG.into(), mesimon_core::brief::TEXT.into()]);
+            let helper = context.tools == mesimon_core::mcp::ToolSet::Helper;
+            argv.extend([
+                mesimon_core::brief::FLAG.into(),
+                mesimon_core::brief::text(helper).into(),
+            ]);
         }
         // The read tools run unasked (T-362): without an allow rule Claude
         // Code prompts for every MCP tool, so plan mode asked for
@@ -389,7 +393,9 @@ impl AgentAdapter for Claude {
 #[cfg(test)]
 mod tier_tests {
     use super::*;
-    use mesimon_core::board::{AgentProvider, ColumnSettings, SessionKind, SessionState};
+    use mesimon_core::board::{
+        AgentProvider, AgentTools, ColumnSettings, SessionKind, SessionState,
+    };
     use mesimon_core::tier::{Effort, Tier};
 
     fn context(paths: &crate::paths::Paths, tier: Tier) -> LaunchContext<'_> {
@@ -398,7 +404,7 @@ mod tier_tests {
             cwd: std::path::Path::new("/"),
             managed_git_worktree: false,
             session: uuid::Uuid::from_u128(1),
-            tools: AgentTools::Off,
+            tools: AgentTools::Off.into(),
             brief: false,
             crowned: false,
             column: ColumnSettings::default(),
@@ -487,6 +493,29 @@ mod tier_tests {
         }
     }
 
+    /// T-2033: a helper's launch names its own tools and brief, and takes no
+    /// tool of Claude Code's own away.
+    #[test]
+    fn a_helpers_launch_narrows_the_boards_tools_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths::for_repo(dir.path()).unwrap();
+        let ctx = LaunchContext {
+            tools: mesimon_core::mcp::ToolSet::Helper,
+            brief: true,
+            hook_set: HookSet::None,
+            ..context(&paths, Tier::builtin(AgentProvider::ClaudeCode))
+        };
+        let argv = Claude.start(&ctx, &ctx.session.to_string()).unwrap().argv;
+        let [blob] = pair(&argv, "--mcp-config")[..] else { panic!("{argv:?}") };
+        let blob: serde_json::Value = serde_json::from_str(blob).unwrap();
+        let args = blob["mcpServers"]["mesimon"]["args"].as_array().unwrap();
+        assert!(args.windows(2).any(|w| w[0] == "--tools" && w[1] == "helper"), "{args:?}");
+        assert_eq!(pair(&argv, "--append-system-prompt"), [mesimon_core::brief::FOR_HELPER]);
+        assert!(!argv.iter().any(|a| a.to_lowercase().starts_with("--disallowed")), "{argv:?}");
+        let [allowed] = pair(&argv, "--allowedTools")[..] else { panic!("{argv:?}") };
+        assert!(allowed.contains("get_ticket") && !allowed.contains("sample_agent"), "{allowed}");
+    }
+
     /// T-443: a tier's model and effort ride argv, a wake re-reads the
     /// ticket's tier instead of replaying the old pair, and the built-in
     /// passes nothing at all.
@@ -550,7 +579,7 @@ mod tier_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let paths = crate::paths::Paths::for_repo(&dir).unwrap();
         let on = |road| LaunchContext {
-            tools: AgentTools::Full,
+            tools: AgentTools::Full.into(),
             brief: true,
             road,
             hook_set: if road == Road::Hooks { HookSet::Full } else { HookSet::None },

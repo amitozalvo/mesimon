@@ -332,12 +332,16 @@ impl Daemon {
 
     fn asker_seated(&self, b: &Batch) -> bool {
         (!b.redirected || self.board.is_crowned(b.ticket))
-            && (b.origin.is_none() && !b.redirected
+            // A redirected reply is the crown's, its ticket's primary. Any
+            // other is the asker's own, a helper as well as the primary.
+            && (!b.redirected
                 || self.board.live_agent(b.ticket).is_some_and(|s| s.id == b.dest.session))
-            && self
-                .board
-                .session(b.dest.session)
-                .is_some_and(|s| s.ticket == b.ticket && s.state.is_live() && !s.observe_only())
+            && self.board.session(b.dest.session).is_some_and(|s| {
+                s.ticket == b.ticket
+                    && s.state.is_live()
+                    && !s.observe_only()
+                    && (b.origin.is_none() || s.holds_agent_seat())
+            })
             && self.hand_recipient(b.dest.session).as_ref() == Some(&b.dest)
     }
 
@@ -456,7 +460,13 @@ impl Daemon {
                 self.set_batch(&b, HandStatus::Queued, HandStatus::AskerUnavailable, None);
                 continue;
             }
-            if !occupied.insert(b.dest.session) || !self.ready_for_answer(&b) {
+            if !occupied.insert(b.dest.session) {
+                continue;
+            }
+            if !self.ready_for_answer(&b) {
+                if self.wake_for_answer(b.dest.session).is_err() {
+                    self.set_batch(&b, HandStatus::Queued, HandStatus::AskerUnavailable, None);
+                }
                 continue;
             }
             if b.unsafe_input || super::answers::command_input(&b.words) {

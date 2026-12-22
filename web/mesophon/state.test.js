@@ -12308,3 +12308,34 @@ test("handDraftContent and openDecision preserve note-only and same-kind revised
   store.lowerHand(ticketObj, plainB);
   assert.equal(editsSent.length, 3, "rejected Lower allows retry");
 });
+
+test("a helper's note is never the description, and its boxes are not the ticket's (T-2033)", async () => {
+  const { NoteBook, NoteMail, firstRegularRow } = await import("./notes.js");
+  const rows = [
+    { id: "h1", name: "Review", rev: 1, by: "Review", at: 1, helper: true },
+    { id: "n1", name: "Plan", rev: 1, by: "you", at: 2 },
+  ];
+  assert.equal(firstRegularRow(rows)?.id, "n1");
+  assert.equal(firstRegularRow(rows.slice(0, 1)), undefined, "a helper's note alone describes nothing");
+  const book = new NoteBook();
+  const store = Object.create(Store.prototype);
+  Object.assign(store, {
+    active: { pin: { board: "b1" } },
+    connection: { features: ["notes"], has: () => false, request: () => {} },
+    board: new BoardState(),
+    noteMail: new NoteMail(),
+    noteBooks: new Map([["b1", book]]),
+    noteBook: () => book,
+    emit() {},
+  });
+  book.listed("t1", { notes: rows, description: "The brief" }, "s0", 90);
+  store.board.update({
+    title: "B",
+    columns: ["TODO"],
+    tickets: [{ id: "t1", key: "T-1", title: "One", column: "TODO", crown: false, notes: 2, noted: "s0" }],
+  });
+  assert.equal(book.body("t1", "h1"), undefined, "the description's words are not the helper's");
+  assert.equal(book.body("t1", "n1"), "The brief");
+  const names = store.panesOf(store.board.tickets[0]).filter((p) => p.kind === "note").map((p) => p.name);
+  assert.deepEqual(names, ["Note · Review", "Description"]);
+});

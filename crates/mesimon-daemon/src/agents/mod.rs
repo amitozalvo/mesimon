@@ -6,7 +6,7 @@ pub mod claude;
 pub mod codex;
 pub mod transcript;
 
-use mesimon_core::board::{AgentTools, ColumnSettings, SessionKind, SessionRecord};
+use mesimon_core::board::{ColumnSettings, SessionKind, SessionRecord};
 use std::path::Path;
 
 use crate::paths::Paths;
@@ -325,7 +325,9 @@ pub struct LaunchContext<'a> {
     /// Shared checkouts and plain folder workspace containers are false.
     pub managed_git_worktree: bool,
     pub session: uuid::Uuid,
-    pub tools: AgentTools,
+    /// The set this session lists: its column's rung, or a helper's own
+    /// (T-2033), which also picks the brief.
+    pub tools: mesimon_core::mcp::ToolSet,
     pub brief: bool,
     /// This launch's ticket currently wears the board's crown (T-1511):
     /// Codex omits its worker-only `SessionStart` brief hook, and agy marks

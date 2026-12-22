@@ -8,6 +8,9 @@ use super::*;
 use mesimon_core::helper::HelperDef;
 use mesimon_core::tier::Tier;
 
+mod authority;
+mod starts;
+
 const REVIEW: uuid::Uuid = uuid::Uuid::from_u128(0x2032);
 const AUDIT: uuid::Uuid = uuid::Uuid::from_u128(0x2033);
 

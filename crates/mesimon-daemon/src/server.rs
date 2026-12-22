@@ -33,6 +33,7 @@ use mesimon_core::command::{
 };
 use mesimon_core::crown;
 use mesimon_core::mcp;
+use mesimon_core::mcp::ToolSet;
 use mesimon_core::reconcile::{reconcile, restored_state};
 use mesimon_core::road::{self, ModCommand, Road};
 use mesimon_core::tracked::Tracked;
@@ -140,6 +141,7 @@ mod crownwake;
 mod duplicate;
 mod eviction;
 mod gate_reads;
+mod helper_start;
 #[cfg(test)]
 mod helper_tests;
 mod mcpcompat;
@@ -2446,6 +2448,7 @@ pub fn run(paths: Paths) -> Result<()> {
                 d.steer_calls = matches!(
                     env.command,
                     Command::PromptSession { .. }
+                        | Command::StartHelper { .. }
                         | Command::PromptColumn { .. }
                         | Command::MergeToAgent { .. }
                         | Command::MergeTicket { .. }
@@ -3017,6 +3020,7 @@ impl Daemon {
         cwd: &std::path::Path,
         session: uuid::Uuid,
         kind: SessionKind,
+        tools: ToolSet,
         pick: &bridge::Pick,
     ) -> Vec<(String, String)> {
         let road = pick.road;
@@ -3035,8 +3039,7 @@ impl Daemon {
             }
             // The tier the mod registers (T-577), as the shim's `--tools`:
             // what it LISTS; the daemon checks the tier at every call.
-            let tools = self.agent_tools_for(ticket);
-            if tools != mesimon_core::board::AgentTools::Off {
+            if !tools.is_off() {
                 env.push(("MESIMON_MOD_TOOLS".into(), tools.word().into()));
             }
         }
@@ -4688,6 +4691,7 @@ impl Daemon {
             | Command::TicketCostHistory { ticket }
             | Command::ReadNote { ticket, .. }
             | Command::WriteNote { ticket, .. }
+            | Command::StartHelper { ticket, .. }
             | Command::NoteToAgent { ticket, .. }
             // The terminal is named by its ticket (T-2030).
             | Command::CloseTerminal { ticket, .. }
@@ -5236,6 +5240,9 @@ impl Daemon {
                 Response::Ok
             }
             Command::MoveTicket { id, column, before } => self.move_ticket(id, column, before),
+            Command::StartHelper { ticket, helper, tier, text } => {
+                self.start_helper(ticket, &helper, tier, &text)
+            }
             Command::SpawnSession { ticket, kind, submit_prompt, plan } => self.spawn_session(
                 ticket,
                 if kind.is_agent() {
@@ -8727,7 +8734,9 @@ impl Daemon {
             }
             return self.repark_codex_after_restart(id);
         }
-        let Some(unsent) = rec.unsent.clone().filter(|u| u.brief) else { return false };
+        // A helper's first prompt carries no brief of its ticket (T-2033).
+        let first = |u: &mesimon_core::board::Unsent| u.brief || rec.role.is_some();
+        let Some(unsent) = rec.unsent.clone().filter(first) else { return false };
         let history_missing =
             crate::agents::adapter(rec.kind).is_some_and(|a| a.history_missing(rec));
         if !restart_resends(rec, history_missing) || self.owed.contains_key(&id) {
@@ -8735,14 +8744,16 @@ impl Daemon {
             return false;
         }
         let ticket = rec.ticket;
-        let parked = Parked { text: unsent.text, brief: true, title: true };
+        let brief = unsent.brief;
+        let parked = Parked { text: unsent.text, brief, title: brief };
         let mut owed = Owed::launch(self.seat_key_of(id, ticket), parked, Ack::PROMPT);
         owed.mod_road = self.on_mod_road(id);
         owed.next_press = Some(now_ms());
         // A recovery, not a person's resend (T-987): its Ctrl+C clears only
         // the title the start typed, and any other text holds the brief.
         owed.clear_first = true;
-        owed.typed = self.board.ticket(ticket).map(|t| t.title.trim().to_string());
+        owed.typed =
+            self.board.ticket(ticket).filter(|_| brief).map(|t| t.title.trim().to_string());
         self.owed.insert(id, owed);
         if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
             rec.unsent = None;
@@ -11590,7 +11601,10 @@ impl Daemon {
             let target = self.board.ticket_by_key(&ticket.key).map(|t| t.id);
             let own = caller.is_some_and(|s| target == Some(s.ticket));
             let crowned = target.is_some() && target == crown;
-            ticket.crowned = (own || crowned).then_some(crowned);
+            // Its own ticket's word is the caller's: a helper beside the
+            // crown is not the crown (T-2033).
+            let worn = crowned && !(own && caller.is_some_and(|s| s.role.is_some()));
+            ticket.crowned = (own || crowned).then_some(worn);
             ticket.crown = None;
             ticket.crown_docs.clear();
             own_read = own && ticket_read.is_some();
@@ -11734,14 +11748,27 @@ impl Daemon {
             self.hand_work(session);
         }
         self.hear_agent_call(session);
-        if self.board.is_crowned(ticket) && self.refresh_crown_docs() {
+        let helper = self.board.session(session).is_some_and(|s| s.role.is_some());
+        // The crown is the primary on its ticket: a helper there passes no
+        // gate of the crown's (T-2033).
+        let is_crown = self.session_is_crown(session);
+        if is_crown && self.refresh_crown_docs() {
             self.broadcast();
         }
         // The column's tier (T-117), against the ticket's column as it
         // stands NOW — the shim listed the tools of the column at spawn, and
         // the model reads the tier it is on in the refusal.
         let tier = self.agent_tools_for(ticket);
-        if !mcp::tier_admits(tier, &cmd) {
+        let set = mcp::ToolSet::of(tier, helper);
+        if set == mcp::ToolSet::Helper && !set.admits(&cmd) {
+            return Response::Err {
+                message: format!(
+                    "not available to a helper: its tools are {}",
+                    mcp::HELPER_TOOLS.join(", ")
+                ),
+            };
+        }
+        if !set.admits(&cmd) {
             let col = self.board.ticket(ticket).map(|t| t.column.clone()).unwrap_or_default();
             return Response::Err {
                 message: format!(
@@ -11773,7 +11800,7 @@ impl Daemon {
                         // Its own ticket: the person reads it beside the
                         // ticket, where the key is a lookup (T-715).
                         view.key_about = Some(mesimon_core::mcp::KEY_ABOUT.to_string());
-                        let compact_crown = !full && protocol >= 6 && self.board.is_crowned(ticket);
+                        let compact_crown = !full && protocol >= 6 && is_crown;
                         // This session's own open hands, oldest first, an
                         // empty list when none (phase 1).
                         if let Some(t) = self.board.ticket(ticket) {
@@ -11846,7 +11873,7 @@ impl Daemon {
                             }
                             view.resolved_asks =
                                 eligible.into_iter().map(|h| row(h, compact_crown)).collect();
-                            if matches!(tier, AgentTools::Full | AgentTools::Annotate) {
+                            if helper || matches!(tier, AgentTools::Full | AgentTools::Annotate) {
                                 view.ask_route = Some(if self.hand_is_the_crowns(self.seat_key_of(session, ticket)) {
                                     "For a choice or step that still needs the crown, raise_hand on this ticket wakes the crown with the ask. An ordinary finished turn already reads as done."
                                 } else {
@@ -11855,7 +11882,7 @@ impl Daemon {
                             }
                         }
                         if let Some((plan, _)) = keyed_self {
-                            if self.board.is_crowned(ticket) {
+                            if is_crown {
                                 view.asked = self.crown_asked_view(ticket.into());
                                 view.told_hand = self.told_hand_view(ticket, ticket.into());
                             }
@@ -11863,20 +11890,19 @@ impl Daemon {
                                 view.needs_you = self.agent_needs_you(ticket, true);
                             }
                         }
-                        view.crowned = Some(self.board.is_crowned(ticket));
+                        view.crowned = Some(is_crown);
                         // A worker the board's crown started reads who merges
                         // under it (T-599): the crown worn now, whichever
-                        // ticket wore it at the start (T-927).
-                        let crowned = self.board.started_by_crown(ticket);
-                        view.under_crown = self
-                            .board
-                            .sessions
-                            .iter()
-                            .any(|s| s.id == session && crowned && s.started_by.is_some())
-                            .then(|| mesimon_core::mcp::WORKER_UNDER_CROWN.to_string());
+                        // ticket wore it at the start (T-927). By this very
+                        // session's own start (T-2033): a helper and the
+                        // primary beside it may each be the crown's or the
+                        // person's.
+                        let about =
+                            if helper { mcp::HELPER_UNDER_CROWN } else { mcp::WORKER_UNDER_CROWN };
+                        view.under_crown = self.under_crown(session).then(|| about.to_string());
                         // The crown reading its own ticket reads what it
                         // reads of a worker's (T-969).
-                        if self.board.is_crowned(ticket) {
+                        if is_crown {
                             if keyed_self.is_some() {
                                 view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
                             }
@@ -11946,11 +11972,12 @@ impl Daemon {
                     Some(mut view) => {
                         // The crown's asks and watches are its own (T-1089):
                         // a worker reading another ticket reads the ticket.
-                        let crowned = self.board.is_crowned(ticket);
+                        let crowned = is_crown;
                         if crowned {
                             view.asked = self.crown_asked_view(target.into());
                         }
-                        view.told_hand = self.told_hand_view(ticket, target.into());
+                        view.told_hand =
+                            self.told_hand_view(ticket, target.into()).filter(|_| crowned);
                         view.watched = crowned && self.crown_watched.contains(&target);
                         if plan {
                             view.needs_you = self.agent_needs_you(target, true);
@@ -11983,7 +12010,7 @@ impl Daemon {
                 if let Decision::Deny { reason } = authorize(&by, &Action::Read, &Resource::Board) {
                     return Response::Err { message: format!("denied: {reason}") };
                 }
-                Response::AgentBoard { board: self.agent_board_view(ticket) }
+                Response::AgentBoard { board: self.agent_board_view(ticket, is_crown) }
             }
             Command::AgentMoveTicket { to_column, idempotency_key, key, before, seen } => {
                 // Replay before acting. A mid-call transport drop hands the
@@ -15389,7 +15416,7 @@ impl Daemon {
         let Some(t) = self.board.ticket(id) else { return Vec::new().into() };
         self.summary_prs.get_or(id, notes_key(&t.notes), || {
             let mut urls: Vec<String> = Vec::new();
-            for n in &t.notes {
+            for n in t.own_notes() {
                 let Ok(body) = store::read_note(&self.paths, &t.short_key, n.id) else { continue };
                 for url in mesimon_core::summary::pr_urls(&body) {
                     if !urls.iter().any(|u| mesimon_core::forge::same_url(u, &url)) {
@@ -15487,12 +15514,13 @@ impl Daemon {
         mesimon_core::forge::head_unread(set, &b.branch, &tips)
     }
 
-    /// The transcripts the ticket's live sessions write, by path.
+    /// The transcripts the ticket's live sessions write, by path: where a pull
+    /// request of the ticket's is looked for, so never a helper's (T-2033).
     pub(super) fn live_transcripts(&self, ticket: ulid::Ulid) -> Vec<String> {
         self.board
             .sessions
             .iter()
-            .filter(|r| r.ticket == ticket)
+            .filter(|r| r.ticket == ticket && r.role.is_none())
             .filter_map(crate::cost::transcript_of)
             .map(|(p, _)| p.display().to_string())
             .collect()
@@ -15948,8 +15976,7 @@ impl Daemon {
             summary: Some(mesimon_core::command::AgentSummaryView {
                 about: mesimon_core::mcp::SUMMARY_ABOUT.into(),
                 rows: t
-                    .notes
-                    .iter()
+                    .own_notes()
                     .flat_map(|n| {
                         let body =
                             store::read_note(&self.paths, &t.short_key, n.id).unwrap_or_default();
@@ -16170,10 +16197,9 @@ impl Daemon {
     /// ticket is off the board.
     /// `own` is the caller's ticket: `checkout_held_by` (T-583) names the
     /// OTHER tickets on the checkout, as `start_agent` judges them.
-    fn agent_board_view(&self, own: ulid::Ulid) -> AgentBoardView {
+    fn agent_board_view(&self, own: ulid::Ulid, crowned: bool) -> AgentBoardView {
         let columns: Vec<String> =
             self.board.sorted_columns().into_iter().map(|c| c.name.clone()).collect();
-        let crowned = self.board.is_crowned(own);
         let mut waiting = HashMap::<_, usize>::new();
         if crowned {
             for ask in &self.queued {
@@ -17307,6 +17333,9 @@ impl Daemon {
                     reader,
                     record.frames_by_mod(),
                 );
+                if record.role.is_some() {
+                    learned |= self.costs.mark_helper(record.ticket, &path.to_string_lossy());
+                }
             }
         }
         if learned {
@@ -18217,6 +18246,7 @@ impl Daemon {
                 edited_at: now,
                 created_by: author.clone(),
                 edited_by: author,
+                helper: None,
                 artifact: None,
             });
         }
@@ -20404,6 +20434,62 @@ impl Daemon {
         Response::Notes { notes }
     }
 
+    /// The helper an agent's words are signed by (T-2033): the name its
+    /// session runs under, `None` for a person's and a primary's.
+    fn helper_of(&self, by: &Principal) -> Option<String> {
+        let Principal::Agent { session } = by else { return None };
+        self.board.session(*session)?.role.clone()
+    }
+
+    /// This session wears the crown (T-2033): the primary on the crown's
+    /// ticket. A helper beside it is not the crown, whoever started it.
+    fn session_is_crown(&self, session: uuid::Uuid) -> bool {
+        self.board
+            .session(session)
+            .is_some_and(|s| s.role.is_none() && self.board.is_crowned(s.ticket))
+    }
+
+    /// The crown worn now answers for this very session (T-2033).
+    fn under_crown(&self, session: uuid::Uuid) -> bool {
+        let Some(rec) = self.board.session(session).filter(|s| s.started_by.is_some()) else {
+            return false;
+        };
+        let crown = self.board.crown_holder().map(|t| t.id);
+        crown.is_some_and(|c| self.started_by_crown(rec.seat_key(), c))
+    }
+
+    /// Whether this session may revise or delete note `id` (T-2033), or the
+    /// refusal it reads. A helper's are the notes it created; a primary's
+    /// are every one but a helper's; the crown's are all of them. Read off
+    /// the creator, which no later edit moves.
+    fn note_owned(
+        &self,
+        session: uuid::Uuid,
+        ticket: ulid::Ulid,
+        id: ulid::Ulid,
+    ) -> std::result::Result<(), String> {
+        let by = Principal::Agent { session };
+        let Some(meta) = self.board.ticket(ticket).and_then(|t| t.note(id)) else {
+            return Ok(()); // "no such note" is the writer's to say
+        };
+        if self.helper_of(&by).is_some() {
+            if meta.helper.is_some() && meta.created_by == by.note_author() {
+                return Ok(());
+            }
+            return Err(format!(
+                "note {id} is not this helper's: a helper edits and deletes only the notes it \
+                 wrote. write_note without a note id adds one"
+            ));
+        }
+        match &meta.helper {
+            Some(name) if !self.session_is_crown(session) => Err(format!(
+                "note {id} is the helper {}'s: the ticket's agent can read it and not change it",
+                mesimon_core::text::scrub_text(name)
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// All agent note mutations share the same target, permission, writer
     /// and receipts. A guard names the revision and, for a passage edit,
     /// the exact text to replace. No other writer runs between read and save.
@@ -20423,6 +20509,16 @@ impl Daemon {
         };
         let target = match &key {
             None => ticket,
+            Some(k) if self.helper_of(&Principal::Agent { session }).is_some() => {
+                match self.board.ticket_by_key(k) {
+                    Some(t) if t.id == ticket => ticket,
+                    _ => {
+                        return Response::Err {
+                            message: "a helper writes notes on its own ticket alone".into(),
+                        }
+                    }
+                }
+            }
             Some(k) => match self.crown_target(ticket, k, false) {
                 Ok(t) => t,
                 Err(message) => return Response::Err { message },
@@ -20433,6 +20529,11 @@ impl Daemon {
             authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
         {
             return Response::Err { message: format!("denied: {reason}") };
+        }
+        if let Some(id) = note {
+            if let Err(message) = self.note_owned(session, target, id) {
+                return Response::Err { message };
+            }
         }
         let mut action = "write_note";
         let mut expected = None;
@@ -20557,7 +20658,10 @@ impl Daemon {
                 if let Err(e) = store::delete_note(&self.paths, &key, id) {
                     return Response::Err { message: format!("could not delete the note: {e}") };
                 }
-                self.with_ticket(ticket, |t| t.notes.retain(|n| n.id != id));
+                self.with_ticket(ticket, |t| {
+                    t.notes.retain(|n| n.id != id);
+                    t.lead_with_description();
+                });
                 Response::NoteWritten { note: None }
             }
             (existing, false) => {
@@ -20623,16 +20727,20 @@ impl Daemon {
                             n.artifact = Some(marked);
                         }
                     }
-                    None => staged.notes.push(NoteMeta {
-                        id,
-                        name,
-                        rev: 1,
-                        created_at: now.clone(),
-                        created_by: author.clone(),
-                        edited_at: now.clone(),
-                        edited_by: author.clone(),
-                        artifact: marked(1),
-                    }),
+                    None => {
+                        staged.notes.push(NoteMeta {
+                            id,
+                            name,
+                            rev: 1,
+                            created_at: now.clone(),
+                            created_by: author.clone(),
+                            edited_at: now.clone(),
+                            edited_by: author.clone(),
+                            helper: self.helper_of(by),
+                            artifact: marked(1),
+                        });
+                        staged.lead_with_description();
+                    }
                 }
                 if let Err(e) = store::save_ticket(&self.paths, &staged) {
                     let restored = match previous {
@@ -21458,7 +21566,8 @@ impl Daemon {
         }
         // An empty worktree has no resolved checkout yet. Starting it does
         // not interrupt a turn; provisioning retains its existing path.
-        if !self.shared_checkout(ticket) && matches!(seat, QueuedSeat::Start(..)) {
+        let on_root = helper.is_some() && self.helper_on_root(ticket);
+        if !self.shared_checkout(ticket) && !on_root && matches!(seat, QueuedSeat::Start(..)) {
             return Err("start the worktree session before queueing a follow-up".into());
         }
         // One start per helper slot, asked while the caller can still hear
@@ -21470,8 +21579,12 @@ impl Daemon {
         // there is a session, else the shared root a spawn would resolve to
         // (`resolve_spawn_cwd`, a pure read for this strategy).
         let cwd = match &seat {
-            QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => match self.board.session(*id) {
+            QueuedSeat::Pane(id) => match self.board.session(*id) {
                 Some(rec) => rec.cwd.clone(),
+                None => return Err("no such session".into()),
+            },
+            QueuedSeat::Wake(id) => match self.board.session(*id) {
+                Some(rec) => self.wake_cwd(rec),
                 None => return Err("no such session".into()),
             },
             QueuedSeat::Start(..) => self.paths.repo_root.display().to_string(),
@@ -22098,6 +22211,7 @@ impl Daemon {
         if self.queued.is_empty() {
             return dropped;
         }
+        self.follow_freed_worktrees();
         // An ask held for a person (T-966) has its pane read again, once a
         // second (`want_person`): a client leaving or going idle is heard by
         // the next read, and the box a release waits on is read at all.
@@ -23242,8 +23356,11 @@ impl Daemon {
         if self.owed.contains_key(id) {
             return;
         }
-        let Some(rec) =
-            self.board.sessions.iter().find(|s| s.id == *id && crate::agents::pastes(s.kind))
+        let Some(rec) = self
+            .board
+            .sessions
+            .iter()
+            .find(|s| s.id == *id && s.role.is_none() && crate::agents::pastes(s.kind))
         else {
             return;
         };
@@ -23430,8 +23547,7 @@ impl Daemon {
     }
 
     fn count_open_boxes(&self, t: &Ticket) -> usize {
-        t.notes
-            .iter()
+        t.own_notes()
             .filter_map(|n| store::read_note(&self.paths, &t.short_key, n.id).ok())
             .map(|body| {
                 mesimon_core::summary::Count::of(&mesimon_core::summary::extract(&body)).open()
@@ -24634,11 +24750,7 @@ impl Daemon {
             self.forget_ticket_flags(ticket);
         }
         self.persist_worktrees();
-        if self.pending_spawns.iter().any(|s| s.ticket == ticket)
-            || self.pending_resumes.iter().any(|r| r.ticket == ticket)
-        {
-            self.queue_provision(ticket);
-        }
+        self.after_tree_gone(ticket);
         self.queue_worktree_flags();
         self.broadcast();
     }
@@ -24676,7 +24788,8 @@ impl Daemon {
 
     /// `spawn_session` into one seat of the ticket: its primary agent's, or
     /// `helper`'s slot (T-2032), whose record takes the slot's session id,
-    /// name and tier. No command and no tool names a helper yet.
+    /// name and tier. A helper's `prompt` is all it is started on, its own
+    /// text included (`start_helper`).
     #[allow(clippy::too_many_arguments)]
     fn spawn_in_seat(
         &mut self,
@@ -24723,12 +24836,24 @@ impl Daemon {
         // set the title — an agent's is refused at the filing, and this is
         // the backstop for every road, a person's own `!!! urgent` included.
         if kind == SessionKind::Claude
+            && helper.is_none()
             && self.board.ticket(ticket).is_some_and(|t| mesimon_core::board::shell_title(&t.title))
         {
             return Response::Err {
                 message: "the title begins with `!`, which Claude Code's prompt box runs as a \
                           shell command once it is typed in; rename the ticket first"
                     .into(),
+            };
+        }
+        if kind == SessionKind::Claude
+            && helper.is_some()
+            && prompt.as_deref().is_some_and(road::is_shell)
+        {
+            return Response::Err {
+                message:
+                    "the helper's prompt begins with `!`, which Claude Code's prompt box runs \
+                          as a shell command; edit the prompt first"
+                        .into(),
             };
         }
         // One agent across providers. Wakes and resumes reuse their record
@@ -24777,7 +24902,18 @@ impl Daemon {
         // M4: resolve the ticket's workspace to a cwd BEFORE any side effects.
         // A worktree ticket that is not provisioned yet queues provisioning and
         // parks this spawn; on_provisioned replays it.
-        let cwd = match self.resolve_spawn_cwd(ticket) {
+        let on_root = helper.as_ref().filter(|_| self.helper_on_root(ticket)).cloned();
+        if let Some(slot) = &on_root {
+            if let Some(answer) = self.root_start_waits(ticket, slot, kind, &prompt, source, plan) {
+                return answer;
+            }
+        }
+        let resolved = if on_root.is_some() {
+            Ok(Some(self.paths.repo_root.clone()))
+        } else {
+            self.resolve_spawn_cwd(ticket)
+        };
+        let cwd = match resolved {
             Ok(Some(p)) => p,
             Ok(None) => {
                 if !self.pending_spawns.iter().any(|s| {
@@ -24803,11 +24939,15 @@ impl Daemon {
         // shaped.
         let pick = self.launch_road(kind, id);
         let road = pick.road;
+        let tools = self.tools_of(ticket, helper.is_some());
         let spec = if let Some(adapter) = crate::agents::adapter(kind) {
             let mut context = self.launch_context(id, ticket, kind, &cwd, plan, &pick);
             // Its record is not on the board yet, so its slot names the tier.
-            if let Some(tier) = helper.as_ref().and_then(|h| self.tier_book().get(&h.tier)) {
-                context.tier = tier;
+            if let Some(slot) = &helper {
+                if let Some(tier) = self.tier_book().get(&slot.tier) {
+                    context.tier = tier;
+                }
+                (context.tools, context.crowned) = (tools, false);
             }
             match adapter.start(&context, &id.to_string()) {
                 Ok(spec) => spec,
@@ -24844,12 +24984,12 @@ impl Daemon {
         if kind == SessionKind::Codex {
             rec.agent_preview_path =
                 Some(crate::agents::codex::preview_path(&self.paths, id).display().to_string());
-            rec.pending_prefill = true;
+            rec.pending_prefill = rec.role.is_none();
             // No launch flag for Codex's plan mode (T-847): `/plan` goes into
             // the composer before the title does.
             rec.codex_plan_owed = plan;
         }
-        let launch = self.launch(&argv, &self.launch_vars(ticket, &cwd, id, kind, &pick));
+        let launch = self.launch(&argv, &self.launch_vars(ticket, &cwd, id, kind, tools, &pick));
         if kind == SessionKind::Agy && self.agent_tools_for(ticket) != AgentTools::Off {
             return self.start_agy_staged(rec, cwd, launch, submit_prompt, prompt);
         }
@@ -24889,7 +25029,17 @@ impl Daemon {
         // the start's words (`Parked::title`), or alone, typed once the box
         // reads empty (`prefill_agy_titles`, T-1233).
         let agy = kind == SessionKind::Agy;
-        if kind.is_agent() {
+        if rec.role.is_some() {
+            // A helper's prompt is the whole of its first turn: the ticket is
+            // read with `get_ticket`, and no title is typed (T-2033).
+            if let Some(text) = prompt.filter(|t| !t.is_empty()) {
+                rec.pending_submit = true;
+                let words = Parked { text, brief: false, title: false };
+                let mut owed = Owed::launch(key, words, Ack::PROMPT);
+                owed.mod_road = by_mod;
+                self.owed.insert(id, owed);
+            }
+        } else if kind.is_agent() {
             if let Some(title) = self
                 .board
                 .ticket(ticket)
@@ -24974,6 +25124,7 @@ impl Daemon {
         kind: SessionKind,
     ) -> std::result::Result<(), String> {
         let name = mesimon_core::text::scrub_text(&slot.role);
+        self.helper_tools_on(ticket)?;
         if self.board.helper_named(&slot.role).is_none() {
             return Err(format!("no helper {name} on this board"));
         }
@@ -27473,6 +27624,12 @@ impl Daemon {
             .unwrap_or_default()
     }
 
+    /// The tools a session on `ticket` lists and is served now (T-2033): its
+    /// column's rung, or a helper's own set on every rung but `Off`.
+    fn tools_of(&self, ticket: ulid::Ulid, helper: bool) -> ToolSet {
+        ToolSet::of(self.agent_tools_for(ticket), helper)
+    }
+
     fn managed_git_worktree(&self, ticket: ulid::Ulid, cwd: &std::path::Path) -> bool {
         self.worktrees.get(&ticket).is_some_and(|b| {
             b.status == BindingStatus::Attached
@@ -27491,14 +27648,15 @@ impl Daemon {
         plan: bool,
         pick: &bridge::Pick,
     ) -> LaunchContext<'a> {
+        let helper = self.helper_slot(id).is_some();
         LaunchContext {
             paths: &self.paths,
             cwd,
             managed_git_worktree: self.managed_git_worktree(ticket, cwd),
             session: id,
-            tools: self.agent_tools_for(ticket),
+            tools: self.tools_of(ticket, helper),
             brief: self.board.system_prompt,
-            crowned: self.board.is_crowned(ticket),
+            crowned: !helper && self.board.is_crowned(ticket),
             plan,
             tier: match self.board.session(id) {
                 Some(rec) => self.tier_book().launch_record(rec),
@@ -27793,7 +27951,10 @@ impl Daemon {
         // the archive reclaimed gets it rebuilt the way a first spawn does —
         // the same branch where it survived, a fresh one off the base where
         // `branch -d` took it — and the wake is parked behind the build.
-        if !cwd.is_dir()
+        if rec.role.is_some() && self.helper_on_root(ticket) {
+            // Its conversation goes on from the main checkout (T-2033).
+            cwd = self.paths.repo_root.clone();
+        } else if !cwd.is_dir()
             || self.tree_busy(&ticket)
             || self.worktrees.get(&ticket).is_some_and(|b| {
                 matches!(
@@ -27924,7 +28085,9 @@ impl Daemon {
         }
         self.reaping.remove(&sid); // a fresh pane must not meet a stale reap
         let _ = self.backend.kill_session(&sid); // clear any dead remain-on-exit pane
-        let launch = self.launch(&argv, &self.launch_vars(ticket, &cwd, id, rec.kind, &pick));
+        let tools = self.tools_of(ticket, rec.role.is_some());
+        let launch =
+            self.launch(&argv, &self.launch_vars(ticket, &cwd, id, rec.kind, tools, &pick));
         let pane = match self.backend.spawn(&sid, &cwd, &launch) {
             Ok(pane) => pane,
             Err(e) => {
@@ -27961,7 +28124,8 @@ impl Daemon {
         let resumed_thread = rec.codex_thread_id.clone();
         // A queued ask or a guarded crown wake already owns this pane's
         // first words. It takes its normal delivery road after selection.
-        let first_brief = empty_codex_thread
+        let first_brief = rec.role.is_none()
+            && empty_codex_thread
             && !rec.ticket_read
             && !rec.codex_has_run_turn
             && !self.queued.iter().any(|q| matches!(q.seat, QueuedSeat::Wake(w) if w == id))
@@ -29507,10 +29671,17 @@ fn only_claude_launches_disable_agent_view_on_every_road() {
     let seat = &d.board.sessions[0];
     let switch = |kind, road, hook_set| {
         let pick = bridge::Pick { road, folder: None, hook_set };
-        d.launch_vars(seat.ticket, &d.paths.repo_root, seat.id, kind, &pick)
-            .into_iter()
-            .find(|(key, _)| key == "CLAUDE_CODE_DISABLE_AGENT_VIEW")
-            .map(|(_, value)| value)
+        d.launch_vars(
+            seat.ticket,
+            &d.paths.repo_root,
+            seat.id,
+            kind,
+            d.tools_of(seat.ticket, false),
+            &pick,
+        )
+        .into_iter()
+        .find(|(key, _)| key == "CLAUDE_CODE_DISABLE_AGENT_VIEW")
+        .map(|(_, value)| value)
     };
     for (road, hooks) in [
         (Road::Hooks, HookSet::Full),
@@ -33481,11 +33652,11 @@ mod crown_checkout_tests {
         d.board.sessions[0].set_state(SessionState::Sleeping);
         d.queued.clear();
         let crown = ulid::Ulid::new();
-        assert!(d.agent_board_view(crown).checkout_held_by.is_empty());
+        assert!(d.agent_board_view(crown, true).checkout_held_by.is_empty());
         d.reaping.insert(sid.clone(), Instant::now() + REAP_GRACE);
-        assert_eq!(d.agent_board_view(crown).checkout_held_by, vec!["T-1"]);
+        assert_eq!(d.agent_board_view(crown, true).checkout_held_by, vec!["T-1"]);
         d.reaping.remove(&sid);
-        assert!(d.agent_board_view(crown).checkout_held_by.is_empty());
+        assert!(d.agent_board_view(crown, true).checkout_held_by.is_empty());
         d.queued.push(QueuedAsk {
             recipient: None,
             staged_at: None,
@@ -33506,7 +33677,7 @@ mod crown_checkout_tests {
             from_board: None,
             board_relaunch: false,
         });
-        assert_eq!(d.agent_board_view(crown).checkout_held_by, vec!["T-1"]);
+        assert_eq!(d.agent_board_view(crown, true).checkout_held_by, vec!["T-1"]);
         assert!(d.queued_target_ready(&d.queued[0]), "its own reservation is not a blocker");
         d.board.sessions[0].started_by = Some(crown);
         d.reaping.insert(sid.clone(), Instant::now() + REAP_GRACE);
@@ -33555,13 +33726,13 @@ mod crown_checkout_tests {
         d.queued.pop();
         d.queued[0].sends = false;
         assert!(
-            d.agent_board_view(crown).checkout_held_by.is_empty(),
+            d.agent_board_view(crown, true).checkout_held_by.is_empty(),
             "held words reserve nothing"
         );
         d.queued[0].by = None;
         d.queued[0].seat = QueuedSeat::Start(AgentProvider::ClaudeCode, None);
         assert_eq!(
-            d.agent_board_view(crown).checkout_held_by,
+            d.agent_board_view(crown, true).checkout_held_by,
             vec!["T-1"],
             "a person's queued start reserves too"
         );
@@ -33590,6 +33761,7 @@ mod crown_checkout_tests {
             created_by: "local".into(),
             edited_at: "@1".into(),
             edited_by: "local".into(),
+            helper: None,
             artifact: None,
         };
         d.board.tickets[0].notes.push(note_meta.clone());

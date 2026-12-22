@@ -648,6 +648,12 @@ pub const WORKER_UNDER_CROWN: &str = "The board's crown, the agent coordinating 
      is not told by itself; a merge after it is. raise_hand on this ticket wakes the crown \
      and lights the card.";
 
+/// `WORKER_UNDER_CROWN` for a helper (T-2033): the branch, its merge and the
+/// ticket's moves are its primary's, so only the hands and turns are said.
+pub const HELPER_UNDER_CROWN: &str = "The board's crown, the agent coordinating this board, \
+     started this helper. Words in the pane reach no one. The board tells the crown when a turn \
+     its words started ends. raise_hand on this ticket wakes the crown and lights the card.";
+
 /// Words that turn a description into an instruction. Tool text is injected
 /// into every request; it may describe, and it may not tell the model what to
 /// do or address it directly.
@@ -2528,6 +2534,7 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::SortColumn { .. }
         | Command::MoveTicket { .. }
         | Command::SpawnSession { .. }
+        | Command::StartHelper { .. }
         | Command::KillSession { .. }
         | Command::RescanExternal
         | Command::AttachExternal { .. }
@@ -2637,6 +2644,97 @@ pub fn tier_admits(tier: AgentTools, cmd: &Command) -> bool {
     tier_needed_by(cmd).is_some_and(|need| tier >= need)
 }
 
+/// The tools of a ticket's helper (T-2033), whatever its column's rung short
+/// of `Off`: it reads the board, keeps its own notes and raises its own hand.
+/// Everything that acts on the ticket or the board is the primary's.
+pub const HELPER_TOOLS: [&str; 7] = [
+    "get_ticket",
+    "list_board",
+    "read_note",
+    "write_note",
+    "edit_note",
+    "raise_hand",
+    "lower_hand",
+];
+
+/// Whether a helper may send `cmd` at all: `HELPER_TOOLS` by command. Whose
+/// note a write may touch is the daemon's to judge.
+pub fn helper_admits(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::AgentGetTicket { .. }
+            | Command::AgentReadTicket { .. }
+            | Command::AgentListBoard
+            | Command::AgentReadNote { .. }
+            | Command::AgentWriteNote { .. }
+            | Command::AgentWriteNoteGuarded { .. }
+            | Command::AgentEditNote { .. }
+            | Command::AgentRaiseHand { .. }
+            | Command::AgentHand { .. }
+            | Command::AgentHandDetail { .. }
+            | Command::AgentLowerHand { .. }
+    )
+}
+
+/// The tools one session is listed and admitted: its column's rung, or a
+/// helper's own set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolSet {
+    Tier(AgentTools),
+    Helper,
+}
+
+impl From<AgentTools> for ToolSet {
+    fn from(tier: AgentTools) -> Self {
+        Self::Tier(tier)
+    }
+}
+
+impl ToolSet {
+    /// A session's set in a column at `tier`. `Off` is off for a helper too.
+    pub fn of(tier: AgentTools, helper: bool) -> Self {
+        if helper && tier != AgentTools::Off {
+            Self::Helper
+        } else {
+            Self::Tier(tier)
+        }
+    }
+
+    pub fn is_off(self) -> bool {
+        self == Self::Tier(AgentTools::Off)
+    }
+
+    /// The word on the shim's argv and in the mod's environment.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Tier(tier) => tier.word(),
+            Self::Helper => "helper",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        if s == Self::Helper.word() {
+            return Some(Self::Helper);
+        }
+        AgentTools::parse(s).map(Self::Tier)
+    }
+
+    pub fn admits(self, cmd: &Command) -> bool {
+        match self {
+            Self::Tier(tier) => tier_admits(tier, cmd),
+            Self::Helper => helper_admits(cmd),
+        }
+    }
+
+    /// `admits`, by tool name.
+    pub fn lists(self, name: &str) -> bool {
+        match self {
+            Self::Tier(tier) => tier_needed_by_tool(name).is_some_and(|need| tier >= need),
+            Self::Helper => HELPER_TOOLS.contains(&name),
+        }
+    }
+}
+
 /// The read-tier tools `tier` admits, spelled as Claude Code's
 /// `mcp__<server>__<tool>` permission names — the `--allowedTools` value a
 /// spawn carries (T-362). Measured on Claude Code 2.1.270: default and auto
@@ -2648,8 +2746,8 @@ pub fn tier_admits(tier: AgentTools, cmd: &Command) -> bool {
 /// the two lists the same one. Writers are never here: `write_note` or
 /// `move_ticket` still prompt wherever the mode prompts. Empty at `Off`, so
 /// the flag is omitted.
-pub fn allowed_tool_names(tier: AgentTools) -> Vec<String> {
-    tools_for(tier)
+pub fn allowed_tool_names(set: impl Into<ToolSet>) -> Vec<String> {
+    tools_for(set)
         .iter()
         .filter_map(|t| t["name"].as_str())
         .filter(|name| tier_needed_by_tool(name) == Some(AgentTools::Read))
@@ -2660,13 +2758,9 @@ pub fn allowed_tool_names(tier: AgentTools) -> Vec<String> {
 /// `tools()` narrowed to what `tier` admits — what the shim lists, so a
 /// session in a `read` column is never shown a `move_ticket` it would be
 /// refused. `Full` is `tools()` whole.
-pub fn tools_for(tier: AgentTools) -> Vec<Value> {
-    tools()
-        .into_iter()
-        .filter(|t| {
-            t["name"].as_str().and_then(tier_needed_by_tool).is_some_and(|need| tier >= need)
-        })
-        .collect()
+pub fn tools_for(set: impl Into<ToolSet>) -> Vec<Value> {
+    let set = set.into();
+    tools().into_iter().filter(|t| t["name"].as_str().is_some_and(|n| set.lists(n))).collect()
 }
 
 /// What the mod registers for `tier` by `$.tool.register` on the mod road
@@ -2677,8 +2771,8 @@ pub fn tools_for(tier: AgentTools) -> Vec<Value> {
 /// row 7: no permission check runs for it in any mode). The model calls each
 /// as `mcp__<plugin>__<name>`, and the plugin is named `mesimon` like the
 /// shim's server, so the names it reads do not change.
-pub fn registered_for(tier: AgentTools) -> Vec<Value> {
-    tools_for(tier)
+pub fn registered_for(set: impl Into<ToolSet>) -> Vec<Value> {
+    tools_for(set)
         .into_iter()
         .map(|t| {
             json!({
@@ -2711,6 +2805,32 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// T-2033: a helper is listed and admitted its seven, by name and by
+    /// command alike, on every rung but `Off`.
+    #[test]
+    fn a_helper_has_its_own_set_on_every_rung_but_off() {
+        for tier in [AgentTools::Read, AgentTools::Annotate, AgentTools::Full] {
+            assert_eq!(ToolSet::of(tier, true), ToolSet::Helper, "{tier:?}");
+            assert_eq!(ToolSet::of(tier, false), ToolSet::Tier(tier));
+        }
+        let off = ToolSet::of(AgentTools::Off, true);
+        assert!(off.is_off() && tools_for(off).is_empty() && !off.admits(&Command::AgentListBoard));
+        for set in [ToolSet::Helper, ToolSet::Tier(AgentTools::Read), off] {
+            assert_eq!(ToolSet::parse(set.word()), Some(set));
+        }
+        let listed: Vec<_> =
+            tools_for(ToolSet::Helper).iter().map(|t| t["name"].as_str().unwrap().into()).collect();
+        let mut listed: Vec<String> = listed;
+        listed.sort();
+        let mut want = HELPER_TOOLS.map(String::from).to_vec();
+        want.sort();
+        assert_eq!(listed, want);
+        assert_eq!(
+            allowed_tool_names(ToolSet::Helper),
+            ["mcp__mesimon__get_ticket", "mcp__mesimon__list_board", "mcp__mesimon__read_note"]
+        );
     }
 
     /// The tier table (T-117): every tool sits on exactly one rung, `Off`
@@ -4315,6 +4435,7 @@ mod tests {
     #[test]
     fn a_worker_under_a_crown_reads_what_its_turn_end_tells_the_crown() {
         lint_tool_text(WORKER_UNDER_CROWN).unwrap();
+        lint_tool_text(HELPER_UNDER_CROWN).unwrap();
         for words in [
             "Words in the pane reach no one.",
             "The board tells the crown of a turn's end by itself",
@@ -5252,6 +5373,12 @@ mod tests {
             Command::AgentRequestCloseShell { shell: s, key: "T-1".into() },
             // One agent steering another agent's turn is the sharpest thing
             // the never-tier exists to stop.
+            Command::StartHelper {
+                ticket: t,
+                helper: "Review".into(),
+                tier: None,
+                text: "look".into(),
+            },
             Command::PromptSession {
                 ticket: t,
                 text: "do the thing".into(),

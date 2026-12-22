@@ -57,9 +57,10 @@ use std::path::{Path, PathBuf};
 
 use mesimon_core::attention::{Signal, TurnOutcome};
 use mesimon_core::board::{
-    AgentProvider, AgentTools, AgyArtifact, AgyStop, FailReason, Reason, SessionRecord,
-    SessionState, UnknownReason,
+    AgentProvider, AgyArtifact, AgyStop, FailReason, Reason, SessionRecord, SessionState,
+    UnknownReason,
 };
+use mesimon_core::mcp::ToolSet;
 use serde_json::{json, Value};
 
 use super::{
@@ -321,14 +322,14 @@ pub const BRIEF_PROVIDER: &str = "agy";
 /// What the brief's `SessionStart` hook prints: the brief as one system
 /// message, which agy keeps in the conversation, so a wake (no
 /// `SessionStart`) still has it.
-pub fn brief_answer() -> Value {
-    json!({ "injectSteps": [{ "systemMessage": { "systemMessage": mesimon_core::brief::TEXT } }] })
+pub fn brief_answer(helper: bool) -> Value {
+    json!({ "injectSteps": [{ "systemMessage": { "systemMessage": mesimon_core::brief::text(helper) } }] })
 }
 
 /// `hooks.json`: one named hook, `mesimon`, with a flat handler list per
 /// lifecycle event and the grouped `matcher` form on `PreToolUse` (the write
 /// gate first, T-1238, and the silent pending-call observer second, T-1235).
-/// With the brief on, `SessionStart` runs a second handler after the observer,
+/// With the brief on (`Some`, true for a helper's), `SessionStart` runs a second handler after the observer,
 /// the one that prints; `mesimon hook` prints nothing.
 fn render_hooks(
     bin: &Path,
@@ -337,7 +338,7 @@ fn render_hooks(
     state_dir: &Path,
     state_root: &Path,
     session: uuid::Uuid,
-    brief: bool,
+    brief: Option<bool>,
 ) -> Value {
     let mut events = serde_json::Map::new();
     for (event, name) in HOOKS {
@@ -346,12 +347,13 @@ fn render_hooks(
             "command": hook_command(bin, sock, session, name),
             "timeout": HOOK_TIMEOUT_SECS,
         })];
-        if brief && event == "SessionStart" {
+        if let Some(helper) = brief.filter(|_| event == "SessionStart") {
             handlers.push(json!({
                 "type": "command",
                 "command": format!(
-                    "{} agent-brief --provider {BRIEF_PROVIDER}",
+                    "{} agent-brief --provider {BRIEF_PROVIDER}{}",
                     mesimon_core::text::sh_quote(&bin.display().to_string()),
+                    if helper { " --helper" } else { "" },
                 ),
                 "timeout": HOOK_TIMEOUT_SECS,
             }));
@@ -477,7 +479,7 @@ fn render_settings(context: &LaunchContext<'_>, dir: &Path, bin: &Path, person: 
         },
     });
     let mut added = Vec::new();
-    if context.tools != AgentTools::Off {
+    if !context.tools.is_off() {
         added.push(json!(allow_rule()));
     }
     added.extend(worktree_git_read_rules(context).into_iter().flatten().map(Value::String));
@@ -488,7 +490,7 @@ fn render_settings(context: &LaunchContext<'_>, dir: &Path, bin: &Path, person: 
         // worktree carries the saved list (T-1759), and so does a seat
         // without the board's tools, which supplied no list before T-1848
         // and so inherited it whole; a shared seat with them keeps T-1232's.
-        let carry = context.managed_git_worktree || context.tools == AgentTools::Off;
+        let carry = context.managed_git_worktree || context.tools.is_off();
         let mut allow = if carry {
             person["permissions"]["allow"].as_array().cloned().unwrap_or_default()
         } else {
@@ -551,14 +553,14 @@ pub const CROWN_EAGER_TOOLS: [&str; 21] = [
     "lower_hand",
 ];
 
-fn eager_tools(tier: AgentTools, brief: bool, crowned: bool) -> serde_json::Map<String, Value> {
+fn eager_tools(tools: ToolSet, brief: bool, crowned: bool) -> serde_json::Map<String, Value> {
     let mut map = serde_json::Map::new();
-    if tier == AgentTools::Off {
+    if tools.is_off() {
         return map;
     }
     if crowned {
         for name in CROWN_EAGER_TOOLS {
-            if mesimon_core::mcp::tier_needed_by_tool(name).is_some_and(|need| tier >= need) {
+            if tools.lists(name) {
                 map.insert(name.into(), json!({"eager": true}));
             }
         }
@@ -581,7 +583,7 @@ fn prepare(context: &LaunchContext<'_>, person: &Value) -> Result<(PathBuf, Path
     }
     // The brief rides with the board's tools, as Codex's does: it names
     // `get_ticket`, which an `Off` column has not got.
-    let tools = context.tools != AgentTools::Off;
+    let tools = !context.tools.is_off();
     let hooks = render_hooks(
         &bin,
         &paths.hook_sock(),
@@ -589,7 +591,7 @@ fn prepare(context: &LaunchContext<'_>, person: &Value) -> Result<(PathBuf, Path
         &paths.state_dir,
         &paths.gate_root(),
         session,
-        context.brief && tools,
+        (context.brief && tools).then_some(context.tools == ToolSet::Helper),
     );
     write_private(&agents.join("hooks.json"), &hooks)?;
     // Rewritten or removed on every launch: a wake follows the column's tier
@@ -603,7 +605,7 @@ fn prepare(context: &LaunchContext<'_>, person: &Value) -> Result<(PathBuf, Path
         }
         // agy's lazy schema files are shared across sessions and Mesimon
         // versions. Publish this seat's answerable-hand schema directly.
-        if matches!(context.tools, AgentTools::Annotate | AgentTools::Full) {
+        if context.tools.lists("raise_hand") {
             config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["tools"]["raise_hand"] =
                 json!({"eager": true});
         }
@@ -1290,7 +1292,7 @@ impl AgentAdapter for Agy {
 mod tests {
     use super::*;
     use crate::hook_settings::HookSet;
-    use mesimon_core::board::{ColumnSettings, SessionKind};
+    use mesimon_core::board::{AgentTools, ColumnSettings, SessionKind};
     use mesimon_core::tier::{Effort, Tier};
 
     fn frame(event: &str, payload: Value) -> HookFrame {
@@ -1878,7 +1880,7 @@ mod tests {
             cwd,
             managed_git_worktree: false,
             session: uuid::Uuid::from_u128(7),
-            tools: AgentTools::Off,
+            tools: AgentTools::Off.into(),
             brief: false,
             crowned: false,
             column: ColumnSettings::default(),
@@ -2544,7 +2546,7 @@ mod tests {
         let repo = paths.repo_root.clone();
         let tier = Tier::builtin(AgentProvider::Agy);
         let ctx = LaunchContext {
-            tools: AgentTools::Full,
+            tools: AgentTools::Full.into(),
             brief: true,
             ..context(&paths, &repo, tier.clone())
         };
@@ -2587,6 +2589,18 @@ mod tests {
             assert_eq!(hooks["mesimon"][event].as_array().unwrap().len(), 1, "{event}");
         }
 
+        // A helper's server lists its own set, and its brief is its own.
+        let helper = LaunchContext { tools: ToolSet::Helper, ..ctx };
+        launch_with(&helper, None, &Value::Null).unwrap();
+        let config = read_json(&dir.join(".agents/mcp_config.json"));
+        let args = &config["mcpServers"][mesimon_core::mcp::SERVER_NAME]["args"];
+        let args: Vec<String> = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(pair(&args, "--tools"), ["helper"]);
+        let hooks = read_json(&dir.join(".agents/hooks.json"));
+        let brief = hooks["mesimon"]["SessionStart"][1]["command"].as_str().unwrap();
+        assert!(brief.ends_with(" agent-brief --provider agy --helper"), "{brief}");
+        let ctx = LaunchContext { tools: AgentTools::Full.into(), ..helper };
+
         // The brief switched off keeps the tools and drops the handler.
         let quiet = LaunchContext { brief: false, ..ctx };
         launch_with(&quiet, None, &Value::Null).unwrap();
@@ -2608,7 +2622,7 @@ mod tests {
             assert!(listed.contains(name), "{name} missing from mcp::tools()");
         }
         let crowned_full = LaunchContext {
-            tools: AgentTools::Full,
+            tools: AgentTools::Full.into(),
             crowned: true,
             brief: false,
             ..context(&paths, &repo, tier.clone())
@@ -2622,7 +2636,7 @@ mod tests {
             assert_eq!(eager[name], json!({"eager": true}), "{name}");
         }
         let crowned_read = LaunchContext {
-            tools: AgentTools::Read,
+            tools: AgentTools::Read.into(),
             crowned: true,
             brief: true,
             ..context(&paths, &repo, tier.clone())
@@ -2638,8 +2652,11 @@ mod tests {
         );
 
         // A wake into a column without the tools: no server, no rule, no brief.
-        let off =
-            LaunchContext { tools: AgentTools::Off, brief: true, ..context(&paths, &repo, tier) };
+        let off = LaunchContext {
+            tools: AgentTools::Off.into(),
+            brief: true,
+            ..context(&paths, &repo, tier)
+        };
         launch_with(&off, Some(ID), &Value::Null).unwrap();
         assert!(!dir.join(".agents/mcp_config.json").exists());
         assert_eq!(
@@ -2684,13 +2701,17 @@ mod tests {
     /// brief verbatim as one system message, and never an empty object.
     #[test]
     fn the_brief_answer_is_one_system_message_with_the_brief() {
-        let answer = brief_answer();
+        let answer = brief_answer(false);
         assert_eq!(answer["injectSteps"].as_array().unwrap().len(), 1);
         assert_eq!(
             answer["injectSteps"][0]["systemMessage"]["systemMessage"],
             mesimon_core::brief::TEXT
         );
         assert_eq!(answer.as_object().unwrap().len(), 1, "{answer}");
+        assert_eq!(
+            brief_answer(true)["injectSteps"][0]["systemMessage"]["systemMessage"],
+            mesimon_core::brief::FOR_HELPER
+        );
     }
 
     /// T-1234: the models file keeps the lines agy listed, in its words, and
@@ -2800,7 +2821,7 @@ mod tests {
             json!({"allow": ["mcp(other/*)", rule, own, session]})
         );
 
-        ctx.tools = AgentTools::Full;
+        ctx.tools = AgentTools::Full.into();
         launch_with(&ctx, Some(ID), &person).unwrap();
         assert_eq!(
             read_json(&settings)["permissions"],
@@ -2852,7 +2873,7 @@ mod tests {
         assert_eq!(read_json(&settings)["permissions"], json!({"allow": [session]}));
 
         let tools = LaunchContext {
-            tools: AgentTools::Full,
+            tools: AgentTools::Full.into(),
             ..context(&paths, &tree, Tier::builtin(AgentProvider::Agy))
         };
         launch_with(&tools, Some(ID), &person).unwrap();

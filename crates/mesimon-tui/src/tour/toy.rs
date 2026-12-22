@@ -707,6 +707,7 @@ fn note_meta(id: ulid::Ulid, text: &str) -> NoteMeta {
         created_by: "local".into(),
         edited_at: "@0".into(),
         edited_by: "local".into(),
+        helper: None,
         artifact: None,
     }
 }
