@@ -83,12 +83,22 @@ pub fn stamp(path: &Path) -> (u64, u64) {
 /// Every act the two files hold, oldest first. A line that does not parse
 /// (a torn write, a newer build's) is skipped.
 pub fn read(path: &Path) -> Vec<CrownAct> {
-    let mut out = Vec::new();
+    read_whole(path).0
+}
+
+/// `read`, and whether both files were read: one that is there and does not
+/// read leaves the acts short, where one that is not there holds none.
+fn read_whole(path: &Path) -> (Vec<CrownAct>, bool) {
+    let (mut out, mut whole) = (Vec::new(), true);
     for p in [rotated(path), path.to_path_buf()] {
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
-        out.extend(text.lines().filter_map(|l| serde_json::from_str::<CrownAct>(l).ok()));
+        match std::fs::read_to_string(&p) {
+            Ok(text) => {
+                out.extend(text.lines().filter_map(|l| serde_json::from_str::<CrownAct>(l).ok()))
+            }
+            Err(e) => whole &= e.kind() == std::io::ErrorKind::NotFound,
+        }
     }
-    out
+    (out, whole)
 }
 
 /// `stamp`, and which files they are: a file put in another's place may have
@@ -96,7 +106,9 @@ pub fn read(path: &Path) -> Vec<CrownAct> {
 type Seen = ((u64, u64), [u64; 2]);
 
 /// The last `read` of one log, kept until the files move. A phone's open Chat
-/// asks for the acts every two seconds, and the two files hold 2 MiB.
+/// asks for the acts every two seconds, and the two files hold 2 MiB. A read
+/// that missed a file is answered and not kept: the file can come to read
+/// with nothing in `Seen` moving.
 #[derive(Default)]
 pub struct Kept(Mutex<Option<(Seen, Arc<Vec<CrownAct>>)>>);
 
@@ -107,10 +119,13 @@ impl Kept {
         let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         // Seen before the read: a line that lands during it is read next time.
         let seen = (stamp(path), [inode(&rotated(path)), inode(path)]);
-        match &*held {
-            Some((at, acts)) if *at == seen => acts.clone(),
-            _ => held.insert((seen, Arc::new(read(path)))).1.clone(),
+        if let Some((_, acts)) = held.as_ref().filter(|(at, _)| *at == seen) {
+            return acts.clone();
         }
+        let (acts, whole) = read_whole(path);
+        let acts = Arc::new(acts);
+        *held = whole.then(|| (seen, acts.clone()));
+        acts
     }
 }
 
@@ -188,6 +203,35 @@ mod tests {
         std::fs::File::options().write(true).open(&other).unwrap().set_modified(when).unwrap();
         std::fs::rename(&other, &path).unwrap();
         assert_eq!(kept.read(&path).last().unwrap().at_ms, 8);
+    }
+
+    /// Permission is no part of what the files show: either log, unreadable at
+    /// the first read, is read once it can be, and kept from then on.
+    #[test]
+    fn a_log_that_did_not_read_is_read_again() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads any file
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crown-acts.jsonl");
+        let line = |n| serde_json::to_string(&act(n)).unwrap() + "\n";
+        std::fs::write(rotated(&path), line(1)).unwrap();
+        std::fs::write(&path, line(2)).unwrap();
+        let mode = |p: &Path, mode| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        for (shut, left) in [(rotated(&path), 2), (path.clone(), 1)] {
+            let kept = Kept::default();
+            let at = || kept.read(&path).iter().map(|a| a.at_ms).collect::<Vec<_>>();
+            mode(&shut, 0o200);
+            let before = stamp(&path);
+            assert_eq!(at(), [left]);
+            mode(&shut, 0o600);
+            assert_eq!(stamp(&path), before, "nothing the files show moved");
+            assert_eq!(at(), [1, 2]);
+            assert!(Arc::ptr_eq(&kept.read(&path), &kept.read(&path)), "a whole read is kept");
+        }
     }
 
     #[test]
