@@ -7465,6 +7465,8 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
   };
   const sheet = page.locator("#away-sheet");
   const letter = page.locator("#letter-row");
+  // Wider than the bubble, with a run that has no space to wrap at.
+  const words = "Now that we have helpers, let's use them for the slow reads, starting with /" + "long-folder/".repeat(12);
   try {
     await page.goto(origin);
     await pairPage(page);
@@ -7482,7 +7484,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     assert.equal(await page.locator("#prompt").inputValue(), long, "the draft stays");
     assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
     assert(await sheet.isHidden());
-    await page.locator("#prompt").fill("Written while away");
+    await page.locator("#prompt").fill(words);
     assert.match(await page.locator("#away-what").textContent(), /Queues when your terminal is back/);
 
     // The first send explains, and Cancel sends nothing.
@@ -7494,7 +7496,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await sheet.getByRole("button", { name: "Cancel" }).click();
     await sheet.waitFor({ state: "hidden" });
     assert.equal(await page.evaluate(() => fixture.deposits.length), 0);
-    assert.equal(await page.locator("#prompt").inputValue(), "Written while away");
+    assert.equal(await page.locator("#prompt").inputValue(), words);
     await page.locator("#send").click();
     await sheet.waitFor({ state: "visible" });
     await page.waitForTimeout(510);
@@ -7504,8 +7506,19 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await until(page, () => /at the relay/.test(document.querySelector("#letter-meta").textContent));
     const sealed = await page.evaluate(() => fixture.deposits.at(-1));
     assert.deepEqual([sealed.kind, sealed.ticket, sealed.session, sealed.text],
-      ["prompt", "ticket-0", "session-0", "Written while away"]);
-    assert.equal(await page.locator("#letter-text").textContent(), "Written while away");
+      ["prompt", "ticket-0", "session-0", words]);
+    assert.equal(await page.locator("#letter-text").textContent(), words);
+    // The words wrap inside their bubble, drawn as queued words are (T-2043).
+    const drawn = await page.evaluate(() => {
+      const node = document.querySelector("#letter-text");
+      const style = (id) => {
+        const s = getComputedStyle(document.querySelector(id));
+        return [s.fontFamily, s.fontSize, s.whiteSpace, s.marginTop, s.maxHeight];
+      };
+      return { over: node.scrollWidth - node.clientWidth, letter: style("#letter-text"), queued: style("#queued-text") };
+    });
+    assert(drawn.over <= 0, `the waiting words run ${drawn.over}px past their bubble`);
+    assert.deepEqual(drawn.letter, drawn.queued);
     assert.equal(await page.locator("#prompt").inputValue(), "");
     await page.locator("#prompt").fill("A second one");
     assert(await page.locator("#send").isDisabled(), "one message waits per ticket");
@@ -7517,7 +7530,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
     await page.locator("#letter-back").click();
     await letter.waitFor({ state: "hidden" });
     await toast("Taken back");
-    assert.equal(await page.locator("#returned-text").textContent(), "Written while away");
+    assert.equal(await page.locator("#returned-text").textContent(), words);
     await page.locator("#prompt").fill("Written while away");
     // Explained once: the next one goes at once.
     await page.locator("#send").click();

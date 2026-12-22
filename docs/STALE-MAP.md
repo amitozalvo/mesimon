@@ -69587,3 +69587,17 @@ the `!`. Remote Control already skipped them (`queue.js::shellLine`, T-1284).
 
 **Owed:** a CHANGELOG line at the next bump. **Fixed:** A shell command typed with a space before
 its `!` now shows the red `!` too.
+## A message waiting at the relay wraps inside its bubble (T-2043, 2026-12-23)
+
+- **Fixed (`web/mesophon/style.css`):** `#letter-text`, the words of a message sent while the
+  terminal is away (T-881), was never in the rule that styles `#sending-text` and `#queued-text`,
+  so it drew as a bare `<pre>`: the browser's monospace on one line, past the bubble and the
+  screen. The rule is now `.bubble pre`, so a new row in a bubble gets it without being listed.
+- **Checks:** `mail-prompt` sends words wider than the bubble with an unbroken path and compares
+  the waiting words' style with the queued row's; it fails on the old stylesheet and passes in
+  both engines at all three sizes. `state.test.js` and `assets.test.js` 510/510. The full matrix
+  had two reds, `decision` on phone in Chromium and WebKit, at the B8 double-press check
+  (`elementFromPoint before second touch press is step Done`).
+- **Refuted: that this change caused them.** That case alone, looped 12 times per engine on both
+  stylesheets at once: WebKit failed 4 of 12 on main's and 3 of 12 on this one, Chromium 0 of 12
+  on each. The flake is main's and is not repaired here.

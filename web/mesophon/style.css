@@ -4000,8 +4000,7 @@ select {
   border-radius: 18px 18px 6px 18px;
   background: var(--s2);
 }
-#sending-text,
-#queued-text,
+.bubble pre,
 #returned-text {
   max-height: 96px;
   overflow: auto;
