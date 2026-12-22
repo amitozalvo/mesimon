@@ -69683,3 +69683,12 @@ retry what used to work. A durable merge intent: a schema for a case git's own s
 
 `refresh_ticket_flags` (T-1183), git on the writer, went with its only caller. `PromoteMain` still
 runs git on the writer.
+
+**Checks.** Unit tests: green but `resources::tests::tree_bytes_counts_what_removing_the_tree_frees`,
+which read 0 blocks of a file just written on a loaded disk and passed alone. E2e on hooks: 305 of
+305 in the merge, worktree, forge, crown, provider and restart files; after two late edits to the
+crown's receipt, 106 of 106 of those that merge or restart. `merge_wait_e2e::` holds git in a
+`post-merge` hook: with the merge put back on the writer its board test goes red (another client's
+call times out), and its stop test does not, since a busy writer held a stop as well. Not run: the
+mod road, Clippy on all targets, a live daemon, so the time saved there is not measured.
+`server.rs` changed, so the suite after merge is owed. The branch stands on T-2044's `cc081bb9`.
