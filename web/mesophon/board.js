@@ -40,15 +40,20 @@ export const RECENT_MS = 3600000;
 // you or works, always; any other agent only while its state is under an
 // hour old, and an age it cannot tell (an older host sends no since) keeps
 // it. A ticket Now lists by no agent is listed while it is under an hour
-// old (T-668), so one just filed is there to start.
+// old (T-668), so one just filed is there to start. The crown stays on Now
+// past the hour (T-2042).
 const nowGroup = (ticket, columns, now) => {
   if (needsYou(ticket)) return "needs";
   if (ticket.agent) {
     const age = now - ticket.agent.since;
     const group = phase(ticket, columns, now);
-    if (group !== "idle" || !(age >= RECENT_MS)) return group;
+    return group !== "idle" || ticket.crown || !(age >= RECENT_MS) ? group : undefined;
   }
-  return now - ticket.created < RECENT_MS ? "created" : undefined;
+  return Number.isFinite(ticket.created) && now - ticket.created < RECENT_MS
+    ? "created"
+    : ticket.crown
+      ? "idle"
+      : undefined;
 };
 
 // What a joined board refuses (T-1613): every op that needs a session or a

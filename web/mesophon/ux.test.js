@@ -4307,6 +4307,100 @@ async function crownFlow(browser, engineName, size, viewport) {
     await until(page, () => document.querySelector("#link-pill .pill-word")?.textContent === "Live");
     await need.waitFor({ state: "detached" });
     assert.equal(await crownCard.locator(".card-hand-text").count(), 0);
+
+    // T-2042: Inbox keeps the crown visible past the 1-hour RECENT_MS window
+    // (idle, sleeping, exited, agentless, and remembered offline), while
+    // hiding normal tickets idle longer than an hour.
+    await page.evaluate(() => {
+      const now = Date.now();
+      const hour = 3600000;
+      fixture.tickets = [
+        {
+          id: "ticket-0",
+          key: "T-0",
+          title: "Run this board",
+          column: "TODO",
+          crown: true,
+          tags: [],
+          created: now - 5 * hour,
+          agent: { session: "session-0", provider: "claude", state: "idle", since: now - 3 * hour, promptable: true },
+        },
+        {
+          id: "ticket-4",
+          key: "T-4",
+          title: "Older worker",
+          column: "TODO",
+          tags: [],
+          created: now - 5 * hour,
+          agent: { session: "session-4", provider: "claude", state: "idle", since: now - 3 * hour, promptable: true },
+        },
+      ];
+      fixture.update();
+    });
+    await until(page, () => document.querySelectorAll("#tickets .ticket[data-id]").length === 1);
+    assert.equal(await page.locator('.ticket[data-id="ticket-4"]').count(), 0, "normal ticket idle > 1h leaves Inbox");
+    assert.equal(await page.locator('.group:has(.ticket[data-id="ticket-0"]) .group-label').textContent(), "Idle1");
+    assert.equal(await crownCard.locator(".crown-mark").count(), 1);
+    assert.equal(await crownCard.locator(".card-age").textContent(), "3h");
+    assert.equal(await page.locator("#count").textContent(), "1 agent");
+    assert.doesNotMatch(await page.locator("#tickets").textContent(), /Nothing in the last hour/);
+    if (size === "phone") {
+      assert.equal(await page.locator(".inbox-sentence").textContent(), "Nothing needs you");
+      assert.equal(await crownCard.locator(".inbox-mark.mark-idle").count(), 1);
+      assert.equal(await crownCard.locator(".inbox-sub").textContent(), "Idle");
+    } else {
+      assert.equal(await crownCard.locator(".title-glyph .mark-idle").count(), 1);
+    }
+    await shot("crown-idle-inbox");
+    await page.evaluate(() => localStorage.setItem("fixture-relay-down", "1"));
+    await page.reload();
+    await crownCard.waitFor();
+    assert.equal(await page.locator('.group:has(.ticket[data-id="ticket-0"]) .group-label').textContent(), "Idle1");
+    assert.equal(await page.locator('.ticket[data-id="ticket-4"]').count(), 0);
+    assert.notEqual(await page.locator("#link-pill .pill-word").textContent(), "Live");
+    await shot("crown-idle-offline");
+    await page.evaluate(() => localStorage.removeItem("fixture-relay-down"));
+    await page.reload();
+    await until(page, () => document.querySelector("#link-pill .pill-word")?.textContent === "Live");
+    const baseTickets = await page.evaluate(() => {
+      const saved = structuredClone(fixture.tickets);
+      const now = Date.now();
+      const hour = 3600000;
+      fixture.tickets = [{
+        id: "ticket-0",
+        key: "T-0",
+        title: "Run this board",
+        column: "TODO",
+        crown: true,
+        tags: [],
+        created: now - 5 * hour,
+        agent: { session: "session-0", provider: "claude", state: "sleeping", since: now - 3 * hour, promptable: false },
+      }];
+      fixture.update();
+      return saved;
+    });
+    await until(page, () => document.querySelectorAll("#tickets .ticket[data-id]").length === 1);
+    assert.equal(await page.locator('.group:has(.ticket[data-id="ticket-0"]) .group-label').textContent(), "Idle1");
+    if (size === "phone") assert.equal(await crownCard.locator(".inbox-sub").textContent(), "Asleep");
+    await page.evaluate(() => {
+      fixture.tickets[0].agent = null;
+      fixture.update();
+    });
+    await until(page, () => document.querySelector("#count")?.textContent === "0 agents");
+    assert.equal(await page.locator('.group:has(.ticket[data-id="ticket-0"]) .group-label').textContent(), "Idle1");
+    if (size === "phone") assert.equal(await crownCard.locator(".inbox-sub").textContent(), "No agent yet");
+    await shot("crown-no-agent-inbox");
+    await page.evaluate(() => {
+      fixture.tickets[0].crown = false;
+      fixture.update();
+    });
+    await until(page, () => /Nothing in the last hour/.test(document.querySelector("#tickets")?.textContent || ""));
+    await page.evaluate((saved) => {
+      fixture.tickets = saved;
+      fixture.update();
+    }, baseTickets);
+    await page.locator('.ticket[data-id="ticket-0"]').waitFor();
+
     await page.locator('button[data-mode="board"]').locator("visible=true").click();
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
 

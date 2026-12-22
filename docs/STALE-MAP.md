@@ -69411,3 +69411,22 @@ helper edits keep the same conditions and the same test expectations.
 The final ticket page leaves an exited agent resumable. The earlier
 two-press dismissal was removed before this cut, so the release notes
 describe duplication as the way to start fresh.
+
+## Remote Control Inbox keeps the crown past the hour (T-2042, 2026-12-22)
+
+- **Changed (`web/mesophon/board.js`, `web/mesophon/shell.js`, `web/mesophon/lists.js`):**
+  `nowGroup` keeps `ticket.crown` in `idle` once its `idle`, `sleeping`, or `exited` agent passes
+  the 1-hour `RECENT_MS` cutoff (and when a crown has no agent and was not created within
+  `RECENT_MS`, guarding `Number.isFinite(ticket.created)` so `created: null` never masquerades as
+  `0`), both live and on remembered/shelved snapshots. `WorkList`'s Inbox `#count` counts agents
+  by `t.agent` and `"N new"` by `board.sections().created.length` rather than `!t.agent`, so an
+  older agentless crown (or agentless hand-holding card) never claims `"1 new"` when `"Recently
+  created"` is empty.
+- **Refuted.** Keeping only crowns with a seated agent (`if (ticket.agent && ticket.crown)`): an
+  older crowned ticket whose session has not been started yet (or was cleared) would still vanish
+  from Inbox behind `"Nothing in the last hour"`.
+- **Checks:** `node --test web/mesophon/state.test.js web/mesophon/assets.test.js` (`510/510`);
+  `MESOPHON_UX_FLOW=crown MESOPHON_UX_ENGINE=chromium MESOPHON_UX_SIZES=phone,desktop` (`2/2` in
+  `run-vYSgQW` and `run-1iq0au`, walk frames in `walk-frames/T-2042/`); full `node ux.test.js`
+  matrix (`220/222` in `run-KwUR6k`, with `chromium/webkit phone navigation` failing only on
+  pre-existing `openPair` `Answer` vs `6aea19f5` Slice 5 inline phone hands).

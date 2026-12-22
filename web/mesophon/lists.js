@@ -1,6 +1,6 @@
 // The work list: Now (agents grouped by the host's state word, a stopped
-// one only for an hour, T-560; then the tickets created within the hour,
-// T-668), Board (every ticket, by column) and Sent
+// one only for an hour, T-560, the crown always, T-2042; then the tickets
+// created within the hour, T-668), Board (every ticket, by column) and Sent
 // (the tickets this browser filed). A ticket is the same card in Now and on
 // the Board (T-533); a card is a button, and the pressed one is selected.
 import { Fragment, html, useLayoutEffect, useRef, useState } from "./html.js";

@@ -1472,6 +1472,87 @@ test("Now lists a ticket created within the hour, newest first, under its agents
   assert.deepEqual(remembered.sections().created.map((t) => t.id), ["newer", "new"]);
 });
 
+test("Now keeps the crown ticket past the hour, with or without an agent (T-2042)", async () => {
+  const { Edits } = await import("./edits.js");
+  const now = Date.now();
+  const fresh = ticket("fresh", "s-fresh");
+  Object.assign(fresh.agent, { state: "idle", since: now - 5 * 60000 });
+  const stale = ticket("stale", "s-stale");
+  Object.assign(stale.agent, { state: "idle", since: now - 3 * RECENT_MS });
+  const crown = { ...ticket("crown", "s-crown"), crown: true, created: now - 5 * RECENT_MS };
+  Object.assign(crown.agent, { state: "idle", since: now - 3 * RECENT_MS });
+  const oldBare = { ...ticket("old-bare"), created: now - 3 * RECENT_MS };
+
+  const board = new BoardState();
+  board.update({ title: "Board", columns: ["TODO", "DONE"], tickets: [fresh, stale, crown, oldBare] });
+  assert.deepEqual(board.sections().idle.map((t) => t.id), ["fresh", "crown"]);
+  assert.deepEqual(board.visible().map((t) => t.id), ["fresh", "crown"]);
+
+  // Filters and search still apply on Now.
+  board.filter = "running";
+  assert.deepEqual(board.visible(), []);
+  board.filter = "attention";
+  assert.deepEqual(board.visible(), []);
+  board.filter = "all";
+  board.search = "crown";
+  assert.deepEqual(board.visible().map((t) => t.id), ["crown"]);
+  board.search = "stale";
+  assert.deepEqual(board.visible(), []);
+  board.search = "";
+
+  // Remembered past the hour, the crown stays on Now.
+  const remembered = new BoardState();
+  remembered.update(board.snapshot(), { cached: true, at: now });
+  assert.deepEqual(remembered.sections().idle.map((t) => t.id), ["fresh", "crown"]);
+
+  // Sleeping, exited (including via `stopped`, past a day, or in the last
+  // column) and agentless crowns all stay on Now past the hour.
+  const check = (patch, expected) => {
+    const b = new BoardState();
+    b.update({ title: "Board", columns: ["TODO", "DONE"], tickets: [stale, { ...crown, ...patch }, oldBare] });
+    assert.deepEqual(
+      Object.fromEntries(Object.entries(b.sections()).filter(([, list]) => list.length).map(([k, list]) => [k, list.map((t) => t.id)])),
+      expected,
+    );
+    return b;
+  };
+  check({ agent: { session: "s-crown", provider: "claude", state: "sleeping", since: now - 4 * RECENT_MS } }, { idle: ["crown"] });
+  check({
+    agent: null,
+    stopped: { session: "s-crown", provider: "claude", state: "exited", since: now - 4 * RECENT_MS, exit: { reason: "user_quit", at: now - 4 * RECENT_MS } },
+  }, { idle: ["crown"] });
+  check({
+    agent: { session: "s-crown", provider: "claude", state: "exited", since: now - 25 * RECENT_MS, exit: { reason: "crashed", at: now - 25 * RECENT_MS } },
+  }, { idle: ["crown"] });
+  check({
+    column: "DONE",
+    agent: { session: "s-crown", provider: "claude", state: "exited", since: now - 3 * RECENT_MS, exit: { reason: "crashed", at: now - 3 * RECENT_MS } },
+  }, { idle: ["crown"] });
+  check({
+    agent: { session: "s-crown", provider: "claude", state: "exited", since: now - 3 * RECENT_MS, exit: { reason: "crashed", at: now - 3 * RECENT_MS } },
+  }, { stopped: ["crown"] });
+  check({ agent: null, created: now - 10 * 60000 }, { created: ["crown"] });
+  const bareCrown = check({ agent: null, created: now - 3 * RECENT_MS }, { idle: ["crown"] });
+  const rememberedBare = new BoardState();
+  rememberedBare.update(bareCrown.snapshot(), { cached: true, at: now });
+  assert.deepEqual(rememberedBare.sections().idle.map((t) => t.id), ["crown"]);
+  const nullCreated = new BoardState();
+  nullCreated.update({ title: "Board", columns: ["TODO"], tickets: [{ ...crown, agent: null, created: null }] }, { cached: true, at: 1 });
+  assert.deepEqual(nullCreated.sections().idle.map((t) => t.id), ["crown"]);
+
+  // Optimistic crown edits move an older idle ticket onto or off Now at once.
+  const edits = new Edits();
+  edits.sent(1, { board: "b", op: "crown", ticket: "crown", on: false });
+  const uncrowned = new BoardState();
+  uncrowned.update({ title: "Board", columns: ["TODO"], tickets: edits.wear("b", [stale, crown]) });
+  assert.deepEqual(uncrowned.sections().idle, []);
+  edits.take(1);
+  edits.sent(2, { board: "b", op: "crown", ticket: "stale", on: true });
+  const movedCrown = new BoardState();
+  movedCrown.update({ title: "Board", columns: ["TODO"], tickets: edits.wear("b", [stale, crown]) });
+  assert.deepEqual(movedCrown.sections().idle.map((t) => t.id), ["stale"]);
+});
+
 test("a remembered board keeps no prompt text, tool input or dialog", () => {
   const board = new BoardState();
   const row = ticket("one", "session");
