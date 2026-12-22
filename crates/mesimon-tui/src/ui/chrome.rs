@@ -119,17 +119,23 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
     }
     let repo_at = spans.len() + 2;
     spans.extend(breadcrumb(app, ink));
-    let n_tickets =
-        (word == "BOARD").then(|| app.board.tickets.iter().filter(|t| !t.is_archived()).count());
-    let cost_fallback = word == "BOARD" && app.cost_fallback();
+    // Board contents, not process stats (author 2026-08-30): the count is
+    // tickets on the board. Grace-band deletions are already out of
+    // `board.tickets`; archived tickets stay in it but are off the board.
+    // Only when cards fall back to lifetime costs for a narrower chosen
+    // period (pending, rollover, refusal, older daemon), mark it plainly
+    // so lifetime figures never read as the chosen period (T-2018 review).
+    let count = (word == "BOARD").then(|| {
+        let n = app.board.tickets.iter().filter(|t| !t.is_archived()).count();
+        let noun = if n == 1 { "ticket" } else { "tickets" };
+        format!("   {n} {noun}{}", if app.cost_fallback() { " ∙ all time" } else { "" })
+    });
     // Keep room for attention (!N, already in `spans`), the ticket count, and
     // any fallback all-time mark by giving up the repository name's tail on a
     // narrow row (T-2018 review).
-    if let Some(n) = n_tickets {
-        let noun = if n == 1 { "ticket" } else { "tickets" };
-        let fallback_w = if cost_fallback { " ∙ all time".width() } else { 0 };
-        let reserve = format!("   {n} {noun}").width() + fallback_w + 1;
-        let over = (super::spans_width(&spans) + reserve).saturating_sub(area.width as usize);
+    if let Some(count) = &count {
+        let over =
+            (super::spans_width(&spans) + count.width() + 1).saturating_sub(area.width as usize);
         if let Some(repo) = spans.get_mut(repo_at).filter(|_| over > 0) {
             let keep = repo.content.width().saturating_sub(over).max(4);
             repo.content = truncate(&repo.content, keep).into();
@@ -156,7 +162,7 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
     }
     // The board's own facts and offer — on the board, not on a note editor
     // that happens to have been opened from it.
-    if word == "BOARD" {
+    if let Some(count) = count {
         // The checkout's own state (T-124) hangs off the breadcrumb — where
         // you are is also which branch — but it is FITTED last, into what the
         // offer leaves: the offer is the next thing to do, the branch is where
@@ -165,18 +171,7 @@ pub(super) fn draw_header(f: &mut Frame, area: Rect, app: &App, leaf: Option<&st
         // D33e: session count, RSS aggregate, PTY headroom — all grey. The one
         // saturated colour stays reserved for `needs you`.
         let r = &app.resources;
-        // Board contents, not process stats (author 2026-08-30): the count is
-        // tickets on the board. Grace-band deletions are already out of
-        // `board.tickets`; archived tickets stay in it but are off the board.
-        let n_tickets = n_tickets.unwrap_or(0);
-        let noun = if n_tickets == 1 { "ticket" } else { "tickets" };
-        spans.push(Span::styled(format!("   {n_tickets} {noun}"), theme.dim2()));
-        // Only when cards fall back to lifetime costs for a narrower chosen
-        // period (pending, rollover, refusal, older daemon), mark it plainly
-        // so lifetime figures never read as the chosen period (T-2018 review).
-        if cost_fallback {
-            spans.push(Span::styled(" ∙ all time".to_string(), theme.dim2()));
-        }
+        spans.push(Span::styled(count, theme.dim2()));
         let awake_at = super::spans_width(&spans);
         let marks_w = super::spans_width(&awake);
         spans.append(&mut awake);

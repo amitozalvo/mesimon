@@ -150,10 +150,10 @@ pub(super) fn card_peek(
 /// The sessions `ticket`'s card is drawn from: the live ones, one whose
 /// resume failed, and a helper that ended with its hand still up (T-2034),
 /// so the card its hand lights says whose it is.
-fn ticket_sessions(app: &App, ticket: ulid::Ulid) -> Vec<&SessionRecord> {
-    let asked = app.board.ticket(ticket).filter(|t| t.hand_raised());
+fn ticket_sessions<'a>(app: &'a App, t: &Ticket) -> Vec<&'a SessionRecord> {
+    let (ticket, asked) = (t.id, t.hand_raised());
     let asks = |s: &SessionRecord| {
-        s.role.is_some() && asked.is_some_and(|t| card::asks_here(t, s, &app.proposals.elsewhere))
+        asked && s.role.is_some() && card::asks_here(t, s, &app.proposals.elsewhere)
     };
     let mut sessions: Vec<_> = app
         .board
@@ -182,7 +182,7 @@ pub(super) fn ticket_glyph(app: &App, id: ulid::Ulid) -> Option<(char, crate::gl
     let crown_wake = app.board.crown_wake_notice.is_some() && app.board.is_crowned(id);
     card::state_glyph(
         t,
-        &ticket_sessions(app, id),
+        &ticket_sessions(app, t),
         app.terminal_busy(id),
         app.wt_item(id),
         crown_wake,
@@ -309,7 +309,7 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
     // The card the pointer opened (T-716).
     let hovered = app.hover_peek();
     let build_card = |t: &Ticket, selected: bool, held: bool, left: bool, glide: bool| {
-        let sessions = ticket_sessions(app, t.id);
+        let sessions = ticket_sessions(app, t);
         let waiting = card::needs_you(t, &sessions, app);
         // The registry lives on the board, so colours resolve here rather
         // than inside the card, which never sees it.
@@ -1258,7 +1258,7 @@ pub(super) fn draw_table(f: &mut Frame, area: Rect, app: &App) {
             app.board
                 .column_tickets(name)
                 .iter()
-                .filter(|t| card::needs_you(t, &ticket_sessions(app, t.id), app))
+                .filter(|t| card::needs_you(t, &ticket_sessions(app, t), app))
                 .count()
         } else {
             0
@@ -1678,7 +1678,7 @@ fn draw_spine(f: &mut Frame, area: Rect, app: &App, name: &str) -> u16 {
     let theme = &app.theme;
     let tickets = app.board.column_tickets(name);
     let waiting = tickets.iter().any(|t| {
-        let sessions = ticket_sessions(app, t.id);
+        let sessions = ticket_sessions(app, t);
         card::needs_you(t, &sessions, app)
     });
 
@@ -1720,7 +1720,7 @@ fn draw_spine(f: &mut Frame, area: Rect, app: &App, name: &str) -> u16 {
 /// needs-you mark, the count block and a letter a row (T-1465).
 fn spine_need(app: &App, name: &str) -> u16 {
     let tickets = app.board.column_tickets(name);
-    let waiting = tickets.iter().any(|t| card::needs_you(t, &ticket_sessions(app, t.id), app));
+    let waiting = tickets.iter().any(|t| card::needs_you(t, &ticket_sessions(app, t), app));
     let letters = name.chars().filter(|c| c.is_ascii_alphanumeric()).count();
     (usize::from(waiting) + 2 + letters).min(u16::MAX as usize) as u16
 }

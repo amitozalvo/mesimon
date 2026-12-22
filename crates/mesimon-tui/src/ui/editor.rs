@@ -242,7 +242,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &App, ed: &Editor, cards: Rect) {
         for (at, tier) in context.spans.iter_mut().enumerate() {
             if let Some(name) = tier.content.strip_suffix(super::card::MISSING_SUFFIX) {
                 tier.content = name.to_owned().into();
-                under.push_span(Span::styled("not installed here", tier.style));
+                under.push_span(Span::styled(super::card::MISSING, tier.style));
                 under.spans.extend(context.spans.split_off(at + 1));
                 break;
             }
@@ -926,13 +926,15 @@ fn reader_lines(
         ])];
     }
     let unwrapped = app.reader_unwrapped;
-    let key = crate::app::reader_key(ed);
     let (layout, children) = match (&ed.purpose, ed.opened_rev) {
         (EditorPurpose::Note { note: Some(id), .. }, Some(rev)) if !ed.dirty() => {
             app.note_subtasks(*id, rev)
         }
         _ => Default::default(),
     };
+    let key = crate::app::reader_key(ed);
+    // The rows are this layout's; the pager keeps its place by `key` alone.
+    let laid = key ^ layout;
     let selected = app.reader_cursor_source(ed);
     // Unwrapped, as wide as the longest source line plus room for the
     // indents a list or a quote adds, never narrower than the window; the
@@ -955,7 +957,7 @@ fn reader_lines(
     let (rows, widest, keys) = {
         let mut slot = r.rows.borrow_mut();
         let fresh = slot.as_ref().is_some_and(|c| {
-            c.key == key ^ layout
+            c.key == laid
                 && c.width == lay
                 && c.unwrapped == unwrapped
                 && c.flavor == theme.flavor
@@ -978,7 +980,7 @@ fn reader_lines(
             let keys = std::rc::Rc::new(crate::rich::take_marked());
             let widest = rows.iter().map(|l| super::spans_width(&l.spans)).max().unwrap_or(0);
             *slot = Some(crate::app::ReaderRows {
-                key: key ^ layout,
+                key: laid,
                 width: lay,
                 unwrapped,
                 flavor: theme.flavor,

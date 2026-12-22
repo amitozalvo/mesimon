@@ -112,7 +112,7 @@ pub(crate) fn lay(
     };
     let mut why = render(&parts.why, width, theme, selected);
     let total = why.len();
-    if total > (most.saturating_add(1)).clamp(1, WHY_ROWS.max(most)) {
+    if total > most.saturating_add(1).min(WHY_ROWS.max(most)) {
         why.truncate(most);
         // The cut mark ends words, never a blank between paragraphs.
         while why.last().is_some_and(blank) {

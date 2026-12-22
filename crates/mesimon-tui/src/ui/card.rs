@@ -443,7 +443,10 @@ pub(super) fn render_ask_field(
     (rows, x_off, y_off)
 }
 
+/// What a tier whose agent this machine lacks says after its name, and the
+/// same words where they stand alone.
 pub(super) const MISSING_SUFFIX: &str = " ∙ not installed here";
+pub(super) const MISSING: &str = "not installed here";
 
 /// The composer's workspace and tier selector rows (M4, T-1535): git glyph +
 /// workspace (`shift+tab`), plus plan mode and the selected tier (`^r`) when
@@ -557,7 +560,7 @@ pub(super) fn render_workspace_selector(
     };
     if mark_under {
         rows.push(
-            Line::from(vec![Span::raw(" ".repeat(lead)), Span::styled("not installed here", dim2)])
+            Line::from(vec![Span::raw(" ".repeat(lead)), Span::styled(MISSING, dim2)])
                 .style(theme.selected_row()),
         );
     }
@@ -609,7 +612,7 @@ pub(super) fn render_ask_mode(
         if cycles {
             add("  ", "shift+tab", dim);
         }
-        add(" ∙ ", "not installed here", dim);
+        add(" ∙ ", MISSING, dim);
         rows.push(Line::from(spans).style(row_style));
         return rows;
     }
@@ -1642,13 +1645,13 @@ pub(super) fn render(
         })
         .collect();
     let shown_by = ticket.hand_shown_by(|h| here(h, ctx.elsewhere)).map(|(_, by)| by);
-    if !(selected || trail || held || doomed || ctx.row || marked.is_empty()) {
+    let helpers = helpers_first(marked, shown_by);
+    if !(selected || trail || held || doomed || ctx.row || helpers.is_empty()) {
         let mut row = bar_spans();
         row.push(Span::raw(" ".repeat(1 + glyph_cells)));
         let ink = Style::default().fg(if cursorish { theme.sel.dim2 } else { theme.rest.dim2 });
         let room = t_cells.saturating_sub(glyph_cells);
-        let helpers = helpers_first(marked.clone(), shown_by);
-        row.extend(session_spans(theme, helpers, room, ink, ink, None));
+        row.extend(session_spans(theme, &helpers, room, ink, ink, None));
         let used = super::spans_width(&row);
         row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
         lines.push(Line::from(row).style(acc_style));
@@ -2039,15 +2042,14 @@ pub(super) fn render(
         ranked.sort_by_key(|s| (rank(&s.state), s.id));
         let mut listed: Vec<Marked> =
             ranked.iter().map(|s| (*s, glyphs::session_glyph(s, tier, ctx.spin))).collect();
-        if selected && (listed.len() > 1 || !marked.is_empty()) {
+        if selected && (listed.len() > 1 || !helpers.is_empty()) {
             let room = t_cells.saturating_sub(2);
-            let helpers = helpers_first(marked, shown_by);
-            listed.extend(helpers.iter().copied());
+            listed.extend(&helpers);
             if !helpers.is_empty() && sessions_width(&listed, tier) > room {
                 listed = helpers;
             }
             let mut row = vec![Span::raw("  ")];
-            row.extend(session_spans(theme, listed, room, dim, quiet, trail.then_some(faint)));
+            row.extend(session_spans(theme, &listed, room, dim, quiet, trail.then_some(faint)));
             push(row);
         }
         // Where the work goes (T-829): the pull requests' marks under the
@@ -2226,7 +2228,7 @@ fn sessions_width(listed: &[Marked], tier: Tier) -> usize {
 /// `ghost` is every mark's ink on a move's trail.
 fn session_spans(
     theme: &Theme,
-    listed: Vec<Marked>,
+    listed: &[Marked],
     room: usize,
     ink: Style,
     quiet: Style,
@@ -2236,7 +2238,7 @@ fn session_spans(
     let count = listed.len();
     let mut row = Vec::new();
     let mut used = 0;
-    for (i, (s, (g, reg))) in listed.into_iter().enumerate() {
+    for (i, &(s, (g, reg))) in listed.iter().enumerate() {
         let entry = session_entry(s, tier);
         let gap = if i == 0 { 0 } else { 2 };
         let w = gap + entry.width() + 1;

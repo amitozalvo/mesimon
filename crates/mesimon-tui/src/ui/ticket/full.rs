@@ -4,7 +4,6 @@
 use super::*;
 use crate::app::full_page::Shot;
 use crate::app::hand_open::{CopyRow, ScreenRow};
-use crate::rich::RowMeets;
 use ratatui::buffer::Buffer;
 use unicode_width::UnicodeWidthChar;
 
@@ -71,8 +70,8 @@ fn slide(buf: &mut Buffer, app: &App, shot: Option<&Buffer>, off: f32, leaving: 
     // The rail as the page has it, over the conversation: the frame's own
     // where it is leaving; coming back, the page's to its left, or the
     // full-screen one it is about to cover on a page with no room beside.
-    let rail = if leaving { shot.cloned() } else { Some(buf.clone()) };
-    let Some(rail) = rail.filter(|r| r.area == buf.area) else { return 0 };
+    let own = (!leaving).then(|| buf.clone());
+    let Some(rail) = own.as_ref().or(shot).filter(|r| r.area == buf.area) else { return 0 };
     if !leaving {
         for y in body.y..body.bottom() {
             for x in cut..body.right() {
@@ -185,9 +184,10 @@ fn pill_row(
 
 /// The zone's `lines`, and the blank rows on to its `end`th, as a drag
 /// copies them: their words from past `gutter`, a wrapped row joined to the
-/// one above, the page's own (`RowMeets::Chrome`) not there at all. The heading's row, the pills' and the margins are blank to it,
-/// so a drag may begin on any. Under an open hand its own rows are the
-/// drag's (T-1884), and here none are.
+/// one above, the page's own (`RowMeets::Chrome`) not there at all.
+/// The heading's row, the pills' and the margins are blank to it, so a drag
+/// may begin on any. Under an open hand its own rows are the drag's
+/// (T-1884), and here none are.
 pub(super) fn copy_rows(app: &App, area: Rect, lines: &[Line<'static>], end: usize, gutter: usize) {
     if !app.page_full() || app.sheet_hand().is_some() {
         return;

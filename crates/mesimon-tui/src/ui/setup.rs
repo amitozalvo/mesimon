@@ -60,7 +60,7 @@ pub(super) fn draw(f: &mut Frame, app: &App) {
             let words = if agents.is_empty() {
                 "no agents installed here".into()
             } else if !agents.contains(&tier.provider) {
-                format!("{} ∙ not installed here", tier.name)
+                format!("{}{}", tier.name, super::card::MISSING_SUFFIX)
             } else if agents.len() == 1 {
                 format!("tickets start on {}, the one agent installed", tier.name)
             } else {
