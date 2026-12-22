@@ -497,12 +497,15 @@ impl EditBuffer {
 
     /// The ask field's words past a leading `!` (T-1211), for the field
     /// that draws the `!` where its caret was, as an agent's box in shell
-    /// mode does: the rest of the text, the cursor one byte left, and
-    /// whether the cursor stood before the `!` itself. `None` without one.
+    /// mode does: the rest of the text, the cursor moved with it, and
+    /// whether the cursor stood before the `!` itself. Blanks before the
+    /// `!` are left out, as the daemon trims them (`App::shell_line`,
+    /// T-2019). `None` without one.
     pub(crate) fn past_bang(&self) -> Option<(EditBuffer, bool)> {
-        let rest = self.text.strip_prefix('!')?;
-        let cursor = self.cursor.saturating_sub(1);
-        Some((EditBuffer { text: rest.to_string(), cursor, limit: self.limit }, self.cursor == 0))
+        let rest = self.text.trim_start().strip_prefix('!')?;
+        let past = self.text.len() - rest.len();
+        let cursor = self.cursor.saturating_sub(past);
+        Some((EditBuffer { text: rest.to_string(), cursor, limit: self.limit }, self.cursor < past))
     }
 }
 
@@ -566,9 +569,13 @@ pub(crate) fn edit_rows(buf: &EditBuffer, budget: usize, max: usize) -> (Vec<Str
     (rows, cx, at - first)
 }
 
-/// How many rows `edit_rows` gives a buffer under `max`.
+/// How many rows the ask field draws for a buffer under `max`: `edit_rows`'
+/// count, of a shell line's words from its `!` on (`EditBuffer::past_bang`).
 pub(crate) fn edit_rows_n(buf: &EditBuffer, max: usize) -> usize {
-    buf.as_str().split('\n').count().clamp(1, max.max(1))
+    let text = buf.as_str();
+    let led = text.trim_start();
+    let drawn = if led.starts_with('!') { led } else { text };
+    drawn.split('\n').count().clamp(1, max.max(1))
 }
 
 /// A multi-line field: a note, not a title. One `String` with `'\n'` inside

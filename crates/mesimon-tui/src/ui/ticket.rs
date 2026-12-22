@@ -1174,7 +1174,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
                 // The pane's own mark stays as the pane drew it: the row
                 // begins at its words' column; over a dialog, or with a
                 // shell line's `!` over the mark (T-1211), at the mark's.
-                let x = if c.bare || buf.as_str().starts_with('!') { c.x } else { c.words_x };
+                let shell = App::shell_line(buf.as_str());
+                let x = if c.bare || shell { c.x } else { c.words_x };
                 let n = rows.len() as u16;
                 let rect = Rect { x, y: field_y, width: c.right - x, height: n };
                 let rows: Vec<_> = rows
@@ -1206,7 +1207,6 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
                         app.ask_interrupts(&ask_target, (queued, immediately), accept_plan, plan);
                     // T-1188: the armed delete's flash, on its phase.
                     let lit = interrupts.then(|| theme.delete_lit(app.spin_frame()));
-                    let shell = App::shell_line(buf.as_str());
                     let line =
                         delivery_row(theme, c, word, tier_word.as_deref(), cycles, lit, shell);
                     let line = match &surface {

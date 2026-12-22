@@ -69571,3 +69571,19 @@ rigs. `server.rs` changed, so the suite after merge is owed.
 - **Both generations of MCP client are served**: 2026-07-28 has no `initialize`, and which one
   Duet speaks is not documented. A request that names no `resource` is taken as this server's.
 - **Trap:** `http.server.HTTPServer` looks up the machine's name as it binds, 35 s on one Mac.
+## A blank before the `!` still draws the shell prompt (T-2019, 2026-12-23, "space before ! doesn't render the red shell command indicator")
+
+**What changed.** T-1211 drew the red `!` only for a `!` in the field's first cell, while its
+footer and delivery row read the words trimmed, as the daemon's `sanitize_prompt` does: ` !ls`
+said `SHELL` and ran as one under a plain `›`. `EditBuffer::past_bang` now skips leading blanks
+(newlines too), so the board's card, the column header and the ticket page all draw the `!` in the
+caret's place, and `edit_rows_n` counts the same rows the page then draws. Replaces T-1211's "only
+a `!` in the first cell becomes the caret". Rendering only: what is sent is unchanged.
+
+**Accepted.** The blanks are not drawn, since they are not sent; a cursor among them stands on
+the `!`. Remote Control already skipped them (`queue.js::shellLine`, T-1284).
+
+**Test.** `ui::tests::a_blank_before_the_bang_still_draws_the_shell_prompt` (failed before).
+
+**Owed:** a CHANGELOG line at the next bump. **Fixed:** A shell command typed with a space before
+its `!` now shows the red `!` too.

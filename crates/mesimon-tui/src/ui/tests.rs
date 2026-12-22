@@ -9460,6 +9460,51 @@ fn golden_shell_line_in_the_ask_field_120() {
     assert!(foot.contains("SHELL") && foot.contains("^s run"), "{foot:?}");
 }
 
+/// T-2019. The daemon reads an ask trimmed, so blanks before the `!` leave
+/// a shell line, and every one-line field draws it as one: the same rows as
+/// without them, on the card and the ticket page.
+#[test]
+fn a_blank_before_the_bang_still_draws_the_shell_prompt() {
+    let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+    let draw = |app: &App| {
+        let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        terminal.draw(|f| super::draw(f, app)).unwrap();
+        let at = terminal.backend().cursor_position();
+        (terminal.backend().buffer().clone(), at)
+    };
+    let same = |app: &mut App, ask: &dyn Fn(&mut App, &str), mark: &str| {
+        ask(app, "!git status\nls");
+        let (plain, plain_at) = draw(app);
+        let (x, y) = find_words(&plain, mark).expect("the shell prompt");
+        assert_eq!(plain[(x, y)].fg, theme.err, "the `!` in red");
+        for blank in [" ", "   ", "\n "] {
+            ask(app, &format!("{blank}!git status\nls"));
+            let (led, at) = draw(app);
+            assert_eq!(lines_of(&led), lines_of(&plain), "{blank:?}");
+            assert_eq!(led[(x, y)].fg, theme.err, "the `!` in red after {blank:?}");
+            assert_eq!(at, plain_at, "the cursor after the words, {blank:?}");
+        }
+        // A cursor among the blanks stands on the `!`.
+        ask(app, "  !git status");
+        if let Mode::Input { buffer, .. } = &mut app.mode {
+            buffer.home();
+        }
+        let (led, at) = draw(app);
+        let bang = find_words(&led, mark).expect("the shell prompt");
+        assert_eq!(at, bang.into(), "on the `!`");
+    };
+
+    let mut app = app_graphite(fixture(false));
+    app.rich_keys = true;
+    app.cursor_col = 1;
+    app.cursor_row = Some(0);
+    same(&mut app, &|a, t| ask_field(a, t, false), "! git status");
+
+    let (mut page, path) = app_live("tlive-shell-blank", false);
+    same(&mut page, &|a, t| ask_field(a, t, false), "!  git status");
+    let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
+}
+
 /// The ask room (T-380): the one-line field's prompt in the composer's
 /// dialog. The frame names who the words reach, the title row is the
 /// ticket (read-only), the context row is the field's delivery row, and the
