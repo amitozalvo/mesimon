@@ -37948,8 +37948,12 @@ mod tests {
     }
 
     fn draw_page(app: &App) -> String {
+        draw_page_at(app, (120, 36))
+    }
+
+    fn draw_page_at(app: &App, (w, h): (u16, u16)) -> String {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
         terminal.backend().to_string()
     }
@@ -37957,14 +37961,32 @@ mod tests {
     /// A board that lands with an `x` already typed (T-2030): the key was
     /// for the shell the last frame drew, so the one that took its place
     /// stays, as does the agent the cursor falls on where none did. The
-    /// next frame shows what is there, no word of the old shell's under it.
+    /// next frame shows what is there, no word of the old shell's under it:
+    /// nor on a narrow page whose rail is sliding back over the full
+    /// screen it kept (T-2029), where the slide is over at once.
     #[test]
     fn an_x_typed_before_the_frame_never_closes_the_terminal_that_landed() {
-        for replaced in [true, false] {
+        for (replaced, sliding) in [(true, false), (false, false), (true, true), (false, true)] {
             let (mut app, t, sent) = app_with_terminal();
             let old = TailKey::terminal(&app.terminals[0]).unwrap();
             app.shell_tail = Some(ShellTail::new(old, vec!["the old shell".into()]));
-            assert!(draw_page(&app).contains("the old shell"));
+            let size = if sliding { (80, 24) } else { (120, 36) };
+            if sliding {
+                (app.focused, app.prefs.card_moves) = (true, true);
+                app.now = || 1_000_000;
+                draw_page_at(&app, size);
+                app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+                draw_page_at(&app, size);
+                app.now = || 1_001_000;
+                assert!(draw_page_at(&app, size).contains("the old shell"));
+                assert!(app.full_slide().is_none(), "the full screen stands");
+                app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            }
+            assert!(draw_page_at(&app, size).contains("the old shell"));
+            if sliding {
+                app.now = || 1_001_048;
+                assert!(app.full_slide().is_some(), "the rail is on its way back");
+            }
 
             // The snapshot is in hand and `x` is queued behind it, as one
             // pass of the loop finds them.
@@ -37990,11 +38012,15 @@ mod tests {
             for command in ["CloseTerminal", "SleepSession"] {
                 assert!(!sent_contains(&sent, command), "{:?}", sent.borrow());
             }
-            let drawn = draw_page(&app);
+            let drawn = draw_page_at(&app, size);
             assert!(!drawn.contains("the old shell"), "{drawn}");
+            assert!(app.full_slide().is_none(), "no slide over a shell that is gone");
+            assert_eq!(drawn, draw_page_at(&app, size), "the page as it rests");
             if replaced {
                 press(&mut app, 'x');
-                assert!(sent_contains(&sent, "1:%9"), "{:?}", sent.borrow());
+                let sent = sent.borrow();
+                let closes: Vec<_> = sent.iter().filter(|c| c.contains("CloseTerminal")).collect();
+                assert!(closes.len() == 1 && closes[0].contains("1:%9"), "{sent:?}");
             }
         }
     }

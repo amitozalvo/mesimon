@@ -17,6 +17,7 @@ const INK_FROM: f32 = 0.35;
 pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize) {
     let full = &app.full_page;
     full.pills.take();
+    app.drop_stale_slide(ticket);
     let Some((off, leaving)) = app.full_slide() else {
         full.shot.take();
         return draw_page(f, app, ticket, rail_idx);
@@ -40,7 +41,8 @@ pub(super) fn draw(f: &mut Frame, app: &App, ticket: ulid::Ulid, rail_idx: usize
             app.tip_area.replace(None);
             let page = f.buffer_mut().clone();
             f.buffer_mut().reset();
-            Shot { page, mascot: app.mascot.borrow_mut().take() }
+            let mascot = app.mascot.borrow_mut().take();
+            Shot { page, mascot, pane_key: app.pane_of(ticket) }
         })
     });
     draw_page(f, app, ticket, rail_idx);

@@ -68527,6 +68527,13 @@ for a detail, `tab more` for a `why` alone, which full screen shows whole.
     landed on it again. `go_to_hand` takes it back, and the walk does not stand on it meanwhile.
   - A head's right-hand key two cells off its words was copied with them: two is the least a head
     leaves, so two is now where a drag's words end.
+- **A terminal replaced mid-slide (T-2030)** ends the slide. On the narrow page the rail slides
+  back over the full screen it kept, so for up to 180 ms a board that put another shell on the
+  ticket was drawn with the old shell's words beside the new one's row, and `x` closed the new
+  one. `Shot.pane_key` is the pane the kept page showed; the first frame that finds another, or
+  none, is the page at rest (`App::drop_stale_slide`). The draw asks, not the board's landing:
+  the mouse is dropped while a slide is on, and a click queued behind the board would otherwise
+  land on spots of the frame before.
 - Tests: `ui/tests/full_page.rs` and its frames in `testdata/golden/full_page/`. The T-1931
   tests in `hand_open.rs` and `hand_detail.rs` reach the whole screen through
   `onto_whole_screen`.

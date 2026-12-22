@@ -38,6 +38,9 @@ pub(crate) type LaidHands = (u64, Vec<(String, std::ops::Range<usize>)>);
 pub(crate) struct Shot {
     pub page: ratatui::buffer::Buffer,
     pub mascot: Option<crate::creature::Drawn>,
+    /// The pane of the ticket's terminal as the page showed it. Once the
+    /// ticket has another or none, the page is of a shell that is gone.
+    pub pane_key: Option<String>,
 }
 
 /// The rail sliding off the page or back onto it, on the app's clock.
@@ -138,6 +141,29 @@ impl App {
         if let Some(s) = self.full_page.slide.get().filter(|s| s.at_ms.is_none()) {
             self.full_page.slide.set(Some(Slide { at_ms: Some((self.now)()), ..s }));
         }
+    }
+
+    /// Ends the slide whose kept page shows a terminal the ticket no longer
+    /// has: a board that landed since put another there, or none, and `x`
+    /// acts on that one. The draw asks, not the board's landing, so the
+    /// mouse waits for the frame that shows the page as it is.
+    pub(crate) fn drop_stale_slide(&self, ticket: Ulid) {
+        let stale = self
+            .full_page
+            .shot
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.pane_key != self.pane_of(ticket));
+        if stale {
+            self.full_page.slide.take();
+            self.full_page.shot.take();
+            self.ctx_dirty();
+        }
+    }
+
+    /// The pane of the ticket's terminal, once it is read.
+    pub(crate) fn pane_of(&self, ticket: Ulid) -> Option<String> {
+        self.terminal_of(ticket)?.pane_key.clone()
     }
 
     /// The slide over at once, as its last frame leaves it: whether one was
