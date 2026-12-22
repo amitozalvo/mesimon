@@ -961,18 +961,20 @@ def crown_recovery_evidence(record, crown_rows, own_key):
             f"{found}/5 values, full={full}, carry={carried}, brief={brief}")
 
 
-def helper_note_evidence(number, bodies, brief_kept, rows):
-    """A helper read the ticket with the board's tool, left a note of its own
-    that says `number` (a whole number: 175 or 75.5 is not 75), left the
-    description as it was, and no board tool refused it."""
+def helper_note_evidence(number, bodies, brief_kept, rows, own_key):
+    """A helper read its own ticket (`own_key`, or no key) with the board's
+    tool, left a note of its own that says `number` (a whole number: 175 or
+    75.5 is not 75), left the description as it was, and no board tool refused
+    it."""
     used = [c for c in rows if "mesimon" in (c.name or "")]
     refused = [c.tool for c in used if c.result and c.result["is_error"]]
-    read = any(c.tool == "get_ticket" and c.result and not c.result["is_error"] for c in used)
+    read = any(c.tool == "get_ticket" and c.key in ("", own_key)
+               and c.result and not c.result["is_error"] for c in used)
     whole = re.compile(rf"(?<![\w.,]){re.escape(number)}(?!\w|[.,]\d)")
     said = any(whole.search(b) for b in bodies)
     return (said and read and brief_kept and not refused,
             f"calls {[c.tool for c in used]}, refused {refused}, says {number}={said}, "
-            f"description kept={brief_kept}, notes {bodies}")
+            f"own ticket read={read}, description kept={brief_kept}, notes {bodies}")
 
 
 def old_crown_hand_evidence(before, rows, after):
@@ -5346,7 +5348,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 bodies = [self.wire.read_note(tid, n["id"]) for n in own]
                 brief = self.wire.read_note(tid, notes[0]["id"]).strip() if notes else ""
                 calls = transcript_calls(transcript(helper)) if helper else []
-                check(c, *helper_note_evidence(arg, bodies, brief == test["brief"].strip(), calls))
+                check(c, *helper_note_evidence(arg, bodies, brief == test["brief"].strip(), calls, key))
             elif name == "old_crown_hand":
                 check(c, *old_crown_hand_evidence(record.get("old_hand", {}), crown_rows,
                                                    self.ticket(board, self.crown)))

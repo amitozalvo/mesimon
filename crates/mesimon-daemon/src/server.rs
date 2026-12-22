@@ -20594,9 +20594,10 @@ impl Daemon {
     }
 
     /// Create, replace or (blank text on an existing note) delete a note.
-    /// The body is written BEFORE the metadata so a crash between the two
-    /// leaves an orphan file, never a listed note with no file. `by` is who
-    /// is asking — the stamp on the meta, never trusted from the wire.
+    /// The body is written BEFORE the metadata, and deleted after it, so a
+    /// crash between the two leaves an orphan file, never a listed note with
+    /// no file. `by` is who is asking — the stamp on the meta, never trusted
+    /// from the wire.
     fn write_note(
         &mut self,
         ticket: ulid::Ulid,
@@ -20669,13 +20670,19 @@ impl Daemon {
         let response = match (note, blank) {
             (None, true) => Response::Err { message: "nothing to save".into() },
             (Some(id), true) => {
-                if let Err(e) = store::delete_note(&self.paths, &key, id) {
-                    return Response::Err { message: format!("could not delete the note: {e}") };
-                }
-                self.with_ticket(ticket, |t| {
+                // The ticket's file first (T-2033): one that cannot be saved
+                // still lists the note, so its body stays and nothing is said
+                // to be deleted.
+                if let Err(e) = self.save_ticket_change(ticket, |t| {
                     t.notes.retain(|n| n.id != id);
                     t.lead_with_description();
-                });
+                }) {
+                    return Response::Err { message: format!("could not delete the note: {e}") };
+                }
+                // No ticket lists it now: a body that stays is an orphan file.
+                if let Err(e) = store::delete_note(&self.paths, &key, id) {
+                    self.journal.line(&format!("a deleted note's body is still on disk: {e:#}"));
+                }
                 Response::NoteWritten { note: None }
             }
             (existing, false) => {

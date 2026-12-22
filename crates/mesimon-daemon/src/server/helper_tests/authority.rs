@@ -198,6 +198,36 @@ fn a_note_is_its_creators_and_the_board_remembers_who() {
     assert!(b.d.board.ticket(b.worker).unwrap().note(theirs).is_none(), "it deletes its own");
 }
 
+/// A delete the ticket's file does not take is an error to whoever asked, and
+/// the note stays whole; the next one lands.
+#[test]
+fn a_delete_that_is_not_saved_deletes_nothing() {
+    let mut b = helped("undeleted");
+    let [brief, mine, theirs] = notes(&mut b);
+    let before = b.d.board.ticket(b.worker).unwrap().notes.clone();
+    let blocked = store::ticket_path(&b.d.paths, "T-2").with_extension("tmp");
+    let delete = |b: &mut Bed, id| match id {
+        id if id == theirs => write(b, REVIEW, Some(id), ""),
+        id if id == mine => write(b, SEAT, Some(id), ""),
+        id => b.d.write_note(b.worker, Some(id), String::new(), None, &Principal::Local),
+    };
+    std::fs::create_dir(&blocked).unwrap();
+    for id in [theirs, mine, brief] {
+        let version = b.d.board_version;
+        let words = message(delete(&mut b, id));
+        assert!(words.starts_with("could not delete the note"), "{words}");
+        assert_eq!(b.d.board_version, version, "nothing was broadcast");
+        assert_eq!(b.d.board.ticket(b.worker).unwrap().notes, before);
+        assert!(store::read_note(&b.d.paths, "T-2", id).is_ok());
+    }
+    std::fs::remove_dir(&blocked).unwrap();
+    for id in [theirs, mine, brief] {
+        assert!(matches!(delete(&mut b, id), Response::NoteWritten { note: None }));
+        assert!(b.d.board.ticket(b.worker).unwrap().note(id).is_none());
+        assert!(!store::note_path(&b.d.paths, "T-2", id).exists());
+    }
+}
+
 /// The first note is the ticket's description, never a helper's: one written
 /// on an empty ticket steps behind the person's, and no helper changes it.
 #[test]

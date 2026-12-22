@@ -2860,7 +2860,20 @@ impl Daemon {
                     .and_then(|t| t.notes.iter().find(|n| n.id == id))
                     .cloned();
                 let text = (!note.deleted).then(|| sanitize_note(&note.body));
-                let intermediate = project::digest(&(text.clone(), old.clone()));
+                // What a write that stopped half way leaves, none of it a later
+                // edit of this board's: the old body put back (its file is a
+                // new one, so its stamp is no witness), the new body under the
+                // old metadata, or a deleted note's body no ticket lists.
+                let old_text = self
+                    .board
+                    .ticket(note.ticket)
+                    .and_then(|t| store::read_note(&self.paths, &t.short_key, id).ok());
+                let half = if note.deleted {
+                    project::digest(&(old_text.clone(), None::<NoteMeta>))
+                } else {
+                    project::digest(&(text.clone(), old.clone()))
+                };
+                let intermediate = vec![half, project::digest(&(old_text, old.clone()))];
                 let meta = if note.deleted {
                     None
                 } else {
@@ -2883,7 +2896,7 @@ impl Daemon {
                         artifact: None,
                     })
                 };
-                (Some(project::digest(&(text, meta))), vec![intermediate])
+                (Some(project::digest(&(text, meta))), intermediate)
             }
             SharedObject::Ticket(shared) => {
                 let current = self.board.ticket(id);
@@ -3837,9 +3850,10 @@ impl Daemon {
         let key = t.short_key.clone();
         let ticket = t.id;
         if shared.deleted {
-            store::delete_note(&self.paths, &key, note)?;
+            // The body last: a ticket not saved still lists the note.
             updated.notes.retain(|n| n.id != note);
             store::save_ticket(&self.paths, &updated)?;
+            store::delete_note(&self.paths, &key, note)?;
             *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
             self.team.note_revs.remove(&note);
             self.team_retire_note_attachments(note, |_| true);
@@ -3847,6 +3861,13 @@ impl Daemon {
             return Ok(());
         }
         let text = sanitize_note(&shared.body);
+        // What a ticket that is then not saved puts back (T-2033): the note's
+        // last body, or no file where it had none.
+        let previous = match store::read_note(&self.paths, &key, note) {
+            Ok(old) => Some(old),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => anyhow::bail!("could not read the note: {e}"),
+        };
         store::save_note(&self.paths, &key, note, &text)?;
         let name = note_name(&text);
         let now = applied_at.to_owned();
@@ -3882,7 +3903,19 @@ impl Daemon {
             }
         }
         updated.lead_with_description();
-        self.save_noted_ticket(&updated).map_err(anyhow::Error::msg)?;
+        if let Err(e) = self.save_noted_ticket(&updated) {
+            // The old metadata stands, so the new words must not stand under
+            // it: a helper's would read as the ticket's own. The retry writes
+            // both again.
+            let restored = match previous {
+                Some(old) => store::save_note(&self.paths, &key, note, &old),
+                None => store::delete_note(&self.paths, &key, note),
+            };
+            if let Err(r) = restored {
+                anyhow::bail!("{e}; the note's old text could not be put back: {r:#}");
+            }
+            anyhow::bail!(e);
+        }
         *self.board.ticket_mut(ticket).expect("existing ticket") = updated;
         if unnamed {
             self.team.note_revs.remove(&note);

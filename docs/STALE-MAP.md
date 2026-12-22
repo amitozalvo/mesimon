@@ -68801,8 +68801,20 @@ sends it yet.
   the note sends it again.
 - A ticket with a helper's note is saved at schema 10 and `team.json` at 5, by
   T-2032's order (`Ticket::names_helpers`, `save_noted_ticket`): an older build
-  leaves the ticket alone and shares nothing. Both go back with the last note. A helper changes the notes it made; a primary every
-  note but a helper's; a person and the crown any, and both stamps stay.
+  leaves the ticket alone and shares nothing. Both go back with the last note.
+- A note's body and its ticket's file change together or not at all. A peer's
+  note whose ticket is not saved has its old body put back (or its new file
+  removed) and waits for the retry; left there, a helper's words read as the
+  description of a note not yet known for a helper's. The saved intent knows the
+  old body put back by its digest (`local_intermediate`): its file's stamp is
+  new, and read as a later local edit it went out over the peer's note. A
+  delete saves the ticket first and takes the body after, on every road
+  (`write_note`, a peer's tombstone): it used to answer deleted over a file that
+  still listed the note, and the next tick took `team.json` back to 4 beside a
+  schema 10 ticket. A body that will not go after that is an orphan file,
+  journaled.
+- A helper changes the notes it made; a primary every note but a helper's; a
+  person and the crown any, and both stamps stay.
 - The description is the first note that is not a helper's
   (`Ticket::description`), and `own_notes()` is the one predicate behind the
   Summary, its open boxes and its pull requests, here and in the TUI. The phone

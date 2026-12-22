@@ -1028,7 +1028,8 @@ fn a_later_note_edit_with_a_colliding_local_revision_survives_partial_write_and_
         b.d.team_receive_record(b.record(n, 3, 0, project::note_body(t, "remote".into()))),
         ApplyOutcome::Deferred
     );
-    assert_eq!(b.note(t, n), "remote");
+    // The ticket was not saved, so the old body is back with it (T-2033).
+    assert_eq!(b.note(t, n), "original");
     assert_eq!(b.d.board.ticket(t).unwrap().notes[0].rev, 1);
     std::fs::remove_dir(&blocked).unwrap();
     let state_path = b.d.paths.team_file();
@@ -7837,6 +7838,117 @@ fn a_helpers_note_from_a_teammate_is_stamped_too() {
     assert_eq!(helper_of(&b, t, n).as_deref(), Some("Review"));
     assert_eq!(team_stamp(&b), 5);
     b.apply(b.record(n, 2, 0, project::note_tombstone(t)));
+    b.d.team_tick();
+    assert_eq!(team_stamp(&b), 4);
+}
+
+/// T-2033: a peer's revision that names the helper late, on a ticket that will
+/// not save. The old body stands under the old metadata, on disk too, so the
+/// helper's words are never the description, a Summary, or the primary's to
+/// edit; the retry lands both. A new note leaves no file, and a tombstone
+/// takes no body.
+#[test]
+fn a_teammates_note_that_is_not_saved_leaves_the_body_as_it_was() {
+    const PR: &str = "https://github.com/o/r/pull/456";
+    let mut b = Bed::new();
+    let (t, n, new) = (ulid::Ulid::new(), ulid::Ulid::new(), ulid::Ulid::new());
+    b.apply(b.record(t, 1, 0, ticket("noted")));
+    b.apply(b.record(n, 1, 0, project::note_body(t, "plain".into())));
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let blocked = store::ticket_path(&b.d.paths, &key).with_extension("tmp");
+    let before = b.d.board.ticket(t).unwrap().clone();
+    let summary = format!("## Summary\n- [ ] merge it\n{PR}\n");
+
+    std::fs::create_dir(&blocked).unwrap();
+    for r in [
+        b.record(n, 2, 0, helpers_note(t, &summary)),
+        b.record(new, 1, 0, helpers_note(t, "# Review")),
+    ] {
+        assert_eq!(b.d.team_receive_record(r), ApplyOutcome::Deferred);
+    }
+    b.d.team_retry_pending_records();
+    b.d.team_after_broadcast();
+    assert!(b.outbound(ObjectId::from(n)).is_none(), "the old body is no edit of this board's");
+    assert_eq!(b.note(t, n), "plain");
+    assert!(!b.note_path(t, new).exists(), "no file for a note no ticket lists");
+    assert_eq!(b.d.board.ticket(t).unwrap().notes, before.notes);
+    assert_eq!(store::load(&b.d.paths).unwrap().board.ticket(t).unwrap().notes, before.notes);
+    assert_eq!(b.d.description_body(t).as_deref(), Some("plain"));
+    assert_eq!(b.d.open_boxes(t), 0);
+    assert!(b.d.summary_prs_of(t).is_empty());
+    assert_eq!(team_stamp(&b), 4);
+
+    // A restart in between knows the old body for the one put back.
+    b.reload();
+    std::fs::remove_dir(&blocked).unwrap();
+    b.d.team_retry_pending_records();
+    assert!(b.state().pending_records.is_empty());
+    assert!(b.outbound(ObjectId::from(n)).is_none());
+    let primary = seat_agent(&mut b, t, 7, None);
+    assert_eq!((b.note(t, n), b.note(t, new)), (summary.clone(), "# Review".into()));
+    for note in [n, new] {
+        assert_eq!(helper_of(&b, t, note).as_deref(), Some("Review"));
+    }
+    assert_eq!(b.d.board.ticket(t).unwrap().note(n).unwrap().rev, before.notes[0].rev + 1);
+    assert!(b.d.description_body(t).is_none());
+    assert_eq!(b.d.open_boxes(t), 0);
+    assert!(b.d.summary_prs_of(t).is_empty());
+    let answer = agent_writes(&mut b, primary, Some(n), "taken over");
+    assert!(matches!(answer, Response::Err { .. }), "{answer:?}");
+    assert_eq!((b.note(t, n), team_stamp(&b)), (summary.clone(), 5));
+
+    // The peer deletes it, and that is not saved either.
+    std::fs::create_dir(&blocked).unwrap();
+    let gone = b.record(n, 3, 0, project::note_tombstone(t));
+    assert_eq!(b.d.team_receive_record(gone), ApplyOutcome::Deferred);
+    assert_eq!((b.note(t, n), helper_of(&b, t, n)), (summary, Some("Review".into())));
+    std::fs::remove_dir(&blocked).unwrap();
+    // Nor is a crash between the ticket's save and the body's removal an edit.
+    let path = b.note_path(t, n);
+    let mut unlisted = b.d.board.ticket(t).unwrap().clone();
+    unlisted.notes.retain(|m| m.id != n);
+    store::save_ticket(&b.d.paths, &unlisted).unwrap();
+    b.reload();
+    assert!(path.exists());
+    b.d.team_retry_pending_records();
+    assert!(b.d.board.ticket(t).unwrap().note(n).is_none() && !path.exists());
+    assert!(b.state().pending_records.is_empty());
+    assert!(b.outbound(ObjectId::from(n)).is_none());
+}
+
+/// T-2033: a delete the ticket's file does not take is refused, the note and
+/// its body stay, and so does the stamp the file still needs.
+#[test]
+fn a_helpers_last_note_that_is_not_deleted_keeps_its_stamp() {
+    let mut b = Bed::owner().sharing();
+    let t = ulid::Ulid::new();
+    let kai = DeviceKeys::generate();
+    b.with_writer(&kai, Role::Contributor);
+    b.apply(b.record_by(&kai, ObjectId::from(t), 1, 0, ticket("noted")));
+    let helper = seat_agent(&mut b, t, 5, Some("Review"));
+    let n = new_note(agent_writes(&mut b, helper, None, "# Review"));
+    b.d.team_tick();
+    assert_eq!(team_stamp(&b), 5);
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let blocked = store::ticket_path(&b.d.paths, &key).with_extension("tmp");
+    let path = b.note_path(t, n);
+
+    std::fs::create_dir(&blocked).unwrap();
+    for _ in 0..3 {
+        let refused = agent_writes(&mut b, helper, Some(n), "");
+        assert!(matches!(refused, Response::Err { .. }), "{refused:?}");
+        b.d.team_tick();
+        b.d.team_save();
+        assert_eq!(helper_of(&b, t, n).as_deref(), Some("Review"));
+        assert_eq!((b.note(t, n).as_str(), team_stamp(&b)), ("# Review", 5));
+    }
+    let loaded = store::load(&b.d.paths).unwrap().board;
+    assert!(loaded.ticket(t).unwrap().note(n).is_some());
+
+    std::fs::remove_dir(&blocked).unwrap();
+    let deleted = agent_writes(&mut b, helper, Some(n), "");
+    assert!(matches!(deleted, Response::NoteWritten { note: None }), "{deleted:?}");
+    assert!(b.d.board.ticket(t).unwrap().notes.is_empty() && !path.exists());
     b.d.team_tick();
     assert_eq!(team_stamp(&b), 4);
 }
