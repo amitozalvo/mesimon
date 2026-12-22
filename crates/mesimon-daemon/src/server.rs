@@ -5526,13 +5526,13 @@ impl Daemon {
     }
 
     fn on_tick_with_clock(&mut self, clock: impl FnOnce() -> u64) {
-        self.uploads.prune();
-        self.tick_mod_road();
-        self.ticks += 1;
-        self.team_tick();
-        self.control_tick();
-        self.host_restart_tick();
         // Every stage is timed and the slowest remembered (`stage!`).
+        stage!(self, "uploads", self.uploads.prune());
+        stage!(self, "mod_road", self.tick_mod_road());
+        self.ticks += 1;
+        stage!(self, "team", self.team_tick());
+        stage!(self, "control", self.control_tick());
+        stage!(self, "host_restart", self.host_restart_tick());
         if self.ticks.is_multiple_of(4) {
             stage!(self, "expire_grace", self.expire_grace());
             stage!(self, "sweep_reaping", self.sweep_reaping());
@@ -5540,7 +5540,7 @@ impl Daemon {
             stage!(self, "column_evictions", self.process_column_evictions());
             stage!(self, "process_teardowns", self.process_teardowns());
         }
-        self.poll_codex();
+        stage!(self, "poll_codex", self.poll_codex());
         let now = clock();
         let park_stale = park_stale_ms();
         let fired: Vec<(uuid::Uuid, Change)> = self
@@ -5559,9 +5559,9 @@ impl Daemon {
         self.want_codex_startup();
         self.want_claude_startup();
         self.want_codex_inputs();
-        let mut changed = self.drive_codex_inputs(now);
-        changed |= self.drive_codex_new();
-        changed |= self.tick_async_stops(now);
+        let mut changed = stage!(self, "codex_inputs", self.drive_codex_inputs(now));
+        changed |= stage!(self, "codex_new", self.drive_codex_new());
+        changed |= stage!(self, "async_stops", self.tick_async_stops(now));
         // A compaction window past `COMPACT_STALE_MS` closes (T-894), and
         // the record stops carrying any window its machine no longer has.
         for m in self.machines.values_mut() {
@@ -5575,9 +5575,9 @@ impl Daemon {
         // answers' deliveries do: the receipt follows its hook edge closely.
         changed |= stage!(self, "settle_crown_plans", self.settle_crown_plans());
         if self.ticks.is_multiple_of(4) {
-            self.retry_session_save();
-            self.want_recovery(RecoveryChannel::Startup, now);
-            self.want_recovery(RecoveryChannel::Activity, now);
+            stage!(self, "retry_session_save", self.retry_session_save());
+            stage!(self, "want_startup", self.want_recovery(RecoveryChannel::Startup, now));
+            stage!(self, "want_activity", self.want_recovery(RecoveryChannel::Activity, now));
             changed |= stage!(self, "wake_snoozed", self.wake_snoozed(now / 1000));
             changed |= stage!(self, "finish_server_restart", self.finish_server_restart());
             // A blown move fuse that went a window with nothing trying lapses
@@ -5591,7 +5591,7 @@ impl Daemon {
             changed |= stage!(self, "rescue_silent_mods", self.rescue_silent_mods(now));
             self.want_owed_screens(now);
             self.want_agy_panes(now);
-            changed |= self.surface_pending_crown_review(now);
+            changed |= stage!(self, "crown_review", self.surface_pending_crown_review(now));
             changed |= stage!(self, "settle_owed", self.settle_owed(now));
             changed |= stage!(self, "prefill_agy_titles", self.prefill_agy_titles(now));
             changed |= stage!(self, "settle_crown_asks", self.settle_crown_asks());
@@ -5600,7 +5600,7 @@ impl Daemon {
             changed |= stage!(self, "settle_plan_accepts", self.settle_plan_accepts(now));
             changed |= stage!(self, "service_plan_accepts", self.service_plan_accepts(now));
             changed |= stage!(self, "service_crown_plans", self.service_crown_plans());
-            self.refresh_machine_tiers();
+            stage!(self, "machine_tiers", self.refresh_machine_tiers());
             changed |= stage!(self, "drain_tier_switches", self.drain_tier_switches());
             changed |= stage!(self, "drain_queue", self.drain_queue());
             changed |= stage!(self, "hear_lingering", self.hear_lingering());
@@ -5613,14 +5613,16 @@ impl Daemon {
             changed |= stage!(self, "settle_looks", self.settle_looks());
             changed |= stage!(self, "drain_crown_wakes", self.drain_crown_wakes(None));
             stage!(self, "persist_crown", self.persist_crown());
-            changed |= self.finish_hand_clears();
+            changed |= stage!(self, "finish_hand_clears", self.finish_hand_clears());
             stage!(self, "retire_unowned_marks", self.retire_unowned_marks());
             changed |= stage!(self, "drive_usage", self.drive_usage(now));
-            if let Err(e) = self.cost_saves.poll(
-                &self.paths,
-                &self.costs,
-                self.ticks.is_multiple_of(COST_TICKS),
-            ) {
+            let cost_due = self.ticks.is_multiple_of(COST_TICKS);
+            let saved = stage!(
+                self,
+                "cost_saves",
+                self.cost_saves.poll(&self.paths, &self.costs, cost_due)
+            );
+            if let Err(e) = saved {
                 self.journal.line(&format!("cost save failed: {e:#}"));
             }
             if !self.cost_scanning && (self.cost_due || self.ticks.is_multiple_of(COST_TICKS)) {
@@ -12759,16 +12761,18 @@ impl Daemon {
                 if self.wt_refresh_pending
                     || self.merge_state_word(target).as_deref() == Some("needs_rebase")
                 {
-                    self.refresh_ticket_flags(target);
+                    stage!(self, "merge_preflight", self.refresh_ticket_flags(target));
                 }
-                if let Some(message) = self.crown_merge_refusal(target, &key) {
+                let refused = stage!(self, "merge_refusal", self.crown_merge_refusal(target, &key));
+                if let Some(message) = refused {
                     self.feed.board_outcome(by.actor(), "merge_ticket", Some(target), "refused");
                     return Response::Err { message };
                 }
                 match self.merge_ticket(target, &by) {
                     Response::Merge { outcome: MergeOutcome::Merged, detail, .. } => {
                         self.feed.board_outcome(by.actor(), "merge_ticket", Some(target), "merged");
-                        let notice = self.notice_after_merge(target, &by);
+                        let notice =
+                            stage!(self, "merge_notice", self.notice_after_merge(target, &by));
                         let seen = self.crown_touched(ticket, target, "merged", write);
                         if notice == "sent" {
                             self.after_paste(target, move |d, pasted| {
@@ -18858,7 +18862,7 @@ impl Daemon {
         // A single-repo branch lands on the root's default branch; a
         // workspace leg on its own base (T-368), so a folder root with no
         // branch of its own refuses nothing there (T-754).
-        let base = match self.worktree_base() {
+        let base = match stage!(self, "merge_base", self.worktree_base()) {
             Some(b) => b,
             None if workspace => String::new(),
             None => {
@@ -18883,11 +18887,11 @@ impl Daemon {
         // A branch whose tip never left the creation base is trivially an
         // ancestor of main — merge_check would call it "already merged".
         // Truth: there is nothing to merge yet (dogfood 2026-08-30).
-        let touched = legs.iter().any(|leg| {
+        let moved = |leg: &worktree::Leg| {
             let tip = worktree::branch_tip(&leg.repo, &branch);
             !tip.is_empty() && leg.touched(&tip)
-        });
-        if !touched {
+        };
+        if !stage!(self, "merge_tips", legs.iter().any(moved)) {
             return Response::Merge {
                 outcome: MergeOutcome::Refused,
                 detail: "no commits on the branch yet — nothing to merge".into(),
@@ -18898,7 +18902,7 @@ impl Daemon {
         // — a branch the card already calls merged: a PR squashed into
         // `origin/main` is merged without being an ancestor of anything
         // (T-267), and the ff check below would answer "main moved" there.
-        if self.ticket_merged(id) {
+        if stage!(self, "merge_landed", self.ticket_merged(id)) {
             let landed = self
                 .wt_agg
                 .get(&id)
@@ -18928,7 +18932,7 @@ impl Daemon {
         // mints merge commits. Then each leg fast-forwards into its own
         // base, in order; a refusal midway leaves the ticket half landed and
         // says so, and the next `m` continues from there.
-        match worktree::merge_legs(&legs, &branch) {
+        match stage!(self, "merge_legs", worktree::merge_legs(&legs, &branch)) {
             worktree::LegMerge::Nothing => Response::Merge {
                 outcome: MergeOutcome::Refused,
                 detail: "no commits on the branch yet — nothing to merge".into(),
@@ -18951,13 +18955,13 @@ impl Daemon {
                 notified: false,
             },
             worktree::LegMerge::Merged(landed) => {
-                self.refresh_ticket_flags(id);
-                self.refresh_worktree_flags();
+                stage!(self, "merge_refresh", self.refresh_ticket_flags(id));
+                stage!(self, "merge_refresh_all", self.refresh_worktree_flags());
                 // The merge just moved the checkout's branch: the header's
                 // `↑` should say so before the next 10 s bucket.
                 self.queue_git_sample();
-                self.move_on_merged(id);
-                self.persist_and_notify();
+                stage!(self, "merge_move", self.move_on_merged(id));
+                stage!(self, "merge_save", self.persist_and_notify());
                 Response::Merge {
                     outcome: MergeOutcome::Merged,
                     detail: if workspace {
