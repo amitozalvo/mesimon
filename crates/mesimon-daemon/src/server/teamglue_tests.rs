@@ -6520,11 +6520,13 @@ fn a_helpers_mark_moved_here_revives_no_mark_a_sibling_took_down() {
 /// T-2032: the first sync after an update has one digest of the whole object,
 /// from a build that knew no helper's mark. A helper's hand raised here before
 /// the sibling's clear arrives, for the crown or for the person, is still no
-/// edit of the primary's mark.
+/// edit of the primary's mark, whether or not that start could save what it
+/// read.
 #[test]
 fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
     use mesimon_core::board::{Raised, SessionRecord};
-    for route in ["crown", "person", "primary"] {
+    let routes = ["crown", "person", "primary"];
+    for (route, refused) in routes.into_iter().flat_map(|r| [(r, false), (r, true)]) {
         let (mut b, studio, seat) = Bed::seat_pair();
         let t = ulid::Ulid::new();
         b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
@@ -6551,8 +6553,24 @@ fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
         state.seat_raised.clear();
         state.save(&b.d.paths.team_file()).unwrap();
         // The update's first start.
+        let saved = |b: &Bed| {
+            let state = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+            state.seat_raised.contains_key(&id.to_hex())
+        };
+        // A directory where the save's temp file goes refuses the write alone.
+        let tmp = b.d.paths.team_file().with_extension("tmp");
+        if refused {
+            std::fs::create_dir(&tmp).unwrap();
+        }
         b.d.seat_seed_primary_marks();
-        b.d.team.state = TeamState::load(&b.d.paths.team_file()).unwrap();
+        if refused {
+            std::fs::remove_dir(&tmp).unwrap();
+        }
+        assert_eq!(saved(&b), !refused);
+        b.d.team.state_dirty = false;
+        b.d.team_read_state();
+        assert_eq!(b.d.team.state_dirty, refused, "owed to the next save");
+        assert!(b.d.team_save() && saved(&b));
 
         b.d.save_ticket_change(t, |t| match route {
             "crown" => drop(t.set_mark(key, Some(mark(5, "mine")))),
@@ -6575,7 +6593,7 @@ fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
         assert_eq!(
             shown.raised.is_some(),
             route == "primary",
-            "{route}: only an edit of it stands"
+            "{route}, {refused}: only an edit of it stands"
         );
         let mine = shown.helper_hands.len() + shown.open_hands.len();
         assert_eq!(mine, usize::from(route != "primary"), "{route}: the helper's stands");

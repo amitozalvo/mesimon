@@ -1137,12 +1137,14 @@ fn only_the_prepared_mark_of_a_removed_helper_is_taken_down() {
     b.d.persist_crown();
     b.d.board.sessions.retain(|s| s.id != REVIEW);
     let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
+    *b.d.preparing_hand = None;
     b.d.restore_crown(ledger);
     assert!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some());
-    assert!(b.d.preparing_hand.is_none());
+    assert!(b.d.preparing_hand.is_none() && b.d.orphan_raises.is_empty());
 }
 
-/// A mark that cannot be saved off its ticket is tried again at the next start.
+/// A mark that cannot be saved off its ticket is tried again at the next start,
+/// whatever the primary raises before it.
 #[test]
 fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
     let mut b = helper_bed("prepared-retry");
@@ -1160,18 +1162,28 @@ fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
     std::fs::create_dir_all(&aside).unwrap();
     for refused in [true, false] {
         let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
+        // A new daemon knows only what the file says.
+        *b.d.preparing_hand = None;
+        *b.d.orphan_raises = Vec::new();
         b.d.restore_crown(ledger);
         b.d.persist_crown();
-        assert_eq!(b.d.preparing_hand.is_some(), refused);
-        assert!(b.d.crown_wakes.is_empty() && !b.d.open_crown_hands.contains_key(helper));
-        let reloaded = store::load(&b.d.paths).unwrap().board;
+        assert_eq!(b.d.orphan_raises.len(), usize::from(refused));
+        assert!(causes(&b, helper).is_empty() && !b.d.open_crown_hands.contains_key(helper));
         assert_eq!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some(), refused);
         if refused {
             std::fs::remove_dir(&aside).unwrap();
-        } else {
-            assert!(reloaded.ticket(b.worker).unwrap().mark_of(helper).is_none());
+            let by = Principal::Agent { session: b.seat };
+            let raised = b.d.agent_raise_hand(&by, b.worker, "which key?");
+            assert!(matches!(raised, Response::AgentRaised { .. }), "{raised:?}");
+            assert!(b.d.open_crown_hands.contains_key(b.worker));
         }
     }
+    let reloaded = store::load(&b.d.paths).unwrap().board;
+    let t = reloaded.ticket(b.worker).unwrap();
+    assert!(t.mark_of(helper).is_none(), "the missing helper's is gone");
+    assert_eq!(t.mark_of(b.worker).map(|r| r.reason.as_str()), Some("which key?"));
+    let file = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
+    assert!(!file.contains("orphan_raises"));
 }
 
 /// Words staged for a helper stay its own after a restart that has lost its

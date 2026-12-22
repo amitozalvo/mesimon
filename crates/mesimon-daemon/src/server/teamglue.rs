@@ -166,6 +166,9 @@ pub(super) struct TeamCtx {
     /// the members the relay still counts, so it never works from a cache.
     rotate_after_members: bool,
     state_dirty: bool,
+    /// The primary marks read at the start whose save failed, until
+    /// `team_read_state` puts them in the state of the run (T-2032).
+    pub(super) unsaved_primary_marks: BTreeMap<String, String>,
     /// The relay wants an access code at sign-in (T-515).
     code_required: bool,
     /// A write was refused for a lapsed grant; cleared when a code lands.
@@ -311,6 +314,7 @@ impl TeamCtx {
             resync: false,
             rotate_after_members: false,
             state_dirty: false,
+            unsaved_primary_marks: BTreeMap::new(),
             code_required: false,
             lapsed: false,
             granted: false,
@@ -493,6 +497,13 @@ impl Daemon {
             Ok(device) => self.team.set_device(device),
             Err(e) => self.team.error = Some(format!("device file: {e}")),
         }
+        self.team_read_state();
+        self.team_resume();
+    }
+
+    /// The sharing state from disk, with the primary marks the start read and
+    /// could not save: those go out with the next save.
+    fn team_read_state(&mut self) {
         match TeamState::load(&self.paths.team_file()) {
             Ok(state) => self.team.state = state,
             Err(e) => {
@@ -502,7 +513,11 @@ impl Daemon {
                 );
             }
         }
-        self.team_resume();
+        let unsaved = std::mem::take(&mut self.team.unsaved_primary_marks);
+        if let Some(state) = self.team.state.as_mut().filter(|_| !unsaved.is_empty()) {
+            state.seat_raised.extend(unsaved);
+            self.team.state_dirty = true;
+        }
     }
 
     /// Startup past reading the identity and the sharing state from disk:

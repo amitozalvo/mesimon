@@ -773,28 +773,32 @@ impl Daemon {
     /// The first start on a build that keeps the primary's mark apart
     /// (`seat_raised`): where a ticket's hands are still what the older build
     /// last synced, so is the mark. Read before anything here moves a hand,
-    /// since the one digest it kept cannot say which of them moved after.
+    /// since the one digest it kept cannot say which of them moved after. For
+    /// the same reason a failed save keeps them for `team_read_state`: no later
+    /// look at the board can read them again.
     pub(in crate::server) fn seat_seed_primary_marks(&mut self) {
         // `team_start` loads the state for the run and reports a bad file.
         let path = self.paths.team_file();
         let Ok(Some(mut state)) = TeamState::load(&path) else { return };
         let Some(seat) = state.seat_key(0) else { return };
         let ids = crypto::derive_seat_id_key(&seat);
-        let mut seeded = false;
+        let mut seeded = BTreeMap::new();
         for t in &self.board.tickets {
             let hex = ObjectId::seat_hands(&ids, t.id).to_hex();
             if state.seat_raised.contains_key(&hex) {
                 continue;
             }
             if state.seat_digests.get(&hex).is_some_and(|d| *d == digest_of(&primary_hands(t))) {
-                state.seat_raised.insert(hex, digest_of(&t.raised));
-                seeded = true;
+                seeded.insert(hex, digest_of(&t.raised));
             }
         }
-        if seeded {
-            if let Err(e) = state.save(&path) {
-                self.journal.line(&format!("could not save the primary marks last synced: {e}"));
-            }
+        if seeded.is_empty() {
+            return;
+        }
+        state.seat_raised.extend(seeded.clone());
+        if let Err(e) = state.save(&path) {
+            self.journal.line(&format!("could not save the primary marks last synced: {e}"));
+            self.team.unsaved_primary_marks = seeded;
         }
     }
 

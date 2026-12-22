@@ -1321,6 +1321,10 @@ pub struct Daemon {
     crown_hands: Tracked<SeatMap<crownwake::ToldHand>>,
     open_crown_hands: Tracked<SeatMap<crownwake::HandOccurrence>>,
     preparing_hand: Tracked<Option<(SeatKey, crownwake::HandOccurrence)>>,
+    /// Marks of helpers gone from the board that could not be saved off their
+    /// tickets (`drop_orphan_raises`), for the next start to try again. Apart
+    /// from `preparing_hand`, which the next raise takes (T-2032).
+    orphan_raises: Tracked<Vec<(SeatKey, crownwake::HandOccurrence)>>,
     /// Workers the restored ledger names, owed one look after the restart
     /// (T-602, `hear_restored`), with the turn the last daemon did not
     /// judge; let go at `crown_recheck_until`.
@@ -2879,6 +2883,7 @@ impl Daemon {
             crown_hands: Default::default(),
             open_crown_hands: Default::default(),
             preparing_hand: Default::default(),
+            orphan_raises: Default::default(),
             crown_recheck: SeatMap::new(),
             crown_recheck_until: 0,
             crown_barred,

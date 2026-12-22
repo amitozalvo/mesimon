@@ -68605,10 +68605,14 @@ later slices call.
 - Staged words name their helper in `queue.json`, and a prepared raise is
   finished only for a helper still on the board, so a restart that lost the
   record gives the ticket's own agent neither. The mark that raise had saved
-  comes off the ticket with it (`drop_orphan_raise`), since nobody is left to
-  lower it and it would hold the train.
+  comes off the ticket with it (`drop_orphan_raises`), since nobody is left to
+  lower it and it would hold the train. One whose ticket refuses the write waits
+  in `orphan_raises` for the next start. *Refuted:* keeping it in
+  `preparing_hand`, which the primary's next raise overwrote.
 - The first start after an update reads the primary's synced mark off the older
   build's one digest (`seat_seed_primary_marks`), before anything moves a hand.
+  Where that start cannot save them they are carried into the run's state
+  (`team_read_state`) and saved with its next save.
   *Refuted:* comparing that digest later without the helpers' marks, since a
   helper's hand for the person moved it all the same. Hands the older build had
   not synced when it stopped still read as edited here, as they did.

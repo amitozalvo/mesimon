@@ -107,6 +107,10 @@ pub(super) struct Ledger {
     open_hands: SeatMap<crownwake::HandOccurrence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preparing_hand: Option<(SeatKey, crownwake::HandOccurrence)>,
+    /// `Daemon::orphan_raises` (T-2032). Each names a helper, so the file is
+    /// schema 5 while it holds one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    orphan_raises: Vec<(SeatKey, crownwake::HandOccurrence)>,
     /// `Daemon::crown_wake_entering` (T-918): the wake a Codex crown's box
     /// holds unentered, so the next daemon owns those words and does not
     /// read them as a person's draft. Same schema, no bump: the wakes it
@@ -162,7 +166,7 @@ impl Ledger {
             .chain(self.asks.keys())
             .chain(self.hands.keys())
             .chain(self.open_hands.keys())
-            .chain(self.preparing_hand.iter().map(|(w, _)| w))
+            .chain(self.preparing_hand.iter().chain(&self.orphan_raises).map(|(w, _)| w))
             .chain(self.out_asks.keys())
             .chain(self.expects.keys())
             .any(|seat| !seat.is_primary())
@@ -246,6 +250,7 @@ impl Daemon {
         hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
         open_hands: open_crown_hands => self.open_crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
         preparing_hand: preparing_hand => (*self.preparing_hand).clone(),
+        orphan_raises: orphan_raises => self.orphan_raises.to_vec(),
         entering: crown_wake_entering => (*self.crown_wake_entering).clone(),
         taken: crown_wakes_taken => self.crown_wakes_taken.to_vec(),
         agy_wakes: crown_agy_wakes => self.crown_agy_wakes.to_vec(),
@@ -282,23 +287,26 @@ impl Daemon {
     /// A prepared raise whose helper is gone since is not finished, and the
     /// mark it had already saved comes off the ticket: no agent is left to
     /// lower it, and it would light the card and hold the train for good. Only
-    /// that very mark goes. One that cannot be saved off keeps the intent for
-    /// the next start.
-    fn drop_orphan_raise(&mut self, ledger: &mut Ledger) {
-        let Some((worker, hand)) =
-            ledger.preparing_hand.take_if(|(worker, _)| !helper_stands(&self.board, worker))
-        else {
-            return;
+    /// that very mark goes. One that cannot be saved off is kept for the next
+    /// start, out of the way of the raises before it.
+    fn drop_orphan_raises(&mut self, ledger: &mut Ledger) {
+        let gone = |(worker, _): &(SeatKey, crownwake::HandOccurrence)| {
+            !helper_stands(&self.board, worker)
         };
-        let saved =
-            self.board.ticket(worker.ticket).is_some_and(|t| hand.matches(t.mark_of(worker)));
-        let cleared = !saved
-            || self
-                .save_ticket_change(worker.ticket, |t| {
-                    t.set_mark(worker, None);
-                })
-                .is_ok();
-        *self.preparing_hand = (!cleared).then_some((worker, hand));
+        let mut orphans = std::mem::take(&mut ledger.orphan_raises);
+        orphans.retain(gone);
+        orphans.extend(ledger.preparing_hand.take_if(|raise| gone(raise)));
+        orphans.retain(|(worker, hand)| {
+            let saved =
+                self.board.ticket(worker.ticket).is_some_and(|t| hand.matches(t.mark_of(*worker)));
+            saved
+                && self
+                    .save_ticket_change(worker.ticket, |t| {
+                        t.set_mark(*worker, None);
+                    })
+                    .is_err()
+        });
+        *self.orphan_raises = orphans;
     }
 
     /// Read the ledger back at start. What the last daemon was told of each
@@ -310,7 +318,7 @@ impl Daemon {
         // No file reads as the empty ledger, which is then not written.
         ledger.schema_version = ledger.write_schema();
         self.crown_written = serde_json::to_string_pretty(&ledger).unwrap_or_default();
-        self.drop_orphan_raise(&mut ledger);
+        self.drop_orphan_raises(&mut ledger);
         let Some(crown) = self.board.crown.filter(|c| ledger.crown == Some(*c)) else {
             return;
         };
@@ -613,6 +621,7 @@ mod tests {
             crown_hands,
             open_crown_hands,
             preparing_hand,
+            orphan_raises,
             crown_wake_entering,
             crown_wakes_taken,
             crown_agy_wakes,
