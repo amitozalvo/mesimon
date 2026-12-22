@@ -20095,8 +20095,10 @@ async function slice5CardWalk(context, engine, size) {
             const srBottomAfterWant = el.querySelector('[data-press="send"]').getBoundingClientRect().bottom - (want - chat.scrollTop);
             const floor = cr.bottom - (compact ? 56 : 8);
             if (srBottomAfterWant > floor) want += srBottomAfterWant - floor;
+            // The reader's own scroll: with the option focused, one with no
+            // gesture is the browser's, and the next draw takes it back.
+            chat.dispatchEvent(new WheelEvent("wheel"));
             chat.scrollTop = Math.min(want, maxAfter);
-            chat.dispatchEvent(new Event("scroll"));
           });
           await settleB8();
           await b8Page.waitForTimeout(510);
