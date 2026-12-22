@@ -69481,10 +69481,28 @@ flows after `navigation` did not run in the two red cells. Two are red on clean 
   is out of view (its own choices still loading) is followed. *Refuted:* holding whenever an open
   hand is in view: `decision`'s `pillOverWalk` jumps to the latest words with the hand open and
   expects the next row followed, so a jump passes the hands it left (`handsPassed`) until the
-  reader scrolls.
-- `decision`, phone, case B8: intermittent. A hand's reveal can move the chat about 500 ms after
-  an option is picked; likely, not caught at the failing size. Green on both engines only in a
-  scratch copy with 1 s more before the press.
+  reader scrolls up.
+- `decision`, phone, case B8: **the test's own scroll, not the product** (`1a042155`). It placed the
+  chat with a bare `scrollTop` while the picked option had the focus. With no gesture the chat reads
+  that as the browser's caret scroll, and the next draw restores the reader's place (619 to 824,
+  about 590 ms later): Send left the tap. Alone it missed 6 in 6 before the chat fix too, so
+  `wordsUnderHand` is refuted as the cause; a real touch drag to the same place held over 3 s and
+  passed 5 in 5. The case sends the wheel its neighbours send; its assertions are as they were.
+  *Refuted:* the hand's reveal, which this block first named as likely.
+
+**Three cold audits of `cc081bb9` found four faults, all in this pass's own changes**; each has a
+test that fails without its fix.
+- **Kept branch counts outlived `git replace`** (`83e53f49`): `--graft` and `-d` change ancestry
+  with both tips where they were. `fixed_history` keeps no count in a repository with a
+  replacement (loose or packed), a grafts file, a shallow history or a reftable.
+- **A crown log that did not read was kept as no acts** (`5a7ac0f0`): permission coming back moves
+  neither length, time nor inode. Only a whole read is kept.
+- **Back at the end by hand, the chat stopped again at the next words**, and so it did after a jump
+  past a delivery to send again, whose hand waits on no one and is no stop of the bar
+  (`9e487f4a`). `passHands` counts both, on the way back to the end only: a finger resting at the
+  end has passed nothing.
+- **Choices landing late raised `New words`** with nothing under the card but padding (`9e487f4a`).
+  *Refuted:* asking for a `nextElementSibling` alone: a hidden `#attention` always follows.
 
 **Open, performance.**
 - `merge_ticket` holds the writer: median 2.4 s, worst 4.9 s. The person decided to move it: T-2045.
@@ -69507,7 +69525,7 @@ flows after `navigation` did not run in the two red cells. Two are red on clean 
 2. `From<Ulid> for SeatKey` and `PartialEq<Ulid>` let a caller forget helpers and compile: five or
    more T-2032 fixes and the Codex one above. Delete both. Mechanical and wide: land it alone.
 3. The phone suite: a cell hides every red after its first (small, first), `decision` is
-   intermittent, 18–20 minutes, no gate runs it.
+   repaired, 18–20 minutes, no gate runs it.
 4. The TUI acts on the newest state, not on what was drawn: keep the `mouse::Target` of the press
    and require it at the release (about 40 lines).
 5. The phone works out what a turn is on from transcript rows (T-1996, three HOLDs): a wire field.
@@ -69528,5 +69546,9 @@ before the chat fix, both engines: green but for the two reds above; desktop: ei
 tablet: none. After the chat fix, the flows with a hand or a scrolling chat, each in its own
 process, both engines: phone 35 of 36 (the red is `decision` on WebKit, B8 again; Chromium's
 passed), desktop 10 of 10.
-`rig_peer_test.py` has one error, an example not built here. Not run: Clippy, the mod road, live
+After the audits' fixes: `cargo ut` 5,990;
+`git::` and the Mesophon and transcript e2es, 95; `state.test.js` and `assets.test.js` 511; the
+browser flows, each in its own process, both engines, 34 of 34: `decision`, `navigation`,
+`arrive`, `hands` and `crown` on phone and desktop, seven more chat flows on phone. B8 alone, 56 of
+56. `rig_peer_test.py` has one error, an example not built here. Not run: Clippy, the mod road, live
 rigs. `server.rs` changed, so the suite after merge is owed.
