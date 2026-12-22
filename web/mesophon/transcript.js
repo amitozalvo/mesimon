@@ -1091,6 +1091,10 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     if (d && !d.mode) d.mode = actions[0];
     return d;
   };
+  // An answer begun here takes the hand bar's place and holds the chat to it.
+  const aim = () => {
+    if (store.entry) Object.assign(store.entry, { handAt: hand.id, handTarget: hand.id, chatFollowing: false });
+  };
   const change = (option) => {
     const d = ensureDraft();
     if (!d || d.choice === option) return;
@@ -1098,10 +1102,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     delete d.wantFocus;
     delete d.hidePreview;
     Object.assign(d, { open: true, choice: option, ...(hadChoice && { note: "" }), operation: undefined, error: "" });
-    if (phone && store.entry) {
-      store.entry.handAt = store.entry.handTarget = hand.id;
-      store.entry.chatFollowing = false;
-    }
+    if (phone) aim();
     store.emit();
   };
   const fold = () => {
@@ -1129,10 +1130,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
       if (!current && d.detail) d.nextMode = target;
       else d.mode = target;
       d.open = true;
-      if (store.entry) {
-        store.entry.handAt = store.entry.handTarget = hand.id;
-        store.entry.chatFollowing = false;
-      }
+      aim();
       store.emit();
       return;
     }
@@ -1143,10 +1141,7 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
     if (!d) return;
     delete d.hidePreview;
     Object.assign(d, { open: true, noteOpen: true, wantFocus: claimFocus("note") });
-    if (store.entry) {
-      store.entry.handAt = store.entry.handTarget = hand.id;
-      store.entry.chatFollowing = false;
-    }
+    aim();
     store.emit();
   };
   const backFromWrite = () => {

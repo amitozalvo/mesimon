@@ -564,12 +564,14 @@ function WorkList({ store, bp }) {
   const mode = board?.mode || "agents";
   const sent = mode === "sent" ? store.sent.forBoard(store.active?.pin.board) : [];
   const list = useRef();
-  // A list hidden behind the phone's detail view forgets its scroll offset;
-  // put back the reader's place whenever the list shows again. Sent reads
-  // like a conversation: it opens at the newest, by the bar.
+  // A page narrowed to a phone shows no search field outside Find, so its
+  // words go: they would narrow the list unseen (`Store.setMode` alike).
   useLayoutEffect(() => {
     if (bp === "phone" && mode !== "find" && board?.search) store.setSearch("");
   }, [store, board, mode, bp]);
+  // A list hidden behind the phone's detail view forgets its scroll offset;
+  // put back the reader's place whenever the list shows again. Sent reads
+  // like a conversation: it opens at the newest, by the bar.
   useLayoutEffect(() => {
     const node = list.current;
     if (!node || !board || !node.getClientRects().length) return;
@@ -577,9 +579,9 @@ function WorkList({ store, bp }) {
   }, [board, mode, store.detailOpen, bp, sent.length]);
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
   // Now counts its agents, and the tickets in Recently created as new (T-668).
-  const now = mode === "agents" && board?.visible();
-  const agents = now ? now.filter((t) => t.agent).length : 0;
-  const fresh = now ? board.sections().created.length : 0;
+  const now = mode === "agents" && board?.sections();
+  const agents = now ? Object.values(now).flat().filter((t) => t.agent).length : 0;
+  const fresh = now ? now.created.length : 0;
   const count = !board
     ? ""
     : mode === "agents"
@@ -611,7 +613,7 @@ function WorkList({ store, bp }) {
       }}>
       ${board
         ? mode === "agents"
-          ? html`<${NowList} store=${store} board=${board} live=${store.live} />`
+          ? html`<${NowList} store=${store} board=${board} live=${store.live} phone=${bp === "phone"} />`
           : mode === "board"
             ? html`<${BoardList} store=${store} board=${board} bp=${bp} />`
             : mode === "find"

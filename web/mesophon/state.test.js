@@ -12264,7 +12264,7 @@ test("T-1980 (7): kept/offline phone neither offers nor accepts prompt pictures,
   store.onReply(boardOf([card("u1", working("s1")), card("u3", working("s3")), card("new", null)],
     { team_board: HEX("7"), host_device: HEX("a"), host_name: "MacBook", peer_hosts: [studio] }));
   assert.equal(store.connection, base, "MacBook leads again");
-  assert.equal(store.canAddPictures, false, "current lead MacBook lacks pictures");
+  assert.equal(store.canAddPicturesOn(), false, "current lead MacBook lacks pictures");
 
   // Answer Studio's upload: Studio stays live and capable, so write_note leaves on Studio!
   for (const [id, pending] of uploadEntries()) {
@@ -12284,7 +12284,7 @@ test("T-1980 (7): kept/offline phone neither offers nor accepts prompt pictures,
   // never MacBook.
   base.features = ["start", "keys", "transcript", "preview", "notes", "pictures"];
   b.features = ["start", "keys", "transcript", "preview", "notes"];
-  assert.equal(store.canAddPictures, true, "lead MacBook has pictures");
+  assert.equal(store.canAddPicturesOn(), true, "lead MacBook has pictures");
   assert.equal(
     store.sendNote("ctl-a", { ticket: "u2", text: "Note", uploads: ["u1"], conn: b }),
     "Not saved: pictures need a newer mesimon on Studio. Update mesimon there, or press U on its board if you already updated, then save again.",

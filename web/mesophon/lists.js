@@ -14,17 +14,6 @@ import { RECENT_MS, omittedWords, needsYou } from "./board.js";
 
 const clock = (at) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 export const lastSeen = (board) => (board?.receivedAt ? clock(board.receivedAt) : "");
-const phoneMedia = () => globalThis.matchMedia?.("(max-width: 700px)");
-function usePhone() {
-  const [phone, setPhone] = useState(() => !!phoneMedia()?.matches);
-  useLayoutEffect(() => {
-    const m = phoneMedia(), sync = () => m && setPhone(m.matches);
-    sync();
-    m?.addEventListener("change", sync);
-    return () => m?.removeEventListener("change", sync);
-  }, []);
-  return phone;
-}
 const COUNT_WORDS = ["Nothing", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten", "Eleven", "Twelve"];
 export function needsSentence(count, board) {
   if (!count) {
@@ -220,23 +209,25 @@ function StateMark({ ticket, board }) {
 function InboxMark({ ticket, board }) {
   const agent = ticket.agent;
   const state = agent?.state;
-  const working = state === "starting" || state === "working" || state === "stopping";
-  const wakeOnly = ticket.crown_wake_notice && !ticket.hand && state !== "needs attention";
   if (board.stoppedNow(ticket))
     return html`<span class="inbox-mark mark-stopped"><svg class="icon" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 6v12M15 6v12" /></svg><span class="sr-only" dir="ltr">stopped: </span></span>`;
-  if (ticket.hand)
-    return html`<span class="inbox-mark mark-attn" aria-hidden="true"><${Icon} name="hand" size=${16} width=${1.8} /></span>`;
-  if (agent?.permission || agent?.trust || agent?.permission_omitted || agent?.permission_refusal)
-    return html`<span class="inbox-mark mark-attn" aria-hidden="true"><${Icon} name="shield" size=${16} width=${1.8} /></span>`;
-  if (state === "needs attention" || (ticket.crown_wake_notice && !working))
-    return html`<span class="inbox-mark mark-attn" aria-hidden="true"><${Icon} name=${wakeOnly ? "crown" : "hand"} size=${16} width=${1.8} /></span>`;
-  if (working)
-    return html`<span class="inbox-mark mark-work" aria-hidden="true"><${Icon} name="spinner" size=${15} width=${2.2} cls="spin" /></span>`;
-  if (!agent)
-    return html`<span class="inbox-mark" aria-hidden="true"><${Icon} name="file" size=${16} width=${1.8} /></span>`;
-  if (state === "sleeping")
-    return html`<span class="inbox-mark mark-asleep" aria-hidden="true"><${Icon} name="moon" size=${15} width=${1.8} /></span>`;
-  return html`<span class="inbox-mark mark-idle" aria-hidden="true"><${Icon} name="check" size=${16} width=${1.8} /></span>`;
+  const working = state === "starting" || state === "working" || state === "stopping";
+  const wake = ticket.crown_wake_notice;
+  const [tone, name, size = 16] = ticket.hand
+    ? [" mark-attn", "hand"]
+    : agent?.permission || agent?.trust || agent?.permission_omitted || agent?.permission_refusal
+      ? [" mark-attn", "shield"]
+      : state === "needs attention" || (wake && !working)
+        ? [" mark-attn", wake && state !== "needs attention" ? "crown" : "hand"]
+        : working
+          ? [" mark-work", "spinner", 15]
+          : !agent
+            ? ["", "file"]
+            : state === "sleeping"
+              ? [" mark-asleep", "moon", 15]
+              : [" mark-idle", "check"];
+  return html`<span class=${`inbox-mark${tone}`} aria-hidden="true"><${Icon} name=${name} size=${size}
+    width=${name === "spinner" ? 2.2 : 1.8} cls=${name === "spinner" ? "spin" : ""} /></span>`;
 }
 
 // Why an agent's process ended (T-1208), in the card's words.
@@ -503,54 +494,29 @@ function NoTickets({ store }) {
   </div>`;
 }
 
-export function NowList({ store, board, live }) {
-  const phone = usePhone();
+export function NowList({ store, board, live, phone }) {
   const { needs, stopped, working, idle, created } = board.sections();
   const empty = !needs.length && !stopped.length && !working.length && !idle.length && !created.length;
-  if (phone) {
-    const sentence = needsSentence(needs.length, board);
-    return html`
-      ${sentence && html`<h2 class="inbox-sentence">${sentence}</h2>`}
-      ${needs.length > 0 && html`<div class="needs inbox-brief">${needs.map((t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${true} />`)}</div>`}
-      <${Waiting} store=${store} />
-      ${working.length > 0 && html`<${Group} label="Working" count=${working.length}>
-        <div class="cards">${working.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
-      </${Group}>`}
-      ${stopped.length > 0 && html`<${Group} label="Stopped" count=${stopped.length}>
-        <div class="needs">${stopped.map((t) => html`<${StoppedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${true} />`)}</div>
-      </${Group}>`}
-      ${idle.length > 0 && html`<${Group} label="Idle" count=${idle.length}>
-        <div class="cards">${idle.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
-      </${Group}>`}
-      ${created.length > 0 && html`<${Group} label="Recently created" count=${created.length}>
-        <div class="cards">${created.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${true} />`)}</div>
-      </${Group}>`}
-      ${empty && !board.omitted && (!board.search && !board.tickets.length
-        ? html`<${NoTickets} store=${store} />`
-        : html`<p class="empty">${board.search ? "No tickets match your search." : "Nothing in the last hour. Open Board to see every ticket."}</p>`)}
-      ${board.omitted > 0 && html`<p class="empty" id="omitted">${omittedWords(board.omitted)}</p>`}
-    `;
-  }
+  const sentence = phone && needsSentence(needs.length, board);
+  const card = (t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} inbox=${phone} />`;
+  const need = (t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${phone} />`;
+  const stop = (t) => html`<${StoppedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} inbox=${phone} />`;
+  const group = (label, tickets, draw, cls = "cards", attn = undefined) => tickets.length > 0 &&
+    html`<${Group} label=${label} count=${tickets.length} attn=${attn}><div class=${cls}>${tickets.map(draw)}</div></${Group}>`;
+  const ended = group("Stopped", stopped, stop, "needs");
+  const busy = group("Working", working, card);
   return html`
+    ${sentence && html`<h2 class="inbox-sentence">${sentence}</h2>`}
+    ${phone && needs.length > 0 && html`<div class="needs inbox-brief">${needs.map(need)}</div>`}
     <${Waiting} store=${store} />
-    ${needs.length > 0 && html`<${Group} label="Needs you" count=${needs.length} attn=${true}>
-      <div class="needs">${needs.map((t) => html`<${NeedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} />`)}</div>
-    </${Group}>`}
-    ${stopped.length > 0 && html`<${Group} label="Stopped" count=${stopped.length}>
-      <div class="needs">${stopped.map((t) => html`<${StoppedCard} key=${t.id} store=${store} ticket=${t} board=${board} live=${live} />`)}</div>
-    </${Group}>`}
-    ${working.length > 0 && html`<${Group} label="Working" count=${working.length}>
-      <div class="cards">${working.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
-    </${Group}>`}
-    ${idle.length > 0 && html`<${Group} label="Idle" count=${idle.length}>
-      <div class="cards">${idle.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
-    </${Group}>`}
-    ${created.length > 0 && html`<${Group} label="Recently created" count=${created.length}>
-      <div class="cards">${created.map((t) => html`<${Card} key=${t.id} store=${store} ticket=${t} board=${board} column=${true} />`)}</div>
-    </${Group}>`}
-    ${empty && (!board.search && !board.tickets.length
+    ${!phone && group("Needs you", needs, need, "needs", true)}
+    ${phone ? [busy, ended] : [ended, busy]}
+    ${group("Idle", idle, card)}
+    ${group("Recently created", created, card)}
+    ${empty && !(phone && board.omitted) && (!board.search && !board.tickets.length
       ? html`<${NoTickets} store=${store} />`
       : html`<p class="empty">${board.search ? "No tickets match your search." : "Nothing in the last hour. Open Board to see every ticket."}</p>`)}
+    ${phone && board.omitted > 0 && html`<p class="empty" id="omitted">${omittedWords(board.omitted)}</p>`}
   `;
 }
 
@@ -771,8 +737,9 @@ export function ColumnTabs({ store, board }) {
     watch.observe(node);
     return () => watch.disconnect();
   }, [board.column, board.columns.join("\n")]);
+  const shown = board.visible();
   return html`<div class="column-tabs" role="group" aria-label="Column" ref=${strip} onScroll=${(e) => syncFade(e.currentTarget)}>${board.columns.map((column) => {
-    const count = board.visible().filter((t) => t.column === column).length;
+    const count = shown.filter((t) => t.column === column).length;
     return html`<button data-press=${"column:" + column} type="button" class="column-tab" data-column=${column} aria-pressed=${String(column === board.column)}
       title=${board.columnDescriptions[column] || undefined}
       onClick=${() => store.setColumn(column)}><span>${column}</span><span class="group-count">${count}</span></button>`;

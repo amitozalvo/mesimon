@@ -14,7 +14,7 @@ import { extract, toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
 import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
-import { answerLines, noteLimit, oneLine } from "./fields.js";
+import { ANSWER_MAX_BYTES, answerLines, byteCount, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
 import { Cluster, TIES, claimsOf, groupBoards, isMoment, joinRosters, ledgerOf, membersOf, mergeBoards, mergePeers, mergeShelves, ownSeats, pairingsOf, peerSeenAt, peersOf, reroutes, withClaims } from "./cluster.js";
 import { PromptMail } from "./letters.js";
@@ -64,6 +64,10 @@ const decided = (reply, body) => reply.result === "hand_decision" &&
   reply.hand === (body.hand ?? body.input?.id) && reply.operation === body.operation;
 const definitive = reply => reply.result !== "delivery" ||
   !["awaiting_delivery", "provisioning", "starting"].includes(reply.status);
+
+// Why an answer's note cannot go to the computer that owns the hand.
+const longNote = (note, conn) =>
+  byteCount(note) > noteLimit(conn) ? `Shorten the note to ${noteLimit(conn).toLocaleString("en-US")} bytes.` : "";
 
 function dialogResponse(response) {
   if (response.answer === "text") return { ...response, text: response.text.replace(/\r\n?/g, "\n").trim() };
@@ -701,9 +705,6 @@ export class Store {
     this.board.scroll[this.board.mode] = 0;
     this.sync();
   }
-  clearHiddenSearch() {
-    if (narrow() && this.board && this.board.mode !== "find" && this.board.search) this.setSearch("");
-  }
   setColumn(column) {
     if (!this.board) return;
     this.board.column = column;
@@ -1330,7 +1331,7 @@ export class Store {
   typeLine(text, done = () => {}) {
     const ticket = this.board?.current;
     if (!text || this.typing || !this.keysReach(ticket)) return false;
-    if (new TextEncoder().encode(text).length > KEYS_TEXT_MAX_BYTES) {
+    if (byteCount(text) > KEYS_TEXT_MAX_BYTES) {
       this.say(`Not sent: a line fits ${KEYS_TEXT_MAX_BYTES} bytes.`, undefined, undefined, { ticket: ticket.id, err: true });
       this.emit();
       return false;
@@ -1611,11 +1612,11 @@ export class Store {
       kind === "resend" ? "Send again" : kind === "cancel" ? "Cancel" :
       kind === "acknowledge" ? "Acknowledge" : answerLines(draft.words?.[kind] || "");
     if (choice && !draft.detail.options.includes(text) || kind === "done" && !draft.report || !text.trim()) return;
-    const bytes = s => new TextEncoder().encode(s).length;
     const line = choice || kind === "done" ? oneLine(draft.note) : "";
     const note = line.trim() ? line : undefined;
-    if (bytes(text) > 8192 || (note && bytes(note) > noteLimit(conn))) {
-      draft.error = bytes(text) > 8192 ? "Shorten the answer to 8,192 bytes." : `Shorten the note to ${noteLimit(conn).toLocaleString("en-US")} bytes.`;
+    const tooLong = byteCount(text) > ANSWER_MAX_BYTES ? "Shorten the answer to 8,192 bytes." : longNote(note, conn);
+    if (tooLong) {
+      draft.error = tooLong;
       this.emit();
       return;
     }
@@ -2235,6 +2236,42 @@ export class Store {
     }
     this.submitProposalApply();
   }
+  // One answer to the shown proposal. Taken, it closes the sheet and the
+  // hand wears the receipt; refused, the sheet says why and is read again.
+  sendProposalAnswer({ open, ticket, row }, conn, body, kind, refused, detail) {
+    const board = this.active.pin.board;
+    open.pending = kind;
+    open.error = "";
+    const sent = this.write(conn, body, (reply) => {
+      const shown = this.proposalOpen === open;
+      if (shown) open.pending = null;
+      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
+      if (decided(reply, body)) {
+        const draft = this.handDraft(ticket, row, true);
+        if (draft) draft.receipt = reply.summary;
+        if (kind !== "clarify") this.proposals.delete(`${board}:${row.id}`);
+        if (shown) this.proposalOpen = undefined;
+        if (this.currentTicket?.id === ticket.id && this.entry) {
+          this.entry.handAt = row.id;
+          this.visitHands();
+        }
+        this.refresh();
+        if (kind !== "clarify") this.loadNotes();
+      } else {
+        if (shown) {
+          if (kind === "apply") Object.assign(open, { armed: false, armedStamp: undefined });
+          open.error = reply.message || refused;
+        }
+        this.loadProposal(ticket, row.id, { force: true });
+      }
+      this.emit();
+    }, open, detail);
+    if (sent === undefined) {
+      open.pending = null;
+      open.error = "Not connected.";
+    }
+    this.emit();
+  }
   submitProposalApply() {
     const shown = this.proposalShown;
     const sheet = shown?.read?.sheet;
@@ -2253,8 +2290,9 @@ export class Store {
       return;
     }
     const note = oneLine(open.notes.apply).trim() || undefined;
-    if (note && new TextEncoder().encode(note).length > noteLimit(conn)) {
-      open.error = `Shorten the note to ${noteLimit(conn).toLocaleString("en-US")} bytes.`;
+    const tooLong = longNote(note, conn);
+    if (tooLong) {
+      open.error = tooLong;
       this.emit();
       return;
     }
@@ -2276,37 +2314,7 @@ export class Store {
       keep,
       ...(note && { note }),
     };
-    open.pending = "apply";
-    open.error = "";
-    const sent = this.write(conn, body, (reply) => {
-      if (this.proposalOpen === open) open.pending = null;
-      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
-      if (decided(reply, body)) {
-        const draft = this.handDraft(shown.ticket, shown.row, true);
-        if (draft) draft.receipt = reply.summary;
-        this.proposals.delete(`${board}:${shown.row.id}`);
-        if (this.proposalOpen === open) this.proposalOpen = undefined;
-        if (this.currentTicket?.id === shown.ticket.id && this.entry) {
-          this.entry.handAt = shown.row.id;
-          this.visitHands();
-        }
-        this.refresh();
-        this.loadNotes();
-      } else {
-        if (this.proposalOpen === open) {
-          open.armed = false;
-          open.armedStamp = undefined;
-          open.error = reply.message || "Could not apply the proposal.";
-        }
-        this.loadProposal(shown.ticket, shown.row.id, { force: true });
-      }
-      this.emit();
-    }, open);
-    if (sent === undefined) {
-      open.pending = null;
-      open.error = "Not connected.";
-    }
-    this.emit();
+    this.sendProposalAnswer(shown, conn, body, "apply", "Could not apply the proposal.");
   }
   submitProposalReject() {
     const shown = this.proposalShown;
@@ -2318,8 +2326,9 @@ export class Store {
     // A plain sheet's one note goes with either answer (T-1836).
     const which = this.proposalPlain(sheet) ? "apply" : "reject";
     const note = oneLine(open.notes[which]).trim() || undefined;
-    if (note && new TextEncoder().encode(note).length > noteLimit(conn)) {
-      open.error = `Shorten the note to ${noteLimit(conn).toLocaleString("en-US")} bytes.`;
+    const tooLong = longNote(note, conn);
+    if (tooLong) {
+      open.error = tooLong;
       this.emit();
       return;
     }
@@ -2332,33 +2341,7 @@ export class Store {
       digest: sheet.digest,
       ...(note && { note }),
     };
-    open.pending = "reject";
-    open.error = "";
-    const sent = this.write(conn, body, (reply) => {
-      if (this.proposalOpen === open) open.pending = null;
-      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
-      if (decided(reply, body)) {
-        const draft = this.handDraft(shown.ticket, shown.row, true);
-        if (draft) draft.receipt = reply.summary;
-        this.proposals.delete(`${board}:${shown.row.id}`);
-        if (this.proposalOpen === open) this.proposalOpen = undefined;
-        if (this.currentTicket?.id === shown.ticket.id && this.entry) {
-          this.entry.handAt = shown.row.id;
-          this.visitHands();
-        }
-        this.refresh();
-        this.loadNotes();
-      } else {
-        if (this.proposalOpen === open) open.error = reply.message || "Could not reject the proposal.";
-        this.loadProposal(shown.ticket, shown.row.id, { force: true });
-      }
-      this.emit();
-    }, open, sheet.review_stamp);
-    if (sent === undefined) {
-      open.pending = null;
-      open.error = "Not connected.";
-    }
-    this.emit();
+    this.sendProposalAnswer(shown, conn, body, "reject", "Could not reject the proposal.", sheet.review_stamp);
   }
   sendProposalClarify() {
     const shown = this.proposalShown;
@@ -2370,7 +2353,7 @@ export class Store {
     const open = shown.open;
     const text = answerLines(open.clarifyText || "");
     if (!text.trim()) return;
-    if (new TextEncoder().encode(text).length > 8192) {
+    if (byteCount(text) > ANSWER_MAX_BYTES) {
       open.error = "Shorten the question to 8,192 bytes.";
       this.emit();
       return;
@@ -2384,31 +2367,7 @@ export class Store {
     }
     const input = { id: shown.row.id, revision, kind: "clarify", text };
     const body = { op: "answer_hand", ticket: shown.ticket.id, input };
-    open.pending = "clarify";
-    open.error = "";
-    const sent = this.write(conn, body, (reply) => {
-      if (this.proposalOpen === open) open.pending = null;
-      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(shown.ticket)) return;
-      if (decided(reply, body)) {
-        const draft = this.handDraft(shown.ticket, shown.row, true);
-        if (draft) draft.receipt = reply.summary;
-        if (this.proposalOpen === open) this.proposalOpen = undefined;
-        if (this.currentTicket?.id === shown.ticket.id && this.entry) {
-          this.entry.handAt = shown.row.id;
-          this.visitHands();
-        }
-        this.refresh();
-      } else {
-        if (this.proposalOpen === open) open.error = reply.message || "Could not send the question.";
-        this.loadProposal(shown.ticket, shown.row.id, { force: true });
-      }
-      this.emit();
-    }, open, [sheet.digest, sheet.review_stamp]);
-    if (sent === undefined) {
-      open.pending = null;
-      open.error = "Not connected.";
-    }
-    this.emit();
+    this.sendProposalAnswer(shown, conn, body, "clarify", "Could not send the question.", [sheet.digest, sheet.review_stamp]);
   }
   proposalActionState(ticket, hand, create = false) {
     if (!this.active || !ticket?.hand_board || !hand?.id) return undefined;
@@ -2447,60 +2406,39 @@ export class Store {
     this.emit();
   }
   undoProposal(ticket, hand) {
-    const conn = this.proposalDecisionConnection(ticket);
-    const board = this.active?.pin.board;
-    if (!conn || !board || !this.boardAllows("proposal_decisions_v1") || !hand?.can_undo_proposal || hand.undo_busy) return;
-    const st = this.proposalActionState(ticket, hand, true);
-    if (!st || st.pending) return;
-    const body = { op: "undo_proposal", ticket: ticket.id, hand: hand.id };
-    st.pending = true;
-    st.error = "";
-    const sent = this.write(conn, body, (reply) => {
-      st.pending = false;
-      if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
-      if (decided(reply, body)) {
-        st.confirmingUndo = false;
-        st.error = "";
-        const draft = this.handDraft(ticket, hand, true);
-        if (draft) draft.receipt = reply.summary;
-        this.refresh();
-        this.loadNotes();
-      } else {
-        st.error = reply.message || "Could not undo settings.";
-        this.refresh();
-      }
-      this.emit();
-    }, st, hand.revision);
-    if (sent === undefined) {
-      st.pending = false;
-      st.error = "Not connected.";
-    }
-    this.emit();
+    if (hand?.can_undo_proposal && !hand.undo_busy)
+      this.sendProposalAction(ticket, hand, { op: "undo_proposal", ticket: ticket.id, hand: hand.id },
+        "Could not undo settings.", hand.revision);
   }
   dismissProposal(ticket, hand) {
+    if (hand?.can_dismiss_proposal)
+      this.sendProposalAction(ticket, hand, { op: "dismiss_proposal", ticket: ticket.id, hand: hand.id, revision: hand.revision ?? 0 },
+        "Could not dismiss.");
+  }
+  // Undo or Dismiss on an applied proposal's own row.
+  sendProposalAction(ticket, hand, body, refused, detail) {
     const conn = this.proposalDecisionConnection(ticket);
     const board = this.active?.pin.board;
-    if (!conn || !board || !this.boardAllows("proposal_decisions_v1") || !hand?.can_dismiss_proposal) return;
+    if (!conn || !board || !this.boardAllows("proposal_decisions_v1")) return;
     const st = this.proposalActionState(ticket, hand, true);
     if (!st || st.pending) return;
-    const body = { op: "dismiss_proposal", ticket: ticket.id, hand: hand.id, revision: hand.revision ?? 0 };
+    const undo = body.op === "undo_proposal";
     st.pending = true;
     st.error = "";
     const sent = this.write(conn, body, (reply) => {
       st.pending = false;
       if (this.active?.pin.board !== board || conn !== this.proposalDecisionConnection(ticket)) return;
-      if (reply.result === "hand_state" && reply.summary?.id === hand.id) {
+      const taken = undo ? decided(reply, body) : reply.result === "hand_state" && reply.summary?.id === hand.id;
+      if (taken) {
         st.confirmingUndo = false;
-        st.error = "";
         const draft = this.handDraft(ticket, hand, true);
         if (draft) draft.receipt = reply.summary;
-        this.refresh();
-      } else {
-        st.error = reply.message || "Could not dismiss.";
-        this.refresh();
       }
+      st.error = taken ? "" : reply.message || refused;
+      this.refresh();
+      if (taken && undo) this.loadNotes();
       this.emit();
-    }, st);
+    }, st, detail);
     if (sent === undefined) {
       st.pending = false;
       st.error = "Not connected.";
@@ -2818,7 +2756,7 @@ export class Store {
       this.emit();
       return;
     }
-    if (new TextEncoder().encode(draft.description).length > DESCRIPTION_MAX_BYTES) {
+    if (byteCount(draft.description) > DESCRIPTION_MAX_BYTES) {
       draft.error = "Details must fit in 32 KiB.";
       this.emit();
       return;
@@ -2852,7 +2790,7 @@ export class Store {
     const ids = await this.sendPictures(draft, pictures, undefined, current, conn);
     if (!ids || !current()) return;
     const description = linked(ticket.description, ids);
-    if (new TextEncoder().encode(description).length > DESCRIPTION_MAX_BYTES) {
+    if (byteCount(description) > DESCRIPTION_MAX_BYTES) {
       draft.error = "Details must fit in 32 KiB.";
       this.emit();
       return;
@@ -3554,9 +3492,6 @@ export class Store {
     return this.notesHere && this.boardAllows("notes") && this.live && !!conn?.online &&
       (this.collects || !!conn.features?.includes("notes")) && !!conn.features?.includes("pictures");
   }
-  get canAddPictures() {
-    return this.canAddPicturesOn(this.connection);
-  }
   // True when the phone itself has no relay reach (kept offline copy, browser
   // offline, or relay unreachable): picks are neither offered nor accepted.
   get phoneOffline() {
@@ -3570,26 +3505,27 @@ export class Store {
     const conn = this.promptConnection(ticket);
     return this.hostLive(ticket) && !this.board?.cached && !!conn?.online;
   }
+  // Whether the computer the words go to takes `feature`; `away` is the
+  // answer while it is not live and cannot say.
+  targetTakes(feature, away) {
+    const ticket = this.board?.current;
+    const conn = this.promptConnection(ticket);
+    return this.hostLive(ticket) && conn?.online ? !!conn.features?.includes(feature) : away;
+  }
+  // The computer's own name: `pinnedConn`'s, else the one the words on
+  // `ticket` go to. "" where nobody named it.
   computerName(ticket = this.board?.current, pinnedConn = undefined) {
-    if (pinnedConn) {
-      const key = !pinnedConn.nowhere && this.keyOf(pinnedConn);
-      const named = (key && this.cluster?.host(key)?.name) ||
-        (key && this.peerLists.get(this.active?.pin?.board)?.find((p) => p.pin?.board === key)?.name) ||
-        ((!key || key === this.active?.pin?.board) ? this.active?.hostName : "");
-      return typeof named === "string" && named.trim() && !["Computer", "Another computer"].includes(named.trim())
-        ? named.trim()
-        : "";
-    }
-    const route = ticket && this.routeOf(ticket.id, ticket);
-    const conn = ticket ? this.promptConnection(ticket) : this.connection;
+    const route = !pinnedConn && ticket && this.routeOf(ticket.id, ticket);
+    const conn = pinnedConn || (ticket ? this.promptConnection(ticket) : this.connection);
     const key = conn && !conn.nowhere && this.keyOf(conn);
+    const board = this.active?.pin?.board;
     const named = route
       ? route.name || (route.key && this.cluster?.host(route.key)?.name)
       : (key && this.cluster?.host(key)?.name) ||
-        ((!key || key === this.active?.pin?.board) ? this.active?.hostName : "");
-    return typeof named === "string" && named.trim() && !["Computer", "Another computer"].includes(named.trim())
-      ? named.trim()
-      : "";
+        (pinnedConn && key && this.peerLists.get(board)?.find((p) => p.pin?.board === key)?.name) ||
+        ((!key || key === board) ? this.active?.hostName : "");
+    const name = typeof named === "string" ? named.trim() : "";
+    return ["Computer", "Another computer"].includes(name) ? "" : name;
   }
   attachmentWaitStatus(ticket = this.board?.current, items = draftPictures(this.entry)) {
     if (!items?.length || this.targetLive(ticket)) return "";
@@ -3602,13 +3538,11 @@ export class Store {
   attachmentRefusal(what, { ticket = this.board?.current, conn: pinnedConn, feature, onSend = false, mails = false, verb = "Not sent", action = "send" } = {}) {
     const Action = action[0].toUpperCase() + action.slice(1);
     const queue = action === "save" ? "save" : "queue";
+    const next = (when) => `${action} again ${when}${mails ? `, or remove them to ${queue} the words now` : ""}.`;
     if (this.kept || !this.online) {
       if (!onSend) return `${what} need a connection (you’re offline). Try again when you’re back online.`;
       const target = this.computerName(ticket, pinnedConn) || "your terminal";
-      const next = mails
-        ? `${action} again when you’re back online, or remove them to ${queue} the words now.`
-        : `${action} again when you’re back online.`;
-      return `${verb}: you’re offline. ${what} go up only while ${target} is live; ${next}`;
+      return `${verb}: you’re offline. ${what} go up only while ${target} is live; ${next("when you’re back online")}`;
     }
     if (!pinnedConn) {
       const away = ticket ? this.holderAway(ticket) : undefined;
@@ -3617,14 +3551,10 @@ export class Store {
           ? `${verb}: ${hostState(away)}. ${what} go up only while it is live; ${action} again once this page can reach it.`
           : `${hostState(away)}. ${what} go up only while it is live; try again once this page can reach it.`;
       const asleep = ticket ? this.ownerAsleep(ticket) : undefined;
-      if (asleep) {
-        if (!onSend)
-          return `${hostState(asleep)}. ${what} go up only while it is live; try again when ${asleep.name} is back.`;
-        const next = mails
-          ? `${action} again when ${asleep.name} is back, or remove them to ${queue} the words now.`
-          : `${action} again when ${asleep.name} is back.`;
-        return `${verb}: ${hostState(asleep)}. ${what} go up only while it is live; ${next}`;
-      }
+      if (asleep)
+        return onSend
+          ? `${verb}: ${hostState(asleep)}. ${what} go up only while it is live; ${next(`when ${asleep.name} is back`)}`
+          : `${hostState(asleep)}. ${what} go up only while it is live; try again when ${asleep.name} is back.`;
     }
     const conn = pinnedConn || (ticket ? this.promptConnection(ticket) : this.connection);
     if (!this.live || !conn?.online) {
@@ -3635,17 +3565,12 @@ export class Store {
         : connecting
           ? `still connecting to ${target}`
           : `${target} is out of reach`;
-      const when = this.link === "relay"
-        ? `when ${target} is back`
-        : connecting
-          ? "once it connects"
-          : `when ${target} is back`;
+      const when = connecting ? "once it connects" : `when ${target} is back`;
       if (!onSend)
         return this.link === "relay"
           ? `${what} need a connection (the relay is out of reach). Try again when you’re back online.`
           : `${what} need ${target} live (${why}). Try again ${when}.`;
-      const next = mails ? `${action} again ${when}, or remove them to ${queue} the words now.` : `${action} again ${when}.`;
-      return `${verb}: ${why}. ${what} go up only while ${target} is live; ${next}`;
+      return `${verb}: ${why}. ${what} go up only while ${target} is live; ${next(when)}`;
     }
     const needed = feature
       ? [feature]
@@ -3668,25 +3593,20 @@ export class Store {
   // Whether a picture can go with the words to an agent (T-853): over the
   // live channel, to the computer that keeps it with the ticket.
   get canAskPictures() {
-    const ticket = this.board?.current;
-    const conn = this.promptConnection(ticket);
-    return this.hostLive(ticket) && !!conn?.online && !!conn.features?.includes("ask_pictures");
+    return this.targetTakes("ask_pictures", false);
+  }
+  get canAskFiles() {
+    return this.targetTakes("ask_files", false);
   }
   // Whether a picture can be picked into the words (T-1382, T-1980): offered
   // while the phone is online with the relay whenever the target is not live
   // (capability unknown across camera or reconnect drops) or its live features
   // include `ask_pictures`. Never offered on the offline kept page.
   get offersAskPictures() {
-    if (this.phoneOffline) return false;
-    const ticket = this.board?.current;
-    const conn = this.promptConnection(ticket);
-    return !this.hostLive(ticket) || !conn?.online || !!conn.features?.includes("ask_pictures");
+    return !this.phoneOffline && this.targetTakes("ask_pictures", true);
   }
   get offersAskFiles() {
-    if (this.phoneOffline) return false;
-    const ticket = this.board?.current;
-    const conn = this.promptConnection(ticket);
-    return !this.hostLive(ticket) || !conn?.online || !!conn.features?.includes("ask_files");
+    return !this.phoneOffline && this.targetTakes("ask_files", true);
   }
   // The same for a note's pictures: wherever its words can be saved while
   // away online, or when the live host takes pictures.
@@ -3706,11 +3626,6 @@ export class Store {
     // A picture this browser cannot read is said where the words' news is.
     if (entry.error) this.refuseError(entry);
     return placed;
-  }
-  get canAskFiles() {
-    const ticket = this.board?.current;
-    const conn = this.promptConnection(ticket);
-    return this.hostLive(ticket) && !!conn?.online && !!conn.features?.includes("ask_files");
   }
   async addPromptFiles(files, at) {
     const entry = this.entry;
@@ -3893,14 +3808,6 @@ export class Store {
   closeNote() {
     if (!this.reading) return;
     this.showPane(this.reading.ticket, 0);
-  }
-  // Prev and Next walk the ticket's notes in order, the description first,
-  // and come round again, as the desk's Tab does in its note editor.
-  walkNote(step) {
-    const rows = this.noteBook().entry(this.reading?.ticket)?.rows || [];
-    const at = rows.findIndex((r) => r.id === this.reading?.note);
-    if (at < 0 || rows.length < 2) return;
-    this.openNote(this.reading.ticket, rows[(at + step + rows.length) % rows.length].id);
   }
   // The edit sheet, on the words the note has, or on an edit of this
   // browser's that did not land. One still on its way is taken back first.
@@ -4096,7 +4003,7 @@ export class Store {
     const ids = await this.sendPictures(draft, pictures, draft.ticket, current, conn);
     if (!ids || !current()) return;
     const text = linked(words, ids);
-    if (new TextEncoder().encode(text).length > NOTE_MAX_BYTES) {
+    if (byteCount(text) > NOTE_MAX_BYTES) {
       draft.error = "Notes must fit in 32 KiB.";
       return this.emit();
     }
@@ -4122,7 +4029,7 @@ export class Store {
       this.emit();
     };
     if (!deleting && !text.trim()) return fail(draft.note ? "Empty. Delete the note instead." : "Nothing to save.");
-    if (new TextEncoder().encode(text).length > NOTE_MAX_BYTES) return fail("Notes must fit in 32 KiB.");
+    if (byteCount(text) > NOTE_MAX_BYTES) return fail("Notes must fit in 32 KiB.");
     if (!this.canWriteNotes) return fail("Saving needs your terminal.");
     const held = new Map(draft.pictures.map((p) => [p.n, p]));
     const pictures = deleting ? [] : unlinked(text).filter((n) => held.has(n)).map((n) => held.get(n));
@@ -5918,7 +5825,7 @@ export class Store {
   // draft's own words, so a refusal gives them back pictures and all.
   // `conn`, when given, is the computer the pictures already went to.
   sendPrompt(entry, text, uploads, starts, conn, began) {
-    if (new TextEncoder().encode(text).length > PROMPT_MAX_BYTES) {
+    if (byteCount(text) > PROMPT_MAX_BYTES) {
       this.refuse(entry, "Prompt must fit in 32 KiB.");
       return;
     }
@@ -5991,7 +5898,7 @@ export class Store {
       return;
     }
     // Too long to wait is said before the sheet explains waiting.
-    const bytes = new TextEncoder().encode(entry.draft).length;
+    const bytes = byteCount(entry.draft);
     if (bytes > MAIL_PROMPT_MAX_BYTES) {
       this.refuse(entry, tooLongToWait(bytes - MAIL_PROMPT_MAX_BYTES));
       return;
@@ -6026,7 +5933,7 @@ export class Store {
       this.refuse(entry, this.attachmentRefusal(attachmentKind(entry.pictures), { ticket, onSend: true, mails: this.mailsPrompt(ticket) }));
       return;
     }
-    const bytes = new TextEncoder().encode(text).length;
+    const bytes = byteCount(text);
     if (bytes > MAIL_PROMPT_MAX_BYTES) {
       this.refuse(entry, tooLongToWait(bytes - MAIL_PROMPT_MAX_BYTES));
       return;

@@ -91,12 +91,7 @@ await page.evaluate(() => {
   fixture.update();
 });
 const hand = page.locator('#chat [data-hand="delimiter"]');
-for (let tries = 0; tries < 5; tries++) {
-  await page.waitForTimeout(800);
-  await hand.getByRole("button", { name: "Answer", exact: true }).click({ timeout: 3000 }).catch(() => {});
-  if (await hand.locator(".decision-radios").waitFor({ timeout: 3000 }).then(() => true, () => false)) break;
-}
-await hand.locator(".decision-radios").waitFor({ timeout: 1000 });
+await hand.locator(".decision-radios").waitFor();
 await page.waitForTimeout(600);
 await page.screenshot({ path: path.join(out, "remote-conversation.png") });
 console.log("wrote", out, "errors", JSON.stringify(errors));

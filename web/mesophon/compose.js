@@ -8,6 +8,7 @@ import { DESCRIPTION_MAX_BYTES, PROMPT_MAX_BYTES } from "./store.js";
 import { worktreeWords } from "./lists.js";
 import { enterSends } from "./viewport.js";
 import { shellLine } from "./queue.js";
+import { byteCount } from "./fields.js";
 
 // The mark over words that begin with `!` (T-1284): the agent's box runs
 // them as a shell command, so the page says so before the send, as the
@@ -109,7 +110,7 @@ export function NewTicket({ store }) {
     caret.current = e.currentTarget.selectionStart;
   };
   const addPictures = (files, at) => store.addTicketPictures(files, at);
-  const oversize = new TextEncoder().encode(draft.description).length > DESCRIPTION_MAX_BYTES;
+  const oversize = byteCount(draft.description) > DESCRIPTION_MAX_BYTES;
   return html`<dialog id="new-ticket-sheet" class="compose" ref=${ref} aria-labelledby="new-ticket-heading" data-acts-on=${JSON.stringify(["new-ticket", draft.replaces])}
       onCancel=${(e) => {
         e.preventDefault();

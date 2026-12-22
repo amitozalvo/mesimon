@@ -1152,9 +1152,6 @@ select {
 .mark-idle {
   background: var(--ink4);
 }
-.mark-none {
-  box-shadow: inset 0 0 0 1.5px var(--ink4);
-}
 .mark-icon {
   flex-shrink: 0;
   color: var(--ink2);
@@ -3719,7 +3716,6 @@ select {
   color: var(--ink3);
   font-size: 0.875rem;
 }
-.note-meta,
 .note-bytes {
   color: var(--ink3);
   font-family: var(--mono);
@@ -7805,7 +7801,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   :root[data-keyboard="up"] .composer-area { padding: 2px 8px; }
   :root[data-keyboard="up"] .composer { gap: 4px; padding: 4px 6px; border-radius: 22px; }
   :root[data-keyboard="up"] .composer-bar { flex-wrap: nowrap; gap: 4px; }
-  :root[data-keyboard="up"] .composer-spacer { display: none; }
   :root[data-keyboard="up"] .chip-pick select { padding: 0 20px 0 8px !important; background-position: calc(100% - 12px) center, calc(100% - 7px) center; }
   @container (max-width: 345px) {
     :root:not([data-keyboard="up"]) .composer-bar:has(.mode-pick):has(.tier-pick) .tier-pick { order: 9; flex: 1 1 100%; }
@@ -8079,8 +8074,6 @@ button.sent-bubble, button.needs-row, button.set-row, a.set-row, label.set-row, 
   .chat-hand .hand-note { margin-top: 15px; }
   .chat-hand .hand-note .line-field, .chat-hand .hand-write textarea { display: block; width: 100%; min-height: 44px; margin-top: 8px; padding: 10px 14px; border: 0; border-radius: var(--r-ctrl); background: var(--s2); color: var(--ink); font: 1.0625rem/1.5rem var(--sans); }
   .chat-hand .hand-write textarea { height: 68px; }
-  :root[data-keyboard="up"] .output { min-height: 0; }
-  :root[data-keyboard="up"] .output-body { min-height: 60px; }
   :root[data-keyboard="up"] .detail-head .ticket-line:not(:has(.chips-edit)) { display: none; }
   :root[data-keyboard="up"] .ticket-tabs { padding-bottom: 0; }
   :root[data-keyboard="up"] .chat-hand-up .chat-hand-body { line-height: 1.25rem; }

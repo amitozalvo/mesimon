@@ -4,11 +4,12 @@
 import { html, useLayoutEffect, useRef } from "./html.js";
 import { Icon, Tick } from "./icons.js";
 import { AutoBox, Markdown } from "./markdown.js";
+import { byteCount } from "./fields.js";
+import { NOTE_MAX_BYTES, ago, firstRegularRow, isCrownRow, pageOf } from "./notes.js";
 
 // A person's note reads a newline as a break, an agent's as a space, as the
 // desk's `Newline::of_note` reads them (T-626).
 const byPerson = (row) => !!row && row.by !== "agent";
-import { NOTE_MAX_BYTES, ago, firstRegularRow, isCrownRow, pageOf } from "./notes.js";
 
 // Capture the revision and literal row at render time for both controls.
 // Reusing a line number after a save makes it a different press.
@@ -352,7 +353,7 @@ export function NoteSheet({ store }) {
     if (!draft && dialog.open) dialog.close();
   });
   if (!draft) return html`<dialog id="note-sheet" class="compose" ref=${ref}></dialog>`;
-  const bytes = new TextEncoder().encode(draft.text).length;
+  const bytes = byteCount(draft.text);
   const hasRegular = !!firstRegularRow(store.noteBook().entry(draft.ticket)?.rows);
   const heading = draft.description ? "Description" : draft.note ? "Edit note" : hasRegular ? "New note" : "Description";
   const away = !store.live;

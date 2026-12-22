@@ -33,7 +33,6 @@ document.documentElement.dataset.density = store.density;
 store.kept = document.documentElement.dataset.page === "kept";
 
 followViewport();
-matchMedia("(max-width: 700px)").addEventListener("change", (e) => { if (e.matches) store.clearHiddenSearch(); });
 // Let CSS :active feedback paint under a touch on iOS Safari (T-1925).
 document.addEventListener("touchstart", () => {}, { passive: true });
 // A control acts only on a press that began on it (T-1900), once it has sat

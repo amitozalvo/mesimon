@@ -1023,6 +1023,41 @@ async function touchSwipe(page, locator, dx) {
   return page.evaluate(() => window.cancelled);
 }
 
+// A page on the fixture's crypto, and every error it throws.
+async function fixturePage(context) {
+  await context.route("**/pkg/mesimon_web.js", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
+  );
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(String(error)));
+  return { page, errors };
+}
+
+// Type the code into the pairing page on screen, and connect.
+async function pairPage(page) {
+  await until(page, () => !document.querySelector("#pair").disabled);
+  await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+}
+
+// The hand walks' ticket, opened from the Board.
+async function openReviewTicket(page) {
+  await page.locator('button[data-mode="board"]:visible').first().click();
+  const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+  if (await column.count()) await column.click();
+  await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+}
+
+// The host's terminal goes away and stays away.
+async function hostAway(page) {
+  await page.evaluate(() => {
+    fixture.refuse = true;
+    fixture.channel().close();
+  });
+  await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+}
+
 // Tickets from this browser (T-497): the sheet and Sent over a host that
 // keeps mail, live and away; the clock while this browser is offline; a
 // reload with tickets on their way; unsend and edit; a forged receipt; a
@@ -1030,12 +1065,7 @@ async function touchSwipe(page, locator, dx) {
 async function ticketFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const sheet = page.locator("#new-ticket-sheet");
   const mode = (name) => pressMode(page, name);
   const openSheet = () => page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
@@ -1059,9 +1089,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
 
     // Live, with a host that keeps mail: sealed, handed to the relay, and
@@ -1207,11 +1235,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
 
     // The terminal away: a ticket still goes, sealed, and waits at the relay
     // with one tick, where it can be taken back or edited.
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     // The retry loop holds one line and a spinner through a refused retry,
     // never a "Disconnected" between attempts (T-639).
     const strip = await page.evaluate(
@@ -1444,11 +1468,7 @@ async function ticketFlow(browser, engineName, size, viewport) {
       fixture.createDisposition = "created";
     });
     // Away, the older host keeps nothing for later: the sheet says so.
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     await page.locator("#quick-more").click();
     await sheet.waitFor({ state: "visible" });
     assert.match(await sheet.locator(".compose-dest").textContent(), /kept no tickets for later/);
@@ -1531,9 +1551,7 @@ async function legacySummaryFlow(browser, engineName, size, viewport) {
     const page = await context.newPage();
     try {
       await page.goto(origin);
-      await until(page, () => !document.querySelector("#pair").disabled);
-      await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-      await page.getByRole("button", { name: "Connect", exact: true }).click();
+      await pairPage(page);
       await page.locator('.ticket[data-id="ticket-0"]').click();
       await page.locator("#tab-notes").click();
       await page.getByRole("checkbox", { name: "T-12", exact: true }).click();
@@ -1591,9 +1609,7 @@ async function subtasksFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await page.locator("#tab-notes").click();
     const card = page.locator("#summary-card");
@@ -1683,12 +1699,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     window.fixture.stampNotes();
     addEventListener("beforeunload", () => localStorage.setItem("fixture-notes", JSON.stringify(window.fixture.notes)));
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const toast = (text) => until(page, (text) => document.querySelector("#toast").textContent.includes(text), text);
   const sheet = page.locator("#note-sheet");
   // The notes are panes beside the transcript (T-701): `pane` is the one
@@ -1730,9 +1741,7 @@ async function notesFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await open("ticket-0");
 
@@ -2041,11 +2050,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     // The terminal away (T-705): the sheet still offers a picture, and a
     // pictured ticket waits in the page, never sealed, then goes out live
     // when the terminal is back.
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     await page.locator(size === "desktop" ? "#new-ticket" : "#new-ticket-fab").click();
     await composer.waitFor({ state: "visible" });
     await page.locator("#new-title").fill("Pictured while away");
@@ -2103,11 +2108,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     // edit waits at the relay with one tick until it is back.
     await open("ticket-0");
     await at(0);
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     await goTo("Plan: retry the train");
     await until(page, () => /as of/.test(document.querySelector('.pane-note[aria-hidden="false"] .note-pane-meta').textContent));
     await page.waitForTimeout(510);
@@ -2139,11 +2140,7 @@ async function notesFlow(browser, engineName, size, viewport) {
     // reconnected live on WSL with notes but without pictures (T-1980 sibling):
     // names WSL and U instead of "Pictures need your terminal online.", and
     // saves once pictures returns.
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     await goTo("Plan: retry the train");
     await page.waitForTimeout(510);
     await page.locator("#edit-note").click();
@@ -2235,12 +2232,7 @@ async function startFlow(browser, engineName, size, viewport) {
     window.fixture.tickets[5].agent = null;
     window.fixture.tickets[9].agent.state = "sleeping";
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const mode = (name) => pressMode(page, name);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
@@ -2282,9 +2274,7 @@ async function startFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     // The page hidden for more than a few minutes comes back to the board
     // itself, with no line over the Inbox saying what changed (T-1656).
@@ -2530,11 +2520,7 @@ async function startFlow(browser, engineName, size, viewport) {
     await page.waitForTimeout(510);
     await open("ticket-7");
     await pageStart.waitFor();
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     assert.equal(await pageStart.count(), 0, "the seat's button is not drawn while the terminal is away");
     assert.equal(await page.locator("#agent-state").textContent(), "No agent on this ticket.");
     assert(await prompt.isDisabled(), "the field is off while the terminal is away");
@@ -2633,12 +2619,7 @@ async function tierFlow(browser, engineName, size, viewport) {
     const snapshot = f.snapshot.bind(f);
     f.snapshot = () => ({ ...snapshot(), ...(f.features.includes("tiers") ? { tiers: f.tiers } : {}) });
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const mode = (name) => pressMode(page, name);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
@@ -2655,9 +2636,7 @@ async function tierFlow(browser, engineName, size, viewport) {
   const tierInputs = page.locator('#start-sheet input[name="start-tier"]');
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
 
     // An empty seat is offered every tier, its own picked; a pick rides.
@@ -3150,9 +3129,7 @@ async function tagInkFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.mouse.move(0, 0);
     await check("#tickets", "Inbox at rest", 3);
@@ -3530,12 +3507,7 @@ async function editFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => window.fixture.features.push("rename", "move", "tag"));
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const mode = (name) => pressMode(page, name);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
@@ -3556,9 +3528,7 @@ async function editFlow(browser, engineName, size, viewport) {
   const sheet = page.locator("#card-sheet");
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await mode("board");
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
@@ -3772,11 +3742,7 @@ async function editFlow(browser, engineName, size, viewport) {
     if (size === "phone") await page.locator('.column-tab[data-column="DONE"]').click();
     await page.locator('.ticket[data-id="ticket-3"]').click();
     await page.locator(size === "phone" ? "#card-line" : "#rename").waitFor();
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     if (size === "phone") await page.locator("#tab-details").click();
     assert.equal(await page.locator("#rename, #details-rename, #card-line").count(), 0);
     assert.equal(await page.locator("#selection").textContent(), "Renamed from the phone");
@@ -3812,12 +3778,7 @@ async function workspaceFlow(browser, engineName, size, viewport) {
     window.fixture.tickets[3].workspace = { kind: "shared", open: true };
     window.fixture.tickets[5].workspace = { kind: "worktree", branch: "msmn/T-5-agent-task-5", state: "ahead", ahead: 2 };
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
     if (size === "desktop") await dismissBoardBackdrop(page);
@@ -3829,9 +3790,7 @@ async function workspaceFlow(browser, engineName, size, viewport) {
   const mark = (id) => page.locator(`.ticket.card[data-id="${id}"] .wt-mark`);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.locator('button[data-mode="board"]').locator("visible=true").click();
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
@@ -3948,12 +3907,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => window.fixture.features.push("rename", "move", "tag", "archive", "park"));
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
     if (size === "desktop") await dismissBoardBackdrop(page);
@@ -3990,9 +3944,7 @@ async function archiveFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.locator('button[data-mode="board"]').locator("visible=true").click();
     if (size === "phone") await page.locator('.column-tab[data-column="TODO"]').click();
@@ -4137,19 +4089,12 @@ async function restartFlow(browser, engineName, size, viewport) {
   await context.addInitScript(() => {
     window.fixture.hostUpdate = { build: "0.1.0-beta.31", rebuilt: true, release: "v0.1.0-beta.32", restartable: true };
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const shot = (name) => page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
   const restarts = () => page.evaluate(() => fixture.restarts || []);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     if (size === "desktop") await dismissBoardBackdrop(page);
     await page.locator("#settings-mode:visible, #settings:visible").first().click();
@@ -4205,12 +4150,7 @@ async function crownFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => window.fixture.features.push("move", "tag", "crown"));
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
     if (size === "desktop") await dismissBoardBackdrop(page);
@@ -4233,9 +4173,7 @@ async function crownFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     // One running crown with no independent attention. An older host omits
     // the notice. The same card moves between Inbox groups on live updates.
@@ -4853,9 +4791,7 @@ async function sentBubblesFlow(browser, engineName, size, viewport) {
   const shot = name => page.screenshot({ path: path.join(output, `${engineName}-${size}-bubble-${name}.png`) });
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await open();
     // The reply row: the live line on a wide page says its words too (T-1996).
     await chat.locator(".chat-reply").getByText("The plan is ready for review.").waitFor();
@@ -4985,20 +4921,13 @@ async function chatFlow(browser, engineName, size, viewport) {
       text: i % 4 === 0 ? `Prompt ${i}${i === 36 ? " see https://example.com/ask" : ""}` : i % 4 === 3 ? `Bash cargo test ${i}` : words(i),
     }));
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const chat = page.locator("#chat");
   const rowCount = () => page.evaluate(() => document.querySelectorAll("#chat .chat-row:not(.chat-doing)").length);
   const asks = () => page.evaluate(() => fixture.transcriptAsks);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.evaluate(() => {
       fixture.tickets[0].agent.doing = "Run the whole suite";
@@ -5528,11 +5457,7 @@ async function chatEdgeFlow(browser, engine, size, viewport) {
     }
     await scroll(0);
     assert(await jump.isHidden(), "online reader at the end");
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     await scroll(300);
     await shot("offline-up");
     assert(await jump.isVisible(), "offline reader above the end");
@@ -5614,12 +5539,7 @@ async function scrollFlow(browser, engineName, size, viewport) {
       ...[270, 280, 290, 300].map((at, n) => ({ at, ms: t0 + (27 + n) * 60000, kind: "notice", text: `Notice ${at}. ${long(at)}` })),
     ];
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const chat = page.locator("#chat");
   const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
   // Marks the first row in view, the one the reader is reading, and says
@@ -5639,9 +5559,7 @@ async function scrollFlow(browser, engineName, size, viewport) {
   const near = (a, b, what) => assert(a !== null && Math.abs(a - b) <= 1, `${what}: ${b} → ${a}`);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.evaluate(() => {
       // At 320 the long live reply fills the entire chat even 80 px up.
@@ -5933,12 +5851,7 @@ async function arriveFlow(browser, engineName, size, viewport) {
     window.fixture.transcript = Array.from({ length: 8 }, (_, i) => ({ at: i * 10, ms: t0 + i * 1000,
       kind: i % 2 ? "reply" : "prompt", text: `Row ${i}. ${"Words enough to wrap a line or two on a phone. ".repeat(4)}` }));
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const chat = page.locator("#chat");
   const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
   const push = (rows) => page.evaluate((rows) => {
@@ -5969,9 +5882,7 @@ async function arriveFlow(browser, engineName, size, viewport) {
   });
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await agent({ state: "working", doing: "Read live.rs", since: Date.now() - 5000, live: undefined });
     await page.locator('.ticket[data-id="ticket-0"]').click();
@@ -6266,12 +6177,7 @@ async function activityFlow(browser, engineName, size, viewport) {
     window.fixture.transcript = Array.from({ length: 8 }, (_, i) => ({ at: i * 10, ms: t0 + i * 1000,
       kind: i % 2 ? "reply" : "prompt", text: `Row ${i}. ${"Words enough to wrap a line or two on a phone. ".repeat(4)}` }));
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const chat = page.locator("#chat");
   const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 50)))));
   const push = (rows) => page.evaluate((rows) => {
@@ -6312,9 +6218,7 @@ async function activityFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await agent({ provider: "agy", state: "working", doing: "thinking", since: Date.now() - 5000, live: undefined, doing_row: undefined });
     await page.waitForTimeout(600);
@@ -6532,12 +6436,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
     localStorage.setItem("mesophon-view", "chat");
     window.fixture.transcript = [{ at: 0, ms: Date.now(), kind: "prompt", text: "Start." }];
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const chat = page.locator("#chat");
   const frames = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 80)))));
   const agent = (fields) => page.evaluate((fields) => {
@@ -6652,9 +6551,7 @@ async function oneCallFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await agent({ state: "working", doing: "thinking", since: Date.now() - 60000 });
     await page.locator('.ticket[data-id="ticket-0"]').click();
@@ -7119,17 +7016,10 @@ async function shelfFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => window.fixture.features.push("notes", "transcript", "summary_subtasks"));
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     assert.equal(await page.evaluate(() => fixture.peeks), 0, "a live terminal is not peeked at");
     // The terminal goes away after it shelved a board with a ticket filed
@@ -7229,12 +7119,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
         agent: { session: "studio-session", provider: "claude", state: "working", promptable: true } }],
     };
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) await page.locator("#back").click();
     if (size === "desktop" && (await page.locator(".detail-scrim").count())) {
@@ -7250,9 +7135,7 @@ async function clusterFlow(browser, engineName, size, viewport) {
     JSON.stringify([...document.querySelectorAll("#host-chips .host-chip")].map((c) => c.textContent.trim())) === JSON.stringify(want), want);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     // Studio asleep and never read: MacBook names it as running studio-1,
     // so that ticket says so and offers no start of a second agent here.
@@ -7431,12 +7314,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => window.fixture.features.push("mail_prompts", "ask_pictures"));
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const toast = (text) => until(page, (text) => document.querySelector("#toast").textContent.includes(text), text);
   const shot = (name) =>
     page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
@@ -7462,9 +7340,7 @@ async function mailPromptFlow(browser, engineName, size, viewport) {
   const letter = page.locator("#letter-row");
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await away();
     await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
@@ -7817,12 +7693,7 @@ async function batchFlow(browser, engineName, size, viewport) {
   const context = await browser.newContext({ viewport, colorScheme: "dark", reducedMotion: "reduce", serviceWorkers: "block" });
   await context.addInitScript(fixture);
   await context.addInitScript(() => window.fixture.features.push("dialog_multi"));
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const attention = page.locator("#attention");
   const pick = (role, name) => attention.getByRole(role, { name, exact: true });
   const button = (name) => attention.getByRole("button", { name, exact: true });
@@ -7835,9 +7706,7 @@ async function batchFlow(browser, engineName, size, viewport) {
     until(page, () => document.querySelector("#connection").textContent === "Connected");
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.evaluate(() => {
       const q = (question, multiSelect, ...labels) => ({ question, header: question, multiSelect,
@@ -7916,11 +7785,7 @@ async function batchFlow(browser, engineName, size, viewport) {
     await button("Submit answer").click();
     assert.deepEqual((await sent()).response, { answer: "answers", answers: [{ answer: "choices", indices: [1] }] });
     // An older host, live again, leaves the dialog to the pane.
-    await page.evaluate(() => {
-      fixture.refuse = true;
-      fixture.channel().close();
-    });
-    await until(page, () => document.querySelector("#shell").dataset.link === "asleep");
+    await hostAway(page);
     assert(await pick("checkbox", "America").isDisabled(), "away, the form waits");
     await page.evaluate(() => {
       fixture.refuse = false;
@@ -7962,12 +7827,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
     const snapshot = f.snapshot.bind(f);
     f.snapshot = () => ({ ...snapshot(), tiers: f.tiers, ...(f.theme ? { theme: f.theme } : {}) });
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const shot = (name) =>
     page.screenshot({ path: path.join(output, `${engineName}-${size}-${name}.png`) });
   const keys = () => page.evaluate(() => fixture.keys.map(({ op, ticket, session, key, text }) => ({ op, ticket, session, ...(key ? { key } : {}), ...(text ? { text } : {}) })));
@@ -7976,9 +7836,7 @@ async function terminalFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
 
     // The page follows the terminal's theme by default, and a pick wins.
@@ -8733,9 +8591,7 @@ async function backFlow(browser, engineName) {
   watch(page);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').click();
     await until(page, () => document.querySelector("#shell").dataset.detail === "true");
     await until(
@@ -8805,9 +8661,7 @@ async function bigBoardFlow(browser, engineName) {
   page.on("pageerror", (error) => errors.push(String(error)));
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await until(page, () => /too big to send to this page/.test(document.querySelector("#connection")?.textContent || ""));
     assert.equal(await page.getByText("Reaching your board…").count(), 0, "no endless wait");
     await page.evaluate(() => {
@@ -8899,9 +8753,7 @@ async function refusedFlow(browser, engineName, size, viewport) {
     );
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     assert.equal((await stored()).credential, "fixture-1");
 
@@ -8980,9 +8832,7 @@ async function forgetFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await until(page, () => document.querySelector("#shell")?.dataset.link === "live");
     // A board paired by an earlier test, whose host is gone.
     await page.evaluate(
@@ -9120,9 +8970,7 @@ async function keyboardFlow(browser, engineName, size, viewport) {
     });
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     assert.deepEqual(await body(), { top: 0, height: viewport.height });
     await page.locator('.ticket[data-id="ticket-0"]').click();
@@ -9221,9 +9069,7 @@ async function tabsFlow(browser, engineName, size, viewport) {
   const measured = [];
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await page.locator("#modes").waitFor();
     for (const name of ["graphite", "chalk"]) {
@@ -9282,9 +9128,7 @@ async function keptFlow(browser, engineName, size, viewport) {
     const manifest = await page.evaluate(async () => (await fetch(document.querySelector('link[rel="manifest"]').href)).json());
     assert.equal(manifest.display, "standalone");
     assert.deepEqual(manifest.icons.map((i) => i.purpose), ["any", "any", "maskable"]);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').waitFor();
     await until(page, async () =>
       !!navigator.serviceWorker.controller && (await caches.keys()).some((name) => name.startsWith("mesophon-page-")),
@@ -9472,9 +9316,7 @@ async function resumedOn(browser, engineName) {
     await until(page, () => !!globalThis.transcriptBuild);
     await asked(asks);
     await until(page, async () => !!navigator.serviceWorker.controller);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     const opened = loads;
     // The release, while the page is open; brought back, put away, brought
@@ -11438,12 +11280,7 @@ async function navigationFlow(browser, engineName, size, viewport, fullThemes) {
   });
   await context.addInitScript(fixture);
   await context.addInitScript(watchPairing);
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const overview = async () => {
     if (size === "phone" && (await page.locator("#back").isVisible())) {
       await page.locator("#back").click();
@@ -14896,17 +14733,10 @@ async function proposalFlow(browser, engineName, size, viewport) {
   await context.addInitScript(fixture);
   await context.addInitScript(handsFixture);
   await context.addInitScript(proposalFixture);
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await page.evaluate(() => {
       const t = fixture.tickets[0];
@@ -15504,12 +15334,7 @@ async function handsFlow(browser, engineName, size, viewport) {
       ]}))};
     };
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const bar = page.locator("#hand-bar");
   const main = page.locator("#hand-bar-main");
   const scrollTop = () => page.evaluate(() => document.querySelector("#chat").scrollTop);
@@ -15546,9 +15371,7 @@ async function handsFlow(browser, engineName, size, viewport) {
   };
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').first().waitFor();
     await open();
     // No hands: no bar, and the composer where it always is.
@@ -15829,18 +15652,11 @@ async function handKeysFlow(browser, engineName, size, viewport) {
     }
     Object.defineProperty(window, "visualViewport", { value: new Visual(), configurable: true });
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   const target = () => page.evaluate(() => document.querySelector("#chat .chat-hand-target")?.dataset.hand);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="ticket-0"]').first().click();
     await until(page, () => document.querySelector("#chat")?.textContent.includes("Ship it?"));
     await page.evaluate(threeHands);
@@ -16292,17 +16108,10 @@ async function layoutBatch1Flow(browser, engineName) {
       { id: "nw-2", name: "Audit", by: "agent", at: now - 500, rev: 1, text: "Second note" },
     ];
   });
-  await context.route("**/pkg/mesimon_web.js", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: fakeCrypto }),
-  );
-  const page = await context.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(String(error)));
+  const { page, errors } = await fixturePage(context);
   try {
     await page.goto(origin);
-    await until(page, () => !document.querySelector("#pair").disabled);
-    await page.getByLabel("Pairing code", { exact: true }).fill("fixture-pair-code");
-    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await pairPage(page);
     await page.locator('.ticket[data-id="t-807"]').waitFor();
 
     // L1, L2, C1 (T-1596): check card-hand full-width 2-line clamp, +1 visibility, title room, and single crown glyph across 430x932, 768x1024, and 1440x950.
@@ -16730,10 +16539,7 @@ async function shortDecisionChat(context, size) {
   const page = await context.newPage();
   try {
     await page.goto(origin + "/?short-decisions");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     const lane = page.locator('#chat [data-hand="lane"]');
     if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: "QA", exact: true }).check();
@@ -16808,10 +16614,7 @@ async function fullNoteWalk(context, size) {
   const phone = size === "phone";
   try {
     await page.goto(origin + "/?answer=step&pill&large-note");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     for (const id of ["lane", "reviewer"]) {
       const row = page.locator('#chat [data-hand="' + id + '"]');
       const submitName = !phone ? "Send" : id === "lane" ? "Send answer" : "I’ve done it";
@@ -16845,10 +16648,7 @@ async function longNoteWalk(context, engine, size) {
   const page = await context.newPage();
   try {
     await page.goto(origin);
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     const lane = page.locator('#chat [data-hand="lane"]');
     const sendName = size === "phone" ? "Send answer" : "Send";
     if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
@@ -17033,10 +16833,7 @@ async function pillOverWalk(context, size) {
   page.setDefaultTimeout(6000);
   try {
     await page.goto(origin + "/?answer=question&pill");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
     const chat = page.locator("#chat"), jump = page.locator("#latest");
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
@@ -17194,10 +16991,7 @@ async function pinnedBurstWalk(context, size) {
   page.setDefaultTimeout(8000);
   try {
     await page.goto(origin + "/?answer=question&pill");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
     const chat = page.locator("#chat"), jump = page.locator("#latest");
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
@@ -17243,10 +17037,7 @@ async function fadeFitsWalk(context, size) {
   try {
     await page.setViewportSize(fitHandViewport);
     await page.goto(origin + "/?short-decisions");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     const chat = page.locator("#chat");
     const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
     await page.evaluate(() => {
@@ -17292,10 +17083,7 @@ async function strandedPageWalk(context, size) {
     try {
       await page.setViewportSize(fitHandViewport);
       await page.goto(origin + "/?answer=question&pill&stranded=" + variant);
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await column.count()) await column.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       // An applied proposal is no hand waiting, and the question variant
       // has two hands: the bar counts two.
       await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/2");
@@ -17393,10 +17181,7 @@ async function handLinkWalk(context, size) {
   page.setDefaultTimeout(8000);
   try {
     await page.goto(origin + "/?answer=question&pill&linkhand");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
     await page.locator('#chat [data-hand="reviewer"] .decision-open').waitFor();
     const chat = page.locator("#chat"), jump = page.locator("#latest");
@@ -17442,10 +17227,7 @@ async function noteCloseWalk(context, size) {
   try {
     await page.setViewportSize({ width: 393, height: 851 });
     await page.goto(origin + "/?answer=question&pill");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     const lane = page.locator('#chat [data-hand="lane"]');
     const note = lane.getByRole("textbox", { name: "Optional note" });
     const send = lane.getByRole("button", { name: "Send answer", exact: true });
@@ -17533,10 +17315,7 @@ async function editorStillWalk(context, engine, size) {
       try {
         await page.setViewportSize({ width: 393, height: 851 });
         await page.goto(origin + "/?answer=question&pill");
-        await page.locator('button[data-mode="board"]:visible').first().click();
-        const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-        if (await column.count()) await column.click();
-        await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+        await openReviewTicket(page);
         await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
         const lane = page.locator('#chat [data-hand="lane"]');
         const note = lane.getByRole("textbox", { name: "Optional note" });
@@ -17739,10 +17518,7 @@ async function splitPressWalk(context, engine, size) {
     page.setDefaultTimeout(8000);
     await page.setViewportSize({ width: road.width, height: road.height });
     await page.goto(origin + "/?answer=question&pill");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
     const lane = page.locator('#chat [data-hand="lane"]');
     const sLabel = sendLabel(road);
@@ -17997,10 +17773,7 @@ async function changedRequestWalk(context, engine, size) {
         Object.assign(a, { state: "needs attention" }, agent);
         fixture.update();
       }, agent);
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await column.count()) await column.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       await set(c.a);
       const button = (name) => page.locator("#attention").getByRole("button", { name, exact: true });
       await button(c.control).scrollIntoViewIfNeeded();
@@ -18048,10 +17821,7 @@ async function alignedSendWalk(context, engine, size) {
   try {
     await page.setViewportSize({ width: 393, height: 851 });
     await page.goto(origin + "/?answer=question&pill");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
     await page.evaluate(() => {
       const hands = fixture.tickets[0].person_hands;
@@ -18134,10 +17904,7 @@ async function samePressWalk(context, engine, size) {
     return page;
   };
   const ticketPage = async (page) => {
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
   };
   const centre = async (loc) => { const b = await loc.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; };
   const down = async (page, p) => {
@@ -18359,10 +18126,7 @@ async function handFadeWalk(context, engine, size) {
     try {
       await page.setViewportSize({ width: c.width, height: c.height });
       await page.goto(origin + "/?answer=question&pill&fadeband");
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await column.count()) await column.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/2");
       const chat = page.locator("#chat"), jump = page.locator("#latest");
       const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 80)))));
@@ -18644,10 +18408,7 @@ async function earlierCrownWalk(context, size) {
     page.setDefaultTimeout(6000);
     try {
       await page.goto(origin + "/?answer=plain&earlier-crown=" + scenario);
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await column.count()) await column.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       // In the conversation while the seat holds it (T-1869), and on the
       // page's own list once no agent does.
       const row = page.locator('[data-hand="reviewer"]');
@@ -18787,10 +18548,7 @@ async function ordinaryHandWalk(context, size) {
     page.setDefaultTimeout(6000);
     try {
       await page.goto(origin + "/?answer=" + kind);
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await column.count()) await column.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       await until(page, () => document.querySelector(".hand-bar-count")?.textContent === "2/3");
       const row = page.locator('#chat [data-hand="reviewer"]');
       const button = name => row.getByRole("button",{name,exact:true});
@@ -18910,10 +18668,7 @@ async function longPathHandWalk(context, size) {
   page.setDefaultTimeout(6000);
   try {
     await page.goto(origin + "/?answer=question&long-path");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     const row = page.locator('#chat [data-hand="reviewer"]');
     if (size !== "phone") await row.getByRole("button", { name: "Answer", exact: true }).click();
     await row.getByRole("textbox", { name: "Your answer" }).waitFor();
@@ -18936,10 +18691,7 @@ async function longOptionReceiptWalk(context, size) {
   try {
     await page.goto(origin + "/");
     await page.evaluate(option => { fixture.decisionOptions = [option, "Review"]; }, option);
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     const lane = page.locator('#chat [data-hand="lane"]');
     if (size !== "phone") await lane.getByRole("button", { name: "Answer", exact: true }).click();
     await lane.getByRole("radio", { name: option, exact: true }).check();
@@ -18991,10 +18743,7 @@ async function earlierHandsWalk(context, size) {
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
   const open = async () => {
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await page.locator('#chat [data-hand="h-last"]').waitFor();
     await page.locator("#chat .chat-act").waitFor();
     await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
@@ -19123,10 +18872,7 @@ async function crownHandsWalk(context, size) {
     // closed hands wait for their page, and the waiting one shows (T-1866).
     await page.addInitScript(() => { window.fixture.transcriptHold = true; });
     await page.goto(origin + "/?crown-hands");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await until(page, () => fixture.heldTranscript.length > 0 && !!document.querySelector("#chat"));
     await page.waitForTimeout(150);
     const reading = await page.evaluate(() => {
@@ -19225,10 +18971,7 @@ async function noAgentHandsWalk(context, size) {
   page.setDefaultTimeout(6000);
   try {
     await page.goto(origin + "/?crown-hands&no-agent");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     await page.locator('.ticket-hands [data-hand="01M9DBHW884WZ0V8MN3VRYAJ5F"]').waitFor();
     await until(page, () => document.querySelectorAll(".ticket-hands [data-hand]").length === 4 &&
       [...document.querySelectorAll(".ticket-hands [data-hand]")].filter(el => el.textContent.includes("Undo settings")).length === 3);
@@ -19332,10 +19075,7 @@ async function revisedHandDraftWalk(context, size) {
   const phone = size === "phone";
   try {
     await page.goto(origin + "/?answer=question");
-    await page.locator('button[data-mode="board"]:visible').first().click();
-    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-    if (await column.count()) await column.click();
-    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    await openReviewTicket(page);
     const row = page.locator('#chat [data-hand="reviewer"]');
     const button = name => row.getByRole("button", {name, exact:true});
     const field = row.getByRole("textbox", {name:"Your answer"});
@@ -19468,10 +19208,7 @@ async function reviewedHandWalk(context, size) {
     try {
       const scenario = mode === "clarify-draft" ? "step" : mode;
       await page.goto(origin + "/?review=" + scenario);
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await column.count()) await column.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       const row = page.locator('[data-hand="reviewer"]:visible').first();
       const button = name => row.getByRole("button", {name, exact:true});
       const shot = async name => {
@@ -19600,10 +19337,7 @@ async function slowAndFailedReadWalk(context, size) {
         f.holdHandTexts = { "h-step-b": true };
       });
       await page.goto(origin + "/");
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const col = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await col.count()) await col.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
 
       const dec = page.locator('#chat [data-hand="h-dec-fail"]');
       const plain = page.locator('#chat [data-hand="h-plain-slow"]');
@@ -19724,10 +19458,7 @@ async function slowAndFailedReadWalk(context, size) {
         f.holdHandDetails = { "h-plain-slow": true };
       });
       await page.goto(origin + "/");
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const col = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await col.count()) await col.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       const tag = vp ? `${size} ${vp.width}x${vp.height}` : size;
       const plain = page.locator('#chat [data-hand="h-plain-slow"]');
       const stepA = page.locator('#chat [data-hand="h-step-a"]');
@@ -19793,10 +19524,7 @@ async function slowAndFailedReadWalk(context, size) {
         window.fixture.refuseReview = { reviewer: "Forge target temporarily unreachable" };
       });
       await page.goto(origin + "/?review=forge");
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const col = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await col.count()) await col.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       const row = page.locator('[data-hand="reviewer"]:visible').first();
       await row.getByRole("button", { name: "Answer", exact: true }).click();
       await row.getByText("Forge target temporarily unreachable", { exact: true }).waitFor();
@@ -19876,10 +19604,7 @@ async function slice5CardWalk(context, engine, size) {
         ];
       }, vp);
       await page.goto(origin + "/");
-      await page.locator('button[data-mode="board"]:visible').first().click();
-      const col = page.locator('button.column-tab[data-column="REVIEW"]:visible');
-      if (await col.count()) await col.click();
-      await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+      await openReviewTicket(page);
       const dec = page.locator('#chat [data-hand="h-dec"]');
       const step = page.locator('#chat [data-hand="h-step"]');
       const plain = page.locator('#chat [data-hand="h-plain"]');
