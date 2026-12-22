@@ -68608,7 +68608,8 @@ later slices call.
   comes off the ticket with it (`drop_orphan_raises`), since nobody is left to
   lower it and it would hold the train. One whose ticket refuses the write waits
   in `orphan_raises` for the next start. *Refuted:* keeping it in
-  `preparing_hand`, which the primary's next raise overwrote.
+  `preparing_hand`, which the primary's next raise overwrote. An uncrowned board's
+  `crown.json` is empty but for these, stamped 5 until the last is off.
 - The first start after an update reads the primary's synced mark off the older
   build's one digest (`seat_seed_primary_marks`), before anything moves a hand.
   Where that start cannot save them they are carried into the run's state

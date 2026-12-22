@@ -1144,46 +1144,63 @@ fn only_the_prepared_mark_of_a_removed_helper_is_taken_down() {
 }
 
 /// A mark that cannot be saved off its ticket is tried again at the next start,
-/// whatever the primary raises before it.
+/// whatever the primary raises before it and whether or not the crown is still
+/// worn.
 #[test]
 fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
-    let mut b = helper_bed("prepared-retry");
-    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
-    let raised = mark(REVIEW, "which file?");
-    let hand = crownwake::HandOccurrence::new(&raised, "which file?");
-    let t = b.d.board.ticket_mut(b.worker).unwrap();
-    t.set_mark(helper, Some(raised));
-    store::save_ticket(&b.d.paths, t).unwrap();
-    *b.d.preparing_hand = Some((helper, hand));
-    b.d.persist_crown();
-    b.d.board.sessions.retain(|s| s.id != REVIEW);
-    // A rename under way refuses the ticket's write.
-    let aside = b.d.paths.board_dir.join(format!("board/tickets/.rekey-{}", b.worker));
-    std::fs::create_dir_all(&aside).unwrap();
-    for refused in [true, false] {
-        let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
-        // A new daemon knows only what the file says.
-        *b.d.preparing_hand = None;
-        *b.d.orphan_raises = Vec::new();
-        b.d.restore_crown(ledger);
+    let saved = |b: &Bed| -> serde_json::Value {
+        let file = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
+        serde_json::from_str(&file).unwrap()
+    };
+    for uncrowned in [false, true] {
+        let mut b = helper_bed("prepared-retry");
+        let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+        let raised = mark(REVIEW, "which file?");
+        let hand = crownwake::HandOccurrence::new(&raised, "which file?");
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(helper, Some(raised));
+        store::save_ticket(&b.d.paths, t).unwrap();
+        *b.d.preparing_hand = Some((helper, hand));
         b.d.persist_crown();
-        assert_eq!(b.d.orphan_raises.len(), usize::from(refused));
-        assert!(causes(&b, helper).is_empty() && !b.d.open_crown_hands.contains_key(helper));
-        assert_eq!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some(), refused);
-        if refused {
-            std::fs::remove_dir(&aside).unwrap();
-            let by = Principal::Agent { session: b.seat };
-            let raised = b.d.agent_raise_hand(&by, b.worker, "which key?");
-            assert!(matches!(raised, Response::AgentRaised { .. }), "{raised:?}");
-            assert!(b.d.open_crown_hands.contains_key(b.worker));
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+        // A rename under way refuses the ticket's write.
+        let aside = b.d.paths.board_dir.join(format!("board/tickets/.rekey-{}", b.worker));
+        std::fs::create_dir_all(&aside).unwrap();
+        for refused in [true, false] {
+            let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
+            // A new daemon knows only what the file says.
+            *b.d.preparing_hand = None;
+            *b.d.orphan_raises = Vec::new();
+            b.d.restore_crown(ledger);
+            b.d.persist_crown();
+            assert_eq!(b.d.orphan_raises.len(), usize::from(refused));
+            assert!(causes(&b, helper).is_empty() && !b.d.open_crown_hands.contains_key(helper));
+            assert_eq!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some(), refused);
+            if refused {
+                std::fs::remove_dir(&aside).unwrap();
+                let by = Principal::Agent { session: b.seat };
+                let raised = b.d.agent_raise_hand(&by, b.worker, "which key?");
+                assert!(matches!(raised, Response::AgentRaised { .. }), "{raised:?}");
+                assert!(b.d.open_crown_hands.contains_key(b.worker));
+                if uncrowned {
+                    assert!(matches!(b.d.uncrown(), Response::Ok));
+                    b.d.persist_crown();
+                    let left = saved(&b);
+                    assert_eq!(left["schema_version"], 5, "an older build would drop it");
+                    assert_eq!(left.as_object().unwrap().len(), 2, "nothing else is kept");
+                }
+            }
+        }
+        let reloaded = store::load(&b.d.paths).unwrap().board;
+        let t = reloaded.ticket(b.worker).unwrap();
+        assert!(t.mark_of(helper).is_none(), "the missing helper's is gone");
+        assert_eq!(t.mark_of(b.worker).map(|r| r.reason.as_str()), Some("which key?"));
+        assert!(saved(&b).get("orphan_raises").is_none());
+        if uncrowned {
+            assert!(b.d.crown_wakes.is_empty() && b.d.open_crown_hands.is_empty());
+            assert_eq!(saved(&b), serde_json::json!({ "schema_version": 2 }));
         }
     }
-    let reloaded = store::load(&b.d.paths).unwrap().board;
-    let t = reloaded.ticket(b.worker).unwrap();
-    assert!(t.mark_of(helper).is_none(), "the missing helper's is gone");
-    assert_eq!(t.mark_of(b.worker).map(|r| r.reason.as_str()), Some("which key?"));
-    let file = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
-    assert!(!file.contains("orphan_raises"));
 }
 
 /// Words staged for a helper stay its own after a restart that has lost its

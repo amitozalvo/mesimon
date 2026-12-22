@@ -210,15 +210,18 @@ fn helper_stands(board: &Board, seat: &SeatKey) -> bool {
 // its tracked source here, so it joins both dirty checking and cleaning.
 macro_rules! ledger_fields {
     ($this:ident; $($saved:ident: $tracked:ident => $value:expr),+ $(,)?) => {
-        /// Empty while no crown is worn: nothing past the first empty file.
+        /// Empty while no crown is worn: nothing past the first empty file,
+        /// but the marks still to come off their tickets, which are owed
+        /// whoever wears it (T-2032).
         pub(super) fn ledger(&$this) -> Ledger {
-            if $this.board.crown.is_none() {
-                return Ledger { schema_version: PRE_EXIT_SCHEMA, ..Ledger::default() };
-            }
-            let mut ledger = Ledger {
-                schema_version: PRE_EXIT_SCHEMA,
-                crown: $this.board.crown,
-                $($saved: $value,)+
+            let mut ledger = if $this.board.crown.is_none() {
+                Ledger { orphan_raises: $this.orphan_raises.to_vec(), ..Ledger::default() }
+            } else {
+                Ledger {
+                    schema_version: PRE_EXIT_SCHEMA,
+                    crown: $this.board.crown,
+                    $($saved: $value,)+
+                }
             };
             ledger.schema_version = ledger.write_schema();
             ledger
