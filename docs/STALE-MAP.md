@@ -69399,3 +69399,15 @@ suite is owed after merge.
   words; the page's line on names fits at 80×24.
 - PROMISES and USING say which proposals show a prompt whole, and which queued words a
   restart keeps.
+
+## Prepare v0.1.0-beta.30.unstable.1 (T-2041, 2026-12-22)
+
+The cut starts at `bfea344a`. Pre-bump Clippy caught redundant borrows
+after the switch to per-agent keys. A ticket ID still selects the primary
+agent and a helper key keeps its session ID. Boxing the board in the old
+reader test leaves the JSON it reads unchanged. The card, preview and
+helper edits keep the same conditions and the same test expectations.
+
+The final ticket page leaves an exited agent resumable. The earlier
+two-press dismissal was removed before this cut, so the release notes
+describe duplication as the way to start fresh.

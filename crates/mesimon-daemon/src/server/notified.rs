@@ -59,13 +59,13 @@ fn a_notification_inside_a_turn_is_nobody_s_prompt() {
         assert_eq!(d.board.session(sid).unwrap().state, SessionState::Running);
         assert_eq!(d.queued.len(), 1, "the queued ask waits for the turn's end");
         assert!(hand_up(d, ticket), "the hand stays up");
-        assert!(d.crown_hands.contains_key(&ticket), "the crown's told hand stands");
+        assert!(d.crown_hands.contains_key(ticket), "the crown's told hand stands");
         assert!(d.notice_turns.contains(&sid), "the notice turn is still the notice's");
         assert_eq!(mesophon::prompts_now(&d.prompts_heard, sid), 0, "no dialog spoken past");
         d.on_hook(prompt_frame(sid, Road::Hooks, "a person's words"));
         assert!(d.queued.is_empty(), "a person talking ahead of the ask drops it");
         assert!(hand_up(d, ticket), "a person's prompt keeps the hand for the person");
-        assert!(!d.crown_hands.contains_key(&ticket));
+        assert!(!d.crown_hands.contains_key(ticket));
         assert!(!d.notice_turns.contains(&sid), "a person's prompt begins a turn of its own");
         assert_eq!(mesophon::prompts_now(&d.prompts_heard, sid), 1);
     });
@@ -152,7 +152,7 @@ fn a_person_s_shell_line_from_the_board_answers_the_hand() {
         d.settle_owed(t0 + SHELL_RENDER_MS + 2);
         assert!(!d.owed.contains_key(&sid), "the box read empty: the line went in");
         assert!(hand_up(d, ticket), "acknowledging the person's line keeps the ask");
-        assert!(!d.crown_hands.contains_key(&ticket));
+        assert!(!d.crown_hands.contains_key(ticket));
     });
 }
 

@@ -526,7 +526,7 @@ impl KeptAsk {
 impl Daemon {
     /// The crown's ask `ask` on `target`, while the board holds it.
     pub(super) fn crown_ask(&self, target: SeatKey, ask: ulid::Ulid) -> Option<&CrownAsk> {
-        self.crown_asks.get(&target)?.iter().find(|a| a.id == ask)
+        self.crown_asks.get(target)?.iter().find(|a| a.id == ask)
     }
 
     /// The crown's ask `ask` on `target`, while the board holds it.
@@ -535,12 +535,12 @@ impl Daemon {
         target: SeatKey,
         ask: ulid::Ulid,
     ) -> Option<&mut CrownAsk> {
-        self.crown_asks.get_mut(&target)?.iter_mut().find(|a| a.id == ask)
+        self.crown_asks.get_mut(target)?.iter_mut().find(|a| a.id == ask)
     }
 
     /// The ticket's latest ask.
     fn crown_ask_latest(&mut self, target: SeatKey) -> Option<&mut CrownAsk> {
-        self.crown_asks.get_mut(&target)?.last_mut()
+        self.crown_asks.get_mut(target)?.last_mut()
     }
 
     /// The one ask `keep` picks, with its ticket: read first, so a miss
@@ -550,7 +550,7 @@ impl Daemon {
         keep: impl Fn(&CrownAsk) -> bool,
     ) -> Option<(SeatKey, &mut CrownAsk)> {
         let target = self.all_crown_asks().find(|(_, a)| keep(a)).map(|(t, _)| t)?;
-        let a = self.crown_asks.get_mut(&target)?.iter_mut().find(|a| keep(a))?;
+        let a = self.crown_asks.get_mut(target)?.iter_mut().find(|a| keep(a))?;
         Some((target, a))
     }
 
@@ -593,7 +593,7 @@ impl Daemon {
 
     /// The ticket's latest ask, as `take_queued` keeps it to put back.
     pub(super) fn crown_ask_latest_clone(&self, target: SeatKey) -> Option<CrownAsk> {
-        self.crown_asks.get(&target).and_then(|l| l.last()).cloned()
+        self.crown_asks.get(target).and_then(|l| l.last()).cloned()
     }
 
     /// The queued words were dispatched: into `session`'s pane, down its
@@ -714,7 +714,7 @@ impl Daemon {
         ask: Option<ulid::Ulid>,
     ) {
         let Some(id) = ask.filter(|id| {
-            self.crown_asks.get(&target).is_some_and(|l| {
+            self.crown_asks.get(target).is_some_and(|l| {
                 l.iter()
                     .any(|a| a.id == *id && a.stage == Stage::Sent && a.session == Some(session))
             })
@@ -760,7 +760,7 @@ impl Daemon {
         frame: &str,
     ) -> Option<(SeatKey, ulid::Ulid, String)> {
         let (target, id) = self.crown_ask_by_frame(session, frame)?;
-        let list = self.crown_asks.get_mut(&target)?;
+        let list = self.crown_asks.get_mut(target)?;
         if list.last().is_some_and(|a| a.stage == Stage::Queued) {
             return None;
         }
@@ -817,7 +817,7 @@ impl Daemon {
         session: uuid::Uuid,
         turn: &str,
     ) -> bool {
-        let Some(TurnAsk::Asked { crown, ask, .. }) = self.turn_asks.get(&target).copied() else {
+        let Some(TurnAsk::Asked { crown, ask, .. }) = self.turn_asks.get(target).copied() else {
             return false;
         };
         let pane = self.pane_of(session);
@@ -830,8 +830,8 @@ impl Daemon {
             return false;
         };
         matching.set(Stage::Taken, now_ms());
-        self.turn_asks.remove(&target);
-        self.turns_open.remove(&target);
+        self.turn_asks.remove(target);
+        self.turns_open.remove(target);
         let answered = TurnAsk::Asked { crown, ask, said: Said::Taken };
         self.probe_turn(
             target,
@@ -911,7 +911,7 @@ impl Daemon {
             let board_prompt = owed.ack.board_authored;
             self.settle_prompt(session, None, board_prompt);
         }
-        if self.crown_expects.get(&target).is_some_and(|e| e.ask == Some(ask)) {
+        if self.crown_expects.get(target).is_some_and(|e| e.ask == Some(ask)) {
             self.retire_expect(target);
         }
         self.probe_turn(
@@ -931,8 +931,8 @@ impl Daemon {
         if let TurnAsk::Asked { ask, .. } = mark {
             self.expect_began(target, Some(ask), None, now_ms());
         }
-        let list = self.crown_asks.get(&target).map(Vec::as_slice).unwrap_or_default();
-        if keeps_turn(self.turn_asks.get(&target), &mark, list) {
+        let list = self.crown_asks.get(target).map(Vec::as_slice).unwrap_or_default();
+        if keeps_turn(self.turn_asks.get(target), &mark, list) {
             self.hand_new_ask(target, mark);
         } else {
             self.mark_turn(target, mark);
@@ -1064,7 +1064,7 @@ impl Daemon {
         pane: &str,
         words: &str,
     ) -> Option<ulid::Ulid> {
-        let list = self.crown_asks.get(&ticket)?;
+        let list = self.crown_asks.get(ticket)?;
         let mut matching = list.iter().filter(|a| {
             a.agy_queued
                 && !a.released
@@ -1226,12 +1226,12 @@ impl Daemon {
         asked: Option<TurnAsk>,
     ) -> Option<TurnAsk> {
         // Read first: a ticket the crown never asked leaves the ledger unmarked.
-        if !self.crown_asks.contains_key(&worker) {
+        if !self.crown_asks.contains_key(worker) {
             return asked;
         }
         let now = now_ms();
         let seat = self.board.seat(worker);
-        let Some(list) = self.crown_asks.get_mut(&worker) else { return asked };
+        let Some(list) = self.crown_asks.get_mut(worker) else { return asked };
         let mut said = asked;
         for a in list.iter_mut() {
             let mine = matches!(asked, Some(TurnAsk::Asked { ask, .. }) if ask == a.id);
@@ -1477,7 +1477,7 @@ impl Daemon {
         target: SeatKey,
     ) -> Option<mesimon_core::command::AgentAskedView> {
         let now = now_ms();
-        let (latest, earlier) = self.crown_asks.get(&target)?.split_last()?;
+        let (latest, earlier) = self.crown_asks.get(target)?.split_last()?;
         let mut view = latest.view(now);
         if latest.codex == Some(CodexDelivery::Waiting) && latest.stage == Stage::Queued {
             if let Some(why) = self.codex_retry_hold(target, latest) {
@@ -1507,7 +1507,7 @@ impl Daemon {
     /// The ticket's other asks still out, beside its latest, as a feed line
     /// names them (`<id> <word>`, T-974).
     pub(super) fn crown_asks_beside(&self, target: SeatKey) -> Vec<String> {
-        let Some((_, earlier)) = self.crown_asks.get(&target).and_then(|l| l.split_last()) else {
+        let Some((_, earlier)) = self.crown_asks.get(target).and_then(|l| l.split_last()) else {
             return Vec::new();
         };
         earlier
@@ -1520,7 +1520,7 @@ impl Daemon {
     /// The ticket's latest ask's id, once it is sent (the feed's `ask`).
     pub(super) fn crown_ask_sent_id(&self, target: SeatKey) -> Option<ulid::Ulid> {
         self.crown_asks
-            .get(&target)
+            .get(target)
             .and_then(|l| l.last())
             .filter(|a| !matches!(a.stage, Stage::Queued))
             .map(|a| a.id)
@@ -1564,7 +1564,7 @@ impl Daemon {
         who: &str,
         unseen: bool,
     ) -> Option<String> {
-        let list = self.crown_asks.get(&target)?;
+        let list = self.crown_asks.get(target)?;
         let a = list.iter().find(|a| a.blocks())?;
         Some(if unseen { a.unseen_refusal(who, now_ms()) } else { a.refusal(who, now_ms()) })
     }
@@ -2201,7 +2201,7 @@ pub(in crate::server) mod ledger_tests {
         b.d.crown_wakes.clear();
         let other = b.ask(Stage::Sent, true);
         b.d.crown_asks
-            .get_mut(&b.worker)
+            .get_mut(b.worker)
             .unwrap()
             .iter_mut()
             .find(|a| a.id == other)
@@ -2437,7 +2437,7 @@ pub(in crate::server) mod ledger_tests {
         let id = b.d.crown_ask_sent_id(b.worker.into()).unwrap();
         assert_eq!(id.to_string(), ask.ask);
         assert!(b.d.crown_ask_handed(b.worker.into(), id));
-        let turn = b.d.turn_asks.remove(&b.worker);
+        let turn = b.d.turn_asks.remove(b.worker);
         b.d.crown_ask_turn_ended(b.worker.into(), turn);
         assert_eq!(b.read_ask(sid).status, "taken");
         assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1);
@@ -2538,7 +2538,7 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(row(&board, "T-5")["tier"], "Carbon");
         assert_eq!(row(&board, "T-5")["provider"], "codex");
         // A single turn can settle many steers. Their IDs and history never grow a row.
-        let ledger = b.d.crown_asks.get_mut(&b.worker).unwrap();
+        let ledger = b.d.crown_asks.get_mut(b.worker).unwrap();
         for _ in 0..100 {
             let mut settled = CrownAsk::queued(b.crown, 0);
             settled.set(Stage::Taken, 1);
@@ -2697,7 +2697,7 @@ pub(in crate::server) mod ledger_tests {
         // The steer's prompt hook: a mark, which leaves the turn the first's.
         b.d.crown_ask_acked(b.worker.into(), b.seat, steer, None);
         assert_eq!(
-            b.d.turn_asks.get(&b.worker),
+            b.d.turn_asks.get(b.worker),
             Some(&TurnAsk::Asked { crown, ask: first, said: Said::Handed })
         );
         let v = b.d.crown_asked_view(b.worker.into()).unwrap();
@@ -2706,7 +2706,7 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(earlier, [(first.to_string(), "handed".to_string())]);
         assert_eq!(b.d.crown_asks_beside(b.worker.into()), [format!("{first} handed")]);
         // The turn's end: the first's word is `taken`, and nothing blocks.
-        let asked = b.d.turn_asks.remove(&b.worker);
+        let asked = b.d.turn_asks.remove(b.worker);
         let said = b.d.crown_ask_turn_ended(b.worker.into(), asked);
         assert_eq!(said, Some(TurnAsk::Asked { crown, ask: first, said: Said::Taken }));
         assert_eq!((b.word_of(first), b.word_of(steer)), ("taken", "sent"));
@@ -2737,10 +2737,10 @@ pub(in crate::server) mod ledger_tests {
         let steer = b.ask(Stage::Sent, false);
         assert!(b.d.crown_ask_handed(b.worker.into(), steer));
         assert_eq!(
-            b.d.turn_asks.get(&b.worker),
+            b.d.turn_asks.get(b.worker),
             Some(&TurnAsk::Asked { crown, ask: steer, said: Said::Handed })
         );
-        let asked = b.d.turn_asks.remove(&b.worker);
+        let asked = b.d.turn_asks.remove(b.worker);
         let said = b.d.crown_ask_turn_ended(b.worker.into(), asked);
         assert_eq!(said, Some(TurnAsk::Asked { crown, ask: steer, said: Said::Handed }));
         assert_eq!(b.word_of(steer), "taken", "the turn it went into ended");
@@ -2751,7 +2751,7 @@ pub(in crate::server) mod ledger_tests {
         b.d.mark_turn(b.worker.into(), TurnAsk::Asked { crown, ask: first, said: Said::Handed });
         let beside = b.ask(Stage::Sent, false);
         assert!(b.d.crown_ask_handed(b.worker.into(), beside));
-        let asked = b.d.turn_asks.remove(&b.worker);
+        let asked = b.d.turn_asks.remove(b.worker);
         let said = b.d.crown_ask_turn_ended(b.worker.into(), asked);
         assert_eq!(said, Some(TurnAsk::Asked { crown, ask: first, said: Said::Taken }));
         assert_eq!((b.word_of(first), b.word_of(beside)), ("taken", "taken"));
@@ -2769,20 +2769,20 @@ pub(in crate::server) mod ledger_tests {
         let mut b = bed("held");
         let crown = b.crown;
         let held = b.ask(Stage::Sent, true);
-        b.d.crown_asks.get_mut(&b.worker).unwrap()[0].submit = true;
+        b.d.crown_asks.get_mut(b.worker).unwrap()[0].submit = true;
         let steer = b.ask(Stage::Sent, false);
         b.d.crown_ask_acked(b.worker.into(), b.seat, steer, None);
         assert_eq!(
-            b.d.turn_asks.get(&b.worker),
+            b.d.turn_asks.get(b.worker),
             Some(&TurnAsk::Asked { crown, ask: steer, said: Said::Sent })
         );
         assert!(b.d.crown_ask_handed(b.worker.into(), held));
         assert_eq!(
-            b.d.turn_asks.get(&b.worker),
+            b.d.turn_asks.get(b.worker),
             Some(&TurnAsk::Asked { crown, ask: held, said: Said::Handed }),
             "the submit's own turn takes the mark"
         );
-        let asked = b.d.turn_asks.remove(&b.worker);
+        let asked = b.d.turn_asks.remove(b.worker);
         let said = b.d.crown_ask_turn_ended(b.worker.into(), asked);
         assert_eq!(said, Some(TurnAsk::Asked { crown, ask: held, said: Said::Taken }));
         assert_eq!((b.word_of(held), b.word_of(steer)), ("taken", "sent"));
@@ -2790,7 +2790,7 @@ pub(in crate::server) mod ledger_tests {
         // A handed submit under another own-turn ask's mark is taken at
         // the end too, never left blocking.
         let a1 = b.ask(Stage::Handed, true);
-        b.d.crown_asks.get_mut(&b.worker).unwrap().last_mut().unwrap().submit = true;
+        b.d.crown_asks.get_mut(b.worker).unwrap().last_mut().unwrap().submit = true;
         let a2 = b.ask(Stage::Handed, true);
         let mark = Some(TurnAsk::Asked { crown, ask: a2, said: Said::Handed });
         b.d.crown_ask_turn_ended(b.worker.into(), mark);
@@ -2851,7 +2851,7 @@ pub(in crate::server) mod ledger_tests {
         again.d.crown_recheck.insert(w, Default::default());
         assert!(!again.d.settle_crown_asks());
         assert_eq!(again.word_of(steer), "sent");
-        again.d.crown_recheck.remove(&w);
+        again.d.crown_recheck.remove(w);
         assert!(again.d.settle_crown_asks(), "an untracked paste at an idle agent settles");
         assert_eq!(again.word_of(steer), "unknown");
         assert_eq!(again.word_of(first), "handed", "handed in its own pane waits for its end");
@@ -3142,7 +3142,7 @@ pub(in crate::server) mod ledger_tests {
         let first = b.ask(Stage::Handed, true);
         let held = b.ask(Stage::Sent, true);
         {
-            let a = b.d.crown_asks.get_mut(&b.worker).unwrap().last_mut().unwrap();
+            let a = b.d.crown_asks.get_mut(b.worker).unwrap().last_mut().unwrap();
             a.submit = true;
             a.frame = Some("F7".into());
             a.text = Some("reply with mango".into());
@@ -3169,7 +3169,7 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(kept.text, None, "the requeued words stay off disk");
         // Sent again by the queue, into the seat, then removed a second time.
         {
-            let a = b.d.crown_asks.get_mut(&b.worker).unwrap().last_mut().unwrap();
+            let a = b.d.crown_asks.get_mut(b.worker).unwrap().last_mut().unwrap();
             a.stage = Stage::Sent;
             a.session = Some(b.seat);
             a.pane = Some("100:%1".into());
@@ -3180,7 +3180,7 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(b.word_of(held), "sent", "left for the refusal road to drop");
         // A handed one, or one with no words kept, is not re-sent either.
         {
-            let list = b.d.crown_asks.get_mut(&b.worker).unwrap();
+            let list = b.d.crown_asks.get_mut(b.worker).unwrap();
             let a = list.iter_mut().find(|a| a.id == first).unwrap();
             a.frame = Some("F1".into());
             a.submit = true;
@@ -3193,7 +3193,7 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(b.d.crown_ask_removed(b.seat, "F2"), None, "no words kept");
         // The end of a turn says nothing of a record back on the queue.
         {
-            let a = b.d.crown_asks.get_mut(&b.worker).unwrap().last_mut().unwrap();
+            let a = b.d.crown_asks.get_mut(b.worker).unwrap().last_mut().unwrap();
             a.stage = Stage::Queued;
             a.session = None;
             a.pane = None;
@@ -3211,7 +3211,7 @@ pub(in crate::server) mod ledger_tests {
         // A newer ask of the crown's queued on the ticket: the removed one
         // drops as before, and the newer stays the latest.
         {
-            let a = b.d.crown_asks.get_mut(&b.worker).unwrap().last_mut().unwrap();
+            let a = b.d.crown_asks.get_mut(b.worker).unwrap().last_mut().unwrap();
             a.stage = Stage::Sent;
             a.again = false;
             a.session = Some(b.seat);

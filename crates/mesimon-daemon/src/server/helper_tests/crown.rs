@@ -463,30 +463,29 @@ fn a_waiting_accept_ends_when_another_plan_takes_its_id() {
 fn a_walking_answer_ends_when_another_dialog_takes_its_id() {
     for plan in [true, false] {
         let mut c = Crowned::new("crown-walk");
-        let answer;
-        if plan {
+        let answer = if plan {
             at_plan(&mut c, "# One\nadd the parser");
             let (request, seen) = shown_to_crown(&mut c);
-            answer = Command::AgentRevisePlan {
+            Command::AgentRevisePlan {
                 key: "T-2".into(),
                 seen: Some(seen),
                 request,
                 text: "Split it".into(),
-            };
+            }
         } else {
             let asking = SessionState::RequiresAction { reason: Reason::Question };
             seat_helper(&mut c.b, REVIEW, "Review", asking);
             c.b.d.stand_dialog(REVIEW, question());
             let (request, seen) = shown_to_crown(&mut c);
-            answer = Command::AgentAnswerTicket {
+            Command::AgentAnswerTicket {
                 key: "T-2".into(),
                 seen: Some(seen),
                 request,
                 index: Some(0),
                 text: None,
                 answers: None,
-            };
-        }
+            }
+        };
         no_err(c.b.d.handle_agent(c.me, answer));
         assert!(c.b.d.dialog_delivery_stands(REVIEW));
         let mut other = question();

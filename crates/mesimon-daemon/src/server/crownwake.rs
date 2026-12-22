@@ -2454,7 +2454,7 @@ impl Daemon {
         // as a delivery, and woke the crown a second after the restart. The
         // look, the turn and its asks wait for an end that is one.
         let seat = self.board.seat(worker);
-        if self.crown_recheck.contains_key(&worker) && seat.is_some_and(guessed) {
+        if self.crown_recheck.contains_key(worker) && seat.is_some_and(guessed) {
             return;
         }
         // Only a proven end settles the crown's ask (T-938): a dialog mid-turn,
@@ -2492,7 +2492,7 @@ impl Daemon {
             settles.then(|| self.take_hand_tip(worker)).flatten().filter(|_| tasks.is_none());
         // Read before it is taken, so an edge that keeps the ask, or finds
         // none, leaves the ledger unmarked (T-839).
-        let asked = self.turn_asks.get(&worker).copied();
+        let asked = self.turn_asks.get(worker).copied();
         if let Some((session, has_pane)) = round_seat.filter(|_| worker.is_primary()) {
             if settles || !has_pane {
                 self.close_work_round(
@@ -2504,7 +2504,7 @@ impl Daemon {
         }
         let keep = (dialog || !settles) && matches!(asked, Some(TurnAsk::Asked { .. }));
         if asked.is_some() && !keep {
-            self.turn_asks.remove(&worker);
+            self.turn_asks.remove(worker);
         }
         // A merge step's mark taken on no end (T-1004, round 2) loses the
         // fact that its turn was never seen to end, so the held landing
@@ -2525,11 +2525,11 @@ impl Daemon {
         // Only a turn's end that is one says the turn finished (T-731): a
         // guessed idle read a model still thinking as done. A proven close
         // in the gap is Medium (T-663).
-        if let Some(owed) = self.crown_recheck.remove(&worker) {
-            let fresh = end_turn && self.turns_open.remove(&worker);
+        if let Some(owed) = self.crown_recheck.remove(worker) {
+            let fresh = end_turn && self.turns_open.remove(worker);
             let u = owed.join(Unjudged { asked, fresh });
             // Recovery can combine an older unjudged end with this one.
-            let turn_open = self.turns_open.contains(&worker);
+            let turn_open = self.turns_open.contains(worker);
             self.probe_turn(
                 worker,
                 ProbeWhy::Restart { asked: u.asked, fresh: u.fresh, turn_open },
@@ -2537,7 +2537,7 @@ impl Daemon {
             return;
         }
         if end_turn {
-            let fresh = self.turns_open.remove(&worker);
+            let fresh = self.turns_open.remove(worker);
             self.probe_with_hand(
                 worker,
                 ProbeWhy::Turn { asked, fresh, tasks },
@@ -2578,7 +2578,7 @@ impl Daemon {
             .filter(|w| expired || self.board.seat(*w).is_none_or(settled))
             .collect();
         for worker in due {
-            let Some(owed) = self.crown_recheck.remove(&worker) else { continue };
+            let Some(owed) = self.crown_recheck.remove(worker) else { continue };
             if self.board.seat(worker).is_some_and(|s| !settled(s)) {
                 // Past the window and still working: its end judges it.
                 continue;
@@ -2593,7 +2593,7 @@ impl Daemon {
             // that answers it. A Git look while parked cannot answer it.
             let keep_ask = state
                 .is_some_and(|s| s.on_tasks() || matches!(s, SessionState::RequiresAction { .. }))
-                && matches!(self.turn_asks.get(&worker), Some(TurnAsk::Asked { .. }));
+                && matches!(self.turn_asks.get(worker), Some(TurnAsk::Asked { .. }));
             let ended = end_turn
                 || matches!(
                     state,
@@ -2602,16 +2602,16 @@ impl Daemon {
                             | SessionState::Failed { .. }
                     )
                 );
-            let asked = if keep_ask { None } else { self.turn_asks.remove(&worker) };
+            let asked = if keep_ask { None } else { self.turn_asks.remove(worker) };
             // A look that is no committed end (a dialog, a seat parked or
             // gone) takes a merge step's mark without proving its turn over
             // (T-1004, round 2).
             if asked == Some(TurnAsk::Merge) && !ended {
                 self.unproven_step(worker);
             }
-            let had_turn = close_turn && self.turns_open.remove(&worker);
+            let had_turn = close_turn && self.turns_open.remove(worker);
             let u = owed.join(Unjudged { asked, fresh: end_turn && had_turn });
-            let turn_open = self.turns_open.contains(&worker);
+            let turn_open = self.turns_open.contains(worker);
             self.probe_turn(
                 worker,
                 ProbeWhy::Restart { asked: u.asked, fresh: u.fresh, turn_open },
@@ -2657,13 +2657,13 @@ impl Daemon {
             working
                 || (s.state.has_pane()
                     && (rederiving(s) || guessed(s))
-                    && self.crown_recheck.contains_key(&worker))
+                    && self.crown_recheck.contains_key(worker))
         });
         Pending {
             train: look
                 .is_some_and(|look| worker.is_primary() && self.train_takes(worker.ticket, look)),
             merge_step: owed(true)
-                || (stepping && self.turn_asks.get(&worker) == Some(&TurnAsk::Merge)),
+                || (stepping && self.turn_asks.get(worker) == Some(&TurnAsk::Merge)),
             // A launch's words that reached no agent (T-570) are still owed
             // to it, by the seat's resend or the restart's (T-722).
             words: owed(false)
@@ -2802,7 +2802,7 @@ impl Daemon {
         };
         let notes = self.turn_notes_of(helper);
         let answered = asked.and_then(TurnAsk::crown) == Some(crown);
-        let parked = self.crown_heard.get(&helper).is_some_and(|h| h.parked);
+        let parked = self.crown_heard.get(helper).is_some_and(|h| h.parked);
         let cause = unparked(verdict(None, &Told::default(), answered, false, fresh), parked)
             .filter(|_| !hand_told);
         if let Due::Wake(cause) = due(cause, None, &self.pending_on(helper, None)) {
@@ -2821,7 +2821,7 @@ impl Daemon {
                 self.broadcast();
             }
         }
-        if let Some(h) = self.crown_heard.get_mut(&helper) {
+        if let Some(h) = self.crown_heard.get_mut(helper) {
             h.restored = false;
             h.unjudged = None;
         }
@@ -2841,7 +2841,7 @@ impl Daemon {
             || p.cut_gen
                 != self.standing.generation.get(&worker.ticket).copied().unwrap_or_default()
         {
-            if let Some(h) = self.crown_heard.get_mut(&worker) {
+            if let Some(h) = self.crown_heard.get_mut(worker) {
                 h.looks = h.looks.saturating_sub(1);
             }
             if self.board.crown == Some(p.crown) {
@@ -2855,7 +2855,7 @@ impl Daemon {
         // so once per worker per start (T-937), the fact an e2e waits on
         // before news it expects said as current.
         let mut looked = false;
-        if let Some(h) = self.crown_heard.get_mut(&worker) {
+        if let Some(h) = self.crown_heard.get_mut(worker) {
             looked = std::mem::take(&mut h.restored);
             if h.looks == 0 {
                 h.unjudged = None;
@@ -2867,7 +2867,7 @@ impl Daemon {
     }
 
     fn judge_probe(&mut self, p: TurnProbe) {
-        if let Some(h) = self.crown_heard.get_mut(&p.worker) {
+        if let Some(h) = self.crown_heard.get_mut(p.worker) {
             h.looks = h.looks.saturating_sub(1);
         }
         if self.board.crown_holder().map(|t| t.id) != Some(p.crown) {
@@ -2882,7 +2882,7 @@ impl Daemon {
             ProbeWhy::Baseline => (None, false, false, None),
         };
         let answered = asked.and_then(TurnAsk::crown) == Some(p.crown);
-        let parked = self.crown_heard.get(&p.worker).is_some_and(|h| h.parked);
+        let parked = self.crown_heard.get(p.worker).is_some_and(|h| h.parked);
         let said = AskSaid::of(asked);
         let merge_step = asked == Some(TurnAsk::Merge);
         // A PR the forge says merged at this tip is a merge the git road may
@@ -3066,11 +3066,11 @@ impl Daemon {
     pub(super) fn hear_forged(&mut self, openings: HashMap<ulid::Ulid, String>) -> bool {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return false };
         for (worker, words) in openings {
-            let running = self.turns_open.contains(&worker) && self.crown_hears_turn(worker);
+            let running = self.turns_open.contains(worker) && self.crown_hears_turn(worker);
             if running {
                 self.crown_heard.entry(worker).or_default();
             }
-            let Some(h) = self.crown_heard.get_mut(&worker) else { continue };
+            let Some(h) = self.crown_heard.get_mut(worker) else { continue };
             if let Some(f) = h.forging.as_mut() {
                 say_first(&mut f.wake.to, words);
             } else if h.looks > 0 || running {
@@ -3095,7 +3095,7 @@ impl Daemon {
         for worker in over {
             // The flags as the read that let this wake go folded them.
             let sample = self.sampled(worker.ticket).filter(|l| l.merged);
-            let Some(h) = self.crown_heard.get_mut(&worker) else { continue };
+            let Some(h) = self.crown_heard.get_mut(worker) else { continue };
             let Some(Forging { wake, .. }) = h.forging.take() else { continue };
             // A keyed observation consumed the turn, but kept the slot for
             // the forge read still out. With no new opening, it owes nothing.
@@ -3174,7 +3174,7 @@ impl Daemon {
 
     /// `Heard::unproven_step` on the worker's landing held for its step.
     fn unproven_step(&mut self, worker: SeatKey) {
-        if let Some(h) = self.crown_heard.get_mut(&worker) {
+        if let Some(h) = self.crown_heard.get_mut(worker) {
             h.unproven_step();
         }
     }
@@ -3283,7 +3283,7 @@ impl Daemon {
                 .filter(|t| !t.is_archived())
                 .map(|t| t.column.clone())
             else {
-                if let Some(h) = self.crown_heard.get_mut(&worker) {
+                if let Some(h) = self.crown_heard.get_mut(worker) {
                     h.deferred = None;
                 }
                 continue;
@@ -3335,12 +3335,12 @@ impl Daemon {
             // stays open for its real end to say it finished. The mark goes,
             // or it would read that end, or the next turn's, as this merge's
             // step and silence it.
-            let surviving = self.turn_asks.get(&worker) == Some(&TurnAsk::Merge);
+            let surviving = self.turn_asks.get(worker) == Some(&TurnAsk::Merge);
             if surviving {
-                self.turn_asks.remove(&worker);
+                self.turn_asks.remove(worker);
             }
             let column = self.board.ticket(worker.ticket).map(|t| t.column.clone());
-            let Some(heard) = self.crown_heard.get_mut(&worker) else { continue };
+            let Some(heard) = self.crown_heard.get_mut(worker) else { continue };
             if surviving {
                 heard.notice = false;
             }
@@ -3359,7 +3359,7 @@ impl Daemon {
     /// hear, as the delivery it closes out (merged, told, its turn ended).
     /// A landing already held for the step says that end itself.
     pub(super) fn await_notice_turn(&mut self, worker: ulid::Ulid) {
-        let Some(h) = self.crown_heard.get_mut(&worker) else { return };
+        let Some(h) = self.crown_heard.get_mut(worker) else { return };
         if h.stepped.is_some() || !h.told.as_ref().is_some_and(|t| t.merge == Some("merged")) {
             return;
         }
@@ -3385,8 +3385,8 @@ impl Daemon {
         for worker in landed {
             // The restart's first look at the worker says a merge made while
             // no daemon was looking (T-602); this reading waits for it.
-            let looking = self.crown_recheck.contains_key(&worker)
-                || self.crown_heard.get(&worker).is_some_and(|h| h.restored && h.looks > 0);
+            let looking = self.crown_recheck.contains_key(worker)
+                || self.crown_heard.get(worker).is_some_and(|h| h.restored && h.looks > 0);
             if looking {
                 self.crown_landed.push(worker);
                 continue;
@@ -3405,7 +3405,7 @@ impl Daemon {
                 column,
                 forge: None,
             };
-            let heard = self.crown_heard.get(&worker).cloned().unwrap_or_default();
+            let heard = self.crown_heard.get(worker).cloned().unwrap_or_default();
             // A delivery held for the train is this crown's to hear (T-554),
             // whatever became of the seat since.
             let started =
@@ -3416,7 +3416,7 @@ impl Daemon {
             // restart's look). Only the baselines: nothing is told, no hand
             // comes down, and no entry is made for a worker never heard.
             if !started {
-                if let Some(h) = self.crown_heard.get_mut(&worker) {
+                if let Some(h) = self.crown_heard.get_mut(worker) {
                     h.judged = Some(now.clone());
                     h.told = Some(now);
                 }
@@ -3438,7 +3438,7 @@ impl Daemon {
                 }
                 Due::Hold(_) | Due::Silent => {}
             }
-            if let Some(h) = self.crown_heard.get_mut(&worker) {
+            if let Some(h) = self.crown_heard.get_mut(worker) {
                 h.restored = false;
             }
         }
@@ -3519,8 +3519,8 @@ impl Daemon {
     }
 
     pub(super) fn retire_open_hand(&mut self, worker: SeatKey) {
-        if self.open_crown_hands.contains_key(&worker) {
-            self.open_crown_hands.remove(&worker);
+        if self.open_crown_hands.contains_key(worker) {
+            self.open_crown_hands.remove(worker);
         }
     }
 
@@ -3545,11 +3545,11 @@ impl Daemon {
         if hand.clearing {
             return self.save_hand_ledger();
         }
-        self.open_crown_hands.get_mut(&worker).expect("current hand").clearing = true;
+        self.open_crown_hands.get_mut(worker).expect("current hand").clearing = true;
         if self.save_hand_ledger() {
             return true;
         }
-        self.open_crown_hands.get_mut(&worker).expect("current hand").clearing = false;
+        self.open_crown_hands.get_mut(worker).expect("current hand").clearing = false;
         false
     }
 
@@ -3603,9 +3603,9 @@ impl Daemon {
     }
 
     fn follow_hand(&mut self, worker: SeatKey, session: uuid::Uuid) -> Option<ulid::Ulid> {
-        self.hand_turns.remove(&worker);
+        self.hand_turns.remove(worker);
         let seat = self.board.seat(worker).filter(|s| s.id == session)?;
-        if !self.turns_open.contains(&worker) || !crownexpect::turn_open(&seat.state) {
+        if !self.turns_open.contains(worker) || !crownexpect::turn_open(&seat.state) {
             return None;
         }
         let id = ulid::Ulid::new();
@@ -3632,7 +3632,7 @@ impl Daemon {
     }
 
     pub(super) fn hand_tip_read(&mut self, read: HandTip) {
-        if let Some(hand) = self.hand_turns.get_mut(&read.worker).filter(|h| h.id == read.id) {
+        if let Some(hand) = self.hand_turns.get_mut(read.worker).filter(|h| h.id == read.id) {
             hand.tip = read.tip;
             // The MCP reply is still blocked on this read. A code-mode
             // wrapper can reach the runtime after the raise reached us.
@@ -3677,7 +3677,7 @@ impl Daemon {
     }
 
     fn take_hand_tip(&mut self, worker: SeatKey) -> Option<String> {
-        let hand = self.hand_turns.remove(&worker)?;
+        let hand = self.hand_turns.remove(worker)?;
         let seat = self.board.seat(worker)?;
         let same_turn = hand.session == seat.id
             && hand.pane == seat.pane_key
@@ -3693,12 +3693,12 @@ impl Daemon {
     /// A newly received ask makes the rest of this turn news, even if the
     /// earlier ask's mark still owns the turn (a steer, T-974).
     pub(super) fn hand_new_ask(&mut self, worker: SeatKey, ask: TurnAsk) {
-        let new = match (ask, self.turn_asks.get(&worker)) {
+        let new = match (ask, self.turn_asks.get(worker)) {
             (TurnAsk::Asked { ask, .. }, Some(TurnAsk::Asked { ask: prior, .. })) => ask != *prior,
             (ask, _) => ask.crown().is_some(),
         };
         if new {
-            self.hand_turns.remove(&worker);
+            self.hand_turns.remove(worker);
         }
     }
 
@@ -3815,7 +3815,7 @@ impl Daemon {
         // An overrun whose turn is over folds into nothing (T-1639): a
         // failure absorbed into it took its `after a restart` along.
         self.drop_stale_overruns();
-        let late = owed.late || self.crown_heard.get(&worker).is_some_and(|h| h.restored);
+        let late = owed.late || self.crown_heard.get(worker).is_some_and(|h| h.restored);
         let owed = Owed { late, ..owed };
         let ask = owed.ask;
         // A wake that says a merge (T-1071): one its caller says is, or a
@@ -3946,7 +3946,7 @@ impl Daemon {
         let Some(rec) = self.board.session(seat) else { return };
         let SessionState::Exited { reason } = rec.state else { return };
         let Some((crown, worker)) = self.death_claim(rec) else { return };
-        self.hand_turns.remove(&worker);
+        self.hand_turns.remove(worker);
         self.owe_said(crown, worker, WakeCause::Exited, |w| {
             w.exited = Some(reason);
             w.restart_exit_on_tasks = None;
@@ -4083,7 +4083,7 @@ impl Daemon {
         if !self.crown_claims(worker, crown, WakeCause::Failed) {
             return;
         }
-        self.hand_turns.remove(&worker);
+        self.hand_turns.remove(worker);
         self.owe_said(crown, worker, WakeCause::Failed, |w| w.failed = Some(failed));
     }
 
@@ -4188,7 +4188,7 @@ impl Daemon {
                 && now.merge == Some("merged")
                 && !self
                     .crown_heard
-                    .get(&worker)
+                    .get(worker)
                     .and_then(|h| h.told.as_ref())
                     .is_some_and(|t| t.merge == Some("merged") && t.tip == now.tip);
             let cause = if landing { WakeCause::Merged } else { WakeCause::Forge };
@@ -4270,7 +4270,7 @@ impl Daemon {
     fn apply_telling(&mut self, telling: Telling, wakes: &[CrownWake]) -> String {
         for wake in wakes.iter().filter(|w| w.cause == WakeCause::Raised) {
             if let Some(hand) =
-                self.hand_turns.get_mut(&wake.worker).filter(|h| Some(h.id) == wake.hand_turn)
+                self.hand_turns.get_mut(wake.worker).filter(|h| Some(h.id) == wake.hand_turn)
             {
                 hand.told = true;
             }
@@ -4285,7 +4285,7 @@ impl Daemon {
             self.work_notice_told(worker, seen);
         }
         for (worker, column) in columns {
-            if let Some(told) = self.crown_heard.get_mut(&worker).and_then(|h| h.told.as_mut()) {
+            if let Some(told) = self.crown_heard.get_mut(worker).and_then(|h| h.told.as_mut()) {
                 told.column = column;
             }
         }
@@ -4307,7 +4307,7 @@ impl Daemon {
             let mark = self.board.ticket(worker.ticket).and_then(|t| t.mark_of(worker));
             let Some(mark) = mark.filter(|r| r.for_crown) else { continue };
             let current =
-                self.open_crown_hands.get(&worker).filter(|hand| hand.matches(Some(mark)));
+                self.open_crown_hands.get(worker).filter(|hand| hand.matches(Some(mark)));
             if delivered != current.map(|h| h.id) {
                 continue;
             }
@@ -4316,7 +4316,7 @@ impl Daemon {
                 // hand. An idless delivery can reach only an idless mark.
                 self.open_crown_hands.insert(worker, HandOccurrence::new(mark, &mark.reason));
             }
-            let hand = self.open_crown_hands.get_mut(&worker).expect("current hand");
+            let hand = self.open_crown_hands.get_mut(worker).expect("current hand");
             if !hand.clearing {
                 hand.clearing = true;
                 self.crown_hands.insert(
@@ -4563,7 +4563,7 @@ impl Daemon {
         let mut landed = false;
         let mut keep = |w: &CrownWake| !(w.worker == worker && covers(w));
         self.crown_wakes.retain(&mut keep);
-        if let Some(h) = self.crown_heard.get_mut(&worker) {
+        if let Some(h) = self.crown_heard.get_mut(worker) {
             if h.stepped.as_ref().is_some_and(|w| !keep(w)) {
                 landed |= h.stepped.as_ref().is_some_and(CrownWake::says_merge);
                 h.stepped = None;
@@ -4599,7 +4599,7 @@ impl Daemon {
     fn consume_merge_news(&mut self, worker: SeatKey, tip: &str) {
         self.consume_crown_news(worker, |w| w.only_merge_at(tip));
         let mut landed = false;
-        if let Some(h) = self.crown_heard.get_mut(&worker) {
+        if let Some(h) = self.crown_heard.get_mut(worker) {
             // A stepped wake's `finished` predicts its own notice turn's
             // end. Unlike a queued wake, no later Finished folds here: due
             // holds only Delivered/Merged for a step. Consuming the merge
@@ -4642,7 +4642,7 @@ impl Daemon {
         self.consume_crown_news(worker, |w| w.cause == WakeCause::Finished);
         // A probe out has its entry already (`probe_turn`): none is made
         // for a worker the crown never heard of.
-        if let Some(h) = self.crown_heard.get_mut(&worker) {
+        if let Some(h) = self.crown_heard.get_mut(worker) {
             if h.deferred.as_ref().is_some_and(|d| d.cause == WakeCause::Finished) {
                 h.deferred = None;
             }
@@ -4653,7 +4653,7 @@ impl Daemon {
 
     /// A turn of `worker`'s began: its end is news again (T-1278).
     pub(super) fn crown_turn_began(&mut self, worker: SeatKey) {
-        if let Some(h) = self.crown_heard.get_mut(&worker) {
+        if let Some(h) = self.crown_heard.get_mut(worker) {
             h.parked = false;
         }
     }
@@ -4680,7 +4680,7 @@ impl Daemon {
         // landing held for that turn is the read's to take, or the read
         // came before the tick held it and is where the crown hears it.
         let stepping = self.pending_on(worker.into(), None).merge_step;
-        let h = self.crown_heard.get(&worker);
+        let h = self.crown_heard.get(worker);
         let held = h.and_then(|h| h.stepped.as_ref());
         let told = h.and_then(|h| h.told.as_ref());
         let took_held = stepping && held.is_some_and(|w| w.finished && w.says_merge());
@@ -4701,14 +4701,14 @@ impl Daemon {
             self.crown_landed.retain(|w| *w != worker);
             self.end_merge_watch(worker);
         }
-        if now.is_some() || self.crown_heard.contains_key(&worker) {
+        if now.is_some() || self.crown_heard.contains_key(worker) {
             let h = self.crown_heard.entry(worker).or_default();
             h.deferred = None;
             if let Some(now) = now {
                 h.told = Some(now);
             }
         }
-        if let Some(h) = self.crown_heard.get_mut(&worker).filter(|_| took_held || first_heard) {
+        if let Some(h) = self.crown_heard.get_mut(worker).filter(|_| took_held || first_heard) {
             // `notice_over` says it only while the crown was told merged.
             h.notice |= h.stepped.is_none();
         }
@@ -4786,8 +4786,8 @@ impl Daemon {
     /// board (archive, snooze, delete). Writes nothing for a worker that
     /// kept none.
     pub(super) fn forget_told_hand(&mut self, worker: SeatKey) {
-        if self.crown_hands.contains_key(&worker) {
-            self.crown_hands.remove(&worker);
+        if self.crown_hands.contains_key(worker) {
+            self.crown_hands.remove(worker);
         }
     }
 
@@ -4801,7 +4801,7 @@ impl Daemon {
         if self.board.crown != Some(crown) || worker == crown {
             return None;
         }
-        let hand = self.crown_hands.get(&worker)?;
+        let hand = self.crown_hands.get(worker)?;
         Some(mesimon_core::command::AgentToldHandView {
             reason: mesimon_core::text::scrub_text(&hand.reason),
             told_secs: Some(now_ms().saturating_sub(hand.told_ms) / 1000),
@@ -5588,7 +5588,7 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("stale-target-probe", None);
         b.d.board.sessions.clear(); // No live seat to reprobe in this fixture.
         b.d.board.merge_into = MergeInto::Branch("target-b".into());
-        b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
             cut_gen: 0,
             hand_tip: None,
@@ -5609,7 +5609,7 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("stale-cut-probe", None);
         b.d.board.sessions.clear();
         b.d.standing.generation.insert(b.worker, 2);
-        b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
             worker: b.worker.into(),
             crown: b.crown,
@@ -5630,7 +5630,7 @@ pub(in crate::server) mod tests {
     fn a_turn_probe_keeps_its_delivery_across_an_ordinary_flag_refresh() {
         let mut b = watched_bed("same-target-probe", None);
         b.d.board.sessions.clear();
-        b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
         let gen = b.d.merge_target_gen;
         b.d.wt_gen = b.d.wt_gen.wrapping_add(1); // A merge refreshed flags meanwhile.
         b.d.on_turn_probed(TurnProbe {
@@ -6770,7 +6770,7 @@ pub(in crate::server) mod tests {
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges(), "a second sample is the same merge");
         assert!(!b.d.hear_stepped(), "notice still running");
-        b.d.turn_asks.remove(&w);
+        b.d.turn_asks.remove(w);
         assert!(b.d.hear_stepped());
         let end = owed_for(&b.d, w).unwrap();
         assert_eq!(end.clause(), "finished its turn");
@@ -6787,10 +6787,10 @@ pub(in crate::server) mod tests {
         b.d.turn_asks.insert(w, TurnAsk::Merge);
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges());
-        assert_eq!(b.d.turn_asks.get(&w), Some(&TurnAsk::Merge));
-        b.d.turn_asks.remove(&w);
+        assert_eq!(b.d.turn_asks.get(w), Some(&TurnAsk::Merge));
+        b.d.turn_asks.remove(w);
         assert!(!b.d.hear_stepped());
-        assert!(!b.d.crown_heard.contains_key(&w));
+        assert!(!b.d.crown_heard.contains_key(w));
         assert!(b.d.crown_wakes.is_empty());
     }
 
@@ -7007,7 +7007,7 @@ pub(in crate::server) mod tests {
         {
             b.d.apply_change(b.seat, &end, None, None);
         }
-        assert!(!b.d.turns_open.contains(&b.worker), "{:?}", b.d.board.sessions[0].state);
+        assert!(!b.d.turns_open.contains(b.worker), "{:?}", b.d.board.sessions[0].state);
         let mut probe = loop {
             if let Msg::TurnProbed(p) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
             {
@@ -7249,8 +7249,8 @@ pub(in crate::server) mod tests {
                         work.then_some(cause),
                         "{kind:?} {road:?} {cause:?} work={work}"
                     );
-                    assert!(!b.d.turn_asks.contains_key(&w));
-                    assert!(!b.d.crown_expects.contains_key(&w));
+                    assert!(!b.d.turn_asks.contains_key(w));
+                    assert!(!b.d.crown_expects.contains_key(w));
                     assert!(b.d.hand_turns.is_empty());
                 }
             }
@@ -7492,7 +7492,7 @@ pub(in crate::server) mod tests {
         b.d.board.sessions.clear();
         let w = b.worker;
         let probe = |b: &mut crate::server::crownask::ledger_tests::Bed, tip: &str, ahead| {
-            b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
+            b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
             b.d.on_turn_probed(TurnProbe {
                 cut_gen: 0,
                 hand_tip: None,
@@ -7577,7 +7577,7 @@ pub(in crate::server) mod tests {
             ahead: 1,
             ..Default::default()
         };
-        b.d.crown_heard.get_mut(&w).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(w).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
             cut_gen: 0,
             hand_tip: None,
@@ -7767,7 +7767,7 @@ pub(in crate::server) mod tests {
             Some(ahead),
             Owed { turn_end: true, ..Owed::default() },
         );
-        b.d.crown_heard.get_mut(&w).unwrap().forging = Some(Forging { wake, since_ms: 0 });
+        b.d.crown_heard.get_mut(w).unwrap().forging = Some(Forging { wake, since_ms: 0 });
         assert!(b.d.hear_forged(HashMap::new()));
         let wake = owed_for(&b.d, w).expect("let go");
         assert_eq!(wake.cause, WakeCause::Merged);
@@ -7901,7 +7901,7 @@ pub(in crate::server) mod tests {
         // The ask's turn ends ahead; the train merges at once, its notice
         // taken by a turn that runs on.
         let ahead = branch("bbb", "ahead", 1, "REVIEW");
-        b.d.crown_heard.get_mut(&w).unwrap().told = Some(ahead.clone());
+        b.d.crown_heard.get_mut(w).unwrap().told = Some(ahead.clone());
         b.d.enter_wake(
             b.crown,
             w.into(),
@@ -7925,7 +7925,7 @@ pub(in crate::server) mod tests {
         assert!(!b.d.hear_stepped(), "the notice turn still runs");
         assert!(owed_for(&b.d, w).is_none());
         // Its end, a suite's result, is the crown's to hear, once.
-        b.d.turn_asks.remove(&w);
+        b.d.turn_asks.remove(w);
         assert!(b.d.hear_stepped());
         let wake = owed_for(&b.d, w).expect("the notice turn's end");
         assert_eq!(wake.clause(), "finished its turn");
@@ -7947,7 +7947,7 @@ pub(in crate::server) mod tests {
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges(), "the read heard the merge");
         assert!(!b.d.hear_stepped(), "the notice turn still runs");
-        b.d.turn_asks.remove(&w);
+        b.d.turn_asks.remove(w);
         assert!(b.d.hear_stepped());
         let wake = owed_for(&b.d, w).expect("the notice turn's end");
         assert_eq!(wake.clause(), "finished its turn");
@@ -8067,7 +8067,7 @@ pub(in crate::server) mod tests {
                 Some(branch("aaa", "ahead", 1, "REVIEW")),
                 Owed::default(),
             );
-            b.d.crown_heard.get_mut(&w).unwrap().forging = Some(Forging { wake, since_ms: 0 });
+            b.d.crown_heard.get_mut(w).unwrap().forging = Some(Forging { wake, since_ms: 0 });
             let mut view = b.d.agent_ticket_view(w).unwrap();
             b.d.crown_reads(&mut view, w, false);
             let openings =
@@ -8309,7 +8309,7 @@ pub(in crate::server) mod tests {
             let mut b = watched_bed(&format!("read-train-{i}"), None);
             let w = b.worker;
             sampled_branch(&mut b, "aaa", true);
-            b.d.crown_heard.get_mut(&w).unwrap().deferred = Some(Held {
+            b.d.crown_heard.get_mut(w).unwrap().deferred = Some(Held {
                 cause,
                 look: BranchLook { tip: tip.into(), ahead: 1, ..Default::default() },
             });
@@ -8435,7 +8435,7 @@ pub(in crate::server) mod tests {
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges());
         assert!(owed_for(&b.d, w).is_none());
-        let told = b.d.crown_heard.get(&w).and_then(|h| h.told.as_ref());
+        let told = b.d.crown_heard.get(w).and_then(|h| h.told.as_ref());
         assert_eq!(told.and_then(|t| t.merge), Some("merged"), "the baseline moved");
     }
 
@@ -9075,8 +9075,8 @@ pub(in crate::server) mod tests {
         let said = |name: &str, told: Told, found: BranchLook, fresh: bool| {
             let mut b = watched_bed(name, Some(told));
             b.d.board.sessions.clear();
-            b.d.crown_heard.get_mut(&b.worker).unwrap().restored = true;
-            b.d.crown_heard.get_mut(&b.worker).unwrap().looks = 1;
+            b.d.crown_heard.get_mut(b.worker).unwrap().restored = true;
+            b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
             let gen = b.d.merge_target_gen;
             b.d.on_turn_probed(TurnProbe {
                 cut_gen: 0,
@@ -9282,7 +9282,7 @@ pub(in crate::server) mod tests {
         let (ledger, _, barred) = crate::server::crownledger::load_or_recover(&b.d.paths);
         assert!(!barred);
         b.d.restore_crown(ledger);
-        assert!(b.d.crown_recheck.contains_key(&b.worker));
+        assert!(b.d.crown_recheck.contains_key(b.worker));
     }
 
     // Keep the probe's reason from the daemon and supply the Git reading.
@@ -9328,8 +9328,8 @@ pub(in crate::server) mod tests {
                 }
                 land_restart_look(&mut b.d, &rx, look.clone());
                 assert!(owed_for(&b.d, worker).is_none(), "{kind:?}, expired={expired}");
-                assert!(b.d.turns_open.contains(&worker));
-                assert!(!b.d.crown_recheck.contains_key(&worker));
+                assert!(b.d.turns_open.contains(worker));
+                assert!(!b.d.crown_recheck.contains_key(worker));
                 assert!(!b.d.crown_heard[&worker].restored, "the restart look completed");
             }
 
@@ -9340,7 +9340,7 @@ pub(in crate::server) mod tests {
             land_restart_look(&mut b.d, &rx, look);
             let wake = owed_for(&b.d, worker).expect("the real end owes a wake");
             assert_eq!((wake.cause, wake.late), (WakeCause::Finished, true));
-            assert!(!b.d.turns_open.contains(&worker));
+            assert!(!b.d.turns_open.contains(worker));
         }
     }
 
@@ -9383,7 +9383,7 @@ pub(in crate::server) mod tests {
             }
             at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
             b.d.turn_ended(worker.into(), true);
-            assert!(!b.d.turns_open.contains(&worker));
+            assert!(!b.d.turns_open.contains(worker));
             if let Some(probe) = outstanding {
                 b.d.on_turn_probed(probe);
                 assert!(owed_for(&b.d, worker).is_none(), "{name}: the restart look is silent");
@@ -9440,7 +9440,7 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("monitor-deferred", Some(branch("base", "clean", 0, "TODO")));
         let (worker, seat) = (b.worker, b.seat);
         sampled_branch(&mut b, "bbb", false);
-        let heard = b.d.crown_heard.get_mut(&worker).unwrap();
+        let heard = b.d.crown_heard.get_mut(worker).unwrap();
         heard.judged = Some(branch("aaa", "ahead", 1, "TODO"));
         heard.deferred = Some(Held {
             cause: WakeCause::Delivered,
@@ -9485,8 +9485,8 @@ pub(in crate::server) mod tests {
         assert_eq!(wake.cause, WakeCause::Merged);
         assert_eq!(wake.clause(), "merged");
         assert_eq!(wake.changed(), ["merge_state ahead → merged", "after a restart"]);
-        assert!(b.d.turns_open.contains(&worker));
-        assert_eq!(b.d.turn_asks.get(&worker), Some(&asked));
+        assert!(b.d.turns_open.contains(worker));
+        assert_eq!(b.d.turn_asks.get(worker), Some(&asked));
         assert!(!b.d.crown_heard[&worker].restored);
     }
 
@@ -9508,7 +9508,7 @@ pub(in crate::server) mod tests {
                 BranchLook { tip: "aaa".into(), ..Default::default() },
             );
             assert!(matches!(why, ProbeWhy::Restart { fresh: false, .. }), "{name}: {why:?}");
-            assert!(!b.d.turns_open.contains(&worker), "{name}");
+            assert!(!b.d.turns_open.contains(worker), "{name}");
             assert!(owed_for(&b.d, worker).is_none(), "{name}");
         }
     }
@@ -9570,7 +9570,7 @@ pub(in crate::server) mod tests {
                 (running || returned_turn == "new").then_some((WakeCause::Finished, true)),
                 "running={running}, returned turn={returned_turn}, sequence={sequence}"
             );
-            assert!(!b.d.crown_recheck.contains_key(&b.worker));
+            assert!(!b.d.crown_recheck.contains_key(b.worker));
         }
     }
 
@@ -9743,7 +9743,7 @@ pub(in crate::server) mod tests {
             let wake = owed_for(&b.d, b.worker).expect("the crown is told the start failed");
             assert_eq!(wake.cause, WakeCause::Unstarted, "{name}");
             assert_eq!(wake.changed(), ["its agent exited: crashed, status 1"], "{name}");
-            assert!(!b.d.crown_expects.contains_key(&b.worker), "{name}: nothing left to time");
+            assert!(!b.d.crown_expects.contains_key(b.worker), "{name}: nothing left to time");
             b.d.crown_wakes.clear();
             pane_died(&mut b, seat);
             assert!(owed_for(&b.d, b.worker).is_none(), "{name}: a second death is no news");
@@ -10435,7 +10435,7 @@ pub(in crate::server) mod tests {
         b.d.board.sessions[0].started_by = Some(b.crown);
         at(&mut b, seat, SessionState::Running);
         b.d.arm_expect(b.worker.into(), None, 60);
-        let e = b.d.crown_expects.get_mut(&b.worker).unwrap();
+        let e = b.d.crown_expects.get_mut(b.worker).unwrap();
         e.began_ms = Some(now_ms() - 120_000);
         e.session = Some(seat);
         e.pane = Some("100:%1".into());
@@ -10558,7 +10558,7 @@ pub(in crate::server) mod tests {
             wake.changed().first().map(String::as_str),
             Some(mesimon_core::board::agent_fail_word(FailReason::Unknown))
         );
-        assert!(!b.d.crown_expects.contains_key(&b.worker), "nothing left to time");
+        assert!(!b.d.crown_expects.contains_key(b.worker), "nothing left to time");
         let seat = b.seat;
         b.d.apply_change(seat, &edge(failed.clone(), failed), None, None);
         assert_eq!(b.d.crown_wakes.len(), 1, "a repeated stop is no second failure");
@@ -10585,7 +10585,7 @@ pub(in crate::server) mod tests {
 
         // Another prompt on the seat is another turn (T-983's retire).
         let mut b = overrun_bed("t1639-retired", SessionKind::Claude);
-        b.d.crown_expects.get_mut(&b.worker).unwrap().turn =
+        b.d.crown_expects.get_mut(b.worker).unwrap().turn =
             Some(crate::server::crownexpect::TurnKey {
                 by: crate::server::crownexpect::Engine::Prompt,
                 id: "A".into(),
@@ -10620,7 +10620,7 @@ pub(in crate::server) mod tests {
         restart(&mut b);
         assert!(owed_for(&b.d, b.worker).is_none(), "its turn did not come back");
         let mut b = overrun_bed("t1639-restart-open", SessionKind::Codex);
-        b.d.crown_expects.get_mut(&b.worker).unwrap().turn =
+        b.d.crown_expects.get_mut(b.worker).unwrap().turn =
             Some(crate::server::crownexpect::TurnKey {
                 by: crate::server::crownexpect::Engine::Codex,
                 id: "turn-1".into(),
@@ -10642,7 +10642,7 @@ pub(in crate::server) mod tests {
             None,
             Owed::default(),
         ));
-        b.d.crown_expects.remove(&b.worker);
+        b.d.crown_expects.remove(b.worker);
         b.d.drain_crown_wakes(None);
         assert!(b.d.crown_wakes.is_empty(), "{:?}", b.d.crown_wakes.iter().map(|w| w.cause));
     }
@@ -10668,7 +10668,7 @@ pub(in crate::server) mod tests {
     fn a_failure_never_takes_a_stale_overrun_s_restart_flag() {
         let mut b = overrun_bed("t1639-late", SessionKind::Claude);
         b.d.crown_wakes[0].late = true;
-        b.d.crown_expects.remove(&b.worker);
+        b.d.crown_expects.remove(b.worker);
         let (w, seat) = (b.worker, b.seat);
         let failure = Failure { reason: mesimon_core::board::FailReason::Server, new: true };
         b.d.hear_failure(w.into(), seat, "turn".into(), failure);
@@ -10684,7 +10684,7 @@ pub(in crate::server) mod tests {
     fn a_returned_box_drops_its_stale_overrun() {
         let mut b = overrun_bed("t1639-owe-again", SessionKind::Claude);
         let boxed = std::mem::take(&mut *b.d.crown_wakes);
-        b.d.crown_expects.remove(&b.worker);
+        b.d.crown_expects.remove(b.worker);
         let (w, seat) = (b.worker, b.seat);
         let failure = Failure { reason: mesimon_core::board::FailReason::Server, new: true };
         b.d.hear_failure(w.into(), seat, "turn".into(), failure);

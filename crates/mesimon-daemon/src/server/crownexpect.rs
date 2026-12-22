@@ -271,8 +271,8 @@ impl Daemon {
     /// but the crown's own leaving (`drop_crown_wakes`, which drops the
     /// wakes with it) comes through here.
     pub(super) fn retire_expect(&mut self, ticket: SeatKey) {
-        if self.crown_expects.contains_key(&ticket) {
-            self.crown_expects.remove(&ticket);
+        if self.crown_expects.contains_key(ticket) {
+            self.crown_expects.remove(ticket);
         }
         self.drop_stale_overruns();
     }
@@ -282,7 +282,7 @@ impl Daemon {
     /// time (`expect_alive`: a park the board made without `expect_left`, a
     /// pane replaced, are caught here before the tick's sweep).
     fn overrun_live(&self, worker: SeatKey) -> bool {
-        self.crown_expects.get(&worker).is_some_and(|e| e.told && self.expect_alive(worker, e))
+        self.crown_expects.get(worker).is_some_and(|e| e.told && self.expect_alive(worker, e))
     }
 
     /// `wakes` without the overruns no longer true (`overrun_live`), as
@@ -320,13 +320,13 @@ impl Daemon {
         now: u64,
     ) {
         // Asked before it is written: a `&mut` marks the ledger (T-839).
-        if !self.crown_expects.get(&ticket).is_some_and(|e| e.began_ms.is_none() && e.ask == ask) {
+        if !self.crown_expects.get(ticket).is_some_and(|e| e.began_ms.is_none() && e.ask == ask) {
             return;
         }
         let session = session.or_else(|| self.board.seat(ticket).map(|s| s.id));
         let pane = session.and_then(|id| self.pane_of(id));
         let turn = session.and_then(|id| self.turn_key(id));
-        if let Some(e) = self.crown_expects.get_mut(&ticket) {
+        if let Some(e) = self.crown_expects.get_mut(ticket) {
             e.began_ms = Some(now);
             e.session = session;
             e.pane = pane;
@@ -363,14 +363,14 @@ impl Daemon {
     ) {
         let armed = self
             .crown_expects
-            .get(&ticket)
+            .get(ticket)
             .is_some_and(|e| e.began_ms.is_none() && e.ask == Some(ask));
         if !armed {
             return;
         }
         let pane = self.pane_of(session);
         let base = self.prompt_ids.get(&session).cloned();
-        if let Some(e) = self.crown_expects.get_mut(&ticket) {
+        if let Some(e) = self.crown_expects.get_mut(ticket) {
             e.session = Some(session);
             e.pane = pane;
             e.frame = frame;
@@ -400,7 +400,7 @@ impl Daemon {
             self.retire_expect(ticket);
             return;
         }
-        let Some(e) = self.crown_expects.get_mut(&ticket) else { return };
+        let Some(e) = self.crown_expects.get_mut(ticket) else { return };
         match hear {
             Hear::Bind => e.turn = Some(TurnKey { by: Engine::Prompt, id: pid.to_string() }),
             Hear::New => e.heard.push(pid.to_string()),
@@ -435,11 +435,11 @@ impl Daemon {
         else {
             return;
         };
-        if self.crown_expects.get(&ticket).is_some_and(|e| e.heard.len() > 1) {
+        if self.crown_expects.get(ticket).is_some_and(|e| e.heard.len() > 1) {
             self.retire_expect(ticket);
             return;
         }
-        if let Some(e) = self.crown_expects.get_mut(&ticket) {
+        if let Some(e) = self.crown_expects.get_mut(ticket) {
             e.began_ms = Some(now_ms());
             e.turn = e.heard.first().map(|id| TurnKey { by: Engine::Prompt, id: id.clone() });
         }
@@ -466,7 +466,7 @@ impl Daemon {
             return;
         };
         let open = turn_open(state) && !matches!(state, SessionState::Unknown { .. });
-        let Some(e) = self.crown_expects.get(&ticket) else { return };
+        let Some(e) = self.crown_expects.get(ticket) else { return };
         let ours = e.turn.as_ref().map(|k| k.id.as_str());
         if ours.is_some() && turn.is_some() && turn != ours {
             // Another turn, verified or not (round 1): the runtime moved on
@@ -474,14 +474,14 @@ impl Daemon {
             self.retire_expect(ticket);
         } else if e.unverified {
             if turn.is_some() && open {
-                if let Some(e) = self.crown_expects.get_mut(&ticket) {
+                if let Some(e) = self.crown_expects.get_mut(ticket) {
                     e.unverified = false;
                 }
             } else if !turn_open(state) {
                 self.retire_expect(ticket);
             }
         } else if e.turn.is_none() && open {
-            if let (Some(id), Some(e)) = (turn, self.crown_expects.get_mut(&ticket)) {
+            if let (Some(id), Some(e)) = (turn, self.crown_expects.get_mut(ticket)) {
                 e.turn = Some(TurnKey { by: Engine::Codex, id: id.to_string() });
             }
         }
@@ -494,7 +494,7 @@ impl Daemon {
     pub(super) fn expect_new_turn(&mut self, ticket: SeatKey, session: uuid::Uuid) {
         let stale = self
             .crown_expects
-            .get(&ticket)
+            .get(ticket)
             .is_some_and(|e| e.restored && e.session.is_none_or(|s| s == session));
         if stale {
             self.retire_expect(ticket);
@@ -507,14 +507,14 @@ impl Daemon {
     pub(super) fn expect_bound(&mut self, ticket: SeatKey, ask: ulid::Ulid) {
         let Some(session) = self
             .crown_expects
-            .get(&ticket)
+            .get(ticket)
             .filter(|e| e.began_ms.is_none() && e.ask == Some(ask) && e.pane.is_none())
             .and_then(|e| e.session)
         else {
             return;
         };
         let pane = self.pane_of(session);
-        if let Some(e) = self.crown_expects.get_mut(&ticket).filter(|_| pane.is_some()) {
+        if let Some(e) = self.crown_expects.get_mut(ticket).filter(|_| pane.is_some()) {
             e.pane = pane;
         }
     }
@@ -524,7 +524,7 @@ impl Daemon {
     pub(super) fn expect_left(&mut self, ticket: SeatKey, session: uuid::Uuid) {
         let ends = self
             .crown_expects
-            .get(&ticket)
+            .get(ticket)
             .is_some_and(|e| e.began_ms.is_some() && e.session.is_none_or(|s| s == session));
         if ends {
             self.retire_expect(ticket);
@@ -533,7 +533,7 @@ impl Daemon {
 
     /// A start the crown armed could not be made (T-777): nothing to time.
     pub(super) fn expect_unstarted(&mut self, ticket: SeatKey) {
-        if self.crown_expects.contains_key(&ticket) {
+        if self.crown_expects.contains_key(ticket) {
             self.retire_expect(ticket);
         }
     }
@@ -543,7 +543,7 @@ impl Daemon {
         ticket: SeatKey,
         session: uuid::Uuid,
     ) -> Option<(u64, u64)> {
-        let e = self.crown_expects.get(&ticket)?;
+        let e = self.crown_expects.get(ticket)?;
         let began = e.began_ms?;
         (!e.unverified && e.session == Some(session) && self.expect_alive(ticket, e))
             .then_some((began, e.expect_secs))
@@ -554,7 +554,7 @@ impl Daemon {
         &self,
         ticket: SeatKey,
     ) -> Option<mesimon_core::command::AgentOverrunView> {
-        let e = self.crown_expects.get(&ticket).filter(|e| !e.unverified)?;
+        let e = self.crown_expects.get(ticket).filter(|e| !e.unverified)?;
         let o = overrun_of(e, now_ms())?;
         Some(mesimon_core::command::AgentOverrunView {
             expected_secs: o.expected_secs,
@@ -600,7 +600,7 @@ impl Daemon {
         }
         // The ticket holds a list of the crown's asks (T-974): its own ask
         // still among them and not dropped, or gone with the list's turnover.
-        match (e.ask, self.crown_asks.get(&ticket)) {
+        match (e.ask, self.crown_asks.get(ticket)) {
             (Some(id), Some(list)) => list
                 .iter()
                 .find(|a| a.id == id)
@@ -716,13 +716,13 @@ mod tests {
         assert_eq!(expected, Some(15));
         b.d.turn_since.clear();
         assert_eq!(read(&mut b.d).1, Some(15), "verified restore");
-        b.d.crown_expects.get_mut(&b.worker).unwrap().unverified = true;
+        b.d.crown_expects.get_mut(b.worker).unwrap().unverified = true;
         assert_eq!(read(&mut b.d), (None, None));
-        let e = b.d.crown_expects.get_mut(&b.worker).unwrap();
+        let e = b.d.crown_expects.get_mut(b.worker).unwrap();
         e.unverified = false;
         e.session = Some(uuid::Uuid::nil());
         assert_eq!(read(&mut b.d), (None, None));
-        let e = b.d.crown_expects.get_mut(&b.worker).unwrap();
+        let e = b.d.crown_expects.get_mut(b.worker).unwrap();
         e.session = Some(b.seat);
         e.pane = Some("other pane".into());
         assert_eq!(read(&mut b.d), (None, None));

@@ -326,7 +326,7 @@ impl App {
     /// held to: none, where it is `new`.
     pub(crate) fn helper_moved(&self, held: &HelperDef, new: bool) -> Option<&'static str> {
         let now = self.board.helpers.iter().find(|h| h.id == held.id);
-        (now != (!new).then_some(held)).then(|| match now {
+        (now != (!new).then_some(held)).then_some(match now {
             Some(_) => "changed elsewhere since you opened it",
             None => "deleted elsewhere since you opened it",
         })

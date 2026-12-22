@@ -65,7 +65,7 @@ impl Slide {
         let since = self.at_ms.map_or(0, |at| now.saturating_sub(at));
         let t = since as f32 / HAND_GROW_MS as f32;
         let to = if self.opening { 1.0 } else { 0.0 };
-        (t < 1.0).then(|| self.from + (to - self.from) * (1.0 - (1.0 - t) * (1.0 - t)))
+        (t < 1.0).then_some(self.from + (to - self.from) * (1.0 - (1.0 - t) * (1.0 - t)))
     }
 }
 

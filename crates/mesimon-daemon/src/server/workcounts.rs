@@ -42,7 +42,7 @@ impl Daemon {
                 || binding.branch.is_empty()
                 || legs.len() != binding.repos.len().max(1)
                 || legs.iter().any(|l| l.unchecked || l.trouble.is_some() || l.tip.is_empty())
-                || self.turn_asks.get(&id) == Some(&crownwake::TurnAsk::Merge)
+                || self.turn_asks.get(id) == Some(&crownwake::TurnAsk::Merge)
                 || self.incomplete_work_samples.contains(&id)
             {
                 return None;

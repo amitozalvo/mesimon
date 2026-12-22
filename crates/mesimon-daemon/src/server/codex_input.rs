@@ -78,7 +78,7 @@ impl Daemon {
                 rec.unsent.take_if(|u| u.codex_resend == Some(dispatch));
             }
             let ticket = rec.ticket;
-            let unpublished = self.crown_asks.get(&ticket).is_some_and(|asks| {
+            let unpublished = self.crown_asks.get(ticket).is_some_and(|asks| {
                 asks.iter().any(|a| a.target.as_ref().and_then(|t| t.unpublished) == Some(dispatch))
             });
             let refused_before_write = receipt.is_some_and(|r| {

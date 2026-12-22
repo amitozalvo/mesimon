@@ -103,7 +103,7 @@ impl Daemon {
 
     pub(super) fn waiting_codex_retry(&self, ticket: SeatKey) -> Option<&CrownAsk> {
         self.crown_asks
-            .get(&ticket)?
+            .get(ticket)?
             .last()
             .filter(|a| a.stage == Stage::Queued && a.codex == Some(CodexDelivery::Waiting))
     }
@@ -131,7 +131,7 @@ impl Daemon {
         if a.stage != Stage::Queued && self.queued.iter().any(|q| q.key() == ticket) {
             return Some("a newer input is waiting on the ticket");
         }
-        if self.crown_asks.get(&ticket)?.last()?.id != a.id {
+        if self.crown_asks.get(ticket)?.last()?.id != a.id {
             return Some("a newer crown ask was accepted");
         }
         let by = Principal::Automation { rule: "queued_ask".into() };
@@ -363,7 +363,7 @@ impl Daemon {
             return false;
         }
         let ticket = rec.seat_key();
-        let Some(a) = self.crown_asks.get(&ticket).and_then(|list| list.iter().find(|a|
+        let Some(a) = self.crown_asks.get(ticket).and_then(|list| list.iter().find(|a|
             a.session == Some(id) && matches!(a.codex, Some(CodexDelivery::Starting(x) | CodexDelivery::Steering(x)) if x == delivery))).cloned()
         else {
             let Some(o) = self.owed.get(&id).filter(|o| o.codex_dispatch == Some(delivery)) else {

@@ -6926,7 +6926,7 @@ impl Daemon {
             if new_turn {
                 // A turn can both start and finish during the restart gap.
                 // Its new runtime id proves it ran even if we missed Running.
-                if self.crown_recheck.contains_key(&ticket)
+                if self.crown_recheck.contains_key(ticket)
                     && observed == (SessionState::Idle { stop_reason: StopReason::EndTurn })
                 {
                     self.turns_open.insert(ticket);
@@ -26887,7 +26887,7 @@ impl Daemon {
         }
         if !a.unchecked {
             let was = self.wt_answered.insert(t, a.merged);
-            let owed = self.crown_heard.get(&t).is_some_and(|h| h.awaits_merge());
+            let owed = self.crown_heard.get(t).is_some_and(|h| h.awaits_merge());
             if a.merged
                 && self.board.crown.is_some()
                 && (was == Some(false) || (was.is_none() && owed))
@@ -30841,7 +30841,7 @@ mod queued_person_push_tests {
         assert!(!d.owed.contains_key(&session));
         assert_eq!(rec.codex_turn_id.as_deref(), Some("turn"));
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(&ticket));
+        assert!(!d.turns_open.contains(ticket));
     }
 
     #[test]
@@ -30866,7 +30866,7 @@ mod queued_person_push_tests {
         assert!(!d.board.sessions[0].compacting, "older sequence cannot reopen it");
         assert_eq!(d.board.sessions[0].state, end);
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(&ticket));
+        assert!(!d.turns_open.contains(ticket));
     }
 
     #[test]
@@ -31012,7 +31012,7 @@ mod queued_person_push_tests {
         assert!(mesimon_core::quiet::is_working(rec), "the checkout is held");
         assert_eq!(rec.state, end);
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(&ticket), "no crown turn opens");
+        assert!(!d.turns_open.contains(ticket), "no crown turn opens");
         // A handover's first read of the same snapshot restores the hold.
         d.board.sessions[0].codex_side_work = false;
         d.on_codex_snapshots(codex_snap(session, 2, &end, side));
@@ -31024,7 +31024,7 @@ mod queued_person_push_tests {
         assert!(!mesimon_core::quiet::is_working(rec));
         assert_eq!(rec.state, end);
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(&ticket));
+        assert!(!d.turns_open.contains(ticket));
     }
 
     /// T-1571: two tickets share a checkout. While the Codex seat's side chat
@@ -33440,7 +33440,7 @@ mod landing_tests {
         d.turn_asks.insert(id, crownwake::TurnAsk::Merge);
         d.open_work_round(id, session);
         assert!(d.board.ticket(id).unwrap().work_counts.turn.is_none(), "train rebase");
-        d.turn_asks.remove(&id);
+        d.turn_asks.remove(id);
         d.open_work_round(id, session);
         d.close_work_round(id, session, true);
         d.open_work_round(id, session);
@@ -34181,7 +34181,7 @@ mod crown_checkout_tests {
                 ));
             }
             assert_eq!(status(&d), "taken");
-            assert!(!d.crown_expects.contains_key(&ticket));
+            assert!(!d.crown_expects.contains_key(ticket));
             assert!(d.overrun_view(ticket.into()).is_none());
         }
     }

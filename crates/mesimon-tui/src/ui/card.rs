@@ -1642,18 +1642,16 @@ pub(super) fn render(
         })
         .collect();
     let shown_by = ticket.hand_shown_by(|h| here(h, ctx.elsewhere)).map(|(_, by)| by);
-    if !(selected || trail || held || doomed || ctx.row) {
-        if !marked.is_empty() {
-            let mut row = bar_spans();
-            row.push(Span::raw(" ".repeat(1 + glyph_cells)));
-            let ink = Style::default().fg(if cursorish { theme.sel.dim2 } else { theme.rest.dim2 });
-            let room = t_cells.saturating_sub(glyph_cells);
-            let helpers = helpers_first(marked.clone(), shown_by);
-            row.extend(session_spans(theme, helpers, room, ink, ink, None));
-            let used = super::spans_width(&row);
-            row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
-            lines.push(Line::from(row).style(acc_style));
-        }
+    if !(selected || trail || held || doomed || ctx.row || marked.is_empty()) {
+        let mut row = bar_spans();
+        row.push(Span::raw(" ".repeat(1 + glyph_cells)));
+        let ink = Style::default().fg(if cursorish { theme.sel.dim2 } else { theme.rest.dim2 });
+        let room = t_cells.saturating_sub(glyph_cells);
+        let helpers = helpers_first(marked.clone(), shown_by);
+        row.extend(session_spans(theme, helpers, room, ink, ink, None));
+        let used = super::spans_width(&row);
+        row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
+        lines.push(Line::from(row).style(acc_style));
     }
 
     // A table row (T-1240) asked open takes one line under its title, never

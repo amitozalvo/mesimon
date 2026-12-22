@@ -5801,7 +5801,7 @@ mod tests {
         #[derive(Deserialize)]
         #[serde(tag = "resp", rename_all = "snake_case")]
         enum OldResponse {
-            Board { board: Board, archived: usize },
+            Board { board: Box<Board>, archived: usize },
             TicketKeys { found: Vec<OldHit> },
         }
         #[derive(Deserialize)]

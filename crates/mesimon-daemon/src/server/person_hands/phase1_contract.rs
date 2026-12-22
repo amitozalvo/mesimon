@@ -374,7 +374,7 @@ fn acknowledging_a_watched_worker_leaves_its_earlier_person_hand_open() {
         let telling = d.telling();
         let wakes = std::mem::take(&mut *d.crown_wakes);
         d.told(crown, telling, &wakes);
-        assert_eq!(d.crown_hands.get(&t).unwrap().reason, "Something for the crown");
+        assert_eq!(d.crown_hands.get(t).unwrap().reason, "Something for the crown");
         stayed(d, t);
         assert_eq!(d.agent_state_view(t).unwrap().raised.as_deref(), Some("Pick a date"));
     });

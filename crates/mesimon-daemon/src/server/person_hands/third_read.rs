@@ -186,7 +186,7 @@ fn a_mark_already_told_and_a_mark_the_crown_never_claimed_add_no_promotion() {
         let telling = d.telling();
         let wakes = std::mem::take(&mut d.crown_wakes);
         d.told(d.board.crown.unwrap(), telling, &wakes);
-        assert!(d.crown_hands.contains_key(&t));
+        assert!(d.crown_hands.contains_key(t));
         assert!(d.board.ticket(t).unwrap().raised.is_none());
         let other = new_holder(d);
         let mut unclaimed = d.board.ticket(other).unwrap().clone();
@@ -229,11 +229,11 @@ fn a_refused_snooze_keeps_the_crowns_already_told_words() {
         let telling = d.telling();
         let wakes = std::mem::take(&mut d.crown_wakes);
         d.told(crown, telling, &wakes);
-        let before = d.crown_hands.get(&t).unwrap().clone();
+        let before = d.crown_hands.get(t).unwrap().clone();
         d.board.sessions.clear();
         block_save(d, "T-1");
         assert!(matches!(d.snooze_ticket(t, now_secs() + 3600, false), Response::Err { .. }));
-        assert_eq!(d.crown_hands.get(&t), Some(&before));
+        assert_eq!(d.crown_hands.get(t), Some(&before));
     });
 }
 

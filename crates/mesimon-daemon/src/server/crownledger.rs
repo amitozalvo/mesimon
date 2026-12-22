@@ -1173,7 +1173,7 @@ mod tests {
                "wakes": [{{"worker": "{w}", "cause": "answered", "finished": false, "late": false}}]}}"#
         );
         let old = parse(&v1).unwrap();
-        assert_eq!(old.asks.get(&w), Some(&TurnAsk::Crown(c)));
+        assert_eq!(old.asks.get(w), Some(&TurnAsk::Crown(c)));
         assert_eq!(old.wakes.len(), 1);
         let ask = ulid::Ulid::from_parts(1, 9);
         let mut ledger = Ledger { schema_version: CROWN_SCHEMA, ..Ledger::default() };
@@ -1181,7 +1181,7 @@ mod tests {
         let text = serde_json::to_string(&ledger).unwrap();
         assert!(text.contains(r#""said":"taken""#), "{text}");
         assert_eq!(
-            parse(&text).unwrap().asks.get(&w),
+            parse(&text).unwrap().asks.get(w),
             Some(&TurnAsk::Asked { crown: c, ask, said: crownwake::Said::Taken })
         );
     }
@@ -1204,7 +1204,7 @@ mod tests {
         );
         let ledger = parse(&v2).unwrap();
         assert_eq!(ledger.wakes.len(), 1);
-        let e = ledger.expects.get(&w).unwrap();
+        let e = ledger.expects.get(w).unwrap();
         assert!(e.told && e.began_ms == Some(5) && e.ask == Some(ulid::Ulid::from_parts(1, 9)));
         let text = serde_json::to_string_pretty(&ledger).unwrap();
         assert!(text.contains(r#""cause": "overrun""#) && text.contains(r#""running_secs": 75"#));

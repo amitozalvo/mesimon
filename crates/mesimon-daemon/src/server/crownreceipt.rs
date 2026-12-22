@@ -110,7 +110,7 @@ impl Receipt {
 impl Daemon {
     pub(super) fn receipt_holds(&self, id: impl Into<SeatKey>, seen: &str) -> bool {
         let id = id.into();
-        self.receipts.get(&id).is_some_and(|r| {
+        self.receipts.get(id).is_some_and(|r| {
             (r.stamp == seen || r.superseded.iter().any(|s| s == seen))
                 && r.owner == self.receipt_owner()
                 && self.receipt_current(id, r)
@@ -159,10 +159,10 @@ impl Daemon {
         let id = id.into();
         let Some(r) = self
             .receipts
-            .get(&id)
+            .get(id)
             .filter(|r| r.stamp == seen || r.superseded.iter().any(|s| s == seen))
         else {
-            let revoked = self.receipts_revoked.get(&id)?;
+            let revoked = self.receipts_revoked.get(id)?;
             return revoked.stamps.iter().any(|s| s == seen).then(|| vec![revoked.why.to_string()]);
         };
         let now = self.parts(id);
@@ -198,7 +198,7 @@ impl Daemon {
     /// A chain ends: its stamps refuse from here on, naming `why`.
     pub(super) fn revoke_receipt(&mut self, ticket: impl Into<SeatKey>, why: &'static str) {
         let ticket = ticket.into();
-        if let Some(r) = self.receipts.remove(&ticket) {
+        if let Some(r) = self.receipts.remove(ticket) {
             let mut stamps = r.superseded;
             stamps.push(r.stamp);
             self.receipts_revoked.insert(ticket, Revoked { stamps, why });
@@ -253,7 +253,7 @@ impl Daemon {
             input,
             prior: self
                 .receipts
-                .get(&target)
+                .get(target)
                 .filter(|r| self.receipt_holds(target, &r.stamp))
                 .map(|r| r.stamp.clone()),
             seat: self.board.seat(target).map(|s| s.id),
@@ -276,7 +276,7 @@ impl Daemon {
         self.moved_by.retain(|t, _| board.ticket(*t).is_some());
         let parts = self.parts(target);
         let owner = self.receipt_owner();
-        let prior = self.receipts.remove(&target).filter(|r| {
+        let prior = self.receipts.remove(target).filter(|r| {
             r.owner == owner
                 && self.seat_holds(target, r.seat)
                 && match &write {
@@ -337,7 +337,7 @@ impl Daemon {
             return;
         };
         let ticket = s.seat_key();
-        let Some(r) = self.receipts.get_mut(&ticket) else { return };
+        let Some(r) = self.receipts.get_mut(ticket) else { return };
         let owed = self.owed.get(&session);
         let matched = (!ahead)
             .then(|| {
@@ -667,7 +667,7 @@ mod tests {
                 let write = during_write.then(|| d.receipt_write(id, Some(&receipt)));
                 let seat = d.board.sessions[0].clone();
                 d.receipt_state(&seat, &edge(seat.state.clone(), SessionState::Running));
-                assert!(!d.receipts.contains_key(&id));
+                assert!(!d.receipts.contains_key(id));
                 d.receipt_seen(id, write);
                 assert!(!d.receipt_holds(id, &seen));
                 assert!(!d.receipt_holds(id, &receipt));
@@ -928,15 +928,15 @@ mod tests {
         let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
         assert!(crownexpect::turn_begins(&idle, &SessionState::Running));
         d.receipt_state(&rec, &edge(idle, SessionState::Running));
-        assert!(d.receipts.contains_key(&rec.ticket));
+        assert!(d.receipts.contains_key(rec.ticket));
         assert!(!d.receipts[&rec.ticket].beginning, "no new prompt allowance");
         d.sample_async_stops(Some(&[]), Ok(&[]), 3_000);
         assert!(!d.async_stop_pending(id));
         let ended = d.machines.get_mut(&id).unwrap().tick(3_000).unwrap();
         d.receipt_state(&rec, &ended);
-        assert!(d.receipts.contains_key(&rec.ticket), "release is its own turn ending");
+        assert!(d.receipts.contains_key(rec.ticket), "release is its own turn ending");
         d.receipt_state(&rec, &edge(ended.to, SessionState::Running));
-        assert!(!d.receipts.contains_key(&rec.ticket), "a real foreign turn still revokes");
+        assert!(!d.receipts.contains_key(rec.ticket), "a real foreign turn still revokes");
         drop(d);
         std::fs::remove_dir_all(dir).unwrap();
     }
