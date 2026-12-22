@@ -52,24 +52,64 @@ fn hears(h: &Harness, words: &str) {
     wait_until(Duration::from_secs(30), words, || h.got().contains(words));
 }
 
+/// The files the daemon set aside in the board's folder.
+fn set_aside(h: &Harness) -> Vec<String> {
+    let kept = std::fs::read_dir(h.paths.board_dir.join("board")).unwrap();
+    let names = kept.map(|f| f.unwrap().file_name().into_string().unwrap());
+    names.filter(|n| n.contains("quarantine")).collect()
+}
+
 /// A prompt may quote a merge (T-2039): the daemon started after reads the
-/// file as the board it was, and sets nothing aside.
+/// file as the board it was, and the helper is told those exact lines.
 #[test]
-fn a_prompt_that_quotes_a_conflict_is_there_after_a_restart() {
+fn a_prompt_that_quotes_a_conflict_is_delivered_after_a_restart() {
     let Some(h) = Harness::boot("helper-conflict", Some(STUB)) else { return };
-    let merger = HelperDef {
-        text: "Look for\n<<<<<<< HEAD\n=======\n>>>>>>> main\nin the diff.".into(),
-        ..review()
-    };
+    let quoted = ["mesimon-look-1", "<<<<<<< HEAD", "=======", ">>>>>>> main", "mesimon-end-1"];
+    let merger = HelperDef { text: quoted.join("\n"), ..review() };
     let mut c = h.client("define");
     let save = Command::SaveHelper { was: None, helper: merger.clone() };
     assert!(matches!(c.request(save), Response::Ok));
     drop(c);
     h.restart_after(|| ());
-    assert_eq!(h.client("defined").board().helpers, [merger]);
-    let kept = std::fs::read_dir(h.paths.board_dir.join("board")).unwrap();
-    let names: Vec<_> = kept.map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
-    assert!(!names.iter().any(|n| n.contains("quarantine")), "{names:?}");
+    let mut c = h.client("defined");
+    assert_eq!(c.board().helpers, [merger]);
+    assert_eq!(set_aside(&h), [""; 0]);
+    let ticket = c.create_ticket("a merge to look at");
+    let helper = start(&mut c, ticket, "mesimon-words-2");
+    let source = "{\"source\":\"startup\"}";
+    hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", source);
+    hears(&h, "mesimon-words-2");
+    let got = h.got();
+    let lines: Vec<_> = got.lines().map(str::trim).collect();
+    let at = lines.iter().position(|l| l.ends_with(quoted[0])).unwrap();
+    assert_eq!(lines[at + 1..at + quoted.len()], quoted[1..], "{got}");
+}
+
+/// A conflict git left inside that prompt is still TOML: the next daemon sets
+/// the file aside, and no helper starts on both sides of it.
+#[test]
+fn a_conflict_left_inside_a_prompt_starts_nobody() {
+    let Some(h) = Harness::boot("helper-unresolved", Some(STUB)) else { return };
+    let mut c = h.client("define");
+    let helper = HelperDef { text: "mesimon-look-1\nours\nlast".into(), ..review() };
+    assert!(matches!(c.request(Command::SaveHelper { was: None, helper }), Response::Ok));
+    drop(c);
+    h.restart_after(|| {
+        let file = h.paths.board_dir.join("board/columns.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        let both = "\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n";
+        let bad = text.replacen("\nours\n", both, 1);
+        assert_ne!(bad, text);
+        std::fs::write(&file, bad).unwrap();
+    });
+    let mut c = h.client("after");
+    assert_eq!(set_aside(&h).len(), 1);
+    assert_eq!(c.board().helpers, []);
+    let ticket = c.create_ticket("nobody to start");
+    let start =
+        Command::StartHelper { ticket, helper: "Review".into(), tier: None, text: String::new() };
+    let Response::Err { message } = c.request(start) else { panic!("it started") };
+    assert_eq!(message, "no helper Review on this board");
 }
 
 #[test]

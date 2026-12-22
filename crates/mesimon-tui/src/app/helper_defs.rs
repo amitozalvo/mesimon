@@ -41,6 +41,19 @@ fn name_cell(name: &str) -> String {
     format!("{name}{}", " ".repeat(HELPER_NAME_MAX.saturating_sub(name.width())))
 }
 
+/// The room's title: the name of the helper whose prompt it is.
+fn room_title(helper: &HelperDef) -> EditBuffer {
+    EditBuffer::from_text(scrub_cells(&helper.name, false), usize::MAX)
+}
+
+/// Hold the room to `helper`, by its name now. The name is not the room's to
+/// edit, so a new one is no unsaved change.
+fn hold_room(ed: &mut Editor, helper: HelperDef, new: bool) {
+    ed.title = room_title(&helper);
+    ed.baseline.0 = ed.title.as_str().to_string();
+    ed.purpose = EditorPurpose::Helper { helper, new };
+}
+
 impl App {
     pub(super) fn fill_helper_ctx(&self, c: &mut Ctx) {
         c.helper_names = self
@@ -102,11 +115,14 @@ impl App {
 
     /// The page's rows.
     pub(crate) fn helper_page_rows(&self) -> Vec<(String, String)> {
-        let (Some(h), Mode::HelperEdit { was, .. }) = (self.edited_helper(), &self.mode) else {
+        let (Some(h), Mode::HelperEdit { idx, field, was, .. }) =
+            (self.edited_helper(), &self.mode)
+        else {
             return Vec::new();
         };
-        let delete =
-            if was.is_some() { "Delete helper ∙ enter again confirms" } else { "Delete helper" };
+        // An open name field holds `was` too, and its Enter saves the name.
+        let armed = *idx == DELETE && field.is_none() && was.is_some();
+        let delete = if armed { "Delete helper ∙ enter again confirms" } else { "Delete helper" };
         vec![
             (
                 format!("Name: {}", scrub_cells(&h.name, false)),
@@ -299,8 +315,7 @@ impl App {
             );
             return;
         }
-        let name = scrub_cells(&helper.name, false);
-        let title = EditBuffer::from_text(name, usize::MAX);
+        let title = room_title(&helper);
         let body = TextArea::from_text(&helper.text, HELPER_TEXT_MAX_BYTES);
         self.status.clear();
         let purpose = EditorPurpose::Helper { helper, new };
@@ -341,14 +356,14 @@ impl App {
                     false => "changed elsewhere ∙ nothing was saved ∙ ^s again saves over it",
                 }
                 .into();
-                ed.purpose = EditorPurpose::Helper { helper: now.unwrap_or(helper), new };
+                hold_room(ed, now.unwrap_or(helper), new);
             }
             return Ok(false);
         }
         self.refresh()?;
         // As the board keeps it, or the room would read it as another's edit.
         let kept = self.board.helpers.iter().find(|h| h.id == next.id).cloned().unwrap_or(next);
-        ed.purpose = EditorPurpose::Helper { helper: kept, new: false };
+        hold_room(ed, kept, false);
         ed.saved();
         self.status = format!("{said} saved");
         Ok(true)

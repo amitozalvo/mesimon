@@ -69378,11 +69378,19 @@ suite is owed after merge.
   under the name field is said and refused, and the prompt's first `^s` is refused.
   A second `^s`, which the refusal names, saves over it: refused for good, a long
   prompt would be stranded in the room.
-- A prompt quoting `<<<<<<< HEAD` set `columns.toml` aside at the next start. The file
-  is parsed before it is scanned for markers, as a ticket's is (T-1884), at the load,
-  an import's read and a proposal's preflight (`store::parse_fault`). *Refuted:*
-  escaping the marker on save: a hand edit or an older build writes it plain. Not
-  seen: a conflict git leaves wholly inside one prompt's string, which is valid TOML.
+- A prompt quoting `<<<<<<< HEAD` set `columns.toml` aside at the next start. It is now
+  written on one line, escaped (`store::without_markers`), so no line of the file as
+  mesimon writes it starts with a marker, and the load, an import's read and a proposal's preflight
+  scan before they parse, as before. The rest of the file is written as it was. This
+  settles T-1948 for the files mesimon writes; a marker a person types at column zero by
+  hand, or an older build wrote, still sets the file aside.
+  *Refuted, a second time:* parsing before the scan (`cca99283`, T-1948's `aa3c9cab`
+  again): a conflict git leaves wholly inside a multi-line prompt is TOML, so both sides
+  reached an agent. A test runs `git merge-file` on a helper's prompt and on
+  `prompt_merged`. *Refuted:* `toml::to_string` for the one-line form: toml 0.9 picks a
+  string's style as the pretty writer does, and the marker stays at column zero.
+- The delete row asked for its second press while the name field was open, whose Enter
+  saves the name. A prompt's room refused over a rename kept the old name as its title.
 - A hand-edited name is scrubbed in its field too; a blank new name is refused in
   words; the page's line on names fits at 80×24.
 - PROMISES and USING say which proposals show a prompt whole, and which queued words a

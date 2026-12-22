@@ -209,6 +209,30 @@ fn a_delete_takes_two_presses_and_any_move_disarms_it() {
     assert!(app.status.contains("reviewer deleted"), "{}", app.status);
 }
 
+/// The delete row asks for its second press only when it is armed: an open name
+/// field's Enter saves the name.
+#[test]
+fn only_an_armed_delete_says_enter_confirms_it() {
+    let asks = |app: &App| {
+        [(80, 24), (120, 30)].map(|(w, h)| {
+            let rows = render(app, w, h);
+            has(&rows, "Delete helper");
+            rows.iter().any(|r| r.contains("enter again confirms"))
+        })
+    };
+    let (mut app, _) = app_with(two());
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(app.mode, Mode::HelperEdit { field: Some(_), was: Some(_), .. }));
+    assert_eq!(asks(&app), [false; 2], "a rename");
+    press(&mut app, KeyCode::Esc);
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Down);
+    assert_eq!(asks(&app), [false; 2], "not pressed yet");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(asks(&app), [true; 2], "armed");
+}
+
 /// Another client's edit, landed on this one's board.
 fn elsewhere(app: &mut App, command: Command) {
     assert!(matches!(app.req(command), Response::Ok));
@@ -243,6 +267,11 @@ fn a_prompt_changed_or_deleted_elsewhere_is_refused_once_then_the_persons_choice
         has(&render(&app, 80, 24), "nothing was saved ∙ ^s again saves over it");
         let Mode::Editor(ed) = &app.mode else { panic!("the room stays: {:?}", app.mode) };
         assert_eq!(ed.body.as_str(), mine);
+        // Held to the helper as it is now, the room is titled by that name.
+        assert_eq!(ed.title.as_str(), "critic");
+        let rows = render(&app, 120, 30);
+        has(&rows, "critic");
+        assert!(!rows.iter().any(|r| r.contains("reviewer")), "{rows:#?}");
         ctrl(&mut app, 's');
         assert_eq!(app.board.helpers[0], def("h-review", "critic", &mine));
     }

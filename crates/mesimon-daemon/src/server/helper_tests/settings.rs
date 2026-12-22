@@ -136,7 +136,8 @@ fn a_prompt_that_quotes_a_conflict_outlives_a_restart() {
         assert_eq!(loaded.board.helpers.last(), Some(&new));
     }
     let written = std::fs::read_to_string(b.d.paths.board_dir.join("board/columns.toml")).unwrap();
-    assert!(written.lines().any(|l| l == "<<<<<<< HEAD"), "at column zero: {written}");
+    assert!(!written.lines().any(|l| l.starts_with("<<<<<<< ")), "{written}");
+    assert!(!written.lines().any(|l| l.starts_with(">>>>>>> ")), "{written}");
     crate::store::check_columns_on_disk(&b.d.paths, &b.d.board, &written).unwrap();
 }
 
