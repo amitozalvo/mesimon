@@ -808,20 +808,29 @@ impl Daemon {
         SharedSeatHands { helper_marks: marks.cloned().unwrap_or_default(), ..primary_hands(t) }
     }
 
-    /// Of a ticket's helper marks, the ones of sessions on this board: this
-    /// computer's to state. While its sessions could not be read, so is every
-    /// mark no other computer has stated in `held`.
-    fn seat_own_marks(&self, marks: &[Raised], held: &seat_plane::SeatMarks) -> Vec<Raised> {
+    /// A ticket's helper marks this computer has a say in: its own to state,
+    /// the ones of sessions on this board, and the unclaimed. While its
+    /// sessions could not be read, its own are the ones it stated last, and a
+    /// mark no computer has stated in `held` is unclaimed: shown as it is, and
+    /// stated by nobody until the sessions say whose it is.
+    fn seat_own_marks(
+        &self,
+        marks: &[Raised],
+        held: &seat_plane::SeatMarks,
+    ) -> (Vec<Raised>, Vec<Raised>) {
         let me = self.seat_me().map(|me| me.to_hex()).unwrap_or_default();
-        let theirs = |r: &Raised| {
-            let mut others = held.iter().filter(|(host, _)| **host != me);
-            others.any(|(_, stated)| stated.marks.iter().any(|m| m.by == r.by))
-        };
-        let own = |r: &&Raised| {
-            self.board.sessions.iter().any(|s| r.is_by(s.id))
-                || (self.sessions_unread && !theirs(r))
-        };
-        marks.iter().filter(own).cloned().collect()
+        let (mut own, mut unclaimed) = (Vec::new(), Vec::new());
+        for r in marks {
+            let states = |s: &mesimon_core::team::HelperMarks| s.marks.iter().any(|m| m.by == r.by);
+            if self.board.sessions.iter().any(|s| r.is_by(s.id))
+                || (self.sessions_unread && held.get(&me).is_some_and(states))
+            {
+                own.push(r.clone());
+            } else if self.sessions_unread && !held.values().any(states) {
+                unclaimed.push(r.clone());
+            }
+        }
+        (own, unclaimed)
     }
 
     /// State this computer's helper marks where they moved, and take down the
@@ -837,9 +846,10 @@ impl Daemon {
                 continue;
             }
             let mut marks = held.cloned().unwrap_or_default();
-            let own = self.seat_own_marks(&t.helper_hands, &marks);
+            let (own, unclaimed) = self.seat_own_marks(&t.helper_hands, &marks);
             seat_plane::state_marks(&mut marks, &me, own.clone());
-            let show = seat_plane::shown_marks(&marks, own, |h| siblings.iter().any(|s| s == h));
+            let sibling = |h: &str| siblings.iter().any(|s| s == h);
+            let show = seat_plane::shown_marks(&marks, own, unclaimed, sibling);
             if show != t.helper_hands {
                 shown.push((t.id, show));
             }
@@ -847,8 +857,10 @@ impl Daemon {
                 stated.push((t.id, marks));
             }
         }
-        let gone: Vec<ulid::Ulid> =
-            state.seat_marks.keys().filter(|t| self.board.ticket(**t).is_none()).copied().collect();
+        // A ticket a rename left aside is not gone: whose its marks are, and
+        // each computer's count, are read again as it lands.
+        let left = |t: &&ulid::Ulid| self.board.ticket(**t).is_none() && !self.ticket_stranded(**t);
+        let gone: Vec<ulid::Ulid> = state.seat_marks.keys().filter(left).copied().collect();
         if let Some(state) = self.team.state.as_mut() {
             self.team.state_dirty |= !(stated.is_empty() && gone.is_empty());
             state.seat_marks.retain(|t, _| !gone.contains(t));
@@ -899,15 +911,15 @@ impl Daemon {
         }
         let siblings = self.seat_siblings();
         let mut marks = mine.helper_marks;
-        let own = self.seat_own_marks(&shown, &marks);
+        let (own, unclaimed) = self.seat_own_marks(&shown, &marks);
         if let Some(me) = self.seat_me().map(|me| me.to_hex()) {
             seat_plane::state_marks(&mut marks, &me, own.clone());
             seat_plane::merge_marks(&mut marks, &theirs.helper_marks);
             // This computer's word on its own is never a sibling's copy of it.
             seat_plane::state_marks(&mut marks, &me, own.clone());
         }
-        let helper_hands =
-            seat_plane::shown_marks(&marks, own, |h| siblings.iter().any(|s| s == h));
+        let sibling = |h: &str| siblings.iter().any(|s| s == h);
+        let helper_hands = seat_plane::shown_marks(&marks, own, unclaimed, sibling);
         self.seat_mark(hex, digest_of(theirs));
         self.seat_mark_raised(hex, &theirs.raised);
         if let Some(state) = self.team.state.as_mut().filter(|_| !marks.is_empty()) {

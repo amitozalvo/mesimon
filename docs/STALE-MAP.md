@@ -68618,11 +68618,23 @@ later slices call.
   its file is a newer build's: `store::ticket_on_disk`) waits there until the
   ticket is back, and is compared as it lands (`team_land_stranded`) or at the
   next start.
+- `orphan_raises` holds only marks to take down. What the crown may still be
+  owed waits in `deferred_ledger` (`defer_uncheckable`): all the ledger says of a
+  helper whose record could not be read, and the hands and wakes of a helper
+  still there whose ticket is off the board. It is written back in its own
+  fields, and restored at the next start or as the ticket lands
+  (`restore_landed_raises`). A prepared raise in it has a list of its own
+  (`deferred_preparing`), so the primary's next raise has the slot. *Refuted:*
+  both in `orphan_raises`, which let go of them once the ticket or the sessions
+  were back, with the helper's wake and the record that takes its mark down.
 - A start that could not read `sessions.json` (`Loaded::sessions_unread`, moved
   aside or not) knows of no helper that is gone. No mark comes down, this
-  computer still states its helpers' marks to its seat (any mark no sibling
-  stated), and what the ledger says of them is kept aside whole
-  (`unread_ledger`) and written back for the start that reads the file. After a
+  computer still states to its seat the helpers' marks it stated last, and what
+  the ledger says of them is kept aside whole (`deferred_ledger`) and written
+  back for the start that reads the file. A mark no computer stated is shown and
+  stated by nobody until then. *Refuted:* stating it as this computer's, which
+  no clear of the computer it was from could take down. For the same reason a
+  ticket a rename left aside keeps its statements (`seat_state_marks`). After a
   file moved aside that is the next start, which reads the new one. *Refuted:*
   taking them for present that run: the restart's look (`hear_restored`) spent
   their open turns and asks. *Refuted:* barring `crown.json` for the run, which

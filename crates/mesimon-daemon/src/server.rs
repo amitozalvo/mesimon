@@ -1327,13 +1327,14 @@ pub struct Daemon {
     preparing_hand: Tracked<Option<(SeatKey, crownwake::HandOccurrence)>>,
     /// Marks of helpers gone from the board that could not be saved off their
     /// tickets (`retire_orphan_raises`), or whose ticket is not on the board
-    /// yet, for its landing or the next start to try again. Apart
-    /// from `preparing_hand`, which the next raise takes (T-2032).
+    /// yet, for its landing or the next start to try again (T-2032). Nothing
+    /// here is owed a wake: what may be is in `deferred_ledger`.
     orphan_raises: Tracked<Vec<(SeatKey, crownwake::HandOccurrence)>>,
-    /// What the ledger says of helpers whose records could not be read
-    /// (`sessions_unread`), written back as it was for the start that reads
-    /// them. Set at the start and let go with the crown, both of which write.
-    unread_ledger: Option<Box<crownledger::Ledger>>,
+    /// What the ledger says of helpers the start had nothing to compare with
+    /// (`defer_uncheckable`): their records could not be read, or their ticket
+    /// is off the board. Written back for the start that has it, and restored
+    /// where the ticket lands (`restore_landed_raises`). Goes with the crown.
+    deferred_ledger: Tracked<Option<Box<crownledger::Ledger>>>,
     /// Workers the restored ledger names, owed one look after the restart
     /// (T-602, `hear_restored`), with the turn the last daemon did not
     /// judge; let go at `crown_recheck_until`.
@@ -2902,7 +2903,7 @@ impl Daemon {
             open_crown_hands: Default::default(),
             preparing_hand: Default::default(),
             orphan_raises: Default::default(),
-            unread_ledger: None,
+            deferred_ledger: None.into(),
             crown_recheck: SeatMap::new(),
             crown_recheck_until: 0,
             crown_barred,

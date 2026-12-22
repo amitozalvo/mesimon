@@ -195,15 +195,17 @@ pub fn merge_marks(all: &mut SeatMarks, theirs: &SeatMarks) {
     }
 }
 
-/// The marks a ticket shows: `mine`, and what each of the seat's other
-/// computers last stated of its own.
+/// The marks a ticket shows: `mine`, what each of the seat's other computers
+/// last stated of its own, and of the `unclaimed` those none of these has.
 pub fn shown_marks(
     all: &SeatMarks,
     mine: Vec<Raised>,
+    unclaimed: Vec<Raised>,
     sibling: impl Fn(&str) -> bool,
 ) -> Vec<Raised> {
     let mut out = mine;
-    for r in all.iter().filter(|(host, _)| sibling(host)).flat_map(|(_, m)| &m.marks) {
+    let theirs = all.iter().filter(|(host, _)| sibling(host)).flat_map(|(_, m)| &m.marks);
+    for r in theirs.chain(&unclaimed) {
         if !out.iter().any(|o| o.by == r.by) {
             out.push(r.clone());
         }
@@ -327,7 +329,7 @@ mod helper_tests {
             state_marks(&mut self.2, self.0, self.1.clone());
         }
         fn shows(&self) -> Vec<String> {
-            let shown = shown_marks(&self.2, self.1.clone(), |h| h != self.0);
+            let shown = shown_marks(&self.2, self.1.clone(), Vec::new(), |h| h != self.0);
             shown.into_iter().map(|r| r.reason).collect()
         }
     }

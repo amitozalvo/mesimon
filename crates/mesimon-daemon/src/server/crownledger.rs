@@ -107,6 +107,10 @@ pub(super) struct Ledger {
     open_hands: SeatMap<crownwake::HandOccurrence>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     preparing_hand: Option<(SeatKey, crownwake::HandOccurrence)>,
+    /// The prepared raises of `Daemon::deferred_ledger` (T-2032): apart from
+    /// `preparing_hand`, which the next raise takes, and owed their wake.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deferred_preparing: Vec<(SeatKey, crownwake::HandOccurrence)>,
     /// `Daemon::orphan_raises` (T-2032). Each names a helper, so the file is
     /// schema 5 while it holds one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -156,7 +160,8 @@ pub(super) struct Ledger {
 impl Ledger {
     /// Take out what it says of the seats `out` picks. A wake in delivery is
     /// owed again there, as one whose seat is gone is. An `agy` wake stays
-    /// whole: its receipt matches one record of the words pasted.
+    /// whole: its receipt matches one record of the words pasted. A prepared
+    /// raise joins the deferred ones, so the slot is the next raise's.
     fn split_off(&mut self, out: impl Fn(&SeatKey) -> bool) -> Ledger {
         fn part<T>(map: &mut SeatMap<T>, out: impl Fn(&SeatKey) -> bool) -> SeatMap<T> {
             let (taken, left): (Vec<_>, Vec<_>) =
@@ -176,6 +181,10 @@ impl Ledger {
         }
         let turns_open = self.turns_open.iter().filter(|seat| out(seat)).copied().collect();
         self.turns_open.retain(|seat| !out(seat));
+        let (mut deferred_preparing, left): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.deferred_preparing).into_iter().partition(|(s, _)| out(s));
+        self.deferred_preparing = left;
+        deferred_preparing.extend(self.preparing_hand.take_if(|(seat, _)| out(seat)));
         Ledger {
             wakes,
             heard: part(&mut self.heard, &out),
@@ -183,7 +192,7 @@ impl Ledger {
             asks: part(&mut self.asks, &out),
             hands: part(&mut self.hands, &out),
             open_hands: part(&mut self.open_hands, &out),
-            preparing_hand: self.preparing_hand.take_if(|(seat, _)| out(seat)),
+            deferred_preparing,
             out_asks: part(&mut self.out_asks, &out),
             expects: part(&mut self.expects, &out),
             ..Ledger::default()
@@ -208,12 +217,24 @@ impl Ledger {
         join(&mut self.open_hands, part.open_hands);
         join(&mut self.out_asks, part.out_asks);
         join(&mut self.expects, part.expects);
-        // The slot holds one. Another raise is in it only while it is saved.
-        if self.preparing_hand.is_none() {
-            self.preparing_hand = part.preparing_hand;
-        } else {
-            self.orphan_raises.extend(part.preparing_hand);
+        self.deferred_preparing.extend(part.deferred_preparing);
+    }
+
+    /// Its hands and what is owed of them, without the turns.
+    fn deliveries(self) -> Ledger {
+        Ledger {
+            wakes: self.wakes,
+            hands: self.hands,
+            open_hands: self.open_hands,
+            deferred_preparing: self.deferred_preparing,
+            ..Ledger::default()
         }
+    }
+
+    /// Every raise it has, prepared or finished.
+    fn raises(&self) -> impl Iterator<Item = (&SeatKey, &crownwake::HandOccurrence)> {
+        let prepared = self.preparing_hand.iter().chain(&self.deferred_preparing);
+        prepared.map(|(worker, hand)| (worker, hand)).chain(&self.open_hands)
     }
 
     fn names_a_helper(&self) -> bool {
@@ -227,8 +248,8 @@ impl Ledger {
             .chain(self.turns_open.iter())
             .chain(self.asks.keys())
             .chain(self.hands.keys())
-            .chain(self.open_hands.keys())
-            .chain(self.preparing_hand.iter().chain(&self.orphan_raises).map(|(w, _)| w))
+            .chain(self.raises().map(|(w, _)| w))
+            .chain(self.orphan_raises.iter().map(|(w, _)| w))
             .chain(self.out_asks.keys())
             .chain(self.expects.keys())
             .any(|seat| !seat.is_primary())
@@ -270,15 +291,13 @@ fn helper_stands(board: &Board, seat: &SeatKey) -> bool {
 
 /// The raises of helpers gone from the board, prepared or finished, a clear
 /// under way included: each may have a mark on its ticket nobody is left to
-/// lower. So may one whose ticket is not on the board, which the ledger keeps
-/// nowhere else until it is.
-fn missing_raises(
+/// lower. So may one whose ticket is not on the board, where no crown is owed
+/// it (`Daemon::deferred_ledger` has it otherwise).
+fn missing_raises<'a>(
     board: &Board,
-    preparing: &Option<(SeatKey, crownwake::HandOccurrence)>,
-    open: &SeatMap<crownwake::HandOccurrence>,
+    raises: impl Iterator<Item = (&'a SeatKey, &'a crownwake::HandOccurrence)>,
 ) -> Vec<(SeatKey, crownwake::HandOccurrence)> {
-    (preparing.iter().map(|(worker, hand)| (worker, hand)))
-        .chain(open)
+    raises
         .filter(|(worker, _)| {
             let off_board = !worker.is_primary() && board.ticket(worker.ticket).is_none();
             off_board || !helper_stands(board, worker)
@@ -305,8 +324,8 @@ macro_rules! ledger_fields {
                     $($saved: $value,)+
                 }
             };
-            if let Some(unread) = &$this.unread_ledger {
-                ledger.absorb((**unread).clone());
+            if let Some(deferred) = &*$this.deferred_ledger {
+                ledger.absorb((**deferred).clone());
             }
             ledger.schema_version = ledger.write_schema();
             ledger
@@ -338,6 +357,8 @@ impl Daemon {
         hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
         open_hands: open_crown_hands => self.open_crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
         preparing_hand: preparing_hand => (*self.preparing_hand).clone(),
+        // `ledger` puts all of the deferred part back in, these too.
+        deferred_preparing: deferred_ledger => Vec::new(),
         orphan_raises: orphan_raises => self.orphan_raises.to_vec(),
         entering: crown_wake_entering => (*self.crown_wake_entering).clone(),
         taken: crown_wakes_taken => self.crown_wakes_taken.to_vec(),
@@ -375,36 +396,82 @@ impl Daemon {
     /// The crown is leaving with its hands: a missing helper's are kept for
     /// the next start to take off their tickets.
     pub(super) fn set_aside_missing_raises(&mut self) {
-        let mut missing = missing_raises(&self.board, &self.preparing_hand, &self.open_crown_hands);
-        if let Some(unread) = self.unread_ledger.take() {
-            let raises = missing_raises(&self.board, &unread.preparing_hand, &unread.open_hands);
-            missing.extend(raises);
+        let preparing = self.preparing_hand.iter().map(|(worker, hand)| (worker, hand));
+        let raises = preparing.chain(&*self.open_crown_hands);
+        let mut missing = missing_raises(&self.board, raises);
+        if let Some(deferred) = self.deferred_ledger.take() {
+            missing.extend(missing_raises(&self.board, deferred.raises()));
         }
         if !missing.is_empty() {
             self.orphan_raises.extend(missing);
         }
     }
 
+    /// The helper's record could not be read, so it is not known to be gone.
+    fn helper_unread(&self, seat: &SeatKey) -> bool {
+        self.sessions_unread && !helper_stands(&self.board, seat)
+    }
+
+    /// The helper is on the board and its ticket is not, but may yet be.
+    fn helper_ticket_aside(&self, seat: &SeatKey) -> bool {
+        !seat.is_primary()
+            && helper_stands(&self.board, seat)
+            && self.board.ticket(seat.ticket).is_none()
+            && self.ticket_may_return(seat.ticket)
+    }
+
+    /// A ticket not on the board: deleted and still to be undone, or on disk.
+    fn ticket_may_return(&self, ticket: ulid::Ulid) -> bool {
+        self.grace.contains_key(&ticket) || store::ticket_on_disk(&self.paths, ticket)
+    }
+
+    /// Set aside what the worn crown's ledger says of helpers there is nothing
+    /// to compare with yet: all of one whose record could not be read, and the
+    /// hands and wakes of one whose ticket is off the board. That one's turns
+    /// went on unheard, so what they were is let go.
+    fn defer_uncheckable(&mut self, ledger: &mut Ledger) {
+        *self.deferred_ledger = None;
+        if self.board.crown.is_none() || ledger.crown != self.board.crown {
+            return;
+        }
+        let mut deferred = ledger.split_off(|seat| self.helper_unread(seat));
+        if self.sessions_unread {
+            let missing = |id: &&uuid::Uuid| self.board.session(**id).is_none();
+            deferred.lingered = ledger.lingered.iter().filter(missing).copied().collect();
+        }
+        deferred.absorb(ledger.split_off(|seat| self.helper_ticket_aside(seat)).deliveries());
+        *self.deferred_ledger = Some(Box::new(deferred));
+    }
+
     /// A raise whose helper is gone since, prepared or finished, is told to
     /// nobody, and the mark it had saved comes off the ticket
-    /// (`retire_orphan_raises`). While the helpers' records could not be read
-    /// none is known to be gone: what the worn crown's ledger says of them is
-    /// kept aside whole instead.
+    /// (`retire_orphan_raises`).
     fn drop_orphan_raises(&mut self, ledger: &mut Ledger) {
-        let gone = |board: &Board, seat: &SeatKey| !helper_stands(board, seat);
-        self.unread_ledger = None;
-        if self.sessions_unread && self.board.crown.is_some() && ledger.crown == self.board.crown {
-            let mut unread = ledger.split_off(|seat| gone(&self.board, seat));
-            let missing = |id: &&uuid::Uuid| self.board.session(**id).is_none();
-            unread.lingered = ledger.lingered.iter().filter(missing).copied().collect();
-            self.unread_ledger = Some(Box::new(unread));
-        }
         let mut orphans = std::mem::take(&mut ledger.orphan_raises);
-        orphans.extend(missing_raises(&self.board, &ledger.preparing_hand, &ledger.open_hands));
-        ledger.preparing_hand.take_if(|(worker, _)| gone(&self.board, worker));
-        ledger.open_hands.retain(|worker, _| !gone(&self.board, worker));
-        *self.orphan_raises = orphans;
+        orphans.extend(missing_raises(&self.board, ledger.raises()));
+        let stands = |worker: &SeatKey| helper_stands(&self.board, worker);
+        ledger.preparing_hand.take_if(|(worker, _)| !stands(worker));
+        ledger.deferred_preparing.retain(|(worker, _)| stands(worker));
+        ledger.open_hands.retain(|worker, _| stands(worker));
+        self.orphan_raises.extend(orphans);
         self.retire_orphan_raises();
+    }
+
+    /// A ticket came back on the board: its helpers' hands and wakes set aside
+    /// are the crown's again, but for a helper gone since, whose mark comes
+    /// down.
+    pub(super) fn restore_landed_raises(&mut self) {
+        if let Some(mut deferred) = self.deferred_ledger.take() {
+            let waits = |seat: &SeatKey| self.helper_unread(seat) || self.helper_ticket_aside(seat);
+            let mut landed = deferred.split_off(|seat| !waits(seat));
+            *self.deferred_ledger = Some(deferred);
+            self.drop_orphan_raises(&mut landed);
+            self.restore_deliveries(landed.hands, landed.open_hands, landed.wakes);
+            self.drop_stale_overruns();
+            self.finish_restored_raises(landed.deferred_preparing);
+        } else {
+            self.retire_orphan_raises();
+        }
     }
 
     /// Take the marks of `orphan_raises` off their tickets: no agent is left to
@@ -420,8 +487,7 @@ impl Daemon {
         let mut orphans = std::mem::take(&mut *self.orphan_raises);
         orphans.retain(|(worker, hand)| {
             let Some(ticket) = self.board.ticket(worker.ticket) else {
-                return self.grace.contains_key(&worker.ticket)
-                    || store::ticket_on_disk(&self.paths, worker.ticket);
+                return self.ticket_may_return(worker.ticket);
             };
             if helper_stands(&self.board, worker) || !hand.matches(ticket.mark_of(*worker)) {
                 return false;
@@ -445,6 +511,8 @@ impl Daemon {
         // No file reads as the empty ledger, which is then not written.
         ledger.schema_version = ledger.write_schema();
         self.crown_written = serde_json::to_string_pretty(&ledger).unwrap_or_default();
+        self.defer_uncheckable(&mut ledger);
+        self.orphan_raises.clear();
         self.drop_orphan_raises(&mut ledger);
         let Some(crown) = self.board.crown.filter(|c| ledger.crown == Some(*c)) else {
             return;
@@ -499,35 +567,6 @@ impl Daemon {
             }
         };
         self.crown_expects = crownexpect::restore(ledger.expects, crown, on_board, found).into();
-        // An archived worker's hand was forgotten as it went (T-922); one
-        // still on file came from a ledger written before that.
-        let showing = |w: &SeatKey| {
-            on_board(w) && self.board.ticket(w.ticket).is_some_and(|t| !t.is_archived())
-        };
-        // A turn begun while no daemon listened answered it too: its
-        // `UserPromptSubmit` is lost, never queued, and the recovered turn
-        // comes back at Low, which takes no hand down. The worker's
-        // transcript dates its prompt; a prompt it does not show (none
-        // written, or past the window) keeps the reason, and so does a
-        // Codex worker, whose rollout is not that format.
-        let answered = |w: &SeatKey, hand: &ToldHand| {
-            let seat = self.board.seat(*w).filter(|s| s.kind == SessionKind::Claude);
-            seat.and_then(|s| s.transcript_path.as_deref()).is_some_and(|path| {
-                crate::agents::claude::tail::prompted_since(
-                    std::path::Path::new(path),
-                    hand.told_ms,
-                )
-            })
-        };
-        self.crown_hands =
-            ledger.hands.into_iter().filter(|(w, hand)| showing(w) && !answered(w, hand)).collect();
-        self.open_crown_hands = ledger
-            .open_hands
-            .into_iter()
-            .filter(|(w, hand)| {
-                showing(w) && hand.matches(self.board.ticket(w.ticket).and_then(|t| t.mark_of(*w)))
-            })
-            .collect();
         self.crown_wake_entering = ledger
             .entering
             .filter(|e| e.crown == crown)
@@ -541,9 +580,9 @@ impl Daemon {
             .agy_wakes
             .into_iter()
             .filter_map(|mut wake| {
-                // One not known to be gone keeps its part: the record is whole.
+                // One set aside keeps its part: the record is whole.
                 wake.retain(|w| {
-                    on_board(w) || (self.sessions_unread && !helper_stands(&self.board, w))
+                    on_board(w) || self.helper_unread(w) || self.helper_ticket_aside(w)
                 });
                 // The in-memory ack slot is gone. Keep the failure visible and
                 // still accept a matching late invocation from the same pane,
@@ -564,15 +603,6 @@ impl Daemon {
                 e.telling.retain(on_board);
                 e.wakes.iter_mut().for_each(|w| w.late = true);
                 e
-            })
-            .collect();
-        self.crown_wakes = ledger
-            .wakes
-            .into_iter()
-            .filter(|w| on_board(&w.worker))
-            .map(|mut w| {
-                w.late = true;
-                w
             })
             .collect();
         for (worker, mut heard) in ledger.heard {
@@ -666,27 +696,83 @@ impl Daemon {
         };
         self.crown_rules.restore(ledger.rules, self.crown_docs.view_digest(), still);
         self.crown_recheck_until = now_ms() + recheck_ms();
+        self.crown_hands.clear();
+        self.open_crown_hands.clear();
+        self.crown_wakes.clear();
+        self.restore_deliveries(ledger.hands, ledger.open_hands, ledger.wakes);
         // The crown's asks still out come back at their word (T-974); one a
         // turn rode that no kept record names comes back `unknown` (T-938).
         self.restore_crown_asks(out_asks);
         // An overrun owed before the restart whose turn did not come back
         // with its expectation is over (T-1639).
         self.drop_stale_overruns();
-        // A checked ticket write commits the prepared raise. Until then the ledger
-        // still contains the previous hand and wake. Identical projections already
-        // satisfy the new intent, including two replacements in the same second.
-        if let Some((worker, hand)) = ledger.preparing_hand {
-            if self
-                .board
-                .ticket(worker.ticket)
-                .is_some_and(|t| !t.is_archived() && hand.matches(t.mark_of(worker)))
-            {
+        ledger.deferred_preparing.extend(ledger.preparing_hand);
+        self.finish_restored_raises(ledger.deferred_preparing);
+    }
+
+    /// The hands told and open, and the wakes owed, of the seats on the board.
+    /// A wake says `after a restart`.
+    fn restore_deliveries(
+        &mut self,
+        hands: SeatMap<ToldHand>,
+        open_hands: SeatMap<crownwake::HandOccurrence>,
+        mut wakes: Vec<CrownWake>,
+    ) {
+        let on_board =
+            |w: &SeatKey| self.board.ticket(w.ticket).is_some() && helper_stands(&self.board, w);
+        // An archived worker's hand was forgotten as it went (T-922); one
+        // still on file came from a ledger written before that.
+        let showing = |w: &SeatKey| {
+            on_board(w) && self.board.ticket(w.ticket).is_some_and(|t| !t.is_archived())
+        };
+        // A turn begun while no daemon listened answered it too: its
+        // `UserPromptSubmit` is lost, never queued, and the recovered turn
+        // comes back at Low, which takes no hand down. The worker's
+        // transcript dates its prompt; a prompt it does not show (none
+        // written, or past the window) keeps the reason, and so does a
+        // Codex worker, whose rollout is not that format.
+        let answered = |w: &SeatKey, hand: &ToldHand| {
+            let seat = self.board.seat(*w).filter(|s| s.kind == SessionKind::Claude);
+            seat.and_then(|s| s.transcript_path.as_deref()).is_some_and(|path| {
+                crate::agents::claude::tail::prompted_since(
+                    std::path::Path::new(path),
+                    hand.told_ms,
+                )
+            })
+        };
+        for (worker, hand) in hands {
+            if showing(&worker) && !answered(&worker, &hand) {
+                self.crown_hands.insert(worker, hand);
+            }
+        }
+        for (worker, hand) in open_hands {
+            let mark = self.board.ticket(worker.ticket).and_then(|t| t.mark_of(worker));
+            if showing(&worker) && hand.matches(mark) {
+                self.open_crown_hands.insert(worker, hand);
+            }
+        }
+        wakes.retain(|w| on_board(&w.worker));
+        wakes.iter_mut().for_each(|w| w.late = true);
+        crownwake::restore_wakes(&mut self.crown_wakes, wakes);
+    }
+
+    /// A checked ticket write commits a prepared raise. Until then the ledger
+    /// still contains the previous hand and wake. Identical projections already
+    /// satisfy the new intent, including two replacements in the same second.
+    /// Then the clears under way are finished.
+    fn finish_restored_raises(&mut self, prepared: Vec<(SeatKey, crownwake::HandOccurrence)>) {
+        let owed = !prepared.is_empty();
+        for (worker, hand) in prepared {
+            let ticket = self.board.ticket(worker.ticket).filter(|t| !t.is_archived());
+            if ticket.is_some_and(|t| hand.matches(t.mark_of(worker))) {
                 self.commit_prepared_hand(worker, hand);
             }
+        }
+        let clearing = self.open_crown_hands.values().any(|hand| hand.clearing);
+        if owed || clearing {
             self.persist_crown();
         }
-        if self.open_crown_hands.values().any(|hand| hand.clearing) {
-            self.persist_crown();
+        if clearing {
             self.finish_hand_clears();
         }
     }
@@ -753,6 +839,7 @@ mod tests {
             crown_hands,
             open_crown_hands,
             preparing_hand,
+            deferred_ledger,
             orphan_raises,
             crown_wake_entering,
             crown_wakes_taken,

@@ -1292,7 +1292,8 @@ enum OffBoard {
 }
 
 /// A mark on a ticket the load could not read waits, start after start, until
-/// the ticket is back to compare it with, whether or not the crown is worn.
+/// the ticket is back to compare it with, whether or not the crown is worn. The
+/// helper still there has its own hand open again, and the crown is owed it.
 #[test]
 fn a_removed_helpers_mark_waits_for_a_ticket_off_the_board() {
     let whys = [OffBoard::Stranded, OffBoard::LandsRunning, OffBoard::Newer];
@@ -1335,6 +1336,7 @@ fn a_removed_helpers_mark_waits_for_a_ticket_off_the_board() {
             assert!(b.d.board.ticket(b.worker).is_none(), "{case}, start {start}");
             assert!(b.d.orphan_raises.iter().any(|(w, _)| *w == helper), "{case}, start {start}");
             assert_eq!(saved_ledger(&b)["schema_version"], 5, "{case}, start {start}");
+            assert!(causes(&b, audit).is_empty(), "nothing to tell of yet: {case}, start {start}");
             if start == 0 && uncrowned {
                 assert!(matches!(b.d.uncrown(), Response::Ok));
                 b.d.persist_crown();
@@ -1358,7 +1360,20 @@ fn a_removed_helpers_mark_waits_for_a_ticket_off_the_board() {
         assert!(causes(&b, helper).is_empty() && b.d.orphan_raises.is_empty(), "{case}");
         if uncrowned {
             assert_eq!(saved_ledger(&b), serde_json::json!({ "schema_version": 2 }), "{case}");
+            continue;
         }
+        assert_eq!(b.d.current_crown_hand(audit).unwrap().reason, "which test?", "{case}");
+        assert_eq!(causes(&b, audit), [WakeCause::Raised], "{case}");
+        assert_eq!(b.d.crown_wakes.iter().filter(|w| w.worker == audit).count(), 1, "{case}");
+
+        // Audit goes too, after the landing.
+        b.d.board.sessions.retain(|s| s.id != AUDIT);
+        save_board(&mut b);
+        restart_board(&mut b);
+        assert_eq!(saved_mark(&b, audit), None, "{case}");
+        assert_eq!(saved_mark(&b, b.worker).as_deref(), Some("which key?"), "{case}");
+        assert!(causes(&b, audit).is_empty() && b.d.orphan_raises.is_empty(), "{case}");
+        assert!(!b.d.open_crown_hands.contains_key(audit), "{case}");
     }
 }
 
@@ -1400,9 +1415,13 @@ fn helpers_unread_at_a_start_keep_their_marks_and_their_ledger() {
                 .filter(|w| w["worker"].as_str().unwrap().contains('/'))
                 .cloned()
                 .collect();
-            let maps = ["turns_open", "asks", "heard", "lingered", "open_hands", "preparing_hand"]
+            let maps = ["turns_open", "asks", "heard", "lingered", "open_hands"]
                 .map(|field| ledger[field].clone());
-            (wakes, maps)
+            // In the slot of the raise being saved, or set aside from it.
+            let deferred = ledger["deferred_preparing"].as_array().into_iter().flatten();
+            let slot = Some(&ledger["preparing_hand"]).filter(|hand| !hand.is_null());
+            let prepared: Vec<_> = slot.into_iter().chain(deferred).cloned().collect();
+            (wakes, maps, prepared)
         };
         let kept = of_helpers(&b);
         let good = std::fs::read_to_string(b.d.paths.sessions_file()).unwrap();
@@ -1448,6 +1467,55 @@ fn helpers_unread_at_a_start_keep_their_marks_and_their_ledger() {
             assert_eq!(b.d.turn_asks.get(audit), Some(&ask), "{case}");
             assert!(b.d.turns_open.contains(audit) && b.d.lingered.contains(&AUDIT), "{case}");
         }
+    }
+}
+
+/// A helper's prepared raise waits out a start that cannot read the sessions,
+/// and so does the slot's next: the primary raises, and the daemon stops before
+/// it finishes. The start that reads the sessions finishes both, but for the
+/// raise of a helper that is gone, whose mark comes down.
+#[test]
+fn a_prepared_raise_outlives_unread_sessions_and_the_primarys_next() {
+    for stands in [true, false] {
+        let mut b = helper_bed("raise-slot");
+        let (helper, audit) = raise_as_far_as(&mut b, RaiseAt::Prepared);
+        if !stands {
+            b.d.board.sessions.retain(|s| s.id != REVIEW);
+        }
+        // A prepared raise is told to the crown the board holds.
+        store::save_ticket(&b.d.paths, b.d.board.ticket(b.crown).unwrap()).unwrap();
+        save_board(&mut b);
+        let good = std::fs::read_to_string(b.d.paths.sessions_file()).unwrap();
+        let unread = |b: &mut Bed| {
+            std::fs::write(b.d.paths.sessions_file(), r#"{"schema_version":99}"#).unwrap();
+            restart_board(b);
+            assert!(b.d.sessions_unread);
+        };
+        unread(&mut b);
+        let raised = mark(b.seat, "which key?");
+        let hand = crownwake::HandOccurrence::new(&raised, "which key?");
+        *b.d.preparing_hand = Some((b.worker.into(), hand));
+        b.d.persist_crown();
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(b.worker, Some(raised));
+        store::save_ticket(&b.d.paths, t).unwrap();
+        unread(&mut b);
+        assert!(b.d.open_crown_hands.contains_key(b.worker), "{stands}");
+        assert!(causes(&b, helper).is_empty(), "{stands}");
+        assert_eq!(saved_mark(&b, helper).as_deref(), Some("which file?"), "{stands}");
+
+        std::fs::write(b.d.paths.sessions_file(), good).unwrap();
+        restart_board(&mut b);
+        assert_eq!(saved_mark(&b, helper).is_some(), stands);
+        assert_eq!(b.d.open_crown_hands.contains_key(helper), stands);
+        let raised: &[WakeCause] = if stands { &[WakeCause::Raised] } else { &[] };
+        assert_eq!(causes(&b, helper), raised, "{stands}");
+        for seat in [SeatKey::primary(b.worker), audit] {
+            assert!(b.d.current_crown_hand(seat).is_some(), "{stands}");
+            assert!(causes(&b, seat).contains(&WakeCause::Raised), "{stands}");
+        }
+        assert!(b.d.orphan_raises.is_empty() && b.d.preparing_hand.is_none(), "{stands}");
+        assert!(saved_ledger(&b).get("deferred_preparing").is_none(), "{stands}");
     }
 }
 

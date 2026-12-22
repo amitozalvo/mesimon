@@ -6594,6 +6594,118 @@ fn helpers_unread_here_keep_their_marks_on_the_seat() {
     assert!(shows(&b).is_empty() && stated(&b).marks.is_empty());
 }
 
+/// T-2032: a ticket a rename left aside keeps what each computer stated of its
+/// marks, so a start that lands it and could not read `sessions.json` does not
+/// take the studio's for its own, and the studio's clear takes it down on both.
+/// A mark nobody stated is shown and stated by nobody until the sessions say
+/// whose it is.
+#[test]
+fn a_landed_tickets_marks_stay_with_the_computer_that_stated_them() {
+    use mesimon_core::board::{Raised, SessionRecord};
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+    let helper = |by: u128, role: &str| {
+        let (id, state) = (uuid::Uuid::from_u128(by), SessionState::Running);
+        let mut rec = SessionRecord::new(id, SessionKind::Claude, t, vec![], "/r".into(), state);
+        rec.role = Some(role.into());
+        rec
+    };
+    let mark = |by: u128, reason: &str| Raised {
+        at: "@1".into(),
+        by: format!("agent:{}", uuid::Uuid::from_u128(by)),
+        reason: reason.into(),
+        for_crown: true,
+    };
+    let rec = helper(5, "Review");
+    let key = rec.seat_key();
+    b.d.board.sessions.push(rec);
+    b.d.save_ticket_change(t, |t| {
+        t.set_mark(key, Some(mark(5, "mine")));
+    })
+    .unwrap();
+    b.d.team_seat_outgoing();
+    let id = b.d.seat_hands_object(t).unwrap();
+    b.accept(id);
+    let theirs = |b: &Bed, n, marks| {
+        let helper_marks = b.state().seat_marks[&t].clone();
+        let mut theirs = SharedSeatHands { ticket: t, helper_marks, ..Default::default() };
+        let stated = mesimon_core::team::HelperMarks { n, marks };
+        theirs.helper_marks.insert(studio.id().to_hex(), stated);
+        theirs
+    };
+    let said = theirs(&b, 1, vec![mark(7, "studio's")]);
+    let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(said));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let me = b.d.seat_me().unwrap().to_hex();
+    let shows = |b: &Bed| -> Vec<String> {
+        let marks = &b.d.board.ticket(t).unwrap().helper_hands;
+        marks.iter().map(|r| r.reason.clone()).collect()
+    };
+    let states = |b: &Bed| -> Vec<String> {
+        b.state().seat_marks[&t][&me].marks.iter().map(|r| r.reason.clone()).collect()
+    };
+    assert_eq!(shows(&b), ["mine", "studio's"]);
+    // Raised as the daemon stopped, so never stated.
+    let mut unstated = b.d.board.ticket(t).unwrap().clone();
+    unstated.helper_hands.push(mark(9, "whose?"));
+    store::save_ticket(&b.d.paths, &unstated).unwrap();
+
+    // Left aside by a rename, its new key taken, through a start and its passes.
+    let short = b.d.board.ticket(t).unwrap().short_key.clone();
+    let base = b.d.paths.board_dir.join("board/tickets");
+    let aside = base.join(format!(".rekey-{t}"));
+    std::fs::rename(base.join(&short), &aside).unwrap();
+    let text = std::fs::read_to_string(aside.join("ticket.toml")).unwrap();
+    std::fs::write(aside.join("ticket.toml"), text.replace(&short, "T-99")).unwrap();
+    std::fs::create_dir(base.join("T-99")).unwrap();
+    let kept = b.state().seat_marks[&t].clone();
+    b.d.board.tickets.retain(|x| x.id != t);
+    b.restart_state();
+    let sessions = std::mem::take(&mut *b.d.board.sessions);
+    b.d.sessions_unread = true;
+    b.d.team_restore_stranded();
+    assert!(b.d.ticket_stranded(t));
+    b.d.team_seat_outgoing();
+    assert_eq!(b.state().seat_marks[&t], kept, "a ticket aside is not gone");
+
+    // It lands, and the sessions are still unread.
+    std::fs::remove_dir(base.join("T-99")).unwrap();
+    b.restart_state();
+    b.d.team_restore_stranded();
+    b.d.team_seat_outgoing();
+    let shown = |b: &Bed| {
+        let mut shown = shows(b);
+        shown.sort();
+        shown
+    };
+    assert_eq!(shown(&b), ["mine", "studio's", "whose?"]);
+    assert_eq!(states(&b), ["mine"], "neither the studio's nor the unknown one");
+
+    // The studio takes its own down.
+    let cleared = theirs(&b, 2, Vec::new());
+    let mut at_studio = cleared.helper_marks.clone();
+    let revision = b.state().revision(&id.to_hex()).unwrap() + 1;
+    let r = b.seat_record(&studio, &seat, id, revision, SharedObject::SeatHands(cleared));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    b.d.team_seat_outgoing();
+    assert_eq!(shown(&b), ["mine", "whose?"]);
+    crate::team::seat_plane::merge_marks(&mut at_studio, &b.state().seat_marks[&t]);
+    let left: Vec<_> = at_studio.values().flat_map(|s| &s.marks).map(|r| &r.reason).collect();
+    assert_eq!(left, ["mine"], "nothing sent back brings it up there");
+
+    // The sessions are read: the unknown mark is this computer's helper's, or
+    // nobody's.
+    b.d.sessions_unread = false;
+    *b.d.board.sessions = sessions;
+    b.d.board.sessions.push(helper(9, "Audit"));
+    b.d.team_seat_outgoing();
+    assert_eq!(states(&b).len(), 2);
+    b.d.board.sessions.retain(|s| s.id != uuid::Uuid::from_u128(9));
+    b.d.team_seat_outgoing();
+    assert_eq!((shown(&b), states(&b)), (vec!["mine".into()], vec!["mine".to_string()]));
+}
+
 /// T-2032: the first sync after an update has one digest of the whole object,
 /// from a build that knew no helper's mark. A helper's hand raised here before
 /// the sibling's clear arrives, for the crown or for the person, is still no
