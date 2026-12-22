@@ -774,18 +774,9 @@ fn blocks(
                 cs
             };
             let head = row(body);
-            let mut rows = Vec::new();
-            // The table runs to the first line that cannot be a row of it.
-            while let Some(next) = lines.get(at).map(|l| l.trim()) {
-                if next.is_empty()
-                    || !next.contains('|')
-                    || mesimon_core::links::fence_open(next).is_some()
-                {
-                    break;
-                }
-                rows.push(row(next));
-                at += 1;
-            }
+            let end = at + table_rows(&lines[at..]);
+            let rows = lines[at..end].iter().map(|l| row(l.trim())).collect();
+            at = end;
             out.push(Block::Table { head, align, rows });
             continue;
         }
@@ -952,7 +943,7 @@ fn alert(line: &str) -> Option<&'static str> {
         .find(|k| k.eq_ignore_ascii_case(kind))
 }
 
-fn is_break(body: &str) -> bool {
+pub(crate) fn is_break(body: &str) -> bool {
     for ch in ['-', '*', '_'] {
         let n = body.chars().filter(|c| *c == ch).count();
         if n >= 3 && body.chars().all(|c| c == ch || c == ' ') {
@@ -987,6 +978,60 @@ fn table_head(body: &str, next: Option<&str>) -> Option<Vec<Align>> {
     (cells(body).len() == align.len()).then_some(align)
 }
 
+/// How many of `lines`, those under a table's delimiter row, are its rows:
+/// it runs to the first line that cannot be one.
+fn table_rows(lines: &[&str]) -> usize {
+    lines
+        .iter()
+        .take_while(|l| {
+            let l = l.trim();
+            l.contains('|') && mesimon_core::links::fence_open(l).is_none()
+        })
+        .count()
+}
+
+/// The table `lines` begin with, set in `width`, and how many of them it is;
+/// `None` where they begin with none. For a hand's detail, which lays its
+/// other lines itself (T-2037).
+pub(crate) fn leading_table(
+    lines: &[&str],
+    width: usize,
+    theme: &Theme,
+    selected: Option<&mesimon_core::links::Found>,
+) -> Option<(Vec<Line<'static>>, usize)> {
+    table_head(lines.first()?.trim(), lines.get(1).copied())?;
+    let n = 2 + table_rows(&lines[2..]);
+    let src = lines[..n].join("\n");
+    let paint = Paint::of(theme, Surface::Ground);
+    let mut out =
+        Out { lines: Vec::new(), max: usize::MAX, width, theme, paint, cut: false, selected };
+    // Not a marked render: its rows are kept with no table of link marks.
+    out.blocks(blocks(&src, Newline::Break, selected, &[]));
+    Some((out.finish(), n))
+}
+
+/// One line's inline markdown as styled letters, its marks dropped and its
+/// runs of spaces kept, for a hand's detail (T-2037): bold and code in the
+/// strong ink, emphasis and a link's label a step up, a struck word and a
+/// link's address a step down.
+pub(crate) fn letters(text: &str, ink: Style, theme: &Theme) -> Vec<(char, Style)> {
+    let mut out = Vec::new();
+    for r in inline(text, None) {
+        let e = r.emph;
+        let style = if e.dead || e.url {
+            ink.patch(theme.dim3())
+        } else if e.strong || e.code {
+            ink.patch(theme.base()).add_modifier(Modifier::BOLD)
+        } else if e.em {
+            ink.patch(theme.base())
+        } else {
+            ink
+        };
+        out.extend(r.text.chars().map(|c| (if c == '\n' { ' ' } else { c }, style)));
+    }
+    out
+}
+
 /// A table row's cells, trimmed: split on every pipe but an escaped one
 /// (`\|` stays in the cell for `inline` to unescape), the outer pipes
 /// optional.
@@ -1012,7 +1057,7 @@ fn cells(line: &str) -> Vec<String> {
     out
 }
 
-fn heading(body: &str) -> Option<(u8, &str)> {
+pub(crate) fn heading(body: &str) -> Option<(u8, &str)> {
     let n = body.chars().take_while(|c| *c == '#').count();
     if (1..=6).contains(&n) {
         let rest = body[n..].strip_prefix(' ')?;

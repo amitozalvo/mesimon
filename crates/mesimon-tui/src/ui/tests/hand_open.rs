@@ -1096,6 +1096,35 @@ fn every_stop_n_picks_is_drawn_picked() {
     );
 }
 
+/// T-2037: a table in a hand's detail is drawn in columns, copied as drawn,
+/// and a link in one of its cells is a stop drawn picked.
+#[test]
+fn a_table_in_the_detail_is_set_in_columns_and_its_link_is_picked() {
+    let ask = json!({"kind":"decision","why":"Both are green.","options":["Yes","No"]});
+    let mut h = hand("w", "Ship it?", ask, 1730973600000);
+    let detail = "| road | passed | log |\n|---|---:|---|\n| hooks | 5,611 | https://example.com/h |\n| mod | 419 | none |";
+    h["detail_bytes"] = json!(detail.len());
+    for size in [BIG, SMALL] {
+        let mut p = page_of(vec![h.clone()], vec![("w", detail, "", true)], size);
+        p.enter();
+        let lines = settle(&p, 0);
+        assert!(!lines.iter().any(|l| l.contains("---") || l.contains("| road")), "{lines:#?}");
+        assert!(holds(&lines, "hooks    5,611   https://example.com/h"), "{lines:#?}");
+        assert_eq!(
+            dragged(&mut p, "road", "none"),
+            "road    passed   log\nhooks    5,611   https://example.com/h\nmod        419   none"
+        );
+        p.key(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        let buf = p.frame();
+        let lines = p.lines();
+        let word = "https://example.com/h";
+        let y = lines.iter().position(|l| l.contains(word)).unwrap();
+        let x = lines[y][..lines[y].find(word).unwrap()].chars().count() as u16;
+        let pick = p.app.theme.link_pick((p.app.now)(), word.len(), 0).fg.unwrap();
+        assert_eq!(buf[(x, y as u16)].fg, pick, "{size:?}: in the pick's ink");
+    }
+}
+
 /// Carbon R3-B1's page: 80×24, NEEDS YOU holding four asks so the closed
 /// room is small, the hand's head, question and why five to seven rows,
 /// its detail two lines.

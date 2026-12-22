@@ -69628,3 +69628,21 @@ its `!` now shows the red `!` too.
 - **Tests.** `a_long_ask_wraps_on_the_ticket_page`, `a_long_ask_stays_on_a_short_page`,
   `a_click_after_home_lands_in_a_wrapped_shell_line`, `a_long_written_answer_wraps`,
   `edit_rows_wrap_a_long_line`. No golden changed.
+## A hand's detail reads all its markdown, tables too (T-2037, 2026-12-23, "md in raised hand is not formatted (for example tables)")
+
+A hand's `why` was drawn by `rich`, but its `detail` by `detail_rows`' own small reader (T-1884),
+which knew bold, code, lists, quotes and fences only: a table showed its pipes, and `*em*`,
+`~~struck~~`, `[label](url)`, `---` and `\*` showed their marks. In a wide browser the phone page
+printed the `why` as raw text in one paragraph.
+
+- **The board.** `detail_rows::lay` hands a table to `rich::leading_table` (the page's own columns,
+  wrapping and `header: value` fallback) and a line's inline marks to `rich::letters`. A table's row
+  carries its `CopyRow`, so a drag copies it as drawn, and a picked link is marked inside a cell
+  even where it wraps in its column. A thematic break is a blank row; `#123` is no heading.
+- **The browser over 700 px.** The open hand's `why` goes through `Markdown`, as the phone's did.
+- **Refuted: the whole detail through `rich::render_all`.** It would drop what T-1884 approved: a
+  fence and a command copied whole though cut, the agent's own runs of spaces, code in weight and
+  not on a slab. No T-1884 golden moved.
+- **Unchanged.** A hand's reason is one line and not Markdown (T-1786). A wide browser still does
+  not show a hand's `detail` at all (T-1930 built it for the phone). A table inside a quote stays
+  as written.

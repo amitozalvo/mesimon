@@ -1829,6 +1829,7 @@ fn detail_of(
     width: usize,
 ) -> Vec<super::detail_rows::DetailRow> {
     use crate::app::hand_texts::Text;
+    use mesimon_core::links::Found;
     let theme = &app.theme;
     let said = |words: String| super::detail_rows::said(theme, &words, width);
     match app.hand_text(h) {
@@ -1841,7 +1842,15 @@ fn detail_of(
                 Some(ms) => Some(theme.link_ack(ms, ink.fg.unwrap_or_default(), Color::Reset)),
                 None => picked.then(|| crate::rich::picked(ink)),
             };
-            super::detail_rows::lay(theme, detail, command, width, style)
+            let stop = s.link.filter(|_| app.sheet_picked());
+            let stop = stop.and_then(|i| app.sheet_stops(h).get(i).cloned()).map(|stop| {
+                use crate::app::hand_open::Stop;
+                match stop {
+                    Stop::Link(url) => Found::Url(url),
+                    Stop::Command(c) => Found::Command(c),
+                }
+            });
+            super::detail_rows::lay(theme, detail, command, width, style, stop.as_ref())
         }
         Some(Text::Ready { kept: false, .. }) => said(match app.detail_host(s.ticket) {
             Some(host) => format!("The detail is on {host}: read it there."),

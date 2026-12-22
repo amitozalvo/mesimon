@@ -2,13 +2,15 @@
 //! bar in front, its words starting in the bar's own column, so a drag
 //! copies them clean. Each line the agent wrote is a row of its own, wrapped
 //! to the width (a wrapped row joins the one above when copied); a list item
-//! hangs under its mark; a quote and a fence are drawn as written, a fence
-//! never wrapped but cut with `~` and copied whole. A step's command is a
+//! hangs under its mark; a table is set in columns and a line's inline
+//! markdown read by `rich`, as everywhere else (T-2037); a fence is drawn as
+//! written, never wrapped but cut with `~` and copied whole. A step's command is a
 //! row of its own, never wrapped, cut with `~`, a stop `^n` picks: under
 //! the detail's first line where that line leads into it (it ends with a
 //! colon, as "Run in any terminal:"), else first.
 use super::*;
 use crate::app::hand_open::CopyRow;
+use crate::rich::{letters, RowMeets};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// One row of the detail, with what the board's drag copies from it.
@@ -18,13 +20,15 @@ pub(super) struct DetailRow {
 }
 
 /// The rows of `detail` and a step's `command`, `width` cells wide. The
-/// command's row is drawn in `command_style` where it is picked.
+/// command's row is drawn in `command_style` where it is picked, and a
+/// table's cells mark `picked`, whose words may wrap within a column.
 pub(super) fn lay(
     theme: &crate::theme::Theme,
     detail: &str,
     command: &str,
     width: usize,
     command_style: Option<Style>,
+    picked: Option<&mesimon_core::links::Found>,
 ) -> Vec<DetailRow> {
     let width = width.max(8);
     let ink = theme.dim1();
@@ -44,35 +48,46 @@ pub(super) fn lay(
         }
     }
     let mut fence = false;
-    for (n, raw) in detail.lines().enumerate() {
+    let clean: Vec<String> =
+        detail.lines().map(|l| mesimon_core::text::scrub_cells(l, false)).collect();
+    let lines: Vec<&str> = clean.iter().map(String::as_str).collect();
+    let mut next = 0;
+    while next < lines.len() {
+        let (n, line) = (next, lines[next]);
+        next += 1;
         if n == 1 && lead && !command.is_empty() {
             command_row(&mut out);
         }
-        let line = mesimon_core::text::scrub_cells(raw, false);
         if line.trim_start().starts_with("```") {
             fence = !fence;
             continue;
         }
         if fence {
-            out.push(cut_row(&line, 2, width, ink, false));
+            out.push(cut_row(line, 2, width, ink, false));
             continue;
         }
-        if line.trim().is_empty() {
+        // A break is a blank row: a rule is the page's own (L1).
+        if line.trim().is_empty() || crate::rich::is_break(line.trim()) {
             out.push(blank());
             continue;
         }
         // In columns: a no-break or ideographic space is one or two.
         let indent = line[..line.len() - line.trim_start().len()].width();
         let body = line.trim_start();
-        if let Some(text) = body.strip_prefix('#').map(|h| h.trim_start_matches('#').trim()) {
-            out.extend(wrapped(&chars(text, strong, strong), 0, "", mark, width));
+        let inset = indent.min(width / 2);
+        if let Some((rows, taken)) =
+            crate::rich::leading_table(&lines[n..], width - inset, theme, picked)
+        {
+            out.extend(rows.into_iter().map(|l| table_row(l, inset)));
+            next = n + taken;
+        } else if let Some((_, text)) = crate::rich::heading(body) {
+            out.extend(wrapped(&letters(text, strong, theme), 0, "", mark, width));
         } else if let Some(text) = body.strip_prefix("> ").or_else(|| body.strip_prefix('>')) {
-            out.extend(wrapped(&chars(text, ink, strong), 2, "", mark, width));
+            out.extend(wrapped(&letters(text, ink, theme), 2, "", mark, width));
         } else if let Some((lead, text)) = item(body) {
-            let indent = indent.min(width / 2);
-            out.extend(wrapped(&chars(text, ink, strong), indent, &lead, mark, width));
+            out.extend(wrapped(&letters(text, ink, theme), inset, &lead, mark, width));
         } else {
-            out.extend(wrapped(&chars(body, ink, strong), indent.min(width / 2), "", mark, width));
+            out.extend(wrapped(&letters(body, ink, theme), inset, "", mark, width));
         }
     }
     if lead && !command.is_empty() && detail.lines().count() == 1 {
@@ -145,25 +160,25 @@ fn item(body: &str) -> Option<(String, &str)> {
     None
 }
 
-/// `text`'s characters in their inks: `**bold**` and `` `code` `` in the
-/// strong ink, their marks dropped.
-fn chars(text: &str, ink: Style, strong: Style) -> Vec<(char, Style)> {
-    let mut out = Vec::new();
-    let (mut bold, mut code) = (false, false);
-    let mut it = text.chars().peekable();
-    while let Some(c) = it.next() {
-        if c == '*' && !code && it.peek() == Some(&'*') {
-            it.next();
-            bold = !bold;
-            continue;
-        }
-        if c == '`' {
-            code = !code;
-            continue;
-        }
-        out.push((c, if bold || code { strong } else { ink }));
+/// A table's row as `rich` set it, `indent` cells in, with what a drag
+/// copies from it: its words from their first, a wrapped one joining the row
+/// above.
+fn table_row(mut line: Line<'static>, indent: usize) -> DetailRow {
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let words = text.trim_start();
+    let x = indent + text[..text.len() - words.len()].width();
+    let meets = RowMeets::of(&line);
+    let copy = CopyRow {
+        x: x as u16,
+        drawn: words.trim_end().to_string(),
+        whole: None,
+        joins: matches!(meets, Some(RowMeets::Wrapped | RowMeets::Broken)),
+        in_word: meets == Some(RowMeets::Broken),
+    };
+    if indent > 0 {
+        line.spans.insert(0, Span::raw(" ".repeat(indent)));
     }
-    out
+    DetailRow { line, copy: Some(copy) }
 }
 
 /// Words wrapped to `width`: the first row `indent` cells in after `lead`
@@ -309,7 +324,8 @@ pub(super) fn more(theme: &crate::theme::Theme, n: usize, keys: Option<String>) 
 pub(super) fn said(theme: &crate::theme::Theme, words: &str, width: usize) -> Vec<DetailRow> {
     // A daemon's or a host's words cross the scrub as every drawn word does.
     let words = mesimon_core::text::scrub_cells(words, false);
-    wrapped(&chars(&words, theme.dim2(), theme.dim2()), 0, "", theme.dim2(), width.max(8))
+    let letters: Vec<_> = words.chars().map(|c| (c, theme.dim2())).collect();
+    wrapped(&letters, 0, "", theme.dim2(), width.max(8))
 }
 
 #[cfg(test)]
@@ -330,6 +346,7 @@ mod tests {
             "make a-very-long-target",
             20,
             None,
+            None,
         );
         assert_eq!(
             words(&rows),
@@ -347,10 +364,48 @@ mod tests {
         assert_eq!((copy[3].x, copy[3].drawn.as_str()), (2, "five six seven"));
         assert_eq!(copy[4].whole.as_deref(), Some("long fenced line that is cut"));
         // With no line leading into it, the command comes first.
-        let rows = lay(&theme, "It builds the trial.", "make trial", 20, None);
+        let rows = lay(&theme, "It builds the trial.", "make trial", 20, None, None);
         assert_eq!(words(&rows), ["  make trial", "", "It builds the trial."]);
-        let rows = lay(&theme, "Run it:", "make trial", 20, None);
+        let rows = lay(&theme, "Run it:", "make trial", 20, None, None);
         assert_eq!(words(&rows), ["Run it:", "  make trial"]);
+    }
+
+    /// T-2037: a table is set in columns, not shown as its pipes; too narrow
+    /// for columns it is read out a row at a time.
+    #[test]
+    fn a_table_is_set_in_columns() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let detail = "Runs:\n| road | passed |\n|:-----|-------:|\n| **hooks** | 5,611 |\n| `mod` | 419 |\nAll of them.";
+        let rows = lay(&theme, detail, "", 40, None, None);
+        assert_eq!(
+            words(&rows),
+            ["Runs:", "road    passed", "hooks    5,611", "mod        419", "All of them."]
+        );
+        let copy = rows[2].copy.clone().unwrap();
+        assert_eq!((copy.x, copy.drawn.as_str(), copy.joins), (0, "hooks    5,611", false));
+        assert!(rows[1].line.spans[0].style.add_modifier.contains(Modifier::BOLD), "the header");
+        let narrow = words(&lay(&theme, detail, "", 12, None, None));
+        assert!(narrow.iter().all(|r| !r.contains('|') && r.width() <= 12), "{narrow:?}");
+        assert!(narrow.contains(&"road: hooks".to_string()), "{narrow:?}");
+        // In a fence it is what the agent wrote.
+        let fenced = lay(&theme, "```\n| a | b |\n|---|---|\n```", "", 40, None, None);
+        assert_eq!(words(&fenced), ["  | a | b |", "  |---|---|"]);
+    }
+
+    /// T-2037: inline marks are read, never drawn; what is no mark stays.
+    #[test]
+    fn a_lines_inline_markdown_is_read() {
+        let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
+        let drawn = |s: &str| words(&lay(&theme, s, "", 80, None, None));
+        assert_eq!(
+            drawn("*Read* ~~this~~ [the log](https://example.com/7)   __now__"),
+            ["Read this the log https://example.com/7   now"]
+        );
+        assert_eq!(
+            drawn("#123 keeps snake_case_names and 2 * 3 * 4"),
+            ["#123 keeps snake_case_names and 2 * 3 * 4"]
+        );
+        assert_eq!(drawn("## Next\n---\nWords"), ["Next", "", "Words"]);
     }
 
     /// Carbon: an indent is measured in the columns it takes, an
@@ -358,7 +413,7 @@ mod tests {
     #[test]
     fn an_indent_is_its_columns() {
         let theme = Theme::new(Flavor::Graphite, Profile::TrueColor);
-        let rows = lay(&theme, "\u{3000}word", "", 20, None);
+        let rows = lay(&theme, "\u{3000}word", "", 20, None, None);
         assert_eq!(rows[0].copy.as_ref().unwrap().x, 2, "{:?}", words(&rows));
     }
 

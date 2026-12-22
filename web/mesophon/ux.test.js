@@ -18822,6 +18822,35 @@ async function longPathHandWalk(context, size) {
   } finally { await page.close(); }
 }
 
+// A hand's why is Markdown at every width (T-2037): a table is a table and
+// its marks are read, inside the card.
+async function markdownWhyWalk(context, size) {
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  try {
+    await page.goto(origin + "/?answer=question");
+    await page.evaluate(() => {
+      fixture.handDetails.reviewer.why = "Both roads are **green**:\n\n| road | passed |\n|---|---:|\n| hooks | 5,611 |\n| mod | 419 |\n\n- see `suite.json`";
+    });
+    await page.locator('button[data-mode="board"]:visible').first().click();
+    const column = page.locator('button.column-tab[data-column="REVIEW"]:visible');
+    if (await column.count()) await column.click();
+    await page.locator('.ticket[data-id="ticket-0"]:visible').first().click();
+    const row = page.locator('#chat [data-hand="reviewer"]');
+    if (size !== "phone") await row.getByRole("button", { name: "Answer", exact: true }).click();
+    await row.locator(".md-table table").waitFor();
+    assert.deepEqual(await row.locator(".md-table tr").evaluateAll(rows => rows.map(r => [...r.cells].map(c => c.textContent))),
+      [["road", "passed"], ["hooks", "5,611"], ["mod", "419"]]);
+    assert.equal(await row.locator(".md-item code").textContent(), "suite.json");
+    assert(!/\*\*|\|/.test(await row.innerText()), "no mark is drawn");
+    await row.locator(".md-table").scrollIntoViewIfNeeded();
+    await page.evaluate(async () => { await document.fonts.ready; await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))); });
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: path.join(output, size + "-hand-markdown-why.png"), animations: "disabled" });
+    assert.deepEqual(await row.evaluate(handSpill), fits, "a table in a hand stays inside its card and the page");
+  } finally { await page.close(); }
+}
+
 // A chosen option no line can break (T-1785 review): the queued and the
 // delivered receipt keep it inside the card.
 async function longOptionReceiptWalk(context, size) {
@@ -20618,6 +20647,7 @@ async function decisionFlow(browser, engine, size, viewport) {
     await ordinaryHandWalk(context, size);
     await earlierCrownWalk(context, size);
     await longPathHandWalk(context, size);
+    await markdownWhyWalk(context, size);
     await longOptionReceiptWalk(context, size);
     await revisedHandDraftWalk(context, size);
     await reviewedHandWalk(context, size);

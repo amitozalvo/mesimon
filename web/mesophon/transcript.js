@@ -1243,7 +1243,9 @@ function Decision({ store, ticket, hand, questionShown, phone = false, lowers = 
         else if (draft?.noteOpen && !draft.note) { e.preventDefault(); e.stopPropagation(); draft.noteOpen = false; store.emit(); }
       }}>
       ${phone ? current && html`<${HandBody} why=${whyText} detail=${detailText} />`
-        : current && mode !== "clarify" && detail.why && html`<p class="hand-status">${report ? `The optional note will go to ${hand.asker} with your report.` : detail.why}</p>`}
+        : current && mode !== "clarify" && detail.why && (report
+          ? html`<p class="hand-status">The optional note will go to ${hand.asker} with your report.</p>`
+          : html`<div class="hand-status hand-why"><${Markdown} text=${detail.why} /></div>`)}
       ${urls.map(url => html`<div class="hand-link" key=${url.href}><a href=${url.href} target="_blank" rel="noopener noreferrer">${url.host + url.pathname}</a>
         ${button("Copy link", () => copyText(url.href))}</div>`)}
       ${current && detail.target && html`<div class="hand-status hand-forge-target">${detail.target.project} · ${capital(detail.target.action)} · Head
