@@ -64,7 +64,15 @@ fn set_aside(h: &Harness) -> Vec<String> {
 #[test]
 fn a_prompt_that_quotes_a_conflict_is_delivered_after_a_restart() {
     let Some(h) = Harness::boot("helper-conflict", Some(STUB)) else { return };
-    let quoted = ["mesimon-look-1", "<<<<<<< HEAD", "=======", ">>>>>>> main", "mesimon-end-1"];
+    let quoted = [
+        "mesimon-look-1",
+        "<<<<<<< HEAD",
+        "=======",
+        ">>>>>>> main",
+        "<<<<<<<<< HEAD",
+        ">>>>>>>>> main",
+        "mesimon-end-1",
+    ];
     let merger = HelperDef { text: quoted.join("\n"), ..review() };
     let mut c = h.client("define");
     let save = Command::SaveHelper { was: None, helper: merger.clone() };
@@ -86,30 +94,38 @@ fn a_prompt_that_quotes_a_conflict_is_delivered_after_a_restart() {
 }
 
 /// A conflict git left inside that prompt is still TOML: the next daemon sets
-/// the file aside, and no helper starts on both sides of it.
+/// the file aside, and no helper starts on both sides of it. Git writes wider
+/// markers where `.gitattributes` asks (`conflict-marker-size`).
 #[test]
 fn a_conflict_left_inside_a_prompt_starts_nobody() {
     let Some(h) = Harness::boot("helper-unresolved", Some(STUB)) else { return };
-    let mut c = h.client("define");
-    let helper = HelperDef { text: "mesimon-look-1\nours\nlast".into(), ..review() };
-    assert!(matches!(c.request(Command::SaveHelper { was: None, helper }), Response::Ok));
-    drop(c);
-    h.restart_after(|| {
-        let file = h.paths.board_dir.join("board/columns.toml");
-        let text = std::fs::read_to_string(&file).unwrap();
-        let both = "\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n";
-        let bad = text.replacen("\nours\n", both, 1);
-        assert_ne!(bad, text);
-        std::fs::write(&file, bad).unwrap();
-    });
-    let mut c = h.client("after");
-    assert_eq!(set_aside(&h).len(), 1);
-    assert_eq!(c.board().helpers, []);
-    let ticket = c.create_ticket("nobody to start");
-    let start =
-        Command::StartHelper { ticket, helper: "Review".into(), tier: None, text: String::new() };
-    let Response::Err { message } = c.request(start) else { panic!("it started") };
-    assert_eq!(message, "no helper Review on this board");
+    for (n, width) in [7, 9].into_iter().enumerate() {
+        let mut c = h.client("define");
+        let helper = HelperDef { text: "mesimon-look-1\nours\nlast".into(), ..review() };
+        assert!(matches!(c.request(Command::SaveHelper { was: None, helper }), Response::Ok));
+        drop(c);
+        h.restart_after(|| {
+            let file = h.paths.board_dir.join("board/columns.toml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let [open, mid, close] = ["<", "=", ">"].map(|sign| sign.repeat(width));
+            let both = format!("\n{open} HEAD\nours\n{mid}\ntheirs\n{close} main\n");
+            let bad = text.replacen("\nours\n", &both, 1);
+            assert_ne!(bad, text);
+            std::fs::write(&file, bad).unwrap();
+        });
+        let mut c = h.client("after");
+        assert_eq!(set_aside(&h).len(), n + 1, "{width} signs");
+        assert_eq!(c.board().helpers, []);
+        let ticket = c.create_ticket("nobody to start");
+        let start = Command::StartHelper {
+            ticket,
+            helper: "Review".into(),
+            tier: None,
+            text: String::new(),
+        };
+        let Response::Err { message } = c.request(start) else { panic!("it started") };
+        assert_eq!(message, "no helper Review on this board");
+    }
 }
 
 #[test]

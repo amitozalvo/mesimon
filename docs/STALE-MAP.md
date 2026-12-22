@@ -69381,9 +69381,13 @@ suite is owed after merge.
 - A prompt quoting `<<<<<<< HEAD` set `columns.toml` aside at the next start. It is now
   written on one line, escaped (`store::without_markers`), so no line of the file as
   mesimon writes it starts with a marker, and the load, an import's read and a proposal's preflight
-  scan before they parse, as before. The rest of the file is written as it was. This
-  settles T-1948 for the files mesimon writes; a marker a person types at column zero by
-  hand, or an older build wrote, still sets the file aside.
+  scan before they parse, as before. The rest of the file is written as it was. The scan
+  takes seven signs or more, then a space or the line's end: git writes wider markers
+  where `conflict-marker-size` asks, and nine were missed. Fewer than seven still are.
+  So a quotation survives in a file mesimon writes. T-1948's own limit is untouched: a
+  real conflict in `columns.toml`, or a marker typed there by hand at column zero, still
+  sets the whole file aside, and the board starts on the default columns and tool
+  settings.
   *Refuted, a second time:* parsing before the scan (`cca99283`, T-1948's `aa3c9cab`
   again): a conflict git leaves wholly inside a multi-line prompt is TOML, so both sides
   reached an agent. A test runs `git merge-file` on a helper's prompt and on

@@ -581,9 +581,17 @@ pub fn quarantine(path: &Path) -> Option<std::path::PathBuf> {
 
 /// 16 §6.2's `KT-C002`: `<<<<<<< ` at column 0 is an unresolved merge conflict
 /// and says so — never a TOML syntax error pointing at line 43. `.mesimon/` is
-/// git-excluded, but a board can still arrive through a copied checkout.
+/// git-excluded, but a board can still arrive through a copied checkout. Seven
+/// signs or more, then a space or the line's end: `conflict-marker-size` in
+/// `.gitattributes` widens them.
 fn conflict_marker_line(text: &str) -> Option<usize> {
-    text.lines().position(|l| l.starts_with("<<<<<<< ") || l.starts_with(">>>>>>> ")).map(|i| i + 1)
+    let marks = |line: &str| {
+        ['<', '>'].into_iter().any(|sign| {
+            let rest = line.trim_start_matches(sign);
+            line.len() - rest.len() >= 7 && (rest.is_empty() || rest.starts_with(' '))
+        })
+    };
+    text.lines().position(marks).map(|i| i + 1)
 }
 
 /// v3 → v4 (T-117) on a board read at stamp `found`: the template columns
@@ -2833,6 +2841,8 @@ order = "a0"
         for text in [
             "Look for\n<<<<<<< HEAD\n=======\n>>>>>>> main\nin the diff.",
             "<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n",
+            "<<<<<<<<< HEAD\nours\n=========\ntheirs\n>>>>>>>>> main",
+            "Bare ones:\n<<<<<<<\n>>>>>>>>>\nend",
             "C:\\new \\u003C \"\"\" and '''\n>>>>>>> main\n\ttab \u{7f}\u{1} \u{5e9} \\",
         ] {
             for mut b in prompt_boards(text) {
@@ -2855,6 +2865,20 @@ order = "a0"
         cleanup(&dir, &paths);
     }
 
+    /// Git's own marker at any width from seven, and nothing that only looks
+    /// like one.
+    #[test]
+    fn a_conflict_marker_is_seven_signs_or_more_then_a_space_or_the_end() {
+        for line in ["<<<<<<< HEAD", ">>>>>>> main", "<<<<<<<<< HEAD", ">>>>>>>>> main", "<<<<<<<"]
+        {
+            assert_eq!(conflict_marker_line(&format!("a\n{line}\nb")), Some(2), "{line}");
+            assert_eq!(conflict_marker_line(&format!("a\r\n{line}\r\nb")), Some(2), "{line}");
+        }
+        for line in ["<<<<<< HEAD", "<<<<<<<HEAD", " <<<<<<< HEAD", "<<<<>>>> x", "=======", ""] {
+            assert_eq!(conflict_marker_line(line), None, "{line}");
+        }
+    }
+
     /// T-1948's refutation, held: git merges two edits of one line inside a
     /// multi-line prompt into a file that is still TOML. Every reader finds
     /// the conflict before it parses, and neither side reaches the board.
@@ -2862,19 +2886,24 @@ order = "a0"
     fn a_conflict_git_leaves_inside_a_prompt_is_never_loaded() {
         let (dir, paths) = scratch("git-conflict");
         let sides = ["first\nbase\nlast", "first\nours\nlast", "first\ntheirs\nlast"];
-        for (n, prompt) in ["helper", "prompt_merged"].into_iter().enumerate() {
+        let cases =
+            [(0, "helper", 7), (1, "prompt_merged", 7), (0, "helper", 9), (1, "prompt_merged", 9)];
+        for (n, prompt, width) in cases {
             for (side, text) in ["base", "ours", "theirs"].into_iter().zip(sides) {
                 let b = &prompt_boards(text)[n];
                 write(&dir.join(side), &columns_text(b).unwrap());
             }
             let out = crate::git::git(&dir)
-                .args(["merge-file", "-p", "-L", "HEAD", "-L", "base", "-L", "main"])
+                .args(["merge-file", "-p", &format!("--marker-size={width}")])
+                .args(["-L", "HEAD", "-L", "base", "-L", "main"])
                 .args(["ours", "base", "theirs"])
                 .output()
                 .unwrap();
             assert_eq!(out.status.code(), Some(1), "{prompt}: one conflict");
             let bad = String::from_utf8(out.stdout).unwrap();
-            assert!(bad.contains("\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> main\n"), "{bad}");
+            let [open, mid, close] = ["<", "=", ">"].map(|sign| sign.repeat(width));
+            let both = format!("\n{open} HEAD\nours\n{mid}\ntheirs\n{close} main\n");
+            assert!(bad.contains(&both), "{bad}");
             toml::from_str::<ColumnsFile>(&bad).expect("still TOML, so only the scan finds it");
 
             let cols = columns_file(&paths);
