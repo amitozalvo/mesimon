@@ -12,9 +12,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use mesimon_backend_tmux::TmuxBackend;
-use mesimon_core::seat::{SeatKey, SeatMap, SeatSet};
-
-use crate::askqueue::HelperSlot;
 use mesimon_core::adopt::pasted_content;
 use mesimon_core::attention::{self, Change, EndKind, Machine, Signal, StartSource};
 use mesimon_core::board::{
@@ -32,16 +29,17 @@ use mesimon_core::command::{
     WorktreeRepoItem, PROMPT_WAITING, PROTOCOL_VERSION,
 };
 use mesimon_core::crown;
-use mesimon_core::mcp;
-use mesimon_core::mcp::ToolSet;
+use mesimon_core::mcp::{self, ToolSet};
 use mesimon_core::reconcile::{reconcile, restored_state};
 use mesimon_core::road::{self, ModCommand, Road};
+use mesimon_core::seat::{SeatKey, SeatMap, SeatSet};
 use mesimon_core::tracked::Tracked;
 use mesimon_core::usage::{Provider, Wants};
 use mesimon_core::{authorize, fracindex, Action, Decision, Principal, Resource};
 
 use crate::agents::claude::user_default_mode;
 use crate::agents::{AgentRecovery, LaunchContext, LaunchSpec, RecoveryChannel, RecoverySample};
+use crate::askqueue::HelperSlot;
 use crate::feed::FeedWriter;
 use crate::ingest::{self, HookFrame};
 use crate::movegate::{MoveGate, Position};
@@ -376,12 +374,12 @@ const BOX_NOT_DRAWN: &str = "the prompt box is not drawn yet";
 /// answer to a client reading it under load; a client that reads nothing
 /// is gone from the daemon's point of view.
 const SUBSCRIBER_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Why a crown ask still parked is dropped by a person's prompt (T-984).
+const PROMPT_AHEAD_OF_ASK: &str = "a person's prompt arrived before these words were pasted";
 /// Gap between presses of an owed, unacknowledged Enter, and how many presses
 /// to spend before giving up. T-5 measured the `UserPromptSubmit` ack at
 /// ~94 ms, so 500 ms is a wide margin, and 10 attempts covers ~5 s of Claude
 /// startup — well past the ~1 s at which a fresh pane starts reading.
-/// Why a crown ask still parked is dropped by a person's prompt (T-984).
-const PROMPT_AHEAD_OF_ASK: &str = "a person's prompt arrived before these words were pasted";
 const SUBMIT_RETRY_MS: u64 = 500;
 const SUBMIT_ATTEMPTS: u8 = 10;
 /// How long after a shell line's Enter a sample of the pane is believed
@@ -2588,9 +2586,6 @@ pub fn run(paths: Paths) -> Result<()> {
     cost_flush
 }
 
-/// A tick stage, timed (T-856): the slowest is remembered under its name,
-/// so a slow tick's journal line can name the probe that took the second.
-/// `on_tick`'s stages and `on_pane_sampled`'s absorbs ride it alike.
 /// Whether a pane listing proves panes absent: a listing that answered
 /// proves whatever `gone` reads off it; no server behind the socket is proof
 /// too (a pane cannot outlive its server); a server that exists and does not
@@ -2622,6 +2617,9 @@ fn unverified_parked(sessions: &[SessionRecord], inspected: bool) -> Vec<String>
         .collect()
 }
 
+/// A tick stage, timed (T-856): the slowest is remembered under its name,
+/// so a slow tick's journal line can name the probe that took the second.
+/// `on_tick`'s stages and `on_pane_sampled`'s absorbs ride it alike.
 macro_rules! stage {
     ($self:ident, $name:literal, $e:expr) => {{
         let t = Instant::now();
@@ -5523,10 +5521,6 @@ impl Daemon {
 
     /// One wheel tick (250 ms): grace expiry at the old 1 s cadence, settle
     /// timers, the wholesale-server guard.
-    /// How long to wait for the `UserPromptSubmit` ack before pressing Enter
-    /// again, and how many presses to spend before giving up and leaving the
-    /// title typed. T-5 measured the ack at ~94 ms, so 500 ms is a wide
-    /// margin; 10 attempts covers ~5 s of Claude startup.
     fn on_tick(&mut self) {
         self.on_tick_with_clock(now_ms);
     }
@@ -6957,8 +6951,7 @@ impl Daemon {
                 } else {
                     self.moves.asked_by_hand(ticket);
                     self.settle_prompt_attributed(id, None, false, !submitted);
-                    self.lower_hand_on(seat);
-                    self.forget_told_hand(seat);
+                    self.person_prompted(seat);
                 }
                 if let Some(ask) = submitted_ask {
                     self.crown_ask_bind_compact_turn(seat, ask, &turn);
@@ -7067,8 +7060,7 @@ impl Daemon {
                 let board_prompt = self.owed[&id].ack.board_authored;
                 dirty |= self.settle_prompt(id, None, board_prompt);
                 if !board_prompt {
-                    dirty |= self.lower_hand_on(seat);
-                    self.forget_told_hand(seat);
+                    dirty |= self.person_prompted(seat);
                 }
             }
         }
@@ -7862,8 +7854,7 @@ impl Daemon {
         if !taken && self.owed.contains_key(&id) {
             self.settle_prompt(id, None, board);
             if !board && ask.is_none() {
-                self.lower_hand_on(seat);
-                self.forget_told_hand(seat);
+                self.person_prompted(seat);
             }
         }
         true
@@ -8390,8 +8381,7 @@ impl Daemon {
                         *self.prompts_heard.entry(id).or_default() += 1;
                         self.moves.asked_by_hand(t);
                         dirty |= self.ack_prompt_hook(seat, id, &frame);
-                        dirty |= self.lower_hand_on(seat);
-                        self.forget_told_hand(seat);
+                        dirty |= self.person_prompted(seat);
                     }
                 }
             } else if self.session_kind(id) == SessionKind::Agy
@@ -8413,8 +8403,7 @@ impl Daemon {
                     let person = !o.ack.board_authored;
                     dirty |= self.settle_prompt(id, None, o.ack.board_authored);
                     if person {
-                        dirty |= self.lower_hand_on(seat);
-                        self.forget_told_hand(seat);
+                        dirty |= self.person_prompted(seat);
                     }
                 }
             }
@@ -10600,8 +10589,7 @@ impl Daemon {
                     let person = !o.ack.board_authored;
                     changed |= self.settle_prompt(id, None, o.ack.board_authored);
                     if person {
-                        changed |= self.lower_hand_on(seat);
-                        self.forget_told_hand(seat);
+                        changed |= self.person_prompted(seat);
                     }
                 }
             }
@@ -11340,8 +11328,7 @@ impl Daemon {
                 && !inferred_board_turn
                 && !(turn_began && snapshot.kind == SessionKind::Codex)
             {
-                self.lower_hand_on(seat);
-                self.forget_told_hand(seat);
+                self.person_prompted(seat);
             }
         }
         // The restart filter judges the column where the plan was observed.
@@ -11831,8 +11818,8 @@ impl Daemon {
         // stands NOW — the shim listed the tools of the column at spawn, and
         // the model reads the tier it is on in the refusal.
         let tier = self.agent_tools_for(ticket);
-        let set = mcp::ToolSet::of(tier, helper);
-        if set == mcp::ToolSet::Helper && !set.admits(&cmd) {
+        let set = ToolSet::of(tier, helper);
+        if set == ToolSet::Helper && !set.admits(&cmd) {
             return Response::Err {
                 message: format!(
                     "not available to a helper: its tools are {}",
@@ -12044,20 +12031,18 @@ impl Daemon {
                     Some(mut view) => {
                         // The crown's asks and watches are its own (T-1089):
                         // a worker reading another ticket reads the ticket.
-                        let crowned = is_crown;
-                        if crowned {
+                        if is_crown {
                             view.asked = self.crown_asked_view(target.into());
+                            view.told_hand = self.told_hand_view(ticket, target.into());
+                            view.watched = self.crown_watched.contains(&target);
                         }
-                        view.told_hand =
-                            self.told_hand_view(ticket, target.into()).filter(|_| crowned);
-                        view.watched = crowned && self.crown_watched.contains(&target);
                         if plan {
                             view.needs_you = self.agent_needs_you(target, true);
                         }
                         // The crown's reads are the crown's (T-969, round
                         // 1): a worker naming its own key reads its ticket
                         // and nothing of them.
-                        if crowned {
+                        if is_crown {
                             view.asks_sent = self.board.ticket(target).map(|t| t.asks_sent);
                             self.crown_reads(&mut view, target, plan);
                             if !full {
@@ -13059,6 +13044,14 @@ impl Daemon {
         (held, n)
     }
 
+    /// The held seats but `target`'s: one being woken takes no second seat,
+    /// another agent of its ticket does.
+    fn crown_seats_beside(&self, target: SeatKey) -> Vec<String> {
+        let (mut held, _) = self.crown_held_seats();
+        held.remove(&target);
+        self.seat_words(&held)
+    }
+
     /// The seats by key, a helper's with its name: `T-5`, `T-5 reviewer ∙
     /// fable`.
     fn seat_words(&self, seats: &std::collections::BTreeSet<SeatKey>) -> Vec<String> {
@@ -13090,10 +13083,7 @@ impl Daemon {
     /// finish, or relay the number to the person who sets it.
     fn crown_budget_refusal(&self, target: impl Into<SeatKey>) -> Option<String> {
         let budget = self.board.crown_budget;
-        let (mut held, _) = self.crown_held_seats();
-        // The seat being woken takes no second one; another agent of its
-        // ticket does.
-        held.remove(&target.into());
+        let held = self.crown_seats_beside(target.into());
         if held.len() < budget as usize {
             return None;
         }
@@ -13106,7 +13096,7 @@ impl Daemon {
                 "the crown's spawn budget is spent: {budget} of {budget} crown-started agents \
                  are awake ({}). A seat frees when its agent sleeps (sleep_agent parks an idle \
                  one) or exits, or the person raises the budget in Settings → Agents",
-                self.seat_words(&held).join(", ")
+                held.join(", ")
             )
         })
     }
@@ -13161,7 +13151,7 @@ impl Daemon {
         // The corpse an ask resumes is its agent too (T-1190): read off the
         // seat alone, a worker the crown started that crashed was "a
         // person's", and its own crown's words waited for a person's send.
-        if self.seat_or_corpse(target).is_none_or(|rec| rec.started_by.is_none())
+        if self.board.seat_or_corpse(target).is_none_or(|rec| rec.started_by.is_none())
             && !(target.is_primary() && self.crown_watched.contains(&target.ticket))
         {
             if !target.is_primary() {
@@ -13203,9 +13193,7 @@ impl Daemon {
         }
         if matches!(seat, QueuedSeat::Wake(_)) {
             let budget = self.board.crown_budget;
-            let (mut held, _) = self.crown_held_seats();
-            held.remove(&target);
-            let held = self.seat_words(&held);
+            let held = self.crown_seats_beside(target);
             if held.len() >= budget as usize {
                 return Some(format!(
                     "its agent is asleep and the words would wake it, but the crown's budget is \
@@ -16213,15 +16201,14 @@ impl Daemon {
         }
         // Its summary-box twin (T-735), off unless a person turned it on:
         // the card's open box says work is left, so the column refuses it.
-        if self.board.column(dest).is_some_and(|c| c.settings.requires_ticked) {
-            if let Some(message) =
-                open_boxes_refusal(self.summary_gate(id), &format!("before {dest}"))
-            {
-                return Some(message);
-            }
+        if !self.board.column(dest).is_some_and(|c| c.settings.requires_ticked) {
+            return None;
         }
-
-        None
+        let open = match read {
+            Reading::Cached => self.summary_gate_cached(id),
+            Reading::Observed(_) | Reading::Fresh => self.summary_gate(id),
+        };
+        open_boxes_refusal(open, &format!("before {dest}"))
     }
 
     fn merge_pipeline_gate(
@@ -16892,11 +16879,11 @@ impl Daemon {
                 boards: q.board_relaunch,
             })
             .collect();
-        for (id, o) in &self.owed {
+        for o in self.owed.values() {
             if o.ack.word == Ack::QUEUED.word && o.staged_queue.is_none() {
                 out.push(Pending {
                     in_flight: true,
-                    helper: self.seat_key_of(*id, o.ticket).helper,
+                    helper: o.seat.helper,
                     ..pending_row(o.ticket, PendingAction::Ask)
                 });
             }
@@ -20804,7 +20791,7 @@ impl Daemon {
         }
         let seat = match key.helper {
             None => self.seat_of(ticket),
-            Some(_) => match self.seat_or_corpse(key) {
+            Some(_) => match self.board.seat_or_corpse(key) {
                 Some(rec) if rec.state.has_pane() => QueuedSeat::Pane(rec.id),
                 Some(rec) => QueuedSeat::Wake(rec.id),
                 None => {
@@ -21530,14 +21517,10 @@ impl Daemon {
         // there is a session, else the shared root a spawn would resolve to
         // (`resolve_spawn_cwd`, a pure read for this strategy).
         let cwd = match &seat {
-            QueuedSeat::Pane(id) => match self.board.session(*id) {
-                Some(rec) => rec.cwd.clone(),
-                None => return Err("no such session".into()),
-            },
-            QueuedSeat::Wake(id) => match self.board.session(*id) {
-                Some(rec) => self.wake_cwd(rec),
-                None => return Err("no such session".into()),
-            },
+            QueuedSeat::Pane(id) => self.board.session(*id).ok_or("no such session")?.cwd.clone(),
+            QueuedSeat::Wake(id) => {
+                self.wake_cwd(self.board.session(*id).ok_or("no such session")?)
+            }
             QueuedSeat::Start(..) => self.paths.repo_root.display().to_string(),
         };
         // The PTY budget is deliberately NOT consulted here: a start that
@@ -22375,7 +22358,7 @@ impl Daemon {
             // A wake's record is a parked agent or the corpse `seat_of` named
             // (T-1119). Read off the live seat alone, a queued ask to a
             // crashed agent was dropped as "gone" the tick it was due (T-1190).
-            QueuedSeat::Wake(id) => self.seat_or_corpse(key).map(|s| s.id) == Some(*id),
+            QueuedSeat::Wake(id) => self.board.seat_or_corpse(key).map(|s| s.id) == Some(*id),
             QueuedSeat::Start(..) => self.board.seat(key).is_none(),
         }
     }
@@ -23366,6 +23349,7 @@ impl Daemon {
         // The rail's corpse too (T-1119): `--resume` brings a crashed
         // conversation back exactly as it brings a parked one.
         let parked = self
+            .board
             .seat_or_corpse(key)
             .filter(|s| matches!(s.state, SessionState::Sleeping) || !s.holds_agent_seat())
             .map(|s| s.id);
@@ -23461,13 +23445,9 @@ impl Daemon {
             Some(_) => {}
         }
         if self.board.ticket_awake_sessions(id) > 0 {
-            let helper = self.board.live_helpers(id).find(|s| s.state.has_pane());
-            let message = match helper.and_then(|s| s.role.as_deref()) {
-                Some(name) => {
-                    mesimon_core::quiet::helper_awake(&mesimon_core::text::scrub_text(name))
-                }
-                None => "sessions still awake — sleep them first".into(),
-            };
+            let message = self
+                .awake_helper_refusal(id)
+                .unwrap_or_else(|| "sessions still awake — sleep them first".into());
             return Response::Err { message };
         }
         if self.terminal_holds(id) {
@@ -23493,14 +23473,15 @@ impl Daemon {
     /// a person turned it on for holds one now. Reads notes only for such a
     /// column.
     fn archive_held(&self, t: &Ticket) -> bool {
-        if !self.board.column(&t.column).is_some_and(|c| c.settings.requires_ticked) {
-            return false;
-        }
-        self.open_box_counts
-            .get_or(t.id, notes_key(&t.notes), || self.read_boxes(t))
-            .open(&self.board, t.id)
-            .count
-            > 0
+        self.board.column(&t.column).is_some_and(|c| c.settings.requires_ticked)
+            && self.summary_gate_cached(t.id).count > 0
+    }
+
+    /// An archive's and a snooze's refusal over a helper with a pane (T-2034).
+    fn awake_helper_refusal(&self, id: ulid::Ulid) -> Option<String> {
+        let helper = self.board.live_helpers(id).find(|s| s.state.has_pane())?;
+        let name = mesimon_core::text::scrub_text(helper.role.as_deref()?);
+        Some(mesimon_core::quiet::helper_awake(&name))
     }
 
     /// The boxes still unticked in the ticket's `Summary` sections (T-713),
@@ -23520,6 +23501,15 @@ impl Daemon {
         let open = boxes.open(&self.board, id);
         self.open_box_counts.put(id, notes_key(&t.notes), boxes);
         open
+    }
+
+    /// `summary_gate` off the rows kept since the notes were last written: for
+    /// the archive offer, and the held lines every snapshot judges again.
+    fn summary_gate_cached(&self, id: ulid::Ulid) -> subtasks::Open {
+        let Some(t) = self.board.ticket(id) else { return subtasks::Open::default() };
+        self.open_box_counts
+            .get_or(id, notes_key(&t.notes), || self.read_boxes(t))
+            .open(&self.board, id)
     }
 
     /// One ticket off the board, whichever gesture asked — `a a` or the
@@ -23665,13 +23655,8 @@ impl Daemon {
             .collect();
         // A helper keeps the ticket on the board (T-2034): it is put to sleep
         // by name first, never by a snooze of the ticket it works on.
-        if let Some(name) = self
-            .board
-            .live_helpers(id)
-            .find(|s| s.state.has_pane())
-            .and_then(|s| s.role.as_deref().map(mesimon_core::text::scrub_text))
-        {
-            return Response::Err { message: mesimon_core::quiet::helper_awake(&name) };
+        if let Some(message) = self.awake_helper_refusal(id) {
+            return Response::Err { message };
         }
         for (sid, kind) in &awake {
             let Some(rec) = self.board.session(*sid) else { continue };
@@ -23822,6 +23807,15 @@ impl Daemon {
         }
         self.retire_open_hand(key);
         true
+    }
+
+    /// A person's words reached the agent in this seat: the mark it has up for
+    /// the crown comes down (true where one was), and so does the hand the
+    /// crown was told of (T-861, T-922).
+    fn person_prompted(&mut self, seat: SeatKey) -> bool {
+        let lowered = self.lower_hand_on(seat);
+        self.forget_told_hand(seat);
+        lowered
     }
 
     /// `lower_hand_on` for a session's own mark (T-861), where the road names
@@ -25214,12 +25208,6 @@ impl Daemon {
     /// The session in a seat, where it has a pane: the one a prompt reaches.
     pub(super) fn pane_of_seat(&self, key: impl Into<SeatKey>) -> Option<&SessionRecord> {
         self.board.pane_of(key)
-    }
-
-    /// The session in a seat, or the one that exited there and can go on. A
-    /// helper's is never the ticket's `dead_agent` (T-2032).
-    pub(super) fn seat_or_corpse(&self, key: impl Into<SeatKey>) -> Option<&SessionRecord> {
-        self.board.seat_or_corpse(key)
     }
 
     /// M4 workspace resolution. `Ok(None)` = provisioning queued/in flight.
@@ -29285,11 +29273,6 @@ fn mod_bridge_wait_ms() -> u64 {
         .unwrap_or(MOD_BRIDGE_WAIT_MS)
 }
 
-/// Test seam only — e2e cannot wait out the real hour.
-/// The refusal over unticked summary boxes (T-713, T-735), one wording for
-/// every road — a move into a `requires_ticked` column, `a a`, the crown's
-/// `archive_ticket` — with `what` saying which: `before DONE`, `to archive
-/// from DONE`.
 /// What a ticket's notes are at: every write bumps a note's `rev` and stamps
 /// its `edited_at`, a delete takes its id off, a new note adds one.
 fn notes_key(notes: &[mesimon_core::board::NoteMeta]) -> u64 {
@@ -29382,6 +29365,10 @@ impl NamedPrs {
     }
 }
 
+/// The refusal over unticked summary boxes (T-713, T-735), one wording for
+/// every road — a move into a `requires_ticked` column, `a a`, the crown's
+/// `archive_ticket` — with `what` saying which: `before DONE`, `to archive
+/// from DONE`.
 fn open_boxes_refusal(open: subtasks::Open, what: &str) -> Option<String> {
     if let Some(first) = open.first {
         return Some(format!("sub-task {first} is still open {what}"));
@@ -29414,6 +29401,7 @@ fn restart_resends(rec: &mesimon_core::board::SessionRecord, history_missing: bo
         && history_missing
 }
 
+/// Test seam only — e2e cannot wait out the real hour.
 fn archive_suggest_ms() -> u64 {
     std::env::var("MESIMON_ARCHIVE_SUGGEST_MS")
         .ok()
