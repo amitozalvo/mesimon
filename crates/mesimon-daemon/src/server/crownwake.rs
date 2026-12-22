@@ -4976,6 +4976,11 @@ pub(super) fn restore_wakes(owed: &mut Vec<CrownWake>, wakes: Vec<CrownWake>) {
             first.failed = w.failed.or(first.failed.take());
             first.promotion = w.promotion.or(first.promotion.take());
             first.unconfirmed = w.unconfirmed.or(first.unconfirmed.take());
+            for note in w.notes {
+                if !first.notes.contains(&note) {
+                    first.notes.push(note);
+                }
+            }
             if w.hand.is_some() {
                 first.hand = w.hand;
                 first.hand_id = w.hand_id;
@@ -5710,6 +5715,9 @@ pub(in crate::server) mod tests {
             reason: mesimon_core::board::FailReason::Server,
         };
         newer.failed = Some(failed.clone());
+        // A helper's answer is in its notes (T-2036): the ones each turn wrote.
+        first.notes = vec!["Findings".into()];
+        newer.notes = vec!["Findings".into(), "Verdict".into()];
         let other =
             CrownWake::new(ulid::Ulid(3).into(), WakeCause::Raised, None, None, Owed::default());
         let mut owed = vec![other, newer];
@@ -5726,6 +5734,7 @@ pub(in crate::server) mod tests {
         assert_eq!(w.to, Some(latest));
         assert_eq!(w.unstarted.as_deref(), Some("new start failure"));
         assert_eq!(w.failed, Some(failed));
+        assert_eq!(w.notes, ["Findings", "Verdict"]);
         assert!(w.changed().contains(&format!("ask {}: taken", ask.ask)));
 
         // Empty newer fields cannot erase facts from the returned wake.
