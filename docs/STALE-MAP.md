@@ -69161,3 +69161,13 @@ Tests: `ui/tests/helpers.rs`, `server/helper_tests/bound.rs`,
 `tools/helper_e2e.rs`, and rig case HL2 (a file sent to a helper; Opus 5.6 opened
 it and wrote its note). No golden changed. README and PROMISES come with Slice 5.
 Full workspace suite is owed after merge.
+
+## Publishing with the screen locked (T-2038, 2026-12-22)
+
+`ci/release.sh`, `ci/site.sh` and `ci/publish-file.sh` source the optional
+`~/.config/mesimon/release.env` as Bash only from a regular file owned by the
+caller with mode `0600`. With `GH_TOKEN`, the release checks `gh api user` and
+uses a temporary GitHub-only askpass for the remote tag check. Askpass alone
+would still consult stored credentials first, so that Git invocation clears
+the helper list. No token goes into Git config or the helper file. On macOS
+one `caffeinate -is` covers the run and its nested scripts when available.

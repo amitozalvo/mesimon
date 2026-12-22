@@ -16,6 +16,9 @@ set -euo pipefail
 repo="$1" src="$2" dest="$3" message="$4"
 [ -f "$src" ] || { echo "error: no file at $src" >&2; exit 1; }
 
+. "$(dirname "$0")/publish-lib.sh"
+publish_init "$PWD" "$@"
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 if [ $# -eq 5 ]; then

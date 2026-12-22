@@ -16,6 +16,8 @@
 # build in a dry run and publishes after the release.
 
 set -euo pipefail
+. "$(dirname "$0")/publish-lib.sh"
+publish_init "$PWD" "$@"
 cd "$(dirname "$0")/.."
 
 # The same public repo as DIST_REPO in ci/release.sh.

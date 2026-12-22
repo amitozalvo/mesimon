@@ -43,6 +43,10 @@
 #         MESIMON_RELAY_ORIGIN=none ci/release.sh  without asking the live relay
 
 set -euo pipefail
+. "$(dirname "$0")/publish-lib.sh"
+publish_init "$PWD" "$@"
+# Keep the publishing credential out of builds, tests and packaged binaries.
+export -n GH_TOKEN
 cd "$(dirname "$0")/.."
 
 DRY_RUN=0
@@ -93,7 +97,8 @@ version=$(release_version)
 # served since T-877 picks; anything else is stable and tagged `v<version>`
 # as ever. Both go to
 # the same $DIST_REPO. The changelog heading is `v<version>` on both.
-read -r channel tag < <(ci/release-channel.sh "$version")
+channel_tag=$(ci/release-channel.sh "$version")
+read -r channel tag <<<"$channel_tag"
 heading="v$version"
 
 step "releasing $tag ($channel)"
@@ -107,7 +112,7 @@ git rev-parse "$tag" >/dev/null 2>&1 || \
   die "tag $tag does not point at HEAD" \
       "check out the tagged commit, or move the tag"
 
-git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1 || \
+publish_git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1 || \
   die "tag $tag is not on origin — the release would name a commit nobody can fetch" \
       "git push origin $tag"
 
@@ -430,8 +435,9 @@ fi
 # --- publish ----------------------------------------------------------------
 
 step "publish to $DIST_REPO"
+export GH_TOKEN
 command -v gh >/dev/null || die "the GitHub CLI is required to publish" "brew install gh"
-gh auth status >/dev/null 2>&1 || die "gh is not logged in" "gh auth login"
+publish_check_gh
 gh repo view "$DIST_REPO" >/dev/null 2>&1 || \
   die "the public releases repo does not exist yet" \
       "gh repo create $DIST_REPO --public --add-readme"
