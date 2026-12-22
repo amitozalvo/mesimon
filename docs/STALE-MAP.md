@@ -68723,7 +68723,11 @@ later slices call.
   older build saved that file last there is no `seat_raised` to ask for: the save
   that moves a hand beside the mark reads the mark off the older build's digest
   and the hands before the edit, and writes it with the stamp first
-  (`seat_keep_primary_mark`). After the edit nothing could tell it any more.
+  (`seat_keep_primary_mark`). After the edit nothing could tell it any more, so
+  where that write fails the two digests wait in memory
+  (`pending_primary_marks`), as they were before the first edit, and the tick
+  writes them to the file as it is by then. *Refuted:* only logging the failure:
+  the hand was saved, and no later tick had the mark to stamp for.
 - A `team.json` that is there and could not be read at the start is not an
   unshared board: a helper's mark is refused until the file reads and is stamped,
   though the run itself goes on sharing nothing. *Refuted:* taking no state in

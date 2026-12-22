@@ -169,6 +169,10 @@ pub(super) struct TeamCtx {
     /// The primary marks read at the start whose save failed, until
     /// `team_read_state` puts them in the state of the run (T-2032).
     pub(super) unsaved_primary_marks: BTreeMap<String, String>,
+    /// For a run that could not read `team.json`: each ticket's hands and
+    /// primary mark, as digests, from before a hand first moved beside the mark,
+    /// until the file has the mark apart (`seat_flush_pending_primary_marks`).
+    pub(super) pending_primary_marks: BTreeMap<ulid::Ulid, (String, String)>,
     /// The relay wants an access code at sign-in (T-515).
     code_required: bool,
     /// A write was refused for a lapsed grant; cleared when a code lands.
@@ -315,6 +319,7 @@ impl TeamCtx {
             rotate_after_members: false,
             state_dirty: false,
             unsaved_primary_marks: BTreeMap::new(),
+            pending_primary_marks: BTreeMap::new(),
             code_required: false,
             lapsed: false,
             granted: false,
@@ -667,6 +672,7 @@ impl Daemon {
     /// not read is only ever stamped up: this run knows no more of it.
     fn team_restamp(&mut self) {
         if self.team.state.is_none() {
+            self.seat_flush_pending_primary_marks();
             if self.seat_primary_mark_kept_apart() {
                 let _ = self.team_stamp_helper_ticket();
             }

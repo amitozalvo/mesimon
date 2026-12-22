@@ -17843,6 +17843,7 @@ impl Daemon {
         let before = t.clone();
         f(t);
         let t = t.clone();
+        let mark_pending = self.team.pending_primary_marks.contains_key(&id);
         self.seat_keep_primary_mark(&before, &t);
         let stamped = if !t.helper_hands.is_empty() {
             self.team_stamp_helper_ticket()
@@ -17860,6 +17861,9 @@ impl Daemon {
         if let Err(message) = saved {
             if let Some(t) = self.board.ticket_mut(id) {
                 *t = before;
+            }
+            if !mark_pending {
+                self.team.pending_primary_marks.remove(&id);
             }
             return Err(message);
         }

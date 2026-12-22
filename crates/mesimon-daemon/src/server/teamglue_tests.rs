@@ -6975,6 +6975,103 @@ fn a_persons_hand_keeps_the_mark_an_older_build_synced_past_an_unreadable_start(
     }
 }
 
+/// T-2032: as above, and the write that keeps the mark apart fails while the
+/// person's hand is saved. The tick writes it to the file as it is by then, from
+/// the hands before the first edit, and the studio's clear still takes it down.
+#[test]
+fn a_mark_that_could_not_be_kept_apart_is_kept_by_the_tick() {
+    use mesimon_core::board::Raised;
+    let (mut b, studio, seat) = Bed::seat_pair();
+    let t = ulid::Ulid::new();
+    b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+    let primary = Raised {
+        at: "@1".into(),
+        by: format!("agent:{}", uuid::Uuid::from_u128(1)),
+        reason: "primary".into(),
+        for_crown: true,
+    };
+    b.d.save_ticket_change(t, |t| t.raised = Some(primary)).unwrap();
+    b.d.team_seat_outgoing();
+    let id = b.d.seat_hands_object(t).unwrap();
+    b.accept(id);
+    b.d.team_save();
+
+    // Offline: the older build, then this one, which cannot read the file.
+    let caps = b.d.team.caps.take();
+    older_start(&mut b);
+    let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
+    std::fs::rename(&path, &away).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    b.d.team.state = None;
+    b.d.seat_seed_primary_marks();
+    b.d.team_read_state();
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    assert!(b.d.team.state.is_none());
+
+    let hand = |b: &mut Bed, id: &str| {
+        let hand = mesimon_core::person_hand::OpenHand {
+            id: id.into(),
+            by: format!("agent:{}", uuid::Uuid::from_u128(1)),
+            at_ms: 1,
+            reason: id.into(),
+            ..Default::default()
+        };
+        b.d.save_ticket_change(t, |t| t.open_hands.push(hand))
+    };
+    // A directory where a save's temp file goes refuses that write alone.
+    let tmp = path.with_extension("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    // The ticket's own save refused too: nothing is left of the edit.
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let ticket_tmp = store::ticket_path(&b.d.paths, &key).with_extension("tmp");
+    std::fs::create_dir(&ticket_tmp).unwrap();
+    assert!(hand(&mut b, "refused").is_err());
+    assert!(b.d.team.pending_primary_marks.is_empty());
+    std::fs::remove_dir(&ticket_tmp).unwrap();
+    // Two edits: the hands before the first are the ones that were synced.
+    hand(&mut b, "one").unwrap();
+    hand(&mut b, "two").unwrap();
+    assert_eq!(store::load(&b.d.paths).unwrap().board.ticket(t).unwrap().open_hands.len(), 2);
+    b.d.ticks = DEVICE_CHECK_EVERY;
+    b.d.team_tick();
+    std::fs::remove_dir(&tmp).unwrap();
+    let mut newer = TeamState::load(&path).unwrap().unwrap();
+    assert!(team_stamp(&b) == 4 && newer.seat_raised.is_empty(), "refused so far");
+
+    // The file moves on before the retry, which keeps all else it says.
+    newer.cursor += 7;
+    newer.save(&path).unwrap();
+    b.d.ticks += DEVICE_CHECK_EVERY;
+    b.d.team_tick();
+    assert_eq!(team_stamp(&b), 5);
+    let saved = TeamState::load(&path).unwrap().unwrap();
+    assert!(saved.seat_raised.contains_key(&id.to_hex()));
+    newer.seat_raised = saved.seat_raised.clone();
+    newer.stamp(true);
+    let json = |s: &TeamState| serde_json::to_value(s).unwrap();
+    assert_eq!(json(&saved), json(&newer));
+    assert!(b.d.team.state.is_none(), "the run still shares nothing");
+    assert!(b.d.team.pending_primary_marks.is_empty());
+
+    // This build again, and the studio's clear is there before the upload.
+    b.d.board.tickets = store::load(&b.d.paths).unwrap().board.tickets;
+    b.d.seat_seed_primary_marks();
+    b.d.team_read_state();
+    b.d.team.caps = caps;
+    b.d.team_seat_outgoing();
+    assert!(b.outbound(id).is_some(), "still on its way");
+    let cleared = SharedSeatHands { ticket: t, ..Default::default() };
+    let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(cleared));
+    assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+    let shown = b.d.board.ticket(t).unwrap();
+    assert!(shown.raised.is_none(), "the studio took it down");
+    assert_eq!(shown.open_hands.len(), 2);
+    b.d.team_tick();
+    b.d.team_save();
+    assert_eq!(team_stamp(&b), 4);
+}
+
 /// T-2032: a shared-checkout Codex agent marked exited while its runtime stops
 /// is still this computer's: the ticket is let go when the cleanup is done.
 #[test]

@@ -806,7 +806,8 @@ impl Daemon {
     /// file: it reads again now, was last saved by the older build, and this edit
     /// moves a hand beside the primary's mark. The hands before it are the last
     /// that match the one digest, so the mark is kept apart, and stamped, first.
-    /// A state in memory was seeded by its start. Nothing is refused for it.
+    /// A state in memory was seeded by its start. Nothing is refused for it: what
+    /// cannot be saved now waits for the tick, as it was before the first edit.
     pub(in crate::server) fn seat_keep_primary_mark(&mut self, before: &Ticket, after: &Ticket) {
         if self.team.state.is_some() || before.raised.is_none() || before.raised != after.raised {
             return;
@@ -815,17 +816,56 @@ impl Daemon {
         if synced == digest_of(&primary_hands(after)) {
             return;
         }
+        let raised = digest_of(&before.raised);
+        self.team.pending_primary_marks.entry(before.id).or_insert((synced, raised));
+        self.seat_flush_pending_primary_marks();
+    }
+
+    /// The marks `seat_keep_primary_mark` read, written to the file as it is now.
+    /// One lowered since is let go of, and so is one the file already answers
+    /// for; the rest stay until a save of them lands. Sharing stays off.
+    pub(in crate::server) fn seat_flush_pending_primary_marks(&mut self) {
+        if self.team.state.is_some() || self.team.pending_primary_marks.is_empty() {
+            return;
+        }
+        let tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
+        // Each pending ticket's hands now, where its mark is still the one read.
+        let now: BTreeMap<ulid::Ulid, String> = tickets
+            .filter(|t| t.raised.is_some())
+            .filter(|t| {
+                let pending = self.team.pending_primary_marks.get(&t.id);
+                pending.is_some_and(|(_, raised)| *raised == digest_of(&t.raised))
+            })
+            .map(|t| (t.id, digest_of(&primary_hands(t))))
+            .collect();
+        self.team.pending_primary_marks.retain(|id, _| now.contains_key(id));
+        if self.team.pending_primary_marks.is_empty() {
+            return;
+        }
         let path = self.paths.team_file();
         let Ok(Some(mut disk)) = TeamState::load(&path) else { return };
         let Some(seat) = disk.seat_key(0) else { return };
-        let hex = ObjectId::seat_hands(&crypto::derive_seat_id_key(&seat), before.id).to_hex();
-        if disk.seat_raised.contains_key(&hex) || disk.seat_digests.get(&hex) != Some(&synced) {
-            return;
+        let ids = crypto::derive_seat_id_key(&seat);
+        let (mut settled, mut changed) = (Vec::new(), false);
+        for (id, (synced, raised)) in &self.team.pending_primary_marks {
+            let hex = ObjectId::seat_hands(&ids, *id).to_hex();
+            if disk.seat_raised.contains_key(&hex) || disk.seat_digests.get(&hex) != Some(synced) {
+                settled.push(*id);
+            } else if now.get(id) != Some(synced) {
+                disk.seat_raised.insert(hex, raised.clone());
+                settled.push(*id);
+                changed = true;
+            }
         }
-        disk.seat_raised.insert(hex, digest_of(&before.raised));
-        disk.stamp(true);
-        if let Err(e) = disk.save(&path) {
-            self.journal.line(&format!("could not save the primary mark last synced: {e}"));
+        if changed {
+            disk.stamp(true);
+            if let Err(e) = disk.save(&path) {
+                self.journal.line(&format!("could not save the primary mark last synced: {e}"));
+                return;
+            }
+        }
+        for id in settled {
+            self.team.pending_primary_marks.remove(&id);
         }
     }
 
