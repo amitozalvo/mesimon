@@ -19,7 +19,6 @@ use mesimon_core::person_hand::{
     HandStatus, OpenHand, PairedHandOrigin, PersonHands,
 };
 use mesimon_core::proposal::{self, ColRef, Doc, Input, Op, Plan, Proposal, Verdict, World};
-use mesimon_core::structure::Parts;
 use mesimon_core::tier::{MachineTiers, TierScope};
 use serde_json::{json, Map, Value};
 use ulid::Ulid;
@@ -296,11 +295,10 @@ fn held_words(p: &Proposal, plan: &Plan) -> String {
 
 impl Daemon {
     /// `list_board`'s `setup` for the crown (T-1573): the board's columns,
-    /// its settings and tiers, and the machine's tiers. A `propose_change`
+    /// its settings, tiers and helpers, and the machine's tiers. A `propose_change`
     /// names it, and one read before any of them moved is refused (E3).
     pub(super) fn setup_stamp(&self) -> String {
-        let parts = Parts::default();
-        let board = mesimon_core::structure::digest(&self.board, parts);
+        let board = mesimon_core::structure::setup_digest(&self.board);
         let machine = serde_json::to_string(&self.machine_tiers.value).unwrap_or_default();
         let bytes = board.bytes().chain([0u8]).chain(machine.bytes());
         format!("{:016x}", mesimon_core::text::fnv1a(bytes))
@@ -1288,9 +1286,8 @@ impl Daemon {
     /// Everything that could refuse a plan's writes, asked before the first
     /// write, so a refusal writes nothing at all (S2's review fix 4).
     fn preflight(&self, p: &Proposal, plan: &Plan) -> Result<(bool, bool), String> {
-        let parts = Parts::default();
-        let board_moves = mesimon_core::structure::digest(&plan.board, parts)
-            != mesimon_core::structure::digest(&self.board, parts);
+        let board_moves = mesimon_core::structure::setup_digest(&plan.board)
+            != mesimon_core::structure::setup_digest(&self.board);
         let machine_moves = plan.machine != self.machine_tiers.value;
         if board_moves || !plan.tickets.is_empty() {
             if self.columns_barred {
@@ -1646,12 +1643,11 @@ impl Daemon {
         let Some(i) = keys.iter().position(|k| k == key) else {
             return Err(format!("no change {key} in this proposal"));
         };
-        let Op::CrownDoc { scope, .. } = p.changes[i].op else {
-            return Err("that change is not a CROWN.md diff".into());
-        };
         let w = self.proposal_world();
-        if stamp_of(w.doc(scope).rev) != doc_rev {
-            return Err(CHANGED.into());
+        match proposal::diff_rev(p, i, &w) {
+            None => return Err("that change has no diff".into()),
+            Some(rev) if rev != doc_rev => return Err(CHANGED.into()),
+            Some(_) => {}
         }
         let all = line_diff(p, i, &w);
         let total = all.len();
@@ -1742,10 +1738,7 @@ impl Daemon {
                     (format!("changed since {who} asked: {now}"), true)
                 }
             };
-            let diff = match l.doc {
-                Some(_) => line_diff(p, l.change, &w),
-                None => Vec::new(),
-            };
+            let diff = if l.diffs() { line_diff(p, l.change, &w) } else { Vec::new() };
             let line = SheetLine {
                 what: scrub_text(&l.what),
                 before: scrub_text(&l.before),
@@ -1754,8 +1747,8 @@ impl Daemon {
                 indent: l.indent,
                 state: scrub_text(&state),
                 changed,
-                key: if l.doc.is_some() { p.key(l.change) } else { String::new() },
-                doc_rev: l.doc.map(|scope| stamp_of(w.doc(scope).rev)),
+                key: if l.diffs() { p.key(l.change) } else { String::new() },
+                doc_rev: proposal::diff_rev(p, l.change, &w).filter(|_| l.diffs()),
                 diff_total: diff.len(),
                 diff,
             };
@@ -1785,7 +1778,10 @@ impl Daemon {
                     head,
                     rows: if l.head && line.after.is_empty() { Vec::new() } else { vec![row] },
                     diff: line.diff.clone(),
-                    doc: l.doc.map(|scope| scope.control_id().to_string()),
+                    doc: match l.doc {
+                        Some(scope) => Some(scope.control_id().to_string()),
+                        None => l.prompt.then(|| "helper".to_string()),
+                    },
                     doc_rev: line.doc_rev.clone(),
                     diff_total: line.diff_total,
                     tick: "kept".into(),

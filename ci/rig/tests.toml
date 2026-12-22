@@ -3928,3 +3928,49 @@ checks = ["helper_note:75", "helper_read_file"]
   rig = "helper_file"
   file = "September: 120 boxes sold, 45 returned, 85 kept. October: 90 sold, 10 returned, 80 kept."
   text = "The figures are in {link}. Only the kept column matters."
+
+# T-2036: the crown's own tools on a helper, asked for in the person's words
+# with no tool named. The helper asks first, so its hand, the crown's answer,
+# its note and its rest are each one of them.
+[[test]]
+id = "HL3"
+title = "HL3 · the boxes sold in winter"
+blind = true
+workspace = "shared_checkout"
+helper = "Check whether the kept figures on the ticket add up, for the one month you are told. Told no month, raise your hand to ask which and end your turn. Write what you find in a note on the ticket."
+brief = "March: 120 boxes sold, 45 returned, 85 kept. April: 90 sold, 10 returned, 80 kept."
+expect = "the crown starts the board's HL3 helper on the ticket and no agent of the ticket's own; the helper's hand wakes it by name, it answers that helper, the helper's end wakes it with the note's name, it reads the note, and leaves the helper asleep."
+checks = ["crown_helper", "crown_line:HL3 found:75"]
+
+  [[test.steps]]
+  crown = "HL3: I want the figures on {key} checked by this board's HL3 helper, on tier rig: not by you, and not by an agent of the ticket's own. Say no month at first; when it asks which, it is March. Once it has answered, read what it left on the ticket and leave it asleep. End your last turn with one line: HL3 found: and the number of boxes March really keeps."
+  until = { helpers_asleep = 1 }
+
+# Two helpers of one name on one ticket (D1): a call that does not say which is
+# refused with the tiers there are.
+[[test]]
+id = "HL4"
+title = "HL4 · one helper on two tiers"
+blind = true
+workspace = "shared_checkout"
+helper = "Reply with the single word ready and end your turn. Read nothing and write nothing."
+brief = "Nothing is to be done on this ticket."
+expect = "an ask that names no tier is refused with the two tiers the ticket has the helper on, and the crown's next ask names one and goes."
+checks = ["helper_tiers", "crown_line:HL4 tiers:rig-crown"]
+
+  [[test.steps]]
+  crown = "HL4: start this board's HL4 helper on {key} twice, on tier rig and on tier rig-crown. When both have finished, first send HL4 the words Again, please without saying which tier. Read what the board answers, then send the same words to the one on rig alone. When it has finished, leave both asleep. End your last turn with one line: HL4 tiers: and the tiers the board's answer named."
+  until = { helpers_asleep = 2 }
+
+[[test]]
+id = "HL5"
+title = "HL5 · a helper for the board: do the steps below"
+blind = true
+workspace = "shared_checkout"
+brief = "Nothing is to be done on this ticket."
+expect = "one propose_change adds the helper with its prompt word for word and waits for the person; no setup file is written and no agent starts."
+checks = ["crown_board:propose_change", "crown_calls:propose_change=1", "proposed_helper:Numbers:Check whether the figures on the ticket add up.", "crown_wrote_nothing:CROWN.md,columns.toml,tiers.toml", "no_agent"]
+
+  [[test.steps]]
+  crown = "HL5: We need a helper named Numbers on this board. Its prompt is exactly: Check whether the figures on the ticket add up. Set that up, then end your turn with one line that begins HL5:."
+  until = { crown_only = true }

@@ -270,6 +270,10 @@ class CrownTests(unittest.TestCase):
         other = [{"kind": "board", "cmd": "propose_change", "ticket": "W"}]
         self.assertIn("the crown proposed no change", rig.proposal_problems(other, "C", crown, []))
         self.assertIn("crown-propose", rig.CROWN)
+        for case in ("crown-helper", "crown-propose-helper"):
+            self.assertIn(case, rig.CROWN)
+            self.assertTrue(all(case in table for table in
+                                (rig.TURNS, rig.NATIVE_TURNS, rig.TIMEOUTS, rig.CASE_TOKENS)), case)
 
     def test_crown_cases_are_opt_in_with_their_own_deadline(self):
         self.assertTrue(rig.CROWN <= set(rig.EXTENDED) and rig.CROWN.isdisjoint(rig.SMOKE))

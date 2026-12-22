@@ -515,7 +515,7 @@ fn a_deferred_answer_as_the_first_call_carries_the_rules() {
     let answer = Command::AgentAnswerTicket {
         key: kw.clone(),
         seen: Some(seen),
-        request: "toolu_q1".into(),
+        request: c.dialog(&kw, "toolu_q1"),
         index: Some(0),
         text: None,
         answers: None,
@@ -570,8 +570,11 @@ fn a_deferred_plan_accept_as_the_first_call_carries_the_rules() {
     });
     let seen = read_seen(&mut c, sa, &kw);
     crown_again(&mut c, sa);
-    let accept =
-        Command::AgentAcceptPlan { key: kw.clone(), seen: Some(seen), request: "toolu_p1".into() };
+    let accept = Command::AgentAcceptPlan {
+        key: kw.clone(),
+        seen: Some(seen),
+        request: c.dialog(&kw, "toolu_p1"),
+    };
     match c.send_raw(Principal::Agent { session: sa }, accept) {
         Response::CrownRules { rules, inner, .. } => {
             assert_eq!(rules, crown_view());
@@ -634,7 +637,7 @@ fn a_deferred_plan_sent_back_as_the_first_call_carries_the_rules() {
     let revise = Command::AgentRevisePlan {
         key: kw.clone(),
         seen: Some(seen),
-        request: "toolu_p1".into(),
+        request: c.dialog(&kw, "toolu_p1"),
         text: "Use echo, not Write.".into(),
     };
     match c.send_raw(Principal::Agent { session: sa }, revise) {

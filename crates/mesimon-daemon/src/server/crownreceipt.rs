@@ -11,9 +11,55 @@ pub(super) enum Prompt {
 /// Captured before a synchronous write, after its seen gate. Keeping the
 /// chain's identity here prevents a revocation during the write from reviving it.
 pub(super) struct Write {
+    /// The whole stamp the call named, its ticket's part and its helpers'
+    /// (`Seen`): a receipt answers with it, the seat written to replaced.
+    input: Option<String>,
     seen: String,
     prior: Option<String>,
     seat: Option<uuid::Uuid>,
+}
+
+/// A `seen` as the crown holds it (T-2036): the ticket's own stamp, and after
+/// it one per helper on the ticket, `<ticket>+<helper>:<stamp>…`. Each part is
+/// checked against its own agent alone, so a helper's turn never stales what
+/// was read of the primary, nor the primary's what was read of a helper.
+pub(super) struct Seen;
+
+impl Seen {
+    pub(super) fn ticket(seen: &str) -> &str {
+        seen.trim().split('+').next().unwrap_or_default()
+    }
+
+    fn id(helper: uuid::Uuid) -> String {
+        helper.simple().to_string()[24..].to_string()
+    }
+
+    pub(super) fn helper(seen: &str, helper: uuid::Uuid) -> Option<&str> {
+        let id = Self::id(helper);
+        let parts = seen.trim().split('+').skip(1).filter_map(|p| p.split_once(':'));
+        parts.into_iter().find(|(who, _)| *who == id).map(|(_, stamp)| stamp)
+    }
+
+    /// `seen` with `seat`'s part now `stamp`.
+    pub(super) fn with(seen: &str, seat: SeatKey, stamp: &str) -> String {
+        let mut parts = seen.trim().split('+');
+        let ticket = parts.next().unwrap_or_default();
+        let Some(helper) = seat.helper else {
+            return parts.fold(stamp.to_string(), |out, p| format!("{out}+{p}"));
+        };
+        let id = Self::id(helper);
+        let kept = parts.filter(|p| p.split_once(':').is_none_or(|(who, _)| who != id));
+        let out = kept.fold(ticket.to_string(), |out, p| format!("{out}+{p}"));
+        format!("{out}+{id}:{stamp}")
+    }
+
+    /// `seat`'s own part of `seen`.
+    pub(super) fn part(seen: &str, seat: SeatKey) -> Option<&str> {
+        match seat.helper {
+            None => Some(Self::ticket(seen)).filter(|s| !s.is_empty()),
+            Some(id) => Self::helper(seen, id),
+        }
+    }
 }
 
 /// What a receipt saw of its ticket, part by part, for the words of a
@@ -62,7 +108,8 @@ impl Receipt {
 }
 
 impl Daemon {
-    pub(super) fn receipt_holds(&self, id: ulid::Ulid, seen: &str) -> bool {
+    pub(super) fn receipt_holds(&self, id: impl Into<SeatKey>, seen: &str) -> bool {
+        let id = id.into();
         self.receipts.get(&id).is_some_and(|r| {
             (r.stamp == seen || r.superseded.iter().any(|s| s == seen))
                 && r.owner == self.receipt_owner()
@@ -77,22 +124,29 @@ impl Daemon {
     /// park) and the board's rules moving the card after it are not news;
     /// the news a seat can carry (a person's prompt, a dialog, a failure,
     /// a later turn) revokes the receipt as it lands, in `receipt_state`.
-    fn receipt_current(&self, id: ulid::Ulid, r: &Receipt) -> bool {
+    fn receipt_current(&self, id: SeatKey, r: &Receipt) -> bool {
         r.parts.words == self.word_parts(id)
-            && r.parts.moves == self.moved_by_hand.get(&id).copied().unwrap_or_default()
+            && r.parts.moves == self.moves_of(id)
             && self.seat_holds(id, r.seat)
             && (r.active || r.parts.pane == self.seat_pane(id))
     }
 
-    fn seat_pane(&self, id: ulid::Ulid) -> Option<bool> {
-        self.board.agent_or_corpse(id).map(|s| s.state.has_pane())
+    /// The moves by hand a receipt on `id` holds to: where the ticket sits is
+    /// nothing to what was read of a helper.
+    fn moves_of(&self, id: SeatKey) -> u64 {
+        let moves = self.moved_by_hand.get(&id.ticket).filter(|_| id.is_primary());
+        moves.copied().unwrap_or_default()
     }
 
-    fn parts(&self, id: ulid::Ulid) -> Parts {
-        let t = self.board.ticket(id);
+    fn seat_pane(&self, id: SeatKey) -> Option<bool> {
+        self.board.seat_or_corpse(id).map(|s| s.state.has_pane())
+    }
+
+    fn parts(&self, id: SeatKey) -> Parts {
+        let t = self.board.ticket(id.ticket);
         Parts {
             words: self.word_parts(id),
-            moves: self.moved_by_hand.get(&id).copied().unwrap_or_default(),
+            moves: self.moves_of(id),
             column: t.map(|t| t.column.clone()).unwrap_or_default(),
             pane: self.seat_pane(id),
         }
@@ -101,7 +155,8 @@ impl Daemon {
     /// What a refused stamp missed (T-1277), when it is a receipt's: the
     /// parts that changed since the receipt, or what revoked its chain.
     /// `None` for a read's stamp, a bare hash with nothing kept beside it.
-    pub(super) fn receipt_news(&self, id: ulid::Ulid, seen: &str) -> Option<Vec<String>> {
+    pub(super) fn receipt_news(&self, id: impl Into<SeatKey>, seen: &str) -> Option<Vec<String>> {
+        let id = id.into();
         let Some(r) = self
             .receipts
             .get(&id)
@@ -121,7 +176,7 @@ impl Daemon {
             }
         }
         if r.parts.moves != now.moves {
-            let who = self.moved_by.get(&id).map(String::as_str).unwrap_or("someone");
+            let who = self.moved_by.get(&id.ticket).map(String::as_str).unwrap_or("someone");
             if r.parts.column != now.column {
                 news.push(format!("moved to {} by {who}", now.column));
             } else {
@@ -141,7 +196,8 @@ impl Daemon {
     }
 
     /// A chain ends: its stamps refuse from here on, naming `why`.
-    pub(super) fn revoke_receipt(&mut self, ticket: ulid::Ulid, why: &'static str) {
+    pub(super) fn revoke_receipt(&mut self, ticket: impl Into<SeatKey>, why: &'static str) {
+        let ticket = ticket.into();
         if let Some(r) = self.receipts.remove(&ticket) {
             let mut stamps = r.superseded;
             stamps.push(r.stamp);
@@ -171,8 +227,8 @@ impl Daemon {
 
     /// A receipt follows the record it saw. Before a deferred launch has
     /// a record, only a crown-started seat can be its consequence (T-1035).
-    fn seat_holds(&self, id: ulid::Ulid, saw: Option<uuid::Uuid>) -> bool {
-        match (saw, self.board.live_agent(id)) {
+    fn seat_holds(&self, id: SeatKey, saw: Option<uuid::Uuid>) -> bool {
+        match (saw, self.board.seat(id)) {
             (Some(saw), Some(seat)) => saw == seat.id,
             (None, Some(seat)) => seat.started_by.is_some(),
             (None, None) => true,
@@ -184,23 +240,35 @@ impl Daemon {
         self.board.crown_holder().and_then(|t| self.board.live_agent(t.id)).map(|s| s.id)
     }
 
-    pub(super) fn receipt_write(&self, target: ulid::Ulid, seen: Option<&str>) -> Write {
+    pub(super) fn receipt_write(&self, target: impl Into<SeatKey>, seen: Option<&str>) -> Write {
+        let target = target.into();
+        let input = seen.map(str::trim).map(str::to_owned);
         Write {
             // Notes and tags have no seen argument: their own edit supersedes
             // the current read token, not an arbitrary older read (T-1047).
-            seen: seen.map(str::trim).map(str::to_owned).unwrap_or_else(|| self.seen_token(target)),
+            seen: match &input {
+                Some(seen) => Seen::part(seen, target).unwrap_or_default().to_owned(),
+                None => self.seat_token(target),
+            },
+            input,
             prior: self
                 .receipts
                 .get(&target)
                 .filter(|r| self.receipt_holds(target, &r.stamp))
                 .map(|r| r.stamp.clone()),
-            seat: self.board.live_agent(target).map(|s| s.id),
+            seat: self.board.seat(target).map(|s| s.id),
         }
     }
 
     /// Only a write's input read joins its chain; unrelated reads stay strict.
     /// Deferred replies have no write witness and keep the ordinary words check.
-    pub(super) fn receipt_seen(&mut self, target: ulid::Ulid, write: Option<Write>) -> String {
+    pub(super) fn receipt_seen(
+        &mut self,
+        target: impl Into<SeatKey>,
+        write: Option<Write>,
+    ) -> String {
+        let target = target.into();
+        let input = write.as_ref().and_then(|w| w.input.clone()).unwrap_or_default();
         let board = &self.board;
         self.receipts.retain(|t, _| board.ticket(t.ticket).is_some());
         self.receipts_revoked.retain(|t, _| board.ticket(t.ticket).is_some());
@@ -219,12 +287,12 @@ impl Daemon {
         let keep_input = write.as_ref().is_some_and(|w| {
             self.seat_holds(target, w.seat) && (w.prior.is_none() || prior.is_some())
         });
-        let seat = self.board.live_agent(target).map(|s| s.id);
+        let seat = self.board.seat(target).map(|s| s.id);
         let stamp = format!("receipt:{}", ulid::Ulid::new());
         let (active, next, beginning, mut superseded) =
             prior.map(|r| (r.active, r.next, r.beginning, r.superseded)).unwrap_or_default();
         if let Some(w) = write.filter(|_| keep_input) {
-            if !superseded.contains(&w.seen) {
+            if !w.seen.is_empty() && !superseded.contains(&w.seen) {
                 superseded.push(w.seen);
             }
         }
@@ -241,11 +309,11 @@ impl Daemon {
                 beginning,
             },
         );
-        stamp
+        Seen::with(&input, target, &stamp)
     }
 
-    pub(super) fn allow_receipt_prompt(&mut self, ticket: ulid::Ulid, next: Prompt) {
-        if let Some(r) = self.receipts.get_mut(&ticket) {
+    pub(super) fn allow_receipt_prompt(&mut self, ticket: impl Into<SeatKey>, next: Prompt) {
+        if let Some(r) = self.receipts.get_mut(ticket) {
             r.active = true;
             if !r.next.contains(&next) {
                 r.next.push(next);
@@ -264,11 +332,11 @@ impl Daemon {
         if self.frame_words.as_deref().is_some_and(mesimon_core::adopt::is_task_notification) {
             return;
         }
-        let Some(s) = self.board.sessions.iter().find(|s| s.id == session && s.is_primary_agent())
+        let Some(s) = self.board.sessions.iter().find(|s| s.id == session && s.kind.is_agent())
         else {
             return;
         };
-        let ticket = s.ticket;
+        let ticket = s.seat_key();
         let Some(r) = self.receipts.get_mut(&ticket) else { return };
         let owed = self.owed.get(&session);
         let matched = (!ahead)
@@ -296,7 +364,7 @@ impl Daemon {
     }
 
     pub(super) fn receipt_state(&mut self, s: &SessionRecord, change: &Change) {
-        if !s.is_primary_agent()
+        if !s.kind.is_agent()
             || (self.async_stop_pending(s.id) && change.to == SessionState::Running)
         {
             // Holding a Stop may promote an inferred idle to Running. That
@@ -304,7 +372,7 @@ impl Daemon {
             // crown's allowance for the turn its own write started (T-1044).
             return;
         }
-        let Some(beginning) = self.receipts.get(&s.ticket).map(|r| r.beginning) else { return };
+        let Some(beginning) = self.receipts.get(s.seat_key()).map(|r| r.beginning) else { return };
         let dialog_left = matches!(change.from, SessionState::RequiresAction { .. })
             && change.to == SessionState::Running;
         let began = crownexpect::turn_begins(&change.from, &change.to);
@@ -320,9 +388,9 @@ impl Daemon {
             _ => None,
         };
         if let Some(why) = why {
-            self.revoke_receipt(s.ticket, why);
+            self.revoke_receipt(s.seat_key(), why);
         } else if began || !crownexpect::turn_open(&change.to) {
-            if let Some(r) = self.receipts.get_mut(&s.ticket) {
+            if let Some(r) = self.receipts.get_mut(s.seat_key()) {
                 r.beginning = false;
             }
         }

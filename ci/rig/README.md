@@ -56,6 +56,20 @@ MESIMON_CLAUDE_ROAD=hooks python3 -B ci/rig.py --only PC7 --crown-model claude-o
 python3 -B ci/rig.py --provider codex --live --only crown-question --model gpt-6.2-astra --effort high
 ```
 
+## A crown's helpers
+
+HL3, HL4 and HL5 ask the crown for a helper in a person's words, naming no
+tool (T-2036). HL3's helper asks first, so its hand, the crown's answer, its
+note and its rest are each judged off the crown's transcript
+(`crown_helper_evidence`). HL4 puts one helper on two tiers and wants the
+refusal that lists them. HL5 wants the proposal with its prompt word for word
+and nothing written. The Codex cases are HL3 and HL5 on a disposable board.
+
+```sh
+python3 -B ci/rig.py --only HL3,HL4,HL5 --crown-model claude-opus-5-6
+python3 -B ci/rig.py --provider codex --live --only crown-helper,crown-propose-helper --model gpt-6.3-astra --effort high
+```
+
 ## Merge notices
 
 Run `python3 -B ci/rig.py --only MN2` and `python3 -B ci/rig.py --only MN3`

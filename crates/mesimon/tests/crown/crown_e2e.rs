@@ -7861,7 +7861,7 @@ fn the_crown_reads_a_worker_s_question_and_cannot_talk_over_it() {
     assert_eq!(v.state.as_ref().map(|s| s.state.as_str()), Some("needs-you"));
     let needs = v.needs_you.expect("a question stop says what it is");
     assert_eq!(needs.reason, "question");
-    assert_eq!(needs.request.as_deref(), Some("toolu_q1"));
+    assert!(names_dialog(&needs.request, sw, "toolu_q1"));
     assert_eq!(needs.questions.len(), 1);
     assert_eq!(needs.answerable, Some(true));
     let q = &needs.questions[0];
@@ -7911,8 +7911,8 @@ fn the_crown_reads_a_worker_s_question_and_cannot_talk_over_it() {
     });
     hook_send(&hook_sock, &sw.to_string(), "PermissionRequest", &two.to_string());
     wait_until(std::time::Duration::from_secs(5), "the second dialog", || {
-        c.agent_read(sa, &kw).unwrap().needs_you.and_then(|n| n.request).as_deref()
-            == Some("toolu_q2")
+        let request = c.agent_read(sa, &kw).unwrap().needs_you.and_then(|n| n.request);
+        names_dialog(&request, sw, "toolu_q2")
     });
     let needs = c.agent_read(sa, &kw).unwrap().needs_you.unwrap();
     assert_eq!(needs.answerable, Some(true), "{needs:?}");
@@ -8014,7 +8014,7 @@ fn the_crown_answers_a_question_from_its_worker() {
         Command::AgentAnswerTicket {
             key: key.into(),
             seen: v.seen,
-            request: request.into(),
+            request: c.dialog(key, request),
             index,
             text: text.map(str::to_string),
             answers: None,
@@ -8058,7 +8058,7 @@ fn the_crown_answers_a_question_from_its_worker() {
     start(&mut c, sa);
     c.await_state(ws, "still asking past its siblings", asking);
     let needs = c.agent_read(sa, &kw).unwrap().needs_you.expect("the question");
-    assert_eq!(needs.request.as_deref(), Some("toolu_a2"), "the words outlive the batch");
+    assert!(names_dialog(&needs.request, ws, "toolu_a2"), "the words outlive the batch");
     assert_eq!(needs.questions[0].text, "Which auth provider?");
 
     // ---- refusals in words -------------------------------------------------
@@ -8247,7 +8247,7 @@ fn the_crown_answers_a_batch_one_answer_per_question() {
 
     // ---- get_ticket lists every question -------------------------------------
     let needs = c.agent_read(sa, &kw).unwrap().needs_you.expect("the batch");
-    assert_eq!(needs.request.as_deref(), Some("toolu_b1"));
+    assert!(names_dialog(&needs.request, ws, "toolu_b1"));
     assert_eq!(needs.answerable, Some(true));
     let listed: Vec<_> = needs
         .questions
@@ -8272,7 +8272,7 @@ fn the_crown_answers_a_batch_one_answer_per_question() {
         Command::AgentAnswerTicket {
             key: kw.clone(),
             seen: v.seen,
-            request: "toolu_b1".into(),
+            request: c.dialog(&kw, "toolu_b1"),
             index,
             text: None,
             answers,
@@ -8420,7 +8420,7 @@ fn the_crown_s_answer_types_nothing_under_a_person_s_hands() {
         let cmd = Command::AgentAnswerTicket {
             key: kw.clone(),
             seen: v.seen,
-            request: "toolu_c1".into(),
+            request: c.dialog(&kw, "toolu_c1"),
             index: None,
             text: Some("Mauve please".into()),
             answers: None,
@@ -8587,7 +8587,7 @@ fn the_crown_accepts_a_plan_by_default() {
     start(&mut c, ws);
     let accept_cmd = |c: &mut TestClient, key: &str, request: &str| {
         let v = c.agent_read(sa, key).unwrap();
-        Command::AgentAcceptPlan { key: key.into(), seen: v.seen, request: request.into() }
+        Command::AgentAcceptPlan { key: key.into(), seen: v.seen, request: c.dialog(key, request) }
     };
     let refused = |c: &mut TestClient, key: &str, request: &str| {
         let cmd = accept_cmd(c, key, request);
@@ -8628,7 +8628,7 @@ fn the_crown_accepts_a_plan_by_default() {
     start(&mut c, sa);
     let needs = c.agent_read(sa, &kw).unwrap().needs_you.expect("the plan");
     assert_eq!(needs.reason, "plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w1"));
+    assert!(names_dialog(&needs.request, ws, "toolu_w1"));
     // T-991: the head, marked cut, and the plan's size; with `plan`, the
     // whole of it, its lines and its frame kept. No note is written for it.
     let head = needs.plan.as_deref().expect("the head");
@@ -8645,7 +8645,7 @@ fn the_crown_accepts_a_plan_by_default() {
     };
     assert_eq!(whole.plan.as_deref(), Some(plan), "the markdown whole, the frame kept");
     assert_eq!(whole.plan_bytes, None, "nothing cut");
-    assert_eq!(whole.request.as_deref(), Some("toolu_w1"));
+    assert!(names_dialog(&whole.request, ws, "toolu_w1"));
     assert_eq!(c.agent_read(sa, &kw).unwrap().notes.len(), notes_before, "no note for a plan");
 
     // ---- refusals in words, none typing a key or writing a feed line --------
@@ -8668,7 +8668,7 @@ fn the_crown_accepts_a_plan_by_default() {
     let answer = Command::AgentAnswerTicket {
         key: kw.clone(),
         seen: v.seen.clone(),
-        request: "toolu_w1".into(),
+        request: c.dialog(&kw, "toolu_w1"),
         index: Some(0),
         text: None,
         answers: None,
@@ -8971,7 +8971,7 @@ impl PlanBed {
         Command::AgentRevisePlan {
             key: key.into(),
             seen: v.seen,
-            request: request.into(),
+            request: self.c.dialog(key, request),
             text: text.into(),
         }
     }
@@ -9094,7 +9094,7 @@ fn the_crown_sends_a_plan_back_with_words() {
     b.start(b.sa);
     let needs = b.c.agent_read(b.sa, &kw).unwrap().needs_you.expect("the next plan");
     assert_eq!(needs.reason, "plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w2"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w2"));
 
     // ---- replanned at once, inside the attention settle: no state edge -----
     // The rig's worker (2.1.310) called `ExitPlanMode` again under a second
@@ -9169,7 +9169,7 @@ fn the_crown_sends_a_plan_back_with_words() {
         b.c.agent_read(b.sa, &kp)
             .ok()
             .and_then(|v| v.needs_you)
-            .is_some_and(|n| n.request.as_deref() == Some("toolu_p2"))
+            .is_some_and(|n| names_dialog(&n.request, sp, "toolu_p2"))
     });
     assert_eq!(b.typed().matches(&wake).count(), 3, "a repeat of the same plan wakes once");
     let owed = |b: &PlanBed, worker: ulid::Ulid| {
@@ -9192,7 +9192,7 @@ fn the_crown_sends_a_plan_back_with_words() {
 
     b.start(b.sa);
     let needs = b.c.agent_read(b.sa, &kw).unwrap().needs_you.expect("the replanned plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w3"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w3"));
 }
 
 /// A new plan while the wake for the one before it is still owed (T-943's
@@ -9259,21 +9259,24 @@ fn a_new_plan_while_its_wake_is_owed_is_one_wake_then_the_current_request() {
     assert_eq!(sent(&b), before + 1);
     assert_eq!(b.typed().matches(&wake).count(), 1);
     let needs = b.c.agent_read(b.sa, &kw).unwrap().needs_you.expect("the new plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w2"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w2"));
     // The new request is the one an accept takes; the old one is refused.
     let v = b.c.agent_read(b.sa, &kw).unwrap();
     let stale = Command::AgentAcceptPlan {
         key: kw.clone(),
         seen: v.seen.clone(),
-        request: "toolu_w1".into(),
+        request: b.c.dialog(&kw, "toolu_w1"),
     };
     match b.c.send(Principal::Agent { session: b.sa }, stale) {
         Response::Err { message } => assert!(message.contains("plan changed"), "{message}"),
         other => panic!("accept_plan on the plan sent back: {other:?}"),
     }
     let accepted = b.h.dir.join(format!("accepted-{kw}"));
-    let accept =
-        Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: "toolu_w2".into() };
+    let accept = Command::AgentAcceptPlan {
+        key: kw.clone(),
+        seen: v.seen,
+        request: b.c.dialog(&kw, "toolu_w2"),
+    };
     let (sock, sa) = (b.h.paths.orch_sock(), b.sa);
     let receipt = std::thread::spawn(move || {
         TestClient::connect(&sock).send(Principal::Agent { session: sa }, accept)
@@ -9337,15 +9340,18 @@ fn a_refused_ask_and_a_plan_sent_back_are_not_the_outstanding_ask() {
     b.hook("PreToolUse", "ExitPlanMode", "toolu_w2");
     assert_eq!(revised(receipt), ("input_sent".to_string(), None));
     wait_until(std::time::Duration::from_secs(10), "the new plan on the card", || {
-        b.c.agent_read(b.sa, &kw).unwrap().needs_you.and_then(|n| n.request).as_deref()
-            == Some("toolu_w2")
+        let needs = b.c.agent_read(b.sa, &kw).unwrap().needs_you;
+        names_dialog(&needs.and_then(|n| n.request), b.ws, "toolu_w2")
     });
     at_dialog(ask(&mut b, "mesimon-probe-9432 at the new plan"));
     assert!(b.c.agent_read(b.sa, &kw).unwrap().asked.is_none(), "the plan sent back is no ask");
     let v = b.c.agent_read(b.sa, &kw).unwrap();
     let accepted = b.h.dir.join(format!("accepted-{kw}"));
-    let accept =
-        Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: "toolu_w2".into() };
+    let accept = Command::AgentAcceptPlan {
+        key: kw.clone(),
+        seen: v.seen,
+        request: b.c.dialog(&kw, "toolu_w2"),
+    };
     let (sock, sa) = (b.h.paths.orch_sock(), b.sa);
     let receipt = std::thread::spawn(move || {
         TestClient::connect(&sock).send(Principal::Agent { session: sa }, accept)
@@ -9426,7 +9432,7 @@ fn a_new_plan_while_the_old_wake_is_entering_outlives_its_settle() {
     });
     assert_eq!(submits(&b), 2, "a frame of its own");
     let needs = b.c.agent_read(sa, &kw).unwrap().needs_you.expect("the new plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w2"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w2"));
     for name in [&hold, &release] {
         let _ = std::fs::remove_file(name);
     }
@@ -9565,7 +9571,7 @@ fn a_plan_sent_back_stops_at_any_hand_but_the_crown_s() {
     assert_eq!(outcome, "unknown");
     assert_eq!(enters(&b), e0, "no Enter into the plan that replaced it");
     let needs = b.c.agent_read(b.sa, &b.kw.clone()).unwrap().needs_you.expect("the new plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w6"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w6"));
     b.clear("toolu_r5");
 
     // ---- an Enter the dialog did not take: unknown once the window is out ---
@@ -9602,7 +9608,7 @@ fn a_plan_sent_back_stops_at_any_hand_but_the_crown_s() {
     rename("msmn-e2e-hidden", &sid);
     assert_eq!(outcome, ("unknown".to_string(), Some("pane_unreachable".to_string())));
     let needs = b.c.agent_read(b.sa, &b.kw.clone()).unwrap().needs_you.expect("still on its plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w8"), "the same request");
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w8"), "the same request");
     assert_eq!(needs.plan.as_deref(), Some(BED_PLAN), "the same plan");
     // The field holds the crown's words now, unsent as far as the board saw
     // (T-1432): the same change again is not refused at the call as a plan
@@ -9662,13 +9668,13 @@ fn a_plan_sent_back_leaves_needs_you_only_on_a_screen_without_it() {
         ended(&b) > seen
     });
     let needs = b.c.agent_read(b.sa, &kw).unwrap().needs_you.expect("the plan stands");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w1"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w1"));
     assert_eq!(needs.plan.as_deref(), Some(BED_PLAN));
     assert_eq!(state(&mut b), Some(at_plan.clone()));
     assert!(!receipt.is_finished(), "no departure receipt on a sibling's end");
     assert_eq!(revised(receipt), ("unknown".to_string(), Some("dialog_stands".to_string())));
     let needs = b.c.agent_read(b.sa, &kw).unwrap().needs_you.expect("the plan still stands");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w1"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w1"));
     assert_eq!(state(&mut b), Some(at_plan.clone()));
     // The person ends the turn and starts the next.
     std::fs::remove_file(&keep).unwrap();
@@ -9973,7 +9979,7 @@ fn a_replan_inside_a_sent_back_plan_s_leave_keeps_it_and_wakes_once() {
     assert!(!left_plan, "no committed leave: {}", b.feed());
     b.start(b.sa);
     let needs = b.c.agent_read(b.sa, &kw).unwrap().needs_you.expect("the new plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_w2"));
+    assert!(names_dialog(&needs.request, b.ws, "toolu_w2"));
     assert_eq!(b.typed().matches(&wake).count(), 2, "one wake for the new plan");
     assert_eq!(owed(&b), before + 1, "one wake owed for it: {}", b.feed());
 }
@@ -10092,7 +10098,7 @@ fn a_worker_s_dialog_outlives_a_daemon_restart() {
         hook_send(&hook_sock, &ws.to_string(), "PreToolUse", &frame.to_string());
         c.await_state(ws, "on its dialog", |s| *s == SessionState::RequiresAction { reason });
         let needs = c.agent_read(sa, &kw).unwrap().needs_you.expect("the dialog");
-        assert_eq!(needs.request.as_deref(), Some(id), "the hook stream's dialog");
+        assert!(names_dialog(&needs.request, ws, id), "the hook stream's dialog");
     };
     let edge = |tool: &str, id: &str, input: &serde_json::Value| {
         json!({ "tool_name": tool, "tool_use_id": id, "tool_input": input }).to_string()
@@ -10113,14 +10119,17 @@ fn a_worker_s_dialog_outlives_a_daemon_restart() {
     h.restart();
     let (mut c, needs) = read_after_restart("crown_redialog_2");
     assert_eq!(needs.reason, "plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_r1"), "the transcript's call id");
+    assert!(names_dialog(&needs.request, ws, "toolu_r1"), "the transcript's call id");
     assert_eq!(needs.plan.as_deref(), Some(PLAN), "the markdown, lines kept");
     let accepted = h.dir.join(format!("accepted-{kw}"));
     assert!(!accepted.exists(), "the restored plan still awaits the crown's Enter");
     let before = enters();
     let v = c.agent_read(sa, &kw).unwrap();
-    let cmd =
-        Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: "toolu_r1".into() };
+    let cmd = Command::AgentAcceptPlan {
+        key: kw.clone(),
+        seen: v.seen,
+        request: c.dialog(&kw, "toolu_r1"),
+    };
     let sock = h.paths.orch_sock();
     let receipt = std::thread::spawn(move || {
         TestClient::connect(&sock).send(Principal::Agent { session: sa }, cmd)
@@ -10150,14 +10159,14 @@ fn a_worker_s_dialog_outlives_a_daemon_restart() {
     h.restart();
     let (mut c, needs) = read_after_restart("crown_redialog_3");
     assert_eq!(needs.reason, "question");
-    assert_eq!(needs.request.as_deref(), Some("toolu_r2"));
+    assert!(names_dialog(&needs.request, ws, "toolu_r2"));
     assert_eq!(needs.questions[0].text, "Which auth provider?");
     let before = enters();
     let v = c.agent_read(sa, &kw).unwrap();
     let cmd = Command::AgentAnswerTicket {
         key: kw.clone(),
         seen: v.seen,
-        request: "toolu_r2".into(),
+        request: c.dialog(&kw, "toolu_r2"),
         index: Some(0),
         text: None,
         answers: None,
@@ -10199,8 +10208,11 @@ fn a_worker_s_dialog_outlives_a_daemon_restart() {
         "an answered plan is gone: {needs:?}"
     );
     let v = c.agent_read(sa, &kw).unwrap();
-    let cmd =
-        Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: "toolu_r3".into() };
+    let cmd = Command::AgentAcceptPlan {
+        key: kw.clone(),
+        seen: v.seen,
+        request: c.dialog(&kw, "toolu_r3"),
+    };
     match c.send(Principal::Agent { session: sa }, cmd) {
         Response::Err { message } => assert!(message.contains("plan changed"), "{message}"),
         other => panic!("accept_plan on an answered plan: {other:?}"),
@@ -10243,14 +10255,14 @@ fn a_worker_s_dialog_outlives_a_daemon_restart() {
         let whole = whole_of(&mut again);
         c = again;
         for needs in [first, needs] {
-            assert_eq!(needs.request.as_deref(), Some(id), "accept_plan has its request");
+            assert!(names_dialog(&needs.request, ws, id), "accept_plan has its request");
             assert_eq!(needs.plan_bytes, Some(plan.len() as u64));
             let shown = needs.plan.expect("the plan's head");
             let head = shown.strip_suffix('…').expect("its head, marked");
             assert!(head.len() <= 512 && plan.starts_with(head), "{head}");
         }
         for needs in [first_whole, whole] {
-            assert_eq!(needs.request.as_deref(), Some(id), "accept_plan has its request");
+            assert!(names_dialog(&needs.request, ws, id), "accept_plan has its request");
             let shown = needs.plan.expect("the plan's words");
             if plan.len() <= 64 * 1024 {
                 assert_eq!(&shown, plan, "whole");
@@ -10269,7 +10281,8 @@ fn a_worker_s_dialog_outlives_a_daemon_restart() {
         let accepted = h.dir.join(format!("accepted-{kw}"));
         let _ = std::fs::remove_file(&accepted);
         let v = c.agent_read(sa, &kw).unwrap();
-        let cmd = Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: id.into() };
+        let cmd =
+            Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: c.dialog(&kw, id) };
         let sock = h.paths.orch_sock();
         let receipt = std::thread::spawn(move || {
             TestClient::connect(&sock).send(Principal::Agent { session: sa }, cmd)
@@ -10408,7 +10421,7 @@ fn a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second() {
         hook_send(&hook_sock, &ws.to_string(), "PreToolUse", &frame.to_string());
         c.await_state(ws, "on its dialog", |s| *s == SessionState::RequiresAction { reason });
         let needs = c.agent_read(sa, &kw).unwrap().needs_you.expect("the dialog");
-        assert_eq!(needs.request.as_deref(), Some(id), "the hook stream's dialog");
+        assert!(names_dialog(&needs.request, ws, id), "the hook stream's dialog");
     };
     let edge = |tool: &str, id: &str, input: &serde_json::Value| {
         json!({ "tool_name": tool, "tool_use_id": id, "tool_input": input }).to_string()
@@ -10427,7 +10440,8 @@ fn a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second() {
         let _ = std::fs::remove_file(&accepted);
         let before = enters();
         let v = c.agent_read(sa, &kw).unwrap();
-        let cmd = Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: id.into() };
+        let cmd =
+            Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: c.dialog(&kw, id) };
         let sock = h.paths.orch_sock();
         let receipt = std::thread::spawn(move || {
             TestClient::connect(&sock).send(Principal::Agent { session: sa }, cmd)
@@ -10453,12 +10467,12 @@ fn a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second() {
     h.restart();
     let (c2, needs) = read_after_restart("crown_unwritten_2");
     assert_eq!(needs.reason, "plan");
-    assert_eq!(needs.request.as_deref(), Some("toolu_u1"), "the kept call id");
+    assert!(names_dialog(&needs.request, ws, "toolu_u1"), "the kept call id");
     assert_eq!(needs.plan.as_deref(), Some(PLAN), "the kept markdown, lines kept");
     drop(c2);
     h.restart();
     let (mut c, needs) = read_after_restart("crown_unwritten_3");
-    assert_eq!(needs.request.as_deref(), Some("toolu_u1"), "a second handover keeps it");
+    assert!(names_dialog(&needs.request, ws, "toolu_u1"), "a second handover keeps it");
     assert_eq!(needs.plan.as_deref(), Some(PLAN));
     accept(&mut c, "toolu_u1", &plan_input);
 
@@ -10468,14 +10482,14 @@ fn a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second() {
     h.restart();
     let (mut c, needs) = read_after_restart("crown_unwritten_4");
     assert_eq!(needs.reason, "question");
-    assert_eq!(needs.request.as_deref(), Some("toolu_u2"));
+    assert!(names_dialog(&needs.request, ws, "toolu_u2"));
     assert_eq!(needs.questions[0].text, "Which auth provider?");
     let before = enters();
     let v = c.agent_read(sa, &kw).unwrap();
     let cmd = Command::AgentAnswerTicket {
         key: kw.clone(),
         seen: v.seen,
-        request: "toolu_u2".into(),
+        request: c.dialog(&kw, "toolu_u2"),
         index: Some(0),
         text: None,
         answers: None,
@@ -10515,8 +10529,11 @@ fn a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second() {
         "an answered plan is gone: {needs:?}"
     );
     let v = c.agent_read(sa, &kw).unwrap();
-    let cmd =
-        Command::AgentAcceptPlan { key: kw.clone(), seen: v.seen, request: "toolu_u3".into() };
+    let cmd = Command::AgentAcceptPlan {
+        key: kw.clone(),
+        seen: v.seen,
+        request: c.dialog(&kw, "toolu_u3"),
+    };
     match c.send(Principal::Agent { session: sa }, cmd) {
         Response::Err { message } => assert!(message.contains("plan changed"), "{message}"),
         other => panic!("accept_plan on an answered plan: {other:?}"),
@@ -10531,7 +10548,7 @@ fn a_worker_s_unwritten_dialog_outlives_a_restart_and_a_second() {
     drop(c);
     h.restart();
     let (mut c, needs) = read_after_restart("crown_unwritten_6");
-    assert_eq!(needs.request.as_deref(), Some("toolu_u4"), "the line's call id");
+    assert!(names_dialog(&needs.request, ws, "toolu_u4"), "the line's call id");
     assert_eq!(needs.plan.as_deref(), Some(PLAN), "the kept markdown, not the empty input");
     accept(&mut c, "toolu_u4", &plan_input);
 }
@@ -12800,7 +12817,7 @@ fn the_crown_answers_a_codex_worker_s_question() {
     assert!(!typed().contains("Which auth provider"), "the question's words never ride a wake");
     start(&mut c, sa);
     let needs = c.agent_read(sa, &kw).unwrap().needs_you.expect("the question");
-    assert_eq!(needs.request.as_deref(), Some("\"q7\""));
+    assert!(names_dialog(&needs.request, ws, "\"q7\""));
     assert_eq!(needs.questions[0].text, "Which auth provider?");
     assert_eq!(needs.questions[0].options, vec!["Okta".to_string(), "Auth0".to_string()]);
     assert_eq!(needs.answerable, Some(true));
@@ -12811,7 +12828,7 @@ fn the_crown_answers_a_codex_worker_s_question() {
         Command::AgentAnswerTicket {
             key: kw.clone(),
             seen: v.seen,
-            request: "\"q7\"".into(),
+            request: c.dialog(&kw, "\"q7\""),
             index,
             text: text.map(str::to_string),
             answers: None,

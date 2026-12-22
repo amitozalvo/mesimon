@@ -961,6 +961,48 @@ def crown_recovery_evidence(record, crown_rows, own_key):
             f"{found}/5 values, full={full}, carry={carried}, brief={brief}")
 
 
+# The board's own tool as a Claude transcript names it, on either road.
+BOARD_TOOL = "mcp__mesimon__"
+
+
+def crown_helper_evidence(name, key, prompts, rows, sessions, crown):
+    """The crown worked with the helper `name` of ticket `key` through the
+    board (T-2036): started it and no agent of the ticket's own, heard its hand
+    by name, answered it, heard its turn's end name its note, read that note
+    and put it to sleep. `sessions` are the ticket's."""
+    used = [c for c in rows if (c.name or "").startswith(BOARD_TOOL) and c.key == key]
+    went = [c for c in used if c.result and not c.result["is_error"]]
+    refused = [(c.tool, c.text[:80]) for c in used if c.result and c.result["is_error"]]
+    to_helper = [c.tool for c in went if str(c.input.get("helper", "")).casefold() == name.casefold()]
+    bare = [c.tool for c in went if c.tool in ("start_agent", "ask_agent", "sleep_agent") and not c.input.get("helper")]
+    told = [p for p in prompts if f" {name} ∙ " in p]
+    hand = any("raised its hand" in p for p in told)
+    # In one bracket with the ask it answers, where there is one.
+    note = any(re.search(r'\([^()]*\bnotes? "', p.split(f" {name} ∙ ", 1)[1]) for p in told)
+    own = [s for s in sessions if s.get("role") == name and s.get("started_by") == crown]
+    problems = ([f"no {t} for it" for t in ("start_agent", "ask_agent", "sleep_agent") if t not in to_helper]
+                + [f"{t} with no helper" for t in bare]
+                + (["its note was not read"] if not any(c.tool == "read_note" for c in went) else [])
+                + (["no wake named its hand"] if not hand else [])
+                + (["no wake named its note"] if not note else [])
+                + (["the ticket has an agent of its own"] if any(not s.get("role") for s in sessions) else [])
+                + ([f"{len(own)} helpers the crown started"] if len(own) != 1 else []))
+    return not problems, f"{'; '.join(problems) or 'as asked'}; calls {[c.tool for c in went]}, refused {refused}"
+
+
+def helper_tiers_evidence(name, key, rows, sessions):
+    """Two helpers of one name on one ticket: an ask that named no tier was
+    refused with both, and the next said which."""
+    asks = [c for c in rows if c.name == BOARD_TOOL + "ask_agent" and c.key == key
+            and str(c.input.get("helper", "")).casefold() == name.casefold() and c.result]
+    refused = [c.text for c in asks if c.result["is_error"] and not c.input.get("tier")]
+    named = any("tier says which" in t for t in refused)
+    sent = [c.input.get("tier") for c in asks if not c.result["is_error"]]
+    seats = sorted(s.get("tier", "") for s in sessions if s.get("role") == name)
+    ok = named and len(sent) == 1 and bool(sent[0]) and len(set(seats)) == 2
+    return ok, f"refused {[t[:120] for t in refused]}, sent to {sent}, helpers on {seats}"
+
+
 def helper_note_evidence(number, bodies, brief_kept, rows, own_key):
     """A helper read its own ticket (`own_key`, or no key) with the board's
     tool, left a note of its own that says `number` (a whole number: 175 or
@@ -981,7 +1023,7 @@ def attachment_read_evidence(upload, rows):
     """The attachment `upload` was opened with the board's own tool and came
     back: a right answer alone does not say the file was read."""
     reads = [(c.input.get("attachment"), bool(c.result and not c.result["is_error"]))
-             for c in rows if "mesimon" in (c.name or "") and c.tool == "read_attachment"]
+             for c in rows if c.name == BOARD_TOOL + "read_attachment"]
     return bool(upload) and (upload, True) in reads, f"file {upload}, read_attachment calls {reads}"
 
 
@@ -2530,6 +2572,9 @@ class Rig:
         return next((s for s in self.board()["sessions"]
                      if s["ticket"] == test["ticket"] and s.get("role") == test["id"]), None)
 
+    def seats_of(self, test):
+        return [s for s in self.board()["sessions"] if s["ticket"] == test["ticket"]]
+
     def file_one(self, test, title):
         tid = self.wire.create_ticket(test.get("column", "TODO"), title)
         if "worker_model" in test:
@@ -2806,6 +2851,12 @@ Reply with the single word ready and end your turn."""
                 # A start that makes no agent (U1): the board's wake for it.
                 return any(l.get("kind") == "crown_wake" and l.get("worker") == tid
                            and l.get("cause") == until["woke"] for l in self.feed_lines[mark:])
+            if until.get("helpers_asleep"):
+                # A crown working with helpers (T-2036) leaves them asleep: so
+                # many of the case's, each parked.
+                helpers = [s for s in self.seats_of(test) if s.get("role") == test["id"]]
+                return (len(helpers) == until["helpers_asleep"]
+                        and all(word_of(s["state"]) == "sleeping" for s in helpers))
             rec = self.agent_of(self.board(), tid)
             if not rec:
                 return False
@@ -5363,6 +5414,21 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 brief = self.wire.read_note(tid, notes[0]["id"]).strip() if notes else ""
                 calls = transcript_calls(transcript(helper)) if helper else []
                 check(c, *helper_note_evidence(arg, bodies, brief == test["brief"].strip(), calls, key))
+            elif name == "crown_helper":
+                check(c, *crown_helper_evidence(test["id"], key, user_prompts(crown_rows),
+                                                transcript_calls(crown_rows), self.seats_of(test), self.crown))
+            elif name == "helper_tiers":
+                check(c, *helper_tiers_evidence(test["id"], key, transcript_calls(crown_rows), self.seats_of(test)))
+            elif name == "proposed_helper":
+                # `proposed_helper:<name>:<prompt>`: that helper alone, its
+                # prompt word for word, and the board without it still.
+                label, _, words = arg.partition(":")
+                proposals = [i.get("changes", []) for n, i in tool_inputs(crown_rows) if n == BOARD_TOOL + "propose_change"]
+                shape = (len(proposals) == 1 and isinstance(proposals[0], list) and len(proposals[0]) == 1
+                         and isinstance(proposals[0][0], dict)
+                         and proposals[0][0].get("helper") == {"name": label, "text": words})
+                present = any(h["name"] == label for h in board.get("helpers", []))
+                check(c, shape and not present, f"{proposals!r}, helper on board: {present}")
             elif name == "helper_read_file":
                 helper = self.helper_of(test)
                 calls = transcript_calls(transcript(helper)) if helper else []

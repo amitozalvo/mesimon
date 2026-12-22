@@ -131,6 +131,7 @@ mod codex_retry;
 mod crown_rule_pairs;
 mod crownask;
 mod crownexpect;
+mod crownhelper;
 mod crownhold;
 mod crownledger;
 mod crownplan;
@@ -1317,6 +1318,10 @@ pub struct Daemon {
     /// and where a wake's delta runs from. Kept in `crown.json` with the
     /// wakes (T-602). A new crown starts with it empty.
     crown_heard: Tracked<SeatMap<crownwake::Heard>>,
+    /// The notes each helper wrote in the turn it has open (T-2036), for the
+    /// line that tells the crown of its end. A restart loses them, and that
+    /// line then names none.
+    turn_notes: SeatMap<Vec<ulid::Ulid>>,
     hand_turns: SeatMap<crownwake::HandTurn>,
     hand_read: Option<crownwake::HandRead>,
     /// The raised hands the crown was told of and that came down for it
@@ -2461,6 +2466,7 @@ pub fn run(paths: Paths) -> Result<()> {
                         | Command::NoteToAgent { .. }
                         | Command::AgentMergeTicket { .. }
                         | Command::AgentAskTicket { .. }
+                        | Command::AgentHelper { .. }
                 )
                 .then(Vec::new);
                 let resp = d.handle_compatible(env, protocol, &stream);
@@ -2905,6 +2911,7 @@ impl Daemon {
             crown_wakes_taken: Default::default(),
             crown_agy_wakes: Default::default(),
             crown_heard: Default::default(),
+            turn_notes: SeatMap::new(),
             hand_turns: SeatMap::new(),
             hand_read: None,
             crown_hands: Default::default(),
@@ -5452,6 +5459,7 @@ impl Daemon {
             | Command::AgentArchiveTicket { .. }
             | Command::AgentStartTicket { .. }
             | Command::AgentSleepTicket { .. }
+            | Command::AgentHelper { .. }
             | Command::AgentWatchTicket { .. }
             | Command::AgentSampleTicket { .. }
             | Command::AgentHoldTicket { .. }
@@ -11702,6 +11710,7 @@ impl Daemon {
                 }
                 if full {
                     ticket.crown_docs = self.proposal_doc_views();
+                    ticket.board_helpers = self.board_helper_views();
                 }
                 if full || delivery.is_some() {
                     ticket.crown = Some(self.crown_docs.crown_view());
@@ -12146,7 +12155,7 @@ impl Daemon {
             }
             // The crown's sample (T-973): its refusals, then a read off this
             // thread whose reply waits for it.
-            Command::AgentSampleTicket { key } => self.agent_sample(session, ticket, &key),
+            Command::AgentSampleTicket { key } => self.agent_sample(session, ticket, &key, None),
             Command::AgentReadNote { note, key } => {
                 let target = match key {
                     None => ticket,
@@ -12318,269 +12327,8 @@ impl Daemon {
                     Ok(t) => t,
                     Err(message) => return Response::Err { message },
                 };
-                // A seat to receive the words: a pane or a parked agent. An
-                // empty seat is `start_agent`'s (T-412), never a start on
-                // the crown's words — the title is the person's prompt.
-                let seat = self.seat_of(target);
-                if matches!(seat, QueuedSeat::Start(..)) {
-                    return Response::Err {
-                        message: format!(
-                            "{key} has no agent to receive the words; start_agent first"
-                        ),
-                    };
-                }
-                let seat_before = self.seat_before(target);
-                let refuse = |message| seat_facts::refusal(message, seat_before.as_ref());
-                if self.board.live_agent(target).is_some_and(|rec| rec.observe_only()) {
-                    return refuse(format!(
-                        "{key}'s session is external; a person resumes it first"
-                    ));
-                }
-                // A question stands (T-566): words queued now could only wait
-                // behind its answer, and the answer is a person's. Refused,
-                // so the crown reads the question rather than guessing.
-                if self.board.live_agent(target).is_some_and(|rec| rec.state.question_stop()) {
-                    return refuse(format!(
-                        "{key}'s agent is asking a question; a person answers it in the pane \
-                             or from Remote Control, or answer_agent if the crown started the \
-                             worker. The crown reads it with get_ticket (needs_you). \
-                             Words queued now would wait behind the answer."
-                    ));
-                }
-                // A plan stands (T-582): words queued now would wait behind
-                // it and the turn it starts. The crown accepts it, or sends it
-                // back with words (T-943). Unwitnessed/multi-artifact agy
-                // reviews (`agy_pane_review`) stay strictly human-owned.
-                if let Some(rec) = self.board.live_agent(target).filter(|rec| {
-                    rec.state == SessionState::RequiresAction { reason: Reason::Plan }
-                }) {
-                    if rec.agy_pane_review() {
-                        return refuse(format!(
-                            "{key}'s agy agent has an unreviewed artifact in its pane that \
-                                 only a person can review; raise_hand on the crown's own ticket \
-                                 reaches the person"
-                        ));
-                    }
-                    return refuse(format!(
-                            "{key}'s agent stopped on a plan; accept_plan accepts it if the \
-                             crown started the worker, and get_ticket shows the plan \
-                             (needs_you, its head; with plan, whole), or with change submits words through its feedback row \
-                             instead; a plan past the brief is a person's. Words queued now would \
-                             wait behind the plan and the turn it starts."
-                        ));
-                }
-                // Sanitized by subtraction alone, as the person's own words
-                // are: nothing is added, and blank words queue nothing. Words
-                // past the cap are refused with the count (T-896), never
-                // cut: the crown can write a note and ask in a line.
-                let text = match mesimon_core::command::sanitize_prompt(&text) {
-                    Ok(Some(text)) => text,
-                    Ok(None) => return Response::Err { message: "nothing to send".into() },
-                    Err(why) => {
-                        return Response::Err {
-                            message: format!(
-                                "{why} ∙ words past it are a note: write_note holds them, and \
-                                 a shorter ask names it"
-                            ),
-                        }
-                    }
-                };
-                // A shell line is a person's alone (T-876): in the worker's
-                // pane it would run with no permission check, the crown's
-                // own included.
-                if road::is_shell(&text) {
-                    return Response::Err { message: road::SHELL_LINE_REFUSED.into() };
-                }
-                // Slash commands have a composer receipt at idle. A steer count
-                // cannot acknowledge them in a running Codex turn.
-                let deliver = if deliver == Deliver::Now && self.running_codex_slash(&seat, &text) {
-                    Deliver::Idle
-                } else {
-                    deliver
-                };
-                // `now` and `immediately` (T-600, T-601) are the person's
-                // sends, refused where theirs are: at a dialog, whose keys a
-                // paste would answer; with plan mode mid-turn, which starts
-                // only at an idle (a Claude relaunch, a Codex `/plan`, T-847);
-                // and `immediately` at an agent with no send-now.
-                if let (true, QueuedSeat::Pane(id)) = (deliver.at_once(), &seat) {
-                    let level = deliver.word();
-                    if self.pane_waits_on_you(*id) {
-                        return refuse(format!(
-                            "{key}'s agent is at a dialog; words sent {level} would land in \
-                                 it. A person answers it in the pane, and ask_agent with deliver \
-                                 idle queues the words for its idle."
-                        ));
-                    }
-                    if plan && !self.session_idle(*id) {
-                        return refuse(format!(
-                            "{key}'s agent is mid-turn, and plan mode starts only at its \
-                                 idle; ask_agent with deliver idle queues the words for it."
-                        ));
-                    }
-                }
-                // Idle delivery waits for teardown through queued_target_ready.
-                // An explicit send bypasses that queue check, so refuse it
-                // before replacing any already queued words.
-                if deliver != Deliver::Idle
-                    && matches!(seat, QueuedSeat::Wake(_))
-                    && self.checkout_reaping(target)
-                {
-                    return refuse(format!(
-                        "{key}'s previous pane is still stopping; wait for cleanup"
-                    ));
-                }
-                if deliver == Deliver::Immediately {
-                    if let Some(why) = self.immediate_refusal(target) {
-                        return refuse(format!(
-                            "{key}'s agent {why}; ask_agent with deliver now sends the words \
-                                 at once without it."
-                        ));
-                    }
-                }
-                // A watch or a crown-started seat permits sends within the wake limits.
-                let held_because = self.crown_ask_hold(ticket, target, &seat);
-                let sends = held_because.is_none();
-                if sends
-                    && deliver.at_once()
-                    && matches!(seat, QueuedSeat::Pane(id) if self.merge_input_out(id))
-                {
-                    return Response::Err { message: PROMPT_WAITING.into() };
-                }
-                // A second ask while the first is out with the agent (T-938):
-                // refused, naming it, so a resend never puts a second copy in
-                // behind the board's back. One still on the queue is replaced.
-                // A steer is not a resend (T-974): `now` or `immediately` into
-                // a turn observed running, of an agent the crown sends to, is
-                // a person's send-now on its say-so, admitted beside the ask
-                // still out as its own (`steer`).
-                let steer = self.steer(&seat, deliver, sends);
-                if steer != crownask::Steer::Admits {
-                    let unseen = steer == crownask::Steer::Unseen;
-                    if let Some(message) = self.crown_ask_blocks(target.into(), &key, unseen) {
-                        return refuse(message);
-                    }
-                }
-                let replaced = self.queued.iter().any(|q| q.key() == target && q.by.is_some());
-                let asleep = match seat {
-                    QueuedSeat::Wake(id) => Some(id),
-                    _ => None,
-                };
-                let words = mesimon_core::crownact::words_key(&text);
-                if let Err(message) =
-                    self.park_ask(target, seat, text, Asker::Agent(ticket), false, plan)
-                {
-                    return refuse(message);
-                }
-                // The turn these words begin is the one `expect_secs` times
-                // (T-973), by the ask `park_ask` just minted.
-                if let Some(secs) = expect_secs {
-                    let ask = self.crown_asks.get(&target).and_then(|l| l.last()).map(|a| a.id);
-                    self.arm_expect(target.into(), ask, secs);
-                }
-                let mut held_for_person = !sends;
-                if let Some(q) = self.queued.iter_mut().find(|q| q.key() == target) {
-                    q.sends = sends;
-                    q.deliver = deliver;
-                    // Its agent is on a question (T-565): `park_ask` held
-                    // the words, and the send stays a person's — after the
-                    // answer, which may change them.
-                    held_for_person = q.held_for_person();
-                }
-                let held_because =
-                    held_because.or_else(|| held_for_person.then(|| QUESTION_HOLD.to_string()));
-                let road = match (held_for_person, deliver) {
-                    (true, _) => AskRoad::HeldForPerson,
-                    (false, _) if self.recutting(target) => AskRoad::Queued,
-                    (false, Deliver::Now) => AskRoad::SentNow,
-                    (false, Deliver::Immediately) => AskRoad::SentImmediately,
-                    (false, Deliver::Idle) => AskRoad::Queued,
-                };
-                self.feed.board_outcome(
-                    "agent",
-                    if replaced { "ask_agent_replaced" } else { "ask_agent" },
-                    Some(target),
-                    road.word(),
-                );
-                // The act is the record; the bolt waits for the words to go
-                // in (T-1486): a queued or held ask lights nothing, and its
-                // ticket's page counts it instead.
-                self.crown_act(
-                    ticket,
-                    target,
-                    "asked",
-                    ActExtra { words: Some(words), ..ActExtra::default() },
-                );
-                match road {
-                    // Sent now (T-600): the person's `^y` on the parked words,
-                    // made by the board on the crown's say-so — a pane takes
-                    // them mid-turn (the mod's `submit`, or the composer's
-                    // paste), a parked agent is woken with them. The turn
-                    // that takes them is the crown's answer, as after `^y`.
-                    // Immediately (T-601) is the same send with Claude Code's
-                    // send-now over the words (`send_queued_ask` reads the
-                    // entry's level).
-                    AskRoad::SentNow | AskRoad::SentImmediately => {
-                        if let Response::Err { message } = self.dispatch_queued_ask(target, None) {
-                            return refuse(message);
-                        }
-                        if deliver == Deliver::Now {
-                            self.arm_codex_retry(target.into());
-                        }
-                        // The ask by its id, and any still out beside it
-                        // (T-974): the feed says which record went.
-                        let ask = self.crown_ask_sent_id(target.into());
-                        let beside = self.crown_asks_beside(target.into());
-                        self.feed.board_ask(
-                            "agent",
-                            "ask_agent_sent",
-                            Some(target),
-                            Some(deliver.word()),
-                            ask,
-                            &beside,
-                        );
-                    }
-                    // An idle agent takes the words now, and the card lights
-                    // `sent`; a busy one when its turn ends, as a person's
-                    // queued ask would.
-                    AskRoad::Queued => {
-                        self.drain_queue();
-                    }
-                    AskRoad::HeldForPerson => {}
-                }
-                // A parked agent's words are its wake (T-880): gone from the
-                // queue and the seat no longer asleep (or its resume waiting
-                // on the worktree) is woken; still queued wakes it when sent.
-                // A wake that failed says neither, and the feed has it.
-                let wake = asleep.and_then(|id| {
-                    if self.queued.iter().any(|q| q.key() == target && q.by == Some(ticket)) {
-                        Some(AskWake::WhenSent)
-                    } else if !matches!(self.seat_of(target), QueuedSeat::Wake(_))
-                        || self.pending_resumes.iter().any(|p| p.session == id)
-                    {
-                        Some(AskWake::Woken)
-                    } else {
-                        None
-                    }
-                });
-                // The stamp is read after: a wake moves the agent's state,
-                // which the stamp covers.
-                self.broadcast();
-                let seen = self.receipt_seen(target, Some(write));
-                if let Some(ask) = self.crown_asks.get(&target).and_then(|l| l.last()) {
-                    self.allow_receipt_prompt(target, crownreceipt::Prompt::Ask(ask.id));
-                }
-                Response::AgentAsked {
-                    key: self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key),
-                    replaced,
-                    seat_before,
-                    seen: Some(seen),
-                    held_for_person,
-                    held_because,
-                    road: Some(road),
-                    wake,
-                    asked: self.crown_asked_view(target.into()),
-                }
+                let ask = crownhelper::Ask { text, plan, deliver, expect_secs };
+                self.send_crown_ask(ticket, target.into(), &key, write, ask)
             }
             // The crown's answer (T-569): a question an agent the crown
             // started stopped on, answered by Remote Control's own
@@ -12590,17 +12338,18 @@ impl Daemon {
             // receipt waits for the hook edge: this arm queues the walk and
             // the writer parks the call's reply with it (`answer_waits`).
             Command::AgentAnswerTicket { key, seen, request, index, text, answers } => {
-                let (target, write) = match self.other_target(
+                let (dialog, write) = match self.dialog_target(
                     ticket,
                     session,
                     &key,
                     seen.as_deref(),
+                    &request,
                     "; answer_agent is for another ticket's agent",
                 ) {
                     Ok(t) => t,
                     Err(message) => return Response::Err { message },
                 };
-                let key = self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key);
+                let key = dialog.key.clone();
                 let answer = match (index, text, answers) {
                     (Some(index), None, None) => mesophon::CrownAnswer::Index(index),
                     (None, Some(text), None) => mesophon::CrownAnswer::Text(text),
@@ -12612,7 +12361,7 @@ impl Daemon {
                         }
                     }
                 };
-                match self.crown_dialog_answer(ticket, session, target, &key, &request, answer) {
+                match self.crown_dialog_answer(ticket, session, &dialog, answer) {
                     Ok(id) => {
                         self.answer_waits = Some(id);
                         // What a caller that is not the writer loop reads:
@@ -12622,7 +12371,7 @@ impl Daemon {
                             outcome: "awaiting_delivery".into(),
                             reason: None,
                             answer: String::new(),
-                            seen: Some(self.receipt_seen(target, Some(write))),
+                            seen: Some(self.receipt_seen(dialog.seat, Some(write))),
                         }
                     }
                     Err(message) => Response::Err { message },
@@ -12636,18 +12385,19 @@ impl Daemon {
             // waits for the hook edge: the writer parks the call's reply
             // with the press (`plan_waits`).
             Command::AgentAcceptPlan { key, seen, request } => {
-                let (target, write) = match self.other_target(
+                let (dialog, write) = match self.dialog_target(
                     ticket,
                     session,
                     &key,
                     seen.as_deref(),
+                    &request,
                     "; accept_plan is for another ticket's agent",
                 ) {
                     Ok(t) => t,
                     Err(message) => return Response::Err { message },
                 };
-                let key = self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key);
-                match self.crown_accept_plan(ticket, session, target, &key, &request) {
+                let key = dialog.key.clone();
+                match self.crown_accept_plan(ticket, session, &dialog) {
                     Ok(id) => {
                         self.plan_waits = Some(id);
                         // What a caller that is not the writer loop reads:
@@ -12656,7 +12406,7 @@ impl Daemon {
                             key,
                             outcome: "awaiting_delivery".into(),
                             reason: None,
-                            seen: Some(self.receipt_seen(target, Some(write))),
+                            seen: Some(self.receipt_seen(dialog.seat, Some(write))),
                         }
                     }
                     Err(message) => Response::Err { message },
@@ -12669,25 +12419,26 @@ impl Daemon {
             // leave: the writer parks the call's reply with the walk
             // (`answer_waits`).
             Command::AgentRevisePlan { key, seen, request, text } => {
-                let (target, write) = match self.other_target(
+                let (dialog, write) = match self.dialog_target(
                     ticket,
                     session,
                     &key,
                     seen.as_deref(),
+                    &request,
                     "; accept_plan is for another ticket's agent",
                 ) {
                     Ok(t) => t,
                     Err(message) => return Response::Err { message },
                 };
-                let key = self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key);
-                match self.crown_plan_revise(ticket, session, target, &key, &request, text) {
+                let key = dialog.key.clone();
+                match self.crown_plan_revise(ticket, session, &dialog, text) {
                     Ok(id) => {
                         self.answer_waits = Some(id);
                         Response::AgentPlanAccepted {
                             key,
                             outcome: "awaiting_delivery".into(),
                             reason: None,
-                            seen: Some(self.receipt_seen(target, Some(write))),
+                            seen: Some(self.receipt_seen(dialog.seat, Some(write))),
                         }
                     }
                     Err(message) => Response::Err { message },
@@ -12853,25 +12604,23 @@ impl Daemon {
                 // A checkout worker's first delivery is a HEAD past this one;
                 // a woken one's next is a HEAD past the wake.
                 self.probe_turn(target.into(), ProbeWhy::Baseline);
-                let (held, _) = self.crown_seats();
-                let budget_left = self.board.crown_budget.saturating_sub(held.len() as u8);
+                let (budget_left, budget_about) = self.crown_budget_left();
                 Response::AgentStarted {
                     key: self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key),
                     session_started,
                     budget_left,
-                    budget_about: (budget_left == 0).then(|| {
-                        format!(
-                            "Crown-started agents are awake ({}). A seat frees when its agent \
-                             sleeps (sleep_agent parks an idle one) or exits.",
-                            held.join(", ")
-                        )
-                    }),
+                    helper: None,
+                    budget_about,
                     tier: self.tier_book().launch(target, kind).name,
                     woken,
                     workspace: crown::workspace_word(wanted).to_string(),
                     prompt: Some(prompt),
                     seen,
                 }
+            }
+            Command::AgentHelper { key, helper, tier, seen, act } => {
+                let call = crownhelper::HelperCall { key, helper, tier, seen, act };
+                self.agent_helper(ticket, session, call)
             }
             // The crown's sleep (T-539): `x` on a card the crown started. The
             // gate is `sleep_one`'s own, with no age floor since a
@@ -13306,8 +13055,8 @@ impl Daemon {
         (held, n)
     }
 
-    /// The seats by key, a helper's with its name: `T-5`, `T-5 helper
-    /// reviewer (fable)`.
+    /// The seats by key, a helper's with its name: `T-5`, `T-5 reviewer ∙
+    /// fable`.
     fn seat_words(&self, seats: &std::collections::BTreeSet<SeatKey>) -> Vec<String> {
         let mut words: Vec<String> = seats
             .iter()
@@ -13360,7 +13109,8 @@ impl Daemon {
 
     /// What words wait for `session` after `start_agent` wakes it (T-920).
     /// An ask takes precedence over the brief for an empty Codex thread.
-    fn words_waiting_for(&self, target: ulid::Ulid, session: uuid::Uuid) -> StartPrompt {
+    fn words_waiting_for(&self, target: impl Into<SeatKey>, session: uuid::Uuid) -> StartPrompt {
+        let target = target.into();
         if let Some(q) = self.queued.iter().find(|q| q.key() == target) {
             return if q.held_for_person() {
                 StartPrompt::HeldForPerson
@@ -13410,6 +13160,13 @@ impl Daemon {
         if self.seat_or_corpse(target).is_none_or(|rec| rec.started_by.is_none())
             && !(target.is_primary() && self.crown_watched.contains(&target.ticket))
         {
+            if !target.is_primary() {
+                return Some(
+                    "a person started this helper, and it answers to them. These words wait for \
+                     a person's send (^y on its row), also on a ticket watch_ticket watches"
+                        .into(),
+                );
+            }
             return Some(
                 "a person started this agent. These words wait for a person's send (^y on its card) \
                  even after watch_ticket. A new ask_agent after watching replaces these words and goes to the agent"
@@ -13419,7 +13176,9 @@ impl Daemon {
         if let QueuedSeat::Wake(id) = seat {
             let checkout = self.paths.repo_root.to_string_lossy();
             let on_checkout = self.board.session(*id).is_some_and(|rec| {
-                crown::runs_in(rec, &checkout) == WorkspaceStrategy::SharedCheckout
+                // A helper of a freed worktree wakes there (T-2033).
+                self.wake_cwd(rec) == checkout
+                    || crown::runs_in(rec, &checkout) == WorkspaceStrategy::SharedCheckout
             });
             if on_checkout {
                 let holders = crown::checkout_holders(
@@ -13619,15 +13378,36 @@ impl Daemon {
     /// agent is doing. Recomputed on every read and every check, never
     /// stored, so a daemon restart simply asks for a fresh read.
     fn seen_token(&self, id: ulid::Ulid) -> String {
+        self.seat_token(id.into())
+    }
+
+    /// The stamp `get_ticket` hands the crown: `seen_token`, and one part for
+    /// each helper on the ticket (`crownreceipt::Seen`, T-2036).
+    fn seen_stamp(&self, id: ulid::Ulid) -> String {
+        self.helpers_standing(id)
+            .map(SessionRecord::seat_key)
+            .fold(self.seen_token(id), |seen, seat| {
+                crownreceipt::Seen::with(&seen, seat, &self.seat_token(seat))
+            })
+    }
+
+    /// `seen_token` of one agent of a ticket: the primary's covers the ticket
+    /// as well, a helper's nothing but the helper (T-2036).
+    pub(super) fn seat_token(&self, seat: SeatKey) -> String {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        if let Some(t) = self.board.ticket(id) {
-            t.column.hash(&mut h);
-            t.order.hash(&mut h);
-            self.hash_words(id, &mut h);
+        if let Some(t) = self.board.ticket(seat.ticket) {
+            if seat.is_primary() {
+                t.column.hash(&mut h);
+                t.order.hash(&mut h);
+            }
+            self.hash_words(seat, &mut h);
             // The corpse too (T-1190): `get_ticket` shows it, so a stamp
             // read before the agent exited is stale after.
-            if let Some(s) = self.board.agent_or_corpse(id) {
+            if let Some(s) = self.board.seat_or_corpse(seat) {
+                if !seat.is_primary() {
+                    s.tier_id().hash(&mut h);
+                }
                 s.state_word().hash(&mut h);
                 s.state_changed_at.hash(&mut h);
             }
@@ -13640,7 +13420,7 @@ impl Daemon {
     /// hand, the train hold and the hand the crown was told of. A receipt
     /// keeps them part by part (`crownreceipt::Parts`), with the count of
     /// moves by hand in place of where the ticket sits.
-    fn hash_words(&self, id: ulid::Ulid, h: &mut impl std::hash::Hasher) {
+    fn hash_words(&self, id: SeatKey, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         for (_, part) in self.word_parts(id) {
             part.hash(h);
@@ -13650,15 +13430,53 @@ impl Daemon {
     /// `hash_words`, part by part with the words a refusal names each by
     /// (T-1277), so a stale receipt says what changed instead of asking
     /// for a read to find out.
-    fn word_parts(&self, id: ulid::Ulid) -> Vec<(&'static str, u64)> {
+    ///
+    /// A helper's are its hands alone (T-2036), and its hands and its notes
+    /// are no news of the ticket's.
+    fn word_parts(&self, id: SeatKey) -> Vec<(&'static str, u64)> {
         use std::hash::{Hash, Hasher};
-        let Some(t) = self.board.ticket(id) else { return Vec::new() };
+        let Some(t) = self.board.ticket(id.ticket) else { return Vec::new() };
         let one = |f: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             f(&mut h);
             h.finish()
         };
-        vec![
+        let hands = [
+            ("its raised hand", {
+                one(&|h| {
+                    t.mark_of(id).map(|r| r.reason.as_str()).hash(h);
+                    if let Some(hand) = self.current_crown_hand(id) {
+                        hand.id.hash(h);
+                    }
+                    for hand in &t.open_hands {
+                        if self.hand_seat(id.ticket, &hand.by).unwrap_or(id.ticket.into()) == id {
+                            (hand.id.as_str(), hand.reason.as_str()).hash(h);
+                        }
+                    }
+                })
+            }),
+            // The hand the crown was told of (T-922), by its words and the
+            // moment of its telling: a second hand told inside the same
+            // turn leaves everything above as the first read saw it, and
+            // an answer to the first must not pass for one to the second.
+            // The same words told again are another hand.
+            (
+                "the hand the crown was told of",
+                one(&|h| {
+                    if let Some(told) = self.crown_hands.get(id) {
+                        if let Some(id) = told.id {
+                            id.hash(h);
+                        }
+                        told.reason.hash(h);
+                        told.told_ms.hash(h);
+                    }
+                }),
+            ),
+        ];
+        if !id.is_primary() {
+            return hands.into();
+        }
+        let mut parts = vec![
             ("its title", one(&|h| t.title.hash(h))),
             (
                 "its tags",
@@ -13672,7 +13490,7 @@ impl Daemon {
             (
                 "its notes",
                 one(&|h| {
-                    for n in &t.notes {
+                    for n in t.own_notes() {
                         n.id.to_string().hash(h);
                         n.rev.hash(h);
                     }
@@ -13680,57 +13498,51 @@ impl Daemon {
             ),
             ("its workspace", one(&|h| t.workspace_strategy().word().hash(h))),
             ("its archive", one(&|h| t.is_archived().hash(h))),
-            ("its raised hand", {
-                one(&|h| {
-                    t.raised.as_ref().map(|r| r.reason.as_str()).hash(h);
-                    if let Some(hand) = self.current_crown_hand(id) {
-                        hand.id.hash(h);
-                    }
-                    for hand in &t.open_hands {
-                        (hand.id.as_str(), hand.reason.as_str()).hash(h);
-                    }
-                })
-            }),
             // The train hold and whose it is (T-919): a person's `t` after
             // the crown's read makes the crown's next edit stale.
-            ("its train hold", one(&|h| self.train_hold_word(id).hash(h))),
-            // The hand the crown was told of (T-922), by its words and the
-            // moment of its telling: a second hand told inside the same
-            // turn leaves everything above as the first read saw it, and
-            // an answer to the first must not pass for one to the second.
-            // The same words told again are another hand.
-            (
-                "the hand the crown was told of",
-                one(&|h| {
-                    if let Some(told) = self.crown_hands.get(&id) {
-                        if let Some(id) = told.id {
-                            id.hash(h);
-                        }
-                        told.reason.hash(h);
-                        told.told_ms.hash(h);
-                    }
-                }),
-            ),
-        ]
+            ("its train hold", one(&|h| self.train_hold_word(id.ticket).hash(h))),
+        ];
+        parts.extend(hands);
+        parts
     }
 
-    fn check_seen(&self, id: ulid::Ulid, seen: Option<&str>) -> std::result::Result<(), String> {
+    fn check_seen(
+        &self,
+        seat: impl Into<SeatKey>,
+        seen: Option<&str>,
+    ) -> std::result::Result<(), String> {
+        let seat = seat.into();
+        let id = seat.ticket;
         let key = self.board.ticket(id).map(|t| t.short_key.clone()).unwrap_or_default();
-        let Some(seen) = seen.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Err(format!(
-                "seen is required for {key}: read it with get_ticket first and pass the seen stamp it returns"
-            ));
+        let whole = seen.map(str::trim).filter(|s| !s.is_empty());
+        let Some(seen) = whole.and_then(|s| crownreceipt::Seen::part(s, seat)) else {
+            return Err(match (whole, seat.is_primary()) {
+                (Some(_), false) => format!(
+                    "seen was read before {} was there; read it again with get_ticket",
+                    self.seat_name(seat, &key)
+                ),
+                _ => format!(
+                    "seen is required for {key}: read it with get_ticket first and pass the seen stamp it returns"
+                ),
+            });
         };
-        if seen != self.seen_token(id) && !self.receipt_holds(id, seen) {
+        if seen != self.seat_token(seat) && !self.receipt_holds(seat, seen) {
+            // A receipt's refusal names what changed (T-1277); a read's
+            // stamp is a bare hash, so it says only where the ticket is.
+            let what = self.receipt_news(seat, seen).map(|w| format!(": {}", w.join(", ")));
+            let what = what.unwrap_or_default();
+            if !seat.is_primary() {
+                let state = self.board.seat_or_corpse(seat).map_or("gone", |s| s.state_word());
+                return Err(format!(
+                    "{} changed since it was read{what} (now {state}); read it again with get_ticket",
+                    self.seat_name(seat, &key)
+                ));
+            }
             let col = self.board.ticket(id).map(|t| t.column.clone()).unwrap_or_default();
             let state = self
                 .agent_state_view(id)
                 .map(|s| s.state)
                 .unwrap_or_else(|| "no agent".to_string());
-            // A receipt's refusal names what changed (T-1277); a read's
-            // stamp is a bare hash, so it says only where the ticket is.
-            let what = self.receipt_news(id, seen).map(|w| format!(": {}", w.join(", ")));
-            let what = what.unwrap_or_default();
             return Err(format!(
                 "{key} changed since it was read{what} (now in {col}, agent {state}); read it again with get_ticket"
             ));
@@ -16057,6 +15869,10 @@ impl Daemon {
             cost: None,
             cost_about: None,
             needs_you: self.agent_needs_you(id, false),
+            // Whoever reads the ticket reads who else is on it; the crown
+            // reads the rest of each (`crown_reads`).
+            helpers: self.helper_rows(id).into_iter().map(Into::into).collect(),
+            board_helpers: Vec::new(),
             asked: None,
             asks_sent: None,
             provider: None,
@@ -16068,7 +15884,7 @@ impl Daemon {
             turn_secs: None,
             expected_secs: None,
             overrun: None,
-            seen: Some(self.seen_token(id)),
+            seen: Some(self.seen_stamp(id)),
         })
     }
 
@@ -16088,6 +15904,7 @@ impl Daemon {
             self.work_notice_told(ticket, t.work_counts.reasons());
         }
         self.crown_observed(ticket, view.merge_state.as_deref());
+        view.helpers = self.helper_views(ticket);
         // Unswitched (T-973): the crown armed it.
         view.overrun = self.overrun_view(ticket.into());
         if self.board.crown_context {
@@ -16139,8 +15956,8 @@ impl Daemon {
 
     /// The ticket's agent idle at its composer with background tasks running
     /// (T-599): how many, and since its turn ended. Said, never judged.
-    fn agent_background(&self, id: ulid::Ulid) -> Option<AgentBackgroundView> {
-        let rec = self.board.live_agent(id)?;
+    fn agent_background(&self, id: impl Into<SeatKey>) -> Option<AgentBackgroundView> {
+        let rec = self.board.seat(id)?;
         if let Some(hooks) = self.async_hook_view(rec.id) {
             return Some(AgentBackgroundView {
                 tasks: hooks.count,
@@ -16171,8 +15988,9 @@ impl Daemon {
     /// it accepts: its head, and with `whole` (a keyed read's `plan`, T-991)
     /// all of it to `AGENT_PLAN_MAX_BYTES`. The words are an agent's,
     /// leaving for another agent: scrubbed.
-    fn agent_needs_you(&self, id: ulid::Ulid, whole: bool) -> Option<AgentNeedsYouView> {
-        let rec = self.board.live_agent(id)?;
+    /// Its `request` is the board's handle for the dialog (`dialog_handle`).
+    fn agent_needs_you(&self, id: impl Into<SeatKey>, whole: bool) -> Option<AgentNeedsYouView> {
+        let rec = self.board.seat(id)?;
         let SessionState::RequiresAction { reason } = rec.state else { return None };
         let dialog = (reason == Reason::Question).then(|| self.control_questions(rec.id)).flatten();
         let plan = (reason == Reason::Plan).then(|| self.control_plan(rec.id)).flatten();
@@ -16202,9 +16020,9 @@ impl Daemon {
             } else {
                 rec.agy_pane_review().then(|| crate::agents::agy::artifacts::IN_PANE.into())
             },
-            request: dialog
-                .map(|(request, _)| request.to_string())
-                .or_else(|| plan.map(|(request, _)| request.to_string())),
+            request: (dialog.is_some() || plan.is_some())
+                .then(|| self.dialog_handle(rec.id))
+                .flatten(),
             plan: shown,
             plan_bytes,
             questions: dialog
@@ -16249,7 +16067,9 @@ impl Daemon {
         let mut waiting = HashMap::<_, usize>::new();
         if crowned {
             for ask in &self.queued {
-                *waiting.entry(ask.ticket).or_default() += 1;
+                if ask.key().is_primary() {
+                    *waiting.entry(ask.ticket).or_default() += 1;
+                }
             }
         }
         let tickets: Vec<_> = columns
@@ -16259,6 +16079,7 @@ impl Daemon {
                     let rec = self.board.agent_or_corpse(t.id);
                     let seat = rec.filter(|_| crowned);
                     AgentTicketRow {
+                        helpers: if crowned { self.helper_rows(t.id) } else { Vec::new() },
                         provider: seat.map(|s| s.kind.word().into()),
                         tier: seat.and_then(Self::seat_tier).map(|tier| tier.name),
                         queued: waiting.get(&t.id).copied(),
@@ -16280,10 +16101,13 @@ impl Daemon {
         AgentBoardView {
             columns,
             column_descriptions: self.agent_column_descriptions(),
-            seats_about: (crowned && tickets.iter().any(|row| row.provider.is_some())).then(|| {
+            seats_about: (crowned
+                && tickets.iter().any(|row| row.provider.is_some() || !row.helpers.is_empty()))
+            .then(|| {
                 "Each row gives the seat's provider, launch tier, state and complete ask counts. \
                  Missing queued or in_flight means zero. Only the chosen seat needs a keyed \
-                 get_ticket for ask_agent's seen."
+                 get_ticket for ask_agent's seen. A row's helpers are the other agents on that \
+                 ticket."
                     .into()
             }),
             tickets,
@@ -16305,6 +16129,7 @@ impl Daemon {
             daemon: Some(self.agent_daemon_view()),
             // T-1573: what a proposal reads and names, the crown's alone.
             setup: crowned.then(|| self.setup_stamp()),
+            helpers: if crowned { self.board_helper_names() } else { Vec::new() },
             column_settings: if crowned { self.column_setting_views() } else { Default::default() },
         }
     }
@@ -20633,6 +20458,10 @@ impl Daemon {
         let resp = self.write_note(target, note, text, expected, &by);
         let Response::NoteWritten { note } = resp else { return resp };
         self.feed.board(by.actor(), action, Some(target));
+        let author = self.seat_key_of(session, ticket);
+        if let Some(id) = note.filter(|_| !author.is_primary()) {
+            self.turn_wrote_note(author, id);
+        }
         let seen = self.touched_seen(ticket, target, "note", write);
         if protocol < 5 && key.is_none() {
             return Response::NoteWritten { note };
@@ -28610,18 +28439,17 @@ impl Daemon {
     /// and machine as Sleeping before the pane's death can reach them.
     fn park_record(&mut self, id: uuid::Uuid, now: u64, park: Park) {
         let at_plan = self.session_at_plan(id);
-        // A receipt is the crown's on the ticket's primary agent.
-        if let Some(ticket) = self.board.session(id).filter(|s| s.role.is_none()).map(|s| s.ticket)
-        {
+        // A receipt is the crown's on the agent it wrote to.
+        if let Some(seat) = self.board.session(id).map(SessionRecord::seat_key) {
             if park == Park::Crown {
                 // The checked write owns this park (T-1050). Keep its
                 // chain identity for receipt_seen, but no prompt or turn
                 // remains owed by the seat it just stopped.
-                if let Some(r) = self.receipts.get_mut(&ticket) {
+                if let Some(r) = self.receipts.get_mut(seat) {
                     r.park();
                 }
             } else {
-                self.revoke_receipt(ticket, "a park the crown did not make");
+                self.revoke_receipt(seat, "a park the crown did not make");
             }
         }
         let owed = self.drop_owed(id);
@@ -34769,7 +34597,7 @@ mod crown_checkout_tests {
         d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
         d.crown_ask_sent(ticket.into(), session, true, Some("next review".into()));
         let counts = |d: &Daemon| {
-            let seat = d.seat_before(ticket).unwrap();
+            let seat = d.seat_before(ticket.into()).unwrap();
             (seat.queued, seat.in_flight)
         };
         assert_eq!(counts(&d), (0, 1));

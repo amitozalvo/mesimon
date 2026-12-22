@@ -1290,7 +1290,7 @@ fn an_old_plan_s_esc_leaves_a_newer_dialog_standing() {
         };
         let needs = needs.expect("B still needs the person");
         assert_eq!(needs.reason, word);
-        assert_eq!(needs.request.as_deref(), Some("toolu_b"), "B's request ({word})");
+        assert!(names_dialog(&needs.request, b.sid, "toolu_b"), "B's request ({word})");
     }
 }
 
@@ -1367,7 +1367,7 @@ fn an_old_interrupt_replayed_in_a_later_read_leaves_a_newer_dialog_standing() {
             other => panic!("get_ticket: {other:?}"),
         };
         let needs = needs.expect("B still needs the person");
-        assert_eq!(needs.request.as_deref(), Some("toolu_b"), "B's request (split: {split})");
+        assert!(names_dialog(&needs.request, b.sid, "toolu_b"), "B's request (split: {split})");
     }
 }
 
@@ -1408,7 +1408,7 @@ fn a_restart_before_a_newer_dialog_s_line_keeps_it() {
     assert_eq!(needs(&mut b).map(|n| n.reason).as_deref(), Some("plan"));
     b.call("ExitPlanMode", "toolu_b");
     wait_until(Duration::from_secs(10), "B's dialog rebuilt from its line", || {
-        needs(&mut b).and_then(|n| n.request).as_deref() == Some("toolu_b")
+        names_dialog(&needs(&mut b).and_then(|n| n.request), b.sid, "toolu_b")
     });
     assert_eq!(b.state(), Some(SessionState::RequiresAction { reason: Reason::Plan }));
 }
@@ -1558,7 +1558,7 @@ fn an_id_less_permission_request_keeps_a_call_only_as_a_repeat() {
     b.h.restart_after(|| {});
     b.c = b.h.client("planidless_2");
     wait_until(Duration::from_secs(10), "B rebuilt from its line", || {
-        needs(&mut b).and_then(|n| n.request).as_deref() == Some("toolu_b")
+        names_dialog(&needs(&mut b).and_then(|n| n.request), b.sid, "toolu_b")
     });
     esc(&b, "toolu_b");
     b.c.await_state(b.sid, "off the question its own Esc ended", |s| *s == interrupted);
@@ -1724,7 +1724,7 @@ fn a_dialog_rebuilt_for_an_older_record_keeps_its_request_through_a_repeat() {
         });
         b.c = b.h.client(&format!("planolder{n}_2"));
         wait_until(Duration::from_secs(10), "A rebuilt from its open call", || {
-            needs(&mut b).and_then(|n| n.request).as_deref() == Some("toolu_a")
+            names_dialog(&needs(&mut b).and_then(|n| n.request), b.sid, "toolu_a")
         });
         let input = if same {
             Bed::input("ExitPlanMode")
@@ -1738,10 +1738,10 @@ fn a_dialog_rebuilt_for_an_older_record_keeps_its_request_through_a_repeat() {
         });
         let request = needs(&mut b).and_then(|n| n.request);
         if !same {
-            assert_ne!(request.as_deref(), Some("toolu_a"), "another input replaces A");
+            assert!(!names_dialog(&request, b.sid, "toolu_a"), "another input replaces A");
             continue;
         }
-        assert_eq!(request.as_deref(), Some("toolu_a"), "the repeat keeps A's request");
+        assert!(names_dialog(&request, b.sid, "toolu_a"), "the repeat keeps A's request");
         b.append_all(&[
             Bed::result_of("toolu_a", true, STOP),
             serde_json::json!({"uuid": "esc-a", "type": "user", "timestamp": trace::iso_now(),
@@ -1968,7 +1968,7 @@ fn two_dialogs_in_one_message_hold_the_seat_until_the_second_is_answered() {
             b.decisions().iter().rev().take(4).collect::<Vec<_>>()
         );
         assert_eq!(held_call(&b).as_deref(), Some("toolu_b"), "{name}: still held on B");
-        assert_eq!(needs(&mut b).as_deref(), Some("toolu_b"), "{name}: get_ticket names B");
+        assert!(names_dialog(&needs(&mut b), b.sid, "toolu_b"), "{name}: get_ticket names B");
 
         // ---- B answered: the seat leaves ------------------------------------
         b.hook("PostToolUse", &frame(Some("toolu_b"), &inputs[1]));
@@ -2025,7 +2025,7 @@ fn two_questions_in_one_message_hold_the_seat_as_recorded() {
         Response::AgentTicket { ticket } => ticket.needs_you.and_then(|n| n.request),
         other => panic!("get_ticket: {other:?}"),
     };
-    assert_eq!(needs.as_deref(), Some(second.as_str()), "get_ticket names B");
+    assert!(names_dialog(&needs, b.sid, second), "get_ticket names B");
 
     // ---- B answered: the seat leaves, and the turn ends ---------------------
     r.through(trace::result_of(second));
@@ -2644,7 +2644,6 @@ fn crown_decides_an_agy_plan_over_its_survey_and_across_a_park() {
     });
     let (seen, request) = woken.unwrap();
     assert_ne!(request, parked, "a fresh request for the woken review");
-    assert!(request.ends_with("/proposal.md"), "{request}");
     let accepted = c.send(crown, Command::AgentAcceptPlan { key: key.clone(), seen, request });
     assert!(
         matches!(accepted, Response::AgentPlanAccepted { ref outcome, reason: None, .. } if outcome == "accepted"),

@@ -264,3 +264,110 @@ fn a_codex_helper_takes_its_first_prompt_and_its_own_tools() {
     let config: serde_json::Value = serde_json::from_str(&config).unwrap();
     assert!(config["env"].to_string().contains(r#"["MESIMON_AGENT_BRIEF","helper"]"#), "{config}");
 }
+
+/// The crown's tools on a helper, through its own shim (T-2036): started
+/// beside a primary, told of at its turn's end with the note it wrote, asked,
+/// read, parked and woken, with the primary left as it was.
+#[test]
+fn the_crown_runs_a_helper_beside_a_primary() {
+    let Some(h) = Harness::boot("helper-crown", Some(STUB)) else { return };
+    define_helper(&h);
+    let mut c = h.client("helper-crown");
+    let (crown, ticket) = (c.create_ticket("the crown"), c.create_ticket("two agents"));
+    let (sa, primary) = (c.spawn_claude(crown), c.spawn_claude(ticket));
+    assert!(matches!(c.request(Command::CrownTicket { id: crown }), Response::Ok));
+    for id in [sa, primary] {
+        h.prompt_turn(&mut c, id);
+        h.end_turn(&mut c, id);
+    }
+    let key = c.board().ticket(ticket).unwrap().short_key.clone();
+    let mut shim = Shim::ready(&h.paths.orch_sock(), sa);
+    let seen = |shim: &mut Shim| {
+        shim.call_ok("get_ticket", json!({ "key": key }))["seen"].as_str().unwrap().to_string()
+    };
+    let listed = shim.call_ok("list_board", json!({}));
+    assert_eq!(listed["helpers"], json!(["Review"]), "{listed}");
+
+    // A helper works in its ticket's folder: no workspace, no plan.
+    let at = seen(&mut shim);
+    let both = json!({ "key": key, "seen": at, "helper": "Review", "workspace": "worktree" });
+    assert!(shim.call_err("start_agent", both).contains("without helper"));
+    let started = shim.call_ok(
+        "start_agent",
+        json!({ "key": key, "seen": at, "helper": "review", "text": "mesimon-words-2" }),
+    );
+    let name = started["helper"].as_str().unwrap().to_string();
+    assert!(name.starts_with("Review ∙ "), "{started}");
+    let helper_of =
+        |c: &mut TestClient| c.sessions_of(ticket).into_iter().find(|s| s.role.is_some());
+    wait_until(Duration::from_secs(20), "the helper's pane", || {
+        helper_of(&mut c).is_some_and(|s| s.state.has_pane())
+    });
+    let helper = helper_of(&mut c).unwrap().id;
+    assert_eq!(c.record(helper).started_by, Some(crown));
+    let boot = |source: &str| {
+        let body = format!("{{\"source\":\"{source}\"}}");
+        hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", &body);
+    };
+    boot("startup");
+    hears(&h, "mesimon-look-1");
+    hears(&h, "mesimon-words-2");
+
+    // Its answer is a note, and the wake names both.
+    h.prompt_turn(&mut c, helper);
+    let mut own = Shim::ready_with(&h.paths.orch_sock(), helper, &["--tools", "helper"]);
+    own.call_ok("write_note", json!({ "text": "# Two bugs\nmesimon-note-3" }));
+    h.end_turn(&mut c, helper);
+    hears(&h, &format!("{name} finished its turn"));
+    hears(&h, "note \"Two bugs\"");
+    h.prompt_turn(&mut c, sa);
+    let view = shim.call_ok("get_ticket", json!({ "key": key }));
+    let row = &view["helpers"][0];
+    assert_eq!((row["state"].as_str(), row["started_by"].as_str()), (Some("idle"), Some("crown")));
+    let note = row["notes"][0]["id"].as_str().unwrap();
+    let read = shim.call_ok_text("read_note", json!({ "key": key, "note": note }));
+    assert!(read.contains("mesimon-note-3"), "{read}");
+
+    // More words for it, then parked: it alone.
+    let at = seen(&mut shim);
+    let ask = json!({ "key": key, "seen": at, "helper": "Review", "text": "mesimon-more-4" });
+    assert_eq!(shim.call_ok("ask_agent", ask)["helper"].as_str(), Some(name.as_str()));
+    // They work in one folder, so the words go in once the crown rests.
+    h.end_turn(&mut c, sa);
+    hears(&h, "mesimon-more-4");
+    h.prompt_turn_with(&mut c, helper, "mesimon-more-4");
+    h.end_turn(&mut c, helper);
+    hears(&h, &format!("{name} ended its turn after your ask went in"));
+    h.prompt_turn(&mut c, sa);
+    // Its own screen, not the primary's beside it.
+    let sample = shim.call_ok("sample_agent", json!({ "key": key, "helper": "Review" }));
+    assert_eq!(sample["helper"].as_str(), Some(name.as_str()), "{sample}");
+    let at = seen(&mut shim);
+    let slept = shim.call_ok("sleep_agent", json!({ "key": key, "seen": at, "helper": "Review" }));
+    assert_eq!(slept["helper"].as_str(), Some(name.as_str()), "{slept}");
+    c.await_state(helper, "sleeping", |s| *s == SessionState::Sleeping);
+    assert!(c.record(primary).state.has_pane(), "the primary was left as it was");
+
+    // A start with words wakes the same conversation, once its old pane has
+    // stopped: until then it is refused in words, as a primary's is.
+    let mut woken = json!(null);
+    wait_until(Duration::from_secs(20), "the wake taken", || {
+        let at = seen(&mut shim);
+        let again =
+            json!({ "key": key, "seen": at, "helper": "Review", "text": "mesimon-again-5" });
+        let reply = shim.call("start_agent", again);
+        let said = reply["content"][0]["text"].as_str().unwrap();
+        if reply["isError"] == true {
+            assert!(said.contains("still stopping"), "{said}");
+            return false;
+        }
+        woken = serde_json::from_str(said).unwrap();
+        true
+    });
+    assert_eq!(woken["helper"].as_str(), Some(name.as_str()), "{woken}");
+    h.end_turn(&mut c, sa);
+    wait_until(Duration::from_secs(20), "its pane again", || c.record(helper).state.has_pane());
+    boot("resume");
+    hears(&h, "mesimon-again-5");
+    assert_eq!(c.sessions_of(ticket).iter().filter(|s| s.role.is_some()).count(), 1);
+}

@@ -198,6 +198,32 @@ pub struct CrownDocMeta {
     pub modified_ms: Option<u64>,
 }
 
+/// What `Command::AgentHelper` asks of the helper it names (T-2036).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperAct {
+    /// Started on its prompt with `text` after it; one on the ticket already
+    /// is woken, or takes `text` as its next words.
+    Start {
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_secs: Option<u64>,
+    },
+    /// Words for one already on the ticket, as `AgentAskTicket`'s.
+    Ask {
+        text: String,
+        #[serde(default)]
+        plan: bool,
+        #[serde(default)]
+        deliver: Deliver,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expect_secs: Option<u64>,
+    },
+    Sleep,
+    Sample,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
@@ -1643,6 +1669,22 @@ pub enum Command {
         #[serde(default)]
         seen: Option<String>,
     },
+    /// Start, ask, park or sample a helper on a ticket, by key and the
+    /// helper's name (T-2036): `start_agent`, `ask_agent`, `sleep_agent` and
+    /// `sample_agent` with `helper`. A command of its own, never a field on
+    /// theirs: a daemon from before it ignores an unknown field and would act
+    /// on the ticket's primary, and an unknown command it refuses. Crown
+    /// only, on any ticket, its own too. `tier` names which of two helpers
+    /// of one name; `seen` is the ticket's stamp, absent for a sample.
+    AgentHelper {
+        key: String,
+        helper: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tier: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seen: Option<String>,
+        act: HelperAct,
+    },
     /// Watch another ticket, by key (T-712), or with `unwatch` stop: the
     /// board then wakes the crown for it as for a worker the crown started —
     /// delivered, finished its turn, raised its hand, merged — and the watch
@@ -2130,7 +2172,9 @@ impl Command {
             // The bridge's poll: a delivery ledger, never board state.
             | ModNext { .. } => m(Read, false, None),
             // Logged by its landing (`Daemon::sample_landed`), with the outcome.
-            AgentSampleTicket { .. } => m(Read, false, None),
+            AgentSampleTicket { .. } | AgentHelper { act: HelperAct::Sample, .. } => {
+                m(Read, false, None)
+            }
             // A queued frame and a parked reply; nothing the board keeps.
             ModPing { .. } => m(Mutate, false, None),
             // The crown (T-411): a person's gesture the feed answers "who
@@ -2302,6 +2346,7 @@ impl Command {
             | AgentStartTicket { .. }
             | AgentRequestCloseShell { .. }
             | AgentSleepTicket { .. }
+            | AgentHelper { .. }
             | AgentWatchTicket { .. }
             | AgentHoldTicket { .. }
             | AgentProposeChange { .. }
@@ -3149,6 +3194,10 @@ pub enum Response {
     /// start's included. The shim renders the bool as a word (T-466).
     AgentStarted {
         key: String,
+        /// The helper it is about (T-2036), `reviewer ∙ astra`; absent for
+        /// the ticket's own agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helper: Option<String>,
         session_started: bool,
         #[serde(default)]
         budget_left: u8,
@@ -3224,6 +3273,9 @@ pub enum Response {
     /// are sent, so the crown does not reach for `start_agent` as well.
     AgentAsked {
         key: String,
+        /// The helper the words are for (T-2036), as `AgentStarted`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        helper: Option<String>,
         #[serde(default)]
         replaced: bool,
         #[serde(default)]
@@ -3330,11 +3382,27 @@ pub struct ShellOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AgentTicketChange {
-    Rename { title: String },
-    Workspace { workspace: String },
-    Archive { archived: bool },
-    Sleep { state: Option<AgentStateView> },
-    Watch { watched: bool },
+    Rename {
+        title: String,
+    },
+    Workspace {
+        workspace: String,
+    },
+    Archive {
+        archived: bool,
+    },
+    Sleep {
+        state: Option<AgentStateView>,
+    },
+    /// `sleep_agent` with `helper` (T-2036): that helper parked, and nothing
+    /// else on the ticket. Answered to a shim that sent `AgentHelper` alone.
+    HelperSleep {
+        helper: String,
+        state: String,
+    },
+    Watch {
+        watched: bool,
+    },
 }
 
 impl AgentTicketView {
@@ -3613,6 +3681,15 @@ pub struct AgentTicketView {
     /// only — `list_board` keeps its one word.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_you: Option<AgentNeedsYouView>,
+    /// The other agents on this ticket (T-2036): name, tier and state for
+    /// every reader, and for the crown each one's own facts as the ticket's
+    /// fields give its primary's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helpers: Vec<AgentHelperView>,
+    /// On the crowned ticket's own `full` read: the helpers this board has,
+    /// each with the prompt it starts on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub board_helpers: Vec<AgentHelperDefView>,
     /// The crown's last ask to this ticket's agent (T-568, T-938): the same
     /// record the ask's receipt read, as it stands now. The crown's
     /// `get_ticket` with `key` only; its next ask to the ticket replaces it.
@@ -3765,6 +3842,9 @@ pub struct AgentOverrunView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentSampleView {
     pub key: String,
+    /// The helper read (T-2036), as `Response::AgentStarted`'s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<String>,
     /// `get_ticket`'s state word for the agent.
     pub state: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4164,11 +4244,86 @@ pub struct AgentSeatBefore {
     pub in_flight: usize,
 }
 
+/// A helper on a ticket (T-2036), as `list_board` rows and any reader's
+/// `get_ticket` name it: its name, its tier's name and the card's one word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHelperRow {
+    pub name: String,
+    pub tier: String,
+    pub state: String,
+}
+
+/// A helper this board has, as the crown reads it (T-2036).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHelperDefView {
+    pub name: String,
+    /// The prompt it starts on, a start's own words after it.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentHelperNoteView {
+    pub id: ulid::Ulid,
+    pub name: String,
+}
+
+/// One helper of a ticket in `get_ticket` (T-2036). A reader that is not the
+/// crown gets `name`, `tier` and `state` alone. `needs_you.request` names this
+/// helper's dialog, whatever the primary beside it stands at; counts absent
+/// are zero.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AgentHelperView {
+    pub name: String,
+    pub tier: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// `crown` or `person`: who it answers to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// Its hand for the crown, up now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_hand: Option<AgentToldHandView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs_you: Option<AgentNeedsYouView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<AgentAskedView>,
+    /// The crown's asks to it the board holds a record of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_sent: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_flight: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<AgentBackgroundView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrun: Option<AgentOverrunView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<AgentHelperNoteView>,
+}
+
+impl From<AgentHelperRow> for AgentHelperView {
+    fn from(row: AgentHelperRow) -> Self {
+        let AgentHelperRow { name, tier, state } = row;
+        Self { name, tier, state, ..Self::default() }
+    }
+}
+
 /// One row of `list_board`. The card's words only: a ticket's session is
 /// not an agent's business, and `state` is the same one word the card
 /// shows (T-411), never anything off the pane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTicketRow {
+    /// The helpers on the ticket (T-2036), on the crown's read alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helpers: Vec<AgentHelperRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4243,6 +4398,10 @@ pub struct AgentBoardView {
     /// `propose_change` names. It moves with any of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<String>,
+    /// The crown's read alone (T-2036): the helpers this board has, by the
+    /// name `start_agent`'s `helper` takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub helpers: Vec<String>,
     /// The crown's read alone (T-1573): each column's settings that differ
     /// from a new column's, by the keys the column file spells, so a
     /// proposal can read what a column does before it changes it.
@@ -4455,6 +4614,9 @@ pub enum StartPrompt {
     Queued,
     /// Words of an ask wait on its card for a person's send.
     HeldForPerson,
+    /// The words the start named went in (T-2036, a helper's alone): the turn
+    /// they start is running or about to.
+    Sent,
 }
 
 /// One thing mesimon owes a ticket and will do on its own clock — the
@@ -5862,6 +6024,8 @@ mod tests {
             cost: None,
             cost_about: None,
             needs_you: None,
+            helpers: Vec::new(),
+            board_helpers: Vec::new(),
             asked: None,
             asks_sent: None,
             provider: None,

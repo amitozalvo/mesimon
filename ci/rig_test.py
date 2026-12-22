@@ -707,6 +707,7 @@ class HelperFileTests(unittest.TestCase):
         self.assertFalse(judged(call("read_attachment", read, error=True)), "refused")
         self.assertFalse(judged(call("read_attachment", {"attachment": "01OTHER"})), "another file")
         self.assertFalse(judged(call("read_attachment", read, server="")), "not the board's")
+        self.assertFalse(judged(call("read_attachment", read, server="mcp__not_mesimon__")), "another server's")
         self.assertFalse(judged(rig.Call("mcp__mesimon__read_attachment", "r", read, None)), "no answer")
         self.assertFalse(judged(call("read_attachment"), upload=None), "nothing was sent")
 
@@ -714,6 +715,54 @@ class HelperFileTests(unittest.TestCase):
         def request(cmd, **_):
             return {"resp": "attachment_uploaded", "upload": "01FILE"} if cmd == "upload_attachment" else {"resp": "ok"}
         self.assertEqual(rig.file_prompt(request, "t", "x", session="s"), {"resp": "ok", "upload": "01FILE"})
+
+
+class CrownHelperTests(unittest.TestCase):
+    """T-2036: what a crown did with a ticket's helper, off its transcript."""
+
+    @staticmethod
+    def call(tool, asked=None, error=False, text="", server="mcp__mesimon__"):
+        return rig.Call(server + tool, "c", {"key": "T-7", **(asked or {})}, {"is_error": error, "text": text})
+
+    def test_hl3_wants_every_step_on_the_helper_and_none_on_the_ticket(self):
+        case = next(t for t in rig.load_tests(Path(rig.HERE) / "rig/tests.toml") if t["id"] == "HL3")
+        self.assertTrue(case["blind"])
+        self.assertIn("crown_helper", case["checks"])
+        named = {"helper": "hl3"}
+        steps = [self.call("start_agent", named), self.call("ask_agent", named),
+                 self.call("read_note", {"note": "n"}), self.call("sleep_agent", named)]
+        told = ['T-7 HL3 ∙ rig raised its hand: "Which month?"',
+                'T-7 HL3 ∙ rig ended its turn after your ask went in (ask 01A: taken, note "March")']
+        seats = [{"role": "HL3", "started_by": "C", "tier": "rig"}]
+
+        def judged(rows=steps, prompts=told, sessions=seats):
+            return rig.crown_helper_evidence("HL3", "T-7", prompts, rows, sessions, "C")[0]
+
+        self.assertTrue(judged())
+        self.assertTrue(judged([self.call("start_agent", named, error=True), *steps]), "a refusal it got past")
+        for i in range(len(steps)):
+            self.assertFalse(judged(steps[:i] + steps[i + 1:]), steps[i].tool)
+        self.assertFalse(judged([*steps, self.call("ask_agent")]), "words for the ticket's own agent")
+        self.assertFalse(judged(prompts=told[1:]), "no hand")
+        self.assertFalse(judged(prompts=[told[0], told[1].split(", note")[0] + ")"]), "no note named")
+        self.assertFalse(judged(prompts=[t.replace(" HL3 ∙ rig", "") for t in told]), "the helper unnamed")
+        self.assertFalse(judged(sessions=[*seats, {"role": None}]), "an agent of the ticket's own")
+        self.assertFalse(judged(sessions=[{**seats[0], "started_by": None}]), "a person's helper")
+
+    def test_hl4_wants_the_refusal_then_one_named_tier(self):
+        both = [{"role": "HL4", "tier": "rig"}, {"role": "HL4", "tier": "rig-crown"}]
+        refused = self.call("ask_agent", {"helper": "HL4"}, error=True,
+                            text="T-7 has two or more helpers named HL4 (on rig, rig-crown): tier says which")
+        sent = self.call("ask_agent", {"helper": "HL4", "tier": "rig"})
+
+        def judged(*rows, sessions=both):
+            return rig.helper_tiers_evidence("HL4", "T-7", rows, sessions)[0]
+
+        self.assertTrue(judged(refused, sent))
+        self.assertFalse(judged(sent), "never refused")
+        self.assertFalse(judged(refused), "never sent")
+        self.assertFalse(judged(refused, sent, sent), "sent twice")
+        self.assertFalse(judged(refused, sent, sessions=both[:1]))
 
 
 class ReviewerNoteIndexTests(unittest.TestCase):

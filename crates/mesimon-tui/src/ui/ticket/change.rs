@@ -210,7 +210,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
             left.push(Span::styled(words, theme.dim1()));
         }
         let mut right = state_words(app, lit, c, l, who);
-        if l.doc.is_some() && c.long_diff(k, &w) {
+        if l.diffs() && c.long_diff(k, &w) {
             if !right.is_empty() {
                 right.push(Span::styled(" ∙ ".to_string(), theme.dim2()));
             }
@@ -241,7 +241,7 @@ pub(super) fn block(app: &App, s: &Sheet, h: &OpenHand, c: &ChangeSheet, width: 
             }
             j += 1;
         }
-        if l.doc.is_some() && c.diff_open(k, &w) {
+        if l.diffs() && c.diff_open(k, &w) {
             out.extend(diff_rows(app, lit, c, k, width));
         }
         if selected {

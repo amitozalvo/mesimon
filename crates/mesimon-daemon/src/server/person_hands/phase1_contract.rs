@@ -414,10 +414,10 @@ fn a_keyed_receipt_sees_an_edit_even_when_the_cards_reason_is_the_same() {
             {"id":"h2","by":format!("agent:{sid}"),"at_ms":2000,"reason":"Date?"}
         ]);
         *d.board.ticket_mut(t).unwrap() = serde_json::from_value(wire.clone()).unwrap();
-        let before = d.word_parts(t);
+        let before = d.word_parts(t.into());
         wire["open_hands"][1]["reason"] = json!("Monday?");
         *d.board.ticket_mut(t).unwrap() = serde_json::from_value(wire).unwrap();
-        let after = d.word_parts(t);
+        let after = d.word_parts(t.into());
         let changed: Vec<_> =
             before.iter().zip(after).filter(|(a, b)| **a != *b).map(|(a, _)| a.0).collect();
         assert_eq!(changed, ["its raised hand"]);

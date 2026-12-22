@@ -10,7 +10,7 @@
 //! agent, and the daemon judges nothing: the reading is the crown's to read.
 //!
 //! Crown only, behind the board's `crown_samples`, and only an agent the
-//! crown started (`Action::SampleAgent`): a person's agent, watched or not,
+//! crown started, a ticket's primary or one of its helpers (`Action::SampleAgent`): a person's agent, watched or not,
 //! and the crown's own are refused.
 
 use super::*;
@@ -34,6 +34,8 @@ pub(super) struct Sampling {
     own: ulid::Ulid,
     target: ulid::Ulid,
     key: String,
+    /// The helper it was asked for (T-2036); `None` for the primary.
+    helper: Option<uuid::Uuid>,
     seat: uuid::Uuid,
     pane_key: Option<String>,
     awake: bool,
@@ -86,9 +88,12 @@ impl Daemon {
         session: uuid::Uuid,
         own: ulid::Ulid,
         key: &str,
+        helper: Option<uuid::Uuid>,
     ) -> std::result::Result<(ulid::Ulid, &SessionRecord), (Option<ulid::Ulid>, String)> {
         let target = self.crown_target(own, key, false).map_err(|m| (None, m))?;
-        if target == own {
+        let seat = SeatKey { ticket: target, helper };
+        let who = self.seat_name(seat, key);
+        if target == own && helper.is_none() {
             let message = format!(
                 "{key} is this session's own ticket; sample_agent is for an agent the crown \
                  started"
@@ -102,12 +107,12 @@ impl Daemon {
             );
             return Err((Some(target), message));
         }
-        let Some(rec) = self.board.live_agent(target) else {
+        let Some(rec) = self.board.seat(seat) else {
             // An exited agent has no pane to read, and is not "no agent"
             // (T-1190): its conversation is what a start resumes.
-            let message = match self.board.dead_agent(target) {
+            let message = match self.board.seat_or_corpse(seat) {
                 Some(_) => format!(
-                    "{key}'s agent exited and has no pane to read; get_ticket's state says how \
+                    "{who} exited and has no pane to read; get_ticket's state says how \
                      it ended, and start_agent resumes one the crown started"
                 ),
                 None => format!("{key} has no agent; start_agent starts one"),
@@ -117,7 +122,7 @@ impl Daemon {
         let started = rec.started_by.is_some();
         if !started {
             let message = format!(
-                "a person started {key}'s agent, and it is the person's to read, in its pane; \
+                "a person started {who}, and it is the person's to read, in its pane; \
                  sample_agent is for an agent the crown started"
             );
             return Err((Some(target), message));
@@ -139,8 +144,9 @@ impl Daemon {
         session: uuid::Uuid,
         own: ulid::Ulid,
         key: &str,
+        helper: Option<uuid::Uuid>,
     ) -> Response {
-        let (target, rec) = match self.sample_gate(session, own, key) {
+        let (target, rec) = match self.sample_gate(session, own, key, helper) {
             Ok(found) => found,
             Err((target, message)) => {
                 self.feed.board_outcome("agent", "sample_agent", target, "refused");
@@ -159,8 +165,10 @@ impl Daemon {
         let id = self.sample_seq;
         let key =
             self.board.ticket(target).map_or_else(|| key.to_string(), |t| t.short_key.clone());
-        self.samples
-            .insert(id, Sampling { session, own, target, key, seat, pane_key, awake, reply: None });
+        self.samples.insert(
+            id,
+            Sampling { session, own, target, key, helper, seat, pane_key, awake, reply: None },
+        );
         self.sample_wait = Some(id);
         let backend = self.backend.clone();
         let tx = self.tx.clone();
@@ -199,7 +207,7 @@ impl Daemon {
         // switch been turned off or the agent changed hands meanwhile. Then
         // the same seat in the same pane, whether or not the capture read
         // one: a park, a relaunch or a wake is another agent's screen.
-        let found = self.sample_gate(s.session, s.own, &s.key).map(|(target, rec)| {
+        let found = self.sample_gate(s.session, s.own, &s.key, s.helper).map(|(target, rec)| {
             let same = target == s.target
                 && rec.id == s.seat
                 && rec.pane_key == s.pane_key
@@ -215,8 +223,8 @@ impl Daemon {
                 self.feed.board_outcome("agent", "sample_agent", Some(s.target), "changed");
                 Response::Err {
                     message: format!(
-                        "{}'s agent changed during the sample; sample_agent reads it again",
-                        s.key
+                        "{} changed during the sample; sample_agent reads it again",
+                        self.seat_name(SeatKey { ticket: s.target, helper: s.helper }, &s.key)
                     ),
                 }
             }
@@ -230,6 +238,7 @@ impl Daemon {
                 let tail = read.tail.unwrap_or_default();
                 let sample = AgentSampleView {
                     key: s.key.clone(),
+                    helper: self.seat_helper(rec.seat_key()),
                     state,
                     turn_secs: self
                         .turn_since
@@ -245,7 +254,7 @@ impl Daemon {
                         .map(|n| mesimon_core::text::scrub_text(n))
                         .collect(),
                     last_text: tail.last_text.as_deref().and_then(last_text),
-                    background: self.agent_background(s.target),
+                    background: self.agent_background(rec.seat_key()),
                     pane_tail: read.pane.as_deref().and_then(pane_tail),
                     captured_at_ms: read.at_ms,
                 };

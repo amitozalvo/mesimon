@@ -795,7 +795,7 @@ mod tests {
                     Outcome::Started { turn: "next".into(), client_message: id }
                 ));
             }
-            let before = b.d.seat_before(b.worker).unwrap();
+            let before = b.d.seat_before(b.worker.into()).unwrap();
             assert_eq!(
                 (before.queued, before.in_flight),
                 if phase == "waiting" { (1, 0) } else { (0, 1) }
@@ -837,7 +837,7 @@ mod tests {
                 }
                 _ => assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "unknown"),
             }
-            let restored = b.d.seat_before(b.worker).unwrap();
+            let restored = b.d.seat_before(b.worker.into()).unwrap();
             assert_eq!(restored.queued, 0);
             assert_eq!(restored.in_flight, usize::from(matches!(phase, "started" | "accepted")));
             if !matches!(phase, "started" | "accepted") {

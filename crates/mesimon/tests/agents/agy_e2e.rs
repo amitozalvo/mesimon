@@ -3731,14 +3731,15 @@ fn a_crown_answers_agy_questions_and_never_approvals() {
     let needs = view.needs_you.expect("needs_you on question");
     assert_eq!(needs.reason, "question");
     assert_eq!(needs.answerable, Some(true));
-    assert_eq!(needs.request.as_deref(), Some("crown-q-1"));
+    assert!(names_dialog(&needs.request, worker_id, "crown-q-1"));
     assert_eq!(needs.questions.len(), 1);
+    let request = c.dialog(&worker_key, "crown-q-1");
     let Response::AgentAnswered { outcome, answer, .. } = c.send(
         crown.clone(),
         Command::AgentAnswerTicket {
             key: worker_key.clone(),
             seen: view.seen,
-            request: "crown-q-1".into(),
+            request,
             index: Some(1),
             text: None,
             answers: None,
@@ -3769,12 +3770,13 @@ fn a_crown_answers_agy_questions_and_never_approvals() {
     ) else {
         panic!("crown read batch")
     };
+    let request = c.dialog(&worker_key, "crown-q-2");
     let Response::AgentAnswered { outcome, .. } = c.send(
         crown.clone(),
         Command::AgentAnswerTicket {
             key: worker_key.clone(),
             seen: view.seen,
-            request: "crown-q-2".into(),
+            request,
             index: None,
             text: None,
             answers: Some(vec![
@@ -3818,7 +3820,9 @@ fn a_crown_answers_agy_questions_and_never_approvals() {
     let needs = view.needs_you.expect("needs_you on auto proposal");
     assert_eq!(needs.reason, "plan");
     let proposal_req = needs.request.expect("bound auto proposal request");
-    assert!(proposal_req.ends_with("/proposal.md"), "{proposal_req}");
+    let raw = c.record(worker_id).agy_plan_request.unwrap();
+    assert!(raw.ends_with("/proposal.md"), "{raw}");
+    assert!(names_dialog(&Some(proposal_req.clone()), worker_id, &raw), "{proposal_req}");
     let revise_reply = c.send(
         crown.clone(),
         Command::AgentRevisePlan {
@@ -3870,7 +3874,9 @@ fn a_crown_answers_agy_questions_and_never_approvals() {
     });
     let view = c.agent_read(crown_session, &worker_key).unwrap();
     let revised_req = view.needs_you.unwrap().request.unwrap();
-    assert!(revised_req.ends_with("/proposal.md"), "{revised_req}");
+    let raw = c.record(worker_id).agy_plan_request.unwrap();
+    assert!(raw.ends_with("/proposal.md"), "{raw}");
+    assert!(names_dialog(&Some(revised_req.clone()), worker_id, &raw), "{revised_req}");
     let approve_reply = c.send(
         crown.clone(),
         Command::AgentAcceptPlan { key: worker_key.clone(), seen: view.seen, request: revised_req },
@@ -3905,12 +3911,13 @@ fn a_crown_answers_agy_questions_and_never_approvals() {
     let needs = view.needs_you.expect("needs_you on permission");
     assert_eq!(needs.reason, "permission");
     assert!(needs.request.is_none(), "no crown request id on a permission stop");
+    let request = c.dialog(&worker_key, "crown-perm-1");
     let refused = c.send(
         crown,
         Command::AgentAnswerTicket {
             key: worker_key,
             seen: view.seen,
-            request: "crown-perm-1".into(),
+            request,
             index: Some(0),
             text: None,
             answers: None,
@@ -4003,7 +4010,9 @@ fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes
     assert_eq!(needs.reason, "plan");
     assert_eq!(needs.detail, None, "must not fall back to review in agy's pane");
     let req1 = needs.request.expect("needs_you.request present");
-    assert!(req1.ends_with("/proposal.md"), "{req1}");
+    let raw = c.record(worker_id).agy_plan_request.unwrap();
+    assert!(raw.ends_with("/proposal.md"), "{raw}");
+    assert!(names_dialog(&Some(req1.clone()), worker_id, &raw), "{req1}");
     let shown1 = needs.plan.expect("needs_you.plan present");
     assert!(shown1.contains("┌── Plan ──┐") && shown1.contains("├──"), "{shown1:?}");
     let plan_note = c.record(worker_id).plan_note.expect("saved plan_note");
@@ -4075,7 +4084,9 @@ fn crown_approves_and_requests_changes_on_rich_agy_artifacts_beside_manual_notes
     let needs2 = view2.needs_you.expect("needs_you preserved across daemon restart");
     assert_eq!(needs2.detail, None);
     let req2 = needs2.request.expect("request preserved across daemon restart");
-    assert!(req2.ends_with("/proposal.md"), "{req2}");
+    let raw = c.record(worker_id).agy_plan_request.unwrap();
+    assert!(raw.ends_with("/proposal.md"), "{raw}");
+    assert!(names_dialog(&Some(req2.clone()), worker_id, &raw), "{req2}");
     assert!(needs2.plan.as_deref().is_some_and(|p| p.contains("rollback plan")));
 
     // Changing the underlying artifact behind the bound request refuses `accept_plan` until re-observed.

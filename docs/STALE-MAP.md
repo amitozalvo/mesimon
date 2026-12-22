@@ -69209,3 +69209,84 @@ the eye finds the message, and approved that version ("Go, as in the simulation"
   rather than half the width.
 - Tests: `ui/tests/message_walk.rs`; the frames in `testdata/golden/full_page/` changed by the
   hint alone.
+## The crown works with helpers (T-2036, 2026-12-22)
+
+Slice 4 of T-426. The crown's tools reach a helper of a ticket, its own ticket
+included, and a dialog reaches the crown by a name the board gives it.
+
+**What changed.**
+
+- `start_agent`, `ask_agent`, `sleep_agent` and `sample_agent` take `helper` and
+  `tier`. They are one command, `AgentHelper` (`server/crownhelper.rs`), which an
+  older daemon refuses rather than reads as the ticket's agent. The name and tier
+  find a session once, at the call; with two of a name and no tier the refusal
+  lists the tiers there are. A start's first words are the helper's prompt, a
+  blank line, then `text`. `plan` and `workspace` are refused with `helper`: it
+  works in its ticket's folder.
+- `needs_you.request` is a board handle, `dialog:<session and request>-<content>`,
+  not the provider's id. Codex numbers its requests from 0 in every session, so
+  two agents on one ticket could stand at the same id. The handle finds the
+  session first; who may answer it is asked of that session's `started_by`. The
+  content half makes a dialog that now shows other words another dialog, and a
+  Codex count that began again after a wake too. A provider's own id is refused.
+- A helper answers to whoever started it, watched ticket or not. The crown's
+  words for a person's helper wait for that person's send, as they do for a
+  person's agent; the crown neither parks, wakes, samples nor answers it.
+- A helper's wake is its session's (`T-5 reviewer ∙ astra …`) and names the notes
+  it wrote in that turn. It never says delivered, merged or anything of the forge.
+  An awake helper the crown started holds a seat of the budget.
+- `seen` is one stamp with a part for each agent of the ticket. A call on one
+  agent is held to that agent's part alone, so a helper's news does not stale an
+  ask to the primary.
+- `list_board` names the board's helpers and each ticket's; the crown's `full`
+  read carries their prompts; a ticket's own agent reads name, tier and state.
+- `propose_change` adds, edits and removes a helper. The sheet shows the prompt
+  whole, `setup_stamp` covers the helpers, and Undo puts one back where it was.
+
+**Refuted.** *Helpers in `structure::digest`:* it is also the fingerprint an
+import is matched by, so every board's would have moved; they are in
+`setup_digest`, which only `setup_stamp` reads. *A handle without the content:*
+the same Codex request number after a wake named another question. *`helper` as a
+field of the four commands there were:* an older daemon drops an unknown field
+and would have parked the primary.
+
+**Descriptions.** Paid for under the 880-byte cap by what a refusal or a sibling
+already says: `seat_before` in `ask_agent`, whose agent `sample_agent` refuses and
+its switch's default, the seat a park frees, and the keyed `key`/`seen` lines.
+`workspace` left `start_agent`'s required list, since a helper takes none; its own
+line now says when it is owed, and a start without it is refused in words.
+
+**Blind before and after** (Opus 5.6 at high, a fresh crown a sample, three a
+case; A the text before, B the cuts, C the final text, B with that line on
+`workspace`).
+
+| case | A | B | C |
+|---|---|---|---|
+| DL1 a request filed and started | 3/3 | 3/3 | 1/1 |
+| SA1 `sample_agent` | 3/3 | 3/3 | |
+| W4 watch, park, wake | 3/3 | 3/3 | 3/3 |
+| CX3 ask, then its count and tier | 0/3 | 0/3 | |
+
+- No case regressed. One cost is real: waking a parked agent on W4, the crown left
+  `workspace` out in 0 of 3 runs on A, 3 of 3 on B and 1 of 3 on C. Each was refused
+  in words and right on the next call.
+- CX3 fails alike on every arm by its own oracle: `crown:get_ticket` counts feed
+  lines and a read writes none. Its other checks pass. Not repaired here.
+- One B sample of DL1 was spoiled by the operator (a rig file copied into the
+  arm's checkout mid-run, which that case watches) and was replaced.
+- HL3 to HL5 are the crown's helper cases. HL4 (two tiers of one name) and HL5 (a
+  proposed helper) passed on B and C. HL3's first two verdicts failed on its oracle
+  alone: it read a note's name only right after the bracket, and it held the
+  helper's own misspelt `write_note` against the crown. The crown did every step
+  both times. The third, on C and the repaired oracle, passed.
+- Codex, Astra 6.3 at high, on B: `crown-helper` and `crown-propose-helper` passed.
+  `delegate` was inconclusive on A and B alike: the crown filed and started its
+  worker, whose `git add … && git commit` the rig's approval policy declines.
+
+`attachment_read_evidence` (HL2) now wants the board's own tool by its whole name.
+
+Tests: `server/helper_tests/crown.rs`, `core/proposal/tests.rs`, `core/mcp.rs`,
+`ui/tests/change_proposals.rs`, `tools/helper_e2e.rs`. The e2es that sent a
+provider's request id now send the handle: that is the decision above. Slice 5
+(Settings, README, PROMISES) is not here. The full workspace suite is owed after
+merge.

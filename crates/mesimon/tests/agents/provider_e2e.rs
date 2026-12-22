@@ -3102,7 +3102,7 @@ fn a_codex_question_is_carried_to_the_board_and_answered_by_keys_until_resolved(
     c.await_state(ws, "asking", asking);
     let needs = read(&mut c, sa, &kw).needs_you.expect("the question");
     assert_eq!(needs.reason, "question");
-    assert_eq!(needs.request.as_deref(), Some("\"q1\""));
+    assert!(names_dialog(&needs.request, ws, "\"q1\""));
     assert_eq!(needs.questions.len(), 1);
     assert_eq!(needs.questions[0].text, "Choose fixture color?");
     assert_eq!(needs.questions[0].options, vec!["Blue".to_string(), "Green".to_string()]);
@@ -3114,7 +3114,7 @@ fn a_codex_question_is_carried_to_the_board_and_answered_by_keys_until_resolved(
     let cmd = Command::AgentAnswerTicket {
         key: kw.clone(),
         seen: view.seen,
-        request: "\"q1\"".into(),
+        request: c.dialog(&kw, "\"q1\""),
         index: Some(1),
         text: None,
         answers: None,
@@ -3173,12 +3173,13 @@ fn a_codex_question_is_carried_to_the_board_and_answered_by_keys_until_resolved(
     assert_eq!((needs.reason.as_str(), needs.request, needs.answerable), ("secret", None, None));
     assert!(needs.questions.is_empty(), "a secret's words never leave the pane");
     let view = read(&mut c, sa, &kw);
+    let request = c.dialog(&kw, "\"q2\"");
     match c.send(
         Principal::Agent { session: sa },
         Command::AgentAnswerTicket {
             key: kw.clone(),
             seen: view.seen,
-            request: "\"q2\"".into(),
+            request,
             index: Some(0),
             text: None,
             answers: None,
@@ -3207,12 +3208,13 @@ fn a_codex_question_is_carried_to_the_board_and_answered_by_keys_until_resolved(
     assert_eq!(needs.reason, "permission");
     assert!(needs.questions.is_empty() && needs.request.is_none());
     let view = read(&mut c, sa, &kw);
+    let request = c.dialog(&kw, "\"a1\"");
     match c.send(
         Principal::Agent { session: sa },
         Command::AgentAnswerTicket {
             key: kw.clone(),
             seen: view.seen,
-            request: "\"a1\"".into(),
+            request,
             index: Some(0),
             text: None,
             answers: None,

@@ -353,7 +353,7 @@ impl CrownAsk {
     }
 
     /// The refusal a second ask meets while this one is out.
-    pub(super) fn refusal(&self, key: &str, now: u64) -> String {
+    pub(super) fn refusal(&self, who: &str, now: u64) -> String {
         let secs = now.saturating_sub(self.since_ms) / 1000;
         let (wait, lifts) = if self.submit {
             (
@@ -364,7 +364,7 @@ impl CrownAsk {
             ("the turn it went into has not ended", "that turn ends")
         };
         format!(
-            "{key}'s agent has ask {} ({}, {secs}s): {wait}. A second ask is refused while the \
+            "{who} has ask {} ({}, {secs}s): {wait}. A second ask is refused while the \
              first is out, until {lifts} or get_ticket's asked reads taken, dropped or unknown.",
             self.id,
             self.stage.word(),
@@ -374,10 +374,10 @@ impl CrownAsk {
     /// A steer's refusal at a turn the board has not seen running since
     /// it restarted (T-1282). The first ask's own wait is not the reason:
     /// before the restart the same steer went in beside it.
-    pub(super) fn unseen_refusal(&self, key: &str, now: u64) -> String {
+    pub(super) fn unseen_refusal(&self, who: &str, now: u64) -> String {
         let secs = now.saturating_sub(self.since_ms) / 1000;
         format!(
-            "{key}'s agent has ask {} ({}, {secs}s) out, and the board has not seen its turn \
+            "{who} has ask {} ({}, {secs}s) out, and the board has not seen its turn \
              running since the board restarted: deliver now or immediately passes an ask still \
              out only into a turn the board has seen running. The agent's next tool step shows \
              it.",
@@ -1561,12 +1561,12 @@ impl Daemon {
     pub(super) fn crown_ask_blocks(
         &self,
         target: SeatKey,
-        key: &str,
+        who: &str,
         unseen: bool,
     ) -> Option<String> {
         let list = self.crown_asks.get(&target)?;
         let a = list.iter().find(|a| a.blocks())?;
-        Some(if unseen { a.unseen_refusal(key, now_ms()) } else { a.refusal(key, now_ms()) })
+        Some(if unseen { a.unseen_refusal(who, now_ms()) } else { a.refusal(who, now_ms()) })
     }
 }
 
@@ -2273,7 +2273,7 @@ pub(in crate::server) mod ledger_tests {
             Owed::pasted(b.worker, Ack::CROWN_WAKE, 1),
         ] {
             b.d.owed.insert(b.seat, owed);
-            let before = b.d.seat_before(b.worker).unwrap();
+            let before = b.d.seat_before(b.worker.into()).unwrap();
             assert_eq!((before.queued, before.in_flight), (0, 0));
         }
         b.d.owed.clear();
@@ -2558,9 +2558,9 @@ pub(in crate::server) mod ledger_tests {
         assert_eq!(exited.provider.as_deref(), Some("claude"));
         assert_eq!(exited.tier.unwrap().name, "claude");
         b.d.board.sessions[0].tier = "old custom".into();
-        assert_eq!(b.d.seat_before(b.worker).unwrap().tier, None);
+        assert_eq!(b.d.seat_before(b.worker.into()).unwrap().tier, None);
         b.d.board.sessions[0].state = SessionState::Exited { reason: ExitReason::Dismissed };
-        assert_eq!(b.d.seat_before(b.worker), None);
+        assert_eq!(b.d.seat_before(b.worker.into()), None);
     }
 
     #[test]
@@ -2691,7 +2691,7 @@ pub(in crate::server) mod ledger_tests {
         b.d.mark_turn(b.worker.into(), TurnAsk::Asked { crown, ask: first, said: Said::Handed });
         let steer = b.ask(Stage::Sent, false);
         assert_eq!(b.d.crown_asks[&b.worker].len(), 2, "the first stays beside the steer");
-        assert_eq!(b.d.seat_before(b.worker).unwrap().in_flight, 2);
+        assert_eq!(b.d.seat_before(b.worker.into()).unwrap().in_flight, 2);
         let refusal = b.d.crown_ask_blocks(b.worker.into(), "T-2", false).unwrap();
         assert!(refusal.contains(&first.to_string()), "the oldest out is named: {refusal}");
         // The steer's prompt hook: a mark, which leaves the turn the first's.
@@ -2716,7 +2716,7 @@ pub(in crate::server) mod ledger_tests {
             "the steer went into that turn"
         );
         assert!(b.d.crown_asked_view(b.worker.into()).unwrap().released);
-        assert_eq!(b.d.seat_before(b.worker).unwrap().in_flight, 0);
+        assert_eq!(b.d.seat_before(b.worker.into()).unwrap().in_flight, 0);
         // The next ask drops what no longer blocks.
         let next = b.ask(Stage::Queued, false);
         let ids: Vec<_> = b.d.crown_asks[&b.worker].iter().map(|a| a.id).collect();

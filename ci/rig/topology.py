@@ -9,7 +9,7 @@ AGENTLESS_CHECKS = set("""
     partial_proposal proposal_question old_crown_hand crown_recovery woke woke_once no_wake_after crown_hand crown_reply crown_line crown_obstacle
     crown crown_board proposed_tag peer_fed board_exchange filed crown_wrote_nothing title_words
     title_never title_is title_match described create_start hand_said hand_unread
-    helper_note helper_read_file reviewer_notes reviewer_seat refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent
+    helper_note helper_read_file crown_helper helper_tiers proposed_helper reviewer_notes reviewer_seat refusal_named wake_said wake_count woke_after no_fed_after crown_calls no_agent
 """.split())
 
 # Steps that operate on the test ticket's worker. The forge setup/teardown
@@ -189,7 +189,7 @@ def validate_case(case):
         if not isinstance(until, dict):
             fail("a crown wait needs an until table")
         unknown = until.keys() - {"crown_only", "crown_fed", "woke", "stops", "events",
-                                  "state", "stop_reason", "filed", "all", "on", "fed"}
+                                  "state", "stop_reason", "filed", "all", "on", "fed", "helpers_asleep"}
         if unknown:
             fail(f"unknown until selector {sorted(unknown)}")
         if "stop_reason" in until:
@@ -236,6 +236,12 @@ def validate_case(case):
                           and "foreground" not in worker_words))
         if background and until.get("state", "idle") != "working":
             fail("a worker with a background task at Stop reads working; an idle wait drains the task")
+        if "helpers_asleep" in until:
+            if len(until) != 1 or until["helpers_asleep"] not in (1, 2) or step.get("wake"):
+                fail("helpers_asleep counts the case's one or two helpers, alone")
+            if not case.get("helper"):
+                fail("helpers_asleep needs the case's helper text")
+            return
         if until.get("crown_only") or until.get("crown_fed"):
             if any(k in until for k in ("stops", "events", "stop_reason", "fed", "on", "all",
                                         "woke", "filed")):

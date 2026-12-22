@@ -531,6 +531,10 @@ pub(super) struct CrownWake {
     /// stronger news folded over it still names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) unconfirmed: Option<LostAsk>,
+    /// The notes a helper wrote in the turn its end is told of (T-2036), by
+    /// name: where its answer is. A helper's alone, whose branch says nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    notes: Vec<String>,
 }
 
 /// The crown ask an `Unconfirmed` wake is about (T-1609): its id, and why
@@ -1242,6 +1246,7 @@ impl CrownWake {
             hand_turn: None,
             tasks,
             unconfirmed: None,
+            notes: Vec::new(),
         }
     }
 
@@ -1402,6 +1407,11 @@ impl CrownWake {
                 at.min(out.len()),
                 format!("ask {}: {} — {}", lost.ask, lost.word(), lost.why),
             );
+        }
+        if !self.notes.is_empty() {
+            let word = if self.notes.len() == 1 { "note" } else { "notes" };
+            let names: Vec<String> = self.notes.iter().map(|n| format!("\"{n}\"")).collect();
+            out.push(format!("{word} {}", names.join(", ")));
         }
         if self.late && self.restart_exit_on_tasks.is_none() {
             out.push("after a restart".to_string());
@@ -2743,6 +2753,22 @@ impl Daemon {
         });
     }
 
+    /// A helper wrote note `id` in the turn it has open (T-2036).
+    pub(super) fn turn_wrote_note(&mut self, helper: SeatKey, id: ulid::Ulid) {
+        let written = self.turn_notes.entry(helper).or_default();
+        if !written.contains(&id) {
+            written.push(id);
+        }
+    }
+
+    /// Those notes by name, as they stand at the turn's end, and forgotten.
+    fn turn_notes_of(&mut self, helper: SeatKey) -> Vec<String> {
+        let written = self.turn_notes.remove(helper).unwrap_or_default();
+        let Some(t) = self.board.ticket(helper.ticket) else { return Vec::new() };
+        let names = written.iter().filter_map(|id| t.note(*id));
+        names.map(|n| mesimon_core::text::scrub_text(&n.name)).collect()
+    }
+
     /// A helper's turn ended (T-2032): its answer, or that it finished. No
     /// look at the checkout, which is the primary agent's to deliver from:
     /// a commit there says nothing of who made it. `hand_told`: the turn
@@ -2759,6 +2785,7 @@ impl Daemon {
             ProbeWhy::Restart { asked, fresh, .. } => (asked, fresh, None),
             ProbeWhy::Baseline => return,
         };
+        let notes = self.turn_notes_of(helper);
         let answered = asked.and_then(TurnAsk::crown) == Some(crown);
         let parked = self.crown_heard.get(&helper).is_some_and(|h| h.parked);
         let cause = unparked(verdict(None, &Told::default(), answered, false, fresh), parked)
@@ -2767,7 +2794,16 @@ impl Daemon {
             if self.crown_claims(helper, crown, cause) {
                 let end =
                     Owed { ask: AskSaid::of(asked), tasks, turn_end: true, ..Owed::default() };
-                self.owe_wake(crown, helper, cause, None, None, end);
+                self.enter_wake(crown, helper, cause, None, None, end);
+                if let Some(w) = self.crown_wakes.iter_mut().find(|w| w.worker == helper) {
+                    for note in notes {
+                        if !w.notes.contains(&note) {
+                            w.notes.push(note);
+                        }
+                    }
+                }
+                self.drain_crown_wakes(None);
+                self.broadcast();
             }
         }
         if let Some(h) = self.crown_heard.get_mut(&helper) {
@@ -4767,14 +4803,14 @@ impl Daemon {
         self.crown_wake_events(false).0.join("; ")
     }
 
-    /// ` helper reviewer (fable)`, which agent of its ticket a helper's news
+    /// ` reviewer ∙ fable`, which agent of its ticket a helper's news
     /// is of; nothing for a primary's.
     pub(super) fn helper_words(&self, seat: SeatKey) -> String {
         seat.helper.and_then(|id| self.helper_slot(id)).map_or_else(String::new, |slot| {
             let tier = self.tier_book().get(&slot.tier).map_or(slot.tier, |t| t.name);
             let scrub = mesimon_core::text::scrub_text;
             let (role, tier) = (scrub(&slot.role), scrub(&tier));
-            format!(" helper {role} ({tier})")
+            format!(" {role} ∙ {tier}")
         })
     }
 

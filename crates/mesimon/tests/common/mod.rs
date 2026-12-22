@@ -256,6 +256,18 @@ pub struct TestClient {
     pub read: BufReader<UnixStream>,
 }
 
+/// The part of a dialog's handle (T-2036) that names whose it is: the session
+/// and the provider's own id. What the dialog shows follows it.
+fn dialog_name(session: uuid::Uuid, raw: &str) -> String {
+    let named = format!("{session}\u{0}{raw}");
+    format!("dialog:{:016x}", mesimon_core::text::fnv1a(named.bytes()))
+}
+
+/// Whether `needs_you.request` is the handle of `session`'s dialog `raw`.
+pub fn names_dialog(request: &Option<String>, session: uuid::Uuid, raw: &str) -> bool {
+    request.as_deref().is_some_and(|r| r.starts_with(&dialog_name(session, raw)))
+}
+
 impl TestClient {
     /// Retries for up to 5 s: the socket file exists from `bind` a moment
     /// before `listen` is accepting on it, and a test that restarts the daemon
@@ -405,6 +417,21 @@ impl TestClient {
             Response::AgentTicket { ticket } => Ok(ticket),
             Response::Err { message } => Err(message),
             other => panic!("read {key}: {other:?}"),
+        }
+    }
+
+    /// The board's handle (T-2036) for the dialog the agent of `key` stands
+    /// at, where the provider's id of it is `raw`; the handle a gone dialog
+    /// `raw` would have had, where it is another or none. Off that agent's
+    /// own read, so the crown has read nothing for it.
+    pub fn dialog(&mut self, key: &str, raw: &str) -> String {
+        let board = self.board();
+        let ticket = board.tickets.iter().find(|t| t.short_key == key).expect("its ticket").id;
+        let Some(session) = board.live_agent(ticket).map(|s| s.id) else { return raw.into() };
+        let stands = self.agent_read(session, key).ok().and_then(|v| v.needs_you?.request);
+        match stands {
+            Some(handle) if handle.starts_with(&dialog_name(session, raw)) => handle,
+            _ => format!("{}-00000000", dialog_name(session, raw)),
         }
     }
 

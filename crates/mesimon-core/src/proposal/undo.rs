@@ -65,9 +65,17 @@ pub fn pre_image(p: &Proposal, i: usize, w: &World<'_>) -> Value {
             },
             "provider": b.agent_provider,
         }),
-        Op::NewTag { .. } | Op::UndoTag { .. } | Op::NewTier { .. } | Op::NewColumn { .. } => {
-            Value::Null
-        }
+        Op::RemoveHelper { id, .. } => b
+            .helpers
+            .iter()
+            .position(|h| h.id == *id)
+            .map_or(Value::Null, |at| serde_json::json!({ "helper": b.helpers[at], "at": at })),
+        Op::NewTag { .. }
+        | Op::UndoTag { .. }
+        | Op::NewTier { .. }
+        | Op::NewHelper { .. }
+        | Op::HelperField { .. }
+        | Op::NewColumn { .. } => Value::Null,
         Op::RenameColumn { col, .. }
         | Op::PlaceColumn { col, .. }
         | Op::Setting { col, .. }
@@ -351,6 +359,36 @@ pub fn undo(
                     Base::Value { value: wrote_id.map_or(Value::Null, Value::String) },
                 ))
             }
+            Op::NewHelper { helper, .. } => Some((
+                Op::RemoveHelper { id: helper.id.clone(), name: helper.name.clone() },
+                Base::Helper { helper: helper.clone() },
+            )),
+            Op::HelperField { id, name, field, value } => match base_value {
+                Some(Value::String(was)) => Some((
+                    Op::HelperField {
+                        id: id.clone(),
+                        name: if *field == HelperField::Name {
+                            value.clone()
+                        } else {
+                            name.clone()
+                        },
+                        field: *field,
+                        value: was,
+                    },
+                    Base::Value { value: Value::String(value.clone()) },
+                )),
+                _ => None,
+            },
+            Op::RemoveHelper { name, .. } => match &c.base {
+                Base::Helper { helper } => {
+                    let at = pre_of(i).and_then(|v| v.get("at")?.as_u64()).map(|k| k as usize);
+                    Some((Op::NewHelper { helper: helper.clone(), at }, Base::None))
+                }
+                _ => {
+                    out.lost.push(format!("helper {name} (no copy was kept)"));
+                    continue;
+                }
+            },
             Op::NewTag { name, group } => {
                 Some((Op::UndoTag { name: name.clone(), group: *group, hand }, Base::None))
             }

@@ -389,6 +389,35 @@ fn the_tier_frame() {
     }
 }
 
+/// A new helper's row opens its whole prompt, and an edit draws what goes and
+/// what comes (T-2036): what Approve writes is on the sheet.
+#[test]
+fn a_helpers_prompt_is_on_the_sheet() {
+    let mut b = crowned();
+    b.helpers = vec![mesimon_core::helper::HelperDef {
+        id: "h1".into(),
+        name: "reviewer".into(),
+        text: "Read the diff.\nSay what is wrong.".into(),
+    }];
+    let changes = [
+        json!({"helper":{"name":"tester","text":"Run the unit tests.\n\nThen the e2es."}}),
+        json!({"helper":"reviewer","set":{"text":"Read the diff.\nBe brief."}}),
+    ];
+    let p = built(&b, "", &changes, "Test every branch");
+    let mut page = page_for(b, &p, "", (120, 40));
+    page.enter();
+    let text = sheet_text(&page);
+    for w in [
+        "New helper tester",
+        "Run the unit tests.",
+        "Then the e2es.",
+        "Say what is wrong.",
+        "Be brief.",
+    ] {
+        assert!(text.contains(w), "{w}:\n{text}");
+    }
+}
+
 /// A change whose target moved since says what is there now, Approve is
 /// off with one sentence, and Reject still goes.
 #[test]

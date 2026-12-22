@@ -18,20 +18,18 @@ impl Daemon {
         Some(tier)
     }
 
-    pub(super) fn blocking_asks(&self, ticket: ulid::Ulid) -> usize {
-        self.crown_asks
-            .get(&ticket)
-            .map_or(0, |asks| asks.iter().filter(|ask| ask.blocks()).count())
+    pub(super) fn blocking_asks(&self, ticket: impl Into<SeatKey>) -> usize {
+        self.crown_asks.get(ticket).map_or(0, |asks| asks.iter().filter(|ask| ask.blocks()).count())
     }
 
-    pub(super) fn seat_before(&self, ticket: ulid::Ulid) -> Option<AgentSeatBefore> {
-        let seat = self.board.agent_or_corpse(ticket)?;
+    pub(super) fn seat_before(&self, key: SeatKey) -> Option<AgentSeatBefore> {
+        let seat = self.board.seat_or_corpse(key)?;
         Some(AgentSeatBefore {
             provider: seat.kind.word().into(),
             tier: Self::seat_tier(seat).map(|t| t.name),
             state: seat.state_word().into(),
-            queued: self.queued.iter().filter(|q| q.key() == ticket).count(),
-            in_flight: self.blocking_asks(ticket),
+            queued: self.queued.iter().filter(|q| q.key() == key).count(),
+            in_flight: self.blocking_asks(key),
         })
     }
 }

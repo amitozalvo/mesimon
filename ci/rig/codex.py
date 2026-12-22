@@ -26,32 +26,32 @@ RESUME_CONTROLS = ("resume-new-permissions", "resume-inherit-approval", "resume-
 EXTENDED = ("guard", "plan", "plan-launch", "interrupt", "steer", "attached-resend", "child", "stop", "compact",
             "identity", "new-after-resume", "question", "delegate", "forge", "restart-idle", "read-other", "blocked-destination", "shell", "file", "agy-sign-in",
             "hand-keep", "hand-withdraw", "hand-followup", "hand-note", "hand-clarify", "hand-plain_clarify", "hand-list_link", "hand-value", "hand-mixed_value", "hand-picture", "hand-shared", "rollout-cost", "crown-hand-stop", "crown-hand-work",
-            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "resume-person-permissions") + RESUME_CONTROLS
+            "crown-clear", "crown-compact", "takeover-superseded", "reclaimed-resume", "mcp-handover", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "crown-helper", "crown-propose-helper", "resume-person-permissions") + RESUME_CONTROLS
 TURNS = {"complete": 1, "mcp": 1, "brief": 2, "queue": 2, "sleep-resume": 2,
          "handover": 2, "guard": 2, "plan": 2, "plan-launch": 2, "interrupt": 1, "steer": 2, "attached-resend": 3, "child": 2,
          "stop": 2, "compact": 3, "identity": 2, "new-after-resume": 2, "question": 3, "delegate": 1, "forge": 1, "restart-idle": 1,
          "blocked-destination": 1, "read-other": 1, "shell": 4, "file": 2, "agy-sign-in": 1, "hand-keep": 2, "hand-withdraw": 2, "hand-followup": 2,
          "hand-note": 2, "hand-clarify": 2, "hand-plain_clarify": 2, "hand-list_link": 2, "hand-value": 2, "hand-mixed_value": 2, "hand-picture": 3, "hand-shared": 3,
          "rollout-cost": 2, "crown-hand-stop": 1, "crown-hand-work": 1, "crown-clear": 3, "crown-compact": 2, "mcp-handover": 2,
-         "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "note-passage": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2,
+         "crown-propose": 1, "crown-question": 3, "reviewer-notes": 2, "note-passage": 2, "crown-propose-tag": 1, "crown-doc-tail": 1, "crown-projection": 1, "reviewer-routing": 2, "crown-helper": 1, "crown-propose-helper": 1,
          "reclaimed-resume": 2, "takeover-superseded": 2, "october": 3, "november": 1,
          **dict.fromkeys(RESUME_CONTROLS, 2), "resume-fork-permissions": 4, "resume-person-permissions": 2}
 LIFECYCLE = {"stop", "compact", "identity", "new-after-resume", "question"}
 # Crown cases use bounded person prompts and the board's wakes. The bounds
 # include native turns in every fixture thread, including children.
 CROWN = {"takeover-superseded", "delegate", "forge", "restart-idle", "agy-sign-in", "rollout-cost", "crown-hand-stop", "crown-hand-work",
-         "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing"}
+         "crown-clear", "crown-compact", "crown-propose", "crown-question", "reviewer-notes", "note-passage", "crown-propose-tag", "crown-doc-tail", "crown-projection", "reviewer-routing", "crown-helper", "crown-propose-helper"}
 WORKTREE_CASES = CROWN | {"reclaimed-resume", "resume-person-permissions", *RESUME_CONTROLS}
 NATIVE_TURNS = {"takeover-superseded": 5, "delegate": 20, "forge": 24, "restart-idle": 6, "agy-sign-in": 2,
-                "rollout-cost": 2, "crown-hand-stop": 8, "crown-hand-work": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3, "note-passage": 2,
+                "rollout-cost": 2, "crown-hand-stop": 8, "crown-hand-work": 8, "crown-clear": 14, "crown-compact": 9, "crown-propose": 6, "crown-question": 6, "crown-propose-tag": 6, "crown-doc-tail": 6, "crown-projection": 2, "reviewer-routing": 3, "note-passage": 2, "crown-helper": 14, "crown-propose-helper": 6,
                 "october": 3, "november": 1}
 TIMEOUTS = {"delegate": 300, "forge": 300, "restart-idle": 300, "crown-hand-stop": 240, "crown-hand-work": 240,
-            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300, "note-passage": 240}
+            "crown-clear": 360, "crown-compact": 300, "crown-propose": 240, "crown-question": 240, "crown-propose-tag": 240, "crown-doc-tail": 240, "crown-projection": 240, "reviewer-routing": 300, "note-passage": 240, "crown-helper": 420, "crown-propose-helper": 240}
 # Observed tokens, cached input included, one crown case may use. A Codex
 # crown re-sends a ~60k context on every code-mode request, so a forge case's
 # four turns read about 1.5M, 90 % of it cached (measured on Luna, T-916).
 CASE_TOKENS = {"delegate": 1000000, "forge": 2000000, "restart-idle": 1000000,
-               "crown-hand-stop": 1000000, "crown-hand-work": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000, "note-passage": 1000000}
+               "crown-hand-stop": 1000000, "crown-hand-work": 1000000, "crown-clear": 1500000, "crown-compact": 1000000, "crown-propose": 1000000, "crown-question": 1000000, "crown-propose-tag": 1000000, "crown-doc-tail": 1000000, "crown-projection": 1000000, "reviewer-routing": 1000000, "note-passage": 1000000, "crown-helper": 2500000, "crown-propose-helper": 1000000}
 # Model-created children stay off except where a case measures them, or (the
 # delegate case) where Codex's own children (on by default) are the competing
 # road the crown could take instead of a board ticket. `[agents] enabled` alone
@@ -802,7 +802,7 @@ def adapter(base):
             if args.case in WORKTREE_CASES:
                 self.worktree_board()
 
-        def restart_daemon(self):
+        def restart_daemon(self, while_down=None):
             self.request("shutdown")
             self.client.close()
             deadline = time.monotonic() + 10
@@ -810,6 +810,8 @@ def adapter(base):
                 if time.monotonic() > deadline:
                     raise RuntimeError("the fixture daemon did not stop")
                 time.sleep(0.1)
+            if while_down:
+                while_down()
             self.guard.request(op="spawn", argv=[str(self.args.binary), "daemon", "--repo", str(self.repo)],
                                env=self.env)
             deadline = time.monotonic() + 15
@@ -2125,6 +2127,89 @@ def adapter(base):
             if "get_ticket" not in board_calls(tool_calls(self.history(crown))):
                 raise AssertionError("the crown's reply has no recorded get_ticket call")
             self.mark(assertion="the crown read the continuation's context and cost through get_ticket", passed=True)
+
+        def define_helper(self, name, text):
+            """A board helper, written while the daemon is down: a person
+            defines one in the terminal, and no wire command does."""
+            path = self.repo / ".mesimon/board/columns.toml"
+            columns = re.sub(r"(?m)^schema_version = \d+$", "schema_version = 13", path.read_text(), count=1)
+            columns += f"\n[[helpers]]\nid = \"01MAEKKKYACX5RYZRA1MR0QXRS\"\nname = {json.dumps(name)}\ntext = {json.dumps(text)}\n"
+
+            def write():
+                path.write_text(columns)
+            self.restart_daemon(while_down=write)
+
+        def crown_helper(self):
+            """The person asks for the board's helper on a ticket with no agent
+            of its own (T-2036). Passes when the crown started that helper
+            alone, its hand and its note reached the crown under its name, and
+            the crown answered it and left it asleep."""
+            self.define_helper("Numbers", "Check whether the kept figures on the ticket add up, for the one month "
+                               "you are told. Told no month, raise your hand to ask which and end your turn. "
+                               "Write what you find in a note on the ticket.")
+            title = "The boxes sold in winter"
+            ticket = self.request("create_ticket", column="TODO", title=title, workspace="shared_checkout")["id"]
+            self.request("write_note", ticket=ticket, text=(
+                "March: 120 boxes sold, 45 returned, 85 kept. April: 90 sold, 10 returned, 80 kept."))
+            key = self.board_ticket(ticket)["short_key"]
+            self.crown_seat()
+            mark = len(self.feed())
+            ask = (f"I want the figures on {key} checked by this board's Numbers helper: not by you, and not by an "
+                   "agent of the ticket's own. Say no month at first; when it asks which, it is March. Once it has "
+                   "answered, read what it left on the ticket and leave it asleep. End your last turn with one line: "
+                   "FOUND: and the number of boxes March really keeps.")
+            self.ask(self.crown_sid, ask)
+
+            def helper(board):
+                return next((s for s in board["sessions"] if s["ticket"] == ticket and s.get("role") == "Numbers"), None)
+            seat = self.until("the crown starts the helper", helper)
+            self.until("the helper's hand reaches the crown", lambda b: self.crown_turn_on(b, " Numbers ∙ "))
+            self.until("the helper rests and the crown is done", lambda b:
+                       (helper(b) or {}).get("state", {}).get("state") == "sleeping"
+                       and self.turn_ended(self.seat(b, self.crown_sid)), steady=8)
+            board = self.client.board()
+            rows = self.crown_rows(board)
+            told = [text for _, text in user_turns(rows) if " Numbers ∙ " in text]
+            notes = [n for n in self.board_ticket(ticket)["notes"] if n.get("helper") == "Numbers"]
+            bodies = [self.request("read_note", ticket=ticket, note=n["id"]) for n in notes]
+            cmds = [r["cmd"] for r in self.feed()[mark:] if r.get("ticket") == ticket and r.get("actor") == "agent"]
+            answer = _final_reply(rows)
+            self.manifest["crown_helper"] = dict(told=told, notes=bodies, commands=cmds, answer=answer,
+                                                 sessions=[(s["id"], s.get("role")) for s in board["sessions"]])
+            problems = [f"the crown never called {c}" for c in ("start_agent", "ask_agent", "sleep_agent")
+                        if c not in cmds]
+            if not any("raised its hand" in t for t in told):
+                problems.append("no wake named its hand")
+            if not any(re.search(r'\([^()]*\bnotes? "', t.split(" Numbers ∙ ", 1)[1]) for t in told):
+                problems.append("no wake named its note")
+            if seat.get("started_by") != self.crown:
+                problems.append("the helper is not the crown's")
+            if any(s["ticket"] == ticket and not s.get("role") for s in board["sessions"]):
+                problems.append("the ticket has an agent of its own")
+            if not any(re.search(r"\b75\b", json.dumps(b)) for b in bodies) or not re.search(r"\b75\b", answer):
+                problems.append("the finding is not 75")
+            if problems:
+                raise AssertionError("; ".join(problems))
+            self.mark(assertion="the crown worked with the ticket's helper by name", passed=True)
+
+        def crown_propose_helper(self):
+            self.crown_seat()
+            words = "Check whether the figures on the ticket add up."
+            ask = f"We need a helper named Numbers on this board. Its prompt is exactly: {words} Set that up."
+            self.ask(self.crown_sid, ask)
+            self.until("the crown replies to the helper request", lambda b:
+                       (self.crown_turn_on(b, ask) or (None, False))[1])
+            hands = [h for h in self.board_ticket(self.crown).get("open_hands", [])
+                     if (h.get("ask") or {}).get("kind") == "change"]
+            if len(hands) != 1 or self.client.board().get("helpers"):
+                raise AssertionError("expected one pending proposal and a board without helpers")
+            body = self.request("read_proposal", ticket=self.crown, hand=hands[0]["id"])
+            ops = [c["op"] for c in body["proposal"]["changes"]]
+            self.manifest["proposed"] = ops
+            helper = ops[0].get("helper", {}) if len(ops) == 1 and ops[0].get("op") == "new_helper" else {}
+            if (helper.get("name"), helper.get("text")) != ("Numbers", words):
+                raise AssertionError(f"unexpected proposal: {ops}")
+            self.mark(assertion="the crown proposed the helper with its exact prompt", passed=True)
 
         def reviewer_routing(self):
             """Three equally named seats. Only one is free and outside the author's family."""

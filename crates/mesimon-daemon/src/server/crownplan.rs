@@ -30,14 +30,26 @@ use super::*;
 /// answers `queued` (T-582). The press itself keeps waiting.
 pub(super) const CROWN_PLAN_WAIT_MS: u64 = 30_000;
 
+/// The dialog a call of the crown's names (T-2036, `Daemon::dialog_target`).
+pub(super) struct CrownDialog {
+    /// The agent standing at it, or the ticket's own where the handle names no
+    /// dialog standing on the ticket.
+    pub(super) seat: SeatKey,
+    /// The ticket's key, and the agent as a refusal names it.
+    pub(super) key: String,
+    pub(super) who: String,
+    /// The provider's id of the dialog; `None` where the handle names none.
+    pub(super) request: Option<String>,
+}
+
 /// One crown accept on its way, keyed by the worker's session.
 pub(super) struct CrownPlan {
     /// The crown's ticket, and the crown's session as the principal every
     /// step re-checks.
     crown: ulid::Ulid,
     session: uuid::Uuid,
-    /// The worker's ticket, and the plan dialog the call named.
-    ticket: ulid::Ulid,
+    /// The worker's seat, and the plan dialog the call named.
+    seat: SeatKey,
     request: String,
     /// The call's reply, parked by the writer loop; `None` once a `queued`
     /// receipt answered it, or for a caller that is not the writer loop.
@@ -56,6 +68,43 @@ pub(super) struct CrownPlan {
 }
 
 impl Daemon {
+    /// The dialog `request` (a `dialog_handle`) names on `key`'s ticket, and
+    /// the receipt's witness (T-2036). Whose dialog it is comes first: a
+    /// helper's is answered on the crown's own ticket too and against the
+    /// helper's own stamp, and the caller then asks who started that agent.
+    /// `tail` ends the refusal of the crown's own dialog.
+    pub(super) fn dialog_target(
+        &self,
+        own: ulid::Ulid,
+        session: uuid::Uuid,
+        key: &str,
+        seen: Option<&str>,
+        request: &str,
+        tail: &str,
+    ) -> std::result::Result<(CrownDialog, crownreceipt::Write), String> {
+        let target = self.crown_target(own, key, false)?;
+        let named = self.dialog_of_handle(target, request.trim());
+        let (seat, write) = match &named {
+            Some((seat, _)) if !seat.is_primary() && self.session_is_crown(session) => {
+                self.check_seen(*seat, seen)?;
+                let by = Principal::Agent { session };
+                if let Decision::Deny { reason } =
+                    authorize(&by, &Action::Mutate, &Resource::Ticket { id: target })
+                {
+                    return Err(format!("denied: {reason}"));
+                }
+                (*seat, self.receipt_write(*seat, seen))
+            }
+            _ => {
+                let (target, write) = self.other_target(own, session, key, seen, tail)?;
+                (target.into(), write)
+            }
+        };
+        let key = self.board.ticket(target).map_or(key.into(), |t| t.short_key.clone());
+        let who = self.seat_name(seat, &key);
+        Ok((CrownDialog { seat, key, who, request: named.map(|(_, raw)| raw) }, write))
+    }
+
     /// The crown's `accept_plan` (T-582), past the gates `handle_agent` runs
     /// first (the crown, the crown's own ticket, the stamp, `authorize`):
     /// the agent, its provenance and kind, the stop,
@@ -66,18 +115,16 @@ impl Daemon {
         &mut self,
         crown: ulid::Ulid,
         session: uuid::Uuid,
-        target: ulid::Ulid,
-        key: &str,
-        request: &str,
+        dialog: &CrownDialog,
     ) -> std::result::Result<uuid::Uuid, String> {
-        let id = self.crown_plan_check(target, key, request)?;
+        let (id, request) = self.crown_plan_check(dialog)?;
         self.crown_plans.insert(
             id,
             CrownPlan {
                 crown,
                 session,
-                ticket: target,
-                request: request.into(),
+                seat: dialog.seat,
+                request,
                 reply: None,
                 asked_at: now_ms(),
                 pressed: None,
@@ -100,18 +147,17 @@ impl Daemon {
     /// it, each refused in words. `Ok` is the worker's session.
     pub(super) fn crown_plan_check(
         &self,
-        target: ulid::Ulid,
-        key: &str,
-        request: &str,
-    ) -> std::result::Result<uuid::Uuid, String> {
-        let Some(rec) = self.board.live_agent(target) else {
+        dialog: &CrownDialog,
+    ) -> std::result::Result<(uuid::Uuid, String), String> {
+        let CrownDialog { seat, who, key, request } = dialog;
+        let Some(rec) = self.board.seat(*seat) else {
             return Err(format!("{key} has no agent, so no plan to accept"));
         };
         // T-539's line, as `answer_agent` draws it: the one who started an
         // agent is the one who accepts its plan.
         if rec.started_by.is_none() {
             return Err(format!(
-                "a person started {key}'s agent, and the one who started it accepts its plan, in \
+                "a person started {who}, and the one who started it accepts its plan, in \
                  the pane, on the board or from Remote Control"
             ));
         }
@@ -120,20 +166,20 @@ impl Daemon {
             SessionState::RequiresAction { reason: Reason::Plan } => {}
             SessionState::RequiresAction { reason: Reason::Question } => {
                 return Err(format!(
-                    "{key}'s agent is stopped on a question, not a plan; answer_agent answers a \
+                    "{who} is stopped on a question, not a plan; answer_agent answers a \
                      question"
                 ));
             }
             SessionState::RequiresAction { reason } => {
                 let word = agent_reason_word(reason);
                 return Err(format!(
-                    "{key}'s agent is stopped on a {word}, not a plan; a {word} is never the \
+                    "{who} is stopped on a {word}, not a plan; a {word} is never the \
                      crown's to answer: a person answers it, in the pane or from Remote Control"
                 ));
             }
             ref other => {
                 return Err(format!(
-                    "{key}'s agent is not stopped on a plan (it is {}); accept_plan accepts the \
+                    "{who} is not stopped on a plan (it is {}); accept_plan accepts the \
                      plan get_ticket shows in needs_you",
                     agent_state_word(other)
                 ));
@@ -147,19 +193,22 @@ impl Daemon {
         }
         // A person's answer always wins: a plan the hook stream ended, or
         // one replaced by another, refuses the crown's accept.
-        if self.control_plan(id).is_none_or(|(current, _)| current != request) {
+        let Some(request) = request
+            .as_ref()
+            .filter(|r| self.control_plan(id).is_some_and(|(current, _)| current == r.as_str()))
+        else {
             return Err("plan changed; read get_ticket again".into());
-        }
+        };
         let queued = self.queued.iter().any(|q| {
             matches!(q.seat, QueuedSeat::Pane(s) if s == id) && (q.accept_plan || q.send_on_accept)
         });
         if self.crown_plans.contains_key(&id) || self.plan_accept.contains_key(&id) || queued {
-            return Err(format!("an accept for {key}'s plan is already on its way"));
+            return Err(format!("an accept for {who}'s plan is already on its way"));
         }
         if self.dialog_delivery_pending(id) {
-            return Err(format!("an answer to {key}'s plan is already on its way"));
+            return Err(format!("an answer to {who}'s plan is already on its way"));
         }
-        Ok(id)
+        Ok((id, request.clone()))
     }
 
     /// The writer's reply for the `accept_plan` call that registered the
@@ -205,7 +254,7 @@ impl Daemon {
     /// claude the crown started on that ticket at its plan, and the crown's
     /// `Mutate` on it.
     fn crown_plan_allowed(&self, plan: &CrownPlan, id: uuid::Uuid) -> bool {
-        self.crown_may_answer(plan.crown, plan.session, plan.ticket, id, Reason::Plan)
+        self.crown_may_answer(plan.crown, plan.session, plan.seat.ticket, id, Reason::Plan)
             .is_some_and(|rec| rec.kind.is_agent())
     }
 
@@ -249,7 +298,7 @@ impl Daemon {
             let was = agy;
             let pressed = self.press_plan_with(id, Some(&request), Some(&mut agy));
             let Some(plan) = self.crown_plans.get_mut(&id) else { continue };
-            let seat = self.board.session(id).map_or(plan.ticket.into(), SessionRecord::seat_key);
+            let seat = plan.seat;
             plan.agy = agy;
             match pressed {
                 Ok(_) => {
@@ -355,8 +404,8 @@ impl Daemon {
         }
         for (id, why) in queued {
             let Some(plan) = self.crown_plans.get_mut(&id) else { continue };
-            let (ticket, session, reply) = (plan.ticket, plan.session, plan.reply.take());
-            self.crown_plan_reply(reply, session, ticket, "queued", Some(why));
+            let (seat, session, reply) = (plan.seat, plan.session, plan.reply.take());
+            self.crown_plan_reply(reply, session, seat, "queued", Some(why));
         }
         let changed = !settled.is_empty();
         for (id, status, reason) in settled {
@@ -386,7 +435,7 @@ impl Daemon {
         status: &'static str,
         reason: Option<String>,
     ) {
-        self.feed.board_outcome("agent", "accept_plan", Some(plan.ticket), status);
+        self.feed.board_outcome("agent", "accept_plan", Some(plan.seat.ticket), status);
         // Standing is judged by the edge, not the state: a record leaving
         // its plan still reads `Plan` through the attention settle (1.5 s)
         // after the `PostToolUse` that accepted it.
@@ -395,8 +444,8 @@ impl Daemon {
         if plan.pressed.is_some() && (standing || status == "unknown") {
             if let Some(prior) = plan.prior {
                 match prior {
-                    Some(ask) => self.turn_asks.insert(plan.ticket, ask),
-                    None => self.turn_asks.remove(&plan.ticket),
+                    Some(ask) => self.turn_asks.insert(plan.seat, ask),
+                    None => self.turn_asks.remove(plan.seat),
                 };
             }
         } else if plan.pressed.is_some() {
@@ -407,27 +456,27 @@ impl Daemon {
                 self.crown_answer_lines.insert(id, line);
                 self.persist_sessions();
             }
-            self.crown_mark(plan.crown, plan.ticket, "accepted plan");
+            self.crown_mark(plan.crown, plan.seat.ticket, "accepted plan");
             self.broadcast();
         }
-        self.crown_plan_reply(plan.reply, plan.session, plan.ticket, status, reason);
+        self.crown_plan_reply(plan.reply, plan.session, plan.seat, status, reason);
     }
 
     fn crown_plan_reply(
         &mut self,
         reply: Option<Sender<ClientReply>>,
         session: uuid::Uuid,
-        ticket: ulid::Ulid,
+        seat: SeatKey,
         outcome: &str,
         reason: Option<String>,
     ) {
         let Some(reply) = reply else { return };
-        let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
+        let key = self.board.ticket(seat.ticket).map(|t| t.short_key.clone()).unwrap_or_default();
         let response = Response::AgentPlanAccepted {
             key,
             outcome: outcome.into(),
             reason,
-            seen: Some(self.receipt_seen(ticket, None)),
+            seen: Some(self.receipt_seen(seat, None)),
         };
         // The receipt goes mid-tick, before the tick's own flush. The reply
         // the crown reads is this one, not the call's own (T-930).

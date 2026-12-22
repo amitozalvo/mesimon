@@ -484,7 +484,7 @@ fn the_crown_answers_down_the_worker_s_mod_and_the_person_first_wins() {
         let cmd = Command::AgentAnswerTicket {
             key: kw.clone(),
             seen: v.seen,
-            request: request.into(),
+            request: c.dialog(&kw, request),
             index: Some(1),
             text: None,
             answers: None,
@@ -549,10 +549,8 @@ fn the_crown_answers_down_the_worker_s_mod_and_the_person_first_wins() {
     // ---- a refusal the mod saw ends the dialog: nothing left to answer -----
     hook_send(&hook_sock, &ws.to_string(), "PreToolUse", &question("toolu_m3"));
     c.await_state(ws, "asking a third time", asking);
-    assert_eq!(
-        c.agent_read(sa, &kw).unwrap().needs_you.and_then(|n| n.request).as_deref(),
-        Some("toolu_m3")
-    );
+    let third = c.agent_read(sa, &kw).unwrap().needs_you.and_then(|n| n.request);
+    assert!(names_dialog(&third, ws, "toolu_m3"));
     hook_send_road(
         &hook_sock,
         &ws.to_string(),
@@ -571,7 +569,7 @@ fn the_crown_answers_down_the_worker_s_mod_and_the_person_first_wins() {
         Command::AgentAnswerTicket {
             key: kw.clone(),
             seen: v.seen,
-            request: "toolu_m3".into(),
+            request: third.unwrap(),
             index: Some(0),
             text: None,
             answers: None,

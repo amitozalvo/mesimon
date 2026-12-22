@@ -146,6 +146,15 @@ pub fn digest(b: &Board, parts: Parts) -> String {
     format!("{:016x}", crate::text::fnv1a(json.bytes()))
 }
 
+/// A fingerprint of everything on `b` a proposal may change: what `digest`
+/// covers, and the helpers (T-2036), which no import carries. `list_board`'s
+/// `setup`, and whether a plan moves the board's file at all.
+pub fn setup_digest(b: &Board) -> String {
+    let helpers = serde_json::to_string(&b.helpers).unwrap_or_default();
+    let bytes = digest(b, Parts::default()).into_bytes().into_iter().chain([0u8]);
+    format!("{:016x}", crate::text::fnv1a(bytes.chain(helpers.into_bytes())))
+}
+
 /// A ticket that would lose its column: the reason the columns stay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stranded {

@@ -80,7 +80,7 @@ impl ChangeSheet {
 
     /// The diff rows of line `k`'s `CROWN.md` change, hunk heads left out.
     pub fn diff(&self, k: usize, w: &proposal::World<'_>, width: usize) -> Vec<proposal::DiffRow> {
-        let Some(l) = self.lines.get(k).filter(|l| l.doc.is_some()) else { return Vec::new() };
+        let Some(l) = self.lines.get(k).filter(|l| l.diffs()) else { return Vec::new() };
         if self.waits(l.change) {
             return Vec::new();
         }
@@ -392,7 +392,7 @@ impl App {
         // where it went, so the next step up moves at once.
         let reached = self.answers.diff_at.get();
         let on_doc = matches!(Self::change_item(&s), Some(Item::Line(k))
-            if c.lines[k].doc.is_some() && c.shown.contains(&k));
+            if c.lines[k].diffs() && c.shown.contains(&k));
         let moved = |app: &mut App, down: bool, step: usize| {
             let Some(sh) = app.answers.sheet.as_mut() else { return };
             let Some(ch) = sh.change.as_mut() else { return };

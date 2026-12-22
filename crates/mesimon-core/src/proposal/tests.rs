@@ -606,7 +606,7 @@ fn what_the_crown_wrote_wrong_is_refused_naming_the_item() {
     );
     assert_eq!(
         refused(json!({ "wip": 3 })),
-        "change 2: names no crown_doc, tier, default_tier, column or tag"
+        "change 2: names no crown_doc, tier, default_tier, helper, column or tag"
     );
     assert_eq!(refused(json!("TODO")), "change 2: a change is an object");
     assert!(refused(json!({ "column": "DONE", "set": { "train": "always" } }))
@@ -2496,4 +2496,150 @@ fn undo_never_removes_a_column_the_person_edited_since() {
     let (_, plan) = undo_plan(&fx, &p, &written, &pre);
     assert!(plan.stands(), "{:?}", plan.verdicts);
     assert!(plan.board.column("QA").is_none());
+}
+
+// ------------------------------------------------------- helpers (T-2036)
+
+fn with_helpers() -> Fx {
+    let mut fx = Fx::new();
+    let def = |id: &str, name: &str, text: &str| HelperDef {
+        id: id.into(),
+        name: name.into(),
+        text: text.into(),
+    };
+    fx.board.helpers = vec![
+        def("h1", "reviewer", "Read the diff.\nSay what is wrong."),
+        def("h2", "docs", "Write."),
+    ];
+    fx
+}
+
+#[test]
+fn helpers_are_added_changed_and_removed_and_undo_puts_each_back() {
+    let mut fx = with_helpers();
+    let before = fx.board.clone();
+    let p = fx.proposal(json!([
+        {"helper": {"name": " tester ", "text": "Run it.\u{7}\n"}},
+        {"helper": "Reviewer", "set": {"name": "critic", "text": "Read the diff.\nBe brief."}},
+        {"helper": "docs", "remove": true},
+    ]));
+    assert_eq!(
+        lines(&p),
+        [
+            "helper tester",
+            "helper reviewer name critic",
+            "helper reviewer text",
+            "helper docs removed"
+        ]
+    );
+    let made = fx.all(&p);
+    assert!(made.stands(), "{:?}", made.verdicts);
+    let (written, pre) = apply_recording(&mut fx, &p);
+    let now: Vec<(&str, &str)> =
+        fx.board.helpers.iter().map(|h| (h.name.as_str(), h.text.as_str())).collect();
+    assert_eq!(now, [("critic", "Read the diff.\nBe brief."), ("tester", "Run it.")]);
+    assert_eq!(fx.board.helpers[0].id, "h1", "a rename keeps the id");
+    assert!(
+        fx.statuses(&p).iter().all(|s| *s == Status::AlreadySo),
+        "a second press writes nothing"
+    );
+
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    assert_eq!(plan.board.helpers, before.helpers, "names, prompts and places");
+
+    // A prompt the person edited since is theirs: the undo leaves it.
+    fx.board.helpers[0].text = "Mine.".into();
+    let (_, plan) = undo_plan(&fx, &p, &written, &pre);
+    let kept = plan.board.helpers.iter().find(|h| h.id == "h1").unwrap();
+    assert_eq!((kept.name.as_str(), kept.text.as_str()), ("reviewer", "Mine."));
+}
+
+#[test]
+fn a_helper_a_person_could_not_save_is_refused_when_proposed() {
+    let fx = with_helpers();
+    let refused = |item: Value| fx.refusal(json!([item]));
+    let long = "x".repeat(17);
+    for (item, words) in [
+        (json!({"helper": {"name": long, "text": "x"}}), "at most 16 characters"),
+        (json!({"helper": {"name": "REVIEWER", "text": "x"}}), "already a helper called REVIEWER"),
+        (json!({"helper": {"name": "\u{7} ", "text": "x"}}), "a helper needs a name"),
+        (json!({"helper": {"name": "tester", "text": " \n"}}), "a helper needs a prompt"),
+        (json!({"helper": {"name": "tester"}}), "a helper needs a prompt"),
+        (json!({"helper": {"name": "tester", "text": "x", "tier": "opus"}}), "tier is not a field"),
+        (json!({"helper": "reviewer", "set": {"name": "docs"}}), "already a helper called docs"),
+        (json!({"helper": "reviewer", "set": {"text": ""}}), "a helper needs a prompt"),
+        (json!({"helper": "reviewer", "set": {}}), "set is the fields to change"),
+        (json!({"helper": "reviewer"}), "set is the fields to change"),
+        (
+            json!({"helper": "reviewer", "set": {"text": "x"}, "remove": true}),
+            "remove takes no set",
+        ),
+        (json!({"helper": "auditor", "remove": true}), "no helper auditor on this board"),
+        (json!({"helper": 3}), "helper is a name"),
+    ] {
+        let said = refused(item.clone());
+        assert!(said.starts_with("change 1: ") && said.contains(words), "{item}: {said}");
+    }
+    assert_eq!(fx.refusal(json!([{"helper": "docs", "set": {"text": "Write."}}])), NOTHING);
+}
+
+#[test]
+fn the_sheet_shows_a_helpers_whole_prompt_and_moves_when_it_does() {
+    let mut fx = with_helpers();
+    let p = fx.proposal(json!([
+        {"helper": {"name": "tester", "text": "Run it.\n\n- unit\n- e2e"}},
+        {"helper": "reviewer", "set": {"name": "critic", "text": "Read the diff.\nBe brief."}},
+    ]));
+    let w = fx.world();
+    let plan = fx.all(&p);
+    let ls = super::lines(&p, &w, &plan.board, "claude", false);
+    let words: Vec<(&str, &str, bool)> =
+        ls.iter().map(|l| (l.what.as_str(), l.after.as_str(), l.indent)).collect();
+    assert_eq!(
+        words,
+        [
+            ("New helper tester", "starts on this prompt ∙ 4 lines", false),
+            ("Helper reviewer ∙ Name", "critic", false),
+            ("Helper reviewer ∙ Prompt", "1 line added, 1 removed", false),
+        ],
+        "a prompt is never an indented line: its text would not be drawn"
+    );
+    let text = |i: usize| -> Vec<String> {
+        doc_diff(&p, i, &w, 4096, 1)
+            .into_iter()
+            .filter(|r| r.mark != Mark::Hunk)
+            .map(|r| format!("{}{}", r.mark.glyph(), r.text))
+            .collect()
+    };
+    assert!(ls[0].diffs() && ls[2].diffs() && !ls[1].diffs());
+    assert_eq!(text(0).len(), 4, "every line of a new prompt: {:?}", text(0));
+    assert!(text(2)[0].ends_with("Read the diff."), "what stays shows too: {:?}", text(2));
+    let (stamp, rev) = (shown_stamp(1, &p, &plan, &w, false), diff_rev(&p, 2, &w));
+    assert!(diff_rev(&p, 1, &w).is_none());
+
+    fx.board.helpers[0].text = "Mine.".into();
+    let (w, plan) = (fx.world(), fx.all(&p));
+    assert_eq!(status(&p, 2, &w), Status::Held("reviewer's prompt was edited".into()));
+    assert!(!plan.stands());
+    assert_ne!(diff_rev(&p, 2, &w), rev);
+    assert_ne!(shown_stamp(1, &p, &plan, &w, false), stamp);
+}
+
+#[test]
+fn a_new_helper_is_known_without_its_minted_id_and_the_setup_stamp_covers_helpers() {
+    let fx = with_helpers();
+    let item = json!([{"helper": {"name": "tester", "text": "Run it."}}]);
+    assert_eq!(fx.proposal(item.clone()).keys(), fx.proposal(item).keys());
+    let mut b = fx.board.clone();
+    let (setup, import) = (
+        crate::structure::setup_digest(&b),
+        crate::structure::digest(&b, crate::structure::Parts::default()),
+    );
+    b.helpers[1].text = "Write more.".into();
+    assert_ne!(crate::structure::setup_digest(&b), setup);
+    assert_eq!(
+        crate::structure::digest(&b, crate::structure::Parts::default()),
+        import,
+        "no import carries a helper"
+    );
 }

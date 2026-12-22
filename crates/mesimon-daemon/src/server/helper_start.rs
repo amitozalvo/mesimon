@@ -127,16 +127,7 @@ impl Daemon {
         plan: bool,
     ) -> Option<Response> {
         if let Some(crown) = source.started_by() {
-            let root = self.paths.repo_root.to_string_lossy();
-            let reserved = self.crown_checkout_reservations();
-            let holders =
-                mesimon_core::crown::checkout_holders(&self.board, &root, &[crown], &reserved);
-            let by = Principal::Automation { rule: "helper_start".into() };
-            return mesimon_core::crown::checkout_refusal(&by, &holders).map(|who| Response::Err {
-                message: format!(
-                    "{who}, where this helper would run: its ticket's worktree was freed"
-                ),
-            });
+            return self.root_held(crown).map(|message| Response::Err { message });
         }
         if self.root_quiet() {
             return None;
@@ -144,6 +135,19 @@ impl Daemon {
         let seat = QueuedSeat::Start(kind.provider()?, Some(slot.clone()));
         let key = HelperSlot::key(ticket, Some(slot));
         Some(self.enqueue_ask(key, seat, prompt.clone().unwrap_or_default(), false, plan))
+    }
+
+    /// Why the crown on `crown` starts or wakes no helper on the main checkout
+    /// of a freed worktree's ticket now: another agent holds it.
+    pub(super) fn root_held(&self, crown: ulid::Ulid) -> Option<String> {
+        let root = self.paths.repo_root.to_string_lossy();
+        let reserved = self.crown_checkout_reservations();
+        let holders =
+            mesimon_core::crown::checkout_holders(&self.board, &root, &[crown], &reserved);
+        let by = Principal::Automation { rule: "helper_start".into() };
+        mesimon_core::crown::checkout_refusal(&by, &holders).map(|who| {
+            format!("{who}, where this helper would run: its ticket's worktree was freed")
+        })
     }
 
     /// The tree a start or a wake waited on is gone. A primary agent has it

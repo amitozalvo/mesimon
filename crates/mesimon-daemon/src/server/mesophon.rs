@@ -4,6 +4,7 @@ pub(super) mod hand_replies;
 mod operations;
 pub(super) mod proposals;
 
+use super::crownplan::CrownDialog;
 use super::*;
 use crate::agents::claude::hooks::interaction_print;
 use crate::team::control_io::{self, Event as NetEvent};
@@ -3236,6 +3237,41 @@ impl Daemon {
         self.control.dialogs.get(&session).map(|d| d.request.as_str())
     }
 
+    /// The handle the crown's tools name `session`'s standing dialog by
+    /// (T-2036). A provider's own id is its server's count (`9` on every Codex
+    /// seat), so two agents of one ticket can stand at one id: the board's
+    /// names the session too, and ends in what the dialog shows, for a server
+    /// that counts from the start again after a wake. It is made anew
+    /// at each read, so a restart hands out the same one.
+    pub(super) fn dialog_handle(&self, session: uuid::Uuid) -> Option<String> {
+        let dialog = self.control.dialogs.get(&session)?;
+        let content = serde_json::to_string(&dialog.content).unwrap_or_default();
+        let named = format!("{session}\u{0}{}", dialog.request);
+        let hash = |s: &str| mesimon_core::text::fnv1a(s.bytes());
+        Some(format!("dialog:{:016x}-{:08x}", hash(&named), hash(&content) as u32))
+    }
+
+    #[cfg(test)]
+    pub(super) fn stand_dialog(&mut self, session: uuid::Uuid, dialog: api::Dialog) {
+        self.control.dialogs.insert(session, dialog);
+    }
+
+    /// The agent of `ticket` whose standing dialog `handle` names, and the
+    /// provider's id of it. A dialog that left, was replaced or shows other
+    /// words answers to no handle handed out before.
+    pub(super) fn dialog_of_handle(
+        &self,
+        ticket: ulid::Ulid,
+        handle: &str,
+    ) -> Option<(SeatKey, String)> {
+        let here = |id: &uuid::Uuid| self.board.session(*id).filter(|s| s.ticket == ticket);
+        self.control.dialogs.iter().find_map(|(id, dialog)| {
+            let rec = here(id)?;
+            (self.dialog_handle(*id).as_deref() == Some(handle))
+                .then(|| (rec.seat_key(), dialog.request.clone()))
+        })
+    }
+
     /// The plan a stopped agent's dialog shows (T-582), as the hook stream
     /// carried it: its request and markdown.
     pub(super) fn control_plan(&self, session: uuid::Uuid) -> Option<(&str, &str)> {
@@ -4493,7 +4529,8 @@ impl Daemon {
                     reason.as_deref(),
                 );
                 let key = self.board.ticket(pending.ticket).map(|t| t.short_key.clone());
-                let seen = Some(self.receipt_seen(pending.ticket, None));
+                let seat = self.seat_key_of(id, pending.ticket);
+                let seen = Some(self.receipt_seen(seat, None));
                 // A plan sent back answers as the accept does (T-943): the
                 // crown called `accept_plan`.
                 let response = match revise {
@@ -4534,19 +4571,18 @@ impl Daemon {
         &mut self,
         crown: ulid::Ulid,
         session: uuid::Uuid,
-        target: ulid::Ulid,
-        key: &str,
-        request: &str,
+        dialog: &CrownDialog,
         answer: CrownAnswer,
     ) -> std::result::Result<uuid::Uuid, String> {
-        let Some(rec) = self.board.live_agent(target) else {
+        let CrownDialog { seat, who, key, request } = dialog;
+        let Some(rec) = self.board.seat(*seat) else {
             return Err(format!("{key} has no agent, so no question to answer"));
         };
         // T-539's line, as `crown_ask_hold` draws it: the one who started an
         // agent is the one who answers it.
         if rec.started_by.is_none() {
             return Err(format!(
-                "a person started {key}'s agent, and the one who started it answers it, in the \
+                "a person started {who}, and the one who started it answers it, in the \
                  pane or from Remote Control"
             ));
         }
@@ -4556,20 +4592,20 @@ impl Daemon {
             // T-582: a plan has its own road.
             SessionState::RequiresAction { reason: Reason::Plan } => {
                 return Err(format!(
-                    "{key}'s agent is stopped on a plan, not a question; accept_plan accepts a \
+                    "{who} is stopped on a plan, not a question; accept_plan accepts a \
                      plan, after get_ticket shows it (needs_you)"
                 ));
             }
             SessionState::RequiresAction { reason } => {
                 let word = agent_reason_word(reason);
                 return Err(format!(
-                    "{key}'s agent is stopped on a {word}, not a question; a {word} is never the \
+                    "{who} is stopped on a {word}, not a question; a {word} is never the \
                      crown's to answer: a person answers it, in the pane or from Remote Control"
                 ));
             }
             ref other => {
                 return Err(format!(
-                    "{key}'s agent is not stopped on a question (it is {}); answer_agent answers \
+                    "{who} is not stopped on a question (it is {}); answer_agent answers \
                      the question get_ticket shows in needs_you",
                     agent_state_word(other)
                 ));
@@ -4577,37 +4613,42 @@ impl Daemon {
         }
         // A person's answer always wins: a projection that moved on, or one
         // a hook edge already ended, refuses the crown's.
-        let Some(dialog) = self.control.dialogs.get(&id).filter(|d| d.request == request) else {
+        let Some(dialog) = self
+            .control
+            .dialogs
+            .get(&id)
+            .filter(|d| request.as_deref() == Some(d.request.as_str()))
+        else {
             return Err("dialog changed; read get_ticket again".into());
         };
         let api::DialogContent::Questions { questions } = &dialog.content else {
-            return Err(format!("{key}'s dialog is a plan; accept_plan accepts a plan"));
+            return Err(format!("{who}'s dialog is a plan; accept_plan accepts a plan"));
         };
         let answers = crown_answers(key, questions, answer)?;
         let answer = answer_words(questions, &answers);
         let response = api::DialogAnswer::Answers { answers };
         if dialog_plan(dialog, &response).is_none() {
             return Err(format!(
-                "{key}'s dialog is not a shape the board answers; a person answers it"
+                "{who}'s dialog is not a shape the board answers; a person answers it"
             ));
         }
         if self.session_kind(id) == SessionKind::Codex && !codex_takes(dialog, &response) {
             return Err(format!(
-                "{key}'s agent is a codex, whose dialog takes one choice of one question from \
+                "{who} is a codex, whose dialog takes one choice of one question from \
                  the board (index); words, or several answers, are a person's, in the pane"
             ));
         }
         let (max_steps, walk) = walk_budget(dialog);
         // Queued words wait behind the answer and do not hold it (T-568).
         if self.control.dialog_deliveries.contains_key(&id) || self.control_input_in_flight(id) {
-            return Err(format!("an answer for {key}'s question is already on its way"));
+            return Err(format!("an answer for {who}'s question is already on its way"));
         }
         self.control.dialog_deliveries.insert(
             id,
             DialogDelivery::new(
                 Deliverer::Crown { crown, session, answer, reply: None, prior: None },
-                target,
-                request.into(),
+                seat.ticket,
+                dialog.request.clone(),
                 DeliveryAnswer::Dialog(response),
                 (max_steps, walk),
             ),
@@ -4641,12 +4682,12 @@ impl Daemon {
         &mut self,
         crown: ulid::Ulid,
         session: uuid::Uuid,
-        target: ulid::Ulid,
-        key: &str,
-        request: &str,
+        dialog: &CrownDialog,
         text: String,
     ) -> std::result::Result<uuid::Uuid, String> {
-        let id = self.crown_plan_check(target, key, request)?;
+        let (id, request) = self.crown_plan_check(dialog)?;
+        let CrownDialog { seat, who, key, .. } = dialog;
+        let request = request.as_str();
         let Some(rec) = self.board.sessions.iter().find(|s| s.id == id) else {
             return Err(format!("{key} has no agent, so no plan to send back"));
         };
@@ -4654,7 +4695,7 @@ impl Daemon {
             SessionKind::Claude | SessionKind::Agy => {}
             SessionKind::Codex => {
                 return Err(format!(
-                    "{key}'s agent is a codex, whose plan the board does not send back with words; \
+                    "{who} is a codex, whose plan the board does not send back with words; \
                      a person does, in the pane"
                 ));
             }
@@ -4693,13 +4734,13 @@ impl Daemon {
             }
         }
         if self.control_input_in_flight(id) {
-            return Err(format!("words for {key}'s agent are on their way; its plan waits"));
+            return Err(format!("words for {who} are on their way; its plan waits"));
         }
         self.control.dialog_deliveries.insert(
             id,
             DialogDelivery::new(
                 Deliverer::Crown { crown, session, answer: text.clone(), reply: None, prior: None },
-                target,
+                seat.ticket,
                 request.into(),
                 DeliveryAnswer::Revise { text, pane },
                 ONE_WALK,
@@ -4770,7 +4811,7 @@ impl Daemon {
         let by = Principal::Agent { session };
         let allowed = self.board.is_crowned(crown)
             && !authorize(&by, &Action::Mutate, &Resource::Ticket { id: ticket }).denied();
-        self.board.live_agent(ticket).filter(|rec| {
+        self.board.seat(self.seat_key_of(id, ticket)).filter(|rec| {
             allowed
                 && rec.id == id
                 && rec.started_by.is_some()
@@ -18185,6 +18226,19 @@ mod crown_tests {
     }
 }
 
+/// The dialog of `ticket`'s own agent, by the board's handle or, where a
+/// test goes below the handle, by the provider's id.
+#[cfg(test)]
+fn crown_names(d: &Daemon, ticket: ulid::Ulid, key: &str, request: &str) -> CrownDialog {
+    let raw = d.dialog_of_handle(ticket, request).map(|(_, raw)| raw);
+    CrownDialog {
+        seat: ticket.into(),
+        key: key.into(),
+        who: format!("{key}'s agent"),
+        request: raw.or_else(|| Some(request.into())),
+    }
+}
+
 #[cfg(test)]
 mod keys_resume_tests {
     mod phase1_contract;
@@ -18609,9 +18663,7 @@ mod keys_resume_tests {
             .crown_dialog_answer(
                 crown,
                 uuid::Uuid::new_v4(),
-                ticket,
-                "T-1",
-                &request,
+                &crown_names(&d, ticket, "T-1", &request),
                 CrownAnswer::Index(1)
             )
             .unwrap_err()
@@ -20133,9 +20185,7 @@ mod t1518_tests {
                 .crown_plan_revise(
                     crown_ticket,
                     crown_session,
-                    worker_ticket,
-                    &worker_key,
-                    "codex-plan-1",
+                    &crown_names(&d, worker_ticket, &worker_key, "codex-plan-1"),
                     "Add rollback steps".into(),
                 )
                 .unwrap_err();
@@ -20195,9 +20245,7 @@ mod t1518_tests {
                 .crown_plan_revise(
                     crown_ticket,
                     crown_session,
-                    worker_ticket,
-                    &worker_key,
-                    &request,
+                    &crown_names(&d, worker_ticket, &worker_key, &request),
                     "/mcp".into(),
                 )
                 .unwrap_err();
@@ -20210,9 +20258,7 @@ mod t1518_tests {
                 .crown_plan_revise(
                     crown_ticket,
                     crown_session,
-                    worker_ticket,
-                    &worker_key,
-                    &request,
+                    &crown_names(&d, worker_ticket, &worker_key, &request),
                     "Split into two commits".into(),
                 )
                 .expect("agy revise accepted");
@@ -20274,9 +20320,7 @@ mod t1518_tests {
             d.crown_plan_revise(
                 crown_ticket,
                 crown_session,
-                worker_ticket,
-                &worker_key,
-                &request2,
+                &crown_names(&d, worker_ticket, &worker_key, &request2),
                 "Split into two commits".into(),
             )
             .expect("agy revise queued");
@@ -20347,7 +20391,8 @@ mod t1518_tests {
             assert_eq!(needs.reason, "plan");
             assert_eq!(needs.detail, None, "must not fall back to review in agy's pane");
             let rich_req = needs.request.expect("bound request for rich artifact");
-            assert!(rich_req.ends_with("/proposal.md"), "{rich_req}");
+            let (_, raw) = d.dialog_of_handle(worker_ticket, &rich_req).expect("its own dialog");
+            assert!(raw.ends_with("/proposal.md"), "{raw}");
             let shown_plan = needs.plan.expect("needs_you.plan present");
             assert!(
                 shown_plan.contains("├── server.rs") && !shown_plan.contains('\u{fe0f}'),
@@ -20419,9 +20464,7 @@ mod t1518_tests {
             d.crown_plan_revise(
                 crown_ticket,
                 crown_session,
-                worker_ticket,
-                &worker_key,
-                &rich_req,
+                &crown_names(&d, worker_ticket, &worker_key, &rich_req),
                 "Keep the tree diagram and split into two commits".into(),
             )
             .expect("crown revise accepted on rich artifact");

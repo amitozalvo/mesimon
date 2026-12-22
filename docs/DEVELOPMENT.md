@@ -243,7 +243,10 @@ back after a restart; a queued PANE ask is memory-only on purpose and dies with 
 Per-agent state (turns, asks, hands, receipts, reservations) is keyed by `core::seat::SeatKey`
 (T-2032): the ticket for its primary agent, the ticket and session for a named helper
 (`SessionRecord.role`). Session-scoped code passes the session's own seat (`rec.seat_key()`), never
-its ticket, which always means the primary. `sessions.json`, `queue.json`, `crown.json` and
+its ticket, which always means the primary. The crown's four tools on a helper are one command,
+`AgentHelper` (T-2036, `server/crownhelper.rs`), resolved by name and tier to a session at the
+call; a dialog reaches the crown as a board-issued handle (`dialog_handle`), so an answer finds
+its session before anything is authorized. `sessions.json`, `queue.json`, `crown.json` and
 `columns.toml` take a newer stamp only while they hold a helper, `ticket.toml` only while a
 helper's mark is up.
 `started.json` (T-441) keeps every conversation a spawned session held, out of the External

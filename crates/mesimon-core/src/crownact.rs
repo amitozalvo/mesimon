@@ -149,6 +149,11 @@ pub fn sentence(act: &CrownAct, s: &Subject) -> Option<String> {
         "restored" => format!("crown restored {name}"),
         "started" if !d.is_empty() => format!("crown started {own} agent on {d}"),
         "started" => format!("crown started {own} agent"),
+        // With a detail it is a helper's (T-2036), `reviewer ∙ astra`.
+        "started helper" => format!("crown started {own} {d}"),
+        "woken" if !d.is_empty() => format!("crown woke {own} {d}"),
+        "parked" if !d.is_empty() => format!("crown parked {own} {d}"),
+        "asked" | "sent" if !d.is_empty() => format!("crown asked {own} {d}"),
         "woken" => format!("crown woke {own} agent"),
         "parked" => format!("crown parked {own} agent"),
         "watched" => format!("crown watches {name}"),

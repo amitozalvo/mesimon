@@ -21,7 +21,7 @@
 use serde_json::{json, Value};
 
 use crate::board::AgentTools;
-use crate::command::{Command, Deliver};
+use crate::command::{Command, Deliver, HelperAct};
 
 /// The server name, and therefore the `mcp__mesimon__*` tool prefix the model
 /// sees. Changing it renames every tool.
@@ -318,6 +318,14 @@ pub const CROWN_WAKES: &str = concat!(
      started. A ticket with no agent that carries a pull request (one \
      this session opened and named under its Summary) wakes this session for the forge's news \
      and the merge the same way, with no watch asked. \
+     A ticket, this one included, can hold helpers beside its agent: start_agent with helper \
+     starts one of list_board's helpers in the ticket's folder on its own prompt, text after \
+     it, and wakes or tells one that is there. A wake names one after its ticket (T-5 reviewer \
+     ∙ astra finished its turn, with the note it wrote in it); a helper delivers and merges \
+     nothing. get_ticket's helpers carry each one's state, notes and needs_you, whose request \
+     answer_agent and accept_plan take. A ticket can hold one helper name on two tiers, and \
+     tier says which. A helper answers to the one who started it, watched ticket or not, and \
+     each awake one the crown started holds a seat of the budget. \
      A linked board's answer arrives as this session's next prompt beginning with that \
      board's name, and a reply to an ask from there is ask_board naming the board that \
      asked; opening or crowning a board is a person's. ",
@@ -355,7 +363,8 @@ pub const CROWN_ROLE: &str = "This session wears the board's crown: it coordinat
      wait, including a sleep tool or polling loop, keeps this session busy and delays its \
      wake and the merge train. create_ticket files a ticket whose description is \
      its agent's brief, and start_agent starts that agent, a session of its own, in the \
-     workspace the crown names; the board wakes this session with what becomes of it. A \
+     workspace the crown names; the board wakes this session with what becomes of it. With \
+     helper it starts one of the board's helpers beside a ticket's agent. A \
      keyed tool's receipt, and create_ticket's for the ticket it files, carries that \
      ticket's seen, which the next keyed call takes in place of a read.";
 
@@ -383,6 +392,8 @@ pub const CHANGE_SHAPES: &str = concat!(
     r#"{"tier":"<id>","scope":"board|machine","remove":true}"#,
     "\n",
     r#"{"default_tier":"<id, or a new tier's name>|null","scope":"board|machine"}"#,
+    "\n",
+    r#"{"helper":{"name":"...","text":"<its first prompt>"}}  {"helper":"<name>","set":{"name|text":"..."}}  {"helper":"<name>","remove":true}"#,
     "\n",
     r#"{"tag":{"name":"QA","group":2}}"#,
     "\n",
@@ -725,8 +736,9 @@ pub const WORKER_UNDER_CROWN: &str = "The board's crown, the agent coordinating 
      for this session, no other turn running, no hand up, no question or plan open, no merge \
      step under way). Where the merge train will land the branch, a delivery or a finish is \
      told at the merge, or once the train will not take it. A turn on the board's rebase ask \
-     is not told by itself; a merge after it is. raise_hand on this ticket wakes the crown \
-     and lights the card.";
+     is not told by itself; a merge after it is. A helper on this ticket (get_ticket's \
+     helpers) is a session of its own, with its own notes, in this ticket's folder. \
+     raise_hand on this ticket wakes the crown and lights the card.";
 
 /// `WORKER_UNDER_CROWN` for a helper (T-2033): the branch, its merge and the
 /// ticket's moves are its primary's, so only the hands and turns are said.
@@ -828,7 +840,7 @@ pub fn tools() -> Vec<Value> {
     vec![
         json!({
             "name": "get_ticket",
-            "description": "State, seen, who merges (merge), the summary, PRs. Worker self: description, open hands, context, turn_secs, expected_secs. Workers and crown peers: five notes, notes_omitted. Crown: tier, provider, queue, keyed asks_sent, context and cost under Crown reads context / cost. Crown self: all notes (description first for read_note), open hands, 3 resolved_asks, resolved_asks_omitted. Full adds allowed_tags and the columns move_ticket accepts and what each is for. Crown self full adds description, up to 16 resolved_asks, crown_docs, rules, playbooks and proposal formats. Rules also arrive on context or rule changes.",
+            "description": "State, seen, who merges (merge), the summary, PRs. Worker self: description, open hands, context, turn_secs, expected_secs. Workers and crown peers: five notes, notes_omitted. Crown: tier, provider, queue, keyed asks_sent, context and cost under Crown reads context / cost. Crown self: all notes (description first for read_note), open hands, 3 resolved_asks, resolved_asks_omitted. Full adds allowed_tags and the columns move_ticket accepts and what each is for. Crown self full: description, up to 16 resolved_asks, crown_docs, board_helpers, rules, playbooks, proposal formats. Rules also arrive on context or rule changes.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -847,7 +859,7 @@ pub fn tools() -> Vec<Value> {
                             ticket's key, title and column, the agent tiers a ticket may \
                             start on (crown only), each with when to use it in the user's words (tiers: \
                             description, is_default), and the other tickets whose agent holds \
-                            the shared checkout (checkout_held_by). Crown rows identify each seat's provider and launch tier. queued counts waiting entries and in_flight counts outstanding crown asks; absent counts are zero. get_ticket on the selected seat supplies its seen for ask_agent.",
+                            the shared checkout (checkout_held_by). Crown rows identify each seat's provider, launch tier and helpers; helpers names the board's. queued counts waiting entries and in_flight counts outstanding crown asks; absent counts are zero. get_ticket on the selected seat supplies its seen for ask_agent.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
             "annotations": { "readOnlyHint": true },
         }),
@@ -1220,22 +1232,29 @@ pub fn tools() -> Vec<Value> {
             // `expect_secs` (T-973) is a bare property, said in `CROWN_WAKES`,
             // paid for by the shared checkout's `checkout_held_by` clause,
             // which `CROWN_WAKES`' workspace sentence and the refusal carry.
+            // `helper` (T-2036) by the receipt's tier, which it says itself,
+            // and `workspace`, which the schema cannot require of one shape of
+            // the call alone, says so itself.
             "description": "Starts the board's agent on another mesimon ticket (crown only) in \
                             workspace: an unstarted ticket takes it, a worktree or parked agent \
                             keeps its own. Wakes and takes ownership of a parked agent on its current \
-                            tier if person-owned. An exited agent wakes only if crown-owned. The receipt names the tier it launched on. A turn's \
-                            end wakes this session, so nothing is polled.",
+                            tier if person-owned. An exited agent wakes only if crown-owned. With helper \
+                            (a list_board helpers name): that helper, on this ticket too, its \
+                            prompt then text. A turn's end wakes this session, so nothing is \
+                            polled.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "key": { "type": "string" },
                     "seen": { "type": "string" },
-                    "workspace": { "type": "string", "description": "worktree or shared_checkout." },
+                    "workspace": { "type": "string", "description": "Without helper: worktree or shared_checkout." },
                     "plan": { "type": "boolean" },
-                    "tier": { "type": "string", "description": "Optional. A list_board tiers id." },
+                    "tier": { "type": "string", "description": "A list_board tiers id." },
+                    "helper": { "type": "string" },
+                    "text": { "type": "string" },
                     "expect_secs": { "type": "integer" },
                 },
-                "required": ["key", "seen", "workspace"],
+                "required": ["key", "seen"],
                 "additionalProperties": false,
             },
         }),
@@ -1247,19 +1266,22 @@ pub fn tools() -> Vec<Value> {
         // ticket's follow-through to the crown with a watch (T-1104).
         json!({
             "name": "sleep_agent",
+            // `helper` (T-2036) was paid for by what a person's `c` does and
+            // the two keyed descriptions every sibling carries.
             "description": "Parks another mesimon ticket's agent (crown only), as x on its \
-                            card does: the conversation is kept, and a person's c or the crown's \
+                            card does, or with helper that helper alone: the conversation is kept, and \
                             start_agent wakes it. Only an agent the \
                             crown started or one on a ticket it watches, once idle, \
                             stopped on a plan or a usage limit, or ended on an error. A parked agent holds no seat in the crown's \
-                            budget until it is woken, so parking a finished worker frees its \
-                            seat; move_ticket then closes its ticket in the done column, and \
+                            budget until it is woken; move_ticket then closes its ticket in the done column, and \
                             archive_ticket, where the board lets it, reclaims its worktree.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "description": "The ticket's key, from list_board." },
-                    "seen": { "type": "string", "description": "get_ticket's seen stamp." },
+                    "key": { "type": "string" },
+                    "seen": { "type": "string" },
+                    "helper": { "type": "string", "description": "A get_ticket helpers name." },
+                    "tier": { "type": "string", "description": "With two of that name: which." },
                 },
                 "required": ["key", "seen"],
                 "additionalProperties": false,
@@ -1276,13 +1298,14 @@ pub fn tools() -> Vec<Value> {
         // went too, its "(default)" saying the same.
         json!({
             "name": "ask_agent",
+            // `helper` and `tier` (T-2036) are said once, on `helper`.
             "description": "Queues words on another ticket's card for its agent (crown \
-                            only). A person sends held words (^y) or drops them (^u). \
+                            only). A person sends (^y) or drops (^u) held words. \
                             An agent the crown started or watches gets them \
                             as deliver says. Refused with no agent, \
                             at once at a dialog, or while its last ask is still outstanding, \
                             except now or immediately in a running turn. A turn ending after \
-                            them wakes this session. seat_before gives prior state, tier, provider and ask counts.",
+                            them wakes this session.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1290,8 +1313,10 @@ pub fn tools() -> Vec<Value> {
                     // T-969: a `/` text is the box's (`road::is_command`),
                     // measured with `/compact` on Claude Code 2.1.310 and
                     // Codex 0.164.0.
-                    "text": { "type": "string", "description": "Words a person types; one led by / is typed and entered as a command." },
+                    "text": { "type": "string", "description": "Words; one led by / is typed and entered as a command." },
                     "seen": { "type": "string" },
+                    "helper": { "type": "string", "description": "A get_ticket helpers name." },
+                    "tier": { "type": "string" },
                     "plan": { "type": "boolean" },
                     "deliver": { "type": "string", "description": "idle (default), now, immediately." },
                     "expect_secs": { "type": "integer" },
@@ -1473,7 +1498,7 @@ pub fn tools() -> Vec<Value> {
         // `get_ticket full` and in `help` (`CHANGE_SHAPES`), not here.
         json!({
             "name": "propose_change",
-            "description": "Propose rules, tiers, columns, settings or a tag (crown only, if the board lets it: Crown proposes setup). \
+            "description": "Propose rules, tiers, columns, settings, helpers or a tag (crown only, if the board lets it: Crown proposes setup). \
                             Opens a hand, writes nothing. The person approves or rejects it whole, with an optional note. \
                             Only approval changes the board. Changed targets block approval. The reply says approved or rejected. \
                             After a question the proposal waits for renewal by id (even unchanged) or lower_hand(id, revision, reason, operation).",
@@ -1488,7 +1513,7 @@ pub fn tools() -> Vec<Value> {
                         "description": "Shapes in help.",
                     },
                     "seen": { "type": "string", "description": "list_board's setup." },
-                    "id": { "type": "string", "description": "Proposal to replace." },
+                    "id": { "type": "string", "description": "One to replace." },
                 },
                 "required": ["reason", "changes", "seen"],
                 "additionalProperties": false,
@@ -1500,19 +1525,23 @@ pub fn tools() -> Vec<Value> {
         // with it (T-930).
         json!({
             "name": "sample_agent",
-            "description": "Reads another mesimon ticket's agent as the board sees it at this \
-                            moment (crown only, if the board lets it: Crown samples agents, on \
-                            unless a person turned it off): turn_secs, the tool in flight and \
+            // `helper` (T-2036) was paid for by the switch's default and what
+            // the refusals say themselves.
+            "description": "Reads another mesimon ticket's agent, or with helper that helper's \
+                            screen alone, as the board sees it at this \
+                            moment (crown only, if the board lets it: Crown samples agents): \
+                            turn_secs, the tool in flight and \
                             for how long, the last five tools, the last text it wrote, its \
                             background tasks and the last 40 rows of its pane, each bounded. \
-                            Only an agent the crown started; a person's agent and this \
-                            session's own are refused. A reading by the board, not the \
+                            Only an agent the crown started. A reading by the board, not the \
                             agent's own count, and not proof that it is stuck or progressing; \
                             the agent is sent nothing.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "key": { "type": "string", "description": "The ticket's key, from list_board." },
+                    "key": { "type": "string" },
+                    "helper": { "type": "string", "description": "A get_ticket helpers name." },
+                    "tier": { "type": "string", "description": "With two of that name: which." },
                 },
                 "required": ["key"],
                 "additionalProperties": false,
@@ -1643,6 +1672,15 @@ pub enum ToolCall {
     SleepAgent {
         key: String,
         seen: String,
+    },
+    /// One of the four above and below with `helper` (T-2036).
+    Helper {
+        key: String,
+        helper: String,
+        tier: Option<String>,
+        /// Absent for a sample, which takes none.
+        seen: Option<String>,
+        act: HelperAct,
     },
     /// The crown's merge (T-613).
     MergeTicket {
@@ -1896,6 +1934,45 @@ fn question_answer(item: &Value, n: usize) -> Result<crate::mesophon::QuestionAn
     }
 }
 
+/// `start_agent`, `ask_agent`, `sleep_agent` or `sample_agent` with `helper`
+/// (T-2036). What a helper has no use for is refused by name, never dropped.
+fn helper_call(tool: &str, args: &Value) -> Result<ToolCall, String> {
+    let act = match tool {
+        "start_agent" => {
+            if flag(args, "plan")? {
+                return Err("a helper is not started in plan mode: plan goes without helper".into());
+            }
+            if opt_word(args, "workspace")?.is_some() {
+                return Err("a helper works in its ticket's own folder: workspace goes without \
+                            helper"
+                    .into());
+            }
+            HelperAct::Start {
+                text: opt_text(args, "text", "")?.unwrap_or_default(),
+                expect_secs: expect_secs(args)?,
+            }
+        }
+        "ask_agent" => HelperAct::Ask {
+            text: text(args, tool)?,
+            plan: flag(args, "plan")?,
+            deliver: deliver(args)?,
+            expect_secs: expect_secs(args)?,
+        },
+        "sleep_agent" => HelperAct::Sleep,
+        _ => HelperAct::Sample,
+    };
+    Ok(ToolCall::Helper {
+        key: word(args, "key")?,
+        helper: word(args, "helper")?,
+        tier: opt_word(args, "tier")?,
+        seen: match act {
+            HelperAct::Sample => None,
+            _ => Some(word(args, "seen")?),
+        },
+        act,
+    })
+}
+
 /// Parse a `tools/call` into a `ToolCall`, or produce the message the agent
 /// sees. Unknown tool names are a plain error: the model sometimes holds a
 /// `tool_reference` for a tool that no longer exists.
@@ -1951,6 +2028,19 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
             },
             seen: word(args, "seen")?,
         }),
+        "start_agent" | "ask_agent" | "sleep_agent" | "sample_agent"
+            if opt_word(args, "helper")?.is_some() =>
+        {
+            helper_call(name, args)
+        }
+        "ask_agent" | "sleep_agent" | "sample_agent" if opt_word(args, "tier")?.is_some() => {
+            Err("tier says which helper: it goes with helper".into())
+        }
+        "start_agent" if opt_text(args, "text", "")?.is_some() => {
+            Err("text goes with helper: an agent's first prompt is its ticket's title and \
+                 description, and ask_agent sends it words"
+                .into())
+        }
         "start_agent" => Ok(ToolCall::StartAgent {
             key: word(args, "key")?,
             seen: word(args, "seen")?,
@@ -2291,6 +2381,9 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // stay below — no agent names a session id, and a person's agent is
         // parked by nobody but the person.
         | Command::AgentSleepTicket { .. }
+        // The four of them for a ticket's helper (T-2036), each judged as
+        // its own is: the crown alone, and only a helper it started.
+        | Command::AgentHelper { .. }
         // The crown's merge (T-613): the ff-only road a person's `m` and the
         // train take, for the branches the train will not land, judged by
         // the daemon against the branch's state. No agent names a ticket id.
@@ -2671,6 +2764,7 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentListBoard
         | Command::AgentReadNote { .. }
         | Command::AgentSampleTicket { .. }
+        | Command::AgentHelper { act: HelperAct::Sample, .. }
         | Command::AgentReadAttachment { .. } => AgentTools::Read,
         Command::AgentWriteNote { .. }
         | Command::AgentWriteNoteGuarded { .. }
@@ -2690,6 +2784,7 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentArchiveTicket { .. }
         | Command::AgentStartTicket { .. }
         | Command::AgentSleepTicket { .. }
+        | Command::AgentHelper { .. }
         | Command::AgentMergeTicket { .. }
         | Command::AgentWatchTicket { .. }
         | Command::AgentHoldTicket { .. }
@@ -3802,9 +3897,7 @@ mod tests {
             .starts_with("Crown only"));
         let start = tool("start_agent");
         let start = start["description"].as_str().unwrap();
-        for words in ["on its current tier if person-owned", "names the tier it launched on"] {
-            assert!(start.contains(words), "start_agent says {words:?}");
-        }
+        assert!(start.contains("on its current tier if person-owned"), "{start}");
         let list = tool("list_board");
         let list = list["description"].as_str().unwrap();
         // T-1092: the crown's read alone; a worker's list_board has none.
@@ -4684,7 +4777,6 @@ mod tests {
         for words in [
             "crown only",
             "Crown samples agents",
-            "on unless a person turned it off",
             "turn_secs, the tool in flight",
             "the last 40 rows of its pane",
             "Only an agent the crown started",
@@ -4801,6 +4893,108 @@ mod tests {
         }
     }
 
+    /// T-2036: with `helper`, four of the crown's tools are about a helper of
+    /// the ticket, a command of their own on the wire; what a helper has no
+    /// use for is refused, and nothing a call names is dropped in silence.
+    #[test]
+    fn four_crown_tools_take_a_helper_and_refuse_what_is_not_its() {
+        let call = |tool: &str, args: Value| parse_tool_call(tool, &args);
+        let helper = |tier: Option<&str>, seen: Option<&str>, act: HelperAct| ToolCall::Helper {
+            key: "T-4".into(),
+            helper: "reviewer".into(),
+            tier: tier.map(str::to_string),
+            seen: seen.map(str::to_string),
+            act,
+        };
+        assert_eq!(
+            call(
+                "start_agent",
+                json!({"key": "T-4", "seen": "s", "helper": " reviewer ", "tier": "astra",
+                       "text": "the auth part", "expect_secs": 60})
+            ),
+            Ok(helper(
+                Some("astra"),
+                Some("s"),
+                HelperAct::Start { text: "the auth part".into(), expect_secs: Some(60) }
+            ))
+        );
+        assert_eq!(
+            call("start_agent", json!({"key": "T-4", "seen": "s", "helper": "reviewer"})),
+            Ok(helper(
+                None,
+                Some("s"),
+                HelperAct::Start { text: String::new(), expect_secs: None }
+            ))
+        );
+        assert_eq!(
+            call(
+                "ask_agent",
+                json!({"key": "T-4", "seen": "s", "helper": "reviewer", "text": "go", "deliver": "now"})
+            ),
+            Ok(helper(
+                None,
+                Some("s"),
+                HelperAct::Ask {
+                    text: "go".into(),
+                    plan: false,
+                    deliver: Deliver::Now,
+                    expect_secs: None
+                }
+            ))
+        );
+        assert_eq!(
+            call("sleep_agent", json!({"key": "T-4", "seen": "s", "helper": "reviewer"})),
+            Ok(helper(None, Some("s"), HelperAct::Sleep))
+        );
+        assert_eq!(
+            call("sample_agent", json!({"key": "T-4", "helper": "reviewer", "tier": "astra"})),
+            Ok(helper(Some("astra"), None, HelperAct::Sample))
+        );
+        for (tool, args, words) in [
+            ("start_agent", json!({"helper": "r", "plan": true}), "plan goes without helper"),
+            (
+                "start_agent",
+                json!({"helper": "r", "workspace": "worktree"}),
+                "workspace goes without helper",
+            ),
+            ("start_agent", json!({"workspace": "worktree", "text": "x"}), "text goes with helper"),
+            ("start_agent", json!({}), "workspace is required"),
+            ("ask_agent", json!({"text": "x", "tier": "astra"}), "it goes with helper"),
+            ("sleep_agent", json!({"tier": "astra"}), "it goes with helper"),
+            ("sample_agent", json!({"tier": "astra"}), "it goes with helper"),
+            ("sleep_agent", json!({"helper": 3}), "helper must be a string"),
+        ] {
+            let mut args = args;
+            args["key"] = json!("T-4");
+            args["seen"] = json!("s");
+            let said = call(tool, args.clone()).unwrap_err();
+            assert!(said.contains(words), "{tool} {args}: {said}");
+        }
+        assert!(call("sleep_agent", json!({"key": "T-4", "helper": "r"})).is_err(), "seen");
+
+        let sample = Command::AgentHelper {
+            key: "T-4".into(),
+            helper: "r".into(),
+            tier: None,
+            seen: None,
+            act: HelperAct::Sample,
+        };
+        let mut sleep = sample.clone();
+        if let Command::AgentHelper { act, .. } = &mut sleep {
+            *act = HelperAct::Sleep;
+        }
+        assert_eq!(tier_needed_by(&sample), Some(AgentTools::Read));
+        assert_eq!(tier_needed_by(&sleep), Some(AgentTools::Full));
+        assert!(!helper_admits(&sample), "a helper samples and starts no other");
+        for tool in tools() {
+            let name = tool["name"].as_str().unwrap();
+            let takes = ["start_agent", "ask_agent", "sleep_agent", "sample_agent"].contains(&name);
+            let props = &tool["inputSchema"]["properties"];
+            assert_eq!(props.get("helper").is_some(), takes, "{name}");
+        }
+        assert!(CHANGE_SHAPES.contains(r#"{"helper":"<name>","remove":true}"#));
+    }
+
     /// T-583: the crown names a workspace where it files and where it
     /// starts, the two tools say so inside the cap and the lint, and the
     /// receipt says why. A worker's `create_ticket` needs none.
@@ -4809,7 +5003,8 @@ mod tests {
         let registry = tools();
         let tool = |name: &str| registry.iter().find(|t| t["name"] == name).unwrap().clone();
         let start = tool("start_agent");
-        assert_eq!(start["inputSchema"]["required"], json!(["key", "seen", "workspace"]));
+        // T-2036: a helper takes no workspace, so the parser asks for it.
+        assert_eq!(start["inputSchema"]["required"], json!(["key", "seen"]));
         assert_eq!(start["inputSchema"]["properties"]["workspace"]["type"], "string");
         let description = start["description"].as_str().unwrap();
         for words in [
@@ -5201,6 +5396,13 @@ mod tests {
             },
             Command::AgentAskBoard { board: "relay".into(), text: "x".into() },
             Command::AgentSampleTicket { key: "T-1".into() },
+            Command::AgentHelper {
+                key: "T-1".into(),
+                helper: "reviewer".into(),
+                tier: None,
+                seen: None,
+                act: HelperAct::Sleep,
+            },
             Command::AgentLowerHand {
                 id: "h".into(),
                 revision: None,
@@ -5212,9 +5414,9 @@ mod tests {
             assert!(agent_allows(c), "{c:?} should be in the tier");
         }
         // `get_ticket` with a key, guarded `write_note`, and `accept_plan` with a change (T-943),
-        // are commands of their own; `help` (T-1105) is none, answered by
+        // and the four that take a helper (T-2036), are commands of their own; `help` (T-1105) is none, answered by
         // the shim from text compiled in.
-        assert_eq!(allowed.len(), tools().len() + 3 - 1);
+        assert_eq!(allowed.len(), tools().len() + 4 - 1);
         // The peer carrier and the links are nobody's tool (T-733).
         assert!(!agent_allows(&Command::PeerAsk {
             crown_key: "T-1".into(),

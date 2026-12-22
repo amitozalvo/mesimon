@@ -34,6 +34,7 @@ use crate::board::{
 };
 use crate::command::CrownScope;
 use crate::crowndoc::written_rev;
+use crate::helper::HelperDef;
 use crate::mcp::CROWN_DOC_MAX_BYTES;
 use crate::text::{fnv1a, nonblank, scrub_text};
 use crate::tier::{self, Book, Effort, MachineTiers, Tier, TierScope};
@@ -122,6 +123,39 @@ impl TierField {
     }
 }
 
+/// The fields of a configured helper a proposal may change (T-2036).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperField {
+    Name,
+    Text,
+}
+
+impl HelperField {
+    pub const ALL: [HelperField; 2] = [HelperField::Name, HelperField::Text];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Text => "text",
+        }
+    }
+
+    fn of(self, h: &HelperDef) -> &str {
+        match self {
+            Self::Name => &h.name,
+            Self::Text => &h.text,
+        }
+    }
+
+    fn set(self, h: &mut HelperDef, value: &str) {
+        match self {
+            Self::Name => h.name = value.to_string(),
+            Self::Text => h.text = value.to_string(),
+        }
+    }
+}
+
 /// One atomic delta. `name` on the tier variants is the tier's name when the
 /// crown proposed, for the words alone: the id is the handle.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +192,26 @@ pub enum Op {
         scope: TierScope,
         #[serde(default)]
         id: Option<String>,
+        #[serde(default)]
+        name: String,
+    },
+    /// `helper.id` is minted when the crown proposes, as a tier's is. `at`
+    /// is its place in the list, set by an Undo that puts one back.
+    NewHelper {
+        helper: HelperDef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<usize>,
+    },
+    HelperField {
+        id: String,
+        #[serde(default)]
+        name: String,
+        field: HelperField,
+        #[serde(default)]
+        value: String,
+    },
+    RemoveHelper {
+        id: String,
         #[serde(default)]
         name: String,
     },
@@ -235,6 +289,9 @@ pub enum Base {
     Tier {
         tier: Tier,
     },
+    Helper {
+        helper: HelperDef,
+    },
 }
 
 impl Base {
@@ -274,6 +331,7 @@ impl Change {
         let mut op = self.op.clone();
         match &mut op {
             Op::NewTier { tier, .. } => tier.id.clear(),
+            Op::NewHelper { helper, .. } => helper.id.clear(),
             Op::DefaultTier { id, .. } if id.as_deref().is_some_and(|i| minted.contains(&i)) => {
                 *id = Some(String::new());
             }
@@ -697,6 +755,15 @@ fn put_tier(t: Tier, scope: TierScope, b: &mut Board, m: &mut MachineTiers) {
     }
 }
 
+/// A helper the board would keep as `h`, or why not: never the text a person
+/// did not see, so one `checked` would alter is refused.
+fn check_helper(h: &HelperDef, b: &Board) -> Result<(), String> {
+    match HelperDef::checked(h.clone(), &b.helpers)? {
+        kept if kept == *h => Ok(()),
+        _ => Err("the helper's words are not as the board keeps them".into()),
+    }
+}
+
 /// The column after `name` in the board's order.
 fn next_column(b: &Board, name: &str) -> Option<String> {
     let sorted = b.sorted_columns();
@@ -803,6 +870,35 @@ pub fn status(p: &Proposal, i: usize, w: &World<'_>) -> Status {
                 Status::Held("the default changed".into())
             }
         }
+        Op::NewHelper { helper, .. } => match b.helpers.iter().find(|h| h.id == helper.id) {
+            Some(h) if h == helper => Status::AlreadySo,
+            Some(h) => Status::Held(format!("{} was edited", h.name)),
+            None => match check_helper(helper, b) {
+                Ok(()) => Status::Open,
+                Err(e) => Status::Held(e),
+            },
+        },
+        Op::HelperField { id, name, field, value } => {
+            let Some(h) = b.helper_def(id) else {
+                return Status::Held(format!("helper {name} is gone"));
+            };
+            let now = field.of(h);
+            if now == value {
+                Status::AlreadySo
+            } else if c.base.text() == Some(now) {
+                Status::Open
+            } else {
+                Status::Held(match field {
+                    HelperField::Name => format!("now {now}"),
+                    HelperField::Text => format!("{}'s prompt was edited", h.name),
+                })
+            }
+        }
+        Op::RemoveHelper { id, .. } => match b.helpers.iter().find(|h| h.id == *id) {
+            None => Status::AlreadySo,
+            Some(h) if matches!(&c.base, Base::Helper { helper } if helper == h) => Status::Open,
+            Some(h) => Status::Held(format!("{} was edited", h.name)),
+        },
         Op::NewTag { name, group } => {
             if !(1..=10).contains(group) || crate::board::sanitize_tag(name).as_ref() != Some(name)
             {
@@ -1169,6 +1265,26 @@ fn lay(
                 }
             }
         }
+        Op::NewHelper { helper, at } => {
+            check_helper(helper, &out.board)?;
+            let at = at.map_or(out.board.helpers.len(), |k| k.min(out.board.helpers.len()));
+            out.board.helpers.insert(at, helper.clone());
+        }
+        Op::HelperField { id, name, field, value } => {
+            let mut h = out
+                .board
+                .helper_def(id)
+                .cloned()
+                .ok_or_else(|| format!("helper {name} is gone"))?;
+            field.set(&mut h, value);
+            check_helper(&h, &out.board)?;
+            if let Some(slot) = out.board.helpers.iter_mut().find(|x| x.id == *id) {
+                *slot = h;
+            }
+        }
+        // A session already on a ticket keeps its name and its words: only
+        // what the next start reads is gone.
+        Op::RemoveHelper { id, .. } => out.board.helpers.retain(|h| h.id != *id),
         Op::NewTag { name, group } => out.board.register_tag(*group, name)?,
         Op::UndoTag { name, group, .. } => {
             out.board.forget_tag(*group, name);
@@ -1365,6 +1481,10 @@ fn same_slot(a: &Op, b: &Op) -> bool {
         (Op::RemoveTier { scope: s, id: i, .. }, Op::RemoveTier { scope: t, id: j, .. }) => {
             s == t && i == j
         }
+        (Op::HelperField { id: i, field: f, .. }, Op::HelperField { id: j, field: g, .. }) => {
+            i == j && f == g
+        }
+        (Op::RemoveHelper { id: i, .. }, Op::RemoveHelper { id: j, .. }) => i == j,
         (Op::RenameColumn { col: x, .. }, Op::RenameColumn { col: y, .. })
         | (Op::PlaceColumn { col: x, .. }, Op::PlaceColumn { col: y, .. })
         | (Op::RemoveColumn { col: x }, Op::RemoveColumn { col: y }) => x == y,
@@ -1423,8 +1543,15 @@ impl Builder<'_, '_> {
                 let next = next_column(b, &name);
                 Base::Value { value: next.map_or(Value::Null, Value::String) }
             }
+            Op::HelperField { id, field, .. } => b.helper_def(id).map_or(Base::None, |h| {
+                Base::Value { value: Value::String(field.of(h).to_string()) }
+            }),
+            Op::RemoveHelper { id, .. } => {
+                b.helper_def(id).map_or(Base::None, |h| Base::Helper { helper: h.clone() })
+            }
             Op::NewTag { .. }
             | Op::UndoTag { .. }
+            | Op::NewHelper { .. }
             | Op::NewTier { .. }
             | Op::NewColumn { .. }
             | Op::RenameColumn { .. }
@@ -1495,6 +1622,10 @@ impl Builder<'_, '_> {
             fields(m, &["tier", "scope", "set", "remove", "why"])?;
             return self.tier(m, &why);
         }
+        if m.contains_key("helper") {
+            fields(m, &["helper", "set", "remove", "why"])?;
+            return self.helper(m, &why);
+        }
         if let Some(tag) = m.get("tag") {
             fields(m, &["tag", "why"])?;
             let tag = tag.as_object().ok_or("tag needs a name and group")?;
@@ -1514,7 +1645,7 @@ impl Builder<'_, '_> {
             fields(m, &["column", "add", "set", "rename", "before", "remove", "why"])?;
             return self.column(m, &why);
         }
-        Err("names no crown_doc, tier, default_tier, column or tag".into())
+        Err("names no crown_doc, tier, default_tier, helper, column or tag".into())
     }
 
     fn doc(&mut self, m: &Map<String, Value>, why: &str) -> Result<(), String> {
@@ -1634,6 +1765,68 @@ impl Builder<'_, '_> {
                 Ok(())
             }
             _ => Err("tier is an id, or a new tier's fields".into()),
+        }
+    }
+
+    /// A helper by its name (T-2036): added, its name or prompt changed, or
+    /// removed. The words are kept as `HelperDef::checked` keeps a person's,
+    /// so the sheet shows exactly what Approve writes.
+    fn helper(&mut self, m: &Map<String, Value>, why: &str) -> Result<(), String> {
+        let remove = flag(m, "remove")?;
+        let taken = |b: &Board| b.helpers.clone();
+        match m.get("helper") {
+            Some(Value::Object(h)) => {
+                fields(h, &["name", "text"])?;
+                if remove || m.contains_key("set") {
+                    return Err("a new helper takes no set or remove".into());
+                }
+                let raw = HelperDef {
+                    id: (self.mint)(),
+                    name: text_of(h, "name")?.unwrap_or("").to_string(),
+                    text: text_of(h, "text")?.unwrap_or("").to_string(),
+                };
+                let helper = HelperDef::checked(raw, &taken(self.w.board))?;
+                self.push(Op::NewHelper { helper, at: None }, why)
+            }
+            Some(Value::String(word)) => {
+                let seen = self
+                    .w
+                    .board
+                    .helper_named(word)
+                    .cloned()
+                    .ok_or_else(|| format!("no helper {word} on this board"))?;
+                let (id, name) = (seen.id.clone(), seen.name.clone());
+                if remove {
+                    if m.contains_key("set") {
+                        return Err("remove takes no set".into());
+                    }
+                    return self.push(Op::RemoveHelper { id, name }, why);
+                }
+                let set =
+                    m.get("set").and_then(Value::as_object).ok_or("set is the fields to change")?;
+                fields(set, &["name", "text"])?;
+                if set.is_empty() {
+                    return Err("set is the fields to change".into());
+                }
+                let mut next = seen;
+                for field in HelperField::ALL {
+                    match set.get(field.key()) {
+                        None => {}
+                        Some(Value::String(s)) => field.set(&mut next, s),
+                        Some(_) => return Err(format!("{} is text", field.key())),
+                    }
+                }
+                let next = HelperDef::checked(next, &taken(self.w.board))?;
+                for field in HelperField::ALL.into_iter().filter(|f| set.contains_key(f.key())) {
+                    let value = field.of(&next).to_string();
+                    self.push(
+                        Op::HelperField { id: id.clone(), name: name.clone(), field, value },
+                        why,
+                    )?;
+                }
+                Ok(())
+            }
+            _ => Err("helper is a name, or a new helper's name and text".into()),
         }
     }
 
@@ -1912,6 +2105,8 @@ pub fn impact(p: &Proposal, i: usize, w: &World<'_>, shared: bool) -> Vec<Impact
             }
         }
         Op::NewTag { .. } | Op::UndoTag { .. } => {}
+        Op::NewHelper { .. } | Op::HelperField { .. } => {}
+        Op::RemoveHelper { .. } => out.push(Impact::Removes),
         Op::RemoveColumn { .. } => out.push(Impact::Removes),
         Op::Setting { key, value, .. } => {
             let base = c.base.value().unwrap_or(&Value::Null);
@@ -1957,6 +2152,10 @@ pub enum Target {
     DefaultTier(TierScope),
     Column(ColRef),
     Tag(u8, String),
+    Helper(String),
+    /// A helper's prompt is a line of its own, never one gathered under its
+    /// helper: its text follows it.
+    HelperText(String),
 }
 
 pub fn target(p: &Proposal, i: usize) -> Option<Target> {
@@ -1970,6 +2169,9 @@ pub fn target(p: &Proposal, i: usize) -> Option<Target> {
         Op::NewTag { group, name } | Op::UndoTag { group, name, .. } => {
             Target::Tag(*group, name.clone())
         }
+        Op::NewHelper { helper, .. } => Target::HelperText(helper.id.clone()),
+        Op::HelperField { id, field: HelperField::Text, .. } => Target::HelperText(id.clone()),
+        Op::HelperField { id, .. } | Op::RemoveHelper { id, .. } => Target::Helper(id.clone()),
         Op::NewColumn { .. } => Target::Column(ColRef::Made(i)),
         op => Target::Column(col_of(op)?.clone()),
     })
@@ -2066,6 +2268,25 @@ pub fn row(p: &Proposal, i: usize, w: &World<'_>) -> Row {
             after: tier_name(id),
             ..Row::default()
         },
+        Op::NewHelper { helper, .. } => Row {
+            label: helper.name.clone(),
+            after: format!("{} B", helper.text.len()),
+            ..Row::default()
+        },
+        Op::HelperField { id, field, value, .. } => {
+            let now = b.helper_def(id).map(|h| field.of(h).to_string()).unwrap_or_default();
+            let text = *field == HelperField::Text;
+            let word = |s: String| if text { format!("{} B", s.len()) } else { s };
+            Row {
+                label: if text { "Prompt".into() } else { "Name".into() },
+                before: word(now),
+                after: word(value.clone()),
+                ..Row::default()
+            }
+        }
+        Op::RemoveHelper { name, .. } => {
+            Row { label: name.clone(), after: "gone".into(), ..Row::default() }
+        }
         Op::NewTag { name, group } | Op::UndoTag { name, group, .. } => Row {
             label: format!("Group {group}"),
             before: b.tag_def(*group, name).map_or_else(|| "absent".into(), |t| t.name.clone()),
@@ -2268,7 +2489,9 @@ pub fn diff_rows(before: &str, after: &str, width: usize, context: usize) -> Vec
     out
 }
 
-/// The diff of a `CROWN.md` change against the file as it is now.
+/// The diff of a `CROWN.md` change against the file as it is now, or of a
+/// helper's prompt against the one it has: a prompt whole, every line that
+/// stays too, so what the person approves is the text a start sends.
 pub fn doc_diff(
     p: &Proposal,
     i: usize,
@@ -2278,8 +2501,37 @@ pub fn doc_diff(
 ) -> Vec<DiffRow> {
     match p.changes.get(i).map(|c| &c.op) {
         Some(Op::CrownDoc { scope, text }) => diff_rows(w.doc(*scope).text, text, width, context),
+        Some(op) => match prompt_change(op, w.board) {
+            Some((before, after)) => {
+                let whole = before.lines().count() + after.lines().count();
+                diff_rows(before, after, width, whole)
+            }
+            None => Vec::new(),
+        },
         _ => Vec::new(),
     }
+}
+
+/// A helper's prompt as it is now and as `op` would make it; `None` for a
+/// change that writes no prompt.
+fn prompt_change<'a>(op: &'a Op, b: &'a Board) -> Option<(&'a str, &'a str)> {
+    match op {
+        Op::NewHelper { helper, .. } => Some(("", &helper.text)),
+        Op::HelperField { id, field: HelperField::Text, value, .. } => {
+            Some((b.helper_def(id).map_or("", |h| h.text.as_str()), value))
+        }
+        _ => None,
+    }
+}
+
+/// What change `i`'s diff is read against, as a stamp: the file's rev, or
+/// the helper's prompt. `None` for a change with no diff.
+pub fn diff_rev(p: &Proposal, i: usize, w: &World<'_>) -> Option<String> {
+    let op = &p.changes.get(i)?.op;
+    if let Op::CrownDoc { scope, .. } = op {
+        return Some(w.doc(*scope).rev.map_or_else(|| "absent".into(), rev_stamp));
+    }
+    prompt_change(op, w.board).map(|(before, _)| rev_stamp(fnv1a(before.bytes())))
 }
 
 // --------------------------------------------------------- what is said
@@ -2316,6 +2568,12 @@ pub fn line(p: &Proposal, i: usize) -> String {
         Op::DefaultTier { scope, name, .. } => {
             format!("default tier ({}) {name}", scope_word(*scope))
         }
+        Op::NewHelper { helper, .. } => format!("helper {}", helper.name),
+        Op::HelperField { name, field, value, .. } => match field {
+            HelperField::Name => format!("helper {name} name {value}"),
+            HelperField::Text => format!("helper {name} text"),
+        },
+        Op::RemoveHelper { name, .. } => format!("helper {name} removed"),
         Op::NewTag { name, group } => format!("tag {name} in group {group}"),
         Op::UndoTag { name, group, .. } => format!("tag {name} in group {group} removed"),
         Op::NewColumn { name, after } => match after {

@@ -10,6 +10,7 @@ use mesimon_core::tier::Tier;
 
 mod authority;
 mod bound;
+mod crown;
 mod starts;
 
 const REVIEW: uuid::Uuid = uuid::Uuid::from_u128(0x2032);
@@ -257,7 +258,7 @@ fn a_helper_takes_its_own_place_in_the_crowns_budget() {
         plan: false,
     });
     let refused = b.d.crown_budget_refusal(b.worker).unwrap();
-    assert!(refused.contains("(T-2 helper Review (fable))"), "{refused}");
+    assert!(refused.contains("(T-2 Review ∙ fable)"), "{refused}");
     assert_eq!(b.d.crown_budget_refusal(helper), None, "the reservation's own start");
     assert!(b.d.crown_budget_refusal(SeatKey::helper(b.worker, AUDIT)).is_some());
 

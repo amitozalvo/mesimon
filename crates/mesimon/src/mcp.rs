@@ -214,6 +214,9 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
             }
         }
         ToolCall::SleepAgent { key, seen } => Command::AgentSleepTicket { key, seen: Some(seen) },
+        ToolCall::Helper { key, helper, tier, seen, act } => {
+            Command::AgentHelper { key, helper, tier, seen, act }
+        }
         ToolCall::MergeTicket { key, seen } => Command::AgentMergeTicket { key, seen: Some(seen) },
         ToolCall::WatchTicket { key, unwatch, seen } => {
             Command::AgentWatchTicket { key, unwatch, seen: Some(seen) }
@@ -307,31 +310,43 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
 
 /// What a start receipt's `prompt` means for the agent's next turn (T-920):
 /// transient result data, so it may say what the crown does with it.
-fn start_prompt_about(key: &str, prompt: StartPrompt, running: bool) -> String {
+fn start_prompt_about(who: &str, helper: bool, prompt: StartPrompt, running: bool) -> String {
     let up = if running { "" } else { ", once its worktree is cut" };
     match prompt {
+        StartPrompt::Brief if helper => format!(
+            "{who} takes its own prompt, then this start's text, as its first prompt{up}; the \
+             board wakes this session when that turn ends"
+        ),
+        StartPrompt::Sent => format!(
+            "this start's text went to {who}: the turn that takes it wakes this session at its end"
+        ),
         StartPrompt::Brief => format!(
-            "{key}'s agent takes its ticket's title and description as its first prompt{up}; \
+            "{who} takes its ticket's title and description as its first prompt{up}; \
              the board wakes this session when that turn ends"
         ),
         StartPrompt::None => format!(
-            "nothing was sent: {key}'s agent's session is open again at its prompt box{up}, \
+            "nothing was sent: {who}'s session is open again at its prompt box{up}, \
              and it stays idle, with no turn and no wake for this session, until words reach \
              it. For it to carry on, ask_agent sends them once (deliver idle waits for it to be \
              up), and the turn they start wakes this session at its end; start_agent again is \
              not needed"
         ),
         StartPrompt::Queued => format!(
-            "an ask's words already wait for {key}'s agent and go once it is idle{up}: that turn \
+            "an ask's words already wait for {who} and go once it is idle{up}: that turn \
              is its next, and the board wakes this session when it ends. No second ask or \
              start_agent is needed for it to go on"
         ),
         StartPrompt::HeldForPerson => format!(
-            "an ask's words wait on {key}'s card for a person's send (^y): until a person sends \
+            "an ask's words wait for {who} on its ticket's card for a person's send (^y): until a person sends \
              them, its agent stays idle at its prompt box and no turn starts. Work that waits on \
              that send is the person's step, raised with raise_hand on this session's ticket"
         ),
     }
+}
+
+/// `T-5's agent`, or the helper of it a receipt names (T-2036).
+fn agent_named(key: &str, helper: Option<&str>) -> String {
+    format!("{key}'s {}", helper.unwrap_or("agent"))
 }
 
 /// A daemon `Response` as the model sees it.
@@ -431,8 +446,11 @@ fn render(resp: Response) -> Value {
         // means for the next turn: a crown read `woken` as the work going
         // on and ended its turn on a worker idle at its prompt box, where
         // nothing would start a turn or wake the crown.
+        // `helper` (T-2036) is the ticket's helper the start is about: woken,
+        // started, or `awake` where it was up and took the start's words.
         Response::AgentStarted {
             key,
+            helper,
             session_started,
             budget_left,
             budget_about,
@@ -442,9 +460,13 @@ fn render(resp: Response) -> Value {
             prompt,
             seen,
         } => {
+            let who = agent_named(&key, helper.as_deref());
+            let is_helper = helper.is_some();
             let mut body = json!({
                 "key": key,
                 "status": match (session_started, woken) {
+                    _ if helper.is_some() && prompt != Some(StartPrompt::Brief) && !woken => "awake",
+                    (false, true) if helper.is_some() => "waking",
                     (false, _) => "waiting_for_worktree",
                     (true, true) => "woken",
                     (true, false) => "started",
@@ -452,6 +474,7 @@ fn render(resp: Response) -> Value {
                 "budget_left": budget_left,
                 "wakes": mcp::CROWN_RULES_AT
             });
+            put(&mut body, "helper", helper);
             put(&mut body, "budget_about", budget_about);
             if !tier.is_empty() {
                 body["tier"] = json!(tier);
@@ -461,7 +484,8 @@ fn render(resp: Response) -> Value {
             }
             if let Some(prompt) = prompt {
                 body["prompt"] = json!(prompt);
-                body["prompt_about"] = json!(start_prompt_about(&key, prompt, session_started));
+                body["prompt_about"] =
+                    json!(start_prompt_about(&who, is_helper, prompt, session_started));
             }
             put(&mut body, "seen", seen);
             text(&body)
@@ -550,6 +574,7 @@ fn render(resp: Response) -> Value {
         // stands in.
         Response::AgentAsked {
             key,
+            helper,
             replaced,
             seen,
             held_for_person,
@@ -565,6 +590,8 @@ fn render(resp: Response) -> Value {
                 "held_for_person": held_for_person,
                 "wakes": mcp::CROWN_RULES_AT
             });
+            let who = agent_named(&key, helper.as_deref());
+            put(&mut body, "helper", helper);
             put(&mut body, "seat_before", seat_before);
             match asked {
                 Some(asked) => body["asked"] = json!(asked),
@@ -576,12 +603,12 @@ fn render(resp: Response) -> Value {
                 body["wake"] = json!(wake);
                 body["wake_about"] = json!(match wake {
                     AskWake::Woken => format!(
-                        "{key}'s agent was asleep, and these words woke it in its conversation: \
+                        "{who} was asleep, and these words woke it in its conversation: \
                          it is awake now, start_agent is not needed, and the turn that takes \
                          them wakes this session at its end"
                     ),
                     AskWake::WhenSent => format!(
-                        "{key}'s agent is asleep, and these words wake it in its conversation \
+                        "{who} is asleep, and these words wake it in its conversation \
                          when they are sent: start_agent is not needed for it"
                     ),
                 });
@@ -1012,6 +1039,7 @@ mod tests {
     fn an_ask_receipt_names_its_road() {
         let body = |held_for_person, road| {
             let v = render(Response::AgentAsked {
+                helper: None,
                 seat_before: None,
                 key: "T-7".into(),
                 replaced: false,
@@ -1040,6 +1068,7 @@ mod tests {
     #[test]
     fn an_ask_receipt_prints_the_record_in_place_of_the_road() {
         let v = render(Response::AgentAsked {
+            helper: None,
             seat_before: None,
             key: "T-7".into(),
             replaced: false,
@@ -1070,6 +1099,7 @@ mod tests {
     fn an_ask_receipt_says_the_words_woke_a_parked_agent() {
         let body = |wake| {
             let v = render(Response::AgentAsked {
+                helper: None,
                 seat_before: None,
                 key: "T-7".into(),
                 replaced: false,
@@ -1145,6 +1175,7 @@ mod tests {
         let body = |session_started, woken: bool| {
             let v = render(Response::AgentStarted {
                 key: "T-7".into(),
+                helper: None,
                 session_started,
                 budget_left: 0,
                 budget_about: (!woken).then(|| "the daemon's budget explanation".into()),
@@ -1194,6 +1225,7 @@ mod tests {
         let body = |session_started, woken, prompt| {
             let v = render(Response::AgentStarted {
                 key: "T-7".into(),
+                helper: None,
                 session_started,
                 budget_left: 0,
                 budget_about: None,

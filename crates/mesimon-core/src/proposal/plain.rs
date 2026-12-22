@@ -5,8 +5,9 @@
 //! the phone's both draw these, so the two read the same.
 
 use super::{
-    diff_counts, impact, layer, row, seen_tier, shown, spec, status, target, tier_users, ColRef,
-    Impact, Op, Plan, Proposal, Status, Target, Verdict, World, MOVES,
+    diff_counts, impact, layer, prompt_change, row, seen_tier, shown, spec, status, target,
+    tier_users, ColRef, HelperField, Impact, Op, Plan, Proposal, Status, Target, Verdict, World,
+    MOVES,
 };
 use crate::board::Board;
 use crate::command::CrownScope;
@@ -38,7 +39,16 @@ pub struct Line {
     pub after: String,
     /// A `CROWN.md` line: its diff follows it.
     pub doc: Option<CrownScope>,
+    /// A helper's prompt: its whole text follows it, as a diff does.
+    pub prompt: bool,
     pub state: LineState,
+}
+
+impl Line {
+    /// Whether [`super::doc_diff`]'s rows follow this line.
+    pub fn diffs(&self) -> bool {
+        self.doc.is_some() || self.prompt
+    }
 }
 
 /// The words for one change, before they are laid as a line.
@@ -153,6 +163,41 @@ fn parts(p: &Proposal, i: usize, w: &World<'_>, after: &Board, who: &str, shared
             place: format!("Default tier{}", every(*scope)),
             before: r.before,
             after: r.after,
+            ..blank()
+        },
+        Op::NewHelper { .. } | Op::HelperField { field: HelperField::Text, .. } => {
+            let place = match &c.op {
+                Op::HelperField { id, name, .. } => {
+                    let name = b.helper_def(id).map_or(name, |h| &h.name);
+                    format!("Helper {name} ∙ Prompt")
+                }
+                Op::NewHelper { helper, .. } => format!("New helper {}", helper.name),
+                _ => String::new(),
+            };
+            let (was, now) = prompt_change(&c.op, b).unwrap_or_default();
+            let n = |k: usize| if k == 1 { "line" } else { "lines" };
+            let after = match diff_counts(was, now) {
+                (_, _) if was.is_empty() => {
+                    let k = now.lines().count();
+                    format!("starts on this prompt ∙ {k} {}", n(k))
+                }
+                (a, 0) => format!("{a} {} added", n(a)),
+                (0, g) => format!("{g} {} removed", n(g)),
+                (a, g) => format!("{a} {} added, {g} removed", n(a)),
+            };
+            Parts { place, after, ..blank() }
+        }
+        Op::HelperField { id, name, .. } => Parts {
+            place: format!("Helper {}", b.helper_def(id).map_or(name, |h| &h.name)),
+            label: r.label,
+            before: r.before,
+            after: r.after,
+            ..blank()
+        },
+        Op::RemoveHelper { name, .. } => Parts {
+            place: format!("Helper {name}"),
+            after: "removed".into(),
+            solo: Some(format!("Remove helper {name}")),
             ..blank()
         },
         Op::NewTag { name, group } => {
@@ -273,6 +318,7 @@ pub fn lines(p: &Proposal, w: &World<'_>, after: &Board, who: &str, shared: bool
                 before: x.before,
                 after: x.after,
                 doc: x.doc,
+                prompt: prompt_change(&p.changes[first].op, w.board).is_some(),
                 state: state(p, first, w),
                 ..Line::default()
             });
