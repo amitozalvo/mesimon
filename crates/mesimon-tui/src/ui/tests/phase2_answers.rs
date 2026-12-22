@@ -1457,7 +1457,7 @@ fn agy_reply(index: u64, ms: u64, words: &str) -> Value {
            "status":"DONE","created_at":iso(ms),"content":words})
 }
 
-fn append_reply(p: &mut Page, path: &std::path::Path, index: u64, words: &str) {
+pub(super) fn append_reply(p: &mut Page, path: &std::path::Path, index: u64, words: &str) {
     use std::io::Write;
     use std::time::{Duration, Instant};
 

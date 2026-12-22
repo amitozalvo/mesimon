@@ -69171,3 +69171,41 @@ uses a temporary GitHub-only askpass for the remote tag check. Askpass alone
 would still consult stored credentials first, so that Git invocation clears
 the helper list. No token goes into Git config or the helper file. On macOS
 one `caffeinate -is` covers the run and its nested scripts when available.
+## h and l walk the person's messages, full screen (T-2035, 2026-12-22)
+
+The person asked for `h` `l` on the full-screen conversation (T-2029) to go between their own
+messages, saw a playable simulation, asked for "a quick mute of all other text" at each step so
+the eye finds the message, and approved that version ("Go, as in the simulation").
+
+- **Keys.** `h` `←` the message before, `l` `→` the one after, each glided to the window's top
+  with its reply under it. `Verb::PromptPrev`/`PromptNext`, one binding, live only full screen
+  and where the conversation has one (`page_full_prompts`). Beside the rail they stay unbound.
+  `h` on the first shows it again; `l` past the last is the foot. A lit hand and a picked link
+  are let go. The code is `app/message_walk.rs`.
+- **Whose.** What the page heads `you`: a prompt the board did not carry
+  (`Message::by_person`). A crown's ask and a wake are not walked, so a worker only its crown
+  talked to has no hint and no walk.
+- **The mute.** The rest of the conversation goes to what a page behind a dialog keeps
+  (`Theme::recede`) in 90 ms, holds to 450, and is back at 800. A held key keeps it back rather
+  than flash it. The heading, the pills and the agent's pane keep their ink. Card moves off or
+  unfocused: back and returned with nothing between.
+- **No message is passed over.** The walk goes on from the message it last went to, and from what
+  is on screen once the reader scrolls, as `↑` `↓` find a hand. *Refuted:* a walk with no place
+  of its own, by the window's top row alone, which the first simulation had: a message already on
+  screen was skipped, since nothing would have said which one the press reached. The mute says it.
+  The place is `Pager::moves`, counted at each press that puts the window somewhere, so the
+  conversation's earlier pages landing or a resize does not lose it.
+- **What ends the walk** (review before the merge, both reproduced by a test that failed first).
+  The frame that finds the message out of the window it rests on (`App::walk_in_window`): a long
+  reply landing under a reader at the foot pushed it out mid-mute, and every row on screen stood
+  dimmed for a message nobody saw. *Refuted:* pinning the message in view for the mute: at the
+  foot the page follows the newest words, and a step is not a reason to stop. And another
+  conversation under the same session: the walk keeps `Transcript::generation`, since a message's
+  key is its place in the file, so a replaced file's newest message could stand under the old key
+  and be passed over. One check covers a new file and one written over; clearing the place in
+  `forget_conversation` as well would have said the same thing twice.
+- **Hint.** `hl your messages` is on the conversation's heading before `tab back`: the footer has
+  no room for it at 80 columns. Full screen the heading's keys take what the session's name leaves
+  rather than half the width.
+- Tests: `ui/tests/message_walk.rs`; the frames in `testdata/golden/full_page/` changed by the
+  hint alone.

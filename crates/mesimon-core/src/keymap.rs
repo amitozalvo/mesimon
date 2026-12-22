@@ -1128,6 +1128,10 @@ pub enum Verb {
     /// `Tab` on the ticket page (T-2029): the preview full screen, the rail
     /// gone, and back.
     FullPage,
+    /// `h` `l` on that full screen (T-2035): the person's message before the
+    /// one last walked to, and the one after it.
+    PromptPrev,
+    PromptNext,
     // ---- editor ----
     /// `^s`: save. Composing, the description is kept and the dialog folds
     /// back into the one-line composer it grew out of, where Enter mints. In
@@ -1813,6 +1817,8 @@ pub struct Ctx {
     /// shows has raised hands for `↑` `↓`.
     pub page_full: bool,
     pub page_full_hands: bool,
+    /// And messages of the person's for `h` `l` (T-2035).
+    pub page_full_prompts: bool,
     /// The ticket page has no preview beside its rail (a narrow terminal),
     /// so no heading of the preview's says `tab full screen` (T-2029).
     pub page_narrow: bool,
@@ -3786,6 +3792,19 @@ static TICKET: &[Binding] = &[
         group: Group::View,
         mutates: false,
         prio: 21,
+    },
+    Binding {
+        // The person's own messages, full screen (T-2035): said on the
+        // conversation's heading beside `tab`, at every width.
+        keys: &[Key::Char('h'), Key::Left, Key::Char('l'), Key::Right],
+        verb: Verb::PromptPrev, // placeholder; resolve() re-reads the key
+        show: "hl",
+        hint: |_| "your messages",
+        avail: |c| c.page_full && c.page_full_prompts,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 0,
     },
     // `,` opens Settings (T-717), the shortcut many apps give their
     // preferences; overlay-only, since the menu's row names it already.
@@ -10530,6 +10549,7 @@ fn directional(verb: Verb, key: Key) -> Verb {
             }
         }
         (Verb::TagColor, Key::BackTab) => Verb::TagColorBack,
+        (Verb::PromptPrev, Key::Char('l') | Key::Right) => Verb::PromptNext,
         (Verb::ScrollDown, Key::Char('k') | Key::Up) => Verb::ScrollUp,
         (Verb::EditorDown, Key::Up) => Verb::EditorUp,
         // The displayed paging pair uses quarter pages; physical page keys
@@ -12475,6 +12495,22 @@ mod tests {
         );
         assert_eq!(hint_for(Scope::Ticket, Verb::Back, &page).map(|h| h.1), Some("board"));
         assert_eq!(hint_for(Scope::Ticket, Verb::Back, &full).map(|h| h.1), Some("back"));
+    }
+
+    /// T-2035: `h` `l` and their arrows are the person's messages, only full
+    /// screen and only where the conversation has some.
+    #[test]
+    fn h_and_l_walk_the_persons_messages_full_screen_alone() {
+        let page = Ctx { page_full_prompts: true, ..Default::default() };
+        let full = Ctx { page_full: true, ..page.clone() };
+        let bare = Ctx { page_full_prompts: false, ..full.clone() };
+        let (prev, next) = (Some(Verb::PromptPrev), Some(Verb::PromptNext));
+        let keys = [Key::Char('h'), Key::Left, Key::Char('l'), Key::Right];
+        let on = |c: &Ctx| keys.map(|k| resolve(Scope::Ticket, k, c));
+        assert_eq!([&page, &full, &bare].map(on), [[None; 4], [prev, prev, next, next], [None; 4]]);
+        let hint = |c: &Ctx| hint_for(Scope::Ticket, Verb::PromptPrev, c);
+        assert_eq!([&page, &full, &bare].map(hint), [None, Some(("hl", "your messages")), None]);
+        assert!(!footer(Scope::Ticket, &full, 200).contains("your messages"), "on the heading");
     }
 
     #[test]

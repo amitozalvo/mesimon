@@ -15,6 +15,7 @@ pub(crate) mod hand_open;
 pub(crate) mod hand_texts;
 mod images;
 mod import;
+pub(crate) mod message_walk;
 mod pr_preview;
 pub(crate) mod proposals;
 use background::ReadKey;
@@ -1441,6 +1442,9 @@ pub struct Pager {
     /// a brace that cannot move (the window at its edge) is no move; an
     /// explicit jump always is.
     pub moved: Cell<bool>,
+    /// How many presses have placed the window (T-2035): the walk through
+    /// the person's messages goes on only from where it left it.
+    pub moves: Cell<u64>,
     /// A window was drawn since the page last began a frame (T-2029): what
     /// `drawn_rows` says is on screen, not left from a page before it.
     pub fresh: Cell<bool>,
@@ -1647,6 +1651,7 @@ impl Pager {
     /// measurement moved with it — the next press may land before the next
     /// frame (a held key queues several), so it cannot wait for the draw.
     fn land(&self, key: u64, v: View, next: usize) {
+        self.moves.set(self.moves.get() + 1);
         self.request.set(if v.follows_tail && next >= v.max { None } else { Some((key, next)) });
         self.view.set(View { offset: next, ..v });
     }
@@ -4437,6 +4442,7 @@ impl App {
             || self.shin_jolting()
             || self.link_ack_ms().is_some()
             || self.hand_moving()
+            || self.walk_dimming()
             || self.tip_rising()
             || self.gliding()
             || self.view_shifting()
@@ -12916,6 +12922,7 @@ impl App {
             hand_focused: false,
             page_full: self.page_full(),
             page_full_hands: self.page_full() && !self.preview_hands().is_empty(),
+            page_full_prompts: self.page_full() && self.preview_has_prompts(),
             page_narrow: self.full_page.narrow.get(),
             change_enter: "",
             shift_enter_native: false,
@@ -15651,6 +15658,7 @@ impl App {
             | Verb::AnswerCopy
             | Verb::HandRead => {}
             Verb::FullPage => self.toggle_full_page(),
+            Verb::PromptPrev | Verb::PromptNext => self.walk_prompts(verb == Verb::PromptPrev),
         }
         Ok(())
     }

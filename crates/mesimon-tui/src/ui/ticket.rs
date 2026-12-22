@@ -1526,17 +1526,15 @@ fn draw_preview(
     let full = app.page_full();
     let heading = |word: &str, sub: Option<&str>| -> Line<'static> {
         let ctx = app.frame_ctx();
-        // `tab` first (T-2029), while the page has the keys: a field or an
-        // open hand has its own.
+        // `hl` and `tab` first (T-2035, T-2029), while the page has the
+        // keys: a field or an open hand has its own.
         let tab = matches!(app.mode, Mode::Normal) && app.scope() == keymap::Scope::Ticket;
-        let verbs = [keymap::Verb::FullPage, keymap::Verb::PageDown];
+        let verbs = [keymap::Verb::PromptPrev, keymap::Verb::FullPage, keymap::Verb::PageDown];
         let keys: Vec<&keymap::Binding> = verbs
             .iter()
-            .filter(|v| tab || **v != keymap::Verb::FullPage)
+            .filter(|v| tab || **v == keymap::Verb::PageDown)
             .filter_map(|v| keymap::binding_for(keymap::Scope::Ticket, *v, &ctx))
             .collect();
-        let keys = chrome::hint_spans(&keys, &ctx, &theme.rest, (area.width as usize) / 2);
-        let keys_w: usize = super::spans_width(&keys);
         // Full screen the rail is not there to say whose words these are.
         let mut spans = match record.filter(|_| full && word == "PREVIEW") {
             Some(rec) => full::heading(app, rec),
@@ -1545,6 +1543,12 @@ fn draw_preview(
             }
         };
         let mut used = super::spans_width(&spans);
+        // Full screen the session's name is short and the keys are more.
+        let half = area.width as usize / 2;
+        let room =
+            if full { half.max((area.width as usize).saturating_sub(used + 4)) } else { half };
+        let keys = chrome::hint_spans(&keys, &ctx, &theme.rest, room);
+        let keys_w: usize = super::spans_width(&keys);
         if let Some(sub) = sub {
             let room =
                 (area.width as usize).saturating_sub(used + keys_w + usize::from(keys_w > 0) + 4);
@@ -3856,7 +3860,7 @@ fn conversation_body(
                 }
             };
             let cause = cause_row(theme, m, width, selected_found);
-            let prompt = persons(m);
+            let prompt = m.by_person();
             body.into_iter()
                 .enumerate()
                 .map(|(r, mut line)| {
@@ -3899,7 +3903,7 @@ fn conversation_body(
             (None, Some(c)) => crate::text::hash64((text, c)) as usize,
             (None, None) => text.len(),
         };
-        let body_width = if persons(m) { prompt_width } else { width };
+        let body_width = if m.by_person() { prompt_width } else { width };
         let stamp = (size, body_width, flavor, t.generation());
         if !cache.get(&(rec.id, m.key)).is_some_and(|e| e.stamp == stamp) {
             let (((finished, keys), (found, link_scopes)), names) = app.noting_keys(|| {
@@ -5367,12 +5371,6 @@ pub(super) fn head_ink(theme: &crate::theme::Theme, m: &crate::transcript::Messa
     }
 }
 
-/// Whether a message is the person's words, which ride the raised ground
-/// behind the prompt mark: a prompt the board did not carry (T-1162).
-pub(super) fn persons(m: &crate::transcript::Message) -> bool {
-    m.kind == mesimon_core::mesophon::RowKind::Prompt && m.crown.is_none()
-}
-
 /// The quiet line under a crown row saying what started the crown's turn
 /// (T-1162), cut to the width with intact bare links marked.
 pub(super) fn cause_row(
@@ -5856,7 +5854,8 @@ fn transcript_window(
             }
             run
         });
-    let can_fade = |row| protected.as_ref().is_none_or(|run| !run.contains(&row));
+    let walked = app.walk_in_window(key, first..end);
+    let can_fade = |row| [&protected, &walked].into_iter().flatten().all(|run| !run.contains(&row));
     if first > 0 && can_fade(first) {
         if let Some(row) = shown.first_mut() {
             fade_transcript_row(&app.theme, row);
@@ -5867,7 +5866,30 @@ fn transcript_window(
             fade_transcript_row(&app.theme, row);
         }
     }
+    // `h` `l` went to a message of the person's (T-2035): the rest of the
+    // conversation steps back for a moment.
+    if let Some((walked, k)) = walked.zip(app.walk_recess()) {
+        for (_, line) in (first..).zip(&mut shown).filter(|(row, _)| !walked.contains(row)) {
+            recede_transcript_row(&app.theme, line, k);
+        }
+        if let Some(ms) = app.walk_returns_in() {
+            crate::frame_clock::after_ms(ms);
+        }
+    }
     (shown, first)
+}
+
+/// A conversation row `k` of the way back, as a page behind a dialog is.
+fn recede_transcript_row(theme: &crate::theme::Theme, row: &mut Line<'static>, k: f32) {
+    let ground = |bg: Option<Color>| {
+        bg.map(|c| if Some(c) == theme.bg { c } else { theme.recede_ground_k(c, k) })
+    };
+    let ink = row.style.fg.unwrap_or(theme.rest.base);
+    for span in &mut row.spans {
+        span.style.fg = Some(theme.recede_by(span.style.fg.unwrap_or(ink), k));
+        span.style.bg = ground(span.style.bg);
+    }
+    row.style.bg = ground(row.style.bg);
 }
 
 fn fade_transcript_row(theme: &crate::theme::Theme, row: &mut Line<'static>) {

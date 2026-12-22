@@ -30,6 +30,8 @@ pub(crate) struct FullPage {
     /// to place them in: the pager key they are drawn under, and each one's
     /// rows. `None` where a conversation holds them (`Composed::heads`).
     pub laid: std::cell::RefCell<Option<LaidHands>>,
+    /// The person's message `h` `l` last went to (T-2035).
+    pub walked: Cell<Option<super::message_walk::Walked>>,
 }
 
 pub(crate) type LaidHands = (u64, Vec<(String, std::ops::Range<usize>)>);
@@ -90,6 +92,7 @@ impl App {
         let slide = Slide { ticket, opening, at_ms: None, from };
         self.full_page.slide.set(self.page_motion().then_some(slide));
         self.preview.glide.set(None);
+        self.full_page.walked.set(None);
         self.let_go_press();
         // Rows of the layout left behind mean nothing in this one.
         self.visit_reads.borrow_mut().clear();
@@ -215,15 +218,20 @@ impl App {
     fn hand_head(&self, session: uuid::Uuid, id: &str) -> Option<(u64, usize)> {
         let of = |key: u64, heads: &[(String, std::ops::Range<usize>)]| {
             let row = heads.iter().find(|(h, _)| h == id)?.1.start;
-            // Past the open hand, its own rows push the rest down.
-            let sp = self.answers.spliced.get().filter(|sp| sp.key == key && row > sp.at);
-            Some((key, sp.map_or(row, |sp| row + sp.inserted - sp.removed)))
+            Some((key, self.spliced_row(key, row)))
         };
         if let Some((key, heads)) = self.full_page.laid.borrow().as_ref() {
             return of(*key, heads);
         }
         let composed = self.page_composed.borrow();
         composed.get(&session).and_then(|c| of(c.doc.key, &c.heads))
+    }
+
+    /// Where `row` of the document under pager `key` is drawn: past the open
+    /// hand, its own rows push the rest down.
+    pub(super) fn spliced_row(&self, key: u64, row: usize) -> usize {
+        let sp = self.answers.spliced.get().filter(|sp| sp.key == key && row > sp.at);
+        sp.map_or(row, |sp| row + sp.inserted - sp.removed)
     }
 
     /// Whether the page just drawn full screen has the selected hand's head
@@ -239,7 +247,7 @@ impl App {
 
     /// The rows the window is going to: those on screen, once a glide has
     /// landed.
-    fn preview_rows_at_rest(&self) -> Option<std::ops::Range<usize>> {
+    pub(super) fn preview_rows_at_rest(&self) -> Option<std::ops::Range<usize>> {
         let seen = self.preview_rows()?;
         let gliding = self.preview.glide.get().is_some_and(|g| g.progress().is_some());
         let first = if gliding { self.preview.view.get().offset } else { seen.start };
@@ -321,6 +329,7 @@ impl App {
 
     fn go_to_hand(&mut self, id: &str) {
         let Some(ticket) = self.ticket_page() else { return };
+        self.full_page.walked.set(None);
         let Some(i) = self.visit_hands(ticket).iter().position(|h| h.id == id) else { return };
         let row = |r: &RailRow| matches!(r, RailRow::Hand(j) if *j == i);
         if let Some(rail_idx) = self.rail_rows(ticket).iter().position(row) {
@@ -338,7 +347,7 @@ impl App {
 
     /// The next frame's window glides from the rows on screen now, as a
     /// page turn does.
-    fn glide_from_here(&self) {
+    pub(super) fn glide_from_here(&self) {
         if let (Some(key), Some(rows), true) =
             (self.preview.view.get().key, self.preview_rows(), self.page_motion())
         {

@@ -65,6 +65,14 @@ pub(crate) struct Message {
     pub crown: Option<Crowned>,
 }
 
+impl Message {
+    /// Whether these are the person's words: a prompt the board did not
+    /// carry (T-1162).
+    pub(crate) fn by_person(&self) -> bool {
+        self.kind == RowKind::Prompt && self.crown.is_none()
+    }
+}
+
 /// What a crown row says over its words (T-1162).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Crowned {
