@@ -68512,6 +68512,19 @@ for a detail, `tab more` for a `why` alone, which full screen shows whole.
   - `tab` lets go of a press or a drag; a dialog over the page takes the page's copy rows away;
     losing focus ends the slide.
   - The shin's `Drawn` record moves with the sliding rail, so L1 holds on every frame.
+- **A second review** found four more, each now with its test:
+  - A hand open full screen over the agent's live pane was laid for the whole zone and then cut by
+    the pane, so Enter could send a choice under it. While it is open the pane gives it its rows
+    (`answering` in the preview zone), composer or dialog alike, and is back when it folds. Hiding
+    the capture instead was refuted: the page's branches with no pane put a session's last reply
+    before its hands, so the open hand could go undrawn.
+  - A press held while a hand opened, folded or changed layout was released on the new layout's
+    answers and sent one. `App::mark_full_motion` sees every such change, whichever key, click or
+    wire made it, and lets the press go (`let_go_press`, which `tab` on the page shares).
+  - A hand let go in place (`hand_left`, its asker off the rail) stayed let go when `↑` or a pill
+    landed on it again. `go_to_hand` takes it back, and the walk does not stand on it meanwhile.
+  - A head's right-hand key two cells off its words was copied with them: two is the least a head
+    leaves, so two is now where a drag's words end.
 - Tests: `ui/tests/full_page.rs` and its frames in `testdata/golden/full_page/`. The T-1931
   tests in `hand_open.rs` and `hand_detail.rs` reach the whole screen through
   `onto_whole_screen`.

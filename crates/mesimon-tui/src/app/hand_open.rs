@@ -100,10 +100,10 @@ pub(crate) struct Open {
     /// The rows SESSIONS has still to give the open hand this frame: its
     /// rows are laid for the room it opens into.
     pub room_gain: std::cell::Cell<usize>,
-    /// The whole screen (T-1931): whether the last look found the hand
-    /// there, its rise onto it, the lit head's row on the page drawn this
+    /// The hand the last look found open, and whether on the whole screen
+    /// (T-1931): its rise onto it, the lit head's row on the page drawn this
     /// frame, and a page drawn under the rise.
-    pub was_full: std::cell::Cell<bool>,
+    pub stood: std::cell::RefCell<Option<(String, bool)>>,
     pub full_motion: std::cell::Cell<Option<FullMotion>>,
     pub lit_at: std::cell::Cell<Option<u16>>,
     pub underlay: std::cell::Cell<bool>,
@@ -173,10 +173,19 @@ impl App {
     /// rise now (T-1931): at the key or click that sent it, or at the frame
     /// that first drew a change the wire made. Card moves off or the
     /// terminal unfocused, it is there at once; gone off it, nothing moves.
+    ///
+    /// A hand opened, folded or gone to the other layout lays its answers
+    /// elsewhere: a press held across that is let go (T-2029).
     pub(crate) fn mark_full_motion(&self) {
         let full = self.hand_full();
         let open = &self.answers.open;
-        if open.was_full.replace(full) != full {
+        let stands = self.sheet_hand().map(|(s, _)| (s.id.clone(), full));
+        if *open.stood.borrow() == stands {
+            return;
+        }
+        self.let_go_press();
+        let was_full = open.stood.replace(stands).is_some_and(|(_, full)| full);
+        if was_full != full {
             let rise = self
                 .ticket_page()
                 .filter(|_| full && self.page_motion())

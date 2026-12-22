@@ -195,8 +195,9 @@ pub(super) fn copy_rows(app: &App, area: Rect, lines: &[Line<'static>], end: usi
         let chrome = meets == Some(RowMeets::Chrome);
         let mut words = String::new();
         for span in line.iter().filter(|_| !chrome).flat_map(|l| &l.spans) {
-            let gap = span.content.trim().is_empty() && span.content.width() > 2;
-            // What a head says at its right is the page's, not the talk's.
+            // What a head says at its right is the page's, not the talk's:
+            // it stands two cells off or more, words never do.
+            let gap = span.content.trim().is_empty() && span.content.width() >= 2;
             if meets == Some(RowMeets::Head) && gap && !words.trim().is_empty() {
                 break;
             }

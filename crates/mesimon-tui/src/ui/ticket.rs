@@ -965,7 +965,7 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         // The seat and a launch keep a closed box at the zone's foot
         // (T-1156), which the ask field opens in place, as the live window's.
         let boxed = seat.is_some() || sel.is_some_and(|s| launch.is_some() && launch::booting(s));
-        let has_live_shot = sel.is_some_and(|s| app.page_shot(s.id).is_some());
+        let has_live_shot = sel.is_some_and(|s| app.live_shot(s.id).is_some());
         let hybrid = boxed || has_live_shot;
         // The ask's lines past its first (T-1191): on a box the field is
         // typed in, the box grows by them as the agent's own does, the
@@ -1785,7 +1785,7 @@ fn draw_preview(
                 push_muted_conversation(app, rec, area, room, &mut lines);
             }
         }
-    } else if let Some((rec, shot)) = record.and_then(|r| app.page_shot(r.id).map(|s| (r, s))) {
+    } else if let Some((rec, shot)) = record.and_then(|r| app.live_shot(r.id).map(|s| (r, s))) {
         // The live window (T-1143): the pane as tmux holds it at the zone's
         // foot — the composer, a question, a prompt, in the agent's own
         // inks — under up to `FADE_ROWS` of the pane's rows going out toward
@@ -1844,9 +1844,14 @@ fn draw_preview(
         // Where the selected hand sits among the hand rows, when they are
         // the conversation here.
         let mut picked = None;
-        // The rows an open hand may take (T-1633): the zone, at most; the
-        // pane's rows under it are laid out from the document, after.
-        app.answers.room.set(zone_h);
+        // A hand open full screen (T-2029) has the pane's rows too, until it
+        // folds: laid for rows the pane then covered, the choice Enter sends
+        // or the words being typed would be under it.
+        let answering = full && closed && app.sheet_hand().is_some();
+        // The rows an open hand may take (T-1633): the zone, at most, less
+        // the pills' row full screen; the pane's rows under a closed one are
+        // laid out from the document, after.
+        app.answers.room.set(zone_h.saturating_sub(usize::from(answering)));
         let conversation = conversation(app, rec, width);
         let has_conversation = conversation.is_some();
         let doc = match conversation {
@@ -1917,6 +1922,11 @@ fn draw_preview(
         // from the seam down, the fade over it, the conversation's room.
         let prompt_row = shot.prompt_row();
         let lay = |view: &[usize]| {
+            if answering {
+                let end = view.len();
+                let (queued, drawn_n, fade_n) = (None, 0, 0);
+                return Lay { queued, live_from: end, drawn_n, above: end, fade_n, top_n: zone_h };
+            }
             // A queued ask (T-1189): the closed box is its rule, the ask's
             // words and the row that says when they go, in the open field's
             // rows, so one row of words opens without a row moving. Only

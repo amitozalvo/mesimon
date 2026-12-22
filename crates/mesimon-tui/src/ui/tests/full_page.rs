@@ -4,7 +4,7 @@
 use super::hand_open::{at, holds, mouse, now, set_clock, settle, BIG, SMALL, T0};
 use super::phase2_answers::*;
 use super::*;
-use ratatui::crossterm::event::{MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 const WIDE: (u16, u16) = (150, 40);
 const LONG: &str = "The spring sheet came back with the margins one millimetre short on the left, so I moved every plate and measured the whole signature again before writing this down for the printer.";
@@ -743,4 +743,256 @@ fn the_shin_rides_the_rail_by_the_law() {
         }
         assert!(rode || size == SMALL, "{size:?}: the shin was on a moving frame");
     }
+}
+
+/// The page with the one hand `h`, its agent's conversation long or none to
+/// read, over the agent's live pane or not.
+fn one_hand(
+    name: &str,
+    h: serde_json::Value,
+    transcript: bool,
+    live: Option<bool>,
+    size: (u16, u16),
+) -> Page {
+    let mut b = talk(name, 14);
+    let mut h = h;
+    h["at_ms"] = json!(b.ticket(ulid_n(5)).unwrap().open_hands[0].at_ms);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands = serde_json::from_value(json!([h])).unwrap();
+    if !transcript {
+        let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+        rec.transcript_path = None;
+    }
+    set_clock(0);
+    let mut p = Page::new(b, size);
+    p.app.now = now;
+    if let Some(dialog) = live {
+        p.app.live = Some(crate::live::Live::fixed(uuid_n(51), live_shot(dialog)));
+    }
+    p
+}
+
+/// Where the terminal's cursor stands in the frame drawn now.
+fn caret(p: &Page) -> (u16, u16) {
+    let mut t = Terminal::new(TestBackend::new(p.size.0, p.size.1)).unwrap();
+    t.draw(|f| crate::ui::draw(f, &p.app)).unwrap();
+    let at = t.backend().cursor_position();
+    (at.x, at.y)
+}
+
+/// A hand open full screen has the pane's rows: the choice Enter sends and
+/// the words being typed are on screen on every press, however long the
+/// list and however short the page, and the pane is back once it folds.
+#[test]
+fn an_open_hand_over_the_pane_keeps_its_choice_and_its_caret_in_view() {
+    let options: Vec<String> = (1..=9).map(|n| format!("Stock number {n}")).collect();
+    let why = "The printer lists nine stocks for the cover.";
+    let ask = json!({"kind":"decision","why":why,"options":options});
+    for size in [(60, 20), SMALL] {
+        for transcript in [false, true] {
+            for live in [None, Some(false), Some(true)] {
+                let what = format!("{size:?} transcript {transcript} pane {live:?}");
+                let h = hand("stock", "Which stock for the cover?", ask.clone(), T1);
+                let name = format!("pane-{}-{transcript}-{live:?}", size.0);
+                let mut p = one_hand(&name, h, transcript, live, size);
+                p.press(KeyCode::Tab);
+                let closed = rest(&mut p);
+                p.enter();
+                let on = |n: usize| format!("❯ {n}  Stock number {n}");
+                let walk = (2..=9).map(|n| (KeyCode::Down, n));
+                let back = (1..=8).rev().map(|n| (KeyCode::Up, n));
+                let to_seven = (2..=7).map(|n| (KeyCode::Down, n));
+                for (key, n) in walk.chain(back).chain(to_seven) {
+                    p.press(key);
+                    let lines = rest(&mut p);
+                    let shown = lines.join("\n");
+                    assert!(holds(&lines, &on(n)), "{what}: {n}\n{shown}");
+                    assert!(holds(&lines, "agy raised a hand"), "{what}: its head\n{shown}");
+                }
+                // Its note, typed past one row.
+                p.press(KeyCode::Char('n'));
+                for word in ["Matte ", "side ", "out, ", "and ", "trim ", "the ", "left ", "edge "]
+                {
+                    p.typed(word);
+                    p.typed(word);
+                    let lines = rest(&mut p);
+                    let (x, y) = caret(&p);
+                    let before: String = lines[y as usize].chars().take(x as usize).collect();
+                    let shown = lines.join("\n");
+                    assert!(before.trim_end().ends_with(word.trim()), "{what}: {word:?}\n{shown}");
+                }
+                p.press(KeyCode::Esc);
+                assert!(holds(&rest(&mut p), &on(7)), "{what}: back on the choice");
+                p.untouched();
+                p.press(KeyCode::Esc);
+                assert_eq!(rest(&mut p), closed, "{what}: the page and its pane as they were");
+                // What Enter sends is what the frame showed lit.
+                let h = hand("stock", "Which stock for the cover?", ask.clone(), T1);
+                let mut p = one_hand(&format!("{name}-send"), h, transcript, live, size);
+                p.press(KeyCode::Tab);
+                p.enter();
+                for _ in 0..6 {
+                    p.press(KeyCode::Down);
+                }
+                assert!(holds(&rest(&mut p), &on(7)), "{what}");
+                p.enter();
+                p.sent(json!([answer("stock", "answer", "Stock number 7")]));
+            }
+        }
+    }
+}
+
+/// A press held while the hand under it opens, goes to the whole screen or
+/// comes back answers nothing: the answers of the new layout were not under
+/// it, whether its release comes mid-rise or after.
+#[test]
+fn a_press_held_across_a_hands_layouts_sends_nothing() {
+    let row_of = |p: &mut Page| spot_of(&rest(p), "1  ");
+    for size in [(60, 20), SMALL, BIG] {
+        for mid_rise in [true, false] {
+            let what = format!("{size:?} mid-rise {mid_rise}");
+            let ask = json!({"kind":"decision","why":PAPER_WHY,"options":[MATTE,"Silk"]});
+            let h = hand("paper", PAPER, ask, T1);
+            let mut p = one_hand(&format!("press-{}-{mid_rise}", size.0), h, true, None, size);
+            p.press(KeyCode::Tab);
+            rest(&mut p);
+            p.enter();
+            let placed = row_of(&mut p);
+            p.press(KeyCode::Tab);
+            let alone = row_of(&mut p);
+            assert!(p.app.hand_full() && placed != alone, "{what}: the answers move");
+            p.press(KeyCode::Esc);
+            rest(&mut p);
+            p.press(KeyCode::Esc);
+            rest(&mut p);
+            // Into each layout, the pointer down where it has an answer.
+            for (key, at) in [
+                (KeyCode::Enter, placed),
+                (KeyCode::Tab, alone),
+                (KeyCode::Tab, placed),
+                (KeyCode::Tab, alone),
+                (KeyCode::Esc, placed),
+            ] {
+                mouse(&mut p, MouseEventKind::Down(MouseButton::Left), at);
+                p.press(key);
+                p.frame();
+                if !mid_rise {
+                    rest(&mut p);
+                }
+                mouse(&mut p, MouseEventKind::Up(MouseButton::Left), at);
+                p.untouched();
+                assert_eq!(row_of(&mut p), at, "{what} {key:?}: an answer is under it");
+                // The pointer moved on still down marks nothing either.
+                mouse(&mut p, MouseEventKind::Drag(MouseButton::Left), (at.0 + 4, at.1));
+                mouse(&mut p, MouseEventKind::Up(MouseButton::Left), (at.0 + 4, at.1));
+                assert_eq!(p.app.selection.get(), None, "{what} {key:?}");
+                p.untouched();
+            }
+            // One whole click there is the person's answer.
+            click(&mut p, placed);
+            p.sent(json!([answer("paper", "answer", MATTE)]));
+        }
+    }
+}
+
+/// A hand whose asker has no row on the rail keeps the cursor when `↓` lets
+/// go of it. `↑` and the pill then land on it: lit, and the person's again,
+/// its head out of sight or still in it.
+#[test]
+fn a_hand_let_go_with_its_asker_off_the_rail_is_landed_on_again() {
+    for size in [BIG, SMALL] {
+        for gap in [14, 0] {
+            for by_pill in [false, true] {
+                let what = format!("{size:?} gap {gap} pill {by_pill}");
+                let mut b = talk(&format!("left-{}-{gap}-{by_pill}", size.0), gap);
+                let ended = SessionState::Exited { reason: ExitReason::Dismissed };
+                b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap().state = ended;
+                // The last hand alone, so a short tail leaves it in sight.
+                b.ticket_mut(ulid_n(5)).unwrap().open_hands.retain(|h| h.id == "cover");
+                set_clock(0);
+                let mut p = Page::new(b, size);
+                p.app.now = now;
+                p.press(KeyCode::Tab);
+                rest(&mut p);
+                assert_eq!(p.app.selected_hand(ulid_n(5)), Some("cover"), "{what}");
+                p.press(KeyCode::Down);
+                let foot = rest(&mut p);
+                assert_eq!(p.app.selected_hand(ulid_n(5)), None, "{what}: let go");
+                assert_eq!(lit(&p).as_deref(), Some("cover"), "{what}: the cursor stays");
+                assert_eq!(holds(&foot, THIRD), gap == 0, "{what}\n{}", foot.join("\n"));
+                match (by_pill, gap) {
+                    (false, _) => p.press(KeyCode::Up),
+                    (true, 14) => click(&mut p, spot_of(&foot, "raised hand ↑")),
+                    // In sight there is no pill to press.
+                    (true, _) => continue,
+                }
+                let lines = rest(&mut p);
+                assert_eq!(p.app.selected_hand(ulid_n(5)), Some("cover"), "{what}");
+                assert!(p.app.hand_left.borrow().is_none(), "{what}");
+                assert!(holds(&lines, THIRD), "{what}\n{}", lines.join("\n"));
+                p.enter();
+                assert!(p.app.answers.sheet.is_some(), "{what}: Enter opens it");
+                p.untouched();
+            }
+        }
+    }
+}
+
+/// What a head says at its right stands as little as two cells off its
+/// words, and is not copied there either: a raised hand's key, and the
+/// steps after a message.
+#[test]
+fn a_drag_leaves_out_what_a_heads_right_edge_says_two_cells_off() {
+    // Sixty columns, a step: the head, two cells, its key.
+    let h = hand("step", "Try the build", json!({"kind":"step","why":"It is short."}), T1);
+    let mut p = one_hand("edge-hand", h, true, None, (60, 24));
+    p.press(KeyCode::Tab);
+    let lines = rest(&mut p);
+    let y = lines.iter().position(|l| l.contains("agy raised a hand")).unwrap() as u16;
+    let head = lines[y as usize].clone();
+    let (words, _) = head.split_once("  enter answer").expect("its key");
+    assert!(!words.ends_with(' '), "two cells and no more: {head:?}");
+    let got = drag(&mut p, (0, y), (59, y));
+    assert_eq!(got, words.trim_start_matches(['▎', ' ']), "{head:?}");
+
+    // A message whose steps fill the rest of its row.
+    let mut b = talk("edge-steps", 0);
+    let step = |i: usize, name: &str| {
+        json!({"step_index":i,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+            "created_at":iso(T1 + 1000 * i as u64),
+            "tool_calls":[{"name":name,"args":{"Path":"/repo/a.rs"}}]})
+    };
+    let mut lines = vec![agy_prompt(0, T1 - 9000, "Print the winter catalogue")];
+    lines.push(json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",
+        "created_at":iso(T1 + 1000),"content":"Checking the plates."}));
+    let tools = ["read_file", "run_command", "list_directory", "search_repository", "write_file"];
+    lines.extend(tools.iter().enumerate().map(|(i, name)| step(i + 2, name)));
+    let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let path = write_transcript("t2029-edge-steps", &jsonl);
+    b.ticket_mut(ulid_n(5)).unwrap().open_hands.clear();
+    let rec = b.sessions.iter_mut().find(|s| s.id == uuid_n(51)).unwrap();
+    rec.transcript_path = Some(path.display().to_string());
+    set_clock(0);
+    let mut app = app_graphite(b);
+    app.now = now;
+    hand_rail::open_ticket(&mut app);
+    select_first_session(&mut app);
+    app.poll_page_transcript();
+    let on_mouse = |app: &mut App, kind, at: (u16, u16)| {
+        let modifiers = KeyModifiers::NONE;
+        app.on_mouse(MouseEvent { kind, column: at.0, row: at.1, modifiers }).unwrap();
+        render(app, 60, 24)
+    };
+    app.prefs.card_moves = false;
+    render(&app, 60, 24);
+    app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    app.poll_page_transcript();
+    let lines = render(&app, 60, 24);
+    let y = lines.iter().position(|l| l.contains(" steps ∙ ")).expect("its steps") as u16;
+    let head = lines[y as usize].clone();
+    assert!(head.contains(">1y  4 steps ∙ read_file"), "two cells and no more: {head:?}");
+    on_mouse(&mut app, MouseEventKind::Down(MouseButton::Left), (0, y));
+    on_mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), (59, y));
+    on_mouse(&mut app, MouseEventKind::Up(MouseButton::Left), (59, y));
+    let got = crate::clipboard::COPIED.with(|c| c.borrow().last().cloned()).unwrap();
+    assert_eq!(got, "agy  >1y", "{head:?}");
 }

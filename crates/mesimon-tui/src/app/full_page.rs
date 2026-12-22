@@ -87,12 +87,7 @@ impl App {
         let slide = Slide { ticket, opening, at_ms: None, from };
         self.full_page.slide.set(self.page_motion().then_some(slide));
         self.preview.glide.set(None);
-        // Nor does a press or a drag begun on it: its release is nobody's.
-        self.press_at.set(None);
-        self.selection.set(None);
-        self.select_word.set(false);
-        self.last_click.set(None);
-        self.selected_text.borrow_mut().clear();
+        self.let_go_press();
         // Rows of the layout left behind mean nothing in this one.
         self.visit_reads.borrow_mut().clear();
         // The lit hand keeps its row on the screen: the window starts one
@@ -113,12 +108,14 @@ impl App {
         self.ctx_dirty();
     }
 
-    /// The pane's picture as the page draws it: none under a hand open full
-    /// screen while the agent asks something of its own there, whose rows
-    /// would take the answers'.
-    pub(crate) fn page_shot(&self, session: uuid::Uuid) -> Option<std::rc::Rc<crate::live::Shot>> {
-        let answering = self.page_full() && self.sheet_hand().is_some();
-        self.live_shot(session).filter(|s| !answering || s.box_rows().is_some())
+    /// A press, or a drag begun, on a layout that is gone: its release is
+    /// nobody's, whatever now stands under the pointer.
+    pub(crate) fn let_go_press(&self) {
+        self.press_at.set(None);
+        self.selection.set(None);
+        self.select_word.set(false);
+        self.last_click.set(None);
+        self.selected_text.borrow_mut().clear();
     }
 
     /// How far off the page the rail is while it slides, and whether it is
@@ -232,10 +229,13 @@ impl App {
     /// nearest one up from the window's foot or down from its top, as they
     /// are where the reader has left the lit hand out of sight (End, a page
     /// turn): the hand a pill counts first, the lit one itself included.
-    /// Past the last one the hand is let go at the conversation's foot.
+    /// Past the last one the hand is let go at the conversation's foot: one
+    /// whose asker has no row of its own keeps the cursor and is not lit
+    /// (`hand_left`), so the walk does not stand on it.
     pub(crate) fn walk_hands(&mut self, up: bool) {
         let hands = self.preview_hands();
-        let lit = self.rail_hand().map(|(row, _)| row.id);
+        let left = self.hand_left.borrow().clone();
+        let lit = self.rail_hand().map(|(row, _)| row.id).filter(|id| left.as_ref() != Some(id));
         let seen = self.preview_rows_at_rest().unwrap_or(0..usize::MAX);
         // One landed on and not drawn yet is where the next press starts.
         let landing = self.hand_reveal.get();
@@ -300,6 +300,8 @@ impl App {
         if let Some(rail_idx) = self.rail_rows(ticket).iter().position(row) {
             self.glide_from_here();
             self.set_screen(Screen::Ticket { ticket, rail_idx });
+            // Let go on this very row, it is the person's again.
+            self.hand_left.borrow_mut().take();
             // On its row already, but out of sight: shown again, as Enter
             // shows it. A row landed on is `rail_after`'s to reveal.
             self.hand_reveal.set(true);
