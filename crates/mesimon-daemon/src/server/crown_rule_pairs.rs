@@ -13,6 +13,8 @@ struct Seat {
 
 impl Seat {
     fn new(kind: SessionKind, road: Road) -> Self {
+        // Nothing here is about a write reaching the disk.
+        store::UNSYNCED.with(|u| u.set(true));
         let dir = tempfile::tempdir().unwrap();
         let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
         let s = &mut d.board.sessions[0];
@@ -187,87 +189,98 @@ impl Seat {
     }
 }
 
-fn pairs(kind: SessionKind, road: Road, edges: &[Edge]) {
-    for &first in edges {
-        for &second in edges {
-            for name in [Named, Unnamed, Missed] {
-                for between in [false, true] {
-                    let case = format!(
-                        "{kind:?} {road:?} {first:?} {name:?} -> {second:?}, call={between}"
-                    );
-                    let mut seat = Seat::new(kind, road);
-                    let original = seat.id;
-                    let other = Uuid::new_v4();
-                    if first == ResumeBack {
-                        // D24 still names the original seat when the lead
-                        // was only observed by a prompt after a missed start.
-                        if kind == SessionKind::Claude {
-                            seat.claude(None, Some(other));
-                        } else {
-                            seat.title(other);
-                        }
-                        seat.check(true, &case);
+fn pairs(kind: SessionKind, road: Road, edges: &[Edge], first: Edge) {
+    for &second in edges {
+        for name in [Named, Unnamed, Missed] {
+            for between in [false, true] {
+                let case =
+                    format!("{kind:?} {road:?} {first:?} {name:?} -> {second:?}, call={between}");
+                let mut seat = Seat::new(kind, road);
+                let original = seat.id;
+                let other = Uuid::new_v4();
+                if first == ResumeBack {
+                    // D24 still names the original seat when the lead
+                    // was only observed by a prompt after a missed start.
+                    if kind == SessionKind::Claude {
+                        seat.claude(None, Some(other));
+                    } else {
+                        seat.title(other);
                     }
-                    let lead = match first {
-                        ResumeBack | Compact | Restart => original,
-                        _ => other,
-                    };
-                    seat.transition(first, name, lead);
-                    let due = first != Restart;
-                    // Inspect the obligation without reserving or writing a
-                    // reply when the next transition beats the first call.
+                    seat.check(true, &case);
+                }
+                let lead = match first {
+                    ResumeBack | Compact | Restart => original,
+                    _ => other,
+                };
+                seat.transition(first, name, lead);
+                let due = first != Restart;
+                // Inspect the obligation without reserving or writing a
+                // reply when the next transition beats the first call.
+                assert_eq!(seat.d.crown_rules.kept("test").contains_key(&original), !due, "{case}");
+                if between {
+                    seat.check(due, &case);
+                }
+                if kind == SessionKind::Agy && first == Wake && name == Unnamed {
+                    seat.title(lead);
                     assert_eq!(
                         seat.d.crown_rules.kept("test").contains_key(&original),
-                        !due,
+                        between,
                         "{case}"
                     );
-                    if between {
-                        seat.check(due, &case);
-                    }
-                    if kind == SessionKind::Agy && first == Wake && name == Unnamed {
-                        seat.title(lead);
-                        assert_eq!(
-                            seat.d.crown_rules.kept("test").contains_key(&original),
-                            between,
-                            "{case}"
-                        );
-                    }
-                    let target = match second {
-                        ResumeBack if lead != original => original,
-                        ResumeBack => other,
-                        Compact | Restart => lead,
-                        _ => Uuid::new_v4(),
-                    };
-                    if second == Restart {
-                        // No new hook between the restart and the call.
-                        seat.restart();
-                    } else {
-                        seat.transition(second, Named, target);
-                    }
-                    seat.check(second != Restart || (!between && due), &case);
                 }
+                let target = match second {
+                    ResumeBack if lead != original => original,
+                    ResumeBack => other,
+                    Compact | Restart => lead,
+                    _ => Uuid::new_v4(),
+                };
+                if second == Restart {
+                    // No new hook between the restart and the call.
+                    seat.restart();
+                } else {
+                    seat.transition(second, Named, target);
+                }
+                seat.check(second != Restart || (!between && due), &case);
             }
         }
     }
 }
 
-const CLAUDE: &[Edge] = &[Clear, Fork, ResumeSwitch, ResumeBack, Compact, Wake, Restart];
+/// One test for each first transition, over every second one. The match has no
+/// wildcard: a new `Edge` joins the list here or the ones its harness lacks.
+macro_rules! pairs_of {
+    ($all:ident: $kind:ident $road:ident [$($test:ident => $edge:ident),+] lacks [$($none:ident),*]) => {
+        mod $all {
+            use super::*;
 
-#[test]
-fn claude_hook_pairs() {
-    pairs(SessionKind::Claude, Road::Hooks, CLAUDE);
+            const EDGES: &[Edge] = &[$(Edge::$edge),+];
+            const _: fn(Edge) = |edge| match edge {
+                $(Edge::$edge => (),)+
+                $(Edge::$none => (),)*
+            };
+
+            $(#[test]
+            fn $test() {
+                pairs(SessionKind::$kind, Road::$road, EDGES, Edge::$edge);
+            })+
+        }
+    };
 }
 
-#[test]
-fn claude_mod_pairs() {
-    pairs(SessionKind::Claude, Road::Mod, CLAUDE);
-}
+pairs_of!(claude_hook_pairs: Claude Hooks [
+    clear => Clear, fork => Fork, resume_switch => ResumeSwitch, resume_back => ResumeBack,
+    compact => Compact, wake => Wake, restart => Restart
+] lacks []);
 
-#[test]
-fn agy_lead_pairs() {
-    // AgyTitle identifies the lead, with no distinct clear/fork or compaction signal.
-    pairs(SessionKind::Agy, Road::Hooks, &[ResumeSwitch, ResumeBack, Wake, Restart]);
-}
+pairs_of!(claude_mod_pairs: Claude Mod [
+    clear => Clear, fork => Fork, resume_switch => ResumeSwitch, resume_back => ResumeBack,
+    compact => Compact, wake => Wake, restart => Restart
+] lacks []);
+
+// AgyTitle identifies the lead, with no distinct clear/fork or compaction signal.
+pairs_of!(agy_lead_pairs: Agy Hooks [
+    resume_switch => ResumeSwitch, resume_back => ResumeBack, wake => Wake, restart => Restart
+] lacks [Clear, Fork, Compact]);
 
 #[test]
 fn an_unnamed_receipt_cannot_follow_a_changed_seat_checkpoint() {

@@ -14,6 +14,8 @@ struct Bed {
 
 impl Bed {
     fn new() -> Self {
+        // No test on this bed is about a write reaching the disk.
+        store::UNSYNCED.with(|u| u.set(true));
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();

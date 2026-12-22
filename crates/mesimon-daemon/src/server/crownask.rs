@@ -2064,6 +2064,8 @@ pub(in crate::server) mod ledger_tests {
     }
 
     pub(in crate::server) fn bed(name: &str) -> Bed {
+        // No test on this bed is about a write reaching the disk.
+        store::UNSYNCED.with(|u| u.set(true));
         let temp = tempfile::Builder::new()
             .prefix(&format!("msmn-crownask-{name}-"))
             .tempdir_in("/tmp")
