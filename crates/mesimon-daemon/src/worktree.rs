@@ -2095,8 +2095,9 @@ fn count_against(
 
 /// The counts the last passes read, by repository, then by branch and the
 /// ref it was counted against: the captured pair and its (behind, ahead).
-/// Two commits' count never changes, and a pass over a board of many
-/// repositories forked one `rev-list` a leg every 10 s (T-2044).
+/// Two commits' count changes only where their ancestry is rewritten
+/// (`fixed_history`), and a pass over a board of many repositories forked one
+/// `rev-list` a leg every 10 s (T-2044).
 type Counted = HashMap<(String, String), ((String, String), (u32, u32))>;
 static COUNTED: Mutex<BTreeMap<PathBuf, Counted>> = Mutex::new(BTreeMap::new());
 
@@ -2105,15 +2106,31 @@ static COUNTED: Mutex<BTreeMap<PathBuf, Counted>> = Mutex::new(BTreeMap::new());
 /// repository's branches. A failed count is never kept.
 struct Counts<'a> {
     repo: &'a Path,
-    /// A shallow history can still grow, and its counts with it; one that
-    /// cannot be told from here (`.git` is a file) is asked every time too.
+    /// Whether this pass may keep a count (`fixed_history`).
     kept: bool,
+}
+
+/// Whether two commits of `repo` count the same for good. A shallow history
+/// can still grow. `git replace` and a grafts file give a commit other parents
+/// while every tip stays, and taking one off gives the old ones back. Read off
+/// the files, with no fork; a repository that cannot be told from here (`.git`
+/// is a file, refs in a reftable, a file that does not read) is not fixed.
+fn fixed_history(repo: &Path) -> bool {
+    let git = repo.join(".git");
+    let absent = |name: &str| matches!(git.join(name).try_exists(), Ok(false));
+    let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let replaced = b"refs/replace/";
+    git.is_dir()
+        && ["shallow", "info/grafts", "reftable"].into_iter().all(absent)
+        && std::env::var_os("GIT_REPLACE_REF_BASE").is_none()
+        && std::fs::read_dir(git.join("refs/replace")).map_or_else(gone, |mut d| d.next().is_none())
+        && std::fs::read(git.join("packed-refs"))
+            .map_or_else(gone, |refs| !refs.windows(replaced.len()).any(|w| w == replaced))
 }
 
 impl<'a> Counts<'a> {
     fn of(repo: &'a Path) -> Self {
-        let git = repo.join(".git");
-        Self { repo, kept: git.is_dir() && !git.join("shallow").exists() }
+        Self { repo, kept: fixed_history(repo) }
     }
 
     fn keep(&self, live: impl Fn(&str) -> bool) {
@@ -2136,6 +2153,10 @@ impl<'a> Counts<'a> {
             }
         }
         let count = left_right(self.repo, from, to)?;
+        // Rewritten since the pass began: answered, and not kept.
+        if !fixed_history(self.repo) {
+            return Ok(count);
+        }
         let pair = (from.to_owned(), to.to_owned());
         lock().entry(self.repo.to_owned()).or_default().insert(slot, (pair, count));
         Ok(count)
@@ -4647,6 +4668,54 @@ mod tests {
         std::fs::write(repo.join(".git/shallow"), "").unwrap();
         pass(&inputs[..1], branch_tips(&repo, None));
         assert_eq!(kept(), 0);
+    }
+
+    /// `git replace --graft` makes the base hold the branch, and `-d` takes it
+    /// back, with every tip where it was: each pass says what git says then,
+    /// against the base and against an upstream that moved past it, with the
+    /// replacement a loose ref or a packed one.
+    #[test]
+    fn a_replaced_ancestry_is_counted_again_and_so_is_its_removal() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        testrepo::init(&repo, "a", "a");
+        let cut = branch_tip(&repo, "main");
+        testrepo::run(&repo, &["checkout", "-qb", "work"]);
+        testrepo::commit(&repo, "work", "1", "work");
+        testrepo::run(&repo, &["checkout", "-q", "main"]);
+        testrepo::commit(&repo, "b", "b", "main moves");
+        testrepo::run(&repo, &["checkout", "-qb", "up"]);
+        testrepo::commit(&repo, "c", "c", "the upstream moves on");
+        testrepo::run(&repo, &["update-ref", "refs/remotes/origin/main", "up"]);
+        testrepo::run(&repo, &["checkout", "-q", "main"]);
+        let input = FlagInput {
+            landing_tip: None,
+            recut: None,
+            ticket: ulid::Ulid(1),
+            branch: "work".into(),
+            base_oid: cut,
+            seen: None,
+            since: String::new(),
+        };
+        let read = |upstream: Option<&str>| {
+            let inputs = std::slice::from_ref(&input);
+            let f = compute_flags(&repo, "main", upstream, upstream.is_some(), inputs);
+            assert!(f.flags[0].trouble.is_none(), "{:?}", f.flags[0].trouble);
+            (f.flags[0].merged, f.flags[0].ahead)
+        };
+        let up = Some("origin/main");
+        for packed in [false, true] {
+            assert_eq!((read(None), read(up)), ((false, 1), (false, 1)));
+            assert_eq!(read(None), (false, 1), "and from the kept count");
+            testrepo::run(&repo, &["replace", "--graft", "main", "work"]);
+            if packed {
+                testrepo::run(&repo, &["pack-refs", "--all"]);
+            }
+            assert_eq!((read(None), read(up)), ((true, 0), (true, 0)), "packed: {packed}");
+            let main = branch_tip(&repo, "main");
+            testrepo::run(&repo, &["replace", "-d", &main]);
+            assert_eq!((read(None), read(up)), ((false, 1), (false, 1)), "packed: {packed}");
+        }
     }
 
     /// `compute_flags` says what the four single-question helpers said, per
