@@ -2697,7 +2697,13 @@ impl Daemon {
             if let (Some(call), Some(print)) = (&call, &print) {
                 if frame.event == "PreToolUse" {
                     let open = self.dialog_open.entry(id).or_default();
-                    if !open.iter().any(|o| o.call == *call) {
+                    if let Some(o) = open.iter_mut().find(|o| o.call == *call) {
+                        // The id asks this now (T-2036), or nothing the board
+                        // can draw: a sibling's answer draws from here. The
+                        // call stays, or its own end would draw no sibling.
+                        o.print = print.clone();
+                        o.content = content.clone();
+                    } else {
                         // Bounded: a held spell names a message's few.
                         if open.len() == 16 {
                             open.remove(0);

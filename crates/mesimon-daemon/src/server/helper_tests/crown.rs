@@ -573,6 +573,107 @@ fn a_plan_with_nothing_to_draw_retires_the_one_before_it() {
     }
 }
 
+/// A question hook of the helper's for `call`; `asks` empty is an input the
+/// board cannot draw.
+fn question_hook(c: &mut Crowned, event: &str, call: &str, asks: &str) {
+    let input = if asks.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({ "questions": [{
+            "question": asks, "header": "File", "multiSelect": false,
+            "options": [{ "label": "a", "description": "" }, { "label": "b", "description": "" }],
+        }] })
+    };
+    c.b.d.on_hook(HookFrame {
+        session: REVIEW.to_string(),
+        event: event.into(),
+        reason: None,
+        pane: None,
+        road: mesimon_core::road::Road::Hooks,
+        payload: serde_json::json!({
+            "tool_name": "AskUserQuestion", "tool_use_id": call, "tool_input": input,
+        }),
+    });
+}
+
+/// The helper stopped on questions, with `calls` in one message of its
+/// transcript.
+fn at_questions(c: &mut Crowned, calls: &[&str]) -> tempfile::TempDir {
+    let asking = SessionState::RequiresAction { reason: Reason::Question };
+    seat_helper(&mut c.b, REVIEW, "Review", asking);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.jsonl");
+    let lines: Vec<String> = calls
+        .iter()
+        .map(|call| {
+            let block = serde_json::json!({
+                "type": "tool_use", "id": call, "name": "AskUserQuestion", "input": {},
+            });
+            let message =
+                serde_json::json!({ "id": "m1", "role": "assistant", "content": [block] });
+            let line = serde_json::json!({ "uuid": call, "type": "assistant", "message": message });
+            format!("{line}\n")
+        })
+        .collect();
+    std::fs::write(&path, lines.concat()).unwrap();
+    let rec = c.b.d.board.sessions.iter_mut().find(|s| s.id == REVIEW).unwrap();
+    rec.transcript_path = Some(path.to_string_lossy().into_owned());
+    dir
+}
+
+/// Three questions in one message, and the second's id comes again with
+/// nothing to draw: its handle and the reply on its way go, the first one's
+/// answer does not bring them back, and the third is still drawn in its turn.
+#[test]
+fn a_siblings_answer_does_not_bring_a_retired_question_back() {
+    let mut c = Crowned::new("crown-sibling");
+    let _dir = at_questions(&mut c, &["8", "10", "9"]);
+    for (call, asks) in [("8", "Which file?"), ("10", "Which test?"), ("9", "Which line?")] {
+        question_hook(&mut c, "PreToolUse", call, asks);
+    }
+    assert_eq!(c.b.d.control_dialog_request(REVIEW), Some("9"));
+    let (request, seen) = shown_to_crown(&mut c);
+    let answer = Command::AgentAnswerTicket {
+        key: "T-2".into(),
+        seen: Some(seen),
+        request: request.clone(),
+        index: Some(0),
+        text: None,
+        answers: None,
+    };
+    no_err(c.b.d.handle_agent(c.me, answer.clone()));
+    assert!(c.b.d.dialog_delivery_pending(REVIEW));
+
+    question_hook(&mut c, "PreToolUse", "9", "");
+    assert_eq!(c.b.d.dialog_handle(REVIEW), None);
+    assert!(!c.b.d.dialog_delivery_pending(REVIEW), "the reply ends untyped");
+
+    question_hook(&mut c, "PostToolUse", "8", "Which file?");
+    let worker = c.b.worker;
+    assert_eq!(c.b.d.dialog_handle(REVIEW), None, "the retired question is not drawn again");
+    assert_eq!(c.b.d.dialog_of_handle(worker, &request), None);
+    assert!(matches!(c.b.d.handle_agent(c.me, answer), Response::Err { .. }));
+    assert!(!c.b.d.dialog_delivery_pending(REVIEW), "no fresh reply goes to it");
+
+    question_hook(&mut c, "PostToolUseFailure", "9", "");
+    assert_eq!(c.b.d.control_dialog_request(REVIEW), Some("10"), "the third question stands");
+    assert!(c.b.d.dialog_handle(REVIEW).is_some());
+}
+
+/// An id that comes again with another question is drawn with that one when
+/// a sibling's answer brings it up.
+#[test]
+fn a_siblings_answer_draws_the_question_its_id_asks_now() {
+    let mut c = Crowned::new("crown-sibling-new");
+    let _dir = at_questions(&mut c, &["9", "8"]);
+    for (call, asks) in [("9", "Which line?"), ("9", "Which test?"), ("8", "Which file?")] {
+        question_hook(&mut c, "PreToolUse", call, asks);
+    }
+    question_hook(&mut c, "PostToolUse", "8", "Which file?");
+    let (request, questions) = c.b.d.control_questions(REVIEW).unwrap();
+    assert_eq!((request, questions[0].question.as_str()), ("9", "Which test?"));
+}
+
 /// `plan: true` gives a helper's plan whole, as it gives the primary's.
 #[test]
 fn a_read_with_plan_has_the_helpers_whole_plan() {

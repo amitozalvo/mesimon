@@ -69316,6 +69316,13 @@ case; A the text before, B the cuts, C the final text, B with that line on
   the one version the workspace already has.
 - HL3 and HL4 trim `helper` as the board does, so a padded name is judged too.
 
+**Cold review, round 3.** A question retired that way came back: the open calls
+(T-988) kept what its id asked first, and a sibling's answer drew it from there,
+with a handle that took a reply. A repeated `PreToolUse` now replaces what the open
+call draws, with nothing if it cannot be drawn. *Refuted:* removing the open call.
+Its own end then named no call the board knew, and the next question of the message
+was never drawn (8, 9 and 10 asked, 9 retired: 10 was lost).
+
 Tests: `server/helper_tests/crown.rs`, `core/proposal/tests.rs`, `core/mcp.rs`,
 `ui/tests/change_proposals.rs`, `tools/helper_e2e.rs`. The e2es that sent a
 provider's request id now send the handle: that is the decision above. Slice 5
