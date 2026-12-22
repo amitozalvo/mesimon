@@ -28,6 +28,8 @@ pub(crate) struct Targets {
     /// Tier ids, whatever their scope.
     pub tiers: Vec<String>,
     pub defaults: Vec<mesimon_core::tier::TierScope>,
+    /// Helper ids.
+    pub helpers: Vec<String>,
     /// A column by its name now, and the keys proposed on it: its settings'
     /// file keys, `name` for a rename, `place`, `remove`.
     pub columns: std::collections::BTreeMap<String, Vec<String>>,
@@ -260,6 +262,7 @@ impl App {
                     Some(Target::DefaultTier(scope)) if !out.defaults.contains(&scope) => {
                         out.defaults.push(scope)
                     }
+                    Some(Target::Helper(id) | Target::HelperText(id)) => out.helpers.push(id),
                     Some(Target::Column(ColRef::Name(name))) => {
                         let key = match &p.changes[i].op {
                             Op::Setting { key, .. } | Op::Target { key, .. } => key.clone(),

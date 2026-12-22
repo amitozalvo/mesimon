@@ -3,10 +3,10 @@
   │                                                      │
   │  Default tier    codex                               │
   │  Tiers           none yet ›                          │
+  │  Helpers         none yet ›                          │
   │  Agent tools     ● on                                │
   │  Agent brief     ● on                                │
   │  Agent prompts   mesimon's words ›                   │
-  │                                                      │
   │                                                      │
   │                                                      │
   │                                                      │

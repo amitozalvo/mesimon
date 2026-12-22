@@ -98,6 +98,14 @@ before a ticket starts, and the crown picks by what you wrote.
 
 ![The tiers list in Settings: three tiers, each with its agent, model, effort and a line on when to use it](assets/demo/tiers.png)
 
+## Helpers beside the agent
+
+A helper is one more agent on the same ticket, started on a prompt you wrote: a reviewer, a
+tester, one that writes the docs. You define them in *Settings › Agents › Helpers* and start one
+from the ticket page, on the tier you pick. Each works in the ticket's folder, keeps its own
+conversation and leaves its findings as notes. mesimon ships no helpers.
+[More on helpers](docs/USING.md#helpers).
+
 ## Quick start
 
 ```sh
@@ -131,10 +139,11 @@ notifications and the mouse.
 2. **No config mutation.** `mesimon doctor` prints fixes for you to apply; it never applies one
    itself.
 3. **Zero prompt injection.** mesimon adds, removes and reorders no token of your conversation.
-   The board tools it gives its agents, and the agent brief below, are shown in full.
+   The board tools it gives its agents, and the two briefs below, are shown in full. The prompt a
+   helper starts on is the one you wrote or approved: mesimon ships none.
 
 The agent brief is the one paragraph mesimon adds to the system prompt of the agents it starts,
-word for word (*Settings › Agents › Agent brief* turns it off):
+word for word (*Settings › Agents › Agent brief* turns it off, for helpers too):
 
 ```text
 This session was started by mesimon on a ticket. FIRST,
@@ -144,6 +153,21 @@ are the brief, and the prompt is often only the ticket's
 title. Do not start work without them. Work stays on
 this ticket; a ticket filed from here is worked by a
 session of its own, never this one.
+```
+
+A [helper](docs/USING.md#helpers) gets this one in its place:
+
+```text
+This session was started by mesimon as a helper on a
+ticket, beside the ticket's own agent. The first prompt
+is the helper's text and the words of whoever started
+it. get_ticket reads the ticket, list_board the board,
+read_note a note and read_attachment a picture or file
+on one. write_note adds a note of this helper's own, and
+only its own notes are its to edit. raise_hand asks
+whoever started it, and lower_hand takes that back. The
+ticket's column, tags, title and description belong to
+its own agent and the person.
 ```
 
 [The promises in full](docs/PROMISES.md), with every path mesimon writes. If you find mesimon

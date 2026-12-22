@@ -46,6 +46,11 @@ an agent on a ticket and submit (Shift+Enter, or Start agent in Remote Control),
 is the ticket's title followed by the ticket's description — both your own words, written for
 that ticket, and nothing of mesimon's.
 
+A *helper*, one more agent on a ticket, starts on a prompt you wrote in *Settings › Agents ›
+Helpers*. mesimon ships no helper and no helper prompt. What it submits is the helper's prompt,
+then a blank line and the words of whoever started it, you or the crown; started without words, the
+helper's prompt alone. It adds nothing of its own to either.
+
 It does give the sessions it spawns scoped board tools — read and move its ticket, read and
 write its notes, tag it from the tags you already made, and file a new ticket — so an agent
 can see which ticket it is on and what it is about. One ticket per board can wear the
@@ -60,11 +65,22 @@ its turn has run, its tools, its last text and its pane's last rows) where *Sett
 Samples agents* lets it (on by default), each edit checked against the ticket
 as the agent last read it and lit on the card as it happens. Where *Settings › Crown ›
 Proposes setup* lets it (on by default), the crown may also propose changes to the crown
-instructions, the agent tiers, the columns and their settings, and new tags: a proposal writes nothing,
+instructions, the agent tiers, the columns and their settings, the helpers, and new tags: a
+proposal writes nothing,
 and only your Approve on the board or in Remote Control — executed on the computer that holds the crowned
 ticket — writes its changes, each checked then against what is on disk. Starts are capped by a per-board budget
-(Settings › Crown, three by default). A watch lets the crown park your agent once it is
+(Settings › Crown, three by default), and a helper the crown started counts. A watch lets the
+crown park your agent once it is
 eligible to sleep.
+
+The crown defines no helper by itself. It can propose one, a change to one or removing one: the
+proposal opens a hand on the crown's ticket that shows the helper's prompt whole, and you approve
+or reject the proposal whole. From an approval on, that prompt is what the helper starts on, and
+you can edit or delete it in Settings like one you typed.
+
+The crown may start a helper on a ticket, its own included, with words of its own after the
+helper's prompt, and may ask, sample and park a helper it started. A helper you started answers to
+you: the crown's words for it wait for your send.
 
 A crown can wake a parked agent with `start_agent`, whoever parked it. If you own the seat,
 the wake keeps its tier. When the agent launches, the crown owns the seat and its watch ends.
@@ -93,8 +109,25 @@ system prompt of the agent sessions mesimon starts in this repo — only those, 
 you started yourself — telling the agent to read its ticket before it starts work. It is on
 unless you turn it off: the [README](../README.md#three-promises) shows the exact text,
 `mesimon doctor` prints it, and *Settings › Agents › Agent brief* turns it off, for good on that
-board. Together with the tool registry
-it is everything mesimon adds to model input.
+board.
+
+A helper is told what it is on the ticket and what the board lets it do there, in that paragraph's
+place. The same switch turns it off. Word for word:
+
+```text
+This session was started by mesimon as a helper on a
+ticket, beside the ticket's own agent. The first prompt
+is the helper's text and the words of whoever started
+it. get_ticket reads the ticket, list_board the board,
+read_note a note and read_attachment a picture or file
+on one. write_note adds a note of this helper's own, and
+only its own notes are its to edit. raise_hand asks
+whoever started it, and lower_hand takes that back. The
+ticket's column, tags, title and description belong to
+its own agent and the person.
+```
+
+Together with the tool registry these are everything mesimon adds to model input.
 
 What the tools can and cannot do is in
 [What your agents can see](USING.md#what-your-agents-can-see).

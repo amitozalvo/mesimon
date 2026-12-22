@@ -72,6 +72,9 @@ fn screen_word(app: &App) -> String {
         (_, Mode::Editor(ed)) if matches!(ed.purpose, crate::app::EditorPurpose::Hand { .. }) => {
             "HAND".into()
         }
+        (_, Mode::Editor(ed)) if matches!(ed.purpose, crate::app::EditorPurpose::Helper { .. }) => {
+            "HELPER".into()
+        }
         (_, Mode::Editor(ed)) if !ed.composing() && !ed.asking() => "NOTE".into(),
         // The open hand on the whole screen (T-1931).
         (Screen::Ticket { .. }, Mode::Normal) if app.hand_full() => "HAND".into(),

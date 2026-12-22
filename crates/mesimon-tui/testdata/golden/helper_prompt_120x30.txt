@@ -1,0 +1,30 @@
+ HELPER   mesimon › kanban-tui
+
+   TODO                     2    IN PROGRESS              2    REVIEW                   2    DONE                    1
+                              ╭─ HELPER PROMPT ───────────────────────────────────────────╮
+   Decay treatments       >1y │  reviewer                                                 │  z Painted accent bar  >1y
+                              │  what it starts on                                        │
+   Keymap validator       >1y │                                                           │
+                              │  Read the diff against main.                              │
+                              │                                                           │
+                              │  Say what breaks, in a note.                              │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              │                                                           │
+                              ╰───────────────────────────────────── ^s save ∙ esc close ─╯
+
+
+ ^s save ∙ esc close

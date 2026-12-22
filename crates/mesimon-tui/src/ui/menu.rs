@@ -465,6 +465,29 @@ pub(super) fn draw_tier_edit(f: &mut Frame, app: &App) {
     draw_rows(f, app, *idx, &scoped(app, &format!("TIER ∙ {name}")), &words, &[], field);
 }
 
+/// The board's helpers (T-2039): a row each, its name and its prompt's first
+/// words, and one that makes a new one, which becomes its name's field.
+pub(super) fn draw_helpers(f: &mut Frame, app: &App) {
+    let Mode::Helpers { idx, naming } = &app.mode else { return };
+    let targets = app.proposed_targets();
+    let marked: Vec<bool> =
+        app.board.helpers.iter().map(|h| targets.helpers.contains(&h.id)).collect();
+    let rows = app.helper_rows();
+    let field = naming.as_ref().map(|b| ("Name: ", b));
+    draw_rows_with(f, app, *idx, "HELPERS", &rows, &[], field, "", None, dialog::MAX_W, &marked);
+}
+
+/// One helper's page (T-2039), a tier page's shape.
+pub(super) fn draw_helper_edit(f: &mut Frame, app: &App) {
+    let Mode::HelperEdit { idx, field, .. } = &app.mode else { return };
+    let Some(h) = app.edited_helper() else { return };
+    let proposed = app.proposed_targets().helpers.contains(&h.id);
+    let name = mesimon_core::text::scrub_cells(&h.name, false).to_uppercase();
+    let name = format!("HELPER ∙ {name}{}", if proposed { " ∙ change proposed" } else { "" });
+    let field = field.as_ref().map(|b| ("Name: ", b));
+    draw_rows(f, app, *idx, &name, &app.helper_page_rows(), &[], field);
+}
+
 /// The boards list (T-733), one level under Settings › Crown: the boards
 /// this one reaches, the boards open on this machine that it could, and a
 /// folder row, which becomes a path field in place. Dense like the tiers
@@ -607,7 +630,12 @@ fn draw_rows_with(
     let inner_w = rows_area.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut cursor_at: Option<(u16, u16)> = None;
-    for (i, item) in items.iter().enumerate() {
+    // More rows than the screen has room for: a window that holds the
+    // selected one, over the blank and the detail line (T-2039).
+    let window = (rows_area.height as usize).saturating_sub(2).max(1);
+    let first = (idx + 1).saturating_sub(window);
+    for (i, item) in items.iter().enumerate().skip(first).take(window) {
+        let y = (i - first) as u16;
         let selected = i == idx;
         let heading = headings.get(i).copied().unwrap_or(false);
         let style = if selected {
@@ -627,7 +655,7 @@ fn draw_rows_with(
                 let budget = inner_w.saturating_sub(3 + lead.width() + 1);
                 let (shown, cx) =
                     crate::text::edit_window(buf.as_str(), buf.width_before_cursor(), budget);
-                cursor_at = Some((inner.x + 3 + lead.width() as u16 + cx, inner.y + i as u16));
+                cursor_at = Some((inner.x + 3 + lead.width() as u16 + cx, inner.y + y));
                 format!("{lead}{shown}")
             }
             _ => truncate(&item.0, inner_w.saturating_sub(4)),
@@ -644,9 +672,9 @@ fn draw_rows_with(
         // A heading sits one cell in, its rows three: the indent is the
         // section, the way the settings groups read.
         // Each row is the mouse's to pick (T-716); a heading is a label.
-        if !heading && (i as u16) < rows_area.height {
+        if !heading && y < rows_area.height {
             app.hits.borrow_mut().record(
-                Rect { y: rows_area.y + i as u16, height: 1, ..rows_area },
+                Rect { y: rows_area.y + y, height: 1, ..rows_area },
                 crate::mouse::Target::Row(i),
             );
         }

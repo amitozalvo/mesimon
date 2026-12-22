@@ -13,6 +13,7 @@ pub(crate) mod full_page;
 pub(crate) mod hand_answers;
 pub(crate) mod hand_open;
 pub(crate) mod hand_texts;
+mod helper_defs;
 mod images;
 mod import;
 pub(crate) mod message_walk;
@@ -731,6 +732,20 @@ pub enum Mode {
     /// One tier's page (T-443), by id. `field` is the Name or Model row as a
     /// text field in place; `armed` is the removal row's first press.
     TierEdit {
+        id: String,
+        idx: usize,
+        field: Option<EditBuffer>,
+        armed: bool,
+    },
+    /// The helpers list (T-2039), one level under Settings → Agents: the
+    /// entries of `columns.toml` and a row to make one, `naming` its field.
+    Helpers {
+        idx: usize,
+        naming: Option<EditBuffer>,
+    },
+    /// One helper's page (T-2039), by id: name (`field` while it is typed),
+    /// prompt and the delete row, `armed` by its first press.
+    HelperEdit {
         id: String,
         idx: usize,
         field: Option<EditBuffer>,
@@ -1680,6 +1695,9 @@ pub enum EditorPurpose {
         scope: mesimon_core::command::CrownScope,
         from_playbook: Option<bool>,
     },
+    /// A helper's prompt (T-2039), as the board had it when the room opened;
+    /// one with no text is not on the board yet. The title is its name.
+    Helper { helper: mesimon_core::helper::HelperDef },
     /// The ask field's prompt in the bigger room (T-380): the one-line
     /// field's target and delivery ride along, the body IS the prompt, and
     /// nothing is saved — `^s` sends it through the field's own road. The
@@ -1708,7 +1726,9 @@ impl EditorPurpose {
     /// note's limit, or a prompt's for an ask (T-853).
     pub fn body_limit(&self) -> usize {
         match self {
-            EditorPurpose::Ask { .. } => mesimon_core::command::PROMPT_MAX_BYTES,
+            EditorPurpose::Ask { .. } | EditorPurpose::Helper { .. } => {
+                mesimon_core::command::PROMPT_MAX_BYTES
+            }
             EditorPurpose::Compose { .. }
             | EditorPurpose::Note { .. }
             | EditorPurpose::CrownDoc { .. }
@@ -1732,7 +1752,11 @@ impl Editor {
     ) -> Self {
         // An ask's words unpack too (T-853): a taken-back ask that named a
         // picture shows `[Image #N]` and keeps the id, as a note does.
-        let (plain, images) = crate::image_paste::unpack(body.as_str());
+        // A helper's prompt is kept as its bytes (T-2039): it holds no picture.
+        let (plain, images) = match purpose {
+            EditorPurpose::Helper { .. } => Default::default(),
+            _ => crate::image_paste::unpack(body.as_str()),
+        };
         let body = if images.is_empty() {
             body
         } else {
@@ -5613,7 +5637,7 @@ impl App {
     /// Request through the reconnect-tolerant seam: a transport failure
     /// becomes an ordinary Err response (every call site already surfaces
     /// those) and flags the reconnect cadence.
-    fn req(&mut self, command: Command) -> Response {
+    pub(crate) fn req(&mut self, command: Command) -> Response {
         // A card this board sends to another column is its own move: the
         // cursor rides it, and it is not played back (T-817). Stamped on
         // the answer (T-838): a move the daemon refused moved nothing, and
@@ -6641,6 +6665,7 @@ impl App {
                 self.mode = Mode::Sharing { idx, editing: None, armed: *armed };
             }
         }
+        self.settle_helper_page();
         // A note editor on a ticket that vanished has nowhere to save to,
         // and an ask room on one has nobody to send to.
         match &self.mode {
@@ -7583,7 +7608,9 @@ impl App {
             | Mode::ColumnSettings { describing: Some(buf), .. }
             | Mode::ColumnSettings { env_naming: Some(buf), .. }
             | Mode::Tiers { naming: Some(buf), .. }
-            | Mode::TierEdit { field: Some(buf), .. } => Some(buf),
+            | Mode::TierEdit { field: Some(buf), .. }
+            | Mode::Helpers { naming: Some(buf), .. }
+            | Mode::HelperEdit { field: Some(buf), .. } => Some(buf),
             _ => None,
         }
     }
@@ -7720,6 +7747,8 @@ impl App {
             | Mode::Sharing { idx, editing: None, .. }
             | Mode::Tiers { idx, naming: None }
             | Mode::TierEdit { idx, field: None, .. }
+            | Mode::Helpers { idx, naming: None }
+            | Mode::HelperEdit { idx, field: None, .. }
             | Mode::Boards { idx, typing: None, .. }
             | Mode::Import { idx, .. }
             | Mode::Links { idx, .. }
@@ -8124,7 +8153,13 @@ impl App {
             match ed.focus {
                 // The body keeps the paste's newlines: a note is the one
                 // field that reads block structure.
-                Field::Body => ("a note", ed.body.paste(text), ed.body.limit()),
+                Field::Body => {
+                    let what = match ed.purpose {
+                        EditorPurpose::Helper { .. } => "a helper's prompt",
+                        _ => "a note",
+                    };
+                    (what, ed.body.paste(text), ed.body.limit())
+                }
                 Field::Title => ("a title", ed.title.paste(text), ed.title.limit()),
             }
         // The three lists whose selected row is a field in place: a relay
@@ -8144,6 +8179,10 @@ impl App {
             ("a tier name", buf.paste(text), buf.limit())
         } else if let Mode::TierEdit { field: Some(buf), .. } = &mut self.mode {
             ("a tier's field", buf.paste(text), buf.limit())
+        } else if let Mode::Helpers { naming: Some(buf), .. }
+        | Mode::HelperEdit { field: Some(buf), .. } = &mut self.mode
+        {
+            ("a helper's name", buf.paste(text), buf.limit())
         } else if let Mode::Boards { typing: Some(buf), .. } = &mut self.mode {
             ("a board's folder", buf.paste(text), buf.limit())
         } else {
@@ -12432,6 +12471,8 @@ impl App {
                     | Mode::Sharing { editing: Some(_), .. }
                     | Mode::Tiers { naming: Some(_), .. }
                     | Mode::TierEdit { field: Some(_), .. }
+                    | Mode::Helpers { naming: Some(_), .. }
+                    | Mode::HelperEdit { field: Some(_), .. }
                     | Mode::Boards { typing: Some(_), .. }
             )
     }
@@ -12502,6 +12543,11 @@ impl App {
             }
             Mode::Tiers { .. } => Scope::Tiers,
             Mode::TierEdit { .. } => Scope::TierEdit,
+            Mode::Helpers { naming: Some(_), .. } | Mode::HelperEdit { field: Some(_), .. } => {
+                Scope::Input
+            }
+            Mode::Helpers { .. } => Scope::Helpers,
+            Mode::HelperEdit { .. } => Scope::HelperEdit,
             Mode::Boards { typing: Some(_), .. } => Scope::Input,
             Mode::Boards { .. } => Scope::Boards,
             Mode::Import { .. } => Scope::Import,
@@ -12583,6 +12629,8 @@ impl App {
                     | Scope::Sharing
                     | Scope::Tiers
                     | Scope::TierEdit
+                    | Scope::Helpers
+                    | Scope::HelperEdit
                     | Scope::Boards
                     | Scope::Import
                     | Scope::Brief
@@ -13092,8 +13140,9 @@ impl App {
             editor_asking: editor.is_some_and(|e| e.asking()),
             editor_body: editor.is_some_and(|e| e.focus == Field::Body),
             editor_dirty: editor.is_some_and(|e| e.dirty()),
-            editor_crown_doc: editor
-                .is_some_and(|e| matches!(e.purpose, EditorPurpose::CrownDoc { .. })),
+            editor_crown_doc: editor.is_some_and(|e| {
+                matches!(e.purpose, EditorPurpose::CrownDoc { .. } | EditorPurpose::Helper { .. })
+            }),
             crown_offer: self.prefs.crown_offer,
             crown_playbook_word: self.crown_playbook_word(),
             crown_offer_board: matches!(
@@ -13186,6 +13235,8 @@ impl App {
             tier_default_here: false,
             tier_machine_default: String::new(),
             tier_names: String::new(),
+            helper_names: String::new(),
+            helpers_enter_word: "",
             claude_unused: false,
             codex_in_use: false,
             agy_in_use: false,
@@ -13203,6 +13254,7 @@ impl App {
         };
         // Agent tiers (T-443): the rows, the dialogs' Enter words and `^r`.
         self.fill_tier_ctx(&mut ctx);
+        self.fill_helper_ctx(&mut ctx);
         self.fill_boards_ctx(&mut ctx);
         self.fill_import_ctx(&mut ctx);
         // The sharing dialog's Enter reads its word off the row under the
@@ -13545,6 +13597,12 @@ impl App {
             Mode::Tiers { naming: Some(_), .. } | Mode::TierEdit { field: Some(_), .. }
         ) {
             return self.key_tier_field(code, mods);
+        }
+        if matches!(
+            self.mode,
+            Mode::Helpers { naming: Some(_), .. } | Mode::HelperEdit { field: Some(_), .. }
+        ) {
+            return self.key_helper_field(code, mods);
         }
         if matches!(self.mode, Mode::Boards { typing: Some(_), .. }) {
             return self.key_board_field(code, mods);
@@ -14421,6 +14479,7 @@ impl App {
             Verb::Tiers => {
                 self.mode = Mode::Tiers { idx: 0, naming: None };
             }
+            Verb::Helpers => self.mode = Mode::Helpers { idx: 0, naming: None },
             // The boards this one reaches (T-733).
             Verb::CrownLinks => self.open_boards_list(),
             Verb::Import => self.open_import(),
@@ -16176,6 +16235,7 @@ impl App {
                     *idx = step(*idx, n, down);
                 }
             }
+            Scope::Helpers | Scope::HelperEdit => self.step_helpers(down),
             Scope::Import => self.import_step(down),
             // Any motion disarms an unlink's first press.
             Scope::Boards => {
@@ -16414,6 +16474,7 @@ impl App {
             Scope::Tiers => self.tiers_act(),
             Scope::Boards => self.boards_act(),
             Scope::Import => self.import_act(),
+            Scope::Helpers | Scope::HelperEdit => self.helpers_act(),
             Scope::TierEdit => self.tier_edit_act(),
             // A column row is a toggle, a cycle, the sort or the delete; the
             // dialog STAYS and the row relabels off the snapshot.
@@ -16559,6 +16620,7 @@ impl App {
             }
             Scope::Boards => self.return_to_settings(Verb::CrownLinks),
             Scope::Import => self.import_back(),
+            Scope::Helpers | Scope::HelperEdit => self.helpers_back(),
             // Back to the list, on the tier the page was about.
             Scope::TierEdit => {
                 let Mode::TierEdit { id, .. } = &self.mode else { return };
@@ -19198,6 +19260,7 @@ impl App {
                 }
                 EditorPurpose::Note { .. }
                 | EditorPurpose::CrownDoc { .. }
+                | EditorPurpose::Helper { .. }
                 | EditorPurpose::Hand { .. } => {}
             },
             // The field's `^r` (T-443) in the room, and on an unstarted
@@ -19217,6 +19280,7 @@ impl App {
                     }
                     EditorPurpose::Ask { .. }
                     | EditorPurpose::CrownDoc { .. }
+                    | EditorPurpose::Helper { .. }
                     | EditorPurpose::Hand { .. } => {}
                 }
             }
@@ -19263,7 +19327,9 @@ impl App {
                     self.mode = Mode::Editor(ed);
                     return self.set_ticket_workspace(ticket);
                 }
-                EditorPurpose::CrownDoc { .. } | EditorPurpose::Hand { .. } => {}
+                EditorPurpose::CrownDoc { .. }
+                | EditorPurpose::Helper { .. }
+                | EditorPurpose::Hand { .. } => {}
                 // The ask field's delivery ring, in the bigger room.
                 EditorPurpose::Ask { review, target, queued, immediately, accept_plan, .. } => {
                     let target = target.clone();
@@ -19339,6 +19405,7 @@ impl App {
                 format!("ask-{}.md", ticket.map_or("ticket", |t| t.short_key.as_str()))
             }
             EditorPurpose::CrownDoc { scope, .. } => format!("{}-CROWN.md", scope.word()),
+            EditorPurpose::Helper { .. } => "helper-prompt.md".into(),
             EditorPurpose::Hand { .. } => "hand.md".into(),
             EditorPurpose::Note { ticket, note } => {
                 let t = self.board.ticket(*ticket);
@@ -19402,8 +19469,12 @@ impl App {
                             self.write_crown_doc(&mut ed, scope, ticket, body)?;
                         }
                     }
+                    EditorPurpose::Helper { .. } if ed.dirty() => {
+                        self.write_helper_prompt(&mut ed)?;
+                    }
                     EditorPurpose::Note { .. }
                     | EditorPurpose::CrownDoc { .. }
+                    | EditorPurpose::Helper { .. }
                     | EditorPurpose::Hand { .. } => self.status = "unchanged".into(),
                     EditorPurpose::Compose { .. } => {
                         self.status = format!("edited in {} ∙ ^s saves", self.editor_name())
@@ -19471,8 +19542,16 @@ impl App {
                 }
                 EditorPurpose::Note { .. }
                 | EditorPurpose::CrownDoc { .. }
+                | EditorPurpose::Helper { .. }
                 | EditorPurpose::Hand { .. } => {}
             }
+        }
+        if let EditorPurpose::Helper { helper } = &ed.purpose {
+            if ed.dirty() {
+                self.status.clear();
+            }
+            self.leave_helper_prompt(&helper.id, false);
+            return Ok(());
         }
         if let EditorPurpose::CrownDoc { scope, from_playbook: Some(from_settings), .. } =
             ed.purpose
@@ -19824,7 +19903,9 @@ impl App {
             // Unbound in the ask room; the one thing the press could mean.
             EditorPurpose::Ask { .. } => self.editor_send(ed),
             EditorPurpose::Compose { .. } => self.mint_composed(ed, true),
-            EditorPurpose::CrownDoc { .. } | EditorPurpose::Hand { .. } => {
+            EditorPurpose::CrownDoc { .. }
+            | EditorPurpose::Helper { .. }
+            | EditorPurpose::Hand { .. } => {
                 self.mode = Mode::Editor(ed);
                 Ok(())
             }
@@ -19963,6 +20044,17 @@ impl App {
             // A hand's words are read, never saved (T-1786).
             EditorPurpose::Hand { .. } => {
                 self.mode = Mode::Normal;
+                Ok(())
+            }
+            EditorPurpose::Helper { helper } => {
+                // A clean room closes, but a new helper's is never clean:
+                // blank, the board says what it lacks.
+                let new = helper.text.is_empty();
+                if (ed.dirty() || new) && !self.write_helper_prompt(&mut ed)? {
+                    self.mode = Mode::Editor(ed);
+                } else {
+                    self.leave_helper_prompt(&helper.id, new);
+                }
                 Ok(())
             }
             EditorPurpose::CrownDoc { ticket, scope, from_playbook } => {
@@ -25092,6 +25184,16 @@ pub(crate) mod test_support {
                     self.board.prompts.set(which, text);
                     Ok(Response::Ok)
                 }
+                Command::SaveHelper { was, helper } => {
+                    Ok(match self.board.save_helper(was.as_ref(), helper) {
+                        Ok(()) => Response::Ok,
+                        Err(message) => Response::Err { message },
+                    })
+                }
+                Command::DeleteHelper { helper } => Ok(match self.board.delete_helper(&helper) {
+                    Ok(()) => Response::Ok,
+                    Err(message) => Response::Err { message },
+                }),
                 Command::SortColumn { column, by } => {
                     let none = std::collections::HashSet::new();
                     self.board.sort_column(&column, by, &none);

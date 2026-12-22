@@ -1240,6 +1240,19 @@ pub enum Command {
         #[serde(default)]
         text: Option<String>,
     },
+    /// Create or edit one of the board's helpers (T-2039). `was` is the entry
+    /// as the person was shown it, `None` for a new one: a save over an entry
+    /// changed or removed since is refused. The id never changes.
+    SaveHelper {
+        #[serde(default)]
+        was: Option<crate::helper::HelperDef>,
+        helper: crate::helper::HelperDef,
+    },
+    /// Remove one of the board's helpers, as the person was shown it. New
+    /// ones no longer start; those on a ticket stay and are still asked.
+    DeleteHelper {
+        helper: crate::helper::HelperDef,
+    },
     /// Whether a committed worker receives the board's background task prompt.
     SetBackgroundTaskNotice {
         on: bool,
@@ -2305,6 +2318,8 @@ impl Command {
             | SetFollowUpMode { .. }
             | SetDefaultColumn { .. }
             | SetAgentPrompt { .. }
+            | SaveHelper { .. }
+            | DeleteHelper { .. }
             | SetBackgroundTaskNotice { .. }
             | IgnoreBriefOffer
             | CreateCrownDoc { .. }

@@ -84,6 +84,19 @@ mod tests {
         assert!(readme.contains(&format!("```text\n{TEXT}\n```")), "README lost the brief");
     }
 
+    /// T-2039: a helper's paragraph is shown as whole, in both places that
+    /// promise it.
+    #[test]
+    fn the_readme_and_the_promises_show_the_helpers_text() {
+        let shown = format!("```text\n{FOR_HELPER}\n```");
+        for (page, text) in [
+            ("README", include_str!("../../../README.md")),
+            ("PROMISES", include_str!("../../../docs/PROMISES.md")),
+        ] {
+            assert!(text.contains(&shown), "{page} lost the helper's brief");
+        }
+    }
+
     /// T-2033: a helper's names its tools, and none that the board refuses it.
     #[test]
     fn the_helpers_text_names_its_own_tools_and_no_other() {

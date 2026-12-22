@@ -264,6 +264,12 @@ pub enum Scope {
     /// One tier's page (T-443): name, provider, model, effort, delete. The
     /// column dialog's shapes — `h`/`l` step the provider and the effort.
     TierEdit,
+    /// The helpers list (T-2039), one level under Settings › Agents: the
+    /// board's helpers and a row to make one. A name being typed makes the
+    /// scope `Input`, a prompt the editor's.
+    Helpers,
+    /// One helper's page (T-2039): name, prompt, delete.
+    HelperEdit,
     /// The boards list (T-733), one level under Settings → Crown: the boards
     /// this one reaches, the boards open on this machine that it could, and
     /// a row that takes a folder. Its rows are the links and the machine's
@@ -328,7 +334,7 @@ impl Scope {
     /// Every scope, for the validators. Beside the enum so a new variant is
     /// added here in the same edit; `scope_list_is_complete` catches the one
     /// that is not.
-    pub const ALL: [Scope; 47] = [
+    pub const ALL: [Scope; 49] = [
         Scope::Global,
         Scope::Board,
         Scope::Ticket,
@@ -376,6 +382,8 @@ impl Scope {
         Scope::AnswerNote,
         Scope::Change,
         Scope::Cost,
+        Scope::Helpers,
+        Scope::HelperEdit,
     ];
 
     /// The scope a key falls through to when this one does not bind it.
@@ -401,6 +409,8 @@ impl Scope {
             | Scope::Sharing
             | Scope::Tiers
             | Scope::TierEdit
+            | Scope::Helpers
+            | Scope::HelperEdit
             | Scope::Boards
             | Scope::Import
             | Scope::Cost
@@ -459,6 +469,8 @@ impl Scope {
             Scope::Sharing => "SHARING",
             Scope::Tiers => "TIERS",
             Scope::TierEdit => "TIER",
+            Scope::Helpers => "HELPERS",
+            Scope::HelperEdit => "HELPER",
             Scope::Boards => "BOARDS",
             Scope::Import => "IMPORT",
             Scope::Cost => "COST",
@@ -920,6 +932,8 @@ pub enum Verb {
     DefaultTier,
     /// The Settings door to the tiers list (T-443).
     Tiers,
+    /// The Settings door to the board's helpers (T-2039).
+    Helpers,
     /// `^r` (T-443): the ticket's next agent tier — saved at once on an
     /// unstarted ticket (`empty_seat`, on the board, ticket page or note
     /// editor, T-1535), and staged as a pick riding the draft or the ask in
@@ -1938,6 +1952,12 @@ pub struct Ctx {
     /// The tiers list's cursor is on a tier its scope orders, beside another
     /// one (T-562): the machine's tiers, or a board's own.
     pub tier_can_nudge: bool,
+    // ---- the board's helpers (T-2039) ----
+    /// The Helpers door's label: their names, space-joined.
+    pub helper_names: String,
+    /// What Enter does on the helpers list's row, or on a helper's page;
+    /// empty is inert.
+    pub helpers_enter_word: &'static str,
     // ---- linked boards (T-733) ----
     /// The Reaches boards door's label: the names of the boards this one
     /// reaches, space-joined; empty where it reaches none.
@@ -2136,7 +2156,9 @@ pub struct Ctx {
     pub editor_body: bool,
     /// The editor holds changes not yet saved.
     pub editor_dirty: bool,
-    /// The editor is on a user-authored `CROWN.md` file (T-1515).
+    /// The editor is on a user-authored `CROWN.md` file (T-1515), or on a
+    /// helper's prompt (T-2039): text of no ticket's, which takes no
+    /// picture, tier or workspace.
     pub editor_crown_doc: bool,
     /// The ticket page's rail cursor is on a `♛ CROWN.md` row (T-1515).
     pub sel_crown_doc: bool,
@@ -5671,6 +5693,44 @@ static BOARDS: &[Binding] = &[
     },
 ];
 
+/// The helpers list and a helper's page (T-2039), one level under Settings ›
+/// Agents: the boards list's three keys, Enter doing what the row says.
+static HELPERS: &[Binding] = &[
+    Binding {
+        keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
+        verb: Verb::CursorDown,
+        show: "jk",
+        hint: |_| "select",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 10,
+    },
+    Binding {
+        keys: &[Key::Enter],
+        verb: Verb::Act,
+        show: "enter",
+        hint: |c| c.helpers_enter_word,
+        avail: |c| !c.helpers_enter_word.is_empty(),
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: true,
+        prio: 20,
+    },
+    Binding {
+        keys: &[Key::Char('q'), Key::Esc],
+        verb: Verb::Back,
+        show: "esc",
+        hint: |_| "back",
+        avail: always,
+        class: Class::Plain,
+        group: Group::Navigate,
+        mutates: false,
+        prio: 250,
+    },
+];
+
 /// The import list (T-1532), one level under Settings › Behaviour: the
 /// boards open on this machine, then the switches for the one chosen.
 static IMPORT: &[Binding] = &[
@@ -6857,6 +6917,15 @@ static SETTINGS_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
+    // The board's helpers (T-2039): the person's own prompts, in
+    // `columns.toml`. mesimon ships none (promise 3).
+    MenuItem {
+        verb: Verb::Helpers,
+        label: |_| "Helpers".into(),
+        detail: |_| "more agents for a ticket, each started on a prompt you wrote".into(),
+        avail: always,
+        key: "",
+    },
     // The crown's spawn budget (T-412). Board state in `columns.toml` like
     // the provider row: the cap on agents an agent may have running at once
     // is a property of the board, not of the person's terminal.
@@ -7510,6 +7579,7 @@ fn section_verbs(section: SettingsSection) -> &'static [Verb] {
         SettingsSection::Agents => &[
             Verb::DefaultTier,
             Verb::Tiers,
+            Verb::Helpers,
             Verb::McpTools,
             Verb::SystemPrompt,
             Verb::AgentPrompts,
@@ -7671,6 +7741,7 @@ pub fn value(verb: Verb, c: &Ctx) -> Option<Value> {
         Verb::MergeTrainNotice => Value::Switch(c.merge_train_notice),
         Verb::DefaultTier => Value::Word(or(&c.tier_default, crate::tier::CLAUDE).into()),
         Verb::Tiers => Value::Door(or(&c.tier_names, "none yet").into()),
+        Verb::Helpers => Value::Door(or(&c.helper_names, "none yet").into()),
         Verb::McpTools => Value::Switch(c.mcp_tools),
         Verb::ProjectPage => Value::Door(PROJECT_PAGE.trim_start_matches("https://").into()),
         Verb::SystemPrompt => Value::Switch(c.system_prompt),
@@ -10458,6 +10529,7 @@ pub fn bindings(scope: Scope) -> &'static [Binding] {
         Scope::Sharing => SHARING,
         Scope::Tiers => TIERS,
         Scope::TierEdit => TIER_EDIT,
+        Scope::Helpers | Scope::HelperEdit => HELPERS,
         Scope::Boards => BOARDS,
         Scope::Import => IMPORT,
         Scope::Cost => COST,
@@ -11035,6 +11107,8 @@ mod tests {
                 Scope::AnswerNote => 44,
                 Scope::Change => 45,
                 Scope::Cost => 46,
+                Scope::Helpers => 47,
+                Scope::HelperEdit => 48,
             }
         }
         for (i, s) in Scope::ALL.iter().enumerate() {
@@ -13551,6 +13625,7 @@ mod tests {
                 vec![
                     Verb::DefaultTier,
                     Verb::Tiers,
+                    Verb::Helpers,
                     Verb::McpTools,
                     Verb::SystemPrompt,
                     Verb::AgentPrompts,

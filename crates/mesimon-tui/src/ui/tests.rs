@@ -24,6 +24,8 @@ mod ask_menu;
 mod companion;
 mod cost;
 mod duplicate;
+#[path = "tests/helper_defs.rs"]
+mod helper_defs;
 #[path = "tests/helpers.rs"]
 mod helpers;
 mod phase1_contract;

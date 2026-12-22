@@ -11,6 +11,7 @@ use mesimon_core::tier::Tier;
 mod authority;
 mod bound;
 mod crown;
+mod settings;
 mod starts;
 
 const REVIEW: uuid::Uuid = uuid::Uuid::from_u128(0x2032);

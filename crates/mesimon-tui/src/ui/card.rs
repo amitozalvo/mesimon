@@ -1641,13 +1641,14 @@ pub(super) fn render(
             glyphs::helper_mark(s, asks, tier, ctx.spin).map(|mark| (*s, mark))
         })
         .collect();
+    let shown_by = ticket.hand_shown_by(|h| here(h, ctx.elsewhere)).map(|(_, by)| by);
     if !(selected || trail || held || doomed || ctx.row) {
         if !marked.is_empty() {
             let mut row = bar_spans();
             row.push(Span::raw(" ".repeat(1 + glyph_cells)));
             let ink = Style::default().fg(if cursorish { theme.sel.dim2 } else { theme.rest.dim2 });
             let room = t_cells.saturating_sub(glyph_cells);
-            let helpers = helpers_first(marked.clone());
+            let helpers = helpers_first(marked.clone(), shown_by);
             row.extend(session_spans(theme, helpers, room, ink, ink, None));
             let used = super::spans_width(&row);
             row.push(Span::raw(" ".repeat((ctx.width as usize).saturating_sub(used))));
@@ -2042,7 +2043,7 @@ pub(super) fn render(
             ranked.iter().map(|s| (*s, glyphs::session_glyph(s, tier, ctx.spin))).collect();
         if selected && (listed.len() > 1 || !marked.is_empty()) {
             let room = t_cells.saturating_sub(2);
-            let helpers = helpers_first(marked);
+            let helpers = helpers_first(marked, shown_by);
             listed.extend(helpers.iter().copied());
             if !helpers.is_empty() && sessions_width(&listed, tier) > room {
                 listed = helpers;
@@ -2200,11 +2201,15 @@ fn session_word(s: &SessionRecord) -> String {
 /// A session and the mark it wears on the card's sessions row.
 type Marked<'a> = (&'a SessionRecord, (char, Register));
 
-/// Helpers in the order a card names them (T-2034): those that need someone,
-/// then those in trouble, so what does not fit and is counted (`+N`) is never
-/// the one the card's `!` is about.
-fn helpers_first(mut marked: Vec<Marked>) -> Vec<Marked> {
-    marked.sort_by_key(|(s, (_, reg))| (*reg != Register::Attn, *reg != Register::Err, s.id));
+/// Helpers in the order a card names them (T-2034): `asker`, whose hand's
+/// words the card shows (T-2039), those that need someone, then those in
+/// trouble, so what does not fit and is counted (`+N`) is never the one the
+/// card's `!` is about.
+fn helpers_first<'a>(mut marked: Vec<Marked<'a>>, asker: Option<&str>) -> Vec<Marked<'a>> {
+    marked.sort_by_key(|(s, (_, reg))| {
+        let asks = asker.is_some_and(|by| mesimon_core::person_hand::is_author(by, s.id));
+        (!asks, *reg != Register::Attn, *reg != Register::Err, s.id)
+    });
     marked
 }
 

@@ -4,10 +4,10 @@
       │                                                                                                          │
    Dec│  Theme               Default tier    claude                                                              │
       │                      Tiers           none yet ›                                                          │
-   Key│  Appearance          Agent tools     ● on                                                                │
-      │                      Agent brief     ● on                                                                │
-      │  Notifications       Agent prompts   mesimon's words ›                                                   │
-      │                                                                                                          │
+   Key│  Appearance          Helpers         none yet ›                                                          │
+      │                      Agent tools     ● on                                                                │
+      │  Notifications       Agent brief     ● on                                                                │
+      │                      Agent prompts   mesimon's words ›                                                   │
       │  Behaviour                                                                                               │
       │                                                                                                          │
       │▎ Agents                                                                                                  │

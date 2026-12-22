@@ -69328,3 +69328,44 @@ Tests: `server/helper_tests/crown.rs`, `core/proposal/tests.rs`, `core/mcp.rs`,
 provider's request id now send the handle: that is the decision above. Slice 5
 (Settings, README, PROMISES) is not here. The full workspace suite is owed after
 merge.
+
+## Helpers are defined in Settings, and the docs say what they are (T-2039, 2026-12-22)
+
+Slice 5 of T-426, the last.
+
+- **Settings › Agents › Helpers** (`app/helper_defs.rs`, `menu::draw_helpers`,
+  `draw_helper_edit`): the list, a helper's page (name, prompt, delete on two
+  presses), and the note editor on its prompt (`EditorPurpose::Helper`). A new
+  helper is a name, then a prompt; nothing is on the board until both are. mesimon
+  ships none and offers none.
+- **`SaveHelper { was, helper }` and `DeleteHelper { helper }`** carry the entry as
+  the client last read it. One changed or removed since is refused in words
+  (`Board::save_helper`), so a rename never writes an old prompt over one an
+  approved proposal just set. The prompt's room says `changed elsewhere` or
+  `deleted elsewhere` while it is open, and a save there is then the person's
+  choice. No agent has either command. An edit is on disk before it is answered,
+  and one that cannot be written is taken back.
+- The id outlives a rename. A delete touches no session: a helper on a ticket keeps
+  its name, is asked and wakes.
+- An entry of the file that is never used (no id, a repeated name or id, a long
+  name) is listed with why (`Board::helper_entries`), since a name it holds is taken.
+- `draw_rows_with` scrolls: a list longer than the screen keeps the selected row and
+  its detail in view. The tiers and boards lists have it too.
+- **The card** names first the helper whose hand's words it shows
+  (`Ticket::hand_shown_by`), before others that need someone: with room for one, the
+  words and the name were two helpers'.
+- README and PROMISES show `brief::FOR_HELPER` whole, held by a test, and promise 3
+  covers a helper's first prompt and a proposed definition. USING has a Helpers
+  section. No page still named `read_shell` or the terminal's adoption.
+
+**Refuted.** *A save by id alone:* an open prompt would bring back a deleted
+helper unasked. *One editor for name and prompt:* its title field is a
+ticket's; the name is one row, as a tier's is.
+
+**Limits.** `mesimon doctor` and the Agent brief dialog show the ticket agent's brief
+alone; the helper's is in the README and PROMISES. The list has no reorder.
+
+Tests: `core/helper.rs`, `server/helper_tests/settings.rs`,
+`ui/tests/helper_defs.rs` (80×24 and 120×30), `ui/tests/helpers.rs`,
+`tools/helper_e2e.rs`. No agent-facing text changed, so no rig case. Full workspace
+suite is owed after merge.

@@ -1,0 +1,24 @@
+ HELPER   mesimon › kanban-tui
+
+   TODO                           2    IN PROGRESS                   2   2   1
+╭─ HELPER PROMPT ──────────────────────────────────────────────────────╮
+│  reviewer                                                            │ R   D
+│  what it starts on                                                   │ E   O
+│                                                                      │ V   N
+│  Read the diff against main.                                         │ I   E
+│                                                                      │ E
+│  Say what breaks, in a note.                                         │ W
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+│                                                                      │
+╰──────────────────────────────────────────────── ^s save ∙ esc close ─╯
+
+
+ ^s save ∙ esc close

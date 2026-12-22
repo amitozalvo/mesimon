@@ -478,6 +478,41 @@ fn a_full_helper_row_counts_the_rest() {
     assert_eq!(row, "✻ auditor !  > documenta~ ⠋ +2");
 }
 
+/// Two helpers need someone and one fits (T-2039): it is the one whose hand
+/// the card's words are, whichever started first; the other is counted.
+#[test]
+fn the_helper_whose_words_the_card_shows_is_named_first() {
+    for (asks, raised) in [(34, 35), (35, 34)] {
+        for for_crown in [false, true] {
+            let mut b = board();
+            let name = |n| if n == 34 { "documenter" } else { "researcher" };
+            seat(&mut b, asks, name(asks), "astra", ASKS);
+            seat(&mut b, raised, name(raised), "astra", DONE);
+            seat(&mut b, 36, "accountant", "astra", ASKS);
+            let t = b.ticket_mut(ulid_n(T3)).unwrap();
+            if for_crown {
+                t.helper_hands = vec![Raised {
+                    at: "@1".into(),
+                    by: format!("agent:{}", uuid_n(raised)),
+                    reason: "Which key?".into(),
+                    for_crown: true,
+                }];
+            } else {
+                t.open_hands = vec![hand(raised, "Which key?")];
+            }
+            let app = app_graphite(b.clone());
+            let lines = render(&app, 120, 30);
+            let at = row_at(&lines, "Fix OSC-11");
+            let closed = lines[at..at + 4].join("\n");
+            let want = format!("> {} !", name(raised));
+            assert!(closed.contains(&want) && closed.contains('+'), "{want}: {closed}");
+            assert!(!closed.contains("accountant"), "it is counted: {closed}");
+            let open = open_card(b, 120);
+            assert!(open.iter().any(|r| r.starts_with(&want)), "{want}: {open:#?}");
+        }
+    }
+}
+
 /// T-3's open card, the board's cursor on it, on a screen `width` wide.
 fn open_card(b: Board, width: u16) -> Vec<String> {
     let mut app = app_graphite(b);

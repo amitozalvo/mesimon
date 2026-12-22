@@ -10,6 +10,7 @@ The [README](../README.md) gets you to a first agent. This page is the rest.
 - [Descriptions, notes and links](#descriptions-notes-and-links)
 - [Keyboard layouts and terminals](#keyboard-layouts-and-terminals)
 - [Agents and follow-ups](#agents-and-follow-ups)
+- [Helpers](#helpers)
 - [Sleeping idle agents](#sleeping-idle-agents)
 - [Keeping the machine awake](#keeping-the-machine-awake)
 - [Pictures in notes](#pictures-in-notes)
@@ -386,8 +387,8 @@ returns to the board while it keeps working.</sub>
 The board is deliberately quiet — exactly one saturated colour exists, and it means *this
 session is waiting on you*.
 
-`x` sleeps a ticket's sessions and wakes them again. When finished agents sit idle in DONE, `X`
-sleeps them all. The Esc menu archives finished tickets and lists the archive. A column's
+`x` sleeps a ticket's sessions, its helpers included, and wakes the ticket's agent again. When
+finished agents sit idle in DONE, `X` sleeps them all. The Esc menu archives finished tickets and lists the archive. A column's
 settings can hold back a ticket whose `Summary` still has an unticked box (**Coming in › Needs
 boxes ticked**, off by default): it cannot enter that column, is never offered from it and
 cannot be archived from it until the box is ticked or taken out. When a rule like that refuses
@@ -590,7 +591,7 @@ runs, and where the board sets its own value the row's description names the mac
 it. Switching providers
 leaves existing sessions, including sleeping ones, with their original provider. Accepted queued
 starts keep their choice.
-Each ticket has one live agent seat.
+A ticket has one agent of its own at a time; [helpers](#helpers) work beside it.
 Where Claude Code is 2.1.287 or newer, mesimon loads its own mod into each Claude session it
 starts, in place of the hooks and the MCP server it generates for an older one; `mesimon doctor`
 says which of the two a session got. The mod reports the session's events to the board, refuses
@@ -622,7 +623,7 @@ background, and the turn goes on. On the mod road a draft you are typing in the 
 prompt box is never replaced: the words are then sent `now` instead. A queued prompt appears on
 the ticket page; Ctrl+Y sends it now and Ctrl+U takes it back for editing. Remote Control
 defaults to Queue and offers the same two actions.
-The queue holds one prompt per ticket in memory; daemon restarts discard it.
+The queue holds one prompt per agent in memory; daemon restarts discard it.
 Words that begin with `!` are a shell command for Claude Code's prompt box, as when you type
 `!` in its pane: from the ask field or from Remote Control they are typed into the box, which
 runs them in its bash mode and shows the agent the output — the road for a step auto mode
@@ -634,6 +635,53 @@ while it runs. Only you send one: a `!` line in the crown's `ask_agent`, or in a
 ask, is refused, as is a ticket title an agent sets that begins with `!`, since a start types the
 title into the box. For the same reason a Claude agent is not started on any ticket whose title
 begins with `!`; rename it first.
+
+## Helpers
+
+A helper is one more agent on a ticket, beside the ticket's own, started on a prompt you wrote. A
+reviewer reads the branch while the agent goes on, a tester runs what it built.
+
+**Settings › Agents › Helpers** lists this board's helpers. `+ new helper` asks for a name of up to
+16 characters, no other helper's, and then opens its prompt in the editor, where `ctrl-s` saves it.
+`enter` on a helper opens its page: its name, its prompt and **Delete helper**, which takes two
+presses. A changed prompt is for helpers started after it. A deleted helper is offered on no
+ticket, and the ones already on a ticket stay, with the name they started with, and can still be
+asked. mesimon ships no helpers and no prompts for them. They are kept in the board's
+`columns.toml`, and an import from another board does not bring them.
+
+**Starting one.** A ticket's page has a row for each helper the ticket has none of yet,
+`+ reviewer   on claude`, on the board's default tier. `ctrl-r` steps the tier, `ctrl-shift-r`
+steps it back, and `enter` starts the helper. `shift+enter` starts it with words of yours after its
+prompt. Files cannot go with those first words: start it, then send them. A helper works in its
+ticket's folder. Where the ticket's worktree was cleaned up it works in the main checkout, and
+waits there behind the agent at work. In a column whose agent tools are off no helper starts.
+
+**On the ticket page** a helper is a row under the ticket's agent, with its name and tier.
+`enter` steps into its pane, wakes it or resumes a crashed one, `shift+enter` asks it, and `ctrl-r`
+moves it to another tier of its provider. The crown can start the same helper on a second tier;
+a ticket never has it twice on one. Each helper keeps its own conversation and its own queued
+prompt.
+
+**On the board** a card names a helper only while it works, failed or waits for someone, such as
+`> reviewer ⠋`, those that wait first and `+2` for what does not fit. A helper that needs you
+lights the card as the ticket's agent does. A helper never moves its ticket. `x` sleeps the
+ticket's agent and every helper on it, and wakes the agent alone. A ticket with an awake helper is
+not archived or snoozed until the helper sleeps.
+
+**What it leaves** is notes under its name. They are never the ticket's description, and a
+checklist or a pull request in one does not count for the ticket. A helper edits only its own
+notes. When it needs an answer it raises a hand under its name, and your answer wakes it if it
+sleeps.
+
+**From your phone**, a ticket's chat is with the ticket's own agent. A helper's hand is in the
+Inbox and is answered there. Words for a helper are sent from the board; Remote Control refuses
+them and names the helper.
+
+**The crown** can start a helper with words of its own after the prompt, ask it, sample it and put
+it to sleep, and can propose new ones ([Proposes setup](#the-crown-one-agent-runs-the-board)).
+A helper answers to whoever started it: the crown's words for one you started wait on the card for
+your send. A helper the crown started counts among the agents it may have awake, and when it
+finishes the crown is told which notes it wrote.
 
 ## The crown: one agent runs the board
 
@@ -801,7 +849,8 @@ sent to the agent. A seat you own stays outside the crown’s sample, even on a 
 While the row is off, the crown is refused in words that name it.
 
 **Settings › Crown › Proposes setup** (on by default) lets the crown propose changes to crown
-instructions (the board's and the machine's `CROWN.md`), agent tiers, columns and their settings.
+instructions (the board's and the machine's `CROWN.md`), agent tiers, columns and their settings,
+and [helpers](#helpers): a new one, a new name or prompt, or removing one, its prompt shown whole.
 It can also propose adding a tag by name and group. A proposal opens a hand on the crown's own ticket
 and writes nothing. You approve or reject it whole, with an optional note, at the computer that
 holds it; only approval changes the board, and the crown is told which you chose. A target that
@@ -831,7 +880,8 @@ setting from what it replaced and tells the crown. It cannot undo what the board
 merge, a move). A change you edited since is left as it is and named. The undo is one step, while
 the hand is open. It cannot bring back a ticket's pick of a removed tier, or another column's rule that
 pointed at a removed column. While a proposal is open, the `CROWN.md` it changes reads `proposed`
-on the rail, and the TIERS list and the COLUMN dialog say `change proposed` on what it would change.
+on the rail, and the TIERS and HELPERS lists and the COLUMN dialog say `change proposed` on what
+it would change.
 
 **Settings › Crown › Reaches boards** links this board with another mesimon board on the same
 machine, so the two crowns can talk. The list shows the boards whose daemon is up right now, by
@@ -1294,6 +1344,11 @@ and that check is the whole gate. When mesimon starts or resumes Codex, it preap
 tools served by its own MCP server. The board checks the ticket's permissions on each call,
 including calls from the crown. A crowned ticket's agent also sees your global and board
 `CROWN.md` playbooks in its crown rules; worker agents never see them.
+
+A [helper](#helpers) gets eight of the tools, on every provider: `get_ticket`, `read_note`,
+`read_attachment`, `list_board`, `write_note` and `edit_note` for notes of its own, `raise_hand` and
+`lower_hand`. It cannot move, tag, retitle or file a ticket. mesimon takes no file or shell tool from
+it: what it may do to your files is its provider's permissions, as for any agent.
 
 One tool is about mesimon rather than the board: `help` searches this build's docs and its key,
 Settings, column settings and Esc menu tables, so an agent can answer "how do I make new tickets

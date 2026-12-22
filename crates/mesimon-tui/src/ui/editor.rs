@@ -76,6 +76,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ed: &Editor) {
     let leaf = match &ed.purpose {
         EditorPurpose::Note { .. }
         | EditorPurpose::CrownDoc { .. }
+        | EditorPurpose::Helper { .. }
         | EditorPurpose::Ask { .. }
         | EditorPurpose::Hand { .. } => Some(ed.title.as_str().to_string()),
         EditorPurpose::Compose { .. } => None,
@@ -98,6 +99,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, ed: &Editor) {
     let top = match &ed.purpose {
         EditorPurpose::Note { .. }
         | EditorPurpose::CrownDoc { .. }
+        | EditorPurpose::Helper { .. }
         | EditorPurpose::Ask { .. }
         | EditorPurpose::Hand { .. } => {
             vec![Line::default(), Line::default(), ctx, Line::default()]
@@ -618,6 +620,16 @@ fn context_line(app: &App, ed: &Editor, ink: &Ramp, framed: bool, width: usize) 
                 ctx_spans.push(part);
             }
         }
+        // What the words are for, and what became of the ones they replace.
+        EditorPurpose::Helper { helper } => {
+            if !framed {
+                ctx_spans.push(Span::styled(format!("{} ∙ ", heading(app, ed)), dim2));
+            }
+            ctx_spans.push(match app.helper_moved(helper) {
+                Some(words) => Span::styled(words, Style::default().fg(ink.base)),
+                None => Span::styled("what it starts on", dim1),
+            });
+        }
         // The ask room (T-380): the field's delivery row, where the
         // composer shows its workspace pick — `now` or `queued`, and the key
         // that flips it while the checkout is shared, spelled here because
@@ -737,6 +749,8 @@ fn heading_word(app: &App, ed: &Editor) -> &'static str {
             .target_helper(target)
             .map_or("ASK AGENT", |n| mesimon_core::keymap::HelperWords::of(&n).heading()),
         EditorPurpose::CrownDoc { scope, .. } => scope.heading(),
+        EditorPurpose::Helper { helper } if helper.text.is_empty() => "NEW HELPER",
+        EditorPurpose::Helper { .. } => "HELPER PROMPT",
         EditorPurpose::Note { ticket, note } => {
             let t = app.board.ticket(*ticket);
             let exists = note.is_some_and(|id| t.is_some_and(|t| t.note(id).is_some()));
@@ -758,6 +772,7 @@ fn body_hint(app: &App, ed: &Editor) -> &'static str {
     let describes = match &ed.purpose {
         EditorPurpose::Compose { .. } => true,
         EditorPurpose::CrownDoc { .. } => return "write crown instructions",
+        EditorPurpose::Helper { .. } => return "write its prompt",
         EditorPurpose::Hand { .. } => return "",
         EditorPurpose::Note { ticket, note } => {
             app.board.ticket(*ticket).is_some_and(|t| t.description().map(|d| d.id) == *note)

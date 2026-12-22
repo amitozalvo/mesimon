@@ -3485,9 +3485,23 @@ impl Ticket {
         &self,
         needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
     ) -> Option<&str> {
+        self.hand_shown_by(needs).map(|(reason, _)| reason)
+    }
+
+    /// The hand whose words stand for the ticket's: its reason and its author
+    /// (`agent:<session>`).
+    pub fn hand_shown_by(
+        &self,
+        needs: impl Fn(&crate::person_hand::OpenHand) -> bool,
+    ) -> Option<(&str, &str)> {
         match self.open_hands.iter().find(|h| needs(h)) {
-            Some(h) => Some(h.reason.as_str()),
-            None => self.raised.iter().chain(&self.helper_hands).next().map(|r| r.reason.as_str()),
+            Some(h) => Some((h.reason.as_str(), h.by.as_str())),
+            None => self
+                .raised
+                .iter()
+                .chain(&self.helper_hands)
+                .next()
+                .map(|r| (r.reason.as_str(), r.by.as_str())),
         }
     }
 

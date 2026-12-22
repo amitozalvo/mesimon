@@ -5234,6 +5234,10 @@ impl Daemon {
                 self.set_board_switch(|b| &mut b.prompts.background_task_notice_off, !on, |_| {})
             }
             Command::SetAgentPrompt { which, text } => self.set_agent_prompt(which, text),
+            Command::SaveHelper { was, helper } => {
+                self.edit_helpers(|b| b.save_helper(was.as_ref(), helper))
+            }
+            Command::DeleteHelper { helper } => self.edit_helpers(|b| b.delete_helper(&helper)),
             Command::IgnoreBriefOffer => self.ignore_brief_offer(),
             Command::TeamSignIn { relay, display_name, code } => {
                 self.team_sign_in(relay, display_name, code)
@@ -24201,6 +24205,27 @@ impl Daemon {
         }
         self.board.prompts.set(which, text);
         self.persist_and_notify();
+        Response::Ok
+    }
+
+    /// Settings' edit of the board's helpers (T-2039), on disk before it is
+    /// answered: one that cannot be written is taken back and says so.
+    fn edit_helpers(&mut self, edit: impl FnOnce(&mut Board) -> Result<(), String>) -> Response {
+        if self.columns_barred {
+            return Response::Err { message: self.barred_message("columns") };
+        }
+        let before = self.board.helpers.clone();
+        if let Err(message) = edit(&mut self.board) {
+            return Response::Err { message };
+        }
+        if self.board.helpers == before {
+            return Response::Ok;
+        }
+        if let Err(e) = self.write_columns() {
+            self.board.helpers = before;
+            return Response::Err { message: format!("could not save the helpers: {e:#}") };
+        }
+        self.broadcast();
         Response::Ok
     }
 

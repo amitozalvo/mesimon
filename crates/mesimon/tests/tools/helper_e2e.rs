@@ -8,6 +8,7 @@ use crate::common;
 use common::*;
 use mesimon_core::board::{AgentProvider, SessionKind, SessionState};
 use mesimon_core::command::{Command, Response};
+use mesimon_core::helper::HelperDef;
 use serde_json::json;
 use std::time::Duration;
 
@@ -15,28 +16,19 @@ const STUB: &str = "#!/bin/sh\ntrap 'exit 0' TERM\nstty -icanon 2>/dev/null\n\
                     cat | while IFS= read -r line; do \
                     printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
 
-/// The board's one helper, written while no daemon is up: a person defines
-/// one in the terminal, which no command here does yet.
+fn review() -> HelperDef {
+    HelperDef { id: "01HELPER".into(), name: "Review".into(), text: "mesimon-look-1".into() }
+}
+
+/// The board's one helper, saved as Settings saves it (T-2039) and read back
+/// by the daemon started after.
 fn define_helper(h: &Harness) {
-    // A board not changed yet has no columns file: a setting makes it.
     let mut c = h.client("define");
-    let column = c.board().columns[0].clone();
-    let settings = mesimon_core::board::ColumnSettings {
-        description: Some("where work waits".into()),
-        ..column.settings
-    };
-    let set = Command::SetColumnSettings { name: column.name, settings };
-    assert!(matches!(c.request(set), Response::Ok));
+    let save = Command::SaveHelper { was: None, helper: review() };
+    assert!(matches!(c.request(save), Response::Ok));
     drop(c);
-    h.restart_after(|| {
-        let file = h.paths.board_dir.join("board/columns.toml");
-        let text = std::fs::read_to_string(&file).unwrap();
-        let rest = text.split_once('\n').unwrap().1;
-        assert!(text.starts_with("schema_version = "), "{text}");
-        let helper =
-            "[[helpers]]\nid = \"01HELPER\"\nname = \"Review\"\ntext = \"mesimon-look-1\"\n";
-        std::fs::write(file, format!("schema_version = 13\n{rest}\n{helper}")).unwrap();
-    });
+    h.restart_after(|| ());
+    assert_eq!(h.client("defined").board().helpers, [review()]);
 }
 
 fn start(c: &mut TestClient, ticket: ulid::Ulid, text: &str) -> uuid::Uuid {
@@ -99,6 +91,17 @@ fn a_helper_is_briefed_narrowed_and_woken_beside_its_primary() {
     h.end_turn(&mut c, helper);
     assert!(matches!(c.request(Command::SleepSession { id: helper }), Response::Ok));
     c.await_state(helper, "sleeping", |s| *s == SessionState::Sleeping);
+    // Its definition deleted (T-2039), it is still told; no ticket starts one.
+    assert!(matches!(c.request(Command::DeleteHelper { helper: review() }), Response::Ok));
+    let other = c.create_ticket("no helper here");
+    let new = Command::StartHelper {
+        ticket: other,
+        helper: "Review".into(),
+        tier: None,
+        text: String::new(),
+    };
+    let Response::Err { message } = c.request(new) else { panic!("a deleted helper started") };
+    assert_eq!(message, "no helper Review on this board");
     assert_eq!(start(&mut c, ticket, "mesimon-more-4"), helper);
     hook_send(&h.paths.hook_sock(), &helper.to_string(), "SessionStart", "{\"source\":\"resume\"}");
     hears(&h, "mesimon-more-4");

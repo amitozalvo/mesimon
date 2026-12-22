@@ -2656,6 +2656,10 @@ pub fn agent_allows(cmd: &Command) -> bool {
         | Command::MoveTier { .. }
         | Command::SetDefaultTier { .. }
         | Command::RefreshAgyModels
+        // A helper's prompt is the person's words to an agent (T-2039): the
+        // crown proposes one, and only their Approve writes it.
+        | Command::SaveHelper { .. }
+        | Command::DeleteHelper { .. }
         | Command::SetCrownBudget { .. }
         // T-810: who merges a branch, the train or the forge, is the
         // team's workflow; an agent choosing it chooses its own merger.
@@ -5614,6 +5618,21 @@ mod tests {
                 tier: crate::tier::Tier::builtin(crate::board::AgentProvider::Codex),
             },
             Command::DeleteTier { scope: crate::tier::TierScope::Board, id: "x".into() },
+            Command::SaveHelper {
+                was: None,
+                helper: crate::helper::HelperDef {
+                    id: "x".into(),
+                    name: "Review".into(),
+                    text: "Look.".into(),
+                },
+            },
+            Command::DeleteHelper {
+                helper: crate::helper::HelperDef {
+                    id: "x".into(),
+                    name: "Review".into(),
+                    text: "Look.".into(),
+                },
+            },
             Command::RefreshAgyModels,
             Command::MoveTier {
                 scope: crate::tier::TierScope::Machine,

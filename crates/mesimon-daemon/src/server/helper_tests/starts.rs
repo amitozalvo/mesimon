@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn start_as(b: &mut Bed, name: &str, tier: Option<&str>, text: &str) -> Response {
+pub(super) fn start_as(b: &mut Bed, name: &str, tier: Option<&str>, text: &str) -> Response {
     let command = Command::StartHelper {
         ticket: b.worker,
         helper: name.into(),
