@@ -200,9 +200,25 @@ pub(super) fn load_or_recover(paths: &Paths) -> (Ledger, Vec<Notice>, bool) {
 }
 
 /// A helper's session is still on the board: one gone takes its part of the
-/// ledger with it. The primary's part is its ticket's, not a session's.
+/// ledger with it, but for a raise whose mark is still to come off its ticket
+/// (`missing_raises`). The primary's part is its ticket's, not a session's.
 fn helper_stands(board: &Board, seat: &SeatKey) -> bool {
     seat.helper.is_none_or(|id| board.session(id).is_some())
+}
+
+/// The raises of helpers gone from the board, prepared or finished, a clear
+/// under way included: each may have a mark on its ticket nobody is left to
+/// lower.
+fn missing_raises(
+    board: &Board,
+    preparing: &Option<(SeatKey, crownwake::HandOccurrence)>,
+    open: &SeatMap<crownwake::HandOccurrence>,
+) -> Vec<(SeatKey, crownwake::HandOccurrence)> {
+    (preparing.iter().map(|(worker, hand)| (worker, hand)))
+        .chain(open)
+        .filter(|(worker, _)| !helper_stands(board, worker))
+        .map(|(worker, hand)| (*worker, hand.clone()))
+        .collect()
 }
 
 // One mapping from saved fields to their tracked source and conversion.
@@ -251,7 +267,7 @@ impl Daemon {
         watched: crown_watched => self.crown_watched.iter().copied().collect(),
         held: crown_held => self.crown_held.iter().copied().collect(),
         hands: crown_hands => self.crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
-        open_hands: open_crown_hands => self.open_crown_hands.iter().filter(|(w, _)| helper_stands(&self.board, w)).map(|(w, h)| (*w, h.clone())).collect(),
+        open_hands: open_crown_hands => self.open_crown_hands.iter().map(|(w, h)| (*w, h.clone())).collect(),
         preparing_hand: preparing_hand => (*self.preparing_hand).clone(),
         orphan_raises: orphan_raises => self.orphan_raises.to_vec(),
         entering: crown_wake_entering => (*self.crown_wake_entering).clone(),
@@ -287,18 +303,26 @@ impl Daemon {
         }
     }
 
-    /// A prepared raise whose helper is gone since is not finished, and the
-    /// mark it had already saved comes off the ticket: no agent is left to
-    /// lower it, and it would light the card and hold the train for good. Only
-    /// that very mark goes. One that cannot be saved off is kept for the next
-    /// start, out of the way of the raises before it.
+    /// The crown is leaving with its hands: a missing helper's are kept for
+    /// the next start to take off their tickets.
+    pub(super) fn set_aside_missing_raises(&mut self) {
+        let missing = missing_raises(&self.board, &self.preparing_hand, &self.open_crown_hands);
+        if !missing.is_empty() {
+            self.orphan_raises.extend(missing);
+        }
+    }
+
+    /// A raise whose helper is gone since, prepared or finished, is told to
+    /// nobody, and the mark it had saved comes off the ticket: no agent is left
+    /// to lower it, and it would light the card and hold the train for good.
+    /// Only that very mark goes. One that cannot be saved off is kept for the
+    /// next start, out of the way of the raises before it.
     fn drop_orphan_raises(&mut self, ledger: &mut Ledger) {
-        let gone = |(worker, _): &(SeatKey, crownwake::HandOccurrence)| {
-            !helper_stands(&self.board, worker)
-        };
         let mut orphans = std::mem::take(&mut ledger.orphan_raises);
-        orphans.retain(gone);
-        orphans.extend(ledger.preparing_hand.take_if(|raise| gone(raise)));
+        orphans.retain(|(worker, _)| !helper_stands(&self.board, worker));
+        orphans.extend(missing_raises(&self.board, &ledger.preparing_hand, &ledger.open_hands));
+        ledger.preparing_hand.take_if(|(worker, _)| !helper_stands(&self.board, worker));
+        ledger.open_hands.retain(|worker, _| helper_stands(&self.board, worker));
         orphans.retain(|(worker, hand)| {
             let saved =
                 self.board.ticket(worker.ticket).is_some_and(|t| hand.matches(t.mark_of(*worker)));

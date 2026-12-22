@@ -68609,7 +68609,11 @@ later slices call.
   lower it and it would hold the train. One whose ticket refuses the write waits
   in `orphan_raises` for the next start. *Refuted:* keeping it in
   `preparing_hand`, which the primary's next raise overwrote. An uncrowned board's
-  `crown.json` is empty but for these, stamped 5 until the last is off.
+  `crown.json` is empty but for these, stamped 5 until the last is off. A raise
+  already finished (`open_hands`), a clear under way included, goes the same road
+  (`missing_raises`), at the start and where the crown leaves. *Refuted:* leaving
+  a missing helper's open hand out of the file, which lost the only record of the
+  mark on its ticket.
 - The first start after an update reads the primary's synced mark off the older
   build's one digest (`seat_seed_primary_marks`), before anything moves a hand.
   Where that start cannot save them they are carried into the run's state

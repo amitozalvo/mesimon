@@ -4640,6 +4640,7 @@ impl Daemon {
         self.crown_recheck.clear();
         self.crown_watched.clear();
         self.crown_hands.clear();
+        self.set_aside_missing_raises();
         self.open_crown_hands.clear();
         self.preparing_hand.take();
         // The outgoing crown's expectations (T-973, round 1): a turn it

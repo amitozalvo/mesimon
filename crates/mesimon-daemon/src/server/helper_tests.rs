@@ -1126,79 +1126,166 @@ fn a_prepared_raise_of_a_removed_helper_is_not_finished() {
     }
 }
 
-/// A mark raised again since is not the prepared one, and stays.
-#[test]
-fn only_the_prepared_mark_of_a_removed_helper_is_taken_down() {
-    let mut b = helper_bed("prepared-other");
-    let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
-    let hand = crownwake::HandOccurrence::new(&mark(REVIEW, "which file?"), "which file?");
-    b.d.board.ticket_mut(b.worker).unwrap().set_mark(helper, Some(mark(REVIEW, "an earlier one")));
-    *b.d.preparing_hand = Some((helper, hand));
-    b.d.persist_crown();
-    b.d.board.sessions.retain(|s| s.id != REVIEW);
-    let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
-    *b.d.preparing_hand = None;
-    b.d.restore_crown(ledger);
-    assert!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some());
-    assert!(b.d.preparing_hand.is_none() && b.d.orphan_raises.is_empty());
+/// How far a helper's raise had come when its record went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RaiseAt {
+    /// The mark is on the ticket, the raise not finished.
+    Prepared,
+    /// The crown is owed it.
+    Open,
+    /// It was being taken down.
+    Clearing,
 }
 
-/// A mark that cannot be saved off its ticket is tried again at the next start,
-/// whatever the primary raises before it and whether or not the crown is still
-/// worn.
-#[test]
-fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
-    let saved = |b: &Bed| -> serde_json::Value {
-        let file = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
-        serde_json::from_str(&file).unwrap()
-    };
-    for uncrowned in [false, true] {
-        let mut b = helper_bed("prepared-retry");
-        let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
+const RAISES: [RaiseAt; 3] = [RaiseAt::Prepared, RaiseAt::Open, RaiseAt::Clearing];
+
+/// The helper Review raises its hand as far as `at`, on the ticket and in the
+/// ledger's file, beside a hand of the helper Audit.
+fn raise_as_far_as(b: &mut Bed, at: RaiseAt) -> (SeatKey, SeatKey) {
+    let helper = seat_helper(b, REVIEW, "Review", SessionState::Running);
+    let audit = seat_helper(b, AUDIT, "Audit", SessionState::Running);
+    raise(b, AUDIT, "which test?");
+    if at == RaiseAt::Prepared {
         let raised = mark(REVIEW, "which file?");
         let hand = crownwake::HandOccurrence::new(&raised, "which file?");
         let t = b.d.board.ticket_mut(b.worker).unwrap();
         t.set_mark(helper, Some(raised));
         store::save_ticket(&b.d.paths, t).unwrap();
         *b.d.preparing_hand = Some((helper, hand));
-        b.d.persist_crown();
+    } else {
+        raise(b, REVIEW, "which file?");
+        assert!(b.d.open_crown_hands.contains_key(helper));
+        assert_eq!(causes(b, helper), [WakeCause::Raised]);
+    }
+    if at == RaiseAt::Clearing {
+        assert!(b.d.prepare_hand_clear(helper));
+        assert!(b.d.open_crown_hands.get(helper).unwrap().clearing);
+    }
+    b.d.persist_crown();
+    assert!(b.d.crown_saved());
+    (helper, audit)
+}
+
+fn raise(b: &mut Bed, session: uuid::Uuid, reason: &str) {
+    let raised = b.d.agent_raise_hand(&Principal::Agent { session }, b.worker, reason);
+    assert!(matches!(raised, Response::AgentRaised { .. }), "{raised:?}");
+}
+
+/// A new daemon knows only what the ledger's file says.
+fn restart_ledger(b: &mut Bed) {
+    let (ledger, _, barred) = crownledger::load_or_recover(&b.d.paths);
+    assert!(!barred);
+    b.d.preparing_hand = Default::default();
+    b.d.orphan_raises = Default::default();
+    b.d.open_crown_hands = Default::default();
+    b.d.crown_hands = Default::default();
+    b.d.crown_wakes = Default::default();
+    b.d.restore_crown(ledger);
+    b.d.persist_crown();
+}
+
+fn saved_ledger(b: &Bed) -> serde_json::Value {
+    let file = std::fs::read_to_string(b.d.paths.crown_file()).unwrap();
+    serde_json::from_str(&file).unwrap()
+}
+
+/// The reason of the mark `seat` has in the ticket's file.
+fn saved_mark(b: &Bed, seat: impl Into<SeatKey>) -> Option<String> {
+    let board = store::load(&b.d.paths).unwrap().board;
+    board.ticket(b.worker).unwrap().mark_of(seat).map(|r| r.reason.clone())
+}
+
+/// A mark raised again since is not the one the ledger kept, and stays.
+#[test]
+fn only_the_kept_mark_of_a_removed_helper_is_taken_down() {
+    for at in RAISES {
+        let mut b = helper_bed("raise-other");
+        let (helper, audit) = raise_as_far_as(&mut b, at);
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(helper, Some(mark(REVIEW, "a later one")));
+        store::save_ticket(&b.d.paths, t).unwrap();
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+        restart_ledger(&mut b);
+        assert_eq!(saved_mark(&b, helper).as_deref(), Some("a later one"), "{at:?}");
+        assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{at:?}");
+        assert!(b.d.preparing_hand.is_none() && b.d.orphan_raises.is_empty(), "{at:?}");
+        assert!(!b.d.open_crown_hands.contains_key(helper), "{at:?}");
+    }
+}
+
+/// A mark that cannot be saved off its ticket is tried again at the next start,
+/// however far its raise had come, whatever the primary raises before it and
+/// whether or not the crown is still worn.
+#[test]
+fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
+    for (at, uncrowned) in RAISES.into_iter().flat_map(|at| [(at, false), (at, true)]) {
+        let case = format!("{at:?}, uncrowned {uncrowned}");
+        let mut b = helper_bed("raise-retry");
+        let (helper, audit) = raise_as_far_as(&mut b, at);
         b.d.board.sessions.retain(|s| s.id != REVIEW);
         // A rename under way refuses the ticket's write.
         let aside = b.d.paths.board_dir.join(format!("board/tickets/.rekey-{}", b.worker));
         std::fs::create_dir_all(&aside).unwrap();
-        for refused in [true, false] {
-            let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
-            // A new daemon knows only what the file says.
-            *b.d.preparing_hand = None;
-            *b.d.orphan_raises = Vec::new();
-            b.d.restore_crown(ledger);
-            b.d.persist_crown();
-            assert_eq!(b.d.orphan_raises.len(), usize::from(refused));
-            assert!(causes(&b, helper).is_empty() && !b.d.open_crown_hands.contains_key(helper));
-            assert_eq!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some(), refused);
-            if refused {
-                std::fs::remove_dir(&aside).unwrap();
-                let by = Principal::Agent { session: b.seat };
-                let raised = b.d.agent_raise_hand(&by, b.worker, "which key?");
-                assert!(matches!(raised, Response::AgentRaised { .. }), "{raised:?}");
-                assert!(b.d.open_crown_hands.contains_key(b.worker));
-                if uncrowned {
-                    assert!(matches!(b.d.uncrown(), Response::Ok));
-                    b.d.persist_crown();
-                    let left = saved(&b);
-                    assert_eq!(left["schema_version"], 5, "an older build would drop it");
-                    assert_eq!(left.as_object().unwrap().len(), 2, "nothing else is kept");
-                }
-            }
-        }
-        let reloaded = store::load(&b.d.paths).unwrap().board;
-        let t = reloaded.ticket(b.worker).unwrap();
-        assert!(t.mark_of(helper).is_none(), "the missing helper's is gone");
-        assert_eq!(t.mark_of(b.worker).map(|r| r.reason.as_str()), Some("which key?"));
-        assert!(saved(&b).get("orphan_raises").is_none());
+        restart_ledger(&mut b);
+        assert_eq!(b.d.orphan_raises.len(), 1, "{case}");
+        assert!(b.d.board.ticket(b.worker).unwrap().mark_of(helper).is_some(), "{case}");
+        assert!(causes(&b, helper).is_empty(), "{case}");
+        assert!(!b.d.open_crown_hands.contains_key(helper), "{case}");
+        std::fs::remove_dir(&aside).unwrap();
+
+        let primary = b.seat;
+        raise(&mut b, primary, "which key?");
+        assert!(b.d.open_crown_hands.contains_key(b.worker), "{case}");
         if uncrowned {
-            assert!(b.d.crown_wakes.is_empty() && b.d.open_crown_hands.is_empty());
-            assert_eq!(saved(&b), serde_json::json!({ "schema_version": 2 }));
+            assert!(matches!(b.d.uncrown(), Response::Ok));
+            b.d.persist_crown();
+            let left = saved_ledger(&b);
+            assert_eq!(left["schema_version"], 5, "an older build would drop it: {case}");
+            assert_eq!(left.as_object().unwrap().len(), 2, "nothing else is kept: {case}");
+        }
+        assert_eq!(saved_mark(&b, helper).as_deref(), Some("which file?"), "{case}");
+
+        restart_ledger(&mut b);
+        assert_eq!(saved_mark(&b, helper), None, "the missing helper's is gone: {case}");
+        assert_eq!(saved_mark(&b, b.worker).as_deref(), Some("which key?"), "{case}");
+        assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+        assert!(causes(&b, helper).is_empty(), "{case}");
+        assert!(b.d.orphan_raises.is_empty(), "{case}");
+        assert!(saved_ledger(&b).get("orphan_raises").is_none(), "{case}");
+        for seat in [SeatKey::primary(b.worker), audit] {
+            assert_eq!(b.d.open_crown_hands.contains_key(seat), !uncrowned, "{case}");
+        }
+        if uncrowned {
+            assert!(b.d.crown_wakes.is_empty(), "{case}");
+            assert_eq!(saved_ledger(&b), serde_json::json!({ "schema_version": 2 }), "{case}");
+        }
+    }
+}
+
+/// A helper's record gone while the daemon runs leaves its raise in the file,
+/// through a write of the ledger and the crown's leaving, for the next start.
+#[test]
+fn a_raise_outlives_a_record_removed_while_the_daemon_runs() {
+    for (at, uncrowned) in RAISES.into_iter().flat_map(|at| [(at, false), (at, true)]) {
+        let case = format!("{at:?}, uncrowned {uncrowned}");
+        let mut b = helper_bed("raise-running");
+        let (helper, audit) = raise_as_far_as(&mut b, at);
+        b.d.board.sessions.retain(|s| s.id != REVIEW);
+        if uncrowned {
+            assert!(matches!(b.d.uncrown(), Response::Ok));
+        } else {
+            b.d.turns_open.insert(b.worker);
+        }
+        assert!(!b.d.crown_saved(), "{case}");
+        b.d.persist_crown();
+        assert_eq!(saved_ledger(&b)["schema_version"], 5, "{case}");
+
+        restart_ledger(&mut b);
+        assert_eq!(saved_mark(&b, helper), None, "{case}");
+        assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+        assert!(causes(&b, helper).is_empty(), "{case}");
+        if uncrowned {
+            assert_eq!(saved_ledger(&b), serde_json::json!({ "schema_version": 2 }), "{case}");
         }
     }
 }
