@@ -17843,18 +17843,16 @@ impl Daemon {
         let before = t.clone();
         f(t);
         let t = t.clone();
-        let mark_pending = self.team.pending_primary_marks.contains_key(&id);
-        self.seat_keep_primary_mark(&before, &t);
+        let mark_undo = self.seat_keep_primary_mark(&before, &t);
         let stamped = if !t.helper_hands.is_empty() {
             self.team_stamp_helper_ticket()
         } else {
             // A person's hand is not refused for the stamp: the tick tries again.
-            if t.raised.is_some() && self.seat_primary_mark_kept_apart() {
-                let _ = self.team_stamp_helper_ticket();
-            }
-            Ok(())
+            let apart = t.raised.is_some() && self.seat_primary_mark_kept_apart();
+            Ok(if apart { self.team_stamp_helper_ticket().ok().flatten() } else { None })
         };
-        let saved = stamped.and_then(|()| {
+        let stamped_from = stamped.as_ref().ok().copied().flatten();
+        let saved = stamped.and_then(|_| {
             store::save_ticket(&self.paths, &t)
                 .map_err(|e| format!("the ticket could not be saved: {e}"))
         });
@@ -17862,9 +17860,10 @@ impl Daemon {
             if let Some(t) = self.board.ticket_mut(id) {
                 *t = before;
             }
-            if !mark_pending {
+            if mark_undo.added_pending {
                 self.team.pending_primary_marks.remove(&id);
             }
+            self.seat_rollback_ticket_save(mark_undo, stamped_from);
             return Err(message);
         }
         self.broadcast();

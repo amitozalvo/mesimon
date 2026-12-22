@@ -647,24 +647,28 @@ impl Daemon {
     /// no older build finds the one without the other (T-2032). The stamp alone
     /// is written: what this run has not saved yet waits for its own save. Asked
     /// of the file where the start could not read it: only a board with none is
-    /// unshared, and one still unreadable refuses the ticket.
-    pub(super) fn team_stamp_helper_ticket(&mut self) -> Result<(), String> {
+    /// unshared, and one still unreadable refuses the ticket. Answers the stamp
+    /// the file had where this moved it, for a ticket that is then not saved
+    /// (`seat_rollback_ticket_save`).
+    pub(super) fn team_stamp_helper_ticket(&mut self) -> Result<Option<u32>, String> {
         if self.team.state.as_ref().is_some_and(|s| s.schema_version > TEAM_SCHEMA) {
-            return Ok(());
+            return Ok(None);
         }
         let path = self.paths.team_file();
         let stamped = TeamState::load(&path).and_then(|disk| {
-            let Some(mut disk) = disk else { return Ok(()) };
-            if disk.stamp(true) {
-                disk.save(&path)?;
+            let Some(mut disk) = disk else { return Ok(None) };
+            let last = disk.schema_version;
+            if !disk.stamp(true) {
+                return Ok(None);
             }
-            Ok(())
+            disk.save(&path)?;
+            Ok(Some(last))
         });
-        stamped.map_err(|e| format!("the sharing state could not be saved: {e}"))?;
+        let from = stamped.map_err(|e| format!("the sharing state could not be saved: {e}"))?;
         if let Some(state) = self.team.state.as_mut() {
             state.stamp(true);
         }
-        Ok(())
+        Ok(from)
     }
 
     /// The stamp `team.json` has is not the one it should: the last mark came
@@ -672,7 +676,7 @@ impl Daemon {
     /// not read is only ever stamped up: this run knows no more of it.
     fn team_restamp(&mut self) {
         if self.team.state.is_none() {
-            self.seat_flush_pending_primary_marks();
+            self.seat_flush_pending_primary_marks(None);
             if self.seat_primary_mark_kept_apart() {
                 let _ = self.team_stamp_helper_ticket();
             }

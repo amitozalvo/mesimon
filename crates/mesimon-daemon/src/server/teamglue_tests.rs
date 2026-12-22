@@ -7072,6 +7072,166 @@ fn a_mark_that_could_not_be_kept_apart_is_kept_by_the_tick() {
     assert_eq!(team_stamp(&b), 4);
 }
 
+/// Tickets whose primary's mark an older build synced, on a run of this build
+/// that could not read `team.json` as it started, though it reads again by now.
+fn unloaded_after_an_older_build(tickets: usize) -> (Bed, Vec<ulid::Ulid>) {
+    let (mut b, studio, _) = Bed::seat_pair();
+    let ids: Vec<_> = (0..tickets).map(|_| ulid::Ulid::new()).collect();
+    for (n, t) in ids.iter().enumerate() {
+        b.apply(b.record_by(&studio, ObjectId::from(*t), 1 + n as u64, 0, ticket("asks")));
+        let mark = mesimon_core::board::Raised {
+            at: "@1".into(),
+            by: format!("agent:{}", uuid::Uuid::from_u128(1 + n as u128)),
+            reason: "primary".into(),
+            for_crown: true,
+        };
+        b.d.save_ticket_change(*t, |t| t.raised = Some(mark)).unwrap();
+        b.d.team_seat_outgoing();
+        b.accept(b.d.seat_hands_object(*t).unwrap());
+    }
+    b.d.team_save();
+    b.d.team.caps = None;
+    older_start(&mut b);
+    let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
+    std::fs::rename(&path, &away).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    b.d.team.state = None;
+    b.d.seat_seed_primary_marks();
+    b.d.team_read_state();
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    assert!(b.d.team.state.is_none() && team_stamp(&b) == 4);
+    (b, ids)
+}
+
+/// A person's hand raised on `t`.
+fn raise_hand_on(b: &mut Bed, t: ulid::Ulid, id: &str) -> Result<(), String> {
+    let hand = mesimon_core::person_hand::OpenHand {
+        id: id.into(),
+        by: "agent:x".into(),
+        at_ms: 1,
+        reason: id.into(),
+        ..Default::default()
+    };
+    b.d.save_ticket_change(t, |t| t.open_hands.push(hand))
+}
+
+/// `edit` with the ticket's own file alone refusing its write.
+fn with_ticket_refused(b: &mut Bed, t: ulid::Ulid, edit: impl FnOnce(&mut Bed)) {
+    let key = b.d.board.ticket(t).unwrap().short_key.clone();
+    let tmp = store::ticket_path(&b.d.paths, &key).with_extension("tmp");
+    std::fs::create_dir(&tmp).unwrap();
+    edit(b);
+    std::fs::remove_dir(&tmp).unwrap();
+}
+
+/// `team.json` as it is, whole.
+fn team_json(b: &Bed) -> serde_json::Value {
+    let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+    serde_json::to_value(saved).unwrap()
+}
+
+/// T-2032: the ticket's write alone fails, after `team.json` took the mark and
+/// its stamp for it. Both go again, or no tick would take them down in a run
+/// that never read the file, and an older build would share nothing.
+#[test]
+fn a_refused_ticket_leaves_nothing_of_its_edit_in_the_sharing_state() {
+    let (mut b, ids) = unloaded_after_an_older_build(1);
+    let before = team_json(&b);
+    with_ticket_refused(&mut b, ids[0], |b| {
+        assert!(raise_hand_on(b, ids[0], "refused").is_err());
+    });
+    assert!(b.d.board.ticket(ids[0]).unwrap().open_hands.is_empty());
+    for _ in 0..3 {
+        assert_eq!(team_stamp(&b), 4);
+        assert_eq!(team_json(&b), before);
+        assert!(b.d.team.pending_primary_marks.is_empty());
+        b.d.ticks += DEVICE_CHECK_EVERY;
+        b.d.team_tick();
+    }
+    assert_eq!((team_stamp(&b), team_json(&b)), (4, before));
+    older_start(&mut b);
+    assert!(b.d.team.state.is_some(), "the older build still shares");
+}
+
+/// T-2032: what an edit that was saved needs of `team.json` outlives another's
+/// refusal: a mark on the file already, or one that waited and was written by the
+/// refused edit's own look, the same ticket's included.
+#[test]
+fn a_refused_ticket_keeps_the_marks_of_saved_edits() {
+    for case in ["on file", "waiting", "waiting, same ticket"] {
+        let (mut b, ids) = unloaded_after_an_older_build(2);
+        let (kept, refused) = (ids[0], ids[usize::from(case != "waiting, same ticket")]);
+        let state = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+        let seat_ids = crypto::derive_seat_id_key(&state.seat_key(0).unwrap());
+        let hex = ObjectId::seat_hands(&seat_ids, kept).to_hex();
+        let tmp = b.d.paths.team_file().with_extension("tmp");
+        if case != "on file" {
+            std::fs::create_dir(&tmp).unwrap();
+        }
+        raise_hand_on(&mut b, kept, "saved").unwrap();
+        if case != "on file" {
+            std::fs::remove_dir(&tmp).unwrap();
+            assert_eq!(team_stamp(&b), 4, "{case}");
+            assert!(b.d.team.pending_primary_marks.contains_key(&kept), "{case}");
+        }
+        with_ticket_refused(&mut b, refused, |b| {
+            assert!(raise_hand_on(b, refused, "refused").is_err(), "{case}");
+        });
+        for _ in 0..2 {
+            assert_eq!(team_stamp(&b), 5, "{case}");
+            let saved = TeamState::load(&b.d.paths.team_file()).unwrap().unwrap();
+            assert_eq!(saved.seat_raised.keys().collect::<Vec<_>>(), [&hex], "{case}");
+            assert!(b.d.team.pending_primary_marks.is_empty(), "{case}");
+            b.d.ticks += DEVICE_CHECK_EVERY;
+            b.d.team_tick();
+        }
+    }
+}
+
+/// T-2032: a helper's mark whose ticket could not be written takes its stamp
+/// back too, in the run's state as in the file, unless another ticket has one up.
+#[test]
+fn a_refused_helpers_mark_takes_its_stamp_back() {
+    for (loaded, other) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("loaded {loaded}, another's {other}");
+        let (mut b, ids) = unloaded_after_an_older_build(2);
+        if loaded {
+            b.d.seat_seed_primary_marks();
+            b.d.team_read_state();
+            assert!(b.d.team.state.is_some(), "{case}");
+        }
+        let mark = |b: &mut Bed, t: ulid::Ulid| {
+            use mesimon_core::board::{Raised, SessionRecord};
+            let (id, state) = (uuid::Uuid::new_v4(), SessionState::Running);
+            let mut rec =
+                SessionRecord::new(id, SessionKind::Claude, t, vec![], "/r".into(), state);
+            rec.role = Some("Review".into());
+            let key = rec.seat_key();
+            b.d.board.sessions.push(rec);
+            let mark = Raised {
+                at: "@1".into(),
+                by: format!("agent:{id}"),
+                reason: "helper's".into(),
+                for_crown: true,
+            };
+            b.d.save_ticket_change(t, |t| drop(t.set_mark(key, Some(mark))))
+        };
+        if other {
+            mark(&mut b, ids[1]).unwrap();
+        }
+        let before = team_json(&b);
+        with_ticket_refused(&mut b, ids[0], |b| assert!(mark(b, ids[0]).is_err(), "{case}"));
+        let stamp = if other { 5 } else { 4 };
+        assert_eq!((team_stamp(&b), team_json(&b)), (stamp, before), "{case}");
+        let state = b.d.team.state.as_ref().map(|s| u64::from(s.schema_version));
+        assert_eq!(state, loaded.then_some(stamp), "{case}");
+        b.d.ticks += DEVICE_CHECK_EVERY;
+        b.d.team_tick();
+        assert_eq!(team_stamp(&b), stamp, "{case}");
+    }
+}
+
 /// T-2032: a shared-checkout Codex agent marked exited while its runtime stops
 /// is still this computer's: the ticket is let go when the cleanup is done.
 #[test]

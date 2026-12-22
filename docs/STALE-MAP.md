@@ -68728,6 +68728,14 @@ later slices call.
   (`pending_primary_marks`), as they were before the first edit, and the tick
   writes them to the file as it is by then. *Refuted:* only logging the failure:
   the hand was saved, and no later tick had the mark to stamp for.
+  Where the ticket's own save then fails, the mark and the stamp written for that
+  edit alone are taken back off the file as it is by then
+  (`seat_rollback_ticket_save`); the 5 stays where another ticket or a statement
+  needs it. *Refuted:* leaving them to the tick, which never stamps down a file
+  the start could not read, so an older build shared nothing for an edit nobody
+  has. *Refuted:* taking back every mark that write put on the file: one that
+  waited from an edit that was saved, the same ticket's included, has nothing
+  else left to say it.
 - A `team.json` that is there and could not be read at the start is not an
   unshared board: a helper's mark is refused until the file reads and is stamped,
   though the run itself goes on sharing nothing. *Refuted:* taking no state in

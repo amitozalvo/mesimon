@@ -11,6 +11,7 @@
 //! (`is_attested_same_seat`), each kind at its one id.
 use super::*;
 use crate::team::seat_plane::{self, MAX_OBJECT_BYTES};
+use crate::team::state::TEAM_SCHEMA_HELPERS;
 use mesimon_core::board::Raised;
 use mesimon_core::command::CrownScope;
 use mesimon_core::mesophon::PeerHost;
@@ -19,6 +20,18 @@ use mesimon_core::team::{
     SharedSeatRun, TeamRemoteRun, SEAT_CONTROL_OBJECT, SEAT_CROWN_DOC_OBJECT,
 };
 use mesimon_team::crypto::DeviceId;
+
+/// What one ticket's edit gave the primary marks, taken back where the ticket
+/// is then not saved (`seat_rollback_ticket_save`).
+#[derive(Default)]
+pub(in crate::server) struct PrimaryMarkUndo {
+    /// The edit put its ticket in `pending_primary_marks`.
+    pub(in crate::server) added_pending: bool,
+    /// The object id, synced hands and mark it wrote to `seat_raised`.
+    wrote_raised: Option<(String, String, String)>,
+    /// The stamp `team.json` had before the edit moved it.
+    bumped_schema_from: Option<u32>,
+}
 
 /// A digest of anything serializable, for `seat_digests`.
 fn digest_of<T: serde::Serialize>(value: &T) -> String {
@@ -808,25 +821,39 @@ impl Daemon {
     /// that match the one digest, so the mark is kept apart, and stamped, first.
     /// A state in memory was seeded by its start. Nothing is refused for it: what
     /// cannot be saved now waits for the tick, as it was before the first edit.
-    pub(in crate::server) fn seat_keep_primary_mark(&mut self, before: &Ticket, after: &Ticket) {
+    /// Answers what it did, for a ticket that is then not saved.
+    pub(in crate::server) fn seat_keep_primary_mark(
+        &mut self,
+        before: &Ticket,
+        after: &Ticket,
+    ) -> PrimaryMarkUndo {
         if self.team.state.is_some() || before.raised.is_none() || before.raised != after.raised {
-            return;
+            return PrimaryMarkUndo::default();
         }
         let synced = digest_of(&primary_hands(before));
         if synced == digest_of(&primary_hands(after)) {
-            return;
+            return PrimaryMarkUndo::default();
         }
         let raised = digest_of(&before.raised);
+        let added_pending = !self.team.pending_primary_marks.contains_key(&before.id);
         self.team.pending_primary_marks.entry(before.id).or_insert((synced, raised));
-        self.seat_flush_pending_primary_marks();
+        // One that waited already is an earlier edit's, which was saved: written
+        // now, it stands whatever comes of this one.
+        let undo = self.seat_flush_pending_primary_marks(added_pending.then_some(before.id));
+        PrimaryMarkUndo { added_pending, ..undo }
     }
 
     /// The marks `seat_keep_primary_mark` read, written to the file as it is now.
     /// One lowered since is let go of, and so is one the file already answers
-    /// for; the rest stay until a save of them lands. Sharing stays off.
-    pub(in crate::server) fn seat_flush_pending_primary_marks(&mut self) {
+    /// for; the rest stay until a save of them lands. Sharing stays off. Answers
+    /// the stamp it moved, and what it wrote for `edited`.
+    pub(in crate::server) fn seat_flush_pending_primary_marks(
+        &mut self,
+        edited: Option<ulid::Ulid>,
+    ) -> PrimaryMarkUndo {
+        let mut undo = PrimaryMarkUndo::default();
         if self.team.state.is_some() || self.team.pending_primary_marks.is_empty() {
-            return;
+            return undo;
         }
         let tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
         // Each pending ticket's hands now, where its mark is still the one read.
@@ -840,11 +867,11 @@ impl Daemon {
             .collect();
         self.team.pending_primary_marks.retain(|id, _| now.contains_key(id));
         if self.team.pending_primary_marks.is_empty() {
-            return;
+            return undo;
         }
         let path = self.paths.team_file();
-        let Ok(Some(mut disk)) = TeamState::load(&path) else { return };
-        let Some(seat) = disk.seat_key(0) else { return };
+        let Ok(Some(mut disk)) = TeamState::load(&path) else { return undo };
+        let Some(seat) = disk.seat_key(0) else { return undo };
         let ids = crypto::derive_seat_id_key(&seat);
         let (mut settled, mut changed) = (Vec::new(), false);
         for (id, (synced, raised)) in &self.team.pending_primary_marks {
@@ -852,20 +879,82 @@ impl Daemon {
             if disk.seat_raised.contains_key(&hex) || disk.seat_digests.get(&hex) != Some(synced) {
                 settled.push(*id);
             } else if now.get(id) != Some(synced) {
+                if edited == Some(*id) {
+                    undo.wrote_raised = Some((hex.clone(), synced.clone(), raised.clone()));
+                }
                 disk.seat_raised.insert(hex, raised.clone());
                 settled.push(*id);
                 changed = true;
             }
         }
         if changed {
-            disk.stamp(true);
+            let last = disk.schema_version;
+            undo.bumped_schema_from = disk.stamp(true).then_some(last);
             if let Err(e) = disk.save(&path) {
                 self.journal.line(&format!("could not save the primary mark last synced: {e}"));
-                return;
+                return PrimaryMarkUndo::default();
             }
         }
         for id in settled {
             self.team.pending_primary_marks.remove(&id);
+        }
+        undo
+    }
+
+    /// A ticket's save failed and its edit is off the board again: what
+    /// `team.json` was given for that edit alone goes too, off the file as it is
+    /// now. `stamped_from` is `team_stamp_helper_ticket`'s answer. The stamp
+    /// stays where another ticket or a statement needs it; a run that could not
+    /// read the file never takes one down later (`team_restamp`).
+    pub(in crate::server) fn seat_rollback_ticket_save(
+        &mut self,
+        undo: PrimaryMarkUndo,
+        stamped_from: Option<u32>,
+    ) {
+        let from = undo.bumped_schema_from.or(stamped_from);
+        if undo.wrote_raised.is_none() && from.is_none() {
+            return;
+        }
+        let path = self.paths.team_file();
+        let mut disk = match TeamState::load(&path) {
+            Ok(Some(disk)) => disk,
+            Ok(None) => return,
+            Err(e) => {
+                self.journal.line(&format!("could not undo a refused ticket's stamp: {e}"));
+                return;
+            }
+        };
+        let mut changed = false;
+        if let Some((hex, synced, raised)) = undo.wrote_raised {
+            if disk.seat_raised.get(&hex) == Some(&raised)
+                && disk.seat_digests.get(&hex) == Some(&synced)
+            {
+                disk.seat_raised.remove(&hex);
+                changed = true;
+            }
+        }
+        let up = |t: &Ticket| !t.helper_hands.is_empty();
+        let needed = !disk.seat_marks.is_empty()
+            || self.seat_primary_mark_kept_apart_in(&disk)
+            || self.board.tickets.iter().any(up)
+            || self.grace.values().any(|g| up(&g.ticket));
+        let back = from.filter(|_| !needed && disk.schema_version == TEAM_SCHEMA_HELPERS);
+        if let Some(from) = back {
+            disk.schema_version = from;
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        if let Err(e) = disk.save(&path) {
+            self.journal.line(&format!("could not undo a refused ticket's stamp: {e}"));
+            return;
+        }
+        // Only once the file has it: the tick takes down a stamp still in memory.
+        if let (Some(from), Some(state)) = (back, self.team.state.as_mut()) {
+            if state.schema_version == TEAM_SCHEMA_HELPERS {
+                state.schema_version = from;
+            }
         }
     }
 
@@ -875,19 +964,25 @@ impl Daemon {
     /// again (`seat_seed_primary_marks`). Asked of the file where the start
     /// could not read it, since it may read by now.
     pub(in crate::server) fn seat_primary_mark_kept_apart(&self) -> bool {
+        if let Some(state) = self.team.state.as_ref() {
+            return self.seat_primary_mark_kept_apart_in(state);
+        }
+        let mut tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
+        tickets.any(|t| t.raised.is_some())
+            && TeamState::load(&self.paths.team_file())
+                .is_ok_and(|s| s.is_some_and(|s| self.seat_primary_mark_kept_apart_in(&s)))
+    }
+
+    /// `seat_primary_mark_kept_apart`, asked of `state`.
+    fn seat_primary_mark_kept_apart_in(&self, state: &TeamState) -> bool {
         let tickets = self.board.tickets.iter().chain(self.grace.values().map(|g| &g.ticket));
-        let up: Vec<&Ticket> = tickets.filter(|t| t.raised.is_some()).collect();
-        if up.is_empty() {
+        let mut up = tickets.filter(|t| t.raised.is_some()).peekable();
+        if up.peek().is_none() {
             return false;
         }
-        let read = match self.team.state {
-            Some(_) => None,
-            None => TeamState::load(&self.paths.team_file()).ok().flatten(),
-        };
-        let Some(state) = self.team.state.as_ref().or(read.as_ref()) else { return false };
         let Some(seat) = state.seat_key(0) else { return false };
         let ids = crypto::derive_seat_id_key(&seat);
-        up.into_iter().any(|t| {
+        up.any(|t| {
             let hex = ObjectId::seat_hands(&ids, t.id).to_hex();
             state.seat_raised.get(&hex).is_some_and(|last| *last == digest_of(&t.raised))
                 && state.seat_digests.get(&hex) != Some(&digest_of(&primary_hands(t)))
