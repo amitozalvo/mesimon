@@ -131,10 +131,7 @@ pub(crate) fn restartable(detached: bool) -> bool {
 /// The worker's whole job: install `release` when one is named, then prove
 /// the file at `exe` runs. From a phone there is no way back from a binary
 /// that will not start, so nothing stops until this says yes.
-pub(crate) fn prepare(
-    exe: &Path,
-    release: Option<(&str, Releases)>,
-) -> Result<(), String> {
+pub(crate) fn prepare(exe: &Path, release: Option<(&str, Releases)>) -> Result<(), String> {
     if let Some((tag, releases)) = release {
         (releases.install)(tag)?;
     }
@@ -146,12 +143,10 @@ fn runs(exe: &Path) -> Result<(), String> {
     let out = std::process::Command::new(exe)
         .arg("--version")
         .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|_| "the new mesimon would not start".to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err("the new mesimon would not start".into())
+        .output();
+    match out {
+        Ok(out) if out.status.success() => Ok(()),
+        _ => Err("the new mesimon would not start".into()),
     }
 }
 

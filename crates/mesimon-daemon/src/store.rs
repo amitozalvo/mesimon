@@ -725,6 +725,31 @@ enum ColumnsMigration {
     RetireCrownSetting { notify: bool },
 }
 
+/// Why `columns.toml` is not a board this build reads.
+enum ColumnsFault {
+    Conflict(usize),
+    Newer(u32),
+    Toml(toml::de::Error),
+}
+
+/// `columns.toml` and the stamp it was found at. Every reader comes through
+/// here: the markers are looked for before the parse, since a conflict git
+/// leaves wholly inside a multi-line prompt is still TOML (T-2039).
+fn parse_columns(text: &str) -> Result<(ColumnsFile, u32), ColumnsFault> {
+    if let Some(line) = conflict_marker_line(text) {
+        return Err(ColumnsFault::Conflict(line));
+    }
+    // Pass 1 keeps the parser's span for the common case (a truncated
+    // write, a hand-edit typo); pass 2 keeps the field path for a shape
+    // error. One from_str into an untagged enum would erase both.
+    let v = toml::from_str::<toml::Value>(text).map_err(ColumnsFault::Toml)?;
+    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
+    if let Verdict::Newer(n) = verdict(found, COLUMNS_SCHEMA_HELPERS) {
+        return Err(ColumnsFault::Newer(n));
+    }
+    Ok((v.try_into().map_err(ColumnsFault::Toml)?, found))
+}
+
 /// Load `columns.toml`. Returns the board skeleton, whether writes to that
 /// file are barred, whether the on-disk state was lost (so `next_key` must
 /// be recovered from the ticket directories), and which migration, if any,
@@ -756,41 +781,23 @@ fn load_columns(
         }
     };
 
-    let fault = if let Some(line) = conflict_marker_line(&text) {
-        Some(format!("unresolved merge conflict at line {line}"))
-    } else {
-        // Pass 1 keeps the parser's span for the common case (a truncated
-        // write, a hand-edit typo); pass 2 keeps the field path for a shape
-        // error. One from_str into an untagged enum would erase both.
-        match toml::from_str::<toml::Value>(&text) {
-            Err(e) => Some(e.to_string()),
-            Ok(v) => {
-                let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, COLUMNS_SCHEMA_HELPERS) {
-                    Verdict::Newer(n) => {
-                        notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_HELPERS));
-                        return (defaults(), true, true, None);
-                    }
-                    Verdict::Load => match v.try_into::<ColumnsFile>() {
-                        Ok(cf) => {
-                            let legacy = cf.legacy_crown.as_deref().map(|value| {
-                                ColumnsMigration::RetireCrownSetting {
-                                    notify: value == "supervised",
-                                }
-                            });
-                            let mut b = board_of(cf);
-                            let migration = migrate_pre_v4(&mut b, found as u32)
-                                .then_some(ColumnsMigration::SeedTemplate);
-                            return (b, false, false, legacy.or(migration));
-                        }
-                        Err(e) => Some(e.to_string()),
-                    },
-                }
-            }
+    let detail = match parse_columns(&text) {
+        Ok((cf, found)) => {
+            let legacy = cf.legacy_crown.as_deref().map(|value| {
+                ColumnsMigration::RetireCrownSetting { notify: value == "supervised" }
+            });
+            let mut b = board_of(cf);
+            let migration = migrate_pre_v4(&mut b, found).then_some(ColumnsMigration::SeedTemplate);
+            return (b, false, false, legacy.or(migration));
         }
+        Err(ColumnsFault::Newer(n)) => {
+            notices.push(future_notice(cols_path, n, COLUMNS_SCHEMA_HELPERS));
+            return (defaults(), true, true, None);
+        }
+        Err(ColumnsFault::Conflict(line)) => format!("unresolved merge conflict at line {line}"),
+        Err(ColumnsFault::Toml(e)) => e.to_string(),
     };
 
-    let detail = fault.unwrap_or_default();
     let moved = quarantine(cols_path);
     let barred = moved.is_none(); // could not move it: never write over it
     notices.push(quarantine_notice(cols_path, moved.as_deref(), detail));
@@ -1185,18 +1192,13 @@ pub fn read_structure(folder: &Path) -> Result<Board, String> {
         std::io::ErrorKind::NotFound => format!("{name} has no board yet"),
         _ => format!("{name}'s board could not be read: {e}"),
     })?;
-    if let Some(line) = conflict_marker_line(&text) {
-        return Err(format!("{name}'s board has an unresolved merge conflict at line {line}"));
-    }
-    let v = toml::from_str::<toml::Value>(&text)
-        .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
-    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
-    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_HELPERS) {
-        return Err(format!("{name}'s board was written by a newer mesimon"));
-    }
-    let cf = v
-        .try_into::<ColumnsFile>()
-        .map_err(|e| format!("{name}'s board could not be read: {}", e.message()))?;
+    let (cf, found) = parse_columns(&text).map_err(|fault| match fault {
+        ColumnsFault::Conflict(line) => {
+            format!("{name}'s board has an unresolved merge conflict at line {line}")
+        }
+        ColumnsFault::Newer(_) => format!("{name}'s board was written by a newer mesimon"),
+        ColumnsFault::Toml(e) => format!("{name}'s board could not be read: {}", e.message()),
+    })?;
     let mut b = board_of(cf);
     migrate_pre_v4(&mut b, found);
     Ok(b)
@@ -1359,23 +1361,13 @@ pub(crate) fn check_columns_on_disk(
         "columns.toml could not be read and is being preserved — columns.toml is not valid UTF-8"
             .to_string()
     })?;
-    if let Some(line) = conflict_marker_line(&disk_text) {
-        return Err(format!(
-            "columns.toml could not be read and is being preserved — unresolved merge conflict at line {line}"
-        ));
-    }
-    let v = toml::from_str::<toml::Value>(&disk_text).map_err(|e| {
-        format!("columns.toml could not be read and is being preserved — {}", e.message())
-    })?;
-    let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1) as u32;
-    if let Verdict::Newer(_) = verdict(found, COLUMNS_SCHEMA_HELPERS) {
-        return Err(
-            "columns.toml could not be read and is being preserved — columns.toml was written by a newer mesimon"
-                .into(),
-        );
-    }
-    let cf = v.try_into::<ColumnsFile>().map_err(|e| {
-        format!("columns.toml could not be read and is being preserved — {}", e.message())
+    let (cf, found) = parse_columns(&disk_text).map_err(|fault| {
+        let why = match fault {
+            ColumnsFault::Conflict(line) => format!("unresolved merge conflict at line {line}"),
+            ColumnsFault::Newer(_) => "columns.toml was written by a newer mesimon".into(),
+            ColumnsFault::Toml(e) => e.message().to_owned(),
+        };
+        format!("columns.toml could not be read and is being preserved — {why}")
     })?;
     let in_memory = columns_text(board).ok();
     let matches_baseline = if !written.is_empty() && in_memory.as_deref() == Some(written) {

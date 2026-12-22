@@ -833,17 +833,8 @@ fn mark_and_include(
 ) -> std::result::Result<(), (String, String)> {
     // Stage 1b — ownership marker inside the admin dir (survives clean -xfd,
     // dies with worktree remove/prune, needs no shared-config write).
-    let marker = git_read(wt, &["--git-dir=.git", "rev-parse", "--git-path", "mesimon-ticket"])
-        .map_err(|e| ("mark".into(), e.to_string()))?;
-    let marker_path = {
-        let p = PathBuf::from(marker.trim());
-        if p.is_absolute() {
-            p
-        } else {
-            wt.join(p)
-        }
-    };
-    std::fs::write(&marker_path, format!("{ticket_id}\n{}\n1\n", repo.display()))
+    marker_path(wt)
+        .and_then(|p| Ok(std::fs::write(p, format!("{ticket_id}\n{}\n1\n", repo.display()))?))
         .map_err(|e| ("mark".into(), e.to_string()))?;
 
     // Stage 2 — .worktreeinclude copy (Claude Code semantics: pattern match AND
@@ -1005,15 +996,17 @@ pub fn provision_workspace(
     })
 }
 
+/// Where a worktree's ownership marker is. The gitdir is named: a child
+/// missing its gitfile must never answer with the meta worktree's marker.
+fn marker_path(dir: &Path) -> Result<PathBuf> {
+    let path = git_read(dir, &["--git-dir=.git", "rev-parse", "--git-path", "mesimon-ticket"])?;
+    Ok(dir.join(path.trim())) // an absolute path stands as it is
+}
+
 /// The ticket ULID a worktree's ownership marker names, if the marker exists
-/// and parses. First line of `$(git rev-parse --git-path mesimon-ticket)`.
+/// and parses: its first line.
 pub fn marker_ticket(dir: &Path) -> Option<ulid::Ulid> {
-    // A child missing its gitfile must never inherit the meta worktree's marker.
-    let marker =
-        git_read(dir, &["--git-dir=.git", "rev-parse", "--git-path", "mesimon-ticket"]).ok()?;
-    let p = PathBuf::from(marker.trim());
-    let p = if p.is_absolute() { p } else { dir.join(p) };
-    let body = std::fs::read_to_string(p).ok()?;
+    let body = std::fs::read_to_string(marker_path(dir).ok()?).ok()?;
     body.lines().next()?.parse().ok()
 }
 
@@ -1057,20 +1050,24 @@ pub fn reconcile_interrupted(repo: &Path, bindings: &mut Bindings) -> bool {
     changed
 }
 
+impl WtRow {
+    /// Git's row is the checkout standing at `leg`'s path, marked `ticket`'s.
+    fn is_checkout_of(&self, leg: &Leg, ticket: ulid::Ulid) -> bool {
+        !self.prunable
+            && leg.path.join(".git").is_file()
+            && self.path.canonicalize().is_ok_and(|p| leg.path.canonicalize().is_ok_and(|l| l == p))
+            && marker_ticket(&leg.path) == Some(ticket)
+    }
+}
+
 /// A marker alone cannot identify the leg. Siblings share the ticket and
 /// branch, and a checkout may have switched branches since the last attempt.
 fn owns_checkout(leg: &Leg, ticket: ulid::Ulid, branch: &str) -> bool {
-    let Ok(path) = leg.path.canonicalize() else { return false };
     !leg.path.is_symlink()
-        && leg.path.join(".git").is_file()
         && leg.repo.join(".git").exists()
-        && marker_ticket(&leg.path) == Some(ticket)
         && list_worktrees(&leg.repo).is_ok_and(|rows| {
-            rows.iter().any(|row| {
-                !row.prunable
-                    && row.branch.as_deref() == Some(branch)
-                    && row.path.canonicalize().is_ok_and(|p| p == path)
-            })
+            rows.iter()
+                .any(|row| row.branch.as_deref() == Some(branch) && row.is_checkout_of(leg, ticket))
         })
 }
 

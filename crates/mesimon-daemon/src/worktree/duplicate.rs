@@ -75,13 +75,7 @@ impl Source {
         let mut owners = rows.iter().filter(|row| row.branch.as_ref() == Some(&source.branch));
         if source.status == BindingStatus::Attached {
             let owner = owners.next().context("source branch is not checked out")?;
-            ensure!(
-                !owner.prunable
-                    && leg.path.join(".git").is_file()
-                    && owner.path.canonicalize()? == leg.path.canonicalize()?
-                    && marker_ticket(&leg.path) == Some(self.id),
-                "source worktree ownership changed"
-            );
+            ensure!(owner.is_checkout_of(leg, self.id), "source worktree ownership changed");
             let head = git_read(
                 &leg.path,
                 &["--git-dir=.git", "symbolic-ref", "--quiet", "--no-recurse", "HEAD"],

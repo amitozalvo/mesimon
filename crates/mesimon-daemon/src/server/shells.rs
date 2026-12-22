@@ -133,19 +133,12 @@ impl Daemon {
             || self.responsive.closing.contains_key(&ticket)
     }
 
-    /// Validate kind, ownership and the pane generation before any capture or close.
-    fn shell_pane(&self, ticket: ulid::Ulid, id: uuid::Uuid) -> Result<(String, String), String> {
-        let rec = self
-            .board
-            .sessions
-            .iter()
-            .find(|r| {
-                r.id == id
-                    && r.ticket == ticket
-                    && r.kind == SessionKind::Bash
-                    && r.state.has_pane()
-            })
-            .ok_or("no live shell on this ticket")?;
+    /// Validate the kind and the pane generation before and after a capture.
+    fn shell_pane(&self, id: uuid::Uuid) -> Result<(String, String), String> {
+        let rec = self.board.session(id).ok_or("no live shell")?;
+        if rec.kind != SessionKind::Bash || !rec.state.has_pane() {
+            return Err("no live shell on this ticket".into());
+        }
         let name = format!("={}:0.0", rec.sid16());
         let key = self.backend.pane_key(&name).map_err(|_| "shell is unavailable")?;
         if !shell_key_matches(rec.pane_key.as_deref(), &key) {
@@ -155,15 +148,11 @@ impl Daemon {
         Ok((key, pane))
     }
 
-    fn capture_shell_output(
-        &self,
-        ticket: ulid::Ulid,
-        id: uuid::Uuid,
-    ) -> Result<ShellOutput, String> {
-        let (key, pane) = self.shell_pane(ticket, id)?;
+    fn capture_shell_output(&self, id: uuid::Uuid) -> Result<ShellOutput, String> {
+        let (key, pane) = self.shell_pane(id)?;
         let (raw, alternate, history_omitted) =
             self.backend.capture_shell(&pane).map_err(|e| e.to_string())?;
-        if self.shell_pane(ticket, id)?.0 != key {
+        if self.shell_pane(id)?.0 != key {
             return Err("shell changed during capture; try again".into());
         }
         let (text, truncated) = bounded_output(&raw);
@@ -177,10 +166,7 @@ impl Daemon {
     }
 
     pub(super) fn local_shell_capture(&self, id: uuid::Uuid) -> Response {
-        let Some(ticket) = self.board.session(id).map(|r| r.ticket) else {
-            return Response::Err { message: "no live shell".into() };
-        };
-        self.capture_shell_output(ticket, id).map_or_else(
+        self.capture_shell_output(id).map_or_else(
             |message| Response::Err { message },
             |output| Response::ShellOutput { output },
         )

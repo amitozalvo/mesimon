@@ -154,9 +154,7 @@ pub fn installed_agents(path: &str) -> Vec<mesimon_core::board::AgentProvider> {
 }
 
 pub fn executable_on_path(bin: &str, path: &str) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt;
-    let executable =
-        |p: &Path| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    use crate::shellenv::executable;
     if bin.contains('/') {
         return executable(Path::new(bin)).then(|| bin.into());
     }

@@ -112,11 +112,14 @@ pub fn inherited() -> String {
 /// absolute path to an executable file? What a board's `$SHELL` must be
 /// before a reload takes it.
 pub fn usable(shell: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
     let path = Path::new(shell);
-    shell.len() <= 1024
-        && path.is_absolute()
-        && std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    shell.len() <= 1024 && path.is_absolute() && executable(path)
+}
+
+/// Is `path` a file somebody may run?
+pub(crate) fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 /// Run the user's login shell and read back its environment.

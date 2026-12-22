@@ -256,7 +256,6 @@ impl Daemon {
                 message: format!("could not duplicate the ticket: {e}{detail}"),
             };
         }
-        let id = ticket.id;
         self.subtasks.load(&ticket);
         self.board.tickets.push(ticket);
         self.broadcast();
