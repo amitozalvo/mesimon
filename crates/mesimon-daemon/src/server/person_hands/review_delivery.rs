@@ -178,6 +178,7 @@ const LINKS: [&str; 9] = [
 /// HTTP or HTTPS address is refused.
 #[test]
 fn any_link_raises_and_every_reply_sends() {
+    store::UNSYNCED.with(|u| u.set(true));
     for (kind, replies) in [
         ("decision", &[("answer", "Merge both"), ("answer", "Not now"), ("clarify", "Which?")][..]),
         ("step", &[("done", "I’ve done it"), ("answer", "Issuer 17"), ("clarify", "Where?")][..]),

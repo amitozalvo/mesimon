@@ -20854,14 +20854,10 @@ impl Daemon {
         };
         // A helper that never took a prompt is still owed its own (T-2034),
         // ahead of the words and in place of none.
-        let words = match key.helper.and_then(|id| self.helper_first_prompt(id)) {
-            Some(def) => match mesimon_core::command::sanitize_prompt(
-                &def.first_prompt(words.as_deref().unwrap_or_default()),
-            ) {
-                Ok(words) => words,
-                Err(message) => return Response::Err { message },
-            },
-            None => words,
+        let def = key.helper.and_then(|id| self.helper_first_prompt(id));
+        let words = match helper_start::behind_prompt(def.as_ref(), words) {
+            Ok(words) => words,
+            Err(message) => return Response::Err { message },
         };
         let text = match (words, &seat) {
             (Some(text), _) => text,
