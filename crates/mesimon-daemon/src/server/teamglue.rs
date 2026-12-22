@@ -3288,6 +3288,18 @@ impl Daemon {
         {
             return ApplyOutcome::Deferred;
         }
+        // An archive or a tombstone waits for the ticket's `!` terminal here
+        // (T-2030), as this computer's own archive does: off the board
+        // nothing would list the shell. The retry takes it once it closed.
+        if !pending
+            && matches!(&body.object, SharedObject::Ticket(t) if t.deleted || t.archived)
+            && self
+                .board
+                .ticket(ulid::Ulid::from(record.object))
+                .is_some_and(|t| !t.is_archived() && self.terminal_holds(t.id))
+        {
+            return ApplyOutcome::Deferred;
+        }
         if !pending
             && self.columns_barred
             && matches!(&body.object, SharedObject::Ticket(t)

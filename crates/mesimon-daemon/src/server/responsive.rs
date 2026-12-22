@@ -9,13 +9,21 @@ pub(super) struct Jobs {
     pub resumes: std::collections::HashSet<uuid::Uuid>,
     pub shell_wakes: std::collections::HashSet<uuid::Uuid>,
     pub opening: Option<Opening>,
-    pub park_terminal: bool,
+    /// The terminals a worker is closing (T-2030), each with its caller's reply.
+    pub closing: HashMap<ulid::Ulid, Option<Sender<ClientReply>>>,
+    /// Whose worker answers the request in hand, not the writer's turn.
+    pub parked: Option<Parked>,
     pub status_writing: bool,
 }
 
+pub(super) enum Parked {
+    Opening,
+    Closing(ulid::Ulid),
+}
+
 pub(super) struct Opening {
-    ticket: Option<ulid::Ulid>,
-    by: Weak<Mutex<UnixStream>>,
+    pub ticket: Option<ulid::Ulid>,
+    pub by: Weak<Mutex<UnixStream>>,
     pub reply: Option<Sender<ClientReply>>,
 }
 
@@ -98,6 +106,22 @@ impl Daemon {
         }
     }
 
+    /// The turn's reply, kept for the terminal worker it just started.
+    pub(super) fn park_reply(
+        &mut self,
+        reply: Option<Sender<ClientReply>>,
+    ) -> Option<Sender<ClientReply>> {
+        let slot = match self.responsive.parked.take() {
+            None => return reply,
+            Some(Parked::Opening) => self.responsive.opening.as_mut().map(|o| &mut o.reply),
+            Some(Parked::Closing(ticket)) => self.responsive.closing.get_mut(&ticket),
+        };
+        if let Some(slot) = slot {
+            *slot = reply;
+        }
+        None
+    }
+
     pub(super) fn terminal_opening(&self, ticket: ulid::Ulid) -> bool {
         self.responsive.opening.as_ref().is_some_and(|o| o.ticket == Some(ticket))
     }
@@ -111,7 +135,7 @@ impl Daemon {
     ) -> Response {
         self.focus = Some(FocusHold { what: Focus::Terminal { ticket }, by: Arc::downgrade(by) });
         self.responsive.opening = Some(Opening { ticket, by: Arc::downgrade(by), reply: None });
-        self.responsive.park_terminal = true;
+        self.responsive.parked = Some(Parked::Opening);
         let backend = self.backend.clone();
         let tx = self.tx.clone();
         let launch = self.launch(std::slice::from_ref(&self.shell), &vars);
@@ -128,11 +152,11 @@ impl Daemon {
                     .ok_or("terminal client disconnected")?;
                 let began = Instant::now();
                 // An inspection failure is not permission to destroy a live shell.
-                let snapshot = backend.snapshot().map_err(|e| e.to_string());
+                let facts = backend.pane_facts().map_err(|e| e.to_string());
                 timings.push(("inspect", began.elapsed()));
-                let alive = snapshot?.iter().any(|p| p.session_name == name && !p.pane_dead);
-                let key = if alive {
-                    backend.pane_key(&format!("={name}:0.0")).ok()
+                let alive = facts?.into_iter().find(|p| p.session_name == name && !p.pane_dead);
+                let key = if let Some(pane) = alive {
+                    Some(pane.pane_key())
                 } else {
                     let began = Instant::now();
                     // Exact: the checkout's `msmn-term` is a prefix of every
@@ -157,14 +181,7 @@ impl Daemon {
         timings: Vec<(&'static str, Duration)>,
     ) {
         let Some(opening) = self.responsive.opening.take() else { return };
-        for (step, took) in timings {
-            if took >= crate::journal::SLOW_TURN {
-                self.journal.line(&format!(
-                    "slow terminal open: {step} took {} ms, off the writer thread",
-                    took.as_millis()
-                ));
-            }
-        }
+        self.slow_terminal("open", timings);
         let owns = self.focus.as_ref().is_some_and(|f| {
             f.by.ptr_eq(&opening.by) && f.what == (Focus::Terminal { ticket: opening.ticket })
         });
@@ -192,6 +209,71 @@ impl Daemon {
         }
         self.broadcast();
     }
+
+    /// `x` on the terminal's row (T-2030). `seen` is the pane the board drew.
+    /// The reads and the kill are a worker's; the reservation holds the
+    /// ticket and refuses another open until its answer lands.
+    pub(super) fn begin_terminal_close(&mut self, ticket: ulid::Ulid, seen: String) -> Response {
+        let refused = if self.terminal_opening(ticket) {
+            Some("terminal is still opening ∙ try again")
+        } else if self.responsive.closing.contains_key(&ticket) {
+            Some("terminal is already closing")
+        } else if self.focus_held() == Some(Focus::Terminal { ticket: Some(ticket) }) {
+            Some(shells::ATTACHED)
+        } else {
+            None
+        };
+        if let Some(message) = refused {
+            return Response::Err { message: message.into() };
+        }
+        self.responsive.closing.insert(ticket, None);
+        self.responsive.parked = Some(Parked::Closing(ticket));
+        let (backend, shell) = (self.backend.clone(), self.shell.clone());
+        self.off_writer(move || {
+            let began = Instant::now();
+            let result = shells::end_terminal(&backend, &shell, ticket, &seen);
+            Msg::TerminalClosed(ticket, result, began.elapsed())
+        });
+        Response::Ok // replaced by the parked reply in the writer loop
+    }
+
+    pub(super) fn terminal_closed(
+        &mut self,
+        ticket: ulid::Ulid,
+        result: Result<(), String>,
+        took: Duration,
+    ) {
+        let Some(reply) = self.responsive.closing.remove(&ticket) else { return };
+        self.slow_terminal("close", vec![("inspect and kill", took)]);
+        let response = match result {
+            Ok(()) => {
+                self.journal.line(&format!("terminal closed on ticket {ticket}"));
+                self.terminals.closed(ticket, now_ms());
+                self.archive_due = true;
+                self.broadcast();
+                Response::Ok
+            }
+            Err(message) => {
+                // What the worker saw is newer than the row that was closed.
+                self.pane_due.facts = true;
+                Response::Err { message }
+            }
+        };
+        if let Some(reply) = reply {
+            let _ = reply.send(ClientReply { response, delivered: None, told: None });
+        }
+    }
+
+    fn slow_terminal(&mut self, what: &str, timings: Vec<(&'static str, Duration)>) {
+        for (step, took) in timings {
+            if took >= crate::journal::SLOW_TURN {
+                self.journal.line(&format!(
+                    "slow terminal {what}: {step} took {} ms, off the writer thread",
+                    took.as_millis()
+                ));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -213,6 +295,50 @@ mod tests {
         d.responsive.opening = None;
         d.process_teardowns();
         assert!(d.pending_teardown.is_empty(), "completion releases the queued teardown");
+    }
+
+    /// An archived ticket's landed tree, whose sample comes round again and
+    /// again: no reclaim while a shell stands in it (T-2030).
+    #[test]
+    fn the_periodic_reclaim_waits_for_the_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut d, _, _rx) = queued_person_push_tests::daemon(dir.path());
+        let id = d.board.sessions[0].ticket;
+        d.board.sessions.clear();
+        let mut ticket = queued_person_push_tests::worker_ticket(id, "DONE", "0");
+        ticket.archived = Some(serde_json::from_value(serde_json::json!({"at": "@1"})).unwrap());
+        d.board.tickets.push(ticket);
+        let tree = dir.path().join("worker");
+        std::fs::create_dir_all(&tree).unwrap();
+        d.worktrees.insert(
+            id,
+            Binding::new(
+                tree,
+                "msmn/worker".into(),
+                "base".into(),
+                "tip".into(),
+                BindingStatus::Attached,
+            ),
+        );
+        d.wt_agg.insert(id, worktree::Aggregate { merged: true, ..Default::default() });
+        let (peer, _client) = UnixStream::pair().unwrap();
+        let writer = Arc::new(Mutex::new(peer));
+
+        d.terminals.opened(Some(id), Some("9:%4".into()), 1);
+        d.reclaim_archived();
+        assert!(d.pending_teardown.is_empty(), "open");
+        d.terminals.closed(id, 2);
+        d.responsive.opening =
+            Some(Opening { ticket: Some(id), by: Arc::downgrade(&writer), reply: None });
+        d.reclaim_archived();
+        assert!(d.pending_teardown.is_empty(), "opening");
+        d.responsive.opening = None;
+        d.responsive.closing.insert(id, None);
+        d.reclaim_archived();
+        assert!(d.pending_teardown.is_empty(), "closing");
+        d.responsive.closing.clear();
+        d.reclaim_archived();
+        assert_eq!(d.pending_teardown.len(), 1, "no shell: reclaimed");
     }
 
     #[test]

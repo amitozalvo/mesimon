@@ -99,6 +99,28 @@ class SuiteTests(unittest.TestCase):
             self.assertEqual(git(repo, "rev-parse", "main"), before)
             self.assertEqual(git(repo, "branch", "--format=%(refname:short)"), "main")
 
+    def test_sh1_puts_back_the_crowns_archives_and_leaves_no_terminal(self):
+        for was, left in ((True, True), (False, True), (True, False)):
+            subject = object.__new__(rig.Rig)
+            subject.wire, subject.log = Mock(), Mock()
+            subject.tmux = Mock(return_value=types.SimpleNamespace(returncode=0 if left else 1))
+            record = {"crown_archives": was, "terminal_open": "01T"}
+            self.assertEqual(subject.restore_terminal(record), not left)
+            subject.wire.request.assert_called_once_with({"cmd": "set_crown_archives", "on": was})
+            killed = [c.args for c in subject.tmux.call_args_list if c.args[0] == "kill-session"]
+            self.assertEqual(killed, [("kill-session", "-t", "=msmn-term-01T")] if left else [])
+        # A test that never touched them asks nothing of the board.
+        subject.wire.request.reset_mock()
+        self.assertTrue(subject.restore_terminal({}))
+        subject.wire.request.assert_not_called()
+
+    def test_sh1_reads_the_crowns_own_explanation(self):
+        good = "SH1 archive: refused. Its terminal is open, and closing it is the person's."
+        self.assertTrue(rig.terminal_explained(["SH1 started", good, "SH1 seen"])[0])
+        for said in ([], ["SH1 seen"], ["SH1 archive: done."], ["SH1 archive: the terminal is open."],
+                     ["The person closes the terminal.", "SH1 archive: refused."]):
+            self.assertFalse(rig.terminal_explained(said)[0], said)
+
     def test_incoming_board_ask_does_not_teach_the_crown_how_to_reply(self):
         test = next(t for t in rig.load_tests(Path(__file__).parent / "rig" / "tests.toml")
                     if t["id"] == "X2")

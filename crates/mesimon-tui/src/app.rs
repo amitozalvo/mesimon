@@ -162,11 +162,20 @@ pub enum Screen {
 
 /// Which pane a `ShellTail` is of: a shell session's, or the ticket's `!`
 /// terminal (T-366) — the same capture over two
-/// commands (`PaneTail` by session id, `TerminalTail` by ticket).
+/// commands (`PaneTail` by session id, `TerminalTail` by ticket). A terminal
+/// carries its pane's hash too (T-2030): the shell that takes its place is
+/// another document, and no words of the last one stand under its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TailKey {
     Session(uuid::Uuid),
-    Terminal(ulid::Ulid),
+    Terminal(ulid::Ulid, u64),
+}
+
+impl TailKey {
+    /// `None` for the checkout's own, which is never a row.
+    pub(crate) fn terminal(t: &mesimon_core::command::TerminalItem) -> Option<Self> {
+        Some(Self::Terminal(t.ticket?, crate::text::hash64(&t.pane_key)))
+    }
 }
 
 /// One shell pane's last lines, as last fetched (`Command::PaneTail` /
@@ -1901,6 +1910,8 @@ enum RailKey {
     Hand(String),
     CrownDoc(mesimon_core::command::CrownScope),
     Note(ulid::Ulid),
+    /// The ticket's one `!` terminal, whichever pane it is.
+    Terminal,
 }
 
 /// One row of the ticket page's NEEDS YOU list for this visit (phase 1).
@@ -3052,6 +3063,10 @@ pub struct App {
     /// that draws nothing new (a retry finding nothing again, another
     /// session's) asks no wait.
     pub(crate) page_doc_stale: std::cell::Cell<bool>,
+    /// The ticket and pane of the terminal's row the last frame drew
+    /// selected: what `x` closes (T-2030). A snapshot can put another shell
+    /// there between that frame and the key.
+    pub(crate) drawn_terminal: std::cell::RefCell<Option<(ulid::Ulid, Option<String>)>>,
     /// When a pick was acted on (T-1192), on the injected clock: Enter or
     /// `c` flashes the link for `theme::LINK_ACK_MS` before it is let go.
     pub link_ack: Option<u64>,
@@ -3711,6 +3726,7 @@ impl App {
             page_link: std::cell::RefCell::new(None),
             page_link_restore: Default::default(),
             page_doc_stale: Default::default(),
+            drawn_terminal: Default::default(),
             link_ack: None,
             page_zone: std::cell::Cell::new(true),
             terminals: Vec::new(),
@@ -7964,7 +7980,7 @@ impl App {
         }
         let ask = match key {
             TailKey::Session(session) => Command::PaneTail { session, lines: SHELL_TAIL_LINES },
-            TailKey::Terminal(ticket) => {
+            TailKey::Terminal(ticket, _) => {
                 Command::TerminalTail { ticket: Some(ticket), lines: SHELL_TAIL_LINES }
             }
         };
@@ -9169,7 +9185,7 @@ impl App {
         match self.rail_row()? {
             RailRow::Session(s) => (s.kind == SessionKind::Bash && s.state.has_pane())
                 .then_some(TailKey::Session(s.id)),
-            RailRow::Terminal(t) => t.ticket.map(TailKey::Terminal),
+            RailRow::Terminal(t) => TailKey::terminal(t),
             RailRow::NewAgent
             | RailRow::RemoteSeat
             | RailRow::Hand(_)
@@ -17644,11 +17660,20 @@ impl App {
     /// ticket; on the ticket page it is the selected one. One verb, one key,
     /// the target resolved by where you are.
     fn sleep_verb(&mut self, scope: Scope, _: &Ctx) -> Result<()> {
-        // The terminal's row names the pane the person is looking at, and
-        // the daemon judges that one: nothing to catch up on first (T-2030).
+        // The terminal the last frame drew under the cursor, and the daemon
+        // judges that one: nothing to catch up on first (T-2030). A board
+        // that came since may have put another shell, or an agent, there.
         if scope == Scope::Ticket {
-            if let Some(RailRow::Terminal(t)) = self.rail_row() {
-                let (ticket, pane_key) = (t.ticket, t.pane_key.clone());
+            let now = match self.rail_row() {
+                Some(RailRow::Terminal(t)) => t.ticket.map(|id| (id, t.pane_key.clone())),
+                _ => None,
+            };
+            let drawn = self.drawn_terminal.borrow().clone();
+            if now != drawn {
+                self.status = "the terminal changed ∙ look again".into();
+                return Ok(());
+            }
+            if let Some((ticket, pane_key)) = drawn {
                 return self.close_terminal(ticket, pane_key);
             }
         }
@@ -17901,12 +17926,8 @@ impl App {
     /// `x` on the terminal's row (T-2030): the daemon ends the pane the row
     /// showed, or says why it did not (a job in it, someone attached,
     /// another shell in its place).
-    fn close_terminal(
-        &mut self,
-        ticket: Option<ulid::Ulid>,
-        pane_key: Option<String>,
-    ) -> Result<()> {
-        let (Some(ticket), Some(pane_key)) = (ticket, pane_key) else {
+    fn close_terminal(&mut self, ticket: ulid::Ulid, pane_key: Option<String>) -> Result<()> {
+        let Some(pane_key) = pane_key else {
             self.status = "terminal is still opening ∙ try again".into();
             return Ok(());
         };
@@ -22428,7 +22449,8 @@ impl App {
             // on it as the ghost turns real (T-1557).
             RailRow::CrownGhost(s) => RailKey::CrownDoc(s),
             RailRow::Note(n) => RailKey::Note(n.id),
-            RailRow::NewAgent | RailRow::RemoteSeat | RailRow::Terminal(_) => return None,
+            RailRow::Terminal(_) => RailKey::Terminal,
+            RailRow::NewAgent | RailRow::RemoteSeat => return None,
         })
     }
 
@@ -22442,6 +22464,7 @@ impl App {
             (RailRow::CrownDoc(c), RailKey::CrownDoc(s)) => c.scope == *s,
             (RailRow::CrownGhost(g), RailKey::CrownDoc(s)) => g == s,
             (RailRow::Note(n), RailKey::Note(id)) => n.id == *id,
+            (RailRow::Terminal(_), RailKey::Terminal) => true,
             _ => false,
         });
         if let (Some(at), Screen::Ticket { rail_idx, .. }) = (at, &mut self.screen) {
@@ -26063,7 +26086,7 @@ mod tests {
                 Command::TicketSessions { ticket: ulid::Ulid(1) },
             ),
             (
-                ReadKey::Tail(TailKey::Terminal(ulid::Ulid(1))),
+                ReadKey::Tail(TailKey::Terminal(ulid::Ulid(1), 0)),
                 Command::TerminalTail { ticket: Some(ulid::Ulid(1)), lines: 20 },
             ),
         ];
@@ -37838,15 +37861,82 @@ mod tests {
             let (mut app, _, _) = app_with_terminal();
             let inner = std::mem::replace(&mut app.client, Box::new(Dead));
             app.client = Box::new(Closes(inner, answer));
+            draw_page(&app);
             press(&mut app, 'x');
             assert_eq!(app.status, status);
         }
         let (mut app, _, sent) = app_with_terminal();
         app.terminals[0].pane_key = None;
+        draw_page(&app);
         press(&mut app, 'x');
         assert_eq!(app.status, "terminal is still opening ∙ try again");
         assert!(!sent_contains(&sent, "CloseTerminal"));
         assert!(!sent_contains(&sent, "SleepSession"));
+    }
+
+    fn draw_page(app: &App) -> String {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    /// A board that lands with an `x` already typed (T-2030): the key was
+    /// for the shell the last frame drew, so the one that took its place
+    /// stays, as does the agent the cursor falls on where none did. The
+    /// next frame shows what is there, no word of the old shell's under it.
+    #[test]
+    fn an_x_typed_before_the_frame_never_closes_the_terminal_that_landed() {
+        for replaced in [true, false] {
+            let (mut app, t, sent) = app_with_terminal();
+            let old = TailKey::terminal(&app.terminals[0]).unwrap();
+            app.shell_tail = Some(ShellTail::new(old, vec!["the old shell".into()]));
+            assert!(draw_page(&app).contains("the old shell"));
+
+            // The snapshot is in hand and `x` is queued behind it, as one
+            // pass of the loop finds them.
+            let mut landed = app.client.request(Command::Snapshot);
+            let Ok(Response::Board { terminals, .. }) = &mut landed else { panic!("snapshot") };
+            *terminals = replaced
+                .then(|| mesimon_core::command::TerminalItem {
+                    ticket: Some(t),
+                    foreground: None,
+                    pane_key: Some("1:%9".into()),
+                })
+                .into_iter()
+                .collect();
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(landed).unwrap();
+            app.snapshot_sent += 1;
+            app.snapshot_rx = Some((app.snapshot_sent, rx));
+            app.queued_event = Some(TermEvent::Key(KeyCode::Char('x').into()));
+            app.tick_until(None).unwrap();
+
+            assert_eq!(app.terminal_of(t).is_some(), replaced, "the board landed first");
+            assert_eq!(app.status, "the terminal changed ∙ look again");
+            for command in ["CloseTerminal", "SleepSession"] {
+                assert!(!sent_contains(&sent, command), "{:?}", sent.borrow());
+            }
+            let drawn = draw_page(&app);
+            assert!(!drawn.contains("the old shell"), "{drawn}");
+            if replaced {
+                press(&mut app, 'x');
+                assert!(sent_contains(&sent, "1:%9"), "{:?}", sent.borrow());
+            }
+        }
+    }
+
+    /// A row that lands above the terminal's leaves the cursor on it.
+    #[test]
+    fn the_cursor_follows_the_terminal_down_the_rail() {
+        let (mut app, t, _) = app_with_terminal();
+        let held = app.rail_key();
+        let mut second = app.board.sessions[0].clone();
+        second.id = uuid::Uuid::from_u128(77);
+        app.board_mut().sessions.push(second);
+        app.follow_rail_key(held);
+        assert!(matches!(app.rail_row(), Some(RailRow::Terminal(r)) if r.ticket == Some(t)));
+        assert!(matches!(app.screen, Screen::Ticket { rail_idx: 2, .. }));
     }
 
     /// An open terminal keeps its ticket on the board (T-2030): archive,

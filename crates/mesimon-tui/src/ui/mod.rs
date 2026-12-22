@@ -105,6 +105,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     app.peek_cache.begin_frame();
     app.hits.borrow_mut().clear(f.area());
     crate::mouse::forget_hints();
+    app.drawn_terminal.replace(None);
     // The live window is a fact of the frame that draws it (T-1143).
     app.live_rect.set(None);
     // So is a muted conversation (T-1611): a frame that draws no zone (the

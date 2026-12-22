@@ -856,17 +856,7 @@ impl TmuxBackend {
     /// Live pane directories, including terminals without session records.
     /// A failed read is not evidence that a worktree is unused.
     pub fn live_directories(&self) -> Result<Vec<PathBuf>> {
-        // As `pane_facts`: the liveness forks only on a failure (T-838).
-        let out = match self.list_panes(&["pane_dead", "pane_current_path"]) {
-            Ok(out) => out,
-            Err(_) if !self.server_alive() => {
-                if self.endpoint_absent() {
-                    return Ok(Vec::new());
-                }
-                bail!("cannot verify tmux pane directories");
-            }
-            Err(e) => return Err(e),
-        };
+        let out = self.list_or_absent(&["pane_dead", "pane_current_path"])?;
         out.lines()
             .map(|line| {
                 let (dead, path) = line.split_once(SEP).context("unreadable pane directory")?;
@@ -896,19 +886,28 @@ impl TmuxBackend {
         }
     }
 
+    /// `list_panes`, and nothing where no server stands behind the socket. A
+    /// listing that failed over a server that still answers there, a fork
+    /// refused included, is an error and never "no panes" (T-2030): read as
+    /// absence it took a live terminal off its row and let its ticket go.
+    /// The liveness costs a fork only on a failure (T-838).
+    fn list_or_absent(&self, names: &[&str]) -> Result<String> {
+        match self.list_panes(names) {
+            Err(e) if self.server_alive() || !self.endpoint_absent() => {
+                Err(e.context("tmux did not list its panes"))
+            }
+            Err(_) => Ok(String::new()),
+            listed => listed,
+        }
+    }
+
     /// Per-pane last-output time, epoch seconds (`#{window_activity}`; tmux
     /// tracks it server-side, attached or not). The working/idle
     /// discriminator for the Esc-interrupt probe (spike S-E): a turn in
     /// flight repaints continuously, an idle prompt emits only sparse
     /// statusline bursts.
     pub fn activity(&self) -> Result<Vec<(String, u64)>> {
-        // One fork on a live server (T-838): `list-sessions` is asked only
-        // when the list failed, to read a dead server as no panes as before.
-        let out = match self.list_panes(&["session_name", "window_activity"]) {
-            Ok(out) => out,
-            Err(_) if !self.server_alive() => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
+        let out = self.list_or_absent(&["session_name", "window_activity"])?;
         Ok(pairs(&out).filter_map(|(name, t)| Some((name.to_string(), t.parse().ok()?))).collect())
     }
 
@@ -917,7 +916,7 @@ impl TmuxBackend {
     /// callers filter, same rule as `pane_title`). The title is the last
     /// field because it is the one that may contain the separator.
     pub fn pane_facts(&self) -> Result<Vec<PaneFacts>> {
-        let listed = self.list_panes(&[
+        let out = self.list_or_absent(&[
             "session_name",
             "pane_pid",
             "pane_dead",
@@ -929,13 +928,7 @@ impl TmuxBackend {
             "session_attached",
             "session_activity",
             "pane_title",
-        ]);
-        // As `activity`: the liveness fork only on a failure (T-838).
-        let out = match listed {
-            Ok(out) => out,
-            Err(_) if !self.server_alive() => return Ok(Vec::new()),
-            Err(e) => return Err(e),
-        };
+        ])?;
         Ok(parse_facts(&out))
     }
 
@@ -954,6 +947,34 @@ impl TmuxBackend {
     pub fn kill_session(&self, sid16: &str) -> Result<()> {
         self.run(&["kill-session", "-t", sid16])?;
         Ok(())
+    }
+
+    /// End the session `name` only while it is what the caller read: this
+    /// server's pane `key`, alone in it, with nobody attached. tmux judges
+    /// all of it in the turn that kills. False when any of it changed.
+    pub fn kill_session_if(&self, name: &str, key: &str) -> Result<bool> {
+        let (pid, pane) = key.split_once(':').context("unknown pane")?;
+        anyhow::ensure!(
+            pid.parse::<u32>().is_ok()
+                && pane.strip_prefix('%').is_some_and(|n| n.parse::<u32>().is_ok())
+                && !name.is_empty()
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+            "unknown pane"
+        );
+        let same =
+            format!("#{{&&:#{{==:{},{key}}},#{{==:#{{session_name}},{name}}}}}", conf::PANE_KEY);
+        let alone = "#{&&:#{==:#{session_windows},1},#{==:#{window_panes},1}}";
+        let free = "#{==:#{session_attached},0}";
+        let result = self.run(&[
+            "if-shell",
+            "-F",
+            "-t",
+            &format!("={name}:"),
+            &format!("#{{&&:{same},#{{&&:{alone},{free}}}}}"),
+            &format!("kill-session -t {pane}"),
+            "display-message -p unavailable",
+        ])?;
+        Ok(result.trim().is_empty())
     }
 
     /// Replace the focused status line's left text (the breadcrumb). Issued
@@ -1632,6 +1653,69 @@ mod tests {
         be.kill_server().unwrap();
         assert_eq!(folder_access(&f.dir.join("t.sock"), &f.dir), Access::NoServer);
         assert_eq!(be.panes().unwrap(), None, "no server answered");
+    }
+
+    /// A socket that answers is a server that may hold every pane: tmux
+    /// failing over it proves nothing gone (T-2030). Only a socket nobody
+    /// stands behind does.
+    #[test]
+    fn a_failed_listing_over_an_answering_socket_is_no_empty_board() {
+        let f = fixture("backend-no-answer", "t.sock");
+        let sock = f.dir.join("t.sock");
+        let be = TmuxBackend::new(sock.clone(), &f.dir, None).unwrap();
+        assert_eq!(be.pane_facts().unwrap(), Vec::new(), "no server");
+        let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // It answers and hangs up, so every tmux command fails at once.
+            s.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    drop(listener.accept());
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+            let answers =
+                (be.pane_facts().is_err(), be.activity().is_err(), be.live_directories().is_err());
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(answers, (true, true, true));
+        });
+        drop(listener);
+        assert_eq!(be.pane_facts().unwrap(), Vec::new(), "a dead server's stale socket");
+    }
+
+    #[test]
+    fn a_guarded_kill_ends_only_the_pane_that_was_read() {
+        let f = fixture("backend-guarded-kill", "t.sock");
+        let be = TmuxBackend::new(f.dir.join("t.sock"), &f.dir, None).unwrap();
+        let sleep = ["sleep".to_string(), "60".into()];
+        let key = be.spawn("msmn-term-A", &f.dir, &sleep).unwrap();
+        // Its name begins the other's: an exact target, never a prefix.
+        let own = be.spawn("msmn-term", &f.dir, &sleep).unwrap();
+        let names = || {
+            let mut names: Vec<_> =
+                be.pane_facts().unwrap().into_iter().map(|p| p.session_name).collect();
+            names.sort();
+            names
+        };
+        let both = ["msmn-term", "msmn-term-A"];
+        let (pid, _) = key.split_once(':').unwrap();
+        for (name, key) in [
+            ("msmn-term-A", format!("{pid}:%99")),
+            ("msmn-term-A", format!("1:{}", key.split_once(':').unwrap().1)),
+            ("msmn-term-A", own.clone()),
+            ("msmn-term", key.clone()),
+        ] {
+            assert!(!be.kill_session_if(name, &key).unwrap(), "{name} {key}");
+        }
+        assert!(be.kill_session_if("msmn-term; kill-server", &key).is_err());
+        be.run(&["split-window", "-t", "=msmn-term-A:", "sleep", "60"]).unwrap();
+        assert!(!be.kill_session_if("msmn-term-A", &key).unwrap(), "a pane nobody drew");
+        assert_eq!(names(), ["msmn-term", "msmn-term-A", "msmn-term-A"]);
+        be.run(&["kill-pane", "-a", "-t", key.split_once(':').unwrap().1]).unwrap();
+        assert_eq!(names(), both);
+        assert!(be.kill_session_if("msmn-term-A", &key).unwrap());
+        assert_eq!(names(), ["msmn-term"]);
     }
 
     #[test]

@@ -2829,7 +2829,8 @@ fn golden_ticket_terminal_120() {
     app.screen = Screen::Ticket { ticket: t3, rail_idx: 2 };
     assert!(matches!(app.rail_row(), Some(crate::app::RailRow::Terminal(_))));
     let tail: Vec<String> = vec!["$ git status".into(), "On branch main".into(), "$ ".into()];
-    app.shell_tail = Some(crate::app::ShellTail::new(crate::app::TailKey::Terminal(t3), tail));
+    let key = crate::app::TailKey::terminal(&app.terminals[0]).unwrap();
+    app.shell_tail = Some(crate::app::ShellTail::new(key, tail));
     let lines = render(&app, 120, 30);
     assert!(lines.iter().any(|l| l.contains("$ terminal")), "{lines:#?}");
     assert!(lines.iter().any(|l| l.contains("x close terminal")), "{lines:#?}");

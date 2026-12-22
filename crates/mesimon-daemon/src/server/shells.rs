@@ -16,6 +16,8 @@ pub(super) struct Terminals {
     /// When the board itself last opened or closed one. A pane sample begun
     /// before it says nothing about the terminals.
     touched_at: u64,
+    /// The startup's inspection failed: which are open is not known yet.
+    unread: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -27,19 +29,26 @@ struct Terminal {
 }
 
 impl Terminals {
-    /// Nothing has read a command or a key yet.
-    pub fn seeded(snap: &[PaneSnapshot]) -> Self {
+    /// Nothing has read a command or a key yet. `inspected`: `snap` is
+    /// proof, not the empty answer of a failed inspection.
+    pub fn seeded(snap: &[PaneSnapshot], inspected: bool) -> Self {
         let map = snap
             .iter()
             .filter(|p| !p.pane_dead)
             .filter_map(|p| terminal_ticket_of(&p.session_name))
             .map(|t| (t, Terminal::default()))
             .collect();
-        Self { map, touched_at: 0 }
+        Self { map, touched_at: 0, unread: !inspected }
     }
 
+    /// None is open, nor may be.
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.map.is_empty() && !self.unread
+    }
+
+    /// Whether `ticket` has one, or may: an unread server clears nobody.
+    pub fn may_hold(&self, ticket: ulid::Ulid) -> bool {
+        self.unread || self.is_open(Some(ticket))
     }
 
     pub fn is_open(&self, ticket: Option<ulid::Ulid>) -> bool {
@@ -94,7 +103,8 @@ impl Terminals {
                 Some((ticket, Terminal { foreground, pane_key: Some(f.pane_key()) }))
             })
             .collect();
-        std::mem::replace(&mut self.map, map) != self.map
+        let first = std::mem::take(&mut self.unread);
+        std::mem::replace(&mut self.map, map) != self.map || first
     }
 }
 
@@ -114,51 +124,13 @@ impl Daemon {
 
     /// Whether the ticket's `!` terminal keeps it on the board (T-2030): off
     /// it nothing would list the shell, and on a shared checkout no teardown
-    /// ever ends it. One still opening counts. Asked by the archive, the
-    /// snooze, the delete and the archive offer.
+    /// ever ends it. One still opening or closing counts. Asked by the
+    /// archive, the snooze, the delete, the archive offer, a teammate's
+    /// archive and the reclaim of an archived worktree.
     pub(super) fn terminal_holds(&self, ticket: ulid::Ulid) -> bool {
-        self.terminals.is_open(Some(ticket)) || self.terminal_opening(ticket)
-    }
-
-    /// `x` on the terminal's row (T-2030). `seen` is the pane the board drew:
-    /// tmux is read again, and nothing closes where another shell has taken
-    /// its place, someone is attached, or a job runs in it. One that already
-    /// went is closed.
-    pub(super) fn close_terminal(&mut self, ticket: ulid::Ulid, seen: &str) -> Response {
-        if self.terminal_opening(ticket) {
-            return Response::Err { message: "terminal is still opening ∙ try again".into() };
-        }
-        if let Err(message) = self.end_terminal(ticket, seen) {
-            return Response::Err { message };
-        }
-        self.terminals.closed(ticket, now_ms());
-        self.archive_due = true;
-        self.broadcast();
-        Response::Ok
-    }
-
-    fn end_terminal(&mut self, ticket: ulid::Ulid, seen: &str) -> Result<(), String> {
-        let name = terminal_name(Some(ticket));
-        let facts = self.backend.pane_facts().map_err(|_| JOBS_UNKNOWN)?;
-        let Some(fact) = facts.iter().find(|f| f.session_name == name && !f.pane_dead) else {
-            return Ok(());
-        };
-        if fact.pane_key() != seen {
-            return Err("the terminal changed ∙ look again".into());
-        }
-        if fact.attached || self.focus_held() == Some(Focus::Terminal { ticket: Some(ticket) }) {
-            return Err("terminal is attached — return to the board first".into());
-        }
-        terminal_idle(
-            live_children(fact.pane_pid)?,
-            foreground_of(&fact.current_command, &self.shell),
-        )?;
-        // By the pane's own id: a session name would prefix-match.
-        self.backend
-            .kill_session(&fact.pane_id)
-            .map_err(|e| format!("terminal close failed: {e}"))?;
-        self.journal.line(&format!("terminal closed on ticket {ticket}"));
-        Ok(())
+        self.terminals.may_hold(ticket)
+            || self.terminal_opening(ticket)
+            || self.responsive.closing.contains_key(&ticket)
     }
 
     /// Validate kind, ownership and the pane generation before any capture or close.
@@ -234,6 +206,43 @@ impl Daemon {
         capture().unwrap_or_else(|message| Response::Err { message })
     }
 }
+
+/// A close's reads and its kill, on the worker (`begin_terminal_close`).
+/// Nothing closes where another shell has taken the drawn one's place,
+/// someone is attached, a job runs in it, or tmux could not be read. One
+/// that already went is closed.
+pub(super) fn end_terminal(
+    backend: &TmuxBackend,
+    shell: &str,
+    ticket: ulid::Ulid,
+    seen: &str,
+) -> Result<(), String> {
+    let name = terminal_name(Some(ticket));
+    let facts = backend.pane_facts().map_err(|_| JOBS_UNKNOWN)?;
+    let panes: Vec<_> = facts.iter().filter(|f| f.session_name == name).collect();
+    if panes.iter().all(|f| f.pane_dead) {
+        return Ok(());
+    }
+    // Split from inside: the board drew one pane, the kill would take all.
+    let [fact] = panes[..] else {
+        return Err("terminal is split into several panes ∙ open it and close them there".into());
+    };
+    if fact.pane_key() != seen {
+        return Err(CHANGED.into());
+    }
+    if fact.attached {
+        return Err(ATTACHED.into());
+    }
+    terminal_idle(live_children(fact.pane_pid)?, foreground_of(&fact.current_command, shell))?;
+    match backend.kill_session_if(&name, seen) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(CHANGED.into()),
+        Err(e) => Err(format!("terminal close failed: {e}")),
+    }
+}
+
+const CHANGED: &str = "the terminal changed ∙ look again";
+pub(super) const ATTACHED: &str = "terminal is attached — return to the board first";
 
 /// Older records have no pane generation; a recorded generation must still match.
 fn shell_key_matches(recorded: Option<&str>, observed: &str) -> bool {
@@ -358,6 +367,18 @@ mod tests {
         assert!(!t.is_open(Some(ticket)));
         assert!(t.sampled(&[fact("%5")], "/bin/zsh", 121), "another opened since");
         assert!(t.is_open(Some(ticket)));
+    }
+
+    /// A startup that could not read tmux clears no ticket of a terminal;
+    /// the first listing that lands does.
+    #[test]
+    fn an_unread_server_holds_every_ticket_until_a_listing() {
+        let ticket = ulid::Ulid(1);
+        assert!(!Terminals::seeded(&[], true).may_hold(ticket));
+        let mut t = Terminals::seeded(&[], false);
+        assert!(t.may_hold(ticket) && !t.is_empty() && t.items().is_empty());
+        assert!(t.sampled(&[], "/bin/zsh", 1), "the archive offer is priced again");
+        assert!(!t.may_hold(ticket) && t.is_empty());
     }
 
     #[test]

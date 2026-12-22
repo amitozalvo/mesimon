@@ -604,6 +604,9 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     // ask the zone's closed box shows says it there, beside its words
     // (T-1189), and not here as well.
     let row = app.rail_rows(ticket_id).get(rail_idx).copied();
+    if let Some(RailRow::Terminal(t)) = row {
+        app.drawn_terminal.replace(t.ticket.map(|id| (id, t.pane_key.clone())));
+    }
     let placement = queued_ask_placement(app, ticket.id, area.width >= TWO_ZONE_MIN_W, row);
     let ask_boxed = match &placement {
         QueuedAskPlacement::Box(ask) => Some(ask),
@@ -924,10 +927,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
             // The ticket's terminal (T-366): the same pane story. A zone with
             // no capture yet says so rather than standing empty for the one
             // poll it takes.
-            Some(RailRow::Terminal(t)) => t.ticket.map(|ticket| ShellView {
-                key: terminal_key(ticket),
-                lines: tail_for(TailKey::Terminal(ticket)),
-            }),
+            Some(RailRow::Terminal(t)) => TailKey::terminal(t)
+                .map(|key| ShellView { key: terminal_key(key), lines: tail_for(key) }),
             _ => None,
         };
         // Before the notes, preview the local start or where to open the remote seat.
@@ -5410,11 +5411,11 @@ fn doc_key(session: uuid::Uuid, reply: Option<&str>) -> u64 {
     crate::text::hash64((session, reply))
 }
 
-/// The `!` terminal's document key (T-366): the ticket, with a
+/// The `!` terminal's document key (T-366): the ticket and its pane, with a
 /// discriminant of its own so it collides with neither a session's nor a
 /// note's.
-fn terminal_key(ticket: ulid::Ulid) -> u64 {
-    crate::text::hash64((2u8, ticket))
+fn terminal_key(pane: TailKey) -> u64 {
+    crate::text::hash64((2u8, pane))
 }
 
 /// A pane's tail for the preview zone: which document it is (for the

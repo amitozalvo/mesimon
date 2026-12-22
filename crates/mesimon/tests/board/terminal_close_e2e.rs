@@ -264,9 +264,57 @@ fn an_open_terminal_keeps_a_shared_checkout_ticket_on_the_board() {
         c.request(Command::DeleteTicket { id: held, discard_worktree: false }),
         Response::Ok
     ));
+    // An `!` pressed before its page left is refused: nothing would list it.
+    err_containing(c.request(Command::OpenTerminal { ticket: Some(held) }), "no such ticket");
+    err_containing(c.request(Command::OpenTerminal { ticket: Some(free) }), "archived");
     let left: Vec<String> =
         live(&sock).into_iter().filter(|name| name.starts_with("msmn-term")).collect();
     assert_eq!(left, ["msmn-term"], "the checkout's own stays");
+}
+
+/// tmux failing under the daemon says nothing about a shell that is alive
+/// (T-2030): `x` reports it, the samples keep the row, and the ticket stays.
+#[test]
+fn a_failing_tmux_neither_closes_nor_forgets_the_terminal() {
+    let Some(h) = Harness::boot_staged("term-blind", None, &[("SHELL", "/bin/sh")], |f, _| {
+        let script = format!(
+                "#!/bin/sh\nif [ -e '{0}' ]; then echo \"$*\" >> '{0}'; exit 1; fi\nexec '{1}' \"$@\"\n",
+                f.dir.join("blind").display(),
+                mesimon_backend_tmux::tmux_bin().display()
+            );
+        stage_tmux(f, &script);
+    }) else {
+        return;
+    };
+    let blind = h.dir.join("blind");
+    let sock = h.paths.tmux_sock();
+    let mut c = h.client("term-blind");
+    let ticket = c.create_ticket("held");
+    open(&mut c, Some(ticket));
+    let key = terminal(&mut c, ticket).unwrap().pane_key.unwrap();
+    std::fs::write(&blind, "").unwrap();
+    err_containing(
+        c.request(Command::CloseTerminal { ticket, pane_key: key.clone() }),
+        "could not inspect",
+    );
+    // Two samples past the close's own, each a listing that failed.
+    let listings = || {
+        let log = std::fs::read_to_string(&blind).unwrap();
+        log.lines().filter(|l| l.contains("list-panes")).count()
+    };
+    let before = listings();
+    wait_until(Duration::from_secs(15), "the sampler to fail twice", || listings() >= before + 2);
+    assert_eq!(terminal(&mut c, ticket).unwrap().pane_key.as_deref(), Some(&*key));
+    refused(c.request(Command::ArchiveTicket { id: ticket }), TERMINAL_OPEN);
+    refused(c.request(snooze(ticket)), TERMINAL_OPEN);
+    refused(
+        c.request(Command::DeleteTicket { id: ticket, discard_worktree: false }),
+        TERMINAL_OPEN,
+    );
+    std::fs::remove_file(&blind).unwrap();
+    assert_eq!(live(&sock), [format!("msmn-term-{ticket}")]);
+    close(&mut c, ticket);
+    assert!(live(&sock).is_empty());
 }
 
 #[test]

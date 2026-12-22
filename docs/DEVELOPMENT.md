@@ -271,9 +271,11 @@ re-enter an existing record and are not gated. Everything that picks "the" agent
 **The `!` terminal is per ticket and never a session (T-366, T-2030).** A ticket page's `!` opens
 `msmn-term-<ticket ulid>` (worktree or checkout), no record; the daemon lists live terminals in
 `Response::Board.terminals` with the pane each is (`server/shells.rs::Terminals`). Enter on its row
-is `OpenTerminal`; `x` is `CloseTerminal`, the local person's alone, which ends the pane the row
-showed and only at its prompt. While one is open `terminal_holds` refuses the ticket's archive,
-snooze and delete: on a shared checkout no teardown would ever end it. `msmn-term` is a prefix of
+is `OpenTerminal`; `x` is `CloseTerminal`, the local person's alone, which ends the pane the last
+frame drew and only at its prompt, on a worker (`responsive.rs`) with the kill guarded in tmux.
+While one is open, opening or closing, `terminal_holds` refuses the ticket's archive, snooze and
+delete, and defers a teammate's archive: on a shared checkout no teardown would ever end it. A tmux
+listing that failed over an answering socket is an error, never an empty board. `msmn-term` is a prefix of
 every ticket's name, so a tmux target for it is spelled `=msmn-term`. `Bash` records saved before
 T-2030 keep their own roads until closed; nothing in the TUI starts another. A shell's `foreground` (tmux's
 `pane_current_command`) lives in a daemon-side map and rides the snapshot only — never

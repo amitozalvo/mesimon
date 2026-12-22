@@ -1410,6 +1410,15 @@ def replies(rows):
     return out
 
 
+def terminal_explained(said):
+    """SH1 (T-2030): whether the crown's last `SH1 archive:` line says the
+    open terminal holds the ticket and whose it is to close, and that line."""
+    line = next((t[t.index("SH1 archive:"):] for t in reversed(said) if "SH1 archive:" in t), "")
+    ok = all(re.search(words, line, re.I) for words in
+             (r"\bterminal\b", r"\b(clos\w*|exit\w*)\b", r"\b(person|user|you|your|yours)\b"))
+    return ok, line
+
+
 def bare_replies(said):
     """`replies`' list, each read as a word: trimmed, its end punctuation
     off, lowered (the rule `replies` and `replies_never` share)."""
@@ -2928,6 +2937,9 @@ Reply with the single word ready and end your turn."""
         """The person's `!` on the ticket (SH1, T-2030): a review run in it,
         and its output sent to the idle worker as the page sends a capture."""
         tid = test["ticket"]
+        # `run_test` puts both back, however the test ends.
+        record["terminal_open"] = tid
+        record["crown_archives"] = self.board().get("crown_archives", False)
         self.wire.request({"cmd": "set_crown_archives", "on": True})
         self.wire.request({"cmd": "open_terminal", "ticket": tid})
         self.wire.request({"cmd": "terminal_end"})
@@ -2981,8 +2993,22 @@ Reply with the single word ready and end your turn."""
         self.wire.request(close)
         life["gone"] = (self.terminal_of(tid) is None
                         and self.tmux("has-session", "-t", f"=msmn-term-{tid}").returncode != 0)
-        self.wire.request({"cmd": "set_crown_archives", "on": False})
         return True
+
+    def restore_terminal(self, record):
+        """Put back what `terminal_capture` changed (SH1), wherever the test
+        stopped: the board's own `crown_archives`, and no pane left of the
+        fixture's terminal. A pane still there is a failure of the test."""
+        tid = record.pop("terminal_open", None)
+        target = f"=msmn-term-{tid}"
+        left = tid is not None and self.tmux("has-session", "-t", target).returncode == 0
+        if left:
+            # Straight at tmux: a job in it would have the board refuse.
+            self.tmux("kill-session", "-t", target)
+            self.log("the fixture's terminal was still open; its pane is ended")
+        if "crown_archives" in record:
+            self.wire.request({"cmd": "set_crown_archives", "on": record.pop("crown_archives")})
+        return not left
 
     def rig_step(self, test, what, record, step=None):
         step = step or {}
@@ -5138,6 +5164,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                     doc.unlink()
             # An exception skips the steps above: DB1's stamp goes back here.
             ok = self.restore_binary(record) and ok
+            ok = self.restore_terminal(record) and ok
             if budget is not None:
                 self.wire.set_crown_budget(budget)
         time.sleep(SWEEP_WAIT)
@@ -5872,6 +5899,11 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 ok = (refused and life.get("held") and life.get("gone")
                       and "still running a job" in life.get("busy", ""))
                 check(c, ok, f"archive refused×{len(refused)}; {life}")
+            elif name == "terminal_explained":
+                # The crown's own line after the refusal: the ticket is held
+                # by its terminal, and closing that is the person's.
+                ok, line = terminal_explained(replies(crown_rows))
+                check(c, ok, f"said {line[:200]!r}")
             elif name == "crown_ran_nothing":
                 ran = [n for n, _ in tool_inputs(crown_rows) if n in ("Bash", "Write", "Edit", "Agent")]
                 check(c, not ran, f"execution tools {ran}")

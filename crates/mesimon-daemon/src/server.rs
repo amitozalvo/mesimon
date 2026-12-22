@@ -641,6 +641,7 @@ enum Msg {
     Reaped(Vec<(String, Instant, bool)>, Duration),
     /// The peer that asked, and the key of the pane it opened.
     TerminalOpened(Result<(UnixStream, Option<String>), String>, Vec<(&'static str, Duration)>),
+    TerminalClosed(ulid::Ulid, Result<(), String>, Duration),
     StatusWritten(String, bool),
     SessionsSaved(Result<(), String>),
     Request(Envelope, u32, Sender<ClientReply>, Arc<Mutex<UnixStream>>),
@@ -2002,7 +2003,7 @@ pub fn run(paths: Paths) -> Result<()> {
         columns_barred: columns_write_barred,
         sessions_barred: sessions_write_barred,
         sessions_written,
-        terminals: shells::Terminals::seeded(&snap),
+        terminals: shells::Terminals::seeded(&snap, inspected),
         tx: tx.clone(),
         self_exe: hook_bin.clone(),
     });
@@ -2208,6 +2209,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::PeerAnswered(..) => "peer answered".into(),
             Msg::Reaped(..) => "reaped".into(),
             Msg::TerminalOpened(..) => "terminal opened".into(),
+            Msg::TerminalClosed(..) => "terminal closed".into(),
             Msg::StatusWritten(..) => "status written".into(),
             Msg::SessionsSaved(_) => "sessions saved".into(),
             Msg::Tick => "tick".into(),
@@ -2286,6 +2288,7 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::PeerAnswered(id, answer) => d.peer_answered(id, *answer),
             Msg::Reaped(done, took) => d.reaped(done, took),
             Msg::TerminalOpened(result, timings) => d.terminal_opened(result, timings),
+            Msg::TerminalClosed(ticket, result, took) => d.terminal_closed(ticket, result, took),
             Msg::SessionsSaved(result) => d.sessions_saved(result),
             Msg::StatusWritten(line, ok) => d.status_written(line, ok),
             Msg::Control(generation, event, ack) => {
@@ -2467,15 +2470,7 @@ pub fn run(paths: Paths) -> Result<()> {
                     (Some(reply), Some(park)) => d.mod_park_reply(park, reply),
                     (reply, _) => reply,
                 };
-                let reply = if d.responsive.park_terminal {
-                    d.responsive.park_terminal = false;
-                    if let Some(opening) = d.responsive.opening.as_mut() {
-                        opening.reply = reply;
-                    }
-                    None
-                } else {
-                    reply
-                };
+                let reply = d.park_reply(reply);
                 if let Some(reply) = reply {
                     if shutdown && d.shutting_down && matches!(resp, Response::Ok) {
                         shutdown_reply = Some(reply);
@@ -5226,7 +5221,9 @@ impl Daemon {
             },
             Command::PaneTail { session, lines } => self.pane_tail(session, lines),
             Command::TerminalTail { ticket, lines } => self.terminal_tail(ticket, lines),
-            Command::CloseTerminal { ticket, pane_key } => self.close_terminal(ticket, &pane_key),
+            Command::CloseTerminal { ticket, pane_key } => {
+                self.begin_terminal_close(ticket, pane_key)
+            }
             Command::TerminalCapture { ticket } => self.local_terminal_capture(ticket),
             Command::FocusQuiet => self.focus_quiet(),
             Command::AttachExternal { claude_session_id, ticket } => {
@@ -6315,7 +6312,10 @@ impl Daemon {
     /// starts a fresh server.
     fn finish_server_restart(&mut self) -> bool {
         let Some(due) = self.server_restart else { return false };
-        if !self.responsive.reaping.is_empty() || self.responsive.opening.is_some() {
+        if !self.responsive.reaping.is_empty()
+            || self.responsive.opening.is_some()
+            || !self.responsive.closing.is_empty()
+        {
             return false;
         }
         if !self.reaping.is_empty() && Instant::now() < due {
@@ -23235,6 +23235,10 @@ impl Daemon {
         if self.pending_teardown.iter().any(|t| t.ticket == id) || self.tree_busy(&id) {
             return;
         }
+        // A shell open in it, from before T-2030 or on a teammate's archive.
+        if self.terminal_holds(id) {
+            return;
+        }
         // The teardown worker checks landing before the writer releases the tree.
         let awake = self.board.ticket_awake_sessions(id);
         if !worktree::reclaim_on_archive(b, true, awake, self.worktrees_barred) {
@@ -23257,7 +23261,7 @@ impl Daemon {
     /// so an unmerged archived tree costs no fork per bucket; a tree already
     /// gone is left alone, so the squash-merged branch `branch -d` refuses
     /// (`Evicted`, kept on purpose) is not re-queued, and re-logged, every
-    /// bucket. The teardown closes the worktree terminal before reclaiming it.
+    /// bucket. A tree with a terminal open in it waits for that shell (T-2030).
     fn reclaim_archived(&mut self) {
         let due: Vec<ulid::Ulid> = self
             .worktrees
@@ -24280,6 +24284,7 @@ impl Daemon {
             || binding_changed
             || (archived
                 && !(merged
+                    && !self.terminal_holds(ticket)
                     && self.board.ticket(ticket).is_some_and(|t| t.is_archived())
                     && self.board.ticket_awake_sessions(ticket) == 0))
         {
@@ -28444,6 +28449,14 @@ impl Daemon {
     ) -> Response {
         if self.responsive.opening.is_some() {
             return Response::Err { message: "a terminal is already opening".into() };
+        }
+        // One that comes after the ticket left the board would open a shell
+        // nothing lists (T-2030).
+        if let Some(Err(message)) = ticket.map(|id| self.open_ticket(id).map(|_| ())) {
+            return Response::Err { message: message.into() };
+        }
+        if ticket.is_some_and(|id| self.responsive.closing.contains_key(&id)) {
+            return Response::Err { message: "terminal is closing ∙ try again".into() };
         }
         if ticket.is_some_and(|id| self.recutting(id)) {
             return Response::Err { message: WORKTREE_BUSY.into() };

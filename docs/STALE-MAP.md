@@ -68399,19 +68399,35 @@ steps into it (the page's own `!`), Shift+Enter sends its frozen output to the
 ticket's agent, `x` closes it. It never becomes a `SessionRecord`.
 
 - `Command::CloseTerminal { ticket, pane_key }`, `Action::CloseTerminal`: the
-  local person's alone. `Daemon::end_terminal` reads tmux again and closes the
-  pane the row showed, by its own id. It refuses another pane in its place, an
-  attached client and a job, stopped or background jobs included. A terminal
-  that already exited is closed.
+  local person's alone. `begin_terminal_close` reserves the ticket and parks
+  the reply; a worker (`shells::end_terminal`) reads tmux again, then its jobs,
+  and ends the pane the row showed. It refuses another pane in its place, a
+  split session, an attached client and a job, stopped or background jobs
+  included. A terminal that already exited is closed. The kill is one guarded
+  tmux command (`kill_session_if`): server, pane, exact session, alone in it
+  and unattached, judged in the turn that kills.
+- `x` closes the terminal the last frame drew (`App::drawn_terminal`), never
+  what a snapshot put there since: another shell, or an agent the cursor fell
+  on, answers `the terminal changed ∙ look again`. The cursor follows the row,
+  and `TailKey::Terminal` carries the pane, so no preview outlives its shell.
 - `Daemon::terminal_holds`: archive, bulk archive, the archive offer, snooze
-  and delete (discard included) are refused while a ticket's terminal is open
-  or opening, in `quiet::TERMINAL_OPEN`. The crown hears that closing is the
+  and delete (discard included) are refused while a ticket's terminal is open,
+  opening or closing, in `quiet::TERMINAL_OPEN`. A teammate's archive or
+  tombstone is deferred and retried, and the periodic reclaim of an archived
+  worktree waits. `OpenTerminal` goes through `open_ticket`: one that arrives
+  after the ticket left the board is refused. The crown hears that closing is the
   person's. On a shared checkout nothing ever ended `msmn-term-<ulid>` once
   its ticket left the board; on a worktree the teardown did, and that kill
   stays as a backstop. The checkout's own terminal holds nothing.
 - `shells::Terminals` dates each open and close: a pane sample begun before one
   is ignored, or a closed row would come back for a poll and an opened one
   would leave the gate blind.
+- A tmux listing that fails while its socket still answers is an error, never
+  "no panes" (`list_or_absent`, for `pane_facts`, `activity` and
+  `live_directories`): one failed fork used to drop the row and free the
+  ticket. After a startup that could not read tmux, every ticket is held until
+  the first listing. The open's worker reads by the same rule before it
+  replaces a dead pane.
 - **Found on the way:** `!` on the board ended a ticket's terminal.
   `kill-session -t msmn-term`, run before the first open, prefix-matches
   `msmn-term-<ulid>`. The target is exact now.
@@ -68426,9 +68442,14 @@ ticket's agent, `x` closes it. It never becomes a `SessionRecord`.
 
 **Refuted.** *Ending the terminal with the archive:* it can hold a running job
 or unsaved work, and an archive is one key. *Closing by session name:* a
-second `!` in between puts another shell under the same name. *An unknown-tool
+second `!` in between puts another shell under the same name. *Closing by pane
+id alone, on the writer:* a pane read idle can be attached, split or replaced
+before the kill, and a slow tmux or `pgrep` held the whole board. *Rejecting a
+teammate's archive over an open shell:* it would be lost here. *An unknown-tool
 error for the two retired tools:* a session from before the update still lists
 them, and an error reads as a fault to retry.
 
-Tests: `terminal_close_e2e` (four), `shells::tests`, `mcpcompat`, the keymap and
-app tests of the row, rig SH1. Full workspace suite is owed after merge.
+Tests: `terminal_close_e2e` (five), `slow_tmux_e2e`'s close behind a barrier,
+`shells::tests`, `responsive::tests`, `teamglue_tests`, the backend's failed
+listing and guarded kill, `mcpcompat`, the keymap and app tests of the row, rig
+SH1 (it restores `crown_archives` and ends its pane however it stops). Full workspace suite is owed after merge.

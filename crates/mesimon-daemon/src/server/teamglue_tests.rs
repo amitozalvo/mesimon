@@ -248,6 +248,62 @@ fn paired_archive_discards_the_open_round_across_restore() {
     assert!(!t.is_archived() && t.work_counts.turn.is_none());
 }
 
+/// A teammate's archive or delete waits for the `!` terminal open here, as
+/// this computer's own does (T-2030): held across a restart, taken by the
+/// retry once the shell closed, and dropped for a restore that came after.
+#[test]
+fn a_paired_archive_waits_for_the_ticket_s_terminal() {
+    let archived = || {
+        let mut body = ticket("shell");
+        let SharedObject::Ticket(t) = &mut body.object else { unreachable!() };
+        t.archived = true;
+        body
+    };
+    for body in [archived(), stone()] {
+        for state in ["open", "opening", "closing"] {
+            let mut b = Bed::new();
+            let id = ulid::Ulid::new();
+            b.apply(b.record(id, 1, 0, ticket("shell")));
+            let (peer, _client) = UnixStream::pair().unwrap();
+            let by = Arc::new(Mutex::new(peer));
+            match state {
+                "open" => b.d.terminals.opened(Some(id), Some("9:%4".into()), 1),
+                "opening" => {
+                    b.d.responsive.opening = Some(responsive::Opening {
+                        ticket: Some(id),
+                        by: Arc::downgrade(&by),
+                        reply: None,
+                    })
+                }
+                _ => drop(b.d.responsive.closing.insert(id, None)),
+            }
+            let incoming = b.record(id, 2, 0, body.clone());
+            assert_eq!(b.d.team_receive_record(incoming), ApplyOutcome::Deferred, "{state}");
+            b.d.team_retry_pending_records();
+            assert!(!b.d.board.ticket(id).unwrap().is_archived(), "{state}");
+            assert_eq!(b.state().pending_records.len(), 1);
+            b.d.terminals.closed(id, 2);
+            b.d.responsive.opening = None;
+            b.d.responsive.closing.clear();
+            b.d.team_retry_pending_records();
+            assert!(b.d.board.ticket(id).unwrap().is_archived(), "{state}: closed, it lands");
+            assert!(b.state().pending_records.is_empty());
+        }
+    }
+    // Restored by the teammate before the shell closed: the archive is stale.
+    let mut b = Bed::new();
+    let id = ulid::Ulid::new();
+    b.apply(b.record(id, 1, 0, ticket("shell")));
+    b.d.terminals.opened(Some(id), Some("9:%4".into()), 1);
+    b.apply(b.record(id, 2, 0, archived()));
+    b.apply(b.record(id, 3, 0, ticket("renamed")));
+    b.d.terminals.closed(id, 2);
+    b.d.team_retry_pending_records();
+    let t = b.d.board.ticket(id).unwrap();
+    assert!(!t.is_archived() && t.title == "renamed");
+    assert!(b.state().pending_records.is_empty());
+}
+
 #[test]
 fn remote_tombstones_hold_after_local_removal_and_restart() {
     let mut b = Bed::new();

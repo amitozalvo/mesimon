@@ -113,6 +113,115 @@ fn the_live_preview_renders_and_enter_attaches_from_page_and_board() {
     eprintln!("{}", String::from_utf8_lossy(&result.stdout));
 }
 
+/// A tmux that holds the command named in `command` for as long as that file
+/// stands, and says in `reached` that it got there.
+fn stage_barrier(f: &TestFixture) {
+    let (marker, reached) = (f.dir.join("command"), f.dir.join("reached"));
+    stage_tmux(f, &format!(
+        "#!/bin/sh\nif [ -f '{marker}' ]; then\nwant=$(cat '{marker}')\nfor arg do\nif [ \"$arg\" = \"$want\" ]; then\n: > '{reached}'\nn=0\nwhile [ -f '{marker}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\nbreak\nfi\ndone\nfi\nexec '{tmux}' \"$@\"\n",
+        marker = marker.display(), reached = reached.display(), tmux = mesimon_backend_tmux::tmux_bin().display()
+    ));
+}
+
+/// Three board reads, each inside a second, whatever a worker waits on.
+fn responsive(observer: &mut TestClient) {
+    for _ in 0..3 {
+        let began = Instant::now();
+        assert!(
+            matches!(
+                observer.try_send_within(
+                    Principal::Local,
+                    Command::Snapshot,
+                    Duration::from_secs(1)
+                ),
+                Some(Response::Board { .. })
+            ),
+            "snapshot blocked behind a lifecycle command"
+        );
+        assert!(began.elapsed() < Duration::from_secs(1));
+    }
+}
+
+/// `x` on a terminal (T-2030) is a worker's, its reads and its kill each:
+/// the board reads on under a tmux held at either, the ticket stays held and
+/// no second shell opens. A shell that took the read one's place while the
+/// kill waited is not what it ends.
+#[test]
+fn a_terminal_close_leaves_the_writer_free_and_a_replacement_alive() {
+    use mesimon_tui::client::{Client, Transport};
+    let env = [("SHELL", "/bin/sh")];
+    let Some(h) = Harness::boot_staged("slow-close", None, &env, |f, _| stage_barrier(f)) else {
+        return;
+    };
+    let (marker, reached) = (h.dir.join("command"), h.dir.join("reached"));
+    let mut observer = h.client("close-observer");
+    let mut client = Client::connect_observer(&h.repo).unwrap();
+    let ticket = observer.create_ticket("held by its terminal");
+    let name = format!("msmn-term-{ticket}");
+    let real = |args: &[&str]| {
+        let out = tmux(&h.paths.tmux_sock()).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let key_of = |observer: &mut TestClient| match observer.request(Command::Snapshot) {
+        Response::Board { terminals, .. } => terminals.first().and_then(|t| t.pane_key.clone()),
+        other => panic!("{other:?}"),
+    };
+    let refused = |r: Response, words: &str| {
+        assert!(
+            matches!(&r, Response::Err { message } if message.contains(words)),
+            "{words}: {r:?}"
+        );
+    };
+    let r = observer.request(Command::OpenTerminal { ticket: Some(ticket) });
+    assert!(matches!(r, Response::Attach { .. }), "{r:?}");
+    assert!(matches!(observer.request(Command::TerminalEnd), Response::Ok));
+    let key = key_of(&mut observer).unwrap();
+    // Through its startup: nothing under the shell, nothing in front of it.
+    let pid = real(&["display-message", "-p", "-t", &format!("={name}:"), "#{pane_pid}"]);
+    wait_until(Duration::from_secs(10), "the shell's prompt", || {
+        !std::process::Command::new("pgrep").args(["-P", &pid]).status().unwrap().success()
+    });
+
+    // Held at its kill, past every read.
+    std::fs::write(&marker, "if-shell").unwrap();
+    let close = Command::CloseTerminal { ticket, pane_key: key.clone() };
+    let closing = client.request_async(close.clone());
+    wait_until(Duration::from_secs(10), "the kill's barrier", || reached.exists());
+    responsive(&mut observer);
+    assert!(closing.try_recv().is_err(), "the kill is still held");
+    refused(observer.request(close.clone()), "already closing");
+    refused(observer.request(Command::OpenTerminal { ticket: Some(ticket) }), "closing");
+    refused(
+        observer.request(Command::ArchiveTicket { id: ticket }),
+        mesimon_core::quiet::TERMINAL_OPEN,
+    );
+    // Another shell takes the name before the kill lands.
+    real(&["kill-session", "-t", &format!("={name}")]);
+    real(&["new-session", "-d", "-s", &name, "/bin/sh"]);
+    std::fs::remove_file(&marker).unwrap();
+    let answer = closing.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    refused(answer, "the terminal changed");
+    real(&["has-session", "-t", &format!("={name}")]);
+    wait_until(Duration::from_secs(10), "the replacement's own key", || {
+        key_of(&mut observer).is_some_and(|now| now != key)
+    });
+
+    // Held at its first read, then let through: closed, by its own key.
+    std::fs::remove_file(&reached).unwrap();
+    let pane_key = key_of(&mut observer).unwrap();
+    std::fs::write(&marker, "list-panes").unwrap();
+    let closing = client.request_async(Command::CloseTerminal { ticket, pane_key });
+    wait_until(Duration::from_secs(10), "the read's barrier", || reached.exists());
+    responsive(&mut observer);
+    assert!(closing.try_recv().is_err(), "the read is still held");
+    std::fs::remove_file(&marker).unwrap();
+    let answer = closing.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+    assert!(matches!(answer, Response::Ok), "{answer:?}");
+    assert!(key_of(&mut observer).is_none());
+    assert!(matches!(observer.request(Command::ArchiveTicket { id: ticket }), Response::Ok));
+}
+
 /// Hold the exact lifecycle command while another client keeps reading the
 /// board. The marker is a barrier, not an assumption about process startup.
 #[test]
@@ -120,11 +229,7 @@ fn terminal_open_and_reaping_leave_the_writer_free() {
     use mesimon_tui::client::{Client, Transport};
     const STUB: &str = "#!/bin/sh\ntrap '' TERM\nexec sleep 300\n";
     let Some(h) = Harness::boot_staged("slow-lifecycle", Some(&claude_stub(STUB)), &[], |f, _| {
-        let (marker, reached) = (f.dir.join("command"), f.dir.join("reached"));
-        stage_tmux(f, &format!(
-            "#!/bin/sh\nif [ -f '{marker}' ]; then\nwant=$(cat '{marker}')\nfor arg do\nif [ \"$arg\" = \"$want\" ]; then\n: > '{reached}'\nn=0\nwhile [ -f '{marker}' ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done\nbreak\nfi\ndone\nfi\nexec '{tmux}' \"$@\"\n",
-            marker = marker.display(), reached = reached.display(), tmux = mesimon_backend_tmux::tmux_bin().display()
-        ));
+        stage_barrier(f)
     }) else {
         return;
     };
@@ -134,24 +239,6 @@ fn terminal_open_and_reaping_leave_the_writer_free() {
     let session = observer.spawn_claude(ticket);
     wait_until(Duration::from_secs(10), "shell environment", || h.paths.shell_env_file().exists());
     let mut client = Client::connect_observer(&h.repo).unwrap();
-
-    let responsive = |observer: &mut TestClient| {
-        for _ in 0..3 {
-            let began = Instant::now();
-            assert!(
-                matches!(
-                    observer.try_send_within(
-                        Principal::Local,
-                        Command::Snapshot,
-                        Duration::from_secs(1)
-                    ),
-                    Some(Response::Board { .. })
-                ),
-                "snapshot blocked behind a lifecycle command"
-            );
-            assert!(began.elapsed() < Duration::from_secs(1));
-        }
-    };
 
     std::fs::write(&marker, "new-session").unwrap();
     let opening = client.request_async(Command::OpenTerminal { ticket: None });
