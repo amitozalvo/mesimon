@@ -481,14 +481,23 @@ impl Daemon {
     /// nobody, and the mark it had saved comes off the ticket
     /// (`retire_orphan_raises`). `crown_left`: the ledger is of a crown the
     /// board no longer has.
+    /// One kept from before goes where the ledger has the seat's next raise,
+    /// saved on the ticket: two in one second can share a mark, and it is the
+    /// new one's. A next raise that never reached the ticket spares nothing.
     fn drop_orphan_raises(&mut self, ledger: &mut Ledger, crown_left: bool) {
-        let mut orphans = std::mem::take(&mut ledger.orphan_raises);
+        let mut orphans = std::mem::take(&mut *self.orphan_raises);
+        orphans.append(&mut ledger.orphan_raises);
+        orphans.retain(|(seat, _)| {
+            let mark = self.board.ticket(seat.ticket).and_then(|t| t.mark_of(*seat));
+            let mut raises = ledger.raises().filter(|(worker, _)| *worker == seat);
+            !raises.any(|(_, hand)| !hand.clearing && hand.matches(mark))
+        });
         orphans.extend(missing_raises(&self.board, ledger.raises(), crown_left));
         let stands = |worker: &SeatKey| helper_stands(&self.board, worker);
         ledger.preparing_hand.take_if(|(worker, _)| !stands(worker));
         ledger.deferred_preparing.retain(|(worker, _)| stands(worker));
         ledger.open_hands.retain(|worker, _| stands(worker));
-        self.orphan_raises.extend(orphans);
+        *self.orphan_raises = orphans;
         self.retire_orphan_raises();
     }
 

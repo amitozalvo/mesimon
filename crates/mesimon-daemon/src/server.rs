@@ -2073,14 +2073,7 @@ pub fn run(paths: Paths) -> Result<()> {
     // on the cards came from. The drain itself waits for the tick: the
     // checkouts are `Unknown` until the reconcile speaks
     // (`checkout_unresolved`).
-    let restored: Vec<(ulid::Ulid, &'static str)> =
-        d.queued.iter().map(|q| (q.ticket, q.seat.word())).collect();
-    d.sweep_queue();
-    for (ticket, word) in restored {
-        if d.queued.iter().any(|q| q.ticket == ticket) {
-            d.feed.board("automation", &format!("queued_{word}_restored"), Some(ticket));
-        }
-    }
+    d.sweep_restored_queue();
     d.persist_queue();
     for id in d
         .queued
@@ -15175,10 +15168,14 @@ impl Daemon {
         }
         let Some(reason) = preview else { return empty() };
         let current = self.current_crown_hand(seat);
+        // The mark there is a hand another crown was told of, still to come
+        // down: the same words now are a raise of their own.
+        let told_before = self.orphan_raises.iter().any(|(w, _)| *w == seat);
         let stored = current
             .map(|h| h.reason.as_str())
             .or_else(|| t.mark_of(seat).map(|r| r.reason.as_str()));
         if stored == Some(whole)
+            && !told_before
             && !current.is_some_and(|h| h.clearing)
             && !self.crown_hands.contains_key(seat)
         {
@@ -22302,6 +22299,16 @@ impl Daemon {
             }
         }
         !stale.is_empty()
+    }
+
+    /// The start's sweep of the entries it read back. Each that stands is
+    /// said, by itself: another agent's on the same ticket says nothing of it.
+    fn sweep_restored_queue(&mut self) {
+        self.sweep_queue();
+        for q in &self.queued {
+            let restored = format!("queued_{}_restored", q.seat.word());
+            self.feed.board("automation", &restored, Some(q.ticket));
+        }
     }
 
     /// Drop the ticket's queued ask, unsent. `dropped_by` is what the

@@ -1549,6 +1549,13 @@ fn send_agy_wake(b: &mut Bed, worker: SeatKey) -> uuid::Uuid {
 
 /// The crown's `agy` says it has them, and the ledger's file says so too.
 fn take_agy_wake(b: &mut Bed, seat: uuid::Uuid) {
+    ack_agy_wake(b, seat);
+    assert!(b.d.crown_saved(), "the receipt is on disk");
+}
+
+/// The same, where the hand comes down at once and its record goes with the
+/// next write.
+fn ack_agy_wake(b: &mut Bed, seat: uuid::Uuid) {
     let frame = HookFrame {
         session: seat.to_string(),
         pane: Some("100:%2".into()),
@@ -1559,7 +1566,6 @@ fn take_agy_wake(b: &mut Bed, seat: uuid::Uuid) {
     };
     assert!(b.d.ack_agy_crown_wake(seat, &frame).is_some());
     assert!(b.d.crown_agy_wakes.is_empty());
-    assert!(b.d.crown_saved(), "the receipt is on disk");
 }
 
 /// An `agy` crown's receipt for a helper's hand comes while the ticket is off
@@ -1695,6 +1701,130 @@ fn a_told_hand_comes_down_after_a_refused_write_and_the_crown_leaving() {
         }
         assert_told_hand_retired(&mut b, audit, replaced, &case);
     }
+}
+
+/// Where the daemon is when the clear the old crown left is tried again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Retry {
+    /// Running, on its tick.
+    Tick,
+    /// Started again after the new raise was saved whole.
+    Restart,
+    /// Started again with the raise on the ticket, `RaiseAt` far in the ledger,
+    /// and the old clear still in it.
+    Stopped(RaiseAt),
+    /// The same, prepared, with the ticket off the board until it lands.
+    Lands,
+}
+
+/// The crown is told of a helper's hand, the ticket refuses the clear, and the
+/// next crown comes. The helper raises again before the clear is tried again:
+/// the same words, or others with the same preview in the same second. That is
+/// a hand of its own, told to the new crown once and in full.
+#[test]
+fn a_raise_after_a_refused_clear_is_the_next_crowns() {
+    let long = |end: &str| format!("{} {end}", "x".repeat(450));
+    let words = [("which test?".into(), "which test?".into()), (long("first"), long("second"))];
+    let retries = [
+        Retry::Tick,
+        Retry::Restart,
+        Retry::Stopped(RaiseAt::Prepared),
+        Retry::Stopped(RaiseAt::Open),
+        Retry::Lands,
+    ];
+    let cases = words.iter().flat_map(|w| retries.map(|r| (w, r)));
+    for ((before, again), retry) in cases {
+        let case = format!("{retry:?}, {} bytes", again.len());
+        let mut b = helper_bed("raise-again");
+        let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
+        raise(&mut b, AUDIT, before);
+        let seat = send_agy_wake(&mut b, audit);
+        save_board(&mut b);
+        // A rename under way refuses the ticket's write.
+        let aside = b.d.paths.board_dir.join(format!("board/tickets/.rekey-{}", b.worker));
+        std::fs::create_dir_all(&aside).unwrap();
+        take_agy_wake(&mut b, seat);
+        leave_crown(&mut b, CrownThen::Another);
+        std::fs::remove_dir(&aside).unwrap();
+        assert_eq!(b.d.orphan_raises.len(), 1, "{case}");
+        // The old hand went up this very second.
+        let preview = mesimon_core::board::sanitize_reason(before).unwrap();
+        let old = mark(AUDIT, &preview);
+        let mut hand = crownwake::HandOccurrence::new(&old, before);
+        hand.clearing = true;
+        *b.d.orphan_raises = vec![(audit, hand)];
+        let t = b.d.board.ticket_mut(b.worker).unwrap();
+        t.set_mark(audit, Some(old));
+        store::save_ticket(&b.d.paths, t).unwrap();
+        let left = b.d.orphan_raises.to_vec();
+
+        raise(&mut b, AUDIT, again);
+        assert_eq!(causes(&b, audit), [WakeCause::Raised], "{case}");
+        assert!(b.d.orphan_raises.is_empty(), "{case}");
+        if matches!(retry, Retry::Stopped(_) | Retry::Lands) {
+            *b.d.orphan_raises = left;
+        }
+        if matches!(retry, Retry::Stopped(RaiseAt::Prepared) | Retry::Lands) {
+            let hand = b.d.open_crown_hands.remove(audit).unwrap();
+            *b.d.preparing_hand = Some((audit, hand));
+            b.d.crown_wakes.clear();
+        }
+        match retry {
+            Retry::Tick => {
+                b.d.finish_hand_clears();
+            }
+            Retry::Lands => {
+                let blocker = restart_aside(&mut b, |text| text);
+                assert!(causes(&b, audit).is_empty(), "{case}");
+                std::fs::remove_dir(&blocker).unwrap();
+                b.d.team_land_stranded();
+            }
+            Retry::Restart | Retry::Stopped(_) => {
+                b.d.persist_crown();
+                restart_board(&mut b);
+            }
+        }
+
+        assert_eq!(saved_mark(&b, audit), Some(preview), "{case}");
+        assert_eq!(b.d.current_crown_hand(audit).unwrap().reason, *again, "{case}");
+        assert_eq!(causes(&b, audit), [WakeCause::Raised], "{case}");
+        assert!(b.d.orphan_raises.is_empty(), "{case}");
+
+        b.d.board.sessions.retain(|s| s.id != seat);
+        b.crown = NEXT_CROWN;
+        let seat = send_agy_wake(&mut b, audit);
+        ack_agy_wake(&mut b, seat);
+        assert_eq!(saved_mark(&b, audit), None, "{case}");
+        assert_eq!(b.d.crown_hands.get(audit).unwrap().reason, *again, "{case}");
+        b.d.persist_crown();
+        restart_board(&mut b);
+        assert!(causes(&b, audit).is_empty(), "told once: {case}");
+        assert_eq!(b.d.crown_hands.get(audit).unwrap().reason, *again, "{case}");
+    }
+}
+
+/// The daemon stops with the next raise prepared and the ticket not written:
+/// the mark there is still the one the old crown was told of, and comes down.
+#[test]
+fn a_raise_that_never_reached_the_ticket_keeps_no_told_mark() {
+    let mut b = helper_bed("raise-unsaved");
+    let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
+    let old = mesimon_core::board::Raised { at: "@1".into(), ..mark(AUDIT, "which test?") };
+    let mut told = crownwake::HandOccurrence::new(&old, "which test?");
+    told.clearing = true;
+    let next = crownwake::HandOccurrence::new(&mark(AUDIT, "which test?"), "which test?");
+    let t = b.d.board.ticket_mut(b.worker).unwrap();
+    t.set_mark(audit, Some(old));
+    store::save_ticket(&b.d.paths, t).unwrap();
+    store::save_ticket(&b.d.paths, b.d.board.ticket(b.crown).unwrap()).unwrap();
+    save_board(&mut b);
+    *b.d.orphan_raises = vec![(audit, told)];
+    *b.d.preparing_hand = Some((audit, next));
+    b.d.persist_crown();
+    restart_board(&mut b);
+    assert_eq!(saved_mark(&b, audit), None);
+    assert!(b.d.orphan_raises.is_empty() && b.d.open_crown_hands.is_empty());
+    assert!(causes(&b, audit).is_empty());
 }
 
 /// How `sessions.json` came to be unread.
@@ -1938,4 +2068,28 @@ fn a_helpers_staged_words_stay_its_own_without_its_record() {
     b.d.park_ask(b.worker, seat, "for the primary".into(), Asker::Person, false, false).unwrap();
     let left: Vec<_> = b.d.queued.iter().map(|q| (q.key(), q.text.as_str())).collect();
     assert_eq!(left, [(helper, "look again"), (b.worker.into(), "for the primary")]);
+}
+
+/// A start announces the queued entries that stand. The primary's start, its
+/// seat taken since, is not one for the helper's words beside it.
+#[test]
+fn a_dropped_start_is_not_announced_for_a_helpers_words() {
+    for taken in [true, false] {
+        let mut b = helper_bed("queue-announce");
+        seat_helper(&mut b, REVIEW, "Review", end_turn());
+        let start = queued(&b, b.seat, QueuedSeat::Start(AgentProvider::ClaudeCode, None));
+        let mut staged = queued(&b, REVIEW, QueuedSeat::Pane(REVIEW));
+        staged.staged_at = Some(7);
+        b.d.queued = vec![start, staged];
+        if !taken {
+            b.d.board.sessions.retain(|s| s.id != b.seat);
+        }
+        b.d.sweep_restored_queue();
+        b.d.feed.flush().unwrap();
+        let feed = std::fs::read_to_string(b.d.paths.activity_log()).unwrap();
+        let said = |cmd: &str| feed.matches(&format!("\"{cmd}\"")).count();
+        assert_eq!(said("queued_start_restored"), usize::from(!taken));
+        assert_eq!(said("queued_ask_dropped_target_gone"), usize::from(taken));
+        assert_eq!(said("queued_ask_restored"), 1);
+    }
 }

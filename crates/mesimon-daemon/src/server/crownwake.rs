@@ -3459,6 +3459,10 @@ impl Daemon {
             return;
         };
         self.forget_told_hand(worker);
+        // The mark on the ticket is this raise's now, whatever it looks like.
+        if self.orphan_raises.iter().any(|(w, _)| *w == worker) {
+            self.orphan_raises.retain(|(w, _)| *w != worker);
+        }
         self.hear_hand(worker, session, &mark.reason, Some(hand.id));
         self.open_crown_hands.insert(worker, hand);
     }

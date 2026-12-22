@@ -68644,6 +68644,16 @@ later slices call.
   the crown left, or a stop between the board's write and the ledger's, let go of
   the clear with both there. The tick tries it again (`finish_hand_clears`), as
   it does the crown's own.
+  A helper that raises again before that try has a hand of its own for the new
+  crown, the same words included, and the old clear is let go once the raise is
+  on the ticket (`commit_prepared_hand`; at a start or a landing,
+  `drop_orphan_raises`). *Refuted:* telling the two apart by the mark alone: two
+  raises in one second with one preview share it, and the retry took the new one
+  down. *Refuted:* letting the old clear go for any raise in the ledger: one
+  prepared and never written to the ticket left the told mark up for good.
+- The start announces the queued entries that stand, each by itself
+  (`sweep_restored_queue`). Asked by ticket, a helper's words announced the
+  primary's dropped start as restored.
 - A start that could not read `sessions.json` (`Loaded::sessions_unread`, moved
   aside or not) knows of no helper that is gone. No mark comes down, this
   computer still states to its seat the helpers' marks it stated last, and what
