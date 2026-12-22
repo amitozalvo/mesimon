@@ -68712,7 +68712,16 @@ later slices call.
   cannot read and publishes it as deleted, and drops the statements at its save.
   A count with no mark up holds the 5, since it keeps older copies down.
   `seat_raised` alone does not: every paired board has it, helpers or not, and
-  the next start of this build reads it again (`seat_seed_primary_marks`).
+  the next start of this build reads it again (`seat_seed_primary_marks`). It
+  does while that start could not (`seat_primary_mark_kept_apart`): the
+  primary's mark is up as last synced and a person's hand moved beside it since.
+  *Refuted:* never counting it: an older build started offline there dropped it,
+  the mark then read as edited here, and it beat the sibling's clear. A person's
+  hand is not refused where that stamp cannot be written; the tick tries again.
+- A `team.json` that is there and could not be read at the start is not an
+  unshared board: a helper's mark is refused until the file reads and is stamped,
+  though the run itself goes on sharing nothing. *Refuted:* taking no state in
+  memory for no file, which wrote the ticket's 10 beside a 4.
 - What a wake in the crown's box tells of a helper that is gone goes with its
   wake (`Telling::retain`), and a receipt takes a mark down only for a hand's
   wake that went out. An absent wake read as a legacy one without an id, and

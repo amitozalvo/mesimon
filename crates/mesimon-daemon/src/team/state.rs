@@ -21,8 +21,8 @@ pub const TEAM_SCHEMA: u32 = 4;
 /// The newest this build reads (T-2032). A build reading schema 4 drops what
 /// each computer stated of its helpers' marks (`seat_marks`) at its next save,
 /// and skips a ticket with a mark up (`store::TICKET_SCHEMA_HELPERS`), which it
-/// then publishes as deleted. Stamped only while there is either
-/// ([`TeamState::schema_for`]); that build then leaves the file and shares nothing.
+/// then publishes as deleted. It drops `seat_raised` too. Stamped only while
+/// one of them is needed ([`TeamState::schema_for`]); that build then leaves the file and shares nothing.
 pub const TEAM_SCHEMA_HELPERS: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1280,13 +1280,13 @@ impl TeamState {
         Ok(Some(state))
     }
 
-    /// The schema a save of it is stamped. `helper_tickets`: a ticket of the
-    /// board has a helper's mark up. A statement that none is up
-    /// counts as one does: its count is what keeps an older copy down.
-    /// `seat_raised` alone does not. Every paired board has it, and a start
-    /// reads it again off `seat_digests` (`seat_seed_primary_marks`).
-    pub fn schema_for(&self, helper_tickets: bool) -> u32 {
-        if helper_tickets || !self.seat_marks.is_empty() {
+    /// The schema a save of it is stamped. `tickets`: a ticket of the board has
+    /// a helper's mark up, or a primary's whose `seat_raised` a start could not
+    /// read again off `seat_digests` (`seat_primary_mark_kept_apart`). A
+    /// statement that none is up counts as one does: its count is what keeps an
+    /// older copy down. `seat_raised` alone does not: every paired board has it.
+    pub fn schema_for(&self, tickets: bool) -> u32 {
+        if tickets || !self.seat_marks.is_empty() {
             TEAM_SCHEMA_HELPERS
         } else {
             TEAM_SCHEMA
@@ -1294,8 +1294,8 @@ impl TeamState {
     }
 
     /// Stamp it for its next save; true when that moved.
-    pub fn stamp(&mut self, helper_tickets: bool) -> bool {
-        let schema = self.schema_for(helper_tickets);
+    pub fn stamp(&mut self, tickets: bool) -> bool {
+        let schema = self.schema_for(tickets);
         std::mem::replace(&mut self.schema_version, schema) != schema
     }
 

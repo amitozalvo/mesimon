@@ -802,6 +802,23 @@ impl Daemon {
         }
     }
 
+    /// The primary's mark is up as last synced while the ticket's other hands
+    /// have moved since: `seat_raised` alone says so. Without it the mark reads
+    /// as edited here (`seat_take_hands`), and the next start cannot read it
+    /// again (`seat_seed_primary_marks`).
+    pub(in crate::server) fn seat_primary_mark_kept_apart(&self, t: &Ticket) -> bool {
+        if t.raised.is_none() {
+            return false;
+        }
+        let (Some(state), Some(id)) = (self.team.state.as_ref(), self.seat_hands_object(t.id))
+        else {
+            return false;
+        };
+        let hex = id.to_hex();
+        state.seat_raised.get(&hex).is_some_and(|last| *last == digest_of(&t.raised))
+            && state.seat_digests.get(&hex) != Some(&digest_of(&primary_hands(t)))
+    }
+
     /// A ticket's hands as this computer states them to its seat.
     fn seat_hands_of(&self, t: &Ticket) -> SharedSeatHands {
         let marks = self.team.state.as_ref().and_then(|s| s.seat_marks.get(&t.id));

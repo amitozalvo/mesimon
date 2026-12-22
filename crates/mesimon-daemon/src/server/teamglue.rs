@@ -611,7 +611,7 @@ impl Daemon {
     }
 
     pub(super) fn team_save(&mut self) -> bool {
-        let helpers = self.team_has_helper_tickets();
+        let helpers = self.team_tickets_need_stamp();
         if let Some(state) = &mut self.team.state {
             let last = state.schema_version;
             state.stamp(helpers);
@@ -626,10 +626,11 @@ impl Daemon {
         true
     }
 
-    /// A ticket file is stamped for a helper's mark, or may be again: one
-    /// deleted has its undo, and one a rename left aside is read as it lands.
-    fn team_has_helper_tickets(&self) -> bool {
-        let up = |t: &Ticket| !t.helper_hands.is_empty();
+    /// A ticket file is stamped for a helper's mark, or `seat_raised` alone says
+    /// what of one was synced; or may be again: one deleted has its undo, and
+    /// one a rename left aside is read as it lands.
+    fn team_tickets_need_stamp(&self) -> bool {
+        let up = |t: &Ticket| !t.helper_hands.is_empty() || self.seat_primary_mark_kept_apart(t);
         self.board.tickets.iter().any(up)
             || self.grace.values().any(|g| up(&g.ticket))
             || (self.team.state.as_ref().is_some_and(|s| s.schema_version > TEAM_SCHEMA)
@@ -638,10 +639,11 @@ impl Daemon {
 
     /// `team.json` is stamped for the helpers' marks before a ticket file is, so
     /// no older build finds the one without the other (T-2032). The stamp alone
-    /// is written: what this run has not saved yet waits for its own save.
+    /// is written: what this run has not saved yet waits for its own save. Asked
+    /// of the file where the start could not read it: only a board with none is
+    /// unshared, and one still unreadable refuses the ticket.
     pub(super) fn team_stamp_helper_ticket(&mut self) -> Result<(), String> {
-        let Some(state) = self.team.state.as_mut() else { return Ok(()) };
-        if state.schema_version > TEAM_SCHEMA {
+        if self.team.state.as_ref().is_some_and(|s| s.schema_version > TEAM_SCHEMA) {
             return Ok(());
         }
         let path = self.paths.team_file();
@@ -653,14 +655,16 @@ impl Daemon {
             Ok(())
         });
         stamped.map_err(|e| format!("the sharing state could not be saved: {e}"))?;
-        state.stamp(true);
+        if let Some(state) = self.team.state.as_mut() {
+            state.stamp(true);
+        }
         Ok(())
     }
 
     /// The stamp `team.json` has is not the one it should: the last mark came
     /// down, or the last ticket with a statement is gone.
     fn team_restamp(&mut self) {
-        let helpers = self.team_has_helper_tickets();
+        let helpers = self.team_tickets_need_stamp();
         if self.team.state.as_ref().is_some_and(|s| s.schema_for(helpers) != s.schema_version) {
             self.team_save();
         }

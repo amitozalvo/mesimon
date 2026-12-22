@@ -6789,6 +6789,75 @@ fn a_helpers_mark_revives_no_cleared_mark_on_the_first_sync_after_an_update() {
     }
 }
 
+/// T-2032: a person's hand raised here after the primary's mark was synced
+/// leaves `seat_raised` alone to say the mark is not an edit. An older build
+/// started offline before the upload goes does not drop it, so the studio's
+/// clear still takes the mark down. An edit of the mark itself needs no stamp.
+#[test]
+fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
+    use mesimon_core::board::Raised;
+    for edited in [false, true] {
+        let (mut b, studio, seat) = Bed::seat_pair();
+        let t = ulid::Ulid::new();
+        b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+        let mark = |reason: &str| Raised {
+            at: "@1".into(),
+            by: "agent:primary".into(),
+            reason: reason.into(),
+            for_crown: true,
+        };
+        b.d.save_ticket_change(t, |t| t.raised = Some(mark("primary"))).unwrap();
+        b.d.team_seat_outgoing();
+        let id = b.d.seat_hands_object(t).unwrap();
+        b.accept(id);
+        b.d.team_save();
+        assert_eq!(team_stamp(&b), 4, "a start reads it again");
+
+        let raise = |b: &mut Bed| {
+            b.d.save_ticket_change(t, |t| {
+                t.open_hands.push(mesimon_core::person_hand::OpenHand {
+                    id: "h".into(),
+                    by: "agent:helper".into(),
+                    at_ms: 1,
+                    reason: "mine".into(),
+                    ..Default::default()
+                });
+                if edited {
+                    t.raised = Some(mark("primary, again"));
+                }
+            })
+        };
+        raise(&mut b).unwrap();
+        let stamp = if edited { 4 } else { 5 };
+        assert_eq!(team_stamp(&b), stamp, "before any other save of it");
+        b.d.team_seat_outgoing();
+        b.d.team_save();
+        assert_eq!(team_stamp(&b), stamp);
+
+        // Offline: the older build, then this one.
+        let caps = b.d.team.caps.take();
+        older_start(&mut b);
+        b.d.board = store::load(&b.d.paths).unwrap().board;
+        b.d.seat_seed_primary_marks();
+        b.d.team_read_state();
+        b.d.team_save();
+        assert_eq!(team_stamp(&b), stamp);
+
+        // Back, and the studio's clear is there before the upload.
+        b.d.team.caps = caps;
+        assert!(b.outbound(id).is_some(), "still on its way");
+        let cleared = SharedSeatHands { ticket: t, ..Default::default() };
+        let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(cleared));
+        assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+        let shown = b.d.board.ticket(t).unwrap();
+        assert_eq!(shown.raised.is_some(), edited, "only an edit of it stands");
+        assert_eq!(shown.open_hands.len(), 1);
+        b.d.team_tick();
+        b.d.team_save();
+        assert_eq!(team_stamp(&b), 4);
+    }
+}
+
 /// T-2032: a shared-checkout Codex agent marked exited while its runtime stops
 /// is still this computer's: the ticket is let go when the cleanup is done.
 #[test]
@@ -7103,6 +7172,32 @@ fn the_sharing_state_is_stamped_ahead_of_the_ticket() {
     let on_disk = |b: &Bed| store::load(&b.d.paths).unwrap().board.ticket(t).unwrap().clone();
     assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().hand_raised());
     std::fs::remove_dir(&tmp).unwrap();
+
+    // There, and unreadable as the daemon starts: not the same as not shared.
+    let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
+    std::fs::rename(&path, &away).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    b.d.team.state = None;
+    b.d.team_read_state();
+    assert!(b.d.team.state.is_none());
+    assert!(raise(&mut b).is_err());
+    assert!(on_disk(&b).helper_hands.is_empty() && !b.d.board.ticket(t).unwrap().hand_raised());
+    // It reads again, and is stamped though this run shares nothing.
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    assert_eq!(team_stamp(&b), 4);
+    raise(&mut b).unwrap();
+    assert_eq!((team_stamp(&b), on_disk(&b).helper_hands.len()), (5, 1));
+    // No file at all is a board no one shares.
+    std::fs::rename(&path, &away).unwrap();
+    b.d.save_ticket_change(t, |t| drop(t.set_mark(key, None))).unwrap();
+    raise(&mut b).unwrap();
+    assert!(!path.exists());
+    b.d.save_ticket_change(t, |t| drop(t.set_mark(key, None))).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    b.d.team_read_state();
+    b.d.team_save();
+    assert_eq!(team_stamp(&b), 4);
 
     raise(&mut b).unwrap();
     assert_eq!(team_stamp(&b), 5, "before any other save of it");

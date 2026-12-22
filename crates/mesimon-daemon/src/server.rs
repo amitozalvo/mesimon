@@ -17843,8 +17843,15 @@ impl Daemon {
         let before = t.clone();
         f(t);
         let t = t.clone();
-        let stamped =
-            if t.helper_hands.is_empty() { Ok(()) } else { self.team_stamp_helper_ticket() };
+        let stamped = if !t.helper_hands.is_empty() {
+            self.team_stamp_helper_ticket()
+        } else {
+            // A person's hand is not refused for the stamp: the tick tries again.
+            if self.seat_primary_mark_kept_apart(&t) {
+                let _ = self.team_stamp_helper_ticket();
+            }
+            Ok(())
+        };
         let saved = stamped.and_then(|()| {
             store::save_ticket(&self.paths, &t)
                 .map_err(|e| format!("the ticket could not be saved: {e}"))
