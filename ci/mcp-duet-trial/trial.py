@@ -211,11 +211,13 @@ class Trial:
         return client
 
     def check_authorization(self, params):
-        """The client of a valid request. PageError before the redirect URI is trusted,
-        OAuthError (sent to that URI) after."""
+        """The client of a valid request, whose redirect URI is filled in if it was left out.
+        PageError before that URI is trusted, OAuthError (sent to it) after."""
         client = self.clients.get(params.get('client_id'))
         if client is None:
             raise PageError('This client is not registered here. Remove the connector and add it again.')
+        if len(client['redirect_uris']) == 1:  # OAuth 2.1: the only one may be left out
+            params.setdefault('redirect_uri', client['redirect_uris'][0])
         if params.get('redirect_uri') not in client['redirect_uris']:
             raise PageError('The redirect address is not one this client registered.')
         if params.get('response_type') != 'code':
@@ -269,7 +271,8 @@ class Trial:
                 raise OAuthError('invalid_grant', 'The authorization code was already used.')
             if self.clock() >= code['expires']:
                 raise OAuthError('invalid_grant', 'The authorization code expired.')
-            if params.get('redirect_uri') != code['redirect_uri']:
+            # OAuth 2.1 leaves it out of this request; a client that sends it must match.
+            if params.get('redirect_uri', code['redirect_uri']) != code['redirect_uri']:
                 raise OAuthError('invalid_grant', 'redirect_uri does not match.')
             verifier = params.get('code_verifier', '')
             if (not re.fullmatch(r'[A-Za-z0-9._~-]{43,128}', verifier)
@@ -291,14 +294,15 @@ class Trial:
             if known['generation'] == grant['generation']:
                 current = self.access[grant['response']['access_token']]
                 return self.issue(grant, 'oauth.renewed', after_expiry=now >= current['expires'])
+            left = int(self.access[grant['response']['access_token']]['expires'] - now)
             if (known['generation'] == grant['generation'] - 1
-                    and now - grant['issued'] <= self.refresh_grace):
+                    and now - grant['issued'] <= self.refresh_grace and left > 0):
                 # The answer to that renewal was lost, or two workers renewed at once: the
-                # same pair again, so the client never holds two live lines of tokens.
+                # same pair again, so the client never holds two live lines of tokens. The
+                # grace ends with the pair's access token, which would be refused on arrival.
                 self.log('oauth.renewal_repeated', grant=grant['id'],
                          generation=grant['generation'])
-                left = self.access[grant['response']['access_token']]['expires'] - now
-                return {**grant['response'], 'expires_in': max(1, int(left))}
+                return {**grant['response'], 'expires_in': left}
             self.revoke(grant['id'], 'refresh token replayed')
             raise OAuthError('invalid_grant', 'The refresh token was already used. Sign in again.')
 
@@ -743,15 +747,20 @@ class Server(ThreadingHTTPServer):
 # ---- the score ---------------------------------------------------------------------------
 
 def score(events):
-    """(report, whether every surface passed all four). A surface is scored on its latest
-    `--phase` mark, up to the next mark of any surface."""
-    phases, current = {}, None
+    """(report, whether every surface passed all four). Only the latest server run counts.
+    A surface is scored on its latest `--phase` mark, up to the next mark of any surface."""
+    phases, current, started = {}, None, None
     for event in events:
-        if event['event'] == 'phase':
+        if event['event'] == 'server.started':
+            phases, current, started = {}, None, event
+        elif started is None:
+            continue
+        elif event['event'] == 'phase':
             current = phases[event['surface']] = [event]
         elif current is not None:
             current.append(event)
-    lines, passed_all = [], True
+    run = f'started {local_time(started)}' if started else 'none in this log'
+    lines, passed_all = [f'Server run: {run}', ''], True
     for surface, title in SURFACES.items():
         if surface not in phases:
             lines += [f'{title}: NOT RUN (no --phase {surface} mark)', '']
@@ -777,7 +786,7 @@ def score_phase(events):
     listed = [e for e in calls if e.get('marker')]
     created = [e for e in calls if e['outcome'] == 'created']
     quoted = {marker for e in calls for marker in e.get('markers_quoted', ())}
-    # A write counts only when made with a token that came out of a renewal in this phase.
+    # One ticket in the whole phase, written with a token from a renewal in this phase.
     renewals = {}
     for e in events:
         if e['event'] == 'oauth.renewed':
@@ -793,9 +802,9 @@ def score_phase(events):
         (bool(calls), f'Authenticated tools/call: {len(calls)} (tools/list: {tools_lists})'),
         (bool(listed), f'Marker recorded: {markers or "none"}'),
         (bool(renewed), f'Access token renewed: {len(renewed)} ({late} after it expired)'),
-        (len(after) == 1, 'Ticket written exactly once after a renewal: '
-         + (', '.join(f'{e["ticket"]} at {local_time(e)}' for e in after) or 'none')
-         + (f' ({len(created) - len(after)} more written before one)' if len(created) > len(after) else '')),
+        (len(created) == len(after) == 1, 'Ticket written exactly once, after a renewal: '
+         + (', '.join(f'{e["ticket"]} at {local_time(e)}'
+                      + ('' if e in after else ' (without a renewed token)') for e in created) or 'none')),
     ]
 
 
@@ -873,7 +882,8 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8787)
     parser.add_argument('--access-ttl', type=float, default=300, help='seconds (default 300)')
     parser.add_argument('--refresh-grace', type=float, default=30,
-                        help='seconds a lost renewal answer can be asked for again (default 30)')
+                        help='seconds a lost renewal answer can be asked for again, at most '
+                             'the access token\'s life (default 30)')
     parser.add_argument('--state-dir', default=os.path.join(tempfile.gettempdir(), 'mesimon-mcp-trial'))
     options = parser.parse_args(argv)
     if options.phase:

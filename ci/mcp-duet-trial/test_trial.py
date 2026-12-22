@@ -212,6 +212,11 @@ class Lifecycle(WithServer):
         for marker in self.markers:
             self.assertIn(marker, result.stdout)
 
+        # A second server on the same log starts from nothing.
+        Process(self.state_dir).stop()
+        result = command(self.state_dir, '--score')
+        self.assertEqual((result.returncode, result.stdout.count('NOT RUN')), (1, 3), result.stdout)
+
         log = (Path(self.state_dir) / trial_module.LOG_NAME).read_text()
         for secret in self.never_logged:
             self.assertNotIn(secret, log)
@@ -321,6 +326,30 @@ class Refusals(WithServer):
         # A replayed code is refused and ends the grant it made.
         self.assertEqual(client.exchange(code)[1]['error'], 'invalid_grant')
         self.assertEqual(client.rpc('tools/list')[0], 401)
+
+    def test_redirect_uri_may_be_left_out(self):
+        client = self.server.client()
+        other = 'https://client.example/other'
+        client.register()
+        # With one address registered, /authorize falls back to it, page and form alike.
+        status, _, page = client.http('GET', '/authorize?' + urlencode(client.request(redirect_uri=None)))
+        self.assertEqual(status, 200)
+        self.assertIn(CALLBACK, page)
+        status, headers, _ = client.consent(redirect_uri=None)
+        self.assertEqual((status, headers['Location'].split('?')[0]), (303, CALLBACK))
+        # /token may leave it out whether or not /authorize named it; a named one must match.
+        for asked in (None, CALLBACK):
+            code = client.code(redirect_uri=asked)
+            for wrong in (other, CALLBACK + '/', ''):
+                status, answer = client.exchange(code, redirect_uri=wrong)
+                self.assertEqual((status, answer['error']), (400, 'invalid_grant'), (asked, wrong))
+            self.assertEqual(client.exchange(code, redirect_uri=None)[0], 200, asked)
+            self.assertEqual(client.exchange(client.code(redirect_uri=asked))[0], 200, asked)
+        # An empty address is not a missing one, and two registered leave nothing to fall back to.
+        self.assertEqual(client.consent(redirect_uri='')[0], 400)
+        client.register(redirect_uris=[CALLBACK, other])
+        status, headers, _ = client.consent(redirect_uri=None)
+        self.assertEqual((status, headers['Location']), (400, None))
 
     def test_bearer_only_in_the_header(self):
         client = self.server.client().sign_in()
@@ -457,6 +486,21 @@ class Clocked(unittest.TestCase):
         self.client.sign_in()
         self.assertEqual(self.client.rpc('ping')[0], 200)
 
+    def test_a_repeated_renewal_never_hands_out_an_expired_token(self):
+        self.trial.access_ttl = 4
+        self.client.sign_in()
+        old = self.client.tokens['refresh_token']
+        self.client.renew(old)
+        self.now += 3
+        status, again = self.client.renew(old)
+        self.assertEqual((status, again['expires_in']), (200, 1))
+        self.assertEqual(self.client.rpc('ping')[0], 200)
+        self.now += 2  # within the 30 second grace, past the pair's 4 seconds
+        status, answer = self.client.renew(old)
+        self.assertEqual((status, answer['error']), (400, 'invalid_grant'))
+        self.client.sign_in()
+        self.assertEqual(self.client.rpc('ping')[0], 200)
+
     def test_same_content_is_one_ticket_for_a_day(self):
         self.client.sign_in()
 
@@ -476,7 +520,8 @@ class Score(unittest.TestCase):
     AT = {'at': '2026-01-01T00:00:00.000+00:00'}
 
     def verdicts(self, *events):
-        report, _ = trial_module.score([{**self.AT, **e} for e in (self.mark('duet-chat'), *events)])
+        report, _ = trial_module.score(
+            [{**self.AT, **e} for e in (self.STARTED, self.mark('duet-chat'), *events)])
         section = report.split('Duet chat:')[1].split('Duet unattended')[0]
         return ''.join('P' if v == 'PASS' else 'F' for v in re.findall(r'^  (PASS|FAIL)  ', section, re.M))
 
@@ -489,6 +534,7 @@ class Score(unittest.TestCase):
         return {'event': 'mcp.tool_call', 'outcome': outcome, 'grant': grant,
                 'generation': generation, 'ticket': 'SAMPLE-4', **fields}
 
+    STARTED = {'event': 'server.started'}
     RENEWED = {'event': 'oauth.renewed', 'grant': 'g', 'generation': 1, 'after_expiry': True}
 
     def test_each_criterion_fails_alone(self):
@@ -506,11 +552,36 @@ class Score(unittest.TestCase):
         self.assertEqual(self.verdicts(listed, self.RENEWED, self.call('created', 0)), 'PPPF')
         self.assertEqual(self.verdicts(listed, self.RENEWED, self.call('created', 1, 'other')), 'PPPF')
 
+    def test_any_second_ticket_in_the_phase_fails(self):
+        listed, written = self.call('listed', marker='TRIAL-1'), self.call('created', 1)
+        fresh = self.call('created', 0, 'fresh sign-in', ticket='SAMPLE-5')
+        early = self.call('created', 0, ticket='SAMPLE-5')
+        self.assertEqual(self.verdicts(listed, self.RENEWED, written, fresh), 'PPPF')
+        self.assertEqual(self.verdicts(listed, fresh, self.RENEWED, written), 'PPPF')
+        self.assertEqual(self.verdicts(listed, early, self.RENEWED, written), 'PPPF')
+        retries = (self.call('replayed', 1), self.call('duplicate', 0, 'fresh sign-in'), self.call('refused', 1))
+        self.assertEqual(self.verdicts(listed, self.RENEWED, written, *retries), 'PPPP')
+
     def test_a_new_mark_starts_over(self):
         full = (self.call('listed', marker='TRIAL-1'), self.RENEWED, self.call('created', 1))
         self.assertEqual(self.verdicts(*full, self.mark('duet-chat')), 'FFFF')
         self.assertEqual(self.verdicts(self.mark('duet-routine'), *full), 'FFFF')
         self.assertEqual(self.verdicts(*full, self.mark('duet-routine')), 'PPPP')
+
+    def test_only_the_latest_server_run_is_scored(self):
+        full = [e for surface in SURFACES for e in (
+            self.mark(surface), self.call('listed', marker='TRIAL-1'), self.RENEWED, self.call('created', 1))]
+
+        def score(*events):
+            return trial_module.score([{**self.AT, **e} for e in events])
+        self.assertTrue(score(self.STARTED, *full)[1])
+        report, passed = score(self.STARTED, *full, self.STARTED)
+        self.assertEqual((passed, report.count('NOT RUN')), (False, 3))
+        # Marking one phase again brings nothing back for the others.
+        report, passed = score(self.STARTED, *full, self.STARTED, *full[:4])
+        self.assertEqual((passed, report.count('NOT RUN'), report.count('  PASS  ')), (False, 2, 4))
+        self.assertTrue(score(self.STARTED, self.STARTED, *full)[1])
+        self.assertEqual(score(*full)[0].count('NOT RUN'), 3)
 
     def test_an_empty_log(self):
         with tempfile.TemporaryDirectory() as folder:

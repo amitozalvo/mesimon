@@ -23,8 +23,9 @@ caffeinate -i python3 -B ci/mcp-duet-trial/trial.py --tunnel
   as soon as it is used.
 - **Log**: the file every event is added to. Tokens and codes are never in it.
 
-The address and the sign-ins last as long as this process. After a restart, remove the
-connector and add the new address. With a tunnel of your own, start it with
+The address, the sign-ins and the score last as long as this process. After a restart, remove
+the connector, add the new address and start from step 1: only the latest run is scored, though
+the log keeps the earlier ones. With a tunnel of your own, start it with
 `--public-url https://your.address` in place of `--tunnel`; the server listens on
 `127.0.0.1:8787`, or the port given with `--port`. The same tunnel by hand is
 `cloudflared tunnel --url http://127.0.0.1:8787`, but its address has to be known before the
@@ -85,7 +86,7 @@ It prints pass or fail for each of the three, on four points:
 1. The server saw an authenticated `tools/call`, not only `tools/list`.
 2. The marker made for that call is on record.
 3. The access token was renewed.
-4. After a renewal, with a renewed token, exactly one ticket was written.
+4. Exactly one ticket was written in the whole test, with a renewed token.
 
 Two things are yours to check, since the server cannot see them: that each marker printed is
 the one the assistant showed you, and that the routine's times are its scheduled ones, with
@@ -100,7 +101,10 @@ nobody there. The gate passes when all twelve lines pass and both of these hold.
   came too soon.
 - **No ticket after a renewal**: look for `outcome=duplicate` or `outcome=refused`. A repeat of
   the same title and description within a day is one ticket; the marker keeps each run's apart.
-- **More than one ticket**: the assistant repeated the write with other words.
+- **More than one ticket**: the assistant repeated the write with other words, or wrote before
+  the renewal as well. Start that test over with its `--phase` command.
+- **NOT RUN for a test you ran**: the server was restarted since, or the `--phase` command ran
+  before the server printed its MCP URL.
 
 ## When done
 

@@ -69561,10 +69561,13 @@ rigs. `server.rs` changed, so the suite after merge is owed.
   Claude and Duet with the same tokens, so `--phase` writes a line in the log and the score reads
   what follows it. *Refuted:* an HTTP road for the mark or the score: the tunnel makes every
   request look local, so it would be public.
-- **A write counts only with a token from a renewal in the same phase**, on the same sign-in.
+- **One ticket in the whole phase, written with a token from a renewal in that phase**, on the
+  same sign-in. A second ticket fails it whatever token wrote it; retries that write nothing do
+  not. Only the latest server run is scored, so an old pass cannot stand in for a new one.
 - **Renewal:** the last refresh token gets the same pair again for 30 seconds, for a lost answer
-  or two workers at once; after that a replay ends the sign-in. Claude renews up to five minutes
-  early, so a renewal before expiry counts and the score says which it was.
+  or two workers at once, and never past the pair's own expiry; after that a replay ends the
+  sign-in. Claude renews up to five minutes early, so a renewal before expiry counts and the
+  score says which it was.
 - **Both generations of MCP client are served**: 2026-07-28 has no `initialize`, and which one
   Duet speaks is not documented. A request that names no `resource` is taken as this server's.
 - **Trap:** `http.server.HTTPServer` looks up the machine's name as it binds, 35 s on one Mac.
