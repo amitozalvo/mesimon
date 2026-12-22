@@ -69552,3 +69552,19 @@ browser flows, each in its own process, both engines, 34 of 34: `decision`, `nav
 `arrive`, `hands` and `crown` on phone and desktop, seven more chat flows on phone. B8 alone, 56 of
 56. `rig_peer_test.py` has one error, an example not built here. Not run: Clippy, the mod road, live
 rigs. `server.rs` changed, so the suite after merge is owed.
+## A sample-data MCP server for the assistant gate (T-2046, 2026-12-23)
+
+- **Added (`ci/mcp-duet-trial/`):** a throwaway OAuth 2.1 and MCP server on a made-up board, one
+  Python file with no packages, its tests and the steps. Whether assistants get a road
+  onto the relay (T-2040) waits for what it shows. Nothing of mesimon or the relay changed.
+- **A test is told apart by a mark, not by its sign-in.** One connector on an account can serve
+  Claude and Duet with the same tokens, so `--phase` writes a line in the log and the score reads
+  what follows it. *Refuted:* an HTTP road for the mark or the score: the tunnel makes every
+  request look local, so it would be public.
+- **A write counts only with a token from a renewal in the same phase**, on the same sign-in.
+- **Renewal:** the last refresh token gets the same pair again for 30 seconds, for a lost answer
+  or two workers at once; after that a replay ends the sign-in. Claude renews up to five minutes
+  early, so a renewal before expiry counts and the score says which it was.
+- **Both generations of MCP client are served**: 2026-07-28 has no `initialize`, and which one
+  Duet speaks is not documented. A request that names no `resource` is taken as this server's.
+- **Trap:** `http.server.HTTPServer` looks up the machine's name as it binds, 35 s on one Mac.
