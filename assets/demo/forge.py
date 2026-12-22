@@ -91,6 +91,9 @@ class State:
     def prs(self):
         return self.data["prs"]
 
+    def pr(self, number):
+        return next((p for p in self.prs if p["number"] == number), None)
+
     def settle(self, now):
         """Merge what the clock says is merged: a merge commit on top of
         origin/main, carrying the PR's head, named on the PR. In the order
@@ -144,21 +147,17 @@ def pushed(pr, now):
     return start - pr["ago"]
 
 
+def pipeline_done(pr, now):
+    return now >= pushed(pr, now) + pr["run_s"]
+
+
 def pipeline(pr, now):
     """The head's check runs, as `statusCheckRollup` lists them."""
-    done = now >= pushed(pr, now) + pr["run_s"]
-    runs = []
-    for job in ("tests", "lint"):
-        if not done:
-            runs.append({"__typename": "CheckRun", "name": job, "status": "IN_PROGRESS",
-                         "conclusion": None})
-        elif pr.get("fails") == job:
-            runs.append({"__typename": "CheckRun", "name": job, "status": "COMPLETED",
-                         "conclusion": "FAILURE"})
-        else:
-            runs.append({"__typename": "CheckRun", "name": job, "status": "COMPLETED",
-                         "conclusion": "SUCCESS"})
-    return runs
+    done = pipeline_done(pr, now)
+    return [{"__typename": "CheckRun", "name": job,
+             "status": "COMPLETED" if done else "IN_PROGRESS",
+             "conclusion": None if not done else "FAILURE" if pr.get("fails") == job else "SUCCESS"}
+            for job in ("tests", "lint")]
 
 
 def pr_json(pr, now):
@@ -213,14 +212,13 @@ def deployments(st, env, now):
 def deployed_at(st, dep_id):
     """When the deployment `dep_id` names succeeded."""
     number, env = divmod(dep_id, 10)
-    pr = next((p for p in st.prs if p["number"] == number), None)
+    pr = st.pr(number)
     return (reaches(st, pr, ENVS[env]) if pr else None) or 0
 
 
 def mr_json(pr, now):
     """One merge request, as GitLab's list and its single read spell it."""
     merged = pr.get("merged")
-    done = now >= pushed(pr, now) + pr["run_s"]
     return {
         "iid": pr["number"],
         "title": pr["title"],
@@ -238,27 +236,22 @@ def mr_json(pr, now):
                                   else "not_approved"),
         "updated_at": iso(max(pushed(pr, now), merged or 0)),
         "head_pipeline": {"id": pr["number"] * 100, "sha": pr["tip"],
-                          "status": "success" if done else "running"},
+                          "status": "success" if pipeline_done(pr, now) else "running"},
     }
 
 
 def gitlab(st, path, now):
     """`glab api <path>`: what the daemon reads of a GitLab project."""
-    def number(after):
-        return int(path.split(after)[1].split("/")[0].split("?")[0])
-
-    def mr(n):
-        return next((p for p in st.prs if p["number"] == n), None)
-
+    pr = None
+    if "/merge_requests/" in path:
+        pr = st.pr(int(path.split("/merge_requests/")[1].split("/")[0].split("?")[0]))
     if path == "user":
         return {"username": OWNER.split("/")[0]}
     if "/merge_requests?" in path:
         return [mr_json(p, now) for p in st.prs]
     if "/merge_requests/" in path and "/commits" in path:
-        pr = mr(number("/merge_requests/"))
         return [{"id": pr["tip"]}] if pr else []
     if "/merge_requests/" in path:
-        pr = mr(number("/merge_requests/"))
         return mr_json(pr, now) if pr else None
     if "/pipelines/" in path and "/jobs" in path:
         return [{"name": job, "status": "success"} for job in ("tests", "lint")]
@@ -339,7 +332,7 @@ def main(argv):
             print(json.dumps([pr_json(p, now) for p in st.prs]))
         elif argv[:2] == ["pr", "view"]:
             n = int(argv[2])
-            pr = next((p for p in st.prs if p["number"] == n), None)
+            pr = st.pr(n)
             if pr is None:
                 print(f"GraphQL: Could not resolve to a PullRequest with the number of {n}.",
                       file=sys.stderr)
@@ -353,8 +346,7 @@ def main(argv):
             elif path.endswith("/status"):
                 print(json.dumps({"state": "success", "statuses": []}))
             elif "/pulls/" in path and "/commits" in path:
-                n = int(path.split("/pulls/")[1].split("/")[0])
-                pr = next((p for p in st.prs if p["number"] == n), None)
+                pr = st.pr(int(path.split("/pulls/")[1].split("/")[0]))
                 print(json.dumps([{"sha": pr["tip"]}] if pr else []))
             elif "/deployments/" in path and "/statuses" in path:
                 dep = int(path.split("/deployments/")[1].split("/")[0])

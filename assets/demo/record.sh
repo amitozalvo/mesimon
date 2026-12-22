@@ -132,12 +132,13 @@ mkdir -p "$HOME/.local/state/mesimon" \
 # the first crown on a machine is offered one, in a dialog that takes the
 # take's next keys.
 case $TAPE in
-    reddit | prs) echo '{"schema_version":1,"peek":"all","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    pull-requests) echo '{"schema_version":1,"crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    demo | agent | hands-on) echo '{"schema_version":1,"merge_train":false,"peek":"cursor"}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    crown) echo '{"schema_version":1,"merge_train":false,"peek":"cursor","crown_offer":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
-    *) echo '{"schema_version":1,"merge_train":false}' >"$HOME/.local/state/mesimon/prefs.json" ;;
+    reddit | prs) prefs='{"schema_version":1,"peek":"all","crown_offer":false}' ;;
+    pull-requests) prefs='{"schema_version":1,"crown_offer":false}' ;;
+    demo | agent | hands-on) prefs='{"schema_version":1,"merge_train":false,"peek":"cursor"}' ;;
+    crown) prefs='{"schema_version":1,"merge_train":false,"peek":"cursor","crown_offer":false}' ;;
+    *) prefs='{"schema_version":1,"merge_train":false}' ;;
 esac
+echo "$prefs" >"$HOME/.local/state/mesimon/prefs.json"
 # The reddit clip's workers raise their hands one at a time (stub-claude.py,
 # `paced`): a feed viewer follows one beat at a time.
 [ "$TAPE" = reddit ] && export DEMO_PACED=1 || true

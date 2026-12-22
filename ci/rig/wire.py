@@ -21,6 +21,7 @@ acts as itself through its own MCP tools.
 import hashlib
 import json
 import os
+import re
 import secrets
 import socket
 import time
@@ -77,6 +78,26 @@ def ulid():
     alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     n = (int(time.time() * 1000) << 80) | secrets.randbits(80)
     return "".join(alphabet[(n >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def with_helpers(columns, helpers):
+    """`columns.toml`'s text with these board helpers ({name: text}) and no
+    others. A person defines one in the terminal and no wire command does, so
+    a rig writes the file, with the daemon down."""
+    columns = re.sub(r"(?m)^\[\[helpers\]\]\n(?:[^\[\n].*\n|\n)*", "", columns)
+    columns = re.sub(r"(?m)^schema_version = \d+$", "schema_version = 13", columns, count=1)
+    return columns + "".join(f"\n[[helpers]]\nid = {json.dumps(ulid())}\nname = {json.dumps(name)}\n"
+                             f"text = {json.dumps(text)}\n" for name, text in helpers.items())
+
+
+def helper_wakes(prompts, name):
+    """What a crown's `prompts` said of the helper `name`: the prompts that
+    name it, whether one says its hand is up, and whether one names a note of
+    its own (in one bracket with the ask it answers, where there is one)."""
+    told = [p for p in prompts if f" {name} ∙ " in p]
+    hand = any("raised its hand" in p for p in told)
+    note = any(re.search(r'\([^()]*\bnotes? "', p.split(f" {name} ∙ ", 1)[1]) for p in told)
+    return told, hand, note
 
 
 class Wire:

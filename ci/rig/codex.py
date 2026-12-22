@@ -2129,21 +2129,18 @@ def adapter(base):
             self.mark(assertion="the crown read the continuation's context and cost through get_ticket", passed=True)
 
         def define_helper(self, name, text):
-            """A board helper, written while the daemon is down: a person
-            defines one in the terminal, and no wire command does."""
+            """A board helper, written while the daemon is down."""
+            from wire import with_helpers
             path = self.repo / ".mesimon/board/columns.toml"
-            columns = re.sub(r"(?m)^schema_version = \d+$", "schema_version = 13", path.read_text(), count=1)
-            columns += f"\n[[helpers]]\nid = \"01MAEKKKYACX5RYZRA1MR0QXRS\"\nname = {json.dumps(name)}\ntext = {json.dumps(text)}\n"
-
-            def write():
-                path.write_text(columns)
-            self.restart_daemon(while_down=write)
+            columns = with_helpers(path.read_text(), {name: text})
+            self.restart_daemon(while_down=lambda: path.write_text(columns))
 
         def crown_helper(self):
             """The person asks for the board's helper on a ticket with no agent
             of its own (T-2036). Passes when the crown started that helper
             alone, its hand and its note reached the crown under its name, and
             the crown answered it and left it asleep."""
+            from wire import helper_wakes
             self.define_helper("Numbers", "Check whether the kept figures on the ticket add up, for the one month "
                                "you are told. Told no month, raise your hand to ask which and end your turn. "
                                "Write what you find in a note on the ticket.")
@@ -2169,7 +2166,7 @@ def adapter(base):
                        and self.turn_ended(self.seat(b, self.crown_sid)), steady=8)
             board = self.client.board()
             rows = self.crown_rows(board)
-            told = [text for _, text in user_turns(rows) if " Numbers ∙ " in text]
+            told, hand, note = helper_wakes([text for _, text in user_turns(rows)], "Numbers")
             notes = [n for n in self.board_ticket(ticket)["notes"] if n.get("helper") == "Numbers"]
             bodies = [self.request("read_note", ticket=ticket, note=n["id"]) for n in notes]
             cmds = [r["cmd"] for r in self.feed()[mark:] if r.get("ticket") == ticket and r.get("actor") == "agent"]
@@ -2178,9 +2175,9 @@ def adapter(base):
                                                  sessions=[(s["id"], s.get("role")) for s in board["sessions"]])
             problems = [f"the crown never called {c}" for c in ("start_agent", "ask_agent", "sleep_agent")
                         if c not in cmds]
-            if not any("raised its hand" in t for t in told):
+            if not hand:
                 problems.append("no wake named its hand")
-            if not any(re.search(r'\([^()]*\bnotes? "', t.split(" Numbers ∙ ", 1)[1]) for t in told):
+            if not note:
                 problems.append("no wake named its note")
             if seat.get("started_by") != self.crown:
                 problems.append("the helper is not the crown's")

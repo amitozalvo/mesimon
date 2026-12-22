@@ -156,3 +156,7 @@ class WorktreeRelease(unittest.TestCase):
             stamp["passed_alone"] = invalid
             original.write_text(json.dumps(stamp))
             self.assertNotEqual(self.command(self.tree, *save, check=False).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -421,6 +421,30 @@ def submitted(words):
     PANE.turn(True)
 
 
+def git(*args):
+    subprocess.run(["git", *args], cwd=CWD, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+
+
+def commit(message):
+    """Commit everything in the worktree, files git has not seen included."""
+    git("add", "-A")
+    git("commit", "-qm", message)
+
+
+def put(name, words, mode="w"):
+    """Write a file of the project, or with mode "a" add to its end."""
+    with open(os.path.join(CWD, name), mode) as f:
+        f.write(words)
+
+
+def log_wake(words):
+    """What the board typed, for whoever tunes a take's words (record.sh)."""
+    if os.environ.get("DEMO_WAKES"):
+        with open(os.environ["DEMO_WAKES"], "a") as f:
+            f.write(words + "\n")
+
+
 class Board:
     """A session with the `mesimon mcp` shim, held open the way claude holds
     one: initialize once, then one `tools/call` per board tool."""
@@ -537,8 +561,7 @@ def demo(first):
     tool("Edit", "Add an expired field", file_path=os.path.join(CWD, "stats.py"))
     write_json_flag(expired=True)
     tool("Bash", "Run the stats tests", command="python3 -m pytest -q")
-    subprocess.run(["git", "commit", "-qam", "stats: add --json output"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    git("commit", "-qam", "stats: add --json output")
     tool("Bash", "Commit", command="git commit -am 'stats: add --json output'")
     text("Done: `stats --json` prints one object per link, expired ones included "
          "with \"expired\": true. Committed on this ticket's branch.", last=True)
@@ -627,10 +650,7 @@ def heard(board, says, workers=(), idle="Nothing else needs me."):
     while True:
         wake = PANE.wait()
         submitted(wake)
-        if os.environ.get("DEMO_WAKES"):
-            # What the board typed, for whoever tunes the words above.
-            with open(os.environ["DEMO_WAKES"], "a") as f:
-                f.write(wake + "\n")
+        log_wake(wake)
         PANE.wait(0.8)
         # One wake can speak of several tickets, one clause each (`; `
         # between them): the key is the one in the clause with the word.
@@ -673,9 +693,7 @@ def slugs(first):
     tool("Edit", "Reserve admin and api", file_path=os.path.join(CWD, "slugs.py"))
     write_slugs(reserved=True)
     tool("Bash", "Run the tests", command="python3 -m pytest -q")
-    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "commit", "-qm", "shorten: custom slugs, admin and api reserved"],
-                   cwd=CWD, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    commit("shorten: custom slugs, admin and api reserved")
     tool("Bash", "Commit", command="git commit -am 'shorten: custom slugs'")
     text("Done: a request may name its slug; admin and api answer 409. Committed on "
          "this ticket's branch.", last=True)
@@ -738,9 +756,7 @@ def opens_pr(title, body, fails=None):
     """Commit the work and open its pull request through `gh` (forge.py on
     this take's PATH), as a real agent would, printing the PR's URL into
     the transcript for the board to read."""
-    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "commit", "-qm", title], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    commit(title)
     tool("Bash", "Commit", command=f"git commit -am '{title}'")
     env = {**os.environ, "MSMN_FORGE_FAILS": fails} if fails else os.environ
     url = subprocess.run(["gh", "pr", "create", "--title", title, "--body", body],
@@ -759,8 +775,7 @@ def limiter(first):
     go(3 if SHORT else 1.5)
     tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
     tool("Edit", "Add the limiter", file_path=os.path.join(CWD, "limiter.py"))
-    with open(os.path.join(CWD, "limiter.py"), "w") as f:
-        f.write(LIMITER_PY)
+    put("limiter.py", LIMITER_PY)
     tool("Bash", "Run the tests", command="python3 -m pytest -q")
     url = opens_pr("Rate limit /shorten per client IP",
                    "A token bucket per client IP: 20 a minute, 429 past that.")
@@ -779,8 +794,7 @@ def slash(first):
     if not SHORT:
         tool("Grep", "Find where a slug resolves", pattern="def resolve")
     tool("Edit", "Strip the trailing slash", file_path=os.path.join(CWD, "store.py"))
-    with open(os.path.join(CWD, "store.py"), "a") as f:
-        f.write("\n\ndef normalise(path):\n    return path.rstrip('/') or '/'\n")
+    put("store.py", "\n\ndef normalise(path):\n    return path.rstrip('/') or '/'\n", "a")
     if not SHORT:
         tool("Bash", "Run the tests", command="python3 -m pytest -q")
         tool("Edit", "Add a test for /abc/", file_path=os.path.join(CWD, "test_store.py"))
@@ -792,11 +806,9 @@ def slash(first):
     submitted(PANE.wait())
     text("The test expects 301 for /abc/ and the redirect answers 302. Fixing it.")
     tool("Edit", "Answer 301 for a normalised path", file_path=os.path.join(CWD, "store.py"))
-    with open(os.path.join(CWD, "store.py"), "a") as f:
-        f.write("\n\nREDIRECT = 301\n")
+    put("store.py", "\n\nREDIRECT = 301\n", "a")
     tool("Bash", "Run the tests", command="python3 -m pytest -q")
-    subprocess.run(["git", "commit", "-qam", "Answer 301 for a normalised path"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    git("commit", "-qam", "Answer 301 for a normalised path")
     subprocess.run(["gh", "__push"], cwd=CWD, stdout=subprocess.DEVNULL)
     tool("Bash", "Push the fix", command="git push")
     text("Pushed: 301 for /abc/, tests green.", last=True)
@@ -851,12 +863,9 @@ def health(first):
     go(60 if TAPE == "crown" else 2)
     tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
     tool("Edit", "Add /healthz", file_path=os.path.join(CWD, "health.py"))
-    with open(os.path.join(CWD, "health.py"), "w") as f:
-        f.write(HEALTH_PY)
+    put("health.py", HEALTH_PY)
     tool("Bash", "Run the tests", command="python3 -m pytest -q")
-    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "commit", "-qm", "Add GET /healthz"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    commit("Add GET /healthz")
     text("Done: /healthz answers 200 while the store opens and 503 when it does not. "
          "Committed on this ticket's branch.", last=True)
     hook("Stop", stop_hook_active=False)
@@ -865,8 +874,7 @@ def health(first):
     submitted(PANE.wait())
     tool("Edit", "Cover the 503 path", file_path=os.path.join(CWD, "test_health.py"))
     tool("Bash", "Run the tests", command="python3 -m pytest -q")
-    subprocess.run(["git", "commit", "-qam", "Test /healthz when the store is down"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    git("commit", "-qam", "Test /healthz when the store is down")
     text("Added: a test that /healthz answers 503 when the store cannot open.", last=True)
     hook("Stop", stop_hook_active=False)
 
@@ -883,14 +891,11 @@ def changes(first):
     tool("Read", "Read CHANGELOG.md", file_path=os.path.join(CWD, "CHANGELOG.md"))
     tool("Read", "Read stats.py", file_path=os.path.join(CWD, "stats.py"))
     tool("Edit", "Write the 1.0 section", file_path=os.path.join(CWD, "CHANGELOG.md"))
-    with open(os.path.join(CWD, "CHANGELOG.md"), "a") as f:
-        f.write("\n## 1.0\n\n- `stats --json`.\n- Links expire after 30 days.\n- `GET /healthz`.\n")
+    put("CHANGELOG.md", CHANGELOG_1_0, "a")
     tool("Bash", "Check the links", command="python3 tools/links.py CHANGELOG.md")
     tool("Edit", "Add the upgrade note", file_path=os.path.join(CWD, "CHANGELOG.md"))
     tool("Bash", "Commit", command="git commit -am 'Release notes for 1.0'")
-    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "commit", "-qm", "Release notes for 1.0"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    commit("Release notes for 1.0")
     text("Done: the 1.0 section is in CHANGELOG.md, with the upgrade note. Committed on "
          "this ticket's branch.", last=True)
     hook("Stop", stop_hook_active=False)
@@ -920,11 +925,8 @@ def ordered(first):
     tool("Edit", "Move the breaking changes up", file_path=os.path.join(CWD, "CHANGELOG.md"))
     tool("Edit", "Add the upgrade note", file_path=os.path.join(CWD, "CHANGELOG.md"))
     tool("Bash", "Commit", command="git commit -am 'Release notes for 1.0'")
-    with open(os.path.join(CWD, "CHANGELOG.md"), "a") as f:
-        f.write("\n## 1.0\n\n- `stats --json`.\n- Links expire after 30 days.\n- `GET /healthz`.\n")
-    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "commit", "-qm", "Release notes for 1.0"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    put("CHANGELOG.md", CHANGELOG_1_0, "a")
+    commit("Release notes for 1.0")
     text("Done: the 1.0 section is in CHANGELOG.md, breaking changes first. Committed on "
          "this ticket's branch.", last=True)
     hook("Stop", stop_hook_active=False)
@@ -941,8 +943,7 @@ def needs(first):
     go(1)
     tool("Read", "Read store.py", file_path=os.path.join(CWD, "store.py"))
     tool("Edit", "Add the export", file_path=os.path.join(CWD, "export.py"))
-    with open(os.path.join(CWD, "export.py"), "w") as f:
-        f.write(EXPORT_PY)
+    put("export.py", EXPORT_PY)
     text("The export works. Two things are yours before I finish it.", last=True)
     # The question first: NEEDS YOU lists hands in the order they were
     # raised, and the first step up from the session lands on the last one,
@@ -971,13 +972,14 @@ def needs(first):
     tool("Edit", "Name the download", file_path=os.path.join(CWD, "export.py"))
     tool("Bash", "Run the tests", command="python3 -m pytest -q")
     tool("Edit", "Document the export", file_path=os.path.join(CWD, "README.md"))
-    subprocess.run(["git", "add", "-A"], cwd=CWD, stdout=subprocess.DEVNULL)
-    subprocess.run(["git", "commit", "-qm", "Export every link as CSV"], cwd=CWD,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    commit("Export every link as CSV")
     tool("Bash", "Commit", command="git commit -am 'Export every link as CSV'")
     text("Done: GET /export.csv sends every link with its clicks, comma separated. "
          "Committed on this ticket's branch.", last=True)
     hook("Stop", stop_hook_active=False)
+
+
+CHANGELOG_1_0 = "\n## 1.0\n\n- `stats --json`.\n- Links expire after 30 days.\n- `GET /healthz`.\n"
 
 
 EXPORT_PY = '''"""Every link with its clicks, as CSV."""
@@ -1146,15 +1148,13 @@ def choose(wanted=None):
 
 
 def write_slugs(reserved):
-    with open(os.path.join(CWD, "slugs.py"), "w") as f:
-        f.write(SLUGS_PY.replace("RESERVED_VALUE", '{"admin", "api"}' if reserved else "set()"))
+    put("slugs.py", SLUGS_PY.replace("RESERVED_VALUE", '{"admin", "api"}' if reserved else "set()"))
 
 
 def write_json_flag(expired):
     fields = '{"slug": link.slug, "clicks": link.clicks, "target": link.target'
     fields += ', "expired": link.expired}' if expired else "}"
-    with open(os.path.join(CWD, "stats.py"), "w") as f:
-        f.write(STATS.replace("FIELDS", fields))
+    put("stats.py", STATS.replace("FIELDS", fields))
 
 
 def main():
@@ -1197,12 +1197,9 @@ def done_worker():
     while True:
         words = PANE.wait()
         submitted(words)
-        if os.environ.get("DEMO_WAKES"):
-            with open(os.environ["DEMO_WAKES"], "a") as f:
-                f.write(f"[worker] {words}\n")
+        log_wake(f"[worker] {words}")
         if "rebase" in words.lower():
-            subprocess.run(["git", "rebase", "main"], cwd=CWD,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            git("rebase", "main")
             tool("Bash", "Rebase onto main", command="git rebase main")
             text("Rebased onto main; the tests still pass.", last=True)
         elif "merged" in words.lower():

@@ -25,7 +25,6 @@ It never writes outside the test board's own directory.
 import json
 import os
 import re
-import select
 import signal
 import subprocess
 import sys

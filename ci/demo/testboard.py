@@ -535,9 +535,8 @@ class TestBoard:
             home = Path(self.tmp, "agy-home")
             home.mkdir()
             (home / "settings.json").write_text(json.dumps({"trustedWorkspaces": [self.repo]}))
-            (Path(self.tmp) / "lazy-registry").touch()
-            (Path(self.tmp) / "walk-tool-turn").touch()
-            (Path(self.tmp) / "unique-conversations").touch()
+            for switch in ("lazy-registry", "walk-tool-turn", "unique-conversations"):
+                Path(self.tmp, switch).touch()
             self.env.update(MESIMON_AGY_BIN=str(fake), MESIMON_AGY_HOME=str(home))
         if self.live:
             # No scripted agent on a live board: its seats are agy's alone.
@@ -583,7 +582,7 @@ class TestBoard:
         if histories or costs:
             # Seed only fresh tickets, with the writer stopped and before any agent starts.
             self._stop_daemon()
-            self._reap_daemon()
+            reap(self.proc, grace=10)
             self.seed_histories(histories, costs)
             self.start_daemon()
         with self.wire(connect_for=30) as w:
@@ -672,7 +671,7 @@ class TestBoard:
             r = w.spawn(self.ids[t["name"]], t.get("provider", "claude"), submit_prompt=True)
             self.sessions[t["name"]] = r.get("id")
         # The steps once the board's tmux runs, naming the keys it binds.
-        leave = leave_keys(tmux_bin(self.bin, self.env.get("PATH")), self.paths.tmux_sock)
+        leave = leave_keys(self.tmux(), self.paths.tmux_sock)
         w.write_note(start, start_here_text(self.sc, leave or LEAVE_KEYS))
         # Start here last, so it is the top of the first column whatever a
         # spawn moved.
@@ -827,13 +826,6 @@ class TestBoard:
                     pass
         except (WireError, OSError):
             pass  # no daemon on the socket: it already stopped
-
-    def _reap_daemon(self):
-        """The daemon gone, and reaped when this launcher started it: an
-        exited child stays a zombie that `kill(pid, 0)` still finds, and the
-        wait for it used to run its whole bound before anything else."""
-        if self.proc is not None:
-            reap(self.proc, grace=10)
 
 
 def reap(proc, grace=0):

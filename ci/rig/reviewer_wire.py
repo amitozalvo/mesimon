@@ -34,12 +34,13 @@ def measure(binary, log, *args, passages=False, hold_hand=None, story=False):
                 reply = shim.stdout.readline()
                 if not reply:
                     break
+                answer = json.loads(reply)
+                result = answer.get("result", {})
                 if story and request.get("method") == "tools/list":
-                    tools = json.loads(reply).get("result", {}).get("tools", [])
+                    tools = result.get("tools", [])
                     calls.write(json.dumps(dict(session=session, available={
                         t["name"]: t["description"] for t in tools})) + "\n")
                 if request.get("method") == "tools/call":
-                    result = json.loads(reply).get("result", {})
                     content = result.get("content", [])
                     size = sum(len(block.get("text", "").encode()) for block in content)
                     params = request["params"]
@@ -47,9 +48,9 @@ def measure(binary, log, *args, passages=False, hold_hand=None, story=False):
                     row = dict(session=session, tool=params["name"], bytes=size, full=fields.get("full", False))
                     if story:
                         row.update(key=fields.get("key"), note=fields.get("note"),
-                                   error=bool(result.get("isError") or "error" in json.loads(reply)))
+                                   error=bool(result.get("isError") or "error" in answer))
                         if row["error"]:
-                            row["failure"] = content or json.loads(reply).get("error")
+                            row["failure"] = content or answer.get("error")
                     if passages:
                         row.update(with_rev=fields.get("with_rev") is True, error=result.get("isError"),
                                    stale=any("changed since it was read" in b.get("text", "") for b in content),

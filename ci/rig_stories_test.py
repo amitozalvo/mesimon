@@ -176,3 +176,7 @@ class DecisionTests(unittest.TestCase):
             scores[key] = True
         scores.pop(("codex", "B", "story-request", 2))
         self.assertEqual(select(scores), "incomplete")
+
+
+if __name__ == "__main__":
+    unittest.main()

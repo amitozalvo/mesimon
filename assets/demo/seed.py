@@ -31,39 +31,53 @@ import time
 # title, and it is created first so the board's cursor starts on it.
 DEMO = "Stats as JSON"
 BUSY = "Rate limiting"
+# The needs-you take's ticket (NEEDS_BOARD below).
+NEEDS = "Export as CSV"
+
+# The cards several takes' boards share, as (title, tag, description): a
+# board's row is the column, then the card.
+LIMIT = (BUSY, "FEATURE",
+         "At most 20 new links a minute per client IP; answer 429 past that.")
+STATS = (DEMO, "FEATURE",
+         "Scripts scrape the stats table. Print the same numbers as JSON when "
+         "--json is passed, one object per link.")
+EXPIRE = ("Expire old links", "FEATURE",
+          "A link nobody clicked for 30 days should 404 and free its slug.")
+CONFIG = ("Document config", None,
+          "Every key in shortlink.toml, its default, and an example.")
+SLASH = ("Fix slash 404", "BUG",
+         "GET /abc/ should redirect like GET /abc.")
+SLUGS = ("Custom slugs", "FEATURE",
+         "Let a user pick the slug instead of getting a random one.")
+WEBHOOK = ("Webhook on click", "FEATURE", "POST to a URL on every click.")
+PER_DAY = ("Clicks per day", "FEATURE", "A per-day breakdown in stats.")
+ADMIN = ("Admin login", "FEATURE", "Protect /admin with a password.")
+BULK = ("Bulk import", "FEATURE", "Shorten every URL in a text file.")
+QR = ("QR code per link", "FEATURE", "An SVG QR code at /<slug>.svg.")
+CSV = (NEEDS, "FEATURE",
+       "Every link with its clicks, as CSV, for the spreadsheet people.")
+CI = ("Set up CI", None, "Run the tests on every push.")
 
 TICKETS = [
     # (column, title, tag, description)
-    ("TODO", DEMO, "FEATURE",
-     "Scripts scrape the stats table. Print the same numbers as JSON when "
-     "--json is passed, one object per link."),
-    ("TODO", "Expire old links", "FEATURE",
-     "A link nobody clicked for 30 days should 404 and free its slug."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
-    ("IN PROGRESS", BUSY, "FEATURE",
-     "At most 20 new links a minute per client IP; answer 429 past that."),
-    ("REVIEW", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
-    ("DONE", "Set up CI", None, "Run the tests on every push."),
+    ("TODO", *STATS),
+    ("TODO", *EXPIRE),
+    ("TODO", *CONFIG),
+    ("IN PROGRESS", *LIMIT),
+    ("REVIEW", *SLASH),
+    ("DONE", *CI),
 ]
 
 # needs-you.tape: one ordinary ticket whose agent is at work when the take
 # opens, beside the busy one. It raises two hands for the person, a
 # decision and a question, and its card lights (stub-claude.py, `needs`).
-NEEDS = "Export as CSV"
 NEEDS_BOARD = [
-    ("TODO", "Expire old links", "FEATURE",
-     "A link nobody clicked for 30 days should 404 and free its slug."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
-    ("IN PROGRESS", NEEDS, "FEATURE",
-     "Every link with its clicks, as CSV, for the spreadsheet people."),
-    ("IN PROGRESS", BUSY, "FEATURE",
-     "At most 20 new links a minute per client IP; answer 429 past that."),
-    ("REVIEW", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
-    ("DONE", "Set up CI", None, "Run the tests on every push."),
+    ("TODO", *EXPIRE),
+    ("TODO", *CONFIG),
+    ("IN PROGRESS", *CSV),
+    ("IN PROGRESS", *LIMIT),
+    ("REVIEW", *SLASH),
+    ("DONE", *CI),
 ]
 
 # search.tape: a TODO column longer than the screen, so the ticket the tape
@@ -71,26 +85,21 @@ NEEDS_BOARD = [
 # 15, 9, 4, 1 as it is typed; a new title must keep that true.
 SEARCH = [
     ("TODO", "Custom slugs", "FEATURE", "Let a link ask for its own slug."),
-    ("TODO", "Expire old links", "FEATURE",
-     "A link nobody clicked for 30 days should 404 and free its slug."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
-    ("TODO", "QR code per link", "FEATURE", "An SVG QR code at /<slug>.svg."),
-    ("TODO", "Admin login", "FEATURE", "Protect /admin with a password."),
+    ("TODO", *EXPIRE),
+    ("TODO", *CONFIG),
+    ("TODO", *QR),
+    ("TODO", *ADMIN),
     ("TODO", "Double redirect", "BUG",
      "A slug that points at another slug redirects twice."),
-    ("TODO", "Clicks per day", "FEATURE", "A per-day breakdown in stats."),
+    ("TODO", *PER_DAY),
     ("TODO", "Trim slug spaces", "BUG", "' abc' and 'abc' are two slugs."),
-    ("TODO", "Bulk import", "FEATURE", "Shorten every URL in a text file."),
+    ("TODO", *BULK),
     ("TODO", "API keys", "FEATURE", "One key per script, revocable."),
-    ("TODO", "Webhook on click", "FEATURE", "POST to a URL on every click."),
-    ("TODO", "Export as CSV", "FEATURE",
-     "Every link with its clicks, as CSV, for the spreadsheet people."),
-    ("IN PROGRESS", BUSY, "FEATURE",
-     "At most 20 new links a minute per client IP; answer 429 past that."),
-    ("REVIEW", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
-    ("DONE", "Set up CI", None, "Run the tests on every push."),
+    ("TODO", *WEBHOOK),
+    ("TODO", *CSV),
+    ("IN PROGRESS", *LIMIT),
+    ("REVIEW", *SLASH),
+    ("DONE", *CI),
 ]
 
 # The reddit take's crown ("Plan 1.0", REDDIT_BOARD below).
@@ -106,17 +115,12 @@ CROWN = "Plan 1.0"
 # thing (the author, T-1125). The crown's agent has read the board and
 # ended its turn before the take opens (`settled`).
 REDDIT_BOARD = [
-    ("TODO", DEMO, "FEATURE",
-     "Scripts scrape the stats table. Print the same numbers as JSON when "
-     "--json is passed, one object per link."),
-    ("TODO", "Custom slugs", "FEATURE",
-     "Let a user pick the slug instead of getting a random one."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
+    ("TODO", *STATS),
+    ("TODO", *SLUGS),
+    ("TODO", *CONFIG),
     ("IN PROGRESS", CROWN, "MILESTONE", "Decide what 1.0 needs, and file it."),
-    ("REVIEW", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
-    ("DONE", "Set up CI", None, "Run the tests on every push."),
+    ("REVIEW", *SLASH),
+    ("DONE", *CI),
 ]
 
 # ticket-page.tape: the demo's board, with one card whose agent has already
@@ -147,22 +151,18 @@ PRS_CROWN = "Ship 1.1"
 # moves nothing when its agent starts or ends a turn.
 CROWNS = "CROWN"
 PRS_BOARD = [
-    ("TODO", "Rate limiting", "FEATURE",
-     "At most 20 new links a minute per client IP; answer 429 past that."),
-    ("TODO", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
-    ("TODO", "Webhook on click", "FEATURE", "POST to a URL on every click."),
-    ("TODO", "Clicks per day", "FEATURE", "A per-day breakdown in stats."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
+    ("TODO", *LIMIT),
+    ("TODO", *SLASH),
+    ("TODO", *WEBHOOK),
+    ("TODO", *PER_DAY),
+    ("TODO", *CONFIG),
     ("IN PROGRESS", PRS_CROWN, "MILESTONE",
      "Run the 1.1 sprint: start what is open, hear the forge, keep it moving."),
-    ("IN PROGRESS", "Admin login", "FEATURE", "Protect /admin with a password."),
-    ("REVIEW", "Bulk import", "FEATURE", "Shorten every URL in a text file."),
-    ("STAGING", "Export as CSV", "FEATURE",
-     "Every link with its clicks, as CSV, for the spreadsheet people."),
-    ("PRODUCTION", "QR code per link", "FEATURE", "An SVG QR code at /<slug>.svg."),
-    ("PRODUCTION", "Set up CI", None, "Run the tests on every push."),
+    ("IN PROGRESS", *ADMIN),
+    ("REVIEW", *BULK),
+    ("STAGING", *CSV),
+    ("PRODUCTION", *QR),
+    ("PRODUCTION", *CI),
 ]
 # pull-requests.tape: the same board with the crown in its own column, and
 # "Export as CSV" already in PRODUCTION. The long take keeps its crown in
@@ -214,14 +214,12 @@ PRS_SHORT = {"Admin login": dict(run_s=5, merge_after=3,
 # Admin login's merge: `deploy_ruled` is the seconds after the board's
 # column file first names the environment.
 MR_BOARD = [
-    ("TODO", "Webhook on click", "FEATURE", "POST to a URL on every click."),
-    ("TODO", "Clicks per day", "FEATURE", "A per-day breakdown in stats."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
-    ("IN PROGRESS", BUSY, "FEATURE",
-     "At most 20 new links a minute per client IP; answer 429 past that."),
-    ("REVIEW", "Bulk import", "FEATURE", "Shorten every URL in a text file."),
-    ("REVIEW", "Admin login", "FEATURE", "Protect /admin with a password."),
+    ("TODO", *WEBHOOK),
+    ("TODO", *PER_DAY),
+    ("TODO", *CONFIG),
+    ("IN PROGRESS", *LIMIT),
+    ("REVIEW", *BULK),
+    ("REVIEW", *ADMIN),
 ]
 MRS = {
     "Admin login": dict(number=40, ago=600, run_s=5, review="APPROVED", merge_after=1,
@@ -246,15 +244,12 @@ CROWN_PAGE_BOARD = [
      "GET /healthz answers 200 while the store is reachable."),
     ("TODO", "Release notes", None,
      "What changed since 0.9, for the release page."),
-    ("TODO", "Custom slugs", "FEATURE",
-     "Let a user pick the slug instead of getting a random one."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
+    ("TODO", *SLUGS),
+    ("TODO", *CONFIG),
     (CROWNS, PAGE_CROWN, "MILESTONE",
      "Ship 1.0: start what is left, and ask me before anything is tagged."),
-    ("DONE", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
-    ("DONE", "Set up CI", None, "Run the tests on every push."),
+    ("DONE", *SLASH),
+    ("DONE", *CI),
 ]
 
 # crown.tape: the crown-page board a moment earlier. "Release 1.0" waits in
@@ -273,19 +268,14 @@ HANDS_BOARD = [row for row in CROWN_PAGE_BOARD if row[1] != PAGE_CROWN]
 # model, input, cache read, output) rows; `costs` writes them into the
 # daemon's ledger. "Rate limiting" is the large one, and the one at work.
 COST_BOARD = [
-    ("TODO", "Custom slugs", "FEATURE",
-     "Let a user pick the slug instead of getting a random one."),
-    ("TODO", "Document config", None,
-     "Every key in shortlink.toml, its default, and an example."),
-    ("IN PROGRESS", BUSY, "FEATURE",
-     "At most 20 new links a minute per client IP; answer 429 past that."),
-    ("REVIEW", "Expire old links", "FEATURE",
-     "A link nobody clicked for 30 days should 404 and free its slug."),
-    ("REVIEW", "Fix slash 404", "BUG",
-     "GET /abc/ should redirect like GET /abc."),
+    ("TODO", *SLUGS),
+    ("TODO", *CONFIG),
+    ("IN PROGRESS", *LIMIT),
+    ("REVIEW", *EXPIRE),
+    ("REVIEW", *SLASH),
     ("DONE", DEMO, "FEATURE",
      "Print the stats table as JSON when --json is passed, one object per link."),
-    ("DONE", "Set up CI", None, "Run the tests on every push."),
+    ("DONE", *CI),
 ]
 
 
@@ -358,6 +348,10 @@ REAL_BUSY = (
 
 def proj16(repo):
     return hashlib.sha256(os.path.realpath(repo).encode()).hexdigest()[:16]
+
+
+def state_dir(repo):
+    return os.path.join(os.environ["HOME"], ".local/state/mesimon", proj16(repo))
 
 
 def rt_dir(repo):
@@ -555,36 +549,42 @@ def forge(repo, tickets, carried, clocks, cli):
     subprocess.run([cli, "__seed"], input=json.dumps(spec), text=True, check=True)
 
 
+def until(seconds, ready, refusal):
+    """Wait for `ready()`, or end the seed with `refusal()`'s words."""
+    deadline = time.time() + seconds
+    while not ready():
+        if time.time() > deadline:
+            sys.exit(f"seed: {refusal()}")
+        time.sleep(0.2)
+
+
+def ticket_in(w, ident):
+    return next(t for t in w.ask({"cmd": "snapshot"})["board"]["tickets"] if t["id"] == ident)
+
+
 def sprinting(w, repo, ids, crowned, started):
     """Wait for a take's crown to end its first turn, with a worker at work
     on each of the two tickets it starts."""
     workers = {ids[title] for title in started}
-    deadline = time.time() + 40
-    while True:
-        snap = w.ask({"cmd": "snapshot"})["board"]
-        running = {s["ticket"] for s in snap["sessions"] if s["state"]["state"] == "running"}
-        crown = next((s for s in snap["sessions"] if s["ticket"] == crowned), None)
-        if workers <= running and crown and crown["state"]["state"] == "idle":
-            return
-        if time.time() > deadline:
-            sys.exit("seed: the crown did not start both workers:\n"
-                     + (pane(repo, crown) if crown else "(no crown session)"))
-        time.sleep(0.2)
+    crown = None
+
+    def ready():
+        nonlocal crown
+        sessions = w.ask({"cmd": "snapshot"})["board"]["sessions"]
+        running = {s["ticket"] for s in sessions if s["state"]["state"] == "running"}
+        crown = next((s for s in sessions if s["ticket"] == crowned), None)
+        return workers <= running and crown and crown["state"]["state"] == "idle"
+
+    until(40, ready, lambda: "the crown did not start both workers:\n"
+          + (pane(repo, crown) if crown else "(no crown session)"))
 
 
 def settled(w, ticket):
     """Wait for the reddit take's crown agent to end its first turn: it
     read the board and said what 1.0 is missing, and the column's rule
     carried its card to REVIEW, where the take crowns it and asks."""
-    deadline = time.time() + 30
-    while True:
-        snap = w.ask({"cmd": "snapshot"})
-        t = next(t for t in snap["board"]["tickets"] if t["id"] == ticket)
-        if t["column"] == "REVIEW":
-            return
-        if time.time() > deadline:
-            sys.exit("seed: the crown's agent did not end its first turn")
-        time.sleep(0.2)
+    until(30, lambda: ticket_in(w, ticket)["column"] == "REVIEW",
+          lambda: "the crown's agent did not end its first turn")
 
 
 def worktree(repo, ticket):
@@ -592,8 +592,7 @@ def worktree(repo, ticket):
     <KEY>-<slug>`, the slug as core/src/workspace.rs::slug makes it from a
     short ASCII title. `at_work_started` checks the agent runs there."""
     slug = re.sub(r"[^a-z0-9._]+", "-", ticket["title"].lower()).strip("-.")
-    state = os.path.join(os.environ["HOME"], ".local/state/mesimon", proj16(repo))
-    return os.path.join(state, "worktrees", f"{ticket['short_key']}-{slug}")
+    return os.path.join(state_dir(repo), "worktrees", f"{ticket['short_key']}-{slug}")
 
 
 def sign_in(w, repo, key_file, ticket):
@@ -602,8 +601,7 @@ def sign_in(w, repo, key_file, ticket):
     (claude keeps its last 20 characters), the auto-mode and fast-mode
     notices seen, and the agent's worktree trusted. A screen left on is a
     SETUP card on the board and a take that stalls. Returns the worktree."""
-    snap = w.ask({"cmd": "snapshot"})
-    tree = worktree(repo, next(t for t in snap["board"]["tickets"] if t["id"] == ticket))
+    tree = worktree(repo, ticket_in(w, ticket))
     with open(key_file) as f:
         tail = f.read().strip()[-20:]
     config = {
@@ -623,13 +621,9 @@ def sign_in(w, repo, key_file, ticket):
     # (daemon/src/modroad.rs), and each run of claude there writes this same
     # file: wait for the probe's verdict, then put the answers on top of
     # what the file holds.
-    verdict = os.path.join(os.environ["HOME"], ".local/state/mesimon", proj16(repo),
-                           "mod", "probe.json")
-    deadline = time.time() + 60
-    while not os.path.exists(verdict):
-        if time.time() > deadline:
-            sys.exit("seed: the daemon never finished probing claude's road")
-        time.sleep(0.2)
+    verdict = os.path.join(state_dir(repo), "mod", "probe.json")
+    until(60, lambda: os.path.exists(verdict),
+          lambda: "the daemon never finished probing claude's road")
     path = os.path.join(home, ".claude.json")
     try:
         with open(path) as f:
@@ -643,11 +637,8 @@ def sign_in(w, repo, key_file, ticket):
     # asks for as it starts; a claude spawned before that lands would start
     # signed out.
     env_file = os.path.join(rt_dir(repo), "shellenv.env")
-    deadline = time.time() + 20
-    while not os.path.exists(env_file):
-        if time.time() > deadline:
-            sys.exit("seed: the daemon never read the sandbox's shell environment")
-        time.sleep(0.1)
+    until(20, lambda: os.path.exists(env_file),
+          lambda: "the daemon never read the sandbox's shell environment")
     return tree
 
 
@@ -690,15 +681,12 @@ def noted(w, ids):
     ticket = ids[NOTED]
     w.ask({"cmd": "spawn_session", "ticket": ticket, "kind": "claude",
            "submit_prompt": True, "plan": False})
-    deadline = time.time() + 30
-    while True:
-        snap = w.ask({"cmd": "snapshot"})
-        t = next(t for t in snap["board"]["tickets"] if t["id"] == ticket)
-        if len(t["notes"]) == 2 and t["column"] == "REVIEW":
-            break
-        if time.time() > deadline:
-            sys.exit(f"seed: {NOTED}'s agent did not leave its note")
-        time.sleep(0.2)
+
+    def left():
+        t = ticket_in(w, ticket)
+        return len(t["notes"]) == 2 and t["column"] == "REVIEW"
+
+    until(30, left, lambda: f"{NOTED}'s agent did not leave its note")
     w.ask({"cmd": "move_ticket", "id": ticket, "column": "TODO", "before": ids[DEMO]})
 
 
@@ -735,7 +723,6 @@ def costs(repo):
     dir), keyed by the ids the board gave its tickets. The daemon is down:
     it holds the ledger in memory while it runs. Hours count back from now,
     so the chart's today is the day of the take."""
-    state = os.path.join(os.environ["HOME"], ".local/state/mesimon", proj16(repo))
     with open(ledger_ids()) as f:
         ids = json.load(f)
     tickets = os.path.join(repo, ".mesimon", "board", "tickets")
@@ -762,7 +749,7 @@ def costs(repo):
                 ticket = re.sub(r'(?m)^entered_at = .*$', f'entered_at = "@{came}"', ticket)
                 with open(path, "w") as f:
                     f.write(ticket)
-    with open(os.path.join(state, "costs.json"), "w") as f:
+    with open(os.path.join(state_dir(repo), "costs.json"), "w") as f:
         json.dump(ledger, f)
 
 

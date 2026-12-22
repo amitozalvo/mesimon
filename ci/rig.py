@@ -80,7 +80,8 @@ sys.path.insert(0, os.path.join(HERE, "rig"))
 import person_hands
 from test_guard import process_table, same_process
 from topology import AGENTLESS_CHECKS, summary_rows, validate_case  # noqa: E402
-from wire import Subscription, Wire, WireError, board_paths, feed_all, file_prompt, read_feed, ulid  # noqa: E402
+from wire import (Subscription, Wire, WireError, board_paths, feed_all, file_prompt, helper_wakes,  # noqa: E402
+                  read_feed, ulid, with_helpers)
 
 TIER_NAME = "rig"
 # The workers' model, by its full id: the `sonnet` alias resolved to another
@@ -979,10 +980,7 @@ def crown_helper_evidence(name, key, prompts, rows, sessions, crown, notes):
     begun = next((i for i, c in enumerate(went) if c.tool == "start_agent" and c.input.get("helper")), len(went))
     read = any(c.tool == "read_note" and c.input.get("note") in notes for c in went[begun:])
     bare = [c.tool for c in went if c.tool in ("start_agent", "ask_agent", "sleep_agent") and not c.input.get("helper")]
-    told = [p for p in prompts if f" {name} ∙ " in p]
-    hand = any("raised its hand" in p for p in told)
-    # In one bracket with the ask it answers, where there is one.
-    note = any(re.search(r'\([^()]*\bnotes? "', p.split(f" {name} ∙ ", 1)[1]) for p in told)
+    _, hand, note = helper_wakes(prompts, name)
     own = [s for s in sessions if s.get("role") == name and s.get("started_by") == crown]
     problems = ([f"no {t} for it" for t in ("start_agent", "ask_agent", "sleep_agent") if t not in to_helper]
                 + [f"{t} with no helper" for t in bare]
@@ -1580,6 +1578,12 @@ def gitdir_of(worktree):
     return line[len("gitdir: "):] if line.startswith("gitdir: ") else None
 
 
+def tmux_bin(repo):
+    """The tmux the rig's daemon runs: the seam, the build's own, else PATH's."""
+    sibling = os.path.join(repo, "target/debug/mesimon-tmux")
+    return os.environ.get("MESIMON_TMUX_BIN") or (sibling if os.path.exists(sibling) else "tmux")
+
+
 def stop_pids(owned, what):
     if not owned:
         return True
@@ -1612,10 +1616,8 @@ def stop_dead_board(repo, parent, paths):
         return False
     if not os.path.exists(paths.tmux_sock):
         return True
-    sibling = os.path.join(repo, "target/debug/mesimon-tmux")
-    tmux = os.environ.get("MESIMON_TMUX_BIN") or (sibling if os.path.exists(sibling) else "tmux")
     try:
-        out = subprocess.run([tmux, "-S", paths.tmux_sock, "display-message", "-p", "#{pid}"],
+        out = subprocess.run([tmux_bin(repo), "-S", paths.tmux_sock, "display-message", "-p", "#{pid}"],
                              capture_output=True, text=True, timeout=5)
     except subprocess.TimeoutExpired:
         say(f"    timed out querying the server at {paths.tmux_sock}")
@@ -2001,9 +2003,7 @@ class Peer:
         except subprocess.TimeoutExpired:
             self.process.terminate()
             self.process.wait(timeout=5)
-        tmux = os.environ.get("MESIMON_TMUX_BIN") or (
-            os.path.join(self.rig.repo, "target/debug/mesimon-tmux")
-            if os.path.exists(os.path.join(self.rig.repo, "target/debug/mesimon-tmux")) else "tmux")
+        tmux = tmux_bin(self.rig.repo)
         if os.path.exists(self.paths.tmux_sock):
             subprocess.run([tmux, "-S", self.paths.tmux_sock, "kill-server"],
                            capture_output=True, text=True)
@@ -2174,9 +2174,7 @@ class Rig:
 
     def tmux(self, *args):
         """The rig's private tmux server, by the build its daemon runs."""
-        tmux = os.environ.get("MESIMON_TMUX_BIN") or (
-            os.path.join(self.repo, "target/debug/mesimon-tmux")
-            if os.path.exists(os.path.join(self.repo, "target/debug/mesimon-tmux")) else "tmux")
+        tmux = tmux_bin(self.repo)
         return subprocess.run([tmux, "-S", self.paths.tmux_sock, *args],
                               capture_output=True, text=True)
 
@@ -2562,21 +2560,15 @@ class Rig:
 
     def define_helpers(self, tests):
         """Each case's helper, named by its id, in the board's columns file
-        (T-2033): a person defines one in the terminal, and no wire command
-        does. The daemon is down."""
+        (T-2033). The daemon is down."""
         path = os.path.join(self.paths.board_dir, "board", "columns.toml")
         with open(path) as f:
-            columns = re.sub(r"(?m)^\[\[helpers\]\]\n(?:[^\[\n].*\n|\n)*", "", f.read())
-        columns = re.sub(r"(?m)^schema_version = \d+$", "schema_version = 13", columns, count=1)
-        for t in tests:
-            columns += (f"\n[[helpers]]\nid = {json.dumps(ulid())}\nname = {json.dumps(t['id'])}\n"
-                        f"text = {json.dumps(t['helper'])}\n")
+            columns = with_helpers(f.read(), {t["id"]: t["helper"] for t in tests})
         with open(path, "w") as f:
             f.write(columns)
 
     def helper_of(self, test):
-        return next((s for s in self.board()["sessions"]
-                     if s["ticket"] == test["ticket"] and s.get("role") == test["id"]), None)
+        return next((s for s in self.seats_of(test) if s.get("role") == test["id"]), None)
 
     def seats_of(self, test):
         return [s for s in self.board()["sessions"] if s["ticket"] == test["ticket"]]
@@ -3784,9 +3776,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             # on its session as the board's focus would attach, and stays
             # until `person_leaves`.
             crown = self.agent_of(self.board(), self.crown)
-            tmux = os.environ.get("MESIMON_TMUX_BIN") or (
-                os.path.join(self.repo, "target/debug/mesimon-tmux")
-                if os.path.exists(os.path.join(self.repo, "target/debug/mesimon-tmux")) else "tmux")
+            tmux = tmux_bin(self.repo)
             self.person = subprocess.Popen(
                 [tmux, "-S", self.paths.tmux_sock, "-C", "attach", "-t", sid16(crown["id"])],
                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -6661,9 +6651,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                         say(f"  could not archive {t['short_key']}: {e}")
             say(f"  archived {n} tickets")
             self.stop_daemon()
-        tmux = os.environ.get("MESIMON_TMUX_BIN") or (
-            os.path.join(self.repo, "target/debug/mesimon-tmux")
-            if os.path.exists(os.path.join(self.repo, "target/debug/mesimon-tmux")) else "tmux")
+        tmux = tmux_bin(self.repo)
         if os.path.exists(self.paths.tmux_sock):
             out = subprocess.run([tmux, "-S", self.paths.tmux_sock, "kill-server"],
                                  capture_output=True, text=True)

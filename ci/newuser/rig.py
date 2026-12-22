@@ -41,16 +41,19 @@ their descendants, and kills nothing else. linux runs in a container of
 the sandbox's host image (ci/sandbox.sh builds it) as a user `stranger`.
 """
 import argparse
+import base64
 import datetime as dt
 import html
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -185,9 +188,9 @@ def alive(pid):
     except PermissionError:
         return True
     # A zombie answers kill(0); it is gone for our purposes.
-    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
-                          text=True, check=False).stdout.strip()
-    return bool(stat) and not stat.startswith("Z")
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                           text=True, check=False).stdout.strip()
+    return bool(state) and not state.startswith("Z")
 
 
 def terminate(pids, grace, clock=time.monotonic):
@@ -251,7 +254,7 @@ FG, BG = "#d4d4d4", "#1b1d21"
 
 
 def sgr(state, params):
-    codes = [p for p in re.split("[;:]", params)] if params else ["0"]
+    codes = re.split("[;:]", params) if params else ["0"]
     i = 0
     while i < len(codes):
         c = int(codes[i] or 0)
@@ -510,13 +513,12 @@ class Run:
 
     def shell(self, command, timeout):
         cwd = self.state.get("cwd") or self.home
+        script = f"cd {shlex.quote(cwd)} 2>/dev/null; {command}\n__rc=$?; echo \"__RIG_CWD=$PWD\"; exit $__rc"
         if self.linux:
-            script = f"cd {shlex.quote(cwd)} 2>/dev/null; {command}\n__rc=$?; echo \"__RIG_CWD=$PWD\"; exit $__rc"
             cmd = ["docker", "exec", "-u", "stranger", "-e", "LANG=C.UTF-8", "-e", "TERM=xterm-256color", self.state["container"],
                    "bash", "-lc", script]
             env = None
         else:
-            script = f"cd {shlex.quote(cwd)} 2>/dev/null; {command}\n__rc=$?; echo \"__RIG_CWD=$PWD\"; exit $__rc"
             cmd = ["/bin/zsh", "-l", "-i", "-c", script]  # what a terminal tab runs
             env = self.env()
         try:
@@ -757,7 +759,6 @@ class Refused(Exception):
 
 
 def person_home():
-    import pwd
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
 
 
@@ -837,7 +838,6 @@ def account_emails(files):
 
 def codex_emails(signins):
     """The email inside Codex's id token (a JWT), read in memory."""
-    import base64
     token = signins.get("codex", {}).get("tokens", {}).get("id_token") or ""
     try:
         part = token.split(".")[1]
@@ -1178,14 +1178,9 @@ def redact_file(run, f, emails):
         new = new.replace(e, MARKS["email"].encode())
     if new != data:
         check_write(run, f)
-        atomic_write(f, new, stat_mode(f))
+        atomic_write(f, new, stat.S_IMODE(f.stat().st_mode))
         return True
     return False
-
-
-def stat_mode(f):
-    import stat as st
-    return st.S_IMODE(f.stat().st_mode)
 
 
 def scrub(run, signins=None, keep_inventory=False):

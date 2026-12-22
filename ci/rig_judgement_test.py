@@ -1,5 +1,4 @@
 """Offline acceptance for the shared blind crown case oracles and metrics."""
-import json
 from pathlib import Path
 import sys
 import unittest
