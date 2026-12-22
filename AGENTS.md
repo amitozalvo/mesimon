@@ -148,7 +148,7 @@ and disk checks. Checks run once by default; `--both-roads` adds the mod pass to
 workspace suite and is required for a release stamp. `MESIMON_TEST_ROAD=mod` targets one road.
 
 ```sh
-cargo ut                                              # every unit test: ~20 s to run, after the build
+cargo ut                                              # every unit test: ~95 s to run, after the build
 cargo test -p mesimon-core --lib attention            # the inner loop: one crate, one filter
 python3 -B ci/test-run.py -- cargo test -p mesimon --test agents hook_e2e:: # one e2e file; skips without tmux
 python3 -B ci/test-run.py -- cargo nextest run --workspace --no-fail-fast # everything, e2es in parallel

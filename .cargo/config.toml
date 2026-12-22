@@ -1,6 +1,6 @@
 [alias]
-# Unit tests only (core, daemon, tui goldens, the binary's own). About 20 s to
-# run after the build (daemon 13 s, tui 5 s); the inner loop is
+# Unit tests only (core, daemon, tui goldens, the binary's own). About 95 s to
+# run after the build (daemon 75 s, tui 13 s; T-2044); the inner loop is
 # `cargo test -p <crate> --lib <filter>`. AGENTS.md says when the full suite is owed (T-661).
 ut = "test --workspace --lib --bins"
 

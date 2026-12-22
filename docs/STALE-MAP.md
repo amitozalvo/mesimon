@@ -69430,3 +69430,92 @@ describe duplication as the way to start fresh.
   `run-vYSgQW` and `run-1iq0au`, walk frames in `walk-frames/T-2042/`); full `node ux.test.js`
   matrix (`220/222` in `run-KwUR6k`, with `chromium/webkit phone navigation` failing only on
   pre-existing `openPair` `Answer` vs `6aea19f5` Slice 5 inline phone hands).
+
+## The fifteenth simplify pass, with a performance and a debt hunt (T-2044, 2026-12-23, "simplify" + "also hunt for performance issues and technical debts that can hurt delivery time and cause regressions")
+
+The 210 commits since the fourteenth pass (`5f5ead16..3473ffdb`), in nine areas. Each area's
+agent reviewed, applied and committed in the files it owned; two readers changed nothing: one
+followed the hot paths across areas, one mined this file for what cost review rounds. Wire
+shapes, persisted schemas, words and goldens are unchanged.
+
+**Regressions fixed, each with a test that fails without it.**
+- **A Codex helper's resent words were owed on the ticket's own agent** (`0add72bc`):
+  `Owed::pasted` took the ticket, and `From<Ulid> for SeatKey` silently made that the primary.
+- **A returned helper wake lost the notes of a later turn** (`fe7df2cc`): `restore_wakes` folds
+  `CrownWake` field by field and `notes` was not on the list.
+- **A long rail did not scroll to the terminal's row or the agent's offer** (`fa859158`): each
+  row kind set the cursor's line by hand. It comes from `owners`, the mouse's list, now.
+- **The phone `navigation` flow pressed the `Answer` button T-1930 removed** (`58a61745`; tests
+  only). With the tap guard at 0 ms all eight Chromium walks still fail, so they test it.
+- `an_agy_crown_s_artifact_that_asks_nothing_never_holds_its_wakes` committed about 100 ms after
+  the worker's prompt, before the thread that reads the start's HEAD: the wake then said
+  `nothing new to merge`. It waits for that HEAD in `crown.json` (`03ca7b07`).
+
+**Performance fixed** (debug builds, by the owning agent; none measured on a live daemon).
+- A phone's Chat read parsed the crown's acts each time: 11–18 ms, now 0.4 ms (`a002d714`).
+- `left_right` counts are kept per pair of tips (`187da0bc`). On a 13-repository board the flags
+  worker was 74% busy, about two thirds of it there.
+- An idle tick no longer marks the crown's ledger dirty (`a11e9c0c`).
+- `column_plan_able`: 0.78 ms to 0.006 ms at 300 tickets and 600 sessions (`555b0a12`).
+- `scrub_lines` has an ASCII road and `wrap` is linear (`34a68b98`).
+- Unit tests: the duplicate tests skip the disk barrier (30 s to 9 s), the crown rule's pair
+  tables are split (82 s in one test before), and `tmutil` is not run. The daemon's unit tests
+  take 75 s, about 100 s before. `AGENTS.md` said `cargo ut` ran in 20 s; it is about 95 s.
+- The tick's and the merge's unnamed stages have names in the slow-turn line (`47954255`).
+
+**Cleanups**: one commit an area, `Simplify <area>`, plus `664ccebe` across owners. Largest:
+shared e2e stand-ins in `tests/common/mod.rs`; one reader for `columns.toml`; one rule read a
+hand; `Told::merged`; one after-write road for a phone proposal's answers; four page helpers for
+96 copies in `ux.test.js`. `rig_stories_test.py` and `release_prepare_test.py` ran no test when
+run directly and now run 11 and 3.
+
+**Correction to T-2042's matrix.** Its `220/222` hid more: a cell stops at its first red, so
+flows after `navigation` did not run in the two red cells. Two are red on clean `3473ffdb` too:
+- `arrive`, phone, both engines: it presses the removed `Answer`. With that repaired it fails
+  `ux.test.js:6088`: with a hand open and no option picked, arriving words scroll the choices
+  away (616 px measured). Holding the chat there, or changing the assertion, is the person's.
+- `decision`, phone, case B8: intermittent. A hand's reveal can move the chat about 500 ms after
+  an option is picked; likely, not caught at the failing size. Green on both engines only in a
+  scratch copy with 1 s more before the press.
+
+**Open, performance.**
+- `merge_ticket` holds the writer: median 2.4 s, worst 4.9 s. Moving it is a decision.
+- The writer stalls 1–3 s after a start. `shelf_tick` sealing notes is inferred; the new stage
+  names will say, after one restart on this build.
+- The phone asks for the whole snapshot every 2 s (about 1.4 MB a minute), and each push carries
+  every helper's prompt. Both are wire changes.
+- `crown_heard` never shrinks (115 of 209 KB); `sessions.json` (1.2 MB, 451 of 454 asleep) is
+  cloned each save; `ticket_on_disk` parses every ticket on the writer (160–505 ms); two tmux
+  captures still run on the writer (`mesophon.rs`, against T-857); a grant's kept reads reach 6 MB.
+- E2e: about 570–635 s of fixed sleeps (`plan_accept` 153, `forge` 104). The testboard's
+  supervisor polls at 0.25 s, 15–18% of a core.
+- **Refuted: one shorter `TAP_WAIT_MS` for the phone suite.** 14 flows took 367.5 s at 500 ms;
+  at 60 ms `notes` (a double tap on Delete) and `details` fail. It has to be per flow.
+
+**Debt that costs rounds**, ranked from this range's blocks.
+1. A helper's raise lives in `ticket.toml`, `crown.json`, `team.json` and `sessions.json`, cleared
+   in five places (T-2032: 21 follow-up commits). First a seeded property test, then one record
+   (a schema, so a decision).
+2. `From<Ulid> for SeatKey` and `PartialEq<Ulid>` let a caller forget helpers and compile: five or
+   more T-2032 fixes and the Codex one above. Delete both. Mechanical and wide: land it alone.
+3. The phone suite: a cell hides every red after its first (small, first), two flows red, 18–20
+   minutes, no gate runs it.
+4. The TUI acts on the newest state, not on what was drawn: keep the `mouse::Target` of the press
+   and require it at the release (about 40 lines).
+5. The phone works out what a turn is on from transcript rows (T-1996, three HOLDs): a wire field.
+6. No single outbox a pane. First, a debug assertion that no tmux read runs on the writer.
+7. Schema ladders are written by hand per file: a table test, and a decision on how far back.
+8. `CrownWake`'s fields are listed by hand in five places (the lost notes above).
+9. T-1948's `columns.toml` conflict; the CX3 rig oracle, which fails on every arm.
+10. Text is scrubbed at each use (102 calls in 27 files), not at intake.
+11. `app.rs` 45K lines, `server.rs` 35K, `mesophon.rs` 28K; this file, 5.3 MB, was touched by 184
+    of the 210 commits: one file a ticket would end those conflicts.
+
+Of the fourteenth pass's eleven: 1 and 3 are fixed, 2 mostly, 4 partly; 5 to 11 are open.
+
+**Checks.** `cargo ut`: 5,987 passed, before the rail fix; `ui::` 1,229 after it. The e2e suite
+once, on hooks, over 740: 739 passed; the red is the agy test above, green alone before its repair
+and four times in a row after. `node --test state.test.js assets.test.js`: 510. Phone flows, both
+engines: green but for the two reds above; desktop: eight flows, 16/16; tablet: none.
+`rig_peer_test.py` has one error, an example not built here. Not run: Clippy, the mod road, live
+rigs. `server.rs` changed, so the suite after merge is owed.
