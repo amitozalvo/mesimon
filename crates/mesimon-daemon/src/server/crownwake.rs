@@ -4224,6 +4224,10 @@ impl Daemon {
                 continue;
             };
             let delivered = wake.hand_id;
+            if self.told_aside(worker, delivered, now) {
+                needs_clear = true;
+                continue;
+            }
             let mark = self.board.ticket(worker.ticket).and_then(|t| t.mark_of(worker));
             let Some(mark) = mark.filter(|r| r.for_crown) else { continue };
             let current =
@@ -4345,9 +4349,12 @@ impl Daemon {
         if self.owed.get(&id).is_some_and(|o| o.receipt_id == delivery) {
             self.drop_owed(id);
         }
+        // A mark off the board is compared as its ticket lands (`told_aside`).
         telling.raised.retain(|worker| {
-            let current = self.board.ticket(worker.ticket).and_then(|t| t.mark_of(*worker));
-            hands.iter().any(|(w, hand)| w == worker && current == Some(hand))
+            let ticket = self.board.ticket(worker.ticket);
+            hands.iter().any(|(w, hand)| {
+                w == worker && ticket.is_none_or(|t| t.mark_of(*worker) == Some(hand))
+            })
         });
         telling.columns.retain(|(worker, _)| wakes.iter().any(|w| w.worker == *worker));
         self.feed.board("automation", Ack::CROWN_WAKE.word, Some(crown));
@@ -4640,6 +4647,7 @@ impl Daemon {
     pub(super) fn owe_again(&mut self, mut wakes: Vec<CrownWake>) {
         self.stale_overruns_out(&mut wakes);
         self.drop_stale_overruns();
+        self.defer_returned(&mut wakes);
         restore_wakes(&mut self.crown_wakes, wakes);
     }
 

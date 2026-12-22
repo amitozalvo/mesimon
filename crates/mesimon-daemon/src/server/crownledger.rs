@@ -158,10 +158,10 @@ pub(super) struct Ledger {
 }
 
 impl Ledger {
-    /// Take out what it says of the seats `out` picks. A wake in delivery is
-    /// owed again there, as one whose seat is gone is. An `agy` wake stays
-    /// whole: its receipt matches one record of the words pasted. A prepared
-    /// raise joins the deferred ones, so the slot is the next raise's.
+    /// Take out what it says of the seats `out` picks. A wake in delivery
+    /// stays with its frame, box or paste: only what settles that says whether
+    /// it is owed again. A prepared raise joins the deferred ones, so the slot
+    /// is the next raise's.
     fn split_off(&mut self, out: impl Fn(&SeatKey) -> bool) -> Ledger {
         fn part<T>(map: &mut SeatMap<T>, out: impl Fn(&SeatKey) -> bool) -> SeatMap<T> {
             let (taken, left): (Vec<_>, Vec<_>) =
@@ -169,16 +169,9 @@ impl Ledger {
             *map = left.into_iter().collect();
             taken.into_iter().collect()
         }
-        fn owed(wakes: &mut Vec<CrownWake>, out: impl Fn(&SeatKey) -> bool) -> Vec<CrownWake> {
-            let (taken, left) = std::mem::take(wakes).into_iter().partition(|w| out(&w.worker));
-            *wakes = left;
-            taken
-        }
-        let mut wakes = owed(&mut self.wakes, &out);
-        for e in self.entering.iter_mut().chain(&mut self.taken) {
-            crownwake::restore_wakes(&mut wakes, owed(&mut e.wakes, &out));
-            e.telling.retain(|seat| !out(seat));
-        }
+        let (wakes, left) =
+            std::mem::take(&mut self.wakes).into_iter().partition(|w| out(&w.worker));
+        self.wakes = left;
         let turns_open = self.turns_open.iter().filter(|seat| out(seat)).copied().collect();
         self.turns_open.retain(|seat| !out(seat));
         let (mut deferred_preparing, left): (Vec<_>, Vec<_>) =
@@ -420,6 +413,42 @@ impl Daemon {
             && self.ticket_may_return(seat.ticket)
     }
 
+    /// Nothing to compare the helper's raises with yet: what the ledger says of
+    /// it is in `deferred_ledger`, and its wakes in delivery stay there.
+    fn set_aside(&self, seat: &SeatKey) -> bool {
+        self.helper_unread(seat) || self.helper_ticket_aside(seat)
+    }
+
+    /// Of wakes that came back undelivered, keep those of a helper set aside
+    /// with its raises; the rest are owed now.
+    pub(super) fn defer_returned(&mut self, wakes: &mut Vec<CrownWake>) {
+        let (aside, now): (Vec<_>, Vec<_>) =
+            std::mem::take(wakes).into_iter().partition(|w| self.set_aside(&w.worker));
+        *wakes = now;
+        if !aside.is_empty() {
+            let deferred = self.deferred_ledger.get_or_insert_default();
+            crownwake::restore_wakes(&mut deferred.wakes, aside);
+        }
+    }
+
+    /// The crown has the words of the raise `id` of a helper set aside. Its
+    /// mark cannot be compared yet, so the clear is kept for when it can be.
+    /// False for a helper that is not set aside.
+    pub(super) fn told_aside(&mut self, worker: SeatKey, id: Option<ulid::Ulid>, now: u64) -> bool {
+        if !self.set_aside(&worker) {
+            return false;
+        }
+        if let Some(deferred) = self.deferred_ledger.as_mut() {
+            let hand = deferred.open_hands.get_mut(worker);
+            if let Some(hand) = hand.filter(|h| Some(h.id) == id && !h.clearing) {
+                hand.clearing = true;
+                let told = ToldHand { id, reason: hand.reason.clone(), told_ms: now };
+                deferred.hands.insert(worker, told);
+            }
+        }
+        true
+    }
+
     /// A ticket not on the board: deleted and still to be undone, or on disk.
     fn ticket_may_return(&self, ticket: ulid::Ulid) -> bool {
         self.grace.contains_key(&ticket) || store::ticket_on_disk(&self.paths, ticket)
@@ -462,8 +491,7 @@ impl Daemon {
     /// down.
     pub(super) fn restore_landed_raises(&mut self) {
         if let Some(mut deferred) = self.deferred_ledger.take() {
-            let waits = |seat: &SeatKey| self.helper_unread(seat) || self.helper_ticket_aside(seat);
-            let mut landed = deferred.split_off(|seat| !waits(seat));
+            let mut landed = deferred.split_off(|seat| !self.set_aside(seat));
             *self.deferred_ledger = Some(deferred);
             self.drop_orphan_raises(&mut landed);
             self.restore_deliveries(landed.hands, landed.open_hands, landed.wakes);
@@ -567,23 +595,20 @@ impl Daemon {
             }
         };
         self.crown_expects = crownexpect::restore(ledger.expects, crown, on_board, found).into();
-        self.crown_wake_entering = ledger
-            .entering
-            .filter(|e| e.crown == crown)
-            .map(|mut e| {
-                e.wakes.retain(|w| on_board(&w.worker));
-                e.telling.retain(on_board);
+        // One set aside keeps its part of a wake in delivery: what settles the
+        // wake settles all of it.
+        let kept = |w: &SeatKey| on_board(w) || self.set_aside(w);
+        let entering: Option<Entering> =
+            ledger.entering.filter(|e| e.crown == crown).map(|mut e| {
+                e.wakes.retain(|w| kept(&w.worker));
+                e.telling.retain(kept);
                 e
-            })
-            .into();
-        self.crown_agy_wakes = ledger
+            });
+        let agy_wakes: Vec<_> = ledger
             .agy_wakes
             .into_iter()
             .filter_map(|mut wake| {
-                // One set aside keeps its part: the record is whole.
-                wake.retain(|w| {
-                    on_board(w) || self.helper_unread(w) || self.helper_ticket_aside(w)
-                });
+                wake.retain(kept);
                 // The in-memory ack slot is gone. Keep the failure visible and
                 // still accept a matching late invocation from the same pane,
                 // and read the box on its next sample (T-1588).
@@ -594,17 +619,20 @@ impl Daemon {
             .collect();
         // A taken wake (T-990) stays told; one owed again from here says
         // `after a restart`, as the owed do.
-        self.crown_wakes_taken = ledger
+        let taken: Vec<_> = ledger
             .taken
             .into_iter()
             .filter(|e| e.crown == crown)
             .map(|mut e| {
-                e.wakes.retain(|w| on_board(&w.worker));
-                e.telling.retain(on_board);
+                e.wakes.retain(|w| kept(&w.worker));
+                e.telling.retain(kept);
                 e.wakes.iter_mut().for_each(|w| w.late = true);
                 e
             })
             .collect();
+        *self.crown_wake_entering = entering;
+        *self.crown_agy_wakes = agy_wakes;
+        *self.crown_wakes_taken = taken;
         for (worker, mut heard) in ledger.heard {
             if worker == crown || !on_board(&worker) {
                 continue;
@@ -749,6 +777,11 @@ impl Daemon {
             let mark = self.board.ticket(worker.ticket).and_then(|t| t.mark_of(worker));
             if showing(&worker) && hand.matches(mark) {
                 self.open_crown_hands.insert(worker, hand);
+            } else if mark.is_some()
+                && self.crown_hands.get(worker).is_some_and(|told| told.id == Some(hand.id))
+            {
+                // Raised again since: the told one goes, as at the raise.
+                self.crown_hands.remove(worker);
             }
         }
         wakes.retain(|w| on_board(&w.worker));

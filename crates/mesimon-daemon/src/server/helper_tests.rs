@@ -1377,6 +1377,195 @@ fn a_removed_helpers_mark_waits_for_a_ticket_off_the_board() {
     }
 }
 
+/// The crown's own agent, `kind`, in the pane `100:%2`, on the board and in its
+/// files.
+fn seat_crown(b: &mut Bed, kind: SessionKind) -> uuid::Uuid {
+    let id = uuid::Uuid::from_u128(0x2034);
+    let mut rec = b.d.board.session(b.seat).unwrap().clone();
+    (rec.id, rec.ticket, rec.kind) = (id, b.crown, kind);
+    rec.pane_key = Some("100:%2".into());
+    rec.set_state(end_turn());
+    b.d.board.sessions.push(rec);
+    store::save_ticket(&b.d.paths, b.d.board.ticket(b.crown).unwrap()).unwrap();
+    id
+}
+
+/// A rename leaves the worker's ticket aside, its new key taken, through a
+/// restart. `edit` is of its file. The directory that holds the key comes back.
+fn restart_aside(b: &mut Bed, edit: impl Fn(String) -> String) -> std::path::PathBuf {
+    b.d.persist_crown();
+    save_board(b);
+    let base = b.d.paths.board_dir.join("board/tickets");
+    let key = b.d.board.ticket(b.worker).unwrap().short_key.clone();
+    let file = base.join(&key).join("ticket.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, edit(text.replace(&format!("\"{key}\""), "\"T-99\""))).unwrap();
+    std::fs::rename(base.join(&key), base.join(format!(".rekey-{}", b.worker))).unwrap();
+    let taken = base.join("T-99");
+    std::fs::create_dir(&taken).unwrap();
+    restart_board(b);
+    assert!(b.d.board.ticket(b.worker).is_none());
+    taken
+}
+
+/// What becomes of a wake's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Settles {
+    Entered,
+    Refused,
+    PaneGone,
+}
+
+/// The crown's wake about a helper is in its frame when the daemon restarts
+/// with the helper's ticket off the board. The wake stays with the frame: one
+/// that enters, before the ticket lands or after, is told once, and one refused
+/// or whose pane went is owed again once. A hand told meanwhile comes down as
+/// the ticket lands.
+#[test]
+fn a_wake_in_its_frame_outlives_its_ticket_off_the_board() {
+    let settles = [Settles::Entered, Settles::Refused, Settles::PaneGone];
+    let cases = settles.into_iter().flat_map(|s| [(s, false), (s, true)]);
+    for (settle, before, taken) in cases.flat_map(|(s, b)| [(s, b, false), (s, b, true)]) {
+        let case = format!("{settle:?}, before landing {before}, taken {taken}");
+        let mut b = helper_bed("frame-aside");
+        let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
+        raise(&mut b, AUDIT, "which test?");
+        let telling = b.d.telling();
+        let wakes = std::mem::take(&mut *b.d.crown_wakes);
+        let seat = seat_crown(&mut b, SessionKind::Claude);
+        *b.d.crown_wake_entering = Some(crownwake::Entering {
+            crown: b.crown,
+            session: seat,
+            text: "a hand".into(),
+            wakes,
+            telling,
+            person_came: false,
+            frame: Some("submit".into()),
+            pane: Some("100:%2".into()),
+            expires_ms: None,
+            parked: false,
+        });
+        if taken {
+            b.d.take_crown_wake(seat, "submit");
+        }
+        let blocker = restart_aside(&mut b, |text| text);
+        restart_board(&mut b);
+        let held = |b: &Bed| {
+            let frames = b.d.crown_wake_entering.iter().chain(&*b.d.crown_wakes_taken);
+            frames.flat_map(|e| &e.wakes).filter(|w| w.worker == audit).count()
+        };
+        assert_eq!(held(&b), 1, "{case}");
+        assert!(causes(&b, audit).is_empty(), "{case}");
+
+        let report = |b: &mut Bed| {
+            let outcome = match settle {
+                Settles::Entered => "entered",
+                Settles::Refused => "rejected",
+                Settles::PaneGone => {
+                    let i = b.d.board.sessions.iter().position(|s| s.id == seat).unwrap();
+                    b.d.board.sessions[i].pane_key = Some("100:%3".into());
+                    assert!(b.d.lose_entering());
+                    return;
+                }
+            };
+            let frame = HookFrame {
+                session: seat.to_string(),
+                pane: Some("100:%2".into()),
+                reason: Some("submit".into()),
+                event: "ModSubmit".into(),
+                road: mesimon_core::road::Road::Mod,
+                payload: serde_json::json!({ "outcome": outcome }),
+            };
+            b.d.on_mod_submit(seat, &frame);
+        };
+        let land = |b: &mut Bed| {
+            std::fs::remove_dir(&blocker).unwrap();
+            b.d.team_land_stranded();
+            assert!(b.d.board.ticket(b.worker).is_some());
+        };
+        if before {
+            report(&mut b);
+            assert_eq!(held(&b), 0, "{case}");
+            assert!(causes(&b, audit).is_empty(), "not told of a ticket off the board: {case}");
+            b.d.persist_crown();
+            land(&mut b);
+        } else {
+            land(&mut b);
+            assert_eq!(held(&b), 1, "{case}");
+            assert!(causes(&b, audit).is_empty(), "one copy, in the frame: {case}");
+            report(&mut b);
+        }
+        assert_eq!(held(&b), 0, "{case}");
+        let entered = settle == Settles::Entered;
+        let owed: &[WakeCause] = if entered { &[] } else { &[WakeCause::Raised] };
+        assert_eq!(causes(&b, audit), owed, "{case}");
+        // The take is the telling, whatever becomes of the frame after.
+        let told = taken || entered;
+        assert_eq!(saved_mark(&b, audit).is_none(), told, "{case}");
+        assert_eq!(b.d.open_crown_hands.contains_key(audit), !told, "{case}");
+        let reason = b.d.crown_hands.get(audit).map(|h| h.reason.as_str());
+        assert_eq!(reason, told.then_some("which test?"), "{case}");
+        b.d.persist_crown();
+        restart_board(&mut b);
+        assert_eq!(causes(&b, audit), owed, "{case}");
+    }
+}
+
+/// An `agy` crown's receipt for a helper's hand comes while the ticket is off
+/// the board. The hand comes down as the ticket lands, and one raised since
+/// stays up.
+#[test]
+fn a_receipt_waits_for_a_ticket_off_the_board() {
+    for (replaced, restarted) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("replaced {replaced}, restarted {restarted}");
+        let mut b = helper_bed("receipt-aside");
+        let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
+        raise(&mut b, AUDIT, "which test?");
+        let telling = serde_json::to_value(b.d.telling()).unwrap();
+        let wakes = std::mem::take(&mut *b.d.crown_wakes);
+        let seat = seat_crown(&mut b, SessionKind::Agy);
+        let shown = b.d.board.ticket(b.worker).unwrap().mark_of(audit).unwrap().clone();
+        let wake = serde_json::json!({
+            "delivery": ulid::Ulid::new(), "session": seat, "pane": "100:%2", "text": "a hand",
+            "wakes": wakes, "telling": telling, "hands": [[audit, shown]],
+        });
+        b.d.crown_agy_wakes.push(serde_json::from_value(wake).unwrap());
+        let blocker = restart_aside(&mut b, |text| match replaced {
+            true => text.replace("which test?", "a later one"),
+            false => text,
+        });
+        assert_eq!(b.d.crown_agy_wakes.len(), 1, "{case}");
+
+        let frame = HookFrame {
+            session: seat.to_string(),
+            pane: Some("100:%2".into()),
+            reason: None,
+            event: crate::agents::agy::PRE_INVOCATION.into(),
+            road: mesimon_core::road::Road::Hooks,
+            payload: serde_json::json!({ "invocationNum": 0, "lastUserInput": "a hand" }),
+        };
+        assert!(b.d.ack_agy_crown_wake(seat, &frame).is_some(), "{case}");
+        assert!(b.d.crown_agy_wakes.is_empty(), "{case}");
+        assert!(b.d.crown_saved(), "the receipt is on disk: {case}");
+        if restarted {
+            restart_board(&mut b);
+        }
+        std::fs::remove_dir(&blocker).unwrap();
+        b.d.team_land_stranded();
+
+        assert_eq!(saved_mark(&b, audit).as_deref(), replaced.then_some("a later one"), "{case}");
+        assert!(!b.d.open_crown_hands.contains_key(audit), "{case}");
+        assert!(causes(&b, audit).is_empty(), "told once: {case}");
+        let told = b.d.crown_hands.get(audit).map(|h| h.reason.as_str());
+        assert_eq!(told, (!replaced).then_some("which test?"), "{case}");
+        // The same words again are a raise of their own.
+        b.d.board.sessions.retain(|s| s.id != seat);
+        raise(&mut b, AUDIT, "which test?");
+        assert_eq!(causes(&b, audit), [WakeCause::Raised], "{case}");
+        assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+    }
+}
+
 /// How `sessions.json` came to be unread.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Unread {

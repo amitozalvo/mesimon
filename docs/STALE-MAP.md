@@ -68627,6 +68627,13 @@ later slices call.
   (`deferred_preparing`), so the primary's next raise has the slot. *Refuted:*
   both in `orphan_raises`, which let go of them once the ticket or the sessions
   were back, with the helper's wake and the record that takes its mark down.
+  A wake in delivery (`entering`, `taken`, `agy_wakes`) stays with its frame or
+  paste, a helper's set aside included: only a refusal or a lost pane owes it
+  again, into `deferred_ledger` while there is nothing to compare it with
+  (`defer_returned`). *Refuted:* taking it out of the frame as owed, which said
+  it twice once the frame's `entered` came. A hand told meanwhile is marked as
+  clearing there (`told_aside`), and its mark comes down as the ticket lands if
+  it is still that one.
 - A start that could not read `sessions.json` (`Loaded::sessions_unread`, moved
   aside or not) knows of no helper that is gone. No mark comes down, this
   computer still states to its seat the helpers' marks it stated last, and what
