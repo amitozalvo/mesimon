@@ -894,6 +894,92 @@ fn a_press_held_across_a_hands_layouts_sends_nothing() {
     }
 }
 
+/// A press held in a field while Esc closes it answers nothing: the choices
+/// take clicks again, and one of them is under the pointer. So for a note, the
+/// question back and a step's reply; a whole click then sends once.
+#[test]
+fn a_press_held_as_a_field_gives_way_to_the_choices_sends_nothing() {
+    const NOTE: &str = "Matte side out";
+    let options: Vec<String> = (1..=9).map(|n| format!("Stock number {n}")).collect();
+    let why = "The printer lists nine stocks for the cover.";
+    let nine = json!({"kind":"decision","why":why,"options":options});
+    let step = json!({"kind":"step","why":"They print once it is approved."});
+    for (field, full) in [("note", false), ("note", true), ("ask", false), ("ask", true)]
+        .into_iter()
+        .chain([("reply", false), ("reply", true)])
+    {
+        let what = format!("{field} alone {full}");
+        let ask = if field == "reply" { &step } else { &nine };
+        let h = hand("stock", "Which stock for the cover?", ask.clone(), T1);
+        let mut p = one_hand(&format!("field-{field}-{full}"), h, false, Some(false), SMALL);
+        p.press(KeyCode::Tab);
+        rest(&mut p);
+        p.enter();
+        if full {
+            p.press(KeyCode::Tab);
+        }
+        if field != "reply" {
+            for _ in 0..6 {
+                p.press(KeyCode::Down);
+            }
+        }
+        let rows = rest(&mut p);
+        // Every row that is an answer once the field is closed.
+        let answers = |p: &Page| -> Vec<(u16, u16)> {
+            (0..p.size.1).map(|y| (12, y)).filter(|at| answer_at(p, *at)).collect()
+        };
+        let spots = answers(&p);
+        assert!(spots.len() > 1, "{what}\n{}", rows.join("\n"));
+        let open = |p: &mut Page| {
+            match field {
+                "note" => p.press(KeyCode::Char('n')),
+                "ask" => p.key(KeyCode::Enter, KeyModifiers::SHIFT),
+                _ => {
+                    p.press(KeyCode::Down);
+                    p.enter();
+                }
+            }
+            p.typed(NOTE);
+            let lines = rest(p);
+            assert!(holds(&lines, NOTE), "{what}\n{}", lines.join("\n"));
+            spot_of(&lines, NOTE)
+        };
+        // On the words typed, and on every row a choice comes back to.
+        let words = open(&mut p);
+        p.press(KeyCode::Esc);
+        rest(&mut p);
+        if field == "note" {
+            assert!(answer_at(&p, words), "{what}: a choice comes back under the note");
+        }
+        for at in std::iter::once(words).chain(spots.iter().copied()) {
+            if field == "reply" {
+                p.press(KeyCode::Up);
+            }
+            open(&mut p);
+            mouse(&mut p, MouseEventKind::Down(MouseButton::Left), at);
+            p.press(KeyCode::Esc);
+            rest(&mut p);
+            mouse(&mut p, MouseEventKind::Up(MouseButton::Left), at);
+            p.untouched();
+            assert!(!p.app.sheet_typing(), "{what} {at:?}: the choices stand");
+        }
+        if field == "note" {
+            click(&mut p, words);
+            assert_eq!(p.writes().len(), 1, "{what}: a whole click is the answer");
+            assert_eq!(p.writes()[0]["cmd"], "send_hand_answers", "{what}");
+        } else {
+            click(&mut p, spots[0]);
+            assert_eq!(p.writes().len(), 1, "{what}: a whole click is the answer");
+        }
+    }
+}
+
+/// Whether a click on `at` in the frame last drawn is an answer row's.
+fn answer_at(p: &Page, at: (u16, u16)) -> bool {
+    matches!(p.app.hits.borrow().at(at.0, at.1),
+        crate::mouse::Hit::Spot(s) if matches!(s.target, crate::mouse::Target::Answer(_)))
+}
+
 /// A hand whose asker has no row on the rail keeps the cursor when `↓` lets
 /// go of it. `↑` and the pill then land on it: lit, and the person's again,
 /// its head out of sight or still in it.

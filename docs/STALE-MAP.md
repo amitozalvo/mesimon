@@ -68521,6 +68521,8 @@ for a detail, `tab more` for a `why` alone, which full screen shows whole.
   - A press held while a hand opened, folded or changed layout was released on the new layout's
     answers and sent one. `App::mark_full_motion` sees every such change, whichever key, click or
     wire made it, and lets the press go (`let_go_press`, which `tab` on the page shares).
+    So it does when a field of the hand (its note, the question back, a written answer) opens or
+    closes: `Esc` from a note put a choice under the press, whose release sent it without the note.
   - A hand let go in place (`hand_left`, its asker off the rail) stayed let go when `↑` or a pill
     landed on it again. `go_to_hand` takes it back, and the walk does not stand on it meanwhile.
   - A head's right-hand key two cells off its words was copied with them: two is the least a head

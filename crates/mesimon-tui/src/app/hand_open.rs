@@ -100,10 +100,10 @@ pub(crate) struct Open {
     /// The rows SESSIONS has still to give the open hand this frame: its
     /// rows are laid for the room it opens into.
     pub room_gain: std::cell::Cell<usize>,
-    /// The hand the last look found open, and whether on the whole screen
-    /// (T-1931): its rise onto it, the lit head's row on the page drawn this
+    /// The hand the last look found open, whether on the whole screen
+    /// (T-1931) and whether one of its fields had the keys: its rise onto it, the lit head's row on the page drawn this
     /// frame, and a page drawn under the rise.
-    pub stood: std::cell::RefCell<Option<(String, bool)>>,
+    pub stood: std::cell::RefCell<Option<(String, bool, bool)>>,
     pub full_motion: std::cell::Cell<Option<FullMotion>>,
     pub lit_at: std::cell::Cell<Option<u16>>,
     pub underlay: std::cell::Cell<bool>,
@@ -175,16 +175,18 @@ impl App {
     /// terminal unfocused, it is there at once; gone off it, nothing moves.
     ///
     /// A hand opened, folded or gone to the other layout lays its answers
-    /// elsewhere: a press held across that is let go (T-2029).
+    /// elsewhere, and a field opened or closed takes their clicks away or
+    /// gives them back: a press held across either is let go (T-2029).
     pub(crate) fn mark_full_motion(&self) {
         let full = self.hand_full();
         let open = &self.answers.open;
-        let stands = self.sheet_hand().map(|(s, _)| (s.id.clone(), full));
+        let stands =
+            self.sheet_hand().map(|(s, h)| (s.id.clone(), full, Self::sheet_typing_live(s, h)));
         if *open.stood.borrow() == stands {
             return;
         }
         self.let_go_press();
-        let was_full = open.stood.replace(stands).is_some_and(|(_, full)| full);
+        let was_full = open.stood.replace(stands).is_some_and(|(_, full, _)| full);
         if was_full != full {
             let rise = self
                 .ticket_page()
