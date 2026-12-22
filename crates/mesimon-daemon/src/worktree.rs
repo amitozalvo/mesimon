@@ -471,7 +471,8 @@ pub fn ensure_root(paths: &Paths) -> Result<PathBuf> {
         let _ = std::fs::write(root.join(".metadata_never_index"), "");
         // Time Machine exclusion, detached: tmutil can stall for 10+ s (TCC),
         // and ensure_root runs on the daemon's writer thread.
-        #[cfg(target_os = "macos")]
+        // A test's root is a temp directory, and its own spawn could hang.
+        #[cfg(all(target_os = "macos", not(test)))]
         {
             let r = root.clone();
             std::thread::spawn(move || {
