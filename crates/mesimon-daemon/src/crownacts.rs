@@ -10,6 +10,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use mesimon_core::crownact::CrownAct;
 
@@ -90,6 +91,29 @@ pub fn read(path: &Path) -> Vec<CrownAct> {
     out
 }
 
+/// `stamp`, and which files they are: a file put in another's place may have
+/// its length and time.
+type Seen = ((u64, u64), [u64; 2]);
+
+/// The last `read` of one log, kept until the files move. A phone's open Chat
+/// asks for the acts every two seconds, and the two files hold 2 MiB.
+#[derive(Default)]
+pub struct Kept(Mutex<Option<(Seen, Arc<Vec<CrownAct>>)>>);
+
+impl Kept {
+    pub fn read(&self, path: &Path) -> Arc<Vec<CrownAct>> {
+        use std::os::unix::fs::MetadataExt;
+        let inode = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.ino());
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // Seen before the read: a line that lands during it is read next time.
+        let seen = (stamp(path), [inode(&rotated(path)), inode(path)]);
+        match &*held {
+            Some((at, acts)) if *at == seen => acts.clone(),
+            _ => held.insert((seen, Arc::new(read(path)))).1.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,6 +156,38 @@ mod tests {
             .unwrap();
         assert_eq!(super::read(&path).len(), read.len());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn kept_acts_are_parsed_again_only_when_the_files_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crown-acts.jsonl");
+        let kept = Kept::default();
+        assert!(kept.read(&path).is_empty());
+        let mut log = Log::open_with_limit(&path, 300);
+        let mut before = kept.read(&path);
+        // Each act is seen, those that rotate the file included.
+        for n in 0..6 {
+            log.append(&act(n));
+            let after = kept.read(&path);
+            assert_eq!(after.last().map(|a| a.at_ms), Some(n));
+            assert_eq!(*after, read(&path));
+            assert!(!Arc::ptr_eq(&before, &after));
+            before = after;
+        }
+        assert!(rotated(&path).exists(), "the log rotated");
+        assert!(Arc::ptr_eq(&before, &kept.read(&path)), "an unmoved log is parsed once");
+
+        // Another file in its place, of the same length and time.
+        log.append(&act(7));
+        assert_eq!(kept.read(&path).last().unwrap().at_ms, 7);
+        let when = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap().replace("\"at_ms\":7", "\"at_ms\":8");
+        let other = dir.path().join("other");
+        std::fs::write(&other, text).unwrap();
+        std::fs::File::options().write(true).open(&other).unwrap().set_modified(when).unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert_eq!(kept.read(&path).last().unwrap().at_ms, 8);
     }
 
     #[test]

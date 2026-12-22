@@ -603,6 +603,8 @@ pub(super) struct Control {
     words: RefCell<HashMap<String, Words>>,
     /// Transcript pages being read off the writer thread (T-626).
     reading: usize,
+    /// The crown's acts as a transcript answer last read them.
+    acts: Arc<crate::crownacts::Kept>,
     /// Interactive Remote Control 15-minute idle policy and off-writer holder (T-1527).
     remote_awake_policy: crate::remote_awake::Policy,
     remote_awake: Option<crate::remote_awake::Handle>,
@@ -789,6 +791,7 @@ impl Control {
             dirty: false,
             words: RefCell::new(HashMap::new()),
             reading: 0,
+            acts: Default::default(),
             remote_awake_policy: crate::remote_awake::Policy::new(),
             remote_awake: None,
             remote_awake_generation: 0,
@@ -8391,6 +8394,7 @@ impl Daemon {
         let (peer, grant, command) = (asker.0.to_string(), asker.1, asker.2);
         let (kind, session, tx) = (rec.kind, rec.id, self.control.tx.clone());
         let (ticket, acts_file) = (rec.ticket, self.paths.crown_acts_file());
+        let kept_acts = self.control.acts.clone();
         std::thread::spawn(move || {
             let reply = match path {
                 Some(path) => {
@@ -8412,9 +8416,11 @@ impl Daemon {
             };
             // The crown's acts on this ticket, or by it (T-1264): the page
             // says them beside the rows, as the ticket page does (T-1162).
-            let acts = crate::crownacts::read(&acts_file)
-                .into_iter()
+            let acts = kept_acts
+                .read(&acts_file)
+                .iter()
                 .filter(|a| a.ticket == ticket || a.crown == ticket)
+                .cloned()
                 .collect();
             let read =
                 Box::new(TranscriptRead { peer, grant, command, reply, ticket, session, acts });
