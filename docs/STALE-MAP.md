@@ -68637,7 +68637,13 @@ later slices call.
   meanwhile: the clear goes on in `orphan_raises`, without the old crown's words
   or wake. *Refuted:* letting go of it there because the helper still stands,
   which left a mark already told up for good, holding the train. One not told
-  yet stays up, the helper's own.
+  yet stays up, the helper's own. Every helper's clear under way goes that road
+  when its crown leaves (`missing_raises`, `crown_left`), found by the start too
+  where the ledger is of a crown the board no longer has. *Refuted:* keeping only
+  those of a missing ticket or helper: a write of the ticket that failed before
+  the crown left, or a stop between the board's write and the ledger's, let go of
+  the clear with both there. The tick tries it again (`finish_hand_clears`), as
+  it does the crown's own.
 - A start that could not read `sessions.json` (`Loaded::sessions_unread`, moved
   aside or not) knows of no helper that is gone. No mark comes down, this
   computer still states to its seat the helpers' marks it stated last, and what
@@ -68664,7 +68670,9 @@ later slices call.
 - Merging by hand and by the train still waits for every agent of the ticket,
   and for words on their way to any of them (`owed_on_ticket`). *Refuted:*
   asking `owed_on` there, the primary's alone, which read a ticket as idle and
-  merged it between a reply to a helper and the turn it starts.
+  merged it between a reply to a helper and the turn it starts. What the train
+  will do after a turn is read off the primary's words alone
+  (`train::Input::primary_owed`): a helper's turn moves no card.
   `y` copies no helper. Attaching a helper's conversation from the drawer is
   refused: it would make it the ticket's own agent.
 

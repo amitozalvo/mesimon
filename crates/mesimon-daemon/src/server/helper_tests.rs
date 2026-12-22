@@ -1519,6 +1519,49 @@ enum CrownThen {
     Another,
 }
 
+/// The ticket `CrownThen::Another` crowns.
+const NEXT_CROWN: ulid::Ulid = ulid::Ulid(3);
+
+fn leave_crown(b: &mut Bed, then: CrownThen) {
+    let left = match then {
+        CrownThen::Same => return,
+        CrownThen::Nobody => b.d.uncrown(),
+        CrownThen::Another => b.d.crown_ticket(NEXT_CROWN),
+    };
+    assert!(matches!(left, Response::Ok), "{left:?}");
+}
+
+/// The wakes owed are pasted at an `agy` crown, `worker`'s hand among them. The
+/// ticket crowned next is on disk, as the crown's is.
+fn send_agy_wake(b: &mut Bed, worker: SeatKey) -> uuid::Uuid {
+    store::save_ticket(&b.d.paths, b.d.board.ticket(NEXT_CROWN).unwrap()).unwrap();
+    let telling = serde_json::to_value(b.d.telling()).unwrap();
+    let wakes = std::mem::take(&mut *b.d.crown_wakes);
+    let seat = seat_crown(b, SessionKind::Agy);
+    let shown = b.d.board.ticket(b.worker).unwrap().mark_of(worker).unwrap().clone();
+    let wake = serde_json::json!({
+        "delivery": ulid::Ulid::new(), "session": seat, "pane": "100:%2", "text": "a hand",
+        "wakes": wakes, "telling": telling, "hands": [[worker, shown]],
+    });
+    b.d.crown_agy_wakes.push(serde_json::from_value(wake).unwrap());
+    seat
+}
+
+/// The crown's `agy` says it has them, and the ledger's file says so too.
+fn take_agy_wake(b: &mut Bed, seat: uuid::Uuid) {
+    let frame = HookFrame {
+        session: seat.to_string(),
+        pane: Some("100:%2".into()),
+        reason: None,
+        event: crate::agents::agy::PRE_INVOCATION.into(),
+        road: mesimon_core::road::Road::Hooks,
+        payload: serde_json::json!({ "invocationNum": 0, "lastUserInput": "a hand" }),
+    };
+    assert!(b.d.ack_agy_crown_wake(seat, &frame).is_some());
+    assert!(b.d.crown_agy_wakes.is_empty());
+    assert!(b.d.crown_saved(), "the receipt is on disk");
+}
+
 /// An `agy` crown's receipt for a helper's hand comes while the ticket is off
 /// the board. The hand comes down as the ticket lands, whoever wears the crown
 /// by then, and one raised since stays up. Another crown hears nothing of
@@ -1530,43 +1573,17 @@ fn a_receipt_waits_for_a_ticket_off_the_board() {
     for (then, replaced, restarted) in cases.flat_map(|(t, r)| [(t, r, false), (t, r, true)]) {
         let case = format!("{then:?}, replaced {replaced}, restarted {restarted}");
         let mut b = helper_bed("receipt-aside");
-        let next = ulid::Ulid(3);
-        store::save_ticket(&b.d.paths, b.d.board.ticket(next).unwrap()).unwrap();
         let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
         raise(&mut b, AUDIT, "which test?");
-        let telling = serde_json::to_value(b.d.telling()).unwrap();
-        let wakes = std::mem::take(&mut *b.d.crown_wakes);
-        let seat = seat_crown(&mut b, SessionKind::Agy);
-        let shown = b.d.board.ticket(b.worker).unwrap().mark_of(audit).unwrap().clone();
-        let wake = serde_json::json!({
-            "delivery": ulid::Ulid::new(), "session": seat, "pane": "100:%2", "text": "a hand",
-            "wakes": wakes, "telling": telling, "hands": [[audit, shown]],
-        });
-        b.d.crown_agy_wakes.push(serde_json::from_value(wake).unwrap());
+        let seat = send_agy_wake(&mut b, audit);
         let blocker = restart_aside(&mut b, |text| match replaced {
             true => text.replace("which test?", "a later one"),
             false => text,
         });
         assert_eq!(b.d.crown_agy_wakes.len(), 1, "{case}");
 
-        let frame = HookFrame {
-            session: seat.to_string(),
-            pane: Some("100:%2".into()),
-            reason: None,
-            event: crate::agents::agy::PRE_INVOCATION.into(),
-            road: mesimon_core::road::Road::Hooks,
-            payload: serde_json::json!({ "invocationNum": 0, "lastUserInput": "a hand" }),
-        };
-        assert!(b.d.ack_agy_crown_wake(seat, &frame).is_some(), "{case}");
-        assert!(b.d.crown_agy_wakes.is_empty(), "{case}");
-        assert!(b.d.crown_saved(), "the receipt is on disk: {case}");
-        match then {
-            CrownThen::Same => {}
-            CrownThen::Nobody => assert!(matches!(b.d.uncrown(), Response::Ok), "{case}"),
-            CrownThen::Another => {
-                assert!(matches!(b.d.crown_ticket(next), Response::Ok), "{case}");
-            }
-        }
+        take_agy_wake(&mut b, seat);
+        leave_crown(&mut b, then);
         b.d.persist_crown();
         if restarted {
             restart_board(&mut b);
@@ -1595,6 +1612,88 @@ fn a_receipt_waits_for_a_ticket_off_the_board() {
         raise(&mut b, AUDIT, "which test?");
         assert_eq!(causes(&b, audit), [WakeCause::Raised], "{case}");
         assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+    }
+}
+
+/// The hand told is down, one raised since is up, and the crown there is now
+/// was told of neither.
+fn assert_told_hand_retired(b: &mut Bed, audit: SeatKey, replaced: bool, case: &str) {
+    assert_eq!(saved_mark(b, audit).as_deref(), replaced.then_some("a later one"), "{case}");
+    assert!(b.d.orphan_raises.is_empty() && b.d.crown_wakes.is_empty(), "{case}");
+    assert!(b.d.crown_hands.is_empty() && b.d.open_crown_hands.is_empty(), "{case}");
+    b.d.persist_crown();
+    assert!(!saved_ledger(b).to_string().contains("which test?"), "{case}");
+}
+
+/// The crown leaves, on disk, and the daemon stops before the ledger says so.
+/// The next start finds the helper and its ticket both there, and still takes
+/// down the hand the old crown was told of.
+#[test]
+fn a_told_hand_comes_down_when_the_ledger_missed_the_crown_leaving() {
+    let cases = [CrownThen::Nobody, CrownThen::Another].map(|t| [(t, false), (t, true)]);
+    for (then, replaced) in cases.into_iter().flatten() {
+        let case = format!("{then:?}, replaced {replaced}");
+        let mut b = helper_bed("receipt-crash");
+        let (old, audit) = (b.crown, seat_helper(&mut b, AUDIT, "Audit", SessionState::Running));
+        raise(&mut b, AUDIT, "which test?");
+        let seat = send_agy_wake(&mut b, audit);
+        let blocker = restart_aside(&mut b, |text| match replaced {
+            true => text.replace("which test?", "a later one"),
+            false => text,
+        });
+        take_agy_wake(&mut b, seat);
+        leave_crown(&mut b, then);
+        assert_eq!(saved_ledger(&b)["crown"], old.to_string(), "the ledger is behind: {case}");
+
+        // The rename is finished, so the load has the ticket.
+        std::fs::remove_dir(&blocker).unwrap();
+        let aside = blocker.with_file_name(format!(".rekey-{}", b.worker));
+        std::fs::rename(aside, &blocker).unwrap();
+        assert!(store::load(&b.d.paths).unwrap().board.ticket(b.worker).is_some(), "{case}");
+        restart_board(&mut b);
+        assert_ne!(b.d.board.crown, Some(old), "{case}");
+        assert_told_hand_retired(&mut b, audit, replaced, &case);
+    }
+}
+
+/// The crown is told of a hand, the ticket refuses the write that takes it
+/// down, and the crown leaves before the next try. The tick goes on trying, and
+/// so does the next start.
+#[test]
+fn a_told_hand_comes_down_after_a_refused_write_and_the_crown_leaving() {
+    let cases = [CrownThen::Nobody, CrownThen::Another].map(|t| [(t, false), (t, true)]);
+    let cases = cases.into_iter().flatten().flat_map(|(t, r)| [(t, r, false), (t, r, true)]);
+    for (then, replaced, restarted) in cases {
+        let case = format!("{then:?}, replaced {replaced}, restarted {restarted}");
+        let mut b = helper_bed("receipt-refused");
+        let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
+        raise(&mut b, AUDIT, "which test?");
+        let seat = send_agy_wake(&mut b, audit);
+        save_board(&mut b);
+        // A rename under way refuses the ticket's write.
+        let aside = b.d.paths.board_dir.join(format!("board/tickets/.rekey-{}", b.worker));
+        std::fs::create_dir_all(&aside).unwrap();
+        take_agy_wake(&mut b, seat);
+        assert!(b.d.open_crown_hands.get(audit).unwrap().clearing, "{case}");
+        leave_crown(&mut b, then);
+        b.d.persist_crown();
+        b.d.finish_hand_clears();
+        assert_eq!(b.d.orphan_raises.len(), 1, "still refused: {case}");
+        assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
+
+        std::fs::remove_dir(&aside).unwrap();
+        if replaced {
+            let t = b.d.board.ticket_mut(b.worker).unwrap();
+            t.set_mark(audit, Some(mark(AUDIT, "a later one")));
+            store::save_ticket(&b.d.paths, t).unwrap();
+        }
+        b.d.persist_crown();
+        if restarted {
+            restart_board(&mut b);
+        } else {
+            b.d.finish_hand_clears();
+        }
+        assert_told_hand_retired(&mut b, audit, replaced, &case);
     }
 }
 

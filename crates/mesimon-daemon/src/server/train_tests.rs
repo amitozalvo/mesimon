@@ -540,6 +540,33 @@ mod merge_delivery {
         }
     }
 
+    /// T-2032: words on their way hold the ticket whoever they are for, and
+    /// only its own agent's turn is one whose end moves the card.
+    #[test]
+    fn a_reply_in_flight_predicts_a_merge_for_the_primary_alone() {
+        use mesimon_core::train::{Lane, Plan, Seat};
+        for to_helper in [false, true] {
+            let mut f = Fixture::new(Hooks, true);
+            f.d.board.ticket_mut(f.id).unwrap().column = "IN PROGRESS".into();
+            let primary = f.d.board.sessions.iter_mut().find(|s| s.id == f.worker).unwrap();
+            (primary.pane_key, primary.claude_session_id) = (Some("100:%1".into()), Some(f.worker));
+            let mut rec = primary.clone();
+            let id = uuid::Uuid::from_u128(0x2032);
+            (rec.id, rec.role) = (id, Some("Review".into()));
+            (rec.pane_key, rec.claude_session_id) = (Some("100:%9".into()), Some(id));
+            f.d.board.sessions.push(rec);
+            assert_eq!(f.d.train_plan(), Plan::default(), "both at rest");
+
+            let asked = if to_helper { id } else { f.worker };
+            let to = f.d.board.session(asked).unwrap().prompt_recipient().unwrap();
+            let sent = f.d.prompt_asking_session(f.id, &to, "that one");
+            assert!(matches!(sent, Response::Ok), "{sent:?}");
+            assert_eq!(f.d.train_seat(f.id), Seat::Busy, "helper {to_helper}");
+            let after_turn = if to_helper { vec![] } else { vec![(f.id, Lane::Merge)] };
+            assert_eq!(f.d.train_plan(), Plan { after_turn, ..Plan::default() });
+        }
+    }
+
     #[test]
     fn other_hook_cannot_take_the_notice() {
         let mut f = Fixture::new(Hooks, false);

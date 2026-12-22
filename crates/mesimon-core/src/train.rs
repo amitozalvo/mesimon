@@ -70,6 +70,9 @@ pub struct Input<'a> {
     pub fused: &'a HashSet<ulid::Ulid>,
     /// Tickets the daemon owes words to (`seat`'s `words_owed`).
     pub owed: &'a HashSet<ulid::Ulid>,
+    /// Those whose own agent they are for (T-2032): a helper's turn moves no
+    /// card, so words to one start no turn that delivers (`turn_ends_in`).
+    pub primary_owed: &'a HashSet<ulid::Ulid>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -228,6 +231,7 @@ pub fn plan(input: &Input) -> Plan {
         for t in input.board.column_tickets(&col.name) {
             let Some(flags) = input.flags.get(&t.id) else { continue };
             let words_owed = input.owed.contains(&t.id);
+            let primary_owed = input.primary_owed.contains(&t.id);
             let mut reading = Reading {
                 merge_into: input.board.merge_into.clone(),
                 reach: col.settings.train,
@@ -242,7 +246,7 @@ pub fn plan(input: &Input) -> Plan {
                 Some(Lane::Merge) => plan.merge.push(t.id),
                 Some(Lane::Rebase) => plan.rebase.push(t.id),
                 None => {
-                    if let Some(reach) = turn_ends_in(input.board, t, words_owed) {
+                    if let Some(reach) = turn_ends_in(input.board, t, primary_owed) {
                         reading.reach = reach;
                         reading.seat = Seat::Idle;
                         if let Some(l) = lane(t, &reading) {
@@ -289,15 +293,15 @@ pub fn paid_first(
 /// (`automove::delivers_in`, T-795), or `None` when no turn of its own
 /// agent is in flight or owed: then the seat is free, parked, or held by a
 /// person, and what the train does next is `lane`'s plain reading. Words
-/// owed to an agent at its composer are a turn not yet begun, read as
+/// owed to that agent at its composer are a turn not yet begun, read as
 /// `Spawning` is: `on_working`, then `on_done`.
-fn turn_ends_in(board: &Board, t: &Ticket, words_owed: bool) -> Option<TrainReach> {
+fn turn_ends_in(board: &Board, t: &Ticket, primary_owed: bool) -> Option<TrainReach> {
     let agent = board.live_agent(t.id).filter(|s| s.state != SessionState::Sleeping)?;
     let working = board
         .sessions
         .iter()
         .any(|s| s.ticket == t.id && s.role.is_none() && crate::quiet::is_working(s));
-    let state = match (working, words_owed) {
+    let state = match (working, primary_owed) {
         (true, _) => &agent.state,
         (false, true) => &SessionState::Spawning,
         (false, false) => return None,
@@ -535,6 +539,7 @@ mod tests {
                 conflict_asked,
                 fused: &HashSet::new(),
                 owed: &HashSet::new(),
+                primary_owed: &HashSet::new(),
             })
         };
         assert_eq!(p(&HashSet::new()).rebase, vec![t.id]);
@@ -599,20 +604,27 @@ mod tests {
             conflict_asked: &HashSet::new(),
             fused: &HashSet::new(),
             owed: &HashSet::new(),
+            primary_owed: &HashSet::new(),
         });
         assert_eq!(asked, Plan::default(), "a rebase asked at this tip is not asked twice");
         // Words owed to an agent at its composer: a turn is about to start.
         let idle_owed = at(IN_PROGRESS, idle());
-        let owed = plan(&Input {
-            board: &idle_owed,
-            flags: &ahead,
-            base_tip: &tips("tip1"),
-            asked: &HashMap::new(),
-            conflict_asked: &HashSet::new(),
-            fused: &HashSet::new(),
-            owed: &HashSet::from([ulid::Ulid(1)]),
-        });
-        assert_eq!(owed.after_turn, vec![(ulid::Ulid(1), Lane::Merge)]);
+        let owed_to = |primary_owed: &HashSet<ulid::Ulid>| {
+            plan(&Input {
+                board: &idle_owed,
+                flags: &ahead,
+                base_tip: &tips("tip1"),
+                asked: &HashMap::new(),
+                conflict_asked: &HashSet::new(),
+                fused: &HashSet::new(),
+                owed: &HashSet::from([ulid::Ulid(1)]),
+                primary_owed,
+            })
+        };
+        let primary = owed_to(&HashSet::from([ulid::Ulid(1)]));
+        assert_eq!(primary.after_turn, vec![(ulid::Ulid(1), Lane::Merge)]);
+        // Owed to a helper of the ticket: its turn's end moves no card.
+        assert_eq!(owed_to(&HashSet::new()), Plan::default());
         let asking = at(IN_PROGRESS, SessionState::RequiresAction { reason: Reason::Question });
         assert_eq!(run(&asking, &ahead).after_turn, vec![(ulid::Ulid(1), Lane::Merge)]);
         // No turn of its own in flight: nothing after it.
@@ -642,6 +654,7 @@ mod tests {
             conflict_asked: &HashSet::new(),
             fused: &HashSet::new(),
             owed: &HashSet::new(),
+            primary_owed: &HashSet::new(),
         })
     }
 
@@ -779,6 +792,7 @@ mod tests {
                     conflict_asked: &HashSet::new(),
                     fused: &HashSet::new(),
                     owed: &owed_set,
+                    primary_owed: &owed_set,
                 })
             };
             let free = want == Seat::Idle;
@@ -846,6 +860,7 @@ mod tests {
             conflict_asked: &HashSet::new(),
             fused: &HashSet::new(),
             owed: &HashSet::new(),
+            primary_owed: &HashSet::new(),
         });
         assert_eq!(p.rebase, vec![ulid::Ulid(3)]);
         // The tip is the TICKET's (T-368): ticket 3's own base moved to
@@ -865,6 +880,7 @@ mod tests {
             conflict_asked: &HashSet::new(),
             fused: &HashSet::new(),
             owed: &HashSet::new(),
+            primary_owed: &HashSet::new(),
         });
         assert_eq!(p.rebase, vec![ulid::Ulid(3)]);
         // Fused: excluded from rebase asks only.
@@ -877,6 +893,7 @@ mod tests {
             conflict_asked: &HashSet::new(),
             fused: &fused,
             owed: &HashSet::new(),
+            primary_owed: &HashSet::new(),
         });
         assert_eq!(p.rebase, vec![ulid::Ulid(2)]);
     }
@@ -1034,6 +1051,7 @@ mod tests {
             conflict_asked: &HashSet::new(),
             fused: &HashSet::new(),
             owed: &HashSet::new(),
+            primary_owed: &HashSet::new(),
         });
         assert_eq!(p, Plan::default());
     }

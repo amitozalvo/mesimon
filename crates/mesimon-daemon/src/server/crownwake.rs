@@ -3516,6 +3516,11 @@ impl Daemon {
                 self.retire_open_hand(worker);
             }
         }
+        // Those a crown left behind it are tried again here as its own are.
+        let mut left = self.orphan_raises.iter().filter(|(_, hand)| hand.clearing);
+        if !self.sessions_unread && left.any(|(w, _)| self.board.ticket(w.ticket).is_some()) {
+            self.retire_orphan_raises();
+        }
         changed
     }
 

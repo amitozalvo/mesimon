@@ -285,15 +285,19 @@ fn helper_stands(board: &Board, seat: &SeatKey) -> bool {
 /// The raises of helpers gone from the board, prepared or finished, a clear
 /// under way included: each may have a mark on its ticket nobody is left to
 /// lower. So may one whose ticket is not on the board, where no crown is owed
-/// it (`Daemon::deferred_ledger` has it otherwise).
+/// it (`Daemon::deferred_ledger` has it otherwise). Where the crown they were
+/// kept for has left (`crown_left`), every helper's clear under way is one too,
+/// the helper and its ticket there or not: no other crown finishes it.
 fn missing_raises<'a>(
     board: &Board,
     raises: impl Iterator<Item = (&'a SeatKey, &'a crownwake::HandOccurrence)>,
+    crown_left: bool,
 ) -> Vec<(SeatKey, crownwake::HandOccurrence)> {
     raises
-        .filter(|(worker, _)| {
-            let off_board = !worker.is_primary() && board.ticket(worker.ticket).is_none();
-            off_board || !helper_stands(board, worker)
+        .filter(|(worker, hand)| {
+            let off_board = board.ticket(worker.ticket).is_none();
+            let left_clearing = crown_left && hand.clearing;
+            !worker.is_primary() && (off_board || left_clearing || !helper_stands(board, worker))
         })
         .map(|(worker, hand)| (*worker, hand.clone()))
         .collect()
@@ -388,13 +392,13 @@ impl Daemon {
 
     /// The crown is leaving with its hands: a missing helper's are kept for
     /// the next start to take off their tickets, and so are those of a ticket
-    /// off the board, a clear under way still marked as one.
+    /// off the board and every helper's clear under way.
     pub(super) fn set_aside_missing_raises(&mut self) {
         let preparing = self.preparing_hand.iter().map(|(worker, hand)| (worker, hand));
         let raises = preparing.chain(&*self.open_crown_hands);
-        let mut missing = missing_raises(&self.board, raises);
+        let mut missing = missing_raises(&self.board, raises, true);
         if let Some(deferred) = self.deferred_ledger.take() {
-            missing.extend(missing_raises(&self.board, deferred.raises()));
+            missing.extend(missing_raises(&self.board, deferred.raises(), true));
         }
         if !missing.is_empty() {
             self.orphan_raises.extend(missing);
@@ -475,10 +479,11 @@ impl Daemon {
 
     /// A raise whose helper is gone since, prepared or finished, is told to
     /// nobody, and the mark it had saved comes off the ticket
-    /// (`retire_orphan_raises`).
-    fn drop_orphan_raises(&mut self, ledger: &mut Ledger) {
+    /// (`retire_orphan_raises`). `crown_left`: the ledger is of a crown the
+    /// board no longer has.
+    fn drop_orphan_raises(&mut self, ledger: &mut Ledger, crown_left: bool) {
         let mut orphans = std::mem::take(&mut ledger.orphan_raises);
-        orphans.extend(missing_raises(&self.board, ledger.raises()));
+        orphans.extend(missing_raises(&self.board, ledger.raises(), crown_left));
         let stands = |worker: &SeatKey| helper_stands(&self.board, worker);
         ledger.preparing_hand.take_if(|(worker, _)| !stands(worker));
         ledger.deferred_preparing.retain(|(worker, _)| stands(worker));
@@ -494,7 +499,7 @@ impl Daemon {
         if let Some(mut deferred) = self.deferred_ledger.take() {
             let mut landed = deferred.split_off(|seat| !self.set_aside(seat));
             *self.deferred_ledger = Some(deferred);
-            self.drop_orphan_raises(&mut landed);
+            self.drop_orphan_raises(&mut landed, false);
             self.restore_deliveries(landed.hands, landed.open_hands, landed.wakes);
             self.drop_stale_overruns();
             self.finish_restored_raises(landed.deferred_preparing);
@@ -544,7 +549,9 @@ impl Daemon {
         self.crown_written = serde_json::to_string_pretty(&ledger).unwrap_or_default();
         self.defer_uncheckable(&mut ledger);
         self.orphan_raises.clear();
-        self.drop_orphan_raises(&mut ledger);
+        // The crown can leave between the board's write and the ledger's.
+        let crown_left = ledger.crown != self.board.crown;
+        self.drop_orphan_raises(&mut ledger, crown_left);
         let Some(crown) = self.board.crown.filter(|c| ledger.crown == Some(*c)) else {
             return;
         };

@@ -1328,7 +1328,8 @@ pub struct Daemon {
     /// Marks of helpers gone from the board that could not be saved off their
     /// tickets (`retire_orphan_raises`), or whose ticket is not on the board
     /// yet, for its landing or the next start to try again (T-2032). So is a
-    /// clear under way of a helper still there, once its crown has left.
+    /// clear under way of a helper still there, once its crown has left
+    /// (`missing_raises`), tried again on the tick too.
     /// Nothing here is owed a wake: what may be is in `deferred_ledger`.
     orphan_raises: Tracked<Vec<(SeatKey, crownwake::HandOccurrence)>>,
     /// What the ledger says of helpers the start had nothing to compare with
@@ -20012,10 +20013,13 @@ impl Daemon {
         let conflict_asked = self.train.conflict_asked();
         let fused: std::collections::HashSet<ulid::Ulid> =
             self.train.fused_tickets().copied().collect();
-        let owed = flags
+        let notice = self.train.notice();
+        let owed =
+            flags.keys().copied().filter(|&t| self.merge_input_wait(t, notice).is_some()).collect();
+        let primary_owed = flags
             .keys()
             .copied()
-            .filter(|&t| self.merge_input_wait(t, self.train.notice()).is_some())
+            .filter(|&t| self.owed_on(t) || (notice && self.hand_reserves_merge_pane(t)))
             .collect();
         let mut plan = mesimon_core::train::plan(&mesimon_core::train::Input {
             board: &self.board,
@@ -20025,6 +20029,7 @@ impl Daemon {
             conflict_asked: &conflict_asked,
             fused: &fused,
             owed: &owed,
+            primary_owed: &primary_owed,
         });
         // A branch that rebased for the train onto the base as it stands
         // goes first (T-1183, T-1246): an ask at an older tip, one from
