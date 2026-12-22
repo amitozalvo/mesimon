@@ -101,6 +101,11 @@ pub const TICKET_SCHEMA: u32 = 7;
 /// alone rather than dropping the asks; any other ticket stays v7.
 pub const TICKET_SCHEMA_HANDS: u32 = 8;
 pub const TICKET_SCHEMA_ANSWERS: u32 = 9;
+/// v10 carries the helpers' marks for the crown, `[[helper_hands]]` (T-2032),
+/// whatever else the ticket holds. A v9 build would drop them at its next save,
+/// and with them the crown's word of the hand and the merge it holds. Written
+/// only while one is up. The newest this build reads.
+pub const TICKET_SCHEMA_HELPERS: u32 = 10;
 /// `tiers.toml`, the machine's agent tiers (T-443) — one file under the
 /// state root that every board's daemon reads and writes. Its own counter,
 /// on the same doctrine: newer than ours is left untouched and not written.
@@ -799,9 +804,9 @@ fn load_ticket(tp: &Path, notices: &mut Vec<Notice>) -> Option<Ticket> {
             },
             Ok(v) => {
                 let found = v.get("schema_version").and_then(|s| s.as_integer()).unwrap_or(1);
-                match verdict(found as u32, TICKET_SCHEMA_ANSWERS) {
+                match verdict(found as u32, TICKET_SCHEMA_HELPERS) {
                     Verdict::Newer(n) => {
-                        notices.push(future_notice(tp, n, TICKET_SCHEMA_ANSWERS));
+                        notices.push(future_notice(tp, n, TICKET_SCHEMA_HELPERS));
                         return None;
                     }
                     Verdict::Load => match v.try_into::<TicketFile>() {
@@ -1821,7 +1826,9 @@ fn finish_rekey(dir: &Path, base: &Path, notices: &mut Vec<Notice>) -> Option<st
 
 fn save_ticket_at(path: &Path, t: &Ticket) -> Result<()> {
     std::fs::create_dir_all(path.parent().expect("a ticket file has a directory"))?;
-    let schema_version = if t
+    let schema_version = if !t.helper_hands.is_empty() {
+        TICKET_SCHEMA_HELPERS
+    } else if t
         .open_hands
         .iter()
         .chain(t.closed_hands.iter().map(|c| &c.hand))
@@ -3306,6 +3313,74 @@ order = "a0"
         assert!(again.board.tickets.is_empty());
         let said = again.notices.iter().filter_map(|n| n.detail.clone()).collect::<String>();
         assert!(said.contains("unresolved merge conflict at line 1"), "{said}");
+        cleanup(&dir, &paths);
+    }
+
+    /// T-2032: a ticket with a helper's mark up is stamped past the build that
+    /// would drop it, whichever person's hands it holds beside it, and takes
+    /// its earlier stamp back once the last mark is down.
+    #[test]
+    fn only_a_ticket_with_a_helpers_mark_is_stamped_past_an_older_build() {
+        use mesimon_core::board::Raised;
+        use mesimon_core::person_hand::{AskSpec, OpenHand};
+        let (dir, paths) = scratch("helper-hands");
+        let hand = |ask: bool| {
+            let mut hand = OpenHand { id: "h1".into(), ..Default::default() };
+            hand.details.ask = ask.then(|| AskSpec {
+                kind: "question".into(),
+                why: "it decides the key".into(),
+                options: Vec::new(),
+                url: None,
+                context_url: None,
+                recommend: None,
+                forge_target: None,
+            });
+            hand
+        };
+        let mark = |n: u128| Raised {
+            at: "@1788046350".into(),
+            by: format!("agent:{}", uuid::Uuid::from_u128(n)),
+            reason: "which key?".into(),
+            for_crown: true,
+        };
+        let tp = ticket_path(&paths, "T-1");
+        for (open_hands, plain) in [
+            (vec![], TICKET_SCHEMA),
+            (vec![hand(false)], TICKET_SCHEMA_HANDS),
+            (vec![hand(true)], TICKET_SCHEMA_ANSWERS),
+        ] {
+            let body = ticket_body("T-1", "TODO");
+            let mut t = toml::from_str::<TicketFile>(&body).unwrap().ticket;
+            t.open_hands = open_hands;
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), plain, "no helper's mark, no bump");
+
+            t.helper_hands = vec![mark(1), mark(2)];
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), TICKET_SCHEMA_HELPERS, "over {plain}");
+            // The build before this one read up to 9: it skips the ticket.
+            assert!(matches!(verdict(stamp_toml(&tp), 9), Verdict::Newer(10)));
+            let loaded = load(&paths).unwrap();
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(loaded.board.tickets[0].helper_hands, t.helper_hands);
+            assert_eq!(loaded.board.tickets[0].open_hands, t.open_hands);
+
+            t.helper_hands.pop();
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), TICKET_SCHEMA_HELPERS, "one is still up");
+            t.helper_hands.clear();
+            save_ticket(&paths, &t).unwrap();
+            assert_eq!(stamp_toml(&tp), plain, "and back");
+        }
+
+        // A build that skips a ticket leaves its file as it was.
+        let body = ticket_body("T-1", "TODO");
+        let newer = format!("schema_version = {}\n{body}", TICKET_SCHEMA_HELPERS + 1);
+        write(&tp, &newer);
+        let loaded = load(&paths).unwrap();
+        assert!(loaded.board.tickets.is_empty());
+        assert_eq!(loaded.notices[0].kind, "future_version");
+        assert_eq!(std::fs::read_to_string(&tp).unwrap(), newer);
         cleanup(&dir, &paths);
     }
 

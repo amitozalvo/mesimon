@@ -68556,6 +68556,10 @@ later slices call.
   only while a helper's start or staged words wait, `crown.json` 5 only while it names a
   helper. A board without helpers writes the files it wrote before, and an old
   `crown.json` loads as it is.
+- `ticket.toml` is stamped 10 only while a helper's mark is up (`helper_hands`),
+  ahead of the 8 and 9 of a person's hands, and takes its earlier stamp back with
+  the last one down. *Refuted:* leaving it at 7 to 9: an older build read the
+  ticket, dropped the marks at its next save, and with them the merge they hold.
 - `live_agent`, `pane_target`, `dead_agent`, `agent_or_corpse`, `rail_corpse`,
   `started_by_crown`, the train's reads and the card's context reading are the
   primary's alone. `holds_agent_seat` is any agent's: the budget, the worktree,

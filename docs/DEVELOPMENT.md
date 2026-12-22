@@ -244,7 +244,8 @@ Per-agent state (turns, asks, hands, receipts, reservations) is keyed by `core::
 (T-2032): the ticket for its primary agent, the ticket and session for a named helper
 (`SessionRecord.role`). Session-scoped code passes the session's own seat (`rec.seat_key()`), never
 its ticket, which always means the primary. `sessions.json`, `queue.json`, `crown.json` and
-`columns.toml` take a newer stamp only while they hold a helper.
+`columns.toml` take a newer stamp only while they hold a helper, `ticket.toml` only while a
+helper's mark is up.
 `started.json` (T-441) keeps every conversation a spawned session held, out of the External
 drawer after the record is gone; `costs.json` (T-327) keeps every transcript a ticket's sessions
 held, with how far it is read and its tokens by hour. The machine's quota reading is not a state
