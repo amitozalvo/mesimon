@@ -2913,6 +2913,13 @@ fn an_agy_crown_s_artifact_that_asks_nothing_never_holds_its_wakes() {
     assert!(matches!(c.crown_start(id, &key, "shared_checkout"), Response::AgentStarted { .. }));
     let worker_session = c.board().live_agent(worker).unwrap().id;
     h.prompt_turn(&mut c, worker_session);
+    // The HEAD the work is measured from is read on a thread: a commit made
+    // before that read is nothing new to the crown (T-2044).
+    let cut = git(&h.repo, &["rev-parse", "HEAD"]);
+    wait_until(Duration::from_secs(10), "the checkout's HEAD is in the ledger", || {
+        std::fs::read_to_string(h.paths.state_dir.join("crown.json"))
+            .is_ok_and(|ledger| ledger.contains(cut.trim()))
+    });
     commit(&h.repo, "delivery.txt");
     h.end_turn(&mut c, worker_session);
     wait_until(Duration::from_secs(45), "the delivery reaches the crown's pane", || {
