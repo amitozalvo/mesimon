@@ -10057,9 +10057,10 @@ async function tapWalk(browser, engine, size, viewport) {
         fixture.update();
       }, [kind,second]);
       await page.locator('#tickets .ticket:visible').first().press("Enter");
-      await button("lane","Answer").press("Enter");
+      // A phone's hand is answered on its own card (T-1930); a wide screen opens it.
+      if (!phone) await button("lane","Answer").press("Enter");
       if (kind === "decision") await hand("lane").getByRole("radio",{name:"QA"}).check();
-      if (second !== "plain") await button("reviewer","Answer").press("Enter");
+      if (!phone && second !== "plain") await button("reviewer","Answer").press("Enter");
     };
     // Main has the same controls on separate hands. Align the second by
     // translation, keeping native hit testing, sizes and the real handlers.
@@ -11271,10 +11272,8 @@ async function tapWalk(browser, engine, size, viewport) {
     for (const between of cases) await check("Send → " + between, async () => {
       await page.setViewportSize(between === "wide" ? {width:393,height:851} : {width:320,height:568});
       await openPair("decision","step");
-      if (between !== "reply") await button("reviewer","I’ve done it").press("Enter");
       if (between === "delayed") await page.evaluate(() => fixture.holdHand = "lane");
-      const send = button("lane","Send");
-      await page.evaluate(() => { document.querySelector("#chat").scrollTop = 0; });
+      const send = button("lane","Send answer");
       await page.waitForTimeout(510);
       const p = await centre(send);
       const fire = async (target, at) => {
@@ -11292,7 +11291,7 @@ async function tapWalk(browser, engine, size, viewport) {
         await page.evaluate(() => fixture.settleHand());
       }
       await hand("lane").getByText("Queued",{exact:true}).waitFor();
-      const reply = between === "reply", next = button("reviewer", reply ? "Reply…" : "Send");
+      const reply = between === "reply", next = button("reviewer", reply ? "Reply…" : "I’ve done it");
       const q = { x:p.x - (reply ? 42 : 0), y:p.y };
       await align(next,q);
       await page.waitForTimeout(120);
