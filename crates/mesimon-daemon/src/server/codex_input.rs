@@ -219,7 +219,7 @@ impl Daemon {
                 message: "Codex needs a visible empty composer ∙ prompt kept for resend".into(),
             };
         }
-        let mut owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        let mut owed = Owed::pasted(self.seat_key_of(id, ticket), Ack::PROMPT, now_ms());
         owed.expires = None;
         owed.sent = Some(parked);
         owed.resend_words = Some(words);
@@ -479,8 +479,7 @@ impl Daemon {
                 let board_prompt = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
                 self.settle_prompt(id, None, board_prompt);
                 if !board_prompt {
-                    self.lower_hand_on(seat);
-                    self.forget_told_hand(seat);
+                    self.person_prompted(seat);
                 }
             }
             Outcome::ShellCompleted { .. } => {
@@ -490,8 +489,7 @@ impl Daemon {
                 if owned {
                     self.control_submitted(id);
                 }
-                self.lower_hand_on(seat);
-                self.forget_told_hand(seat);
+                self.person_prompted(seat);
                 self.feed.board("daemon", "shell_sent", Some(ticket));
             }
             Outcome::Planning if plan => {

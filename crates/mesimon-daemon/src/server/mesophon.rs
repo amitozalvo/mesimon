@@ -27685,6 +27685,20 @@ exit 1
         assert!(!b.d.owed.contains_key(&id), "both reports settled the resend");
     }
 
+    /// The words a person sends a Codex helper again are that helper's
+    /// (T-2044): owed on its seat, so its receipt lowers its hand and never
+    /// the hand of the ticket's own agent.
+    #[test]
+    fn a_codex_helpers_resend_is_owed_on_its_own_seat() {
+        let (mut b, id, ticket, _) = with_refused_x(SessionKind::Codex);
+        b.d.board.sessions[0].state = SessionState::Idle { stop_reason: StopReason::EndTurn };
+        b.d.board.sessions[0].role = Some("Review".into());
+        let helper = b.d.board.sessions[0].seat_key();
+        assert!(matches!(b.d.resend_unsent(helper), Response::Ok));
+        assert_eq!(b.d.owed[&id].seat, helper);
+        assert!(b.d.owed_on(helper) && !b.d.owed_on(ticket));
+    }
+
     #[test]
     fn manual_ask_codex_only_the_confirmed_resend_turn_consumes_x() {
         use crate::agents::codex::dispatch::{Outcome, Receipt};
