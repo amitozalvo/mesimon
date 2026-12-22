@@ -1141,10 +1141,7 @@ mod tests {
         for b in storyboard(&ENGLISH) {
             let Hero::Flip { size: (w, h), aloft, .. } = b.hero else { continue };
             let ox = (LETTER_W - w) / 2;
-            assert!(
-                ox >= 1 - GAP && ox + w < LETTER_W + GAP,
-                "{w} wide leaves no clear column"
-            );
+            assert!(ox >= 1 - GAP && ox + w < LETTER_W + GAP, "{w} wide leaves no clear column");
             let bottom =
                 if aloft { base + 1 - 16 + (16 - h) / 2 - b.dy + h - 1 } else { base - b.dy };
             if !aloft && b.dy == 0 {

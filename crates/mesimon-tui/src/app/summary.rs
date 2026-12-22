@@ -256,11 +256,11 @@ impl App {
                 })
                 .collect()
         });
+        let links = self.followable(owner, text);
         // What plays on the card: the underline's arrival, revealed from
         // bare, when the ticket had no boxes known before; a change, from
         // the count before, when it had. A read that leaves the count as
         // it was plays nothing.
-        let links = self.followable(owner, text);
         let before = owner.map(|t| self.cached_count(t)).filter(|c| c.total > 0);
         let has_children = !children.is_empty();
         let old = self.summaries.insert(
@@ -450,7 +450,7 @@ impl App {
     /// and the count before it. `None` once the pulse has run its length.
     pub(crate) fn summary_pulse(&self, ticket: ulid::Ulid) -> Option<(u64, Option<Count>)> {
         let p = self.summary_pulses.get(&ticket)?;
-        let after = self.ticket_summary(ticket).map(|s| s.count).unwrap_or_default();
+        let after = Count::of_marks(self.summary_rows(ticket).map(|r| r.done));
         let elapsed = (self.now)().saturating_sub(p.at_ms);
         (elapsed < Theme::summary_pulse_ms(p.from, after)).then_some((elapsed, p.from))
     }
@@ -465,25 +465,23 @@ impl App {
     /// it has a section with a row. Reads the board and the cache, never
     /// the disk — asked once a keypress and once a frame.
     pub fn ticket_summary(&self, ticket: ulid::Ulid) -> Option<TicketSummary> {
-        let t = self.board.ticket(ticket)?;
-        let mut rows: Vec<SummaryRow> = Vec::new();
-        for meta in t.own_notes() {
-            let Some(s) = self.summaries.get(&meta.id).filter(|s| s.current(meta.rev)) else {
-                continue;
-            };
-            let Some(parsed) = &s.rows else { continue };
-            rows.extend_from_slice(parsed);
-        }
-        if rows.is_empty() {
-            return None;
-        }
+        let rows: Vec<SummaryRow> = self.summary_rows(ticket).cloned().collect();
         let count = Count::of_marks(rows.iter().map(|r| r.done));
-        Some(TicketSummary { rows, count })
+        (!rows.is_empty()).then_some(TicketSummary { rows, count })
+    }
+
+    /// Its rows, borrowed: those of each note the cache holds as it is now.
+    pub(super) fn summary_rows(&self, ticket: ulid::Ulid) -> impl Iterator<Item = &SummaryRow> {
+        let notes = self.board.ticket(ticket).into_iter().flat_map(|t| t.own_notes());
+        notes
+            .filter_map(|n| self.summaries.get(&n.id).filter(|s| s.current(n.rev)))
+            .filter_map(|s| s.rows.as_ref())
+            .flatten()
     }
 
     /// `Ctx::ticket_summarised`: is there a dialog to open?
     pub(crate) fn ticket_summarised(&self, ticket: ulid::Ulid) -> bool {
-        self.ticket_summary(ticket).is_some()
+        self.summary_rows(ticket).next().is_some()
     }
 
     /// Is the cache current for this note? A failed read is current until
@@ -572,9 +570,9 @@ impl App {
         let Mode::Summary { ticket, idx } = &self.mode else {
             return None;
         };
-        let s = self.ticket_summary(*ticket)?;
-        let row = s.rows.get((*idx).min(s.rows.len().saturating_sub(1)))?.clone();
-        Some((*ticket, row))
+        let last = self.summary_rows(*ticket).count().checked_sub(1)?;
+        let row = self.summary_rows(*ticket).nth((*idx).min(last))?;
+        Some((*ticket, row.clone()))
     }
 
     /// Space in the dialog: flip the row's box in the note and write it

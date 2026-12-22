@@ -115,18 +115,19 @@ impl App {
             && s.step == super::hand_answers::Step::Choose
     }
 
-    /// A sheet for `p` on this board, asked by `who`, the plan run.
+    /// A sheet for `p` on this board, as `ticket`'s hand `h` asks it, the
+    /// plan run.
     pub(crate) fn change_sheet(
         &self,
         p: &Proposal,
         new: &[usize],
-        revision: u64,
-        who: &str,
+        ticket: ulid::Ulid,
+        h: &OpenHand,
     ) -> ChangeSheet {
         let mut c = ChangeSheet {
             proposal: p.clone(),
-            read_only: false,
-            lowers: false,
+            read_only: h.waiting(),
+            lowers: self.can_lower_hand(ticket, h),
             digest: p.digest(),
             new: new.to_vec(),
             lines: Vec::new(),
@@ -134,12 +135,12 @@ impl App {
             blocked: None,
             pending: Vec::new(),
             plan: proposal::plan(p, &proposal::kept(p), &self.proposal_world()),
-            revision,
+            revision: h.revision,
             stamp: String::new(),
             shown: BTreeSet::new(),
             diff_scroll: 0,
         };
-        self.change_plan(&mut c, who);
+        self.change_plan(&mut c, self.asker_word(h));
         c
     }
 
@@ -210,14 +211,8 @@ impl App {
         if !proposals::live(h) || h.revision != revision {
             return;
         }
-        let who = self.asker_word(h);
-        let Some((p, new)) = self.proposal_body(ticket, &id).map(|(p, n)| (p.clone(), n.to_vec()))
-        else {
-            return;
-        };
-        let mut sheet = self.change_sheet(&p, &new, revision, who);
-        sheet.read_only = h.waiting();
-        sheet.lowers = self.can_lower_hand(ticket, h);
+        let Some((p, new)) = self.proposal_body(ticket, &id) else { return };
+        let sheet = self.change_sheet(p, new, ticket, h);
         if let Some(s) = self.answers.sheet.as_mut() {
             s.change = Some(sheet);
             s.cursor = 0;

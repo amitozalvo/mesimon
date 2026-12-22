@@ -101,8 +101,9 @@ pub(crate) struct Open {
     /// rows are laid for the room it opens into.
     pub room_gain: std::cell::Cell<usize>,
     /// The hand the last look found open, whether on the whole screen
-    /// (T-1931) and whether one of its fields had the keys: its rise onto it, the lit head's row on the page drawn this
-    /// frame, and a page drawn under the rise.
+    /// (T-1931) and whether one of its fields had the keys: its rise onto
+    /// it, the lit head's row on the page drawn this frame, and a page drawn
+    /// under the rise.
     pub stood: std::cell::RefCell<Option<(String, bool, bool)>>,
     pub full_motion: std::cell::Cell<Option<FullMotion>>,
     pub lit_at: std::cell::Cell<Option<u16>>,

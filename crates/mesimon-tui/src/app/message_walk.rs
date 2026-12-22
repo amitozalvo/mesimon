@@ -158,13 +158,9 @@ impl App {
         if self.page_link.borrow().is_some() {
             self.let_go_link();
         }
-        self.glide_from_here();
-        let glide = self.preview.glide.get();
-        self.leave_ask_for_reading();
         // The blank row over the message is the window's first, which fades.
         let row = prompts.get(to).map_or(usize::MAX, |(_, row)| row.saturating_sub(1));
-        self.preview.jump(row);
-        self.preview.glide.set(glide);
+        self.glide_to(row);
         self.full_page.walked.set(prompts.get(to).map(|(message, _)| Walked {
             session,
             generation,

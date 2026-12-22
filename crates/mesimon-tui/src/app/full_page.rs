@@ -108,8 +108,7 @@ impl App {
             .preview_session()
             .is_some_and(|s| !self.page_composed.borrow().contains_key(&s.id));
         if opening && unread && self.rail_hand().is_some() {
-            self.hand_reveal.set(true);
-            self.hand_restore.set(None);
+            self.reveal_hand();
         }
         self.ctx_dirty();
     }
@@ -289,11 +288,7 @@ impl App {
             Some(i) => self.go_to_hand(&hands[i].id),
             None if up => {}
             None => {
-                self.glide_from_here();
-                let glide = self.preview.glide.get();
-                self.leave_ask_for_reading();
-                self.preview.jump(usize::MAX);
-                self.preview.glide.set(glide);
+                self.glide_to(usize::MAX);
             }
         }
     }
@@ -339,10 +334,18 @@ impl App {
             self.hand_left.borrow_mut().take();
             // On its row already, but out of sight: shown again, as Enter
             // shows it. A row landed on is `rail_after`'s to reveal.
-            self.hand_reveal.set(true);
-            self.hand_restore.set(None);
+            self.reveal_hand();
             self.ctx_dirty();
         }
+    }
+
+    /// The page read at `row`, the ask let go of, the window gliding there.
+    pub(super) fn glide_to(&mut self, row: usize) {
+        self.glide_from_here();
+        let glide = self.preview.glide.get();
+        self.leave_ask_for_reading();
+        self.preview.jump(row);
+        self.preview.glide.set(glide);
     }
 
     /// The next frame's window glides from the rows on screen now, as a

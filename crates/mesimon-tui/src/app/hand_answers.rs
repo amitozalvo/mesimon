@@ -554,41 +554,26 @@ impl App {
         if s.read {
             return Vec::new();
         }
+        let close = Row::new("Close", Act::Close).key("esc");
         if s.closed.is_some() || h.dismissible_proposal() {
-            return vec![Row::new("Close", Act::Close).key("esc")];
+            return vec![close];
         }
         if s.revision != h.revision {
-            return vec![
-                Row::new("See the new ask", Act::Review).key("enter"),
-                Row::new("Close", Act::Close).key("esc"),
-            ];
+            return vec![Row::new("See the new ask", Act::Review).key("enter"), close];
         }
         // A stranded hand is lowered from its sheet's row; `X` is a decided
         // proposal's alone, here as on the page (T-1962).
         let lower =
             self.can_lower_hand(s.ticket, h).then(|| Row::new("Lower the hand", Act::Lower));
-        match rule::recovery_row(&h.status) {
-            Some(rule::Act::Resend) => {
+        let recover = rule::recovery_row(&h.status).map(|act| match act {
+            rule::Act::Resend => {
                 let label = if s.armed { "Resend: enter again sends" } else { "Resend" };
-                let mut rows =
-                    vec![Row::new(label, Act::Resend).detail(format!("it may reach {who} twice"))];
-                rows.extend(lower);
-                rows.push(Row::new("Close", Act::Close).key("esc"));
-                return rows;
+                Row::new(label, Act::Resend).detail(format!("it may reach {who} twice"))
             }
-            Some(_) => {
-                let mut rows =
-                    vec![Row::new("Cancel the undelivered answer", Act::CancelUndelivered)];
-                rows.extend(lower);
-                rows.push(Row::new("Close", Act::Close).key("esc"));
-                return rows;
-            }
-            None if h.status == HandStatus::Stale => {
-                let mut rows: Vec<Row> = lower.into_iter().collect();
-                rows.push(Row::new("Close", Act::Close).key("esc"));
-                return rows;
-            }
-            None => {}
+            _ => Row::new("Cancel the undelivered answer", Act::CancelUndelivered),
+        });
+        if recover.is_some() || h.status == HandStatus::Stale {
+            return recover.into_iter().chain(lower).chain([close]).collect();
         }
         let Some(spec) = &h.ask else {
             // A hand of words alone (T-1633): lowered, or asked about.
@@ -891,9 +876,7 @@ impl App {
             if let Some((p, new)) =
                 self.proposal_body(ticket, &h.id).map(|(p, n)| (p.clone(), n.to_vec()))
             {
-                let mut sheet = self.change_sheet(&p, &new, h.revision, self.asker_word(h));
-                sheet.read_only = h.waiting();
-                sheet.lowers = self.can_lower_hand(ticket, h);
+                let mut sheet = self.change_sheet(&p, &new, ticket, h);
                 if let Some(k) = kept {
                     sheet.shown = k.shown;
                 }
@@ -912,8 +895,7 @@ impl App {
         } else if !self.hand_pin.borrow().as_ref().is_some_and(|p| p.id == s.id) {
             // The cursor on it, but the page let go of it (End, the
             // reader's own paging): the person who opens a hand sees it.
-            self.hand_reveal.set(true);
-            self.hand_restore.set(None);
+            self.reveal_hand();
         }
         if self.hand_left.borrow().as_deref() == Some(s.id.as_str()) {
             self.hand_left.borrow_mut().take();
@@ -988,10 +970,15 @@ impl App {
         {
             self.set_screen(Screen::Ticket { ticket, rail_idx: at });
             self.hand_left.borrow_mut().take();
-            self.hand_reveal.set(true);
-            self.hand_restore.set(None);
+            self.reveal_hand();
             self.ctx_dirty();
         }
+    }
+
+    /// The next frame brings the lit hand into view, wherever the page was.
+    pub(super) fn reveal_hand(&self) {
+        self.hand_reveal.set(true);
+        self.hand_restore.set(None);
     }
 
     pub(super) fn answer_write(&mut self, cmd: Command) -> bool {

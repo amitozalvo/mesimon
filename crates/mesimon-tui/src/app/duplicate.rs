@@ -70,8 +70,6 @@ impl Dialog {
 impl App {
     pub(super) fn open_duplicate(&mut self) {
         let Some(source) = self.selected_ticket().filter(|t| !t.is_archived()) else { return };
-        self.hits.borrow_mut().clear(Default::default());
-        self.press_at.set(None);
         self.mode = Mode::Duplicate(Dialog {
             ticket: source.id,
             title: EditBuffer::from_text(
@@ -85,6 +83,7 @@ impl App {
             error: None,
             copying: false,
         });
+        self.prepare_chord();
     }
 
     fn duplicate_unavailable(&self, source: &Ticket) -> Option<&str> {

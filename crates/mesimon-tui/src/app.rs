@@ -10774,7 +10774,13 @@ impl App {
     /// is up. One ticket's answer is `ticket_plan_able`; the column's is
     /// any of them.
     pub(crate) fn column_plan_able(&self, column: &str) -> bool {
-        self.board.column_tickets(column).iter().any(|t| self.ticket_plan_able(t.id))
+        // From the panes, not the tickets: `ctx` asks this for every frame
+        // and key, a pane is rare, and each seat looked up walks the sessions.
+        let panes = self.board.sessions.iter().filter(|s| s.state.has_pane());
+        panes
+            .filter(|s| self.ticket_plan_able(s.ticket))
+            .filter_map(|s| self.board.ticket(s.ticket))
+            .any(|t| t.column == column && !t.is_archived())
     }
 
     /// Whether an ask field's words are a shell line (T-1211): the agent's
@@ -11231,15 +11237,8 @@ impl App {
             DraftFor::Session(ticket, id) => self.board.bound_session(*ticket, *id).is_some(),
             DraftFor::Unstarted(_) => true,
             DraftFor::Offer(ticket, name, tier) => {
-                let named = |s: &&mesimon_core::board::SessionRecord| {
-                    s.role.as_deref().is_some_and(|r| mesimon_core::helper::same_name(r, name))
-                };
                 self.board.helper_in_slot(*ticket, name, tier).is_some()
-                    || !self
-                        .board
-                        .live_helpers(*ticket)
-                        .chain(self.board.helper_corpses(*ticket))
-                        .any(|s| named(&s))
+                    || !self.has_helper(*ticket, name)
             }
         }
     }
@@ -12437,10 +12436,6 @@ impl App {
             || self.tag_armed.as_ref().is_some_and(|a| a.naming.is_some())
     }
 
-    /// Every field that takes a key as text — `typing` plus the picker's
-    /// query and the in-place fields of the dialogs, which is each barrier
-    /// `handle_key_inner` routes before the keymap. Hebrew there is a
-    /// title's letters, not a stray key, so the layout pause is not read.
     /// What a reload would lose (T-1994 B1): a field open, a choice or chord
     /// under way, or words kept on a ticket page. The keyboard's `U` never
     /// reaches these; a restart from the phone follows only where it would.
@@ -12459,6 +12454,10 @@ impl App {
             )
     }
 
+    /// Every field that takes a key as text — `typing` plus the picker's
+    /// query and the in-place fields of the dialogs, which is each barrier
+    /// `handle_key_inner` routes before the keymap. Hebrew there is a
+    /// title's letters, not a stray key, so the layout pause is not read.
     pub(crate) fn text_field(&self) -> bool {
         self.typing()
             || matches!(&self.mode, Mode::Duplicate(d) if d.naming())
@@ -16176,9 +16175,7 @@ impl App {
             }
             Scope::Summary => {
                 let len = match &self.mode {
-                    Mode::Summary { ticket, .. } => {
-                        self.ticket_summary(*ticket).map_or(0, |s| s.rows.len())
-                    }
+                    Mode::Summary { ticket, .. } => self.summary_rows(*ticket).count(),
                     _ => 0,
                 };
                 if let Mode::Summary { idx, .. } = &mut self.mode {
@@ -23288,15 +23285,18 @@ impl App {
             return Vec::new();
         }
         let mut offers = self.board.valid_helpers();
-        offers.retain(|h| {
-            !self
-                .board
-                .live_helpers(ticket)
-                .chain(self.board.helper_corpses(ticket))
-                .filter_map(|s| s.role.as_deref())
-                .any(|role| mesimon_core::helper::same_name(role, &h.name))
-        });
+        offers.retain(|h| !self.has_helper(ticket, &h.name));
         offers
+    }
+
+    /// Whether `ticket` has the helper `name`, on whatever tier: seated, or
+    /// ended and still on the rail.
+    fn has_helper(&self, ticket: ulid::Ulid, name: &str) -> bool {
+        self.board
+            .live_helpers(ticket)
+            .chain(self.board.helper_corpses(ticket))
+            .filter_map(|s| s.role.as_deref())
+            .any(|role| mesimon_core::helper::same_name(role, name))
     }
 
     /// Whom the ticket page's selected row is about, where it is a helper

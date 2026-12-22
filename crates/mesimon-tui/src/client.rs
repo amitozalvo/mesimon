@@ -666,7 +666,10 @@ fn alive(pid: u32) -> bool {
 fn alive(pid: u32) -> bool {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         // The state follows the command's closing parenthesis.
-        Ok(stat) => stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next()) != Some('Z'),
+        Ok(stat) => {
+            stat.rsplit_once(')').and_then(|(_, rest)| rest.trim_start().chars().next())
+                != Some('Z')
+        }
         Err(_) => false,
     }
 }
@@ -986,7 +989,10 @@ mod tests {
         std::fs::write(&sock, "").unwrap();
         let held = std::fs::File::create(&lock).unwrap();
         // SAFETY: an exclusive flock on a descriptor this test owns.
-        assert_eq!(unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) }, 0);
+        assert_eq!(
+            unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&held), libc::LOCK_EX) },
+            0
+        );
 
         // The successor holds both; the old daemon exits, and its parent has
         // not reaped it yet: the wait ends all the same.

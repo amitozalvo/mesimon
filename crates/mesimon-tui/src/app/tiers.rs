@@ -157,16 +157,21 @@ impl App {
                 ..
             }) => self.unstarted(*ticket) && book.cycle(None).len() > 1,
             Mode::Input { .. } | Mode::Editor(_) => false,
-            _ if matches!(self.rail_row(), Some(RailRow::HelperOffer(_))) => {
-                book.cycle(None).len() > 1
-            }
-            _ if self.selected_helper().is_some() => self
-                .selected_helper()
-                .and_then(|(_, id)| self.board.session(id))
-                .is_some_and(|s| book.cycle(s.kind.provider()).len() > 1),
-            // A helper's hand is no row of the ticket's own agent's.
-            _ if matches!(self.rail_hand(), Some((h, _)) if self.hand_is_helpers(&h)) => false,
-            _ => self.subject().is_some_and(|t| self.unstarted(t) && book.cycle(None).len() > 1),
+            _ => match self.rail_row() {
+                Some(RailRow::HelperOffer(_)) => book.cycle(None).len() > 1,
+                Some(RailRow::Session(s)) if s.role.is_some() => {
+                    book.cycle(s.kind.provider()).len() > 1
+                }
+                // A helper's hand is no row of the ticket's own agent's.
+                Some(RailRow::Hand(_))
+                    if self.rail_hand().is_some_and(|(h, _)| self.hand_is_helpers(&h)) =>
+                {
+                    false
+                }
+                _ => {
+                    self.subject().is_some_and(|t| self.unstarted(t) && book.cycle(None).len() > 1)
+                }
+            },
         }
     }
 
