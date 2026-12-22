@@ -802,6 +802,33 @@ impl Daemon {
         }
     }
 
+    /// What `seat_seed_primary_marks` reads, for a start that could not read the
+    /// file: it reads again now, was last saved by the older build, and this edit
+    /// moves a hand beside the primary's mark. The hands before it are the last
+    /// that match the one digest, so the mark is kept apart, and stamped, first.
+    /// A state in memory was seeded by its start. Nothing is refused for it.
+    pub(in crate::server) fn seat_keep_primary_mark(&mut self, before: &Ticket, after: &Ticket) {
+        if self.team.state.is_some() || before.raised.is_none() || before.raised != after.raised {
+            return;
+        }
+        let synced = digest_of(&primary_hands(before));
+        if synced == digest_of(&primary_hands(after)) {
+            return;
+        }
+        let path = self.paths.team_file();
+        let Ok(Some(mut disk)) = TeamState::load(&path) else { return };
+        let Some(seat) = disk.seat_key(0) else { return };
+        let hex = ObjectId::seat_hands(&crypto::derive_seat_id_key(&seat), before.id).to_hex();
+        if disk.seat_raised.contains_key(&hex) || disk.seat_digests.get(&hex) != Some(&synced) {
+            return;
+        }
+        disk.seat_raised.insert(hex, digest_of(&before.raised));
+        disk.stamp(true);
+        if let Err(e) = disk.save(&path) {
+            self.journal.line(&format!("could not save the primary mark last synced: {e}"));
+        }
+    }
+
     /// A primary's mark is up as last synced while its ticket's other hands
     /// have moved since: `seat_raised` alone says so. Without it the mark reads
     /// as edited here (`seat_take_hands`), and the next start cannot read it

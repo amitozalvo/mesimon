@@ -6885,6 +6885,96 @@ fn an_older_build_after_a_persons_hand_revives_no_cleared_mark() {
     }
 }
 
+/// T-2032: the older build saved `team.json` last, so its one digest is all that
+/// says the primary's mark was synced, and this build's start could not read it.
+/// A person's hand raised once it reads again keeps the mark apart first, with a
+/// helper's mark beside it or not, so the studio's clear still takes it down.
+#[test]
+fn a_persons_hand_keeps_the_mark_an_older_build_synced_past_an_unreadable_start() {
+    use mesimon_core::board::{Raised, SessionRecord};
+    for helper in [false, true] {
+        let (mut b, studio, seat) = Bed::seat_pair();
+        let t = ulid::Ulid::new();
+        b.apply(b.record_by(&studio, ObjectId::from(t), 1, 0, ticket("asks")));
+        let mark = |by: u128, reason: &str| Raised {
+            at: "@1".into(),
+            by: format!("agent:{}", uuid::Uuid::from_u128(by)),
+            reason: reason.into(),
+            for_crown: true,
+        };
+        b.d.save_ticket_change(t, |t| t.raised = Some(mark(1, "primary"))).unwrap();
+        b.d.team_seat_outgoing();
+        let id = b.d.seat_hands_object(t).unwrap();
+        b.accept(id);
+        b.d.team_save();
+
+        // Offline: the older build, then this one, which cannot read the file.
+        let caps = b.d.team.caps.take();
+        older_start(&mut b);
+        let (path, away) = (b.d.paths.team_file(), b.d.paths.team_file().with_extension("away"));
+        std::fs::rename(&path, &away).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        b.d.team.state = None;
+        b.d.seat_seed_primary_marks();
+        b.d.team_read_state();
+        assert!(b.d.team.state.is_none());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::rename(&away, &path).unwrap();
+        b.d.team_tick();
+        let mut kept = TeamState::load(&path).unwrap().unwrap();
+        assert!(kept.seat_digests.contains_key(&id.to_hex()) && kept.seat_raised.is_empty());
+        assert_eq!(team_stamp(&b), 4, "nothing moved yet");
+
+        let state = SessionState::Running;
+        let by = uuid::Uuid::from_u128(5);
+        let mut rec = SessionRecord::new(by, SessionKind::Claude, t, vec![], "/r".into(), state);
+        rec.role = Some("Review".into());
+        let key = rec.seat_key();
+        b.d.board.sessions.push(rec);
+        b.d.save_ticket_change(t, |t| {
+            t.open_hands.push(mesimon_core::person_hand::OpenHand {
+                id: "h".into(),
+                by: format!("agent:{by}"),
+                at_ms: 1,
+                reason: "mine".into(),
+                ..Default::default()
+            });
+            if helper {
+                t.set_mark(key, Some(mark(5, "helper's")));
+            }
+        })
+        .unwrap();
+        assert_eq!(team_stamp(&b), 5, "{helper}: before any other save of it");
+        // The mark and the stamp, and nothing else of the file.
+        let saved = TeamState::load(&path).unwrap().unwrap();
+        assert_eq!(saved.seat_raised.len(), 1, "{helper}");
+        kept.seat_raised = saved.seat_raised.clone();
+        kept.stamp(true);
+        let json = |s: &TeamState| serde_json::to_value(s).unwrap();
+        assert_eq!(json(&saved), json(&kept), "{helper}");
+
+        // This build again, and the studio's clear is there before the upload.
+        b.d.board.tickets = store::load(&b.d.paths).unwrap().board.tickets;
+        b.d.seat_seed_primary_marks();
+        b.d.team_read_state();
+        b.d.team_save();
+        assert_eq!(team_stamp(&b), 5, "{helper}");
+        b.d.team.caps = caps;
+        b.d.team_seat_outgoing();
+        assert!(b.outbound(id).is_some(), "{helper}: still on its way");
+        let cleared = SharedSeatHands { ticket: t, ..Default::default() };
+        let r = b.seat_record(&studio, &seat, id, 2, SharedObject::SeatHands(cleared));
+        assert_eq!(b.d.team_apply_record(&r), ApplyOutcome::Applied);
+        let shown = b.d.board.ticket(t).unwrap();
+        assert!(shown.raised.is_none(), "{helper}: the studio took it down");
+        assert_eq!(shown.open_hands.len(), 1, "{helper}");
+        assert_eq!(shown.helper_hands.len(), usize::from(helper), "{helper}");
+        b.d.team_tick();
+        b.d.team_save();
+        assert_eq!(team_stamp(&b), if helper { 5 } else { 4 }, "{helper}");
+    }
+}
+
 /// T-2032: a shared-checkout Codex agent marked exited while its runtime stops
 /// is still this computer's: the ticket is let go when the cleanup is done.
 #[test]

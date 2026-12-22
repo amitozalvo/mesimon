@@ -68719,7 +68719,11 @@ later slices call.
   the mark then read as edited here, and it beat the sibling's clear. A person's
   hand is not refused where that stamp cannot be written; the tick tries again.
   A run whose start could not read the file asks the file itself, at the save
-  and on the tick, so one that reads again meanwhile is stamped too.
+  and on the tick, so one that reads again meanwhile is stamped too. Where the
+  older build saved that file last there is no `seat_raised` to ask for: the save
+  that moves a hand beside the mark reads the mark off the older build's digest
+  and the hands before the edit, and writes it with the stamp first
+  (`seat_keep_primary_mark`). After the edit nothing could tell it any more.
 - A `team.json` that is there and could not be read at the start is not an
   unshared board: a helper's mark is refused until the file reads and is stamped,
   though the run itself goes on sharing nothing. *Refuted:* taking no state in

@@ -17843,6 +17843,7 @@ impl Daemon {
         let before = t.clone();
         f(t);
         let t = t.clone();
+        self.seat_keep_primary_mark(&before, &t);
         let stamped = if !t.helper_hands.is_empty() {
             self.team_stamp_helper_ticket()
         } else {
