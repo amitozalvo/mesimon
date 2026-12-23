@@ -70454,3 +70454,15 @@ ci only. The first three are the ones the T-1877 block above left to this ticket
   `server`'s `a_long_codex_plan_is_whole_in_its_note_and_in_the_keyed_read` and
   `a_codex_plan_s_diagram_and_hidden_characters_reach_its_review`,
   `board`'s `a_plan_past_the_note_cap_says_it_was_cut_and_by_how_much`. No live Codex run was made.
+
+## Assistant replies carry the board name (T-2061, 2026-12-23)
+
+`Ready`, `Confirm`, `Connected` and `Board` carry the scrubbed repository directory name.
+A sealed offline copy carries it in its held `Board`. Older replies and copies still decode
+with the field absent, and older readers ignore the added field. Relay storage cannot supply
+the name because it keeps no board names.
+
+Live Duet case for the companion relay build. Pair two differently named boards on one Mac
+with offline copies enabled. Ask Duet to list both waiting boards and match each set of
+confirmation words to its board. Confirm one, then read it live and with the Mac offline.
+Duet should report the same name in both reads.

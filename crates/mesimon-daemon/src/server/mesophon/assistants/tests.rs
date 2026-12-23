@@ -251,10 +251,12 @@ fn cards(reply: &wire::Reply) -> &[Card] {
 #[test]
 fn a_code_pairs_and_only_the_typed_words_turn_the_assistant_on() {
     let mut b = bed();
+    b.d.paths.repo_root.set_file_name("Stu\ndio\u{202e}");
     b.ticket("Fix the parser", "");
     let mut seat = b.pair_assistant("Claude", Switches::default());
     assert_eq!(seat.ready["reply"]["kind"], "ready");
     assert_eq!(seat.ready["reply"]["stage"], "waiting");
+    assert_eq!(seat.ready["reply"]["board_name"], "Studio");
 
     let info = b.info();
     assert!(info.assistant_code.is_none(), "the code is spent");
@@ -278,12 +280,14 @@ fn a_code_pairs_and_only_the_typed_words_turn_the_assistant_on() {
             "{reply:?}"
         );
     }
-    let wire::Reply::Confirm { words, expires_secs } = b.ask(&mut seat, wire::Request::Confirm {})
+    let wire::Reply::Confirm { words, expires_secs, board_name } =
+        b.ask(&mut seat, wire::Request::Confirm {})
     else {
         panic!("its words")
     };
     assert_eq!(words.len(), 3);
     assert!(expires_secs <= 600 && expires_secs > 590);
+    assert_eq!(board_name.as_deref(), Some("Studio"));
 
     // Words that are not its own do not turn it on.
     let grant = seat.grant.to_hex();
@@ -302,13 +306,17 @@ fn a_code_pairs_and_only_the_typed_words_turn_the_assistant_on() {
     assert!(b.file()["grants"][0].get("words").is_none(), "the words are spent");
     // The waiting connection hears it, then reads the board.
     let told = b.inbox(&mut seat);
-    assert!(told.iter().any(|a| a["reply"]["kind"] == "connected"), "{told:?}");
+    let connected = told.iter().find(|a| a["reply"]["kind"] == "connected").expect("connected");
+    assert_eq!(connected["reply"]["board_name"], "Studio");
     let board = b.ask(&mut seat, wire::Request::Board {});
+    let wire::Reply::Board { board_name, .. } = &board else { panic!("{board:?}") };
+    assert_eq!(board_name.as_deref(), Some("Studio"));
     assert_eq!(cards(&board).len(), 1);
     assert_eq!(cards(&board)[0].title, "Fix the parser");
     assert!(matches!(
         b.ask(&mut seat, wire::Request::Confirm {}),
-        wire::Reply::Connected { switches } if switches == Switches::default()
+        wire::Reply::Connected { switches, board_name }
+            if switches == Switches::default() && board_name.as_deref() == Some("Studio")
     ));
     assert!(b.info().assistants[0].last_asked_ms.is_some());
 }
@@ -446,6 +454,7 @@ fn every_phone_request_is_refused_on_an_assistants_grant() {
 fn a_phone_and_an_assistant_pair_in_either_order_and_share_nothing() {
     for phone_first in [true, false] {
         let mut b = bed();
+        b.d.paths.repo_root.set_file_name("Work\nshop\u{202e}");
         let id = b.ticket("Fix the parser", "the description");
         let (mut phone, mut seat) = if phone_first {
             let phone = b.pair_phone();
@@ -531,6 +540,8 @@ fn a_phone_and_an_assistant_pair_in_either_order_and_share_nothing() {
                     control::open_shelf(board_id, seat.grant, &item, &seat.keys, &b.host.public())
                         .expect("the assistant opens its own copy");
                 let copy: wire::OfflineCopy = serde_json::from_value(held).unwrap();
+                let wire::Reply::Board { board_name, .. } = &copy.held else { panic!("{copy:?}") };
+                assert_eq!(board_name.as_deref(), Some("Workshop"));
                 assert_eq!(cards(&copy.held)[0].title, "Fix the parser");
                 assert!(cards(&copy.held)[0].latest.is_none(), "its notes switch is off");
                 assert!(control::open_shelf(
@@ -696,7 +707,7 @@ fn an_answer_holds_the_listed_fields_and_none_of_the_excluded_text() {
     let wire = serde_json::to_value(&board).unwrap();
     let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["at", "columns", "kind", "tickets"]);
+    assert_eq!(keys, ["at", "board_name", "columns", "kind", "tickets"]);
     let mut keys: Vec<&str> =
         wire["tickets"][0].as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort_unstable();

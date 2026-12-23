@@ -842,8 +842,19 @@ impl Daemon {
             .map(|(peer, _)| peer.clone())
             .collect();
         for peer in peers {
-            self.assistant_answer(&peer, 0, wire::Reply::Connected { switches });
+            let reply = self.assistant_connected(switches);
+            self.assistant_answer(&peer, 0, reply);
         }
+    }
+
+    fn assistant_board_name(&self) -> String {
+        mesimon_core::text::scrub_text(&mesimon_core::boardlink::board_name(
+            &self.paths.repo_root.to_string_lossy(),
+        ))
+    }
+
+    fn assistant_connected(&self, switches: Switches) -> wire::Reply {
+        wire::Reply::Connected { switches, board_name: Some(self.assistant_board_name()) }
     }
 
     // ---- the relay's frames ----------------------------------------------
@@ -964,6 +975,7 @@ impl Daemon {
                 incarnation: self.control.incarnation.to_hex(),
                 stage: grant.stage,
                 switches: grant.switches,
+                board_name: Some(self.assistant_board_name()),
             },
         })
         .unwrap_or_default();
@@ -1070,9 +1082,11 @@ impl Daemon {
         if g.stage == Stage::Waiting {
             let left = (g.paired_ms + wire::PAIRING_SECS * 1000).saturating_sub(now) / 1000;
             return match ask {
-                wire::Request::Confirm {} if left > 0 => {
-                    wire::Reply::Confirm { words: g.words.clone(), expires_secs: left }
-                }
+                wire::Request::Confirm {} if left > 0 => wire::Reply::Confirm {
+                    words: g.words.clone(),
+                    expires_secs: left,
+                    board_name: Some(self.assistant_board_name()),
+                },
                 wire::Request::Confirm {} => wire::Reply::Revoked,
                 _ => wire::Reply::refused(
                     Refusal::Waiting,
@@ -1108,7 +1122,7 @@ impl Daemon {
     ) -> wire::Reply {
         let not_found = || wire::Reply::refused(Refusal::NotFound, "no such ticket on the board");
         match ask {
-            wire::Request::Confirm {} => wire::Reply::Connected { switches },
+            wire::Request::Confirm {} => self.assistant_connected(switches),
             wire::Request::Board {} => self.assistant_board(by),
             wire::Request::Ticket { ticket } => {
                 let Some(t) = self.assistant_ticket_of(ticket) else { return not_found() };
@@ -1254,7 +1268,13 @@ impl Daemon {
                 }
             }
         }
-        wire::Reply::Board { at: mesimon_core::clock::now_ms(), columns, tickets, omitted }
+        wire::Reply::Board {
+            at: mesimon_core::clock::now_ms(),
+            board_name: Some(self.assistant_board_name()),
+            columns,
+            tickets,
+            omitted,
+        }
     }
 
     // ---- letters: what an assistant left while this Mac was away ----------
@@ -1384,8 +1404,10 @@ impl Daemon {
     fn assistant_copy(&mut self, g: &AssistantGrant, now: Instant) -> Option<Wire> {
         let by = self.assistant_principal(g.id, g.device)?;
         let held = self.assistant_board(&by);
-        let wire::Reply::Board { columns, tickets, omitted, .. } = &held else { return None };
-        let key = key_of(&serde_json::to_string(&(columns, tickets, omitted)).ok()?);
+        let wire::Reply::Board { board_name, columns, tickets, omitted, .. } = &held else {
+            return None;
+        };
+        let key = key_of(&serde_json::to_string(&(board_name, columns, tickets, omitted)).ok()?);
         let was = self.control.assistants.copies.get(&g.id);
         if was.is_some_and(|c| c.key == key && now.duration_since(c.sent) < OFFLINE_REFRESH) {
             return None;

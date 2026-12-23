@@ -295,7 +295,8 @@ pub struct NoteLine {
     pub at: u64,
 }
 
-/// What an assistant is told.
+/// What an assistant is told. `board_name` is the Mac's display name for
+/// this board, absent from replies produced by older Macs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
@@ -305,21 +306,29 @@ pub enum Reply {
         incarnation: String,
         stage: Stage,
         switches: Switches,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_name: Option<String>,
     },
     /// A waiting assistant's three words, to show its own person, who types
     /// them at the Mac.
     Confirm {
         words: Vec<String>,
         expires_secs: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_name: Option<String>,
     },
     /// `confirm` on a grant already turned on.
     Connected {
         switches: Switches,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_name: Option<String>,
     },
     /// The board. `at` is when this Mac built it, epoch ms. `omitted` counts
     /// tickets left out to fit, so a cut board never reads as a whole one.
     Board {
         at: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board_name: Option<String>,
         columns: Vec<String>,
         tickets: Vec<Card>,
         #[serde(default, skip_serializing_if = "is_zero")]
@@ -823,10 +832,39 @@ mod tests {
     }
 
     #[test]
+    fn board_names_round_trip_and_stay_absent_in_older_replies() {
+        let switches = Switches::default();
+        for mut body in [
+            serde_json::json!({
+                "kind": "ready", "incarnation": "one", "stage": "waiting", "switches": switches
+            }),
+            serde_json::json!({
+                "kind": "confirm", "words": ["one", "two", "three"], "expires_secs": 60
+            }),
+            serde_json::json!({"kind": "connected", "switches": switches}),
+            serde_json::json!({"kind": "board", "at": 10, "columns": [], "tickets": []}),
+        ] {
+            let old: Reply = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(serde_json::to_value(old).unwrap(), body);
+
+            body["board_name"] = "Studio".into();
+            let named: Reply = serde_json::from_value(body.clone()).unwrap();
+            assert_eq!(serde_json::to_value(named).unwrap(), body);
+        }
+    }
+
+    #[test]
     fn an_offline_copy_off_missing_or_stale_is_unavailable_never_empty() {
-        let board =
-            Reply::Board { at: 10, columns: vec!["TODO".into()], tickets: vec![], omitted: 0 };
+        let board = Reply::Board {
+            at: 10,
+            board_name: Some("Studio".into()),
+            columns: vec!["TODO".into()],
+            tickets: vec![],
+            omitted: 0,
+        };
         let copy = OfflineCopy { at: 10, held: board.clone(), words: Some(false) };
+        let copy: OfflineCopy =
+            serde_json::from_value(serde_json::to_value(copy).unwrap()).unwrap();
         let unavailable = |r: Reply| matches!(r, Reply::Unavailable { .. });
         let on = Switches { offline: true, ..Default::default() };
         assert!(unavailable(offline_answer(Switches::default(), Some(&copy), 11)));
@@ -842,8 +880,13 @@ mod tests {
     /// however fresh; one built without them is served either way.
     #[test]
     fn a_copy_with_words_is_unavailable_once_notes_are_off() {
-        let board =
-            Reply::Board { at: 10, columns: vec!["TODO".into()], tickets: vec![], omitted: 0 };
+        let board = Reply::Board {
+            at: 10,
+            board_name: None,
+            columns: vec!["TODO".into()],
+            tickets: vec![],
+            omitted: 0,
+        };
         let with_words = OfflineCopy { at: 10, held: board.clone(), words: Some(true) };
         let bare = OfflineCopy { at: 10, held: board.clone(), words: Some(false) };
         let offline = Switches { offline: true, ..Default::default() };
@@ -872,7 +915,8 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(old.words, None, "the old copy does not say");
-        let Reply::Board { tickets, .. } = &old.held else { panic!("{old:?}") };
+        let Reply::Board { tickets, board_name, .. } = &old.held else { panic!("{old:?}") };
+        assert_eq!(*board_name, None);
         assert!(tickets[0].latest.is_some(), "and it holds a latest line");
         let offline = Switches { offline: true, ..Default::default() };
         let both = Switches { offline: true, notes: true, ..Default::default() };
