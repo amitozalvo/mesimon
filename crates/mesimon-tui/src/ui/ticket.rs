@@ -164,6 +164,10 @@ pub(super) fn created_clause(
     created_at_epoch_ms(&ticket.created_at).map(|ms| format!("{}{by}", age_created(now, ms)))
 }
 
+/// The state line's clause on a ticket an assistant filed and its owner has
+/// not started (T-2050).
+pub(super) const START_HOLD: &str = " ∙ waits for your start";
+
 /// How many pull requests the header lists before folding the rest into a
 /// count: the newest matter, and the header is not a list.
 const PR_ROWS: usize = 3;
@@ -476,6 +480,12 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
         Span::styled(previous, d2),
         Span::styled(created, d2),
     ];
+    // A ticket an assistant filed (T-2050) starts no agent, the crown's or
+    // a rule's, until its owner starts one: said beside who filed it, for
+    // as long as that holds.
+    if ticket.assistant.start_hold {
+        ident_spans.push(Span::styled(START_HOLD.to_string(), d2));
+    }
     // What the ticket's agents have cost (T-327): mesimon's estimate, shown
     // only while the cards wear their cost instead of their age (T-572) — the
     // person who chose `$` is the one who reads it. A model with no published

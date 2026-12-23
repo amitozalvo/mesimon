@@ -361,9 +361,10 @@ fn is_zero(n: &usize) -> bool {
 }
 
 /// What was asked under an operation id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Asked {
+    #[default]
     File,
     Start,
 }

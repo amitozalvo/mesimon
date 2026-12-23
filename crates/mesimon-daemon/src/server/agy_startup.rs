@@ -550,6 +550,13 @@ impl Daemon {
                 d.agy_published(id, token, Err(error));
                 return;
             }
+            // An assistant's start (T-2050): its grant and switch are read
+            // again here, after the save and before the pane is asked for,
+            // so a revoke during the save launches nothing.
+            if let Some(why) = d.assistant_staged_refusal(id) {
+                d.agy_published(id, token, Err(why));
+                return;
+            }
             let tm = d.backend.clone();
             let tx = d.tx.clone();
             let boot_wait = boot_wait();
@@ -815,6 +822,9 @@ impl Daemon {
                 }
             }
         }
+        // An assistant's start (T-2050) is `applied` from here, where its
+        // pane is published, and failed where it was not.
+        self.assistant_staged_settled(id);
         self.persist_and_notify();
     }
 }

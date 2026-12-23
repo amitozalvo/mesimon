@@ -6060,11 +6060,6 @@ impl Daemon {
         if self.queued.iter().any(|q| q.key() == id) {
             return reject("a prompt is queued for this ticket at your terminal");
         }
-        // The owner's start on their phone is their approval of a ticket
-        // an assistant filed (T-2050), as their start at the Mac is.
-        if !self.owner_starts(id, by) {
-            return reject("could not save this ticket's approval; nothing was started");
-        }
         // The pick lands on the ticket before the seat is read, as the desk's
         // `^r` before its Shift+Enter (T-643): an empty seat starts on it and
         // a parked one wakes on it. A sleeping Codex seat refuses a Claude
@@ -6089,6 +6084,11 @@ impl Daemon {
                 .filter(|s| matches!(s.state, SessionState::Sleeping))
                 .map(|s| s.id)
         });
+        // The owner's start on their phone is their approval of a ticket an
+        // assistant filed (T-2050), as their start at the Mac is: the start
+        // hold lets this one through, and comes off once it was taken.
+        // Every refusal above, the tier's included, left the hold alone.
+        self.owner_starting = Some(id);
         let answer = match (woke, words) {
             (Some(_), Some(text)) => self.prompt_sleeping(id, text, false, super::Ack::PROMPT),
             (Some(sid), None) => self.resume_session_in(sid, false, false),
@@ -6102,6 +6102,7 @@ impl Daemon {
                 self.spawn_session(id, kind, true, words, source, false)
             }
         };
+        self.owner_started(id, by, !matches!(answer, Response::Err { .. }));
         self.person_woke(woke, &answer);
         let (status, session) = match answer {
             Response::Spawned { id, .. } => ("starting", Some(id)),

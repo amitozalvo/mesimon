@@ -70007,3 +70007,59 @@ Core: `an_assistants_merge_hold_keeps_the_ticket_off_the_train`,
 `assistant_e2e::a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e`: the real daemon
 and relay, a letter filed while the Mac was away, a real worktree and launch, and every
 answer again after the restart.
+
+**After the cold audit on `98caa6f4` (six items; one line more on the ticket page).**
+- **A restart reads the panes before it frees a seat or a merge hold.** A pane spawns before
+  its session is saved, so "no session after a restart" was read as "never launched": the seat
+  came back (a fourth launch) and the merge hold came off. A reservation now mints the session
+  id its launch will take (`Slot.planned`, used by `spawn_in_seat`) and says `launching` in the
+  file just before the pane is asked for. With no session at start, a pane alive under that
+  name (`pane_pids`, the restart's own read) keeps the seat and the hold; none alive gives the
+  seat back, keeps the hold and reads `unknown` (`Stand::Unsure`: launched or not, the Mac
+  cannot say, and it is not started again). Only a reservation that never asked for a pane is
+  `expired` and unheld. A matched session that already exited reads `applied`. Refuted:
+  matching the pane by its ticket or folder, which a terminal the person opened there shares.
+- **A cut-off filing is completed before anything is compared.** `assistant_ops_repair` (at
+  start, and before `file` and `status`) finishes a pending record from the ticket that carries
+  its operation, so the same ticket under a new id names the first where it filed a second.
+- **No record is dropped inside its ninety days.** The 2,049th request evicted fresh refusals,
+  so `status` read `unknown` minutes later. Past the cap only records of a grant that is gone
+  make room; else the new request is `refused limit` and nothing is done. Refuted: a shorter
+  floor before eviction, which is a second retention number nobody chose.
+- **A start is fingerprinted as it was sent** (its ticket text, lowercased), not as what it
+  resolved to: one refused for a key no ticket had stays `not_found` after a ticket takes the
+  key. The same ticket named once by key and once by id under one operation id is now a
+  conflict.
+- **A staged agy launch is `queued` until its pane is published**, `applied` from
+  `agy_published`, and failed where that failed. The grant and its switch are read again after
+  the record's save, before the pane is asked for (`assistant_staged_refusal`), and a revoke
+  cancels a staged start and stops its record. An assistant's parked start launches the
+  ticket's tier as it stands when the worktree is ready, not the one read at the ask.
+- **The owner's start lifts the hold only once it was taken.** The hold came off before the
+  command ran, so a stale `^y` ("nothing queued"), a refused start or a phone start on a bad
+  tier cleared it. `handle` and `control_launch` now set `owner_starting` for that one command,
+  which `start_hold_refusal` lets through, and `owner_started` lifts the hold only on an answer
+  that is not a refusal. Refuted: lifting first and putting it back on a refusal, whose own
+  failed save leaves the hold off with nothing started.
+- **`t` that cannot be saved is an error** ("its merge is still held for you"), not `Ok` with
+  the hold standing.
+- **Every ledger field is `#[serde(default)]`**: a record or slot with fields missing reads and
+  bars nothing.
+- **The ticket page says it.** The state line of a ticket whose start hold stands reads
+  `created … by Claude ∙ waits for your start` (`ui::ticket::START_HOLD`), gone once the owner
+  starts it. No golden changed.
+- **Tests.** Daemon, twelve more in `assistants/tests/operations.rs`, each red on `98caa6f4`:
+  `a_restart_reads_the_panes_before_it_frees_a_seat_or_a_merge_hold`,
+  `a_launch_nothing_remembers_keeps_its_merge_hold_and_reads_unknown`,
+  `a_matched_session_that_already_exited_reads_applied`,
+  `an_identical_ticket_after_a_cut_off_filing_names_the_first`,
+  `a_full_ledger_turns_the_new_request_away_and_keeps_every_fresh_record`,
+  `a_start_for_a_key_that_appears_later_is_still_the_request_it_was`,
+  `a_staged_launch_is_applied_only_once_its_pane_is_published`,
+  `a_revoke_during_a_staged_launchs_save_cancels_it`,
+  `a_tier_changed_while_the_worktree_is_cut_is_the_tier_launched`,
+  `a_start_that_was_not_taken_lifts_no_hold`,
+  `a_merge_hold_release_that_cannot_be_saved_is_an_error`,
+  `a_ledger_with_fields_missing_reads_and_bars_nothing`. TUI:
+  `ticket_page_names_the_assistant_that_filed_and_says_it_waits`. The staged-agy cases drive
+  `agy_published` on a record laid by hand; no agy e2e was added.

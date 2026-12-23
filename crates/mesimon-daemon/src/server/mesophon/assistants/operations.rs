@@ -62,6 +62,16 @@ pub(super) const START_WAITED: &str =
     "a start is asked while this Mac is connected and never waits; this one was not made";
 /// A launch the Mac refused for a reason of its own, which stays on the Mac.
 const NOT_LAUNCHED: &str = "the agent did not launch: this Mac could not start it";
+/// A pane was asked for and this Mac stopped before it wrote which session
+/// that was: nothing here says whether the agent ran.
+const LAUNCH_UNSEEN: &str = "this Mac stopped as the agent was launching and holds no record of \
+                             it; the ticket on the board says whether an agent ran, and it is \
+                             not started again";
+/// Every record is inside the time it is kept for, and none is dropped to
+/// make room: a request that cannot be recorded is not done.
+const FULL: &str = "this Mac keeps a record of an assistant's requests for ninety days and holds \
+                    as many as it keeps; nothing was done, and a new request is taken as the \
+                    oldest ages out";
 const NO_RECORD: &str = "this Mac holds no record of that operation; the board says whether it \
                          happened, and sending it again could do it twice";
 
@@ -75,21 +85,34 @@ enum Stand {
     Applied,
     Refused,
     Expired,
+    /// A start whose pane was asked for and whose session was never
+    /// recorded, read after a restart with no such pane alive: launched or
+    /// not, this Mac cannot say.
+    Unsure,
+}
+
+fn no_grant() -> BoardId {
+    BoardId([0; 16])
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Op {
+    #[serde(default)]
     id: Uuid,
     /// The grant it came under and the assistant that grant was.
+    #[serde(default = "no_grant")]
     grant: BoardId,
     #[serde(default)]
     assistant: String,
     /// The Remote Control board the grant was made under.
     #[serde(default)]
     board: Option<BoardId>,
+    #[serde(default)]
     asked: Asked,
     /// SHA-256 of the request's content, hex.
+    #[serde(default)]
     print: String,
+    #[serde(default)]
     at_ms: u64,
     #[serde(default)]
     stand: Stand,
@@ -112,14 +135,26 @@ struct Op {
 /// held while the agent starts or runs.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Slot {
+    #[serde(default)]
     ticket: ulid::Ulid,
+    #[serde(default)]
     op: Uuid,
+    #[serde(default = "no_grant")]
     grant: BoardId,
     #[serde(default)]
     assistant: String,
     #[serde(default)]
     name: String,
-    /// The session once it launched.
+    /// The session id the launch will take, minted with the reservation:
+    /// a pane spawns before its session is saved, so after a stop in
+    /// between this is the one name the pane can be found by.
+    #[serde(default)]
+    planned: Uuid,
+    /// Saved just before the pane is asked for. A reservation that never
+    /// got here launched nothing; one that did may have.
+    #[serde(default)]
+    launching: bool,
+    /// The session once the launch answered.
     #[serde(default)]
     session: Option<Uuid>,
     /// This start put the merge hold on the ticket: a start that never
@@ -155,11 +190,46 @@ fn print_of(value: &impl Serialize) -> String {
     hex::encode(&hash.finalize())
 }
 
-/// How a start that held a slot ended without launching.
+/// How a start that held a slot ended.
 enum Ended {
-    /// The Mac stopped or restarted first: expired, never tried again.
+    /// The Mac stopped or restarted before a pane was asked for: expired,
+    /// never tried again.
     Cut,
     Refused(Refusal, String),
+    /// A pane was asked for, no session was recorded and none is alive: the
+    /// seat comes back, and the merge hold stays with whatever it ran.
+    Unseen,
+}
+
+/// Whether a new operation was written down.
+enum Recorded {
+    Yes,
+    /// Every record is still inside the time it is kept for.
+    Full,
+    Unsaved,
+}
+
+impl Recorded {
+    /// The answer where it was not: nothing is done for a request that
+    /// left no record.
+    fn refusal(self) -> Option<wire::Reply> {
+        match self {
+            Recorded::Yes => None,
+            Recorded::Full => Some(wire::Reply::refused(Refusal::Limit, FULL)),
+            Recorded::Unsaved => Some(unavailable(UNSAVED)),
+        }
+    }
+}
+
+/// The tmux session a session id launches as (`SessionRecord::sid16`).
+fn pane_name(id: Uuid) -> String {
+    id.simple().to_string()[..16].to_string()
+}
+
+/// A staged agy launch whose pane is not published: the record stands and
+/// nothing runs in its name yet.
+fn uncommitted(rec: &SessionRecord) -> bool {
+    rec.kind == SessionKind::Agy && rec.pane_key.is_none()
 }
 
 /// A filing's content as it is compared: what the ticket would hold.
@@ -195,8 +265,9 @@ fn unavailable(message: &str) -> wire::Reply {
 }
 
 impl Daemon {
-    /// Read `assistant-ops.json` at start, then settle the reservations
-    /// against the sessions that are really there.
+    /// Read `assistant-ops.json` at start, put right what a stop left half
+    /// said, then settle the reservations against the sessions and panes
+    /// that are really there.
     pub(in crate::server) fn assistant_ops_start(&mut self) {
         let ops = &mut self.control.assistants.ops;
         match std::fs::read(self.paths.state_dir.join(FILE)) {
@@ -207,7 +278,37 @@ impl Daemon {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => ops.barred = true,
         }
+        if self.assistant_ops_repair() {
+            self.assistant_ops_save();
+        }
         self.assistant_slots_settle(true);
+    }
+
+    /// A filing whose ticket was written and whose record never said so (a
+    /// stop between the two): the ticket carries the operation, so the
+    /// record is completed from it. `true` when one was.
+    fn assistant_ops_repair(&mut self) -> bool {
+        let found: Vec<(usize, ulid::Ulid, String, String)> = self
+            .control
+            .assistants
+            .ops
+            .stored
+            .ops
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.asked == Asked::File && o.stand == Stand::Pending)
+            .filter_map(|(at, o)| {
+                let t = self.assistant_filed_ticket(&o.assistant, o.id)?;
+                Some((at, t.id, t.short_key.clone(), outbound_line(&t.column)))
+            })
+            .collect();
+        let ops = &mut self.control.assistants.ops.stored.ops;
+        for (at, ticket, key, column) in &found {
+            let op = &mut ops[*at];
+            op.stand = Stand::Applied;
+            (op.ticket, op.key, op.column) = (Some(*ticket), key.clone(), column.clone());
+        }
+        !found.is_empty()
     }
 
     fn assistant_ops_save(&mut self) -> bool {
@@ -243,8 +344,10 @@ impl Daemon {
         self.control.assistants.ops.stored.ops.iter_mut().find(|o| o.grant == grant && o.id == id)
     }
 
-    /// Record a new operation before anything is done for it. `false` when
-    /// the file would not take it: then nothing is done.
+    /// Record a new operation before anything is done for it. A record is
+    /// kept for its ninety days whatever comes after it: past the cap only
+    /// one of a grant that is gone, which nobody can ask about again, makes
+    /// room, and with none of those the new request is the one turned away.
     fn assistant_op_record(
         &mut self,
         g: &AssistantGrant,
@@ -252,31 +355,24 @@ impl Daemon {
         asked: Asked,
         print: &str,
         ticket: Option<ulid::Ulid>,
-    ) -> bool {
+    ) -> Recorded {
         let now = mesimon_core::clock::now_ms();
         let board = self.control.stored.as_ref().map(|s| s.board);
         let key = ticket
             .and_then(|t| self.board.ticket(t))
             .map(|t| t.short_key.clone())
             .unwrap_or_default();
-        let ledger = &mut self.control.assistants.ops.stored;
-        let held: Vec<Uuid> = ledger.slots.iter().map(|s| s.op).collect();
-        ledger.ops.retain(|o| now.saturating_sub(o.at_ms) <= KEPT_MS || held.contains(&o.id));
-        while ledger.ops.len() >= KEPT {
-            let finished = |o: &Op, refused: bool| {
-                !held.contains(&o.id)
-                    && o.stand != Stand::Pending
-                    && (!refused || o.stand == Stand::Refused)
-            };
-            let Some(at) = ledger
-                .ops
-                .iter()
-                .position(|o| finished(o, true))
-                .or_else(|| ledger.ops.iter().position(|o| finished(o, false)))
-            else {
-                return false;
-            };
-            ledger.ops.remove(at);
+        let a = &mut self.control.assistants;
+        let ledger = &mut a.ops.stored;
+        let held: Vec<(BoardId, Uuid)> = ledger.slots.iter().map(|s| (s.grant, s.op)).collect();
+        let held = |o: &Op| held.contains(&(o.grant, o.id));
+        ledger.ops.retain(|o| now.saturating_sub(o.at_ms) <= KEPT_MS || held(o));
+        if ledger.ops.len() >= KEPT {
+            let granted: Vec<BoardId> = a.stored.grants.iter().map(|g| g.id).collect();
+            ledger.ops.retain(|o| granted.contains(&o.grant) || held(o));
+        }
+        if ledger.ops.len() >= KEPT {
+            return Recorded::Full;
         }
         ledger.ops.push(Op {
             id,
@@ -295,22 +391,22 @@ impl Daemon {
             message: String::new(),
         });
         if self.assistant_ops_save() {
-            return true;
+            return Recorded::Yes;
         }
         self.control.assistants.ops.stored.ops.retain(|o| !(o.grant == g.id && o.id == id));
-        false
+        Recorded::Unsaved
     }
 
     /// Where an operation stands, in the assistant's words.
     fn assistant_op_report(&self, op: &Op) -> Operation {
-        let launching = self
+        let slot = self
             .control
             .assistants
             .ops
             .stored
             .slots
             .iter()
-            .any(|s| s.op == op.id && s.grant == op.grant);
+            .find(|s| s.op == op.id && s.grant == op.grant);
         let (status, message) = match (op.stand, op.asked) {
             (Stand::Applied, Asked::File) if op.existing => (
                 OpStatus::Applied,
@@ -319,13 +415,17 @@ impl Daemon {
             ),
             (Stand::Applied, Asked::File) => (OpStatus::Applied, "the ticket is on the board"),
             (Stand::Applied, Asked::Start) => (OpStatus::Applied, "the agent launched"),
-            (Stand::Pending, Asked::Start) if launching => {
+            (Stand::Pending, Asked::Start) if slot.is_some_and(|s| s.session.is_some()) => {
+                (OpStatus::Queued, "the agent is launching")
+            }
+            (Stand::Pending, Asked::Start) if slot.is_some() => {
                 (OpStatus::Queued, "the ticket's worktree is being made; the agent launches next")
             }
             (Stand::Pending, Asked::Start) => (OpStatus::Expired, INTERRUPTED_START),
             (Stand::Pending, Asked::File) => (OpStatus::Expired, INTERRUPTED_FILE),
             (Stand::Expired, Asked::File) => (OpStatus::Expired, INTERRUPTED_FILE),
             (Stand::Expired, Asked::Start) => (OpStatus::Expired, INTERRUPTED_START),
+            (Stand::Unsure, _) => (OpStatus::Unknown, LAUNCH_UNSEEN),
             (Stand::Refused, _) => (OpStatus::Refused, ""),
         };
         let key = op
@@ -428,23 +528,17 @@ impl Daemon {
         if self.control.assistants.ops.barred {
             return unavailable(BARRED);
         }
-        let stands = self.assistant_op(g.id, id).map(|o| (o.stand, o.asked));
-        if matches!(stands, None | Some((Stand::Pending, Asked::File))) {
-            let filed = self
-                .assistant_filed_ticket(&g.assistant, id)
-                .map(|t| (t.id, t.short_key.clone(), outbound_line(&t.column)));
-            if let Some((ticket, key, column)) = filed {
-                if let Some(op) = self.assistant_op_mut(g.id, id) {
-                    op.stand = Stand::Applied;
-                    (op.ticket, op.key, op.column) = (Some(ticket), key.clone(), column.clone());
-                    self.assistant_ops_save();
-                }
+        if self.assistant_ops_repair() {
+            self.assistant_ops_save();
+        }
+        if self.assistant_op(g.id, id).is_none() {
+            if let Some(t) = self.assistant_filed_ticket(&g.assistant, id) {
                 return wire::Reply::Operation(Operation {
                     operation: id,
                     status: OpStatus::Applied,
                     asked: Some(Asked::File),
-                    ticket: Some(key),
-                    column: Some(column),
+                    ticket: Some(t.short_key.clone()),
+                    column: Some(outbound_line(&t.column)),
                     existing: false,
                     reason: None,
                     message: "the ticket is on the board".into(),
@@ -470,6 +564,12 @@ impl Daemon {
         if self.control.assistants.ops.barred {
             return unavailable(BARRED);
         }
+        // A filing a stop cut off after its ticket was written is finished
+        // first, so this request finds it: under its own id, or as the same
+        // ticket under a new one.
+        if self.assistant_ops_repair() {
+            self.assistant_ops_save();
+        }
         let filing = Filing::read(title, description, column, tags);
         if let Some(reply) = self.assistant_op_replay(g.id, id, Asked::File, &filing.print) {
             return reply;
@@ -491,8 +591,11 @@ impl Daemon {
         // The ticket itself says it was filed under this id: the ledger
         // forgot, or this Mac stopped between the ticket and its record.
         if let Some(ticket) = self.assistant_filed_ticket(&g.assistant, id).map(|t| t.id) {
-            if !recorded && !self.assistant_op_record(g, id, Asked::File, &filing.print, None) {
-                return unavailable(UNSAVED);
+            if !recorded {
+                let kept = self.assistant_op_record(g, id, Asked::File, &filing.print, None);
+                if let Some(reply) = kept.refusal() {
+                    return reply;
+                }
             }
             return applied(self, ticket, false);
         }
@@ -517,8 +620,11 @@ impl Daemon {
             })
             .filter_map(|o| o.ticket)
             .rfind(|t| self.board.ticket(*t).is_some());
-        if !recorded && !self.assistant_op_record(g, id, Asked::File, &filing.print, None) {
-            return unavailable(UNSAVED);
+        if !recorded {
+            let kept = self.assistant_op_record(g, id, Asked::File, &filing.print, None);
+            if let Some(reply) = kept.refusal() {
+                return reply;
+            }
         }
         if let Some(ticket) = same {
             return applied(self, ticket, true);
@@ -602,7 +708,13 @@ impl Daemon {
 
     /// Why the crown, or a rule of the board, starts or wakes no agent on
     /// `ticket`: an assistant filed it and its owner has not started it.
+    /// Nothing while the owner's own start of it is being handled
+    /// (`owner_starting`): that start is what the hold waits for, and the
+    /// hold comes off once it was taken (`owner_started`).
     pub(in crate::server) fn start_hold_refusal(&self, ticket: ulid::Ulid) -> Option<String> {
+        if self.owner_starting == Some(ticket) {
+            return None;
+        }
         let t = self.board.ticket(ticket)?;
         let name = mesimon_core::text::scrub_text(t.start_held_by()?);
         Some(format!(
@@ -611,6 +723,28 @@ impl Daemon {
              their phone",
             t.short_key
         ))
+    }
+
+    /// The owner's own start of `ticket` was answered. Taken, it is their
+    /// approval of a ticket an assistant filed, and the start hold comes
+    /// off for good; refused, nothing was started and the hold stands as it
+    /// was. A hold that could not be saved off stands too, and the board
+    /// starts nothing more on the ticket until a start that can be.
+    pub(in crate::server) fn owner_started(
+        &mut self,
+        ticket: ulid::Ulid,
+        by: &Principal,
+        taken: bool,
+    ) {
+        self.owner_starting = None;
+        if taken && !self.owner_starts(ticket, by) {
+            self.feed.board_outcome(
+                by.actor(),
+                "assistant_ticket_approved",
+                Some(ticket),
+                "failed",
+            );
+        }
     }
 
     /// The owner starts an agent on `ticket`, at the Mac or on their phone:
@@ -649,13 +783,20 @@ impl Daemon {
     }
 
     /// The person at this Mac returns the branch to the train and the
-    /// crown (`t`).
-    pub(in crate::server) fn release_merge_hold(&mut self, ticket: ulid::Ulid) {
-        if self.board.ticket(ticket).is_some_and(|t| t.assistant.merge_hold)
-            && self.save_ticket_change(ticket, |t| t.assistant.merge_hold = false).is_ok()
-        {
-            self.feed.board("local", "assistant_merge_released", Some(ticket));
+    /// crown (`t`). An error where the hold stood and could not be saved
+    /// off: it still stands, and the person is told so.
+    pub(in crate::server) fn release_merge_hold(
+        &mut self,
+        ticket: ulid::Ulid,
+    ) -> Result<(), String> {
+        if !self.board.ticket(ticket).is_some_and(|t| t.assistant.merge_hold) {
+            return Ok(());
         }
+        self.save_ticket_change(ticket, |t| t.assistant.merge_hold = false).map_err(|e| {
+            format!("could not save the ticket, so its merge is still held for you: {e}")
+        })?;
+        self.feed.board("local", "assistant_merge_released", Some(ticket));
+        Ok(())
     }
 
     // ---- starting --------------------------------------------------------
@@ -673,14 +814,17 @@ impl Daemon {
         if self.control.assistants.ops.barred {
             return unavailable(BARRED);
         }
-        let target = self.assistant_ticket_of(ticket).map(|t| t.id);
-        let named = target.map_or_else(|| ticket.trim().to_ascii_lowercase(), |t| t.to_string());
-        let print = print_of(&("start", &named));
+        // The fingerprint is of the request as it was sent, never of what
+        // it resolved to: a key no ticket had is the same request after a
+        // ticket takes that key, and is answered as it first was.
+        let print = print_of(&("start", ticket.trim().to_ascii_lowercase()));
         if let Some(reply) = self.assistant_op_replay(g.id, id, Asked::Start, &print) {
             return reply;
         }
-        if !self.assistant_op_record(g, id, Asked::Start, &print, target) {
-            return unavailable(UNSAVED);
+        let target = self.assistant_ticket_of(ticket).map(|t| t.id);
+        if let Some(reply) = self.assistant_op_record(g, id, Asked::Start, &print, target).refusal()
+        {
+            return reply;
         }
         let Some(target) = target else {
             return self.assistant_op_refuse(
@@ -703,6 +847,8 @@ impl Daemon {
             grant: g.id,
             assistant: g.assistant.clone(),
             name: g.name.clone(),
+            planned: Uuid::new_v4(),
+            launching: false,
             session: None,
             set_hold,
             at_ms: mesimon_core::clock::now_ms(),
@@ -818,13 +964,11 @@ impl Daemon {
         op: Uuid,
     ) -> Option<String> {
         let a = &self.control.assistants;
-        let Some(slot) = a
-            .ops
-            .stored
-            .slots
-            .iter()
-            .find(|s| s.op == op && s.ticket == ticket && s.session.is_none())
-        else {
+        let Some(slot) = a.ops.stored.slots.iter().find(|s| {
+            s.op == op
+                && s.ticket == ticket
+                && s.session.is_none_or(|id| self.board.session(id).is_some_and(uncommitted))
+        }) else {
             return Some("this start holds no reserved seat".into());
         };
         let Some(g) = a
@@ -855,13 +999,42 @@ impl Daemon {
         if self.board.is_crowned(ticket) {
             return Some("this ticket wears the crown, which only the person starts".into());
         }
-        if self.board.sessions.iter().any(|s| s.ticket == ticket && s.kind.is_agent()) {
+        let own = slot.session;
+        if self
+            .board
+            .sessions
+            .iter()
+            .any(|s| s.ticket == ticket && s.kind.is_agent() && Some(s.id) != own)
+        {
             return Some("this ticket already has an agent".into());
         }
         if t.workspace_strategy() != WorkspaceStrategy::Worktree {
             return Some("this ticket no longer has its own worktree".into());
         }
         None
+    }
+
+    /// The session id an assistant's start launches under: the one its
+    /// reservation wrote down, so the pane can be found by it after a stop.
+    pub(in crate::server) fn assistant_planned(
+        &self,
+        ticket: ulid::Ulid,
+        op: Uuid,
+    ) -> Option<Uuid> {
+        let slots = &self.control.assistants.ops.stored.slots;
+        slots.iter().find(|s| s.op == op && s.ticket == ticket).map(|s| s.planned)
+    }
+
+    /// The pane is about to be asked for: the reservation says so in the
+    /// file first. `false` when that could not be saved, and then no pane
+    /// is asked for.
+    pub(in crate::server) fn assistant_launching(&mut self, ticket: ulid::Ulid, op: Uuid) -> bool {
+        let slots = &mut self.control.assistants.ops.stored.slots;
+        let Some(slot) = slots.iter_mut().find(|s| s.op == op && s.ticket == ticket) else {
+            return false;
+        };
+        slot.launching = true;
+        self.assistant_ops_save()
     }
 
     /// Who a session an assistant's start launches is marked as started by.
@@ -879,10 +1052,34 @@ impl Daemon {
         })
     }
 
+    /// A staged launch (agy) saved its record and is about to ask for its
+    /// pane. Read again here, after the save: the reservation, the grant
+    /// and its switch as they stand now. `Some` cancels the launch, and the
+    /// seat is already given back.
+    pub(in crate::server) fn assistant_staged_refusal(&mut self, session: Uuid) -> Option<String> {
+        let rec = self.board.session(session)?;
+        let (ticket, op) = (rec.ticket, rec.assistant.as_ref()?.operation?);
+        let why = self.assistant_launch_refusal(ticket, op)?;
+        let gone = Ended::Refused(Refusal::Revoked, why.clone());
+        self.assistant_slot_return(ticket, op, Some(gone));
+        Some(why)
+    }
+
+    /// A staged launch was published or failed: its slot and operation say
+    /// so now, not at the next tick.
+    pub(in crate::server) fn assistant_staged_settled(&mut self, session: Uuid) {
+        let slots = &self.control.assistants.ops.stored.slots;
+        if slots.iter().any(|s| s.session == Some(session)) {
+            self.assistant_slots_settle(false);
+        }
+    }
+
     /// What `spawn_in_seat` answered an assistant's start, the first time or
-    /// on its replay: a session takes the slot, a refusal returns it. The
-    /// assistant reads the board's own reason for a launch it refused and
-    /// one fixed line for any other, never a message written for the Mac.
+    /// on its replay: a session takes the slot, a refusal returns it. A
+    /// staged launch has a session and no pane yet, and stays `queued`
+    /// until its pane is published. The assistant reads the board's own
+    /// reason for a launch it refused and one fixed line for any other,
+    /// never a message written for the Mac.
     pub(in crate::server) fn assistant_spawned(
         &mut self,
         ticket: ulid::Ulid,
@@ -891,6 +1088,7 @@ impl Daemon {
     ) {
         match answer {
             Response::Spawned { id, .. } => {
+                let committed = self.board.session(*id).is_some_and(|r| !uncommitted(r));
                 let ledger = &mut self.control.assistants.ops.stored;
                 let Some(slot) = ledger.slots.iter_mut().find(|s| s.op == op && s.ticket == ticket)
                 else {
@@ -898,8 +1096,11 @@ impl Daemon {
                 };
                 slot.session = Some(*id);
                 let grant = slot.grant;
-                if let Some(o) = ledger.ops.iter_mut().find(|o| o.id == op && o.grant == grant) {
-                    o.stand = Stand::Applied;
+                if committed {
+                    if let Some(o) = ledger.ops.iter_mut().find(|o| o.id == op && o.grant == grant)
+                    {
+                        o.stand = Stand::Applied;
+                    }
                 }
                 self.assistant_ops_save();
             }
@@ -913,8 +1114,10 @@ impl Daemon {
         }
     }
 
-    /// Give a slot back. With `ended` the start never launched: its
-    /// operation says why, and the merge hold it put on comes off again.
+    /// Give a slot back. With `ended` the start did not come to a running
+    /// agent: its operation says how, and where nothing was launched the
+    /// merge hold it put on comes off again. An `Unseen` end keeps the
+    /// hold: a pane was asked for, and what it ran is the person's to merge.
     fn assistant_slot_return(&mut self, ticket: ulid::Ulid, op: Uuid, ended: Option<Ended>) {
         let ledger = &mut self.control.assistants.ops.stored;
         let Some(at) = ledger.slots.iter().position(|s| s.op == op && s.ticket == ticket) else {
@@ -924,6 +1127,7 @@ impl Daemon {
         if let Some(ended) = ended {
             self.pending_spawns
                 .retain(|s| !(s.ticket == ticket && s.source == SpawnSource::Assistant(op)));
+            let unhold = slot.set_hold && !matches!(ended, Ended::Unseen);
             let ledger = &mut self.control.assistants.ops.stored;
             if let Some(o) = ledger
                 .ops
@@ -932,6 +1136,7 @@ impl Daemon {
             {
                 match ended {
                     Ended::Cut => o.stand = Stand::Expired,
+                    Ended::Unseen => o.stand = Stand::Unsure,
                     Ended::Refused(reason, message) => {
                         o.stand = Stand::Refused;
                         o.reason = Some(reason);
@@ -939,7 +1144,7 @@ impl Daemon {
                     }
                 }
             }
-            if slot.set_hold {
+            if unhold {
                 let _ = self.save_ticket_change(slot.ticket, |t| {
                     t.assistant.merge_hold = false;
                     t.assistant.started_by.clear();
@@ -950,37 +1155,53 @@ impl Daemon {
         self.assistant_ops_save();
     }
 
-    /// The slots as the board stands: one whose agent exited, slept or left
-    /// comes back, and one that never launched and waits on nothing comes
-    /// back with its start ended. `restarted` is the daemon's start, where
-    /// a reservation is first matched to the session that carries its
-    /// operation and one with no session was cut off by the stop.
+    /// The slots as the board and its panes stand. A slot is matched to its
+    /// session by the id its reservation planned, or by the operation the
+    /// session carries: one that launched says `applied` whatever became of
+    /// it since, and gives its seat back once it exited, slept or left. A
+    /// pane spawns before its session is saved, so a reservation that asked
+    /// for a pane and has no session is read against the live panes
+    /// (`pane_pids`, seeded by the restart's own read): a pane alive under
+    /// its planned name is a running agent, which keeps the seat and the
+    /// merge hold; none alive gives the seat back and keeps the hold. Only
+    /// a reservation that never asked for a pane is ended as never
+    /// launched: cut off by the stop where `restarted`, else failed once
+    /// nothing waits to launch it.
     pub(in crate::server) fn assistant_slots_settle(&mut self, restarted: bool) {
         let slots = self.control.assistants.ops.stored.slots.clone();
+        let mut changed = false;
         for slot in slots {
-            let session = slot.session.or_else(|| {
-                self.board
-                    .sessions
-                    .iter()
-                    .find(|s| {
-                        s.ticket == slot.ticket
-                            && s.assistant.as_ref().is_some_and(|a| a.operation == Some(slot.op))
-                    })
-                    .map(|s| s.id)
-            });
-            match session {
-                Some(id) => {
-                    let holds = self.board.session(id).is_some_and(|s| {
-                        s.ticket == slot.ticket
-                            && s.holds_agent_seat()
-                            && s.state != SessionState::Sleeping
-                    });
+            let found = self
+                .board
+                .sessions
+                .iter()
+                .find(|s| {
+                    s.ticket == slot.ticket
+                        && (Some(s.id) == slot.session
+                            || (!slot.planned.is_nil() && s.id == slot.planned)
+                            || s.assistant.as_ref().is_some_and(|a| a.operation == Some(slot.op)))
+                })
+                .map(|s| {
+                    let holds = s.holds_agent_seat() && s.state != SessionState::Sleeping;
+                    (s.id, uncommitted(s), holds)
+                });
+            match found {
+                Some((id, staged, holds)) => {
+                    changed |= self.assistant_slot_seated(&slot, id, !staged);
                     if !holds {
-                        self.assistant_slot_return(slot.ticket, slot.op, None);
-                    } else if slot.session.is_none() {
-                        // Launched, and the stop came before the slot said so.
-                        let launched = Response::Spawned { id, fresh: false };
-                        self.assistant_spawned(slot.ticket, slot.op, &launched);
+                        // A staged launch that ended before its pane was
+                        // published launched nothing.
+                        let ended =
+                            staged.then(|| Ended::Refused(Refusal::Failed, NOT_LAUNCHED.into()));
+                        self.assistant_slot_return(slot.ticket, slot.op, ended);
+                    }
+                }
+                None if slot.launching || slot.session.is_some() => {
+                    let id = slot.session.unwrap_or(slot.planned);
+                    if self.pane_pids.contains_key(&pane_name(id)) {
+                        changed |= self.assistant_slot_seated(&slot, id, true);
+                    } else {
+                        self.assistant_slot_return(slot.ticket, slot.op, Some(Ended::Unseen));
                     }
                 }
                 None => {
@@ -999,23 +1220,55 @@ impl Daemon {
                 }
             }
         }
+        if changed {
+            self.assistant_ops_save();
+        }
+    }
+
+    /// The slot's session is `id`, and with `launched` its operation is
+    /// `applied`. `true` when either was news to the ledger.
+    fn assistant_slot_seated(&mut self, slot: &Slot, id: Uuid, launched: bool) -> bool {
+        let ledger = &mut self.control.assistants.ops.stored;
+        let mut changed = false;
+        if let Some(kept) =
+            ledger.slots.iter_mut().find(|s| s.op == slot.op && s.ticket == slot.ticket)
+        {
+            changed |= kept.session != Some(id);
+            kept.session = Some(id);
+        }
+        if launched {
+            if let Some(o) = ledger
+                .ops
+                .iter_mut()
+                .find(|o| o.id == slot.op && o.grant == slot.grant && o.stand == Stand::Pending)
+            {
+                o.stand = Stand::Applied;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// A grant is revoked, or with `None` every grant is gone: its starts
-    /// that have not launched are cancelled. An agent already running keeps
-    /// going and keeps its slot; it is the person's to stop.
+    /// that have not launched are cancelled, a staged one whose pane is not
+    /// published included. An agent already running keeps going and keeps
+    /// its slot; it is the person's to stop.
     pub(in crate::server) fn assistant_cancel_starts(&mut self, grant: Option<BoardId>) {
-        let cancelled: Vec<(ulid::Ulid, Uuid)> = self
+        let cancelled: Vec<(ulid::Ulid, Uuid, Option<Uuid>)> = self
             .control
             .assistants
             .ops
             .stored
             .slots
             .iter()
-            .filter(|s| s.session.is_none() && grant.is_none_or(|g| s.grant == g))
-            .map(|s| (s.ticket, s.op))
+            .filter(|s| grant.is_none_or(|g| s.grant == g))
+            .filter(|s| match s.session {
+                None => !s.launching,
+                Some(id) => self.board.session(id).is_some_and(uncommitted),
+            })
+            .map(|s| (s.ticket, s.op, s.session))
             .collect();
-        for (ticket, op) in cancelled {
+        for (ticket, op, staged) in cancelled {
             self.assistant_slot_return(
                 ticket,
                 op,
@@ -1024,6 +1277,10 @@ impl Daemon {
                     "the assistant was disconnected before the agent launched".into(),
                 )),
             );
+            // The staged record goes too: its pane is never asked for.
+            if let Some(session) = staged {
+                let _ = self.kill_session(session);
+            }
         }
     }
 

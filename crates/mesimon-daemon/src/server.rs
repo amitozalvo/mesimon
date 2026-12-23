@@ -1184,6 +1184,12 @@ pub struct Daemon {
     /// Memory only: a daemon that stops mid-flight finds the tree gone or
     /// standing at start, and reads the binding off the disk either way.
     tearing_down: std::collections::HashSet<ulid::Ulid>,
+    /// The ticket whose start by its owner is being handled right now
+    /// (T-2050): the person's own command at this Mac, or their phone's
+    /// start. The start hold on a ticket an assistant filed lets that one
+    /// start through and comes off only once it was taken
+    /// (`owner_started`). Never set across two commands.
+    owner_starting: Option<ulid::Ulid>,
     column_evictions: HashMap<ulid::Ulid, ColumnEviction>,
     /// Writer-thread sender, cloned into provisioning threads.
     tx: Sender<Msg>,
@@ -2925,6 +2931,7 @@ impl Daemon {
             pr_previews: Default::default(),
             pending_teardown: Vec::new(),
             tearing_down: Default::default(),
+            owner_starting: None,
             column_evictions: Default::default(),
             tx: tx.clone(),
             team: teamglue::TeamCtx::new(tx.clone()),
@@ -4840,7 +4847,37 @@ impl Daemon {
         }
     }
 
+    /// One command from a client. The person's own start of a ticket an
+    /// assistant filed (T-2050) is their approval of it: the start hold
+    /// lets that command through and comes off once the command was taken,
+    /// so a command that started nothing (a stale `^y` with nothing queued,
+    /// a start the board refused) lifts nothing.
     fn handle(&mut self, env: Envelope, stream: &Arc<Mutex<UnixStream>>) -> Response {
+        let approves = match &env.command {
+            Command::PromptSession { ticket, .. }
+            | Command::StartHelper { ticket, .. }
+            | Command::SendQueuedAsk { ticket, .. }
+            | Command::ConfirmQueuedAsk { ticket, .. } => Some(*ticket),
+            Command::SpawnSession { ticket, kind, .. }
+            | Command::SpawnSessionTakeover { ticket, kind, .. }
+                if kind.is_agent() =>
+            {
+                Some(*ticket)
+            }
+            _ => None,
+        }
+        .filter(|_| env.principal == Principal::Local)
+        .filter(|t| self.board.ticket(*t).is_some_and(|t| t.assistant.start_hold));
+        let Some(ticket) = approves else {
+            return self.handle_command(env, stream);
+        };
+        self.owner_starting = Some(ticket);
+        let answer = self.handle_command(env, stream);
+        self.owner_started(ticket, &Principal::Local, !matches!(answer, Response::Err { .. }));
+        answer
+    }
+
+    fn handle_command(&mut self, env: Envelope, stream: &Arc<Mutex<UnixStream>>) -> Response {
         // The agent tier is a separate path, deliberately (T-84). Sharing the
         // local dispatch would mean every arm below carries an implicit "and
         // is this an agent?" that somebody eventually forgets. Here the answer
@@ -4914,30 +4951,6 @@ impl Daemon {
             }
             _ => None,
         };
-        // The person's own start of a ticket an assistant filed is their
-        // approval of it (T-2050): the start hold comes off before the
-        // start's road is taken, and stays off. Only the person at this
-        // machine reaches here.
-        let approves = match &env.command {
-            Command::PromptSession { ticket, .. }
-            | Command::StartHelper { ticket, .. }
-            | Command::SendQueuedAsk { ticket, .. }
-            | Command::ConfirmQueuedAsk { ticket, .. } => Some(*ticket),
-            Command::SpawnSession { ticket, kind, .. }
-            | Command::SpawnSessionTakeover { ticket, kind, .. }
-                if kind.is_agent() =>
-            {
-                Some(*ticket)
-            }
-            _ => None,
-        };
-        if let Some(ticket) = approves.filter(|_| env.principal == Principal::Local) {
-            if !self.owner_starts(ticket, &Principal::Local) {
-                return Response::Err {
-                    message: "could not save this ticket's approval; nothing was started".into(),
-                };
-            }
-        }
         // Another board may have changed the machine's tiers (T-443): one
         // `stat`, so what this command reads or launches is current.
         self.refresh_machine_tiers();
@@ -23770,7 +23783,9 @@ impl Daemon {
         // that is also their release of an assistant-started agent's work,
         // which nobody else gives. Taking it off the train releases nothing.
         if !on {
-            self.release_merge_hold(id);
+            if let Err(message) = self.release_merge_hold(id) {
+                return Response::Err { message };
+            }
         }
         match self.board.ticket(id) {
             None => return no_such_ticket(),
@@ -24919,7 +24934,14 @@ impl Daemon {
             }
             Err(message) => return Response::Err { message },
         };
-        let id = helper.as_ref().map_or_else(uuid::Uuid::new_v4, |slot| slot.session);
+        // An assistant's start launches under the id its reservation wrote
+        // down (T-2050), so its pane is found by name after a stop.
+        let planned = match source {
+            SpawnSource::Assistant(op) => self.assistant_planned(ticket, op),
+            _ => None,
+        };
+        let id =
+            helper.as_ref().map(|slot| slot.session).or(planned).unwrap_or_else(uuid::Uuid::new_v4);
         // The road (T-574), decided once and stamped below with the argv it
         // shaped.
         let pick = self.launch_road(kind, id);
@@ -24976,6 +24998,17 @@ impl Daemon {
             // No launch flag for Codex's plan mode (T-847): `/plan` goes into
             // the composer before the title does.
             rec.codex_plan_owed = plan;
+        }
+        // The pane spawns before its session is saved: an assistant's
+        // reservation says a pane was asked for first, in its file, so a
+        // stop from here on is read against the panes and never as a start
+        // that did not happen (T-2050).
+        if let SpawnSource::Assistant(op) = source {
+            if !self.assistant_launching(ticket, op) {
+                return Response::Err {
+                    message: "could not save the assistant's start; nothing was launched".into(),
+                };
+            }
         }
         let launch = self.launch(&argv, &self.launch_vars(ticket, &cwd, id, kind, tools, &pick));
         if kind == SessionKind::Agy && self.agent_tools_for(ticket) != AgentTools::Off {
@@ -25425,7 +25458,15 @@ impl Daemon {
             // A failed replay has no client waiting on it — leave a
             // feed trace (the TUI's parked focus intent surfaces the
             // "attached but no session" outcome to the user).
-            let kind = s.kind;
+            // An assistant's start is the ticket's own tier (T-2050), read
+            // as the launch is made: one changed while the worktree was
+            // cut launches the ticket's tier as it stands now.
+            let kind = match s.source {
+                SpawnSource::Assistant(_) => {
+                    self.tier_book().start_provider(s.ticket).session_kind()
+                }
+                _ => s.kind,
+            };
             if let Response::Err { message } = self.spawn_in_seat(
                 s.ticket,
                 s.helper,

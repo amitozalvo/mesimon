@@ -2,6 +2,7 @@
 //! two holds its work leaves for the owner. On the bed `tests` builds; a
 //! restart is the daemon's own start again over the files it left.
 use super::*;
+use crate::server::agy_startup::Publication;
 use mesimon_core::assistant::{Asked, OpStatus, Operation};
 
 const OPS: &str = "assistant-ops.json";
@@ -59,20 +60,48 @@ impl Bed {
         self.d.pending_spawns.clear();
         self.d.assistant_ops_start();
     }
-    /// The start's worktree is ready and its agent launched: the session
-    /// the launch would have made, carrying the start's operation.
+    /// The start's worktree is ready and its agent launched, as the start
+    /// road does it: the reservation says a pane is asked for, the session
+    /// takes the id the reservation planned and carries the start's
+    /// operation, and the ledger hears of it.
     fn launched(&mut self, ticket: ulid::Ulid, operation: uuid::Uuid) -> uuid::Uuid {
-        let id = uuid::Uuid::new_v4();
-        let mut rec = self.d.board.sessions[0].clone();
-        rec.id = id;
-        rec.ticket = ticket;
-        rec.set_state(SessionState::Running);
-        rec.assistant = self.d.assistant_start_mark(ticket, operation);
-        assert!(rec.assistant.is_some(), "the start holds a slot");
-        self.d.board.sessions.push(rec);
-        self.d.pending_spawns.retain(|s| s.ticket != ticket);
+        let id = self.spawned(ticket, operation, SessionKind::Claude);
         self.d.assistant_slots_settle(false);
         id
+    }
+    /// The pane was asked for and the session record pushed; the ledger has
+    /// not heard which session it was.
+    fn spawned(
+        &mut self,
+        ticket: ulid::Ulid,
+        operation: uuid::Uuid,
+        kind: SessionKind,
+    ) -> uuid::Uuid {
+        let id = self.d.assistant_planned(ticket, operation).expect("the start holds a slot");
+        assert!(self.d.assistant_launching(ticket, operation));
+        let mut rec = self.d.board.sessions[0].clone();
+        rec.id = id;
+        rec.kind = kind;
+        rec.ticket = ticket;
+        rec.pane_key = (kind != SessionKind::Agy).then(|| "0:%9".into());
+        rec.set_state(SessionState::Running);
+        rec.assistant = self.d.assistant_start_mark(ticket, operation);
+        self.d.board.sessions.push(rec);
+        self.d.pending_spawns.retain(|s| s.ticket != ticket);
+        id
+    }
+    /// A live pane under the name `session` launches as.
+    fn pane_alive(&mut self, session: uuid::Uuid, alive: bool) {
+        let name = session.simple().to_string()[..16].to_string();
+        if alive {
+            self.d.pane_pids.insert(name, 4242);
+        } else {
+            self.d.pane_pids.remove(&name);
+        }
+    }
+    fn hold_stands(&self, id: ulid::Ulid) -> bool {
+        store::load_ticket_by_key(&self.d.paths, &self.key(id)).unwrap().assistant.start_hold
+            && self.mark(id).start_hold
     }
     fn session_mut(&mut self, id: uuid::Uuid) -> &mut SessionRecord {
         self.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap()
@@ -957,4 +986,446 @@ fn two_assistants_may_use_the_same_operation_id() {
     assert!(b.mark(first).merge_hold && !b.mark(second).merge_hold);
     assert_eq!(b.status(&mut claude, start).status, OpStatus::Applied);
     assert_eq!(b.d.board.session(session).unwrap().assistant.as_ref().unwrap().name, "Claude");
+}
+
+// ---- the cold audit on 98caa6f4 --------------------------------------------
+
+/// A pane spawns before its session is saved. Three starts launched; the
+/// daemon stops with two sessions on disk, and of the third only its pane.
+/// The restart reads the panes before it gives anything back: all three
+/// keep their seats, so no fourth launches, and the third ticket keeps the
+/// owner's merge hold though the ledger never heard it launched.
+#[test]
+fn a_restart_reads_the_panes_before_it_frees_a_seat_or_a_merge_hold() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let tickets: Vec<ulid::Ulid> = (0..4).map(|n| b.worktree_ticket(&format!("T{n}"))).collect();
+    let ids: Vec<uuid::Uuid> = (0..3).map(|_| uuid::Uuid::new_v4()).collect();
+    for n in 0..3 {
+        assert_eq!(b.start_op(&mut seat, ids[n], tickets[n]).status, OpStatus::Queued);
+    }
+    // The first launched and the ledger says so. The second launched, its
+    // session was saved, and the ledger never heard. The third launched and
+    // neither its session nor the ledger's word reached the disk.
+    b.launched(tickets[0], ids[0]);
+    b.spawned(tickets[1], ids[1], SessionKind::Claude);
+    let third = b.spawned(tickets[2], ids[2], SessionKind::Claude);
+    b.d.board.sessions.retain(|s| s.id != third);
+    let ledger = b.ledger();
+    let slots = ledger["slots"].as_array().unwrap();
+    assert_eq!(slots.iter().filter(|s| s["session"].is_null()).count(), 2, "{ledger}");
+    assert!(slots.iter().all(|s| s["launching"] == true), "said before the pane: {ledger}");
+
+    b.pane_alive(third, true);
+    b.restart();
+    assert_eq!(b.d.assistant_slots_held(), 3, "the pane with no session still holds its seat");
+    for n in 0..3 {
+        assert!(b.mark(tickets[n]).merge_hold, "ticket {n} keeps the owner's merge hold");
+        assert_eq!(b.status(&mut seat, ids[n]).status, OpStatus::Applied, "start {n}");
+    }
+    let fourth = b.start_op(&mut seat, uuid::Uuid::new_v4(), tickets[3]);
+    assert!(refused(&fourth, Refusal::Limit), "a fourth launched: {fourth:?}");
+    assert!(b.d.pending_spawns.is_empty());
+
+    // Its pane ends: the seat comes back, and what the agent did there is
+    // still the person's to merge.
+    b.pane_alive(third, false);
+    b.d.assistant_ops_tick();
+    assert_eq!(b.d.assistant_slots_held(), 2);
+    assert!(b.mark(tickets[2]).merge_hold);
+    assert_eq!(b.status(&mut seat, ids[2]).status, OpStatus::Applied);
+    assert_eq!(b.d.board.ticket(tickets[2]).unwrap().merge_held_by(), Some("Claude"));
+}
+
+/// A pane was asked for, and after the restart there is neither a session
+/// nor a pane: the seat comes back, the merge hold stays, and the start
+/// reads `unknown`, never `expired` and never started again. A reservation
+/// that never asked for a pane is the one that is cut and unheld.
+#[test]
+fn a_launch_nothing_remembers_keeps_its_merge_hold_and_reads_unknown() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let (asked, never) = (b.worktree_ticket("Asked"), b.worktree_ticket("Never"));
+    let ids = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+    assert_eq!(b.start_op(&mut seat, ids[0], asked).status, OpStatus::Queued);
+    assert_eq!(b.start_op(&mut seat, ids[1], never).status, OpStatus::Queued);
+    let gone = b.spawned(asked, ids[0], SessionKind::Claude);
+    b.d.board.sessions.retain(|s| s.id != gone);
+
+    b.restart();
+    assert_eq!(b.d.assistant_slots_held(), 0);
+    let unseen = b.status(&mut seat, ids[0]);
+    assert_eq!(unseen.status, OpStatus::Unknown, "{unseen:?}");
+    assert_eq!(unseen.asked, Some(Asked::Start));
+    assert!(unseen.message.contains("not started again"), "{unseen:?}");
+    assert!(b.mark(asked).merge_hold, "it may have run: the merge stays the person's");
+    assert_eq!(b.start_op(&mut seat, ids[0], asked), unseen, "the same request starts nothing");
+    assert!(b.d.pending_spawns.is_empty());
+
+    let cut = b.status(&mut seat, ids[1]);
+    assert_eq!(cut.status, OpStatus::Expired, "{cut:?}");
+    assert!(!b.mark(never).merge_hold, "no pane was ever asked for");
+}
+
+/// A session matched after the restart that has already exited launched:
+/// its start reads `applied`, never `expired`, the seat comes back, and its
+/// work stays held.
+#[test]
+fn a_matched_session_that_already_exited_reads_applied() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let t = b.worktree_ticket("Ran and ended");
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.start_op(&mut seat, id, t).status, OpStatus::Queued);
+    // Launched; the ledger never heard, and the agent ended while the Mac
+    // was down.
+    let session = b.spawned(t, id, SessionKind::Claude);
+    assert!(b.ledger()["slots"][0]["session"].is_null());
+    b.session_mut(session).set_state(SessionState::Exited { reason: ExitReason::Crashed });
+
+    b.restart();
+    let said = b.status(&mut seat, id);
+    assert_eq!(said.status, OpStatus::Applied, "{said:?}");
+    assert_eq!(b.d.assistant_slots_held(), 0, "an exited agent holds no seat");
+    assert!(b.mark(t).merge_hold);
+    assert_eq!(b.ledger()["ops"][0]["stand"], "applied");
+}
+
+/// A filing wrote its ticket and the Mac stopped before the ledger said so.
+/// The same ticket under a new id names the first: no second ticket.
+#[test]
+fn an_identical_ticket_after_a_cut_off_filing_names_the_first() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", Switches::default());
+    let first = b.file_op(&mut seat, uuid::Uuid::new_v4(), "Fix the parser");
+    let count = b.d.board.tickets.len();
+    let mut ledger = b.ledger();
+    ledger["ops"][0]["stand"] = "pending".into();
+    ledger["ops"][0]["ticket"] = serde_json::Value::Null;
+    ledger["ops"][0]["key"] = "".into();
+    b.write_ledger(&ledger);
+    b.restart();
+
+    let again = b.file_op(&mut seat, uuid::Uuid::new_v4(), "Fix the parser");
+    assert_eq!(again.status, OpStatus::Applied);
+    assert!(again.existing, "{again:?}");
+    assert_eq!(again.ticket, first.ticket);
+    assert_eq!(b.d.board.tickets.len(), count, "no duplicate was filed");
+    let kept = b.ledger();
+    assert_eq!(kept["ops"][0]["stand"], "applied", "the first record was completed: {kept}");
+    assert!(!kept["ops"][0]["ticket"].is_null());
+}
+
+/// A record is kept for its ninety days whatever comes after it: the
+/// 2,049th request does not push a fresh one out, it is the one turned
+/// away. Records of a grant that is gone are the only ones that make room.
+#[test]
+fn a_full_ledger_turns_the_new_request_away_and_keeps_every_fresh_record() {
+    const KEPT: usize = 2048;
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", Switches::default());
+    let first = b.file_op(&mut seat, uuid::Uuid::new_v4(), "Fix the parser");
+    let refused_id = uuid::Uuid::new_v4();
+    let early = op(b.ask(&mut seat, file_ask(refused_id, "   ", "")));
+    assert!(refused(&early, Refusal::Invalid));
+    let fill = |b: &mut Bed, grant: serde_json::Value| {
+        let mut ledger = b.ledger();
+        let sample = ledger["ops"][1].clone();
+        let ops = ledger["ops"].as_array_mut().unwrap();
+        ops.truncate(2);
+        while ops.len() < KEPT {
+            let mut one = sample.clone();
+            one["id"] = serde_json::json!(uuid::Uuid::new_v4());
+            one["grant"] = grant.clone();
+            ops.push(one);
+        }
+        b.write_ledger(&ledger);
+        b.restart();
+    };
+    let mine = serde_json::json!(seat.grant);
+    fill(&mut b, mine);
+    let count = b.d.board.tickets.len();
+
+    let turned = b.ask(&mut seat, file_ask(uuid::Uuid::new_v4(), "One too many", ""));
+    assert!(matches!(&turned, wire::Reply::Refused { reason: Refusal::Limit, .. }), "{turned:?}");
+    assert_eq!(b.d.board.tickets.len(), count, "nothing was filed for it");
+    assert_eq!(b.ledger()["ops"].as_array().unwrap().len(), KEPT, "nothing was pushed out");
+    // The records made minutes ago still answer as they did.
+    assert_eq!(b.status(&mut seat, refused_id), early);
+    assert_eq!(b.status(&mut seat, first.operation), first);
+    let key = b.key(b.d.board.tickets[0].id);
+    let start =
+        b.ask(&mut seat, wire::Request::Start { operation: uuid::Uuid::new_v4(), ticket: key });
+    assert!(matches!(&start, wire::Reply::Refused { reason: Refusal::Limit, .. }), "{start:?}");
+
+    // Records under a grant that no longer exists answer to nobody: they
+    // make room, and the two that are this assistant's stay.
+    fill(&mut b, serde_json::json!(BoardId::random()));
+    let lands = b.file_op(&mut seat, uuid::Uuid::new_v4(), "Room again");
+    assert_eq!(lands.status, OpStatus::Applied, "{lands:?}");
+    assert_eq!(b.ledger()["ops"].as_array().unwrap().len(), 3);
+    assert_eq!(b.status(&mut seat, refused_id), early);
+}
+
+/// A start is fingerprinted as it was sent. One refused for a key no ticket
+/// had is the same request after a ticket takes that key: `not_found` again,
+/// never `conflict`, and nothing started.
+#[test]
+fn a_start_for_a_key_that_appears_later_is_still_the_request_it_was() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let before = b.worktree_ticket("Before");
+    let number: u64 = b.key(before).trim_start_matches("T-").parse().unwrap();
+    let key = format!("T-{}", number + 1);
+    let id = uuid::Uuid::new_v4();
+    let ask = |b: &mut Bed, seat: &mut Seat, ticket: &str| {
+        op(b.ask(seat, wire::Request::Start { operation: id, ticket: ticket.into() }))
+    };
+    let missing = ask(&mut b, &mut seat, &key);
+    assert!(refused(&missing, Refusal::NotFound), "{missing:?}");
+
+    let later = b.worktree_ticket("Later");
+    assert_eq!(b.key(later), key, "the key now names a ticket");
+    assert_eq!(ask(&mut b, &mut seat, &key), missing, "the same request, the same answer");
+    assert_eq!(ask(&mut b, &mut seat, &key.to_lowercase()), missing, "in any case");
+    assert_eq!(b.status(&mut seat, id), missing);
+    assert!(b.d.pending_spawns.is_empty() && !b.mark(later).merge_hold);
+    // Another ticket under the same id is another request.
+    let first = b.key(before);
+    let other = ask(&mut b, &mut seat, &first);
+    assert!(refused(&other, Refusal::Conflict), "{other:?}");
+}
+
+/// A staged launch (agy) has a session and no pane until its pane is
+/// published: `queued` until then, `applied` from then, and failed where
+/// the publication failed, with nothing left held.
+#[test]
+fn a_staged_launch_is_applied_only_once_its_pane_is_published() {
+    for publishes in [true, false] {
+        let mut b = bed();
+        let mut seat = b.connect_assistant("Claude", all_on());
+        let t = b.worktree_ticket("On agy");
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(b.start_op(&mut seat, id, t).status, OpStatus::Queued);
+        // The staged start: its record is pushed and saved, its pane is not
+        // asked for yet, and the start road answers `Spawned`.
+        let session = b.spawned(t, id, SessionKind::Agy);
+        let token = uuid::Uuid::new_v4();
+        b.session_mut(session).agy_startup = Some(token);
+        b.session_mut(session).set_state(SessionState::Spawning);
+        b.d.assistant_spawned(t, id, &Response::Spawned { id: session, fresh: false });
+        let staged = b.status(&mut seat, id);
+        assert_eq!(staged.status, OpStatus::Queued, "{staged:?}");
+        assert_eq!(staged.message, "the agent is launching");
+        b.d.assistant_ops_tick();
+        assert_eq!(b.status(&mut seat, id).status, OpStatus::Queued, "a tick commits nothing");
+        assert_eq!(b.d.assistant_slots_held(), 1);
+
+        if publishes {
+            b.d.agy_published(session, token, Ok(("0:%7".into(), Publication::Unsent)));
+            assert_eq!(b.status(&mut seat, id).status, OpStatus::Applied);
+            assert_eq!(b.d.assistant_slots_held(), 1);
+            assert!(b.mark(t).merge_hold);
+        } else {
+            b.d.agy_published(session, token, Err("agy did not start".into()));
+            let failed = b.status(&mut seat, id);
+            assert!(refused(&failed, Refusal::Failed), "{failed:?}");
+            assert!(!failed.message.contains("agy did not start"), "the Mac's words stay here");
+            assert_eq!(b.d.assistant_slots_held(), 0);
+            assert!(!b.mark(t).merge_hold, "nothing launched, nothing held");
+        }
+    }
+}
+
+/// The grant is read again after the staged record's save, immediately
+/// before the pane is asked for: revoked or switched off meanwhile, the
+/// launch is cancelled, the seat and the merge hold come back, and no pane
+/// is asked for.
+#[test]
+fn a_revoke_during_a_staged_launchs_save_cancels_it() {
+    for revoke in [true, false] {
+        let mut b = bed();
+        let mut seat = b.connect_assistant("Claude", all_on());
+        let t = b.worktree_ticket("On agy");
+        let id = uuid::Uuid::new_v4();
+        assert_eq!(b.start_op(&mut seat, id, t).status, OpStatus::Queued);
+        let session = b.spawned(t, id, SessionKind::Agy);
+        let token = uuid::Uuid::new_v4();
+        b.session_mut(session).agy_startup = Some(token);
+        b.session_mut(session).set_state(SessionState::Spawning);
+        b.d.assistant_spawned(t, id, &Response::Spawned { id: session, fresh: false });
+        assert!(b.d.assistant_staged_refusal(session).is_none(), "nothing changed yet");
+        assert_eq!(b.d.assistant_slots_held(), 1);
+
+        if revoke {
+            // The revoke itself cancels the staged start and its record.
+            b.local(LocalAction::AssistantRevoke { grant: seat.grant.to_hex() }).unwrap();
+            assert!(
+                !b.d.board
+                    .session(session)
+                    .is_some_and(|r| r.agy_startup == Some(token) && r.state.has_pane()),
+                "the staged record would still ask for its pane"
+            );
+        } else {
+            // The switch went off during the save: the read after it says so.
+            b.local(LocalAction::AssistantSwitch {
+                grant: seat.grant.to_hex(),
+                switch: Switch::Starts,
+                on: false,
+            })
+            .unwrap();
+            let why = b.d.assistant_staged_refusal(session).expect("the launch is cancelled");
+            assert!(why.contains("turned off"), "{why}");
+        }
+        assert_eq!(b.d.assistant_slots_held(), 0);
+        assert!(!b.mark(t).merge_hold);
+        let kept = b.ledger();
+        assert_eq!(
+            (&kept["ops"][0]["stand"], &kept["ops"][0]["reason"]),
+            (&"refused".into(), &"revoked".into()),
+            "{kept}"
+        );
+        // A late publication from the cancelled launch commits nothing.
+        b.d.agy_published(session, token, Ok(("0:%7".into(), Publication::Unsent)));
+        assert_eq!(b.ledger()["ops"][0]["stand"], "refused");
+        assert_eq!(b.d.assistant_slots_held(), 0);
+    }
+}
+/// The ticket's tier is read again as the launch is made: changed to
+/// another provider while the worktree was cut, the launch is the ticket's
+/// tier as it stands, not the one read when the start was asked.
+#[test]
+fn a_tier_changed_while_the_worktree_is_cut_is_the_tier_launched() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let t = b.worktree_ticket("Retiered");
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.start_op(&mut seat, id, t).status, OpStatus::Queued);
+    assert_eq!(b.d.pending_spawns[0].kind, SessionKind::Claude);
+    b.d.apply_ticket_tier(t, Some(mesimon_core::tier::CODEX.into())).unwrap();
+    // The worktree's readiness is replayed while it is still being made, so
+    // the launch parks again: with the kind it would launch.
+    b.d.replay_worktree_waiters(t);
+    assert_eq!(b.d.pending_spawns.len(), 1);
+    assert_eq!(b.d.pending_spawns[0].kind, SessionKind::Codex, "the ticket's tier as it stands");
+    assert_eq!(b.d.pending_spawns[0].source, SpawnSource::Assistant(id));
+    assert_eq!(b.status(&mut seat, id).status, OpStatus::Queued);
+}
+
+/// The owner's start lifts the hold only when it was taken. A stale `^y`
+/// with nothing queued, a start the board refused, and a phone's start on a
+/// tier that does not exist all leave the hold standing, in the file too.
+#[test]
+fn a_start_that_was_not_taken_lifts_no_hold() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", Switches::default());
+    let filed = b.file_op(&mut seat, uuid::Uuid::new_v4(), "Fix the parser");
+    let id = b.d.board.ticket_by_key(filed.ticket.as_deref().unwrap()).unwrap().id;
+    b.d.board.ticket_mut(id).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+    b.d.tearing_down.insert(id);
+    let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
+    let local = |b: &mut Bed, command: Command| {
+        b.d.handle(Envelope { principal: Principal::Local, command }, &stream)
+    };
+
+    // `^y` on a ticket with nothing queued.
+    let stale = local(&mut b, Command::SendQueuedAsk { ticket: id, entry: None });
+    assert!(
+        matches!(&stale, Response::Err { message } if message.contains("nothing queued")),
+        "{stale:?}"
+    );
+    assert!(b.hold_stands(id), "a stale send lifted the hold");
+    assert!(b.d.owner_starting.is_none());
+
+    // A start the board refuses.
+    b.d.worktrees_barred = true;
+    let spawn = || Command::SpawnSession {
+        ticket: id,
+        kind: SessionKind::Claude,
+        submit_prompt: true,
+        plan: false,
+    };
+    let refused = local(&mut b, spawn());
+    assert!(matches!(refused, Response::Err { .. }), "{refused:?}");
+    assert!(b.hold_stands(id), "a refused start lifted the hold");
+    b.d.worktrees_barred = false;
+
+    // The phone's start on a tier that does not exist is refused before the
+    // hold is touched.
+    let mut phone = b.pair_phone();
+    let asked = phone.next;
+    let start = |tier: Option<&str>| api::Request::Start {
+        ticket: id.to_string(),
+        prompt: None,
+        tier: tier.map(Into::into),
+        uploads: Vec::new(),
+        host: None,
+    };
+    let _ = b.phone_ask(&mut phone, start(Some("no-such-tier")));
+    let receipt = b.d.control.receipts.get(&phone.grant).and_then(|r| r.get(&asked));
+    assert!(matches!(receipt, Some(Reply::Rejected { .. })), "{receipt:?}");
+    assert!(b.hold_stands(id), "a rejected phone start lifted the hold");
+    assert!(b.d.pending_spawns.is_empty() && b.d.owner_starting.is_none());
+    // And the crown is still refused all along.
+    let crown = b.d.spawn_session(
+        id,
+        SessionKind::Claude,
+        true,
+        None,
+        SpawnSource::Crown(ulid::Ulid::new()),
+        false,
+    );
+    assert!(matches!(crown, Response::Err { .. }), "{crown:?}");
+
+    // The start that is taken lifts it, once and for good.
+    let taken = local(&mut b, spawn());
+    assert!(matches!(taken, Response::Provisioning), "{taken:?}");
+    assert!(!b.mark(id).start_hold);
+    assert!(
+        !store::load_ticket_by_key(&b.d.paths, &b.key(id)).unwrap().assistant.start_hold,
+        "lifted in the file"
+    );
+    assert!(b.d.owner_starting.is_none());
+}
+
+/// `t` that could not be saved says so: the hold still stands, in memory
+/// and in the file, and the person is not told it was released.
+#[test]
+fn a_merge_hold_release_that_cannot_be_saved_is_an_error() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    let t = b.worktree_ticket("Held work");
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.start_op(&mut seat, id, t).status, OpStatus::Queued);
+    b.launched(t, id);
+    assert!(b.mark(t).merge_hold);
+    // Deny this one atomic replacement of the ticket's file.
+    let file = store::ticket_path(&b.d.paths, &b.key(t));
+    std::fs::create_dir(file.with_extension("tmp")).unwrap();
+    let answer = b.d.set_manual_merge(t, false);
+    assert!(
+        matches!(&answer, Response::Err { message } if message.contains("still held")),
+        "{answer:?}"
+    );
+    assert!(b.mark(t).merge_hold, "the hold stands in memory");
+    assert!(store::load_ticket_by_key(&b.d.paths, &b.key(t)).unwrap().assistant.merge_hold);
+    // Saved again, it is released and says so.
+    std::fs::remove_dir(file.with_extension("tmp")).unwrap();
+    assert!(matches!(b.d.set_manual_merge(t, false), Response::Ok));
+    assert!(!b.mark(t).merge_hold);
+}
+
+/// Every field of the ledger has a default: a record or a slot written by
+/// an older or a cut-off writer reads, and bars nothing.
+#[test]
+fn a_ledger_with_fields_missing_reads_and_bars_nothing() {
+    let mut b = bed();
+    let mut seat = b.connect_assistant("Claude", all_on());
+    b.write_ledger(&serde_json::json!({"ops": [{}], "slots": [{}]}));
+    b.restart();
+    let unknown = b.status(&mut seat, uuid::Uuid::new_v4());
+    assert_eq!(unknown.status, OpStatus::Unknown, "the file read: {unknown:?}");
+    assert_eq!(b.d.assistant_slots_held(), 0, "a slot that names nothing holds no seat");
+    let filed = b.file_op(&mut seat, uuid::Uuid::new_v4(), "Fix the parser");
+    assert_eq!(filed.status, OpStatus::Applied, "{filed:?}");
 }
