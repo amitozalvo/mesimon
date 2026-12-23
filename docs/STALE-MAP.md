@@ -71154,3 +71154,42 @@ Next candidates, ranked, none measured or filed:
 
 **Checks.** `plan_accept_e2e::` 28 of 28 on hooks, the changed test green on the mod road too,
 `cargo ut` green (6350), no reruns. No full suite run: the saving in one is expected, not measured.
+
+## A ticket names no seat by itself: three helpers were read as the ticket's own agent (T-2059, 2026-12-23)
+
+Slice 1 of T-2059's proposal, which is T-2044's debt 2. `From<Ulid>`, `From<&Ulid>` and
+`PartialEq<Ulid>` for `SeatKey` are gone: a call that knows only the ticket writes
+`SeatKey::primary(ticket)`, and one that forgets a helper no longer compiles. Serde is as it was.
+Two commits: the mechanical one (1,005 sites in 54 files, 179 in product code, no behaviour
+change), then the audit of those 179.
+
+- **Fixed, each red first.** All three had the session's record in hand and keyed by its ticket.
+  - `on_codex_snapshots`: a Codex turn that ran whole in a restart's gap was marked open on the
+    primary's seat. A helper's look then found no turn and its crown was never told it finished;
+    a primary owed a look too was read as having run one.
+    `a_helpers_codex_turn_in_the_restart_gap_is_its_own_seats`.
+  - `abandon_codex_dispatch`: a lost pane's unpublished retry was looked up under the primary's
+    asks, so a helper's read `unknown` ("did not confirm") where the primary's reads `dropped` by
+    the board. `a_helpers_unpublished_retry_is_dropped_when_its_pane_is_lost`.
+  - The ticket page's held rule: `ticket_box_held` reads the seat the field asks (T-2034), its
+    words and the refused key's status line read the primary. A helper's open agy menu said
+    "words in its box". `a_helpers_open_menu_holds_the_field_in_the_menus_words`.
+- **Refuted: the other 174 mean the primary** (the three fixes are five sites). By kind: the crown's own seat (the crown is its
+  ticket's primary, T-2033); a branch's facts (work counts, merges, forge news, the train, a merge
+  notice's paste); the person's and the phone's roads to a ticket, which ask its own agent
+  (`control_helper_refusal` turns a helper's session away first); the crown's keyed tools, whose
+  helper road is `AgentHelper`; a receipt, which is the crown's read of the ticket; the v7
+  `[raised]` mark; a start's and a tier's seat. `prompt_session`'s blank-brief arm and
+  `open_work_round` are guarded by `is_primary()` above them. `control_queue` reads
+  `primary(q.ticket)` and both callers pass only the primary's entries.
+- **Not in the audit:** a function that takes a bare ticket and means the primary inside was
+  explicit before this and is not a site the compiler found. `SeatMap`'s methods still take
+  `impl Into<SeatKey>`, which only a `SeatKey` or `&SeatKey` now satisfies.
+
+**Checks.** `cargo test --workspace --no-run` clean at the mechanical commit. After the audit: each new
+test red before its fix, the TUI one red on its cap and its status line separately with one fix
+taken out; `cargo ut` green (6353); `helper_e2e::` 7 of 7 and `crown_e2e`'s two Codex restart
+tests (`a_codex_seat_whose_pane_died_has_no_turn_open_after_a_restart`,
+`a_codex_expectation_outlives_a_restart_by_its_turn_id`) green on hooks. No reruns. Not run: the
+mod road, Clippy on all targets. No agent-facing text changed, so no rig run. `server.rs` changed
+outside its tests, so the suite after merge is owed.

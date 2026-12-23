@@ -13837,11 +13837,13 @@ impl App {
                 // full-screen agy view with no box rule on screen, the
                 // status line carries the same reason.
                 self.box_refused = Some(Instant::now());
-                if self.subject().is_some_and(|t| {
-                    self.agy_menu_held(SeatKey::primary(t))
+                // The seat the field asks (T-2059), as `ticket_box_held` reads.
+                let seat = self.subject().and_then(|t| self.ask_target(t).seat());
+                if seat.is_some_and(|seat| {
+                    self.agy_menu_held(seat)
                         && self
                             .board
-                            .live_agent(t)
+                            .seat(seat)
                             .and_then(|r| self.live_shot(r.id))
                             .is_some_and(|s| s.box_rows().is_none())
                 }) {

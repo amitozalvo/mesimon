@@ -7139,10 +7139,11 @@ impl Daemon {
             if new_turn {
                 // A turn can both start and finish during the restart gap.
                 // Its new runtime id proves it ran even if we missed Running.
-                if self.crown_recheck.contains_key(SeatKey::primary(ticket))
+                // The session's own seat (T-2059): a helper's turn is its.
+                if self.crown_recheck.contains_key(seat)
                     && observed == (SessionState::Idle { stop_reason: StopReason::EndTurn })
                 {
-                    self.turns_open.insert(SeatKey::primary(ticket));
+                    self.turns_open.insert(seat);
                 }
                 // A turn began before `/plan` took: someone typed in the
                 // pane, and the words owed went with it (`ack_owed`).

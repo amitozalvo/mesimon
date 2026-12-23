@@ -10327,6 +10327,49 @@ pub(in crate::server) mod tests {
         }
     }
 
+    /// A helper's Codex turn that ran whole in the restart's gap is its own
+    /// seat's (T-2059): the look owed the helper finds a turn, and the
+    /// ticket's own agent, owed a look too, is not read as having run one.
+    #[test]
+    fn a_helpers_codex_turn_in_the_restart_gap_is_its_own_seats() {
+        use mesimon_core::board::UnknownReason;
+        let mut b = watched_bed("gap-helper", Some(Told::default()));
+        let mut rec = b.d.board.sessions[0].clone();
+        rec.id = uuid::Uuid::from_u128(0x2059);
+        rec.role = Some("Review".into());
+        rec.started_by = Some(b.crown);
+        rec.kind = SessionKind::Codex;
+        rec.pane_key = Some("100:%9".into());
+        rec.codex_generation = Some(1);
+        rec.codex_turn_id = Some("old".into());
+        rec.codex_observed_seq = 1;
+        rec.state = SessionState::Unknown { reason: UnknownReason::DaemonRestarted };
+        let (id, helper) = (rec.id, rec.seat_key());
+        b.d.machines.insert(id, Machine::new(rec.state.clone(), 1_000));
+        b.d.board.sessions.push(rec);
+        let primary = SeatKey::primary(b.worker);
+        for seat in [primary, helper] {
+            b.d.crown_recheck.insert(seat, Unjudged::default());
+        }
+        let snapshot = serde_json::from_value(serde_json::json!({
+            "session": id, "generation": 1, "heartbeat_ms": now_ms(), "sequence": 2,
+            "state": SessionState::Idle { stop_reason: StopReason::EndTurn },
+            "turn_id": "new", "observation_hold": false
+        }))
+        .unwrap();
+        b.d.on_codex_snapshots(vec![(id, Some(snapshot))]);
+        // The helper's look is this end, and it found a turn: the crown that
+        // started it is told it finished.
+        let told: Vec<_> =
+            b.d.crown_wakes.iter().filter(|w| w.worker == helper).map(|w| w.cause).collect();
+        assert_eq!(told, [WakeCause::Finished], "the turn that ran is the helper's");
+        assert!(!b.d.crown_recheck.contains_key(helper));
+        assert!(
+            b.d.crown_recheck.contains_key(primary) && !b.d.turns_open.contains(primary),
+            "the ticket's own agent is still owed its look, and ran no turn"
+        );
+    }
+
     #[test]
     fn a_mid_turn_exit_wakes_its_crown_once_even_after_observation_loss() {
         use mesimon_core::board::{ExitReason, UnknownReason};

@@ -1120,3 +1120,42 @@ fn a_staged_tiers_name_is_scrubbed() {
     }
     assert!(staged);
 }
+
+/// The held rule says why in the words of the seat the field asks (T-2059):
+/// a helper's open agy menu is a menu, whatever the ticket's own agent runs,
+/// and over its full-screen viewer the refused key says so on the status line.
+#[test]
+fn a_helpers_open_menu_holds_the_field_in_the_menus_words() {
+    let mut b = board();
+    seat(&mut b, 34, "reviewer", "astra", DONE);
+    b.sessions.last_mut().unwrap().kind = SessionKind::Agy;
+    let (mut app, _) = page(b, on_session(34));
+    app.rich_keys = true;
+    let shot = |pane: &str| {
+        Some(crate::live::Live::fixed(
+            uuid_n(34),
+            crate::live::Shot {
+                rows: crate::live::parse(pane),
+                cols: 78,
+                cursor: None,
+                ..Default::default()
+            },
+        ))
+    };
+    let rule = "─".repeat(78);
+    app.live = shot(&format!(
+        "{rule}\n> Auto mode: edits & safe commands auto-approved (shift+tab…\n{rule}\n\
+         Artifacts\n› proposal.md   open\n\
+         Keyboard: ↑/↓ Navigate  enter Open  esc Done\n\
+         auto · Gemini 4 Carbon · high"
+    ));
+    let lines = render(&app, 120, 30);
+    assert!(app.ctx().ticket_box_held, "the helper's menu holds its field");
+    assert!(lines.iter().any(|l| l.contains("held ∙ menu open in its pane")), "{lines:#?}");
+
+    app.live = shot("proposal.md\n\n# Proposal\n\n↑/↓ Scroll · esc Back");
+    let _ = render(&app, 120, 30);
+    key(&mut app, KeyCode::Enter, KeyModifiers::SHIFT);
+    assert_eq!(app.mode, Mode::Normal, "no ask field over the helper's viewer");
+    assert!(app.status.contains("menu open in its pane"), "{}", app.status);
+}

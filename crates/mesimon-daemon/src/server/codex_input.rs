@@ -77,8 +77,9 @@ impl Daemon {
             }) {
                 rec.unsent.take_if(|u| u.codex_resend == Some(dispatch));
             }
-            let ticket = rec.ticket;
-            let unpublished = self.crown_asks.get(SeatKey::primary(ticket)).is_some_and(|asks| {
+            // The session's own seat (T-2059): a helper's ask is under its.
+            let seat = rec.seat_key();
+            let unpublished = self.crown_asks.get(seat).is_some_and(|asks| {
                 asks.iter().any(|a| a.target.as_ref().and_then(|t| t.unpublished) == Some(dispatch))
             });
             let refused_before_write = receipt.is_some_and(|r| {

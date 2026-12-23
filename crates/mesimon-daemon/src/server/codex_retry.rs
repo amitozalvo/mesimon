@@ -662,6 +662,29 @@ mod tests {
         }
     }
 
+    /// A helper's ask is its own seat's (T-2059): its pane lost before the
+    /// retry was published reads `dropped` in the board's words, as the
+    /// ticket's own agent's does, never `unknown` off the primary's asks.
+    #[test]
+    fn a_helpers_unpublished_retry_is_dropped_when_its_pane_is_lost() {
+        let (mut b, ask, steer) = sent_as("r2observer-helper", Some("Review"));
+        let helper = SeatKey::helper(b.worker, b.seat);
+        frame(&mut b);
+        refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false);
+        idle(&mut b);
+        sample(&mut b, "› ");
+        b.d.drain_queue();
+        assert!(b.d.abandon_codex_dispatch(0, b.seat, None));
+        while !b.d.session_saves.idle() {
+            b.d.sessions_saved(Ok(()));
+        }
+        let view = b.d.crown_asked_view(helper).unwrap();
+        assert_eq!(view.ask, ask.to_string());
+        assert_eq!((&*view.status, &*view.by), ("dropped", "board"), "{view:?}");
+        assert!(view.why.contains("no longer available"), "{view:?}");
+        assert!(b.d.owed.is_empty() && b.d.queued.is_empty() && !mailbox(&b).exists());
+    }
+
     #[test]
     fn codex_retry_r2_typist_draft_dialog_and_stale_sample_wait_once() {
         for hold in ["typing", "draft", "dialog", "stale"] {

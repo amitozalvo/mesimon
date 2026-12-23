@@ -3494,9 +3494,11 @@ fn closed_cap(app: &App, width: usize, ink: Color) -> (Vec<Span<'static>>, usize
     // Held (T-1156): words in the box that are not mesimon's. The key is
     // shown out, and why, where it would be.
     let (cap, said, cap_style, said_style) = if ctx.ticket_box_held && ctx.shift_enter() {
+        // The seat the field asks (T-2059): the hold is that seat's.
         let why = if app
             .ticket_page()
-            .is_some_and(|t| app.agy_menu_held(mesimon_core::seat::SeatKey::primary(t)))
+            .and_then(|t| app.ask_target(t).seat())
+            .is_some_and(|seat| app.agy_menu_held(seat))
         {
             launch::HELD_MENU
         } else {
