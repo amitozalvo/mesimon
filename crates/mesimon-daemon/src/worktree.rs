@@ -5380,6 +5380,7 @@ mod tests {
             merged_ms: 0,
             deployed: Vec::new(),
             landed_tips: Vec::new(),
+            lacks: Vec::new(),
             reviewed: false,
         };
         assert!(leg.fold_forge_merge(&pr));
@@ -5419,6 +5420,7 @@ mod tests {
             merged_ms: 0,
             deployed: Vec::new(),
             landed_tips: Vec::new(),
+            lacks: Vec::new(),
             reviewed: false,
         };
         let set =

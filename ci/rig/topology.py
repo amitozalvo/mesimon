@@ -20,7 +20,7 @@ WORKER_STEPS = set("""
     person_idles person_leaves train_wait forge_pr forge_merged_elsewhere forge_merged_running forge_closed
     forge_empty forge_bound_passed forge_fail forge_pass forge_merged_pass
     forge_merge_ready forge_merge forge_later forge_conflict forge_clear forge_restart
-    forge_later_news forge_later_open prs_board forge_reviewed forge_prs forge_merge_all
+    forge_later_news forge_lacks forge_later_open prs_board forge_reviewed forge_prs forge_merge_all
     forge_archived forge_again merge_with_notice await_notice_finish landed held_by_crown
     hold_merge_notice release_merge_notice verify_merge_retry prompt_idle codex_refuse_steer codex_hold_draft codex_release_draft
 """.split())

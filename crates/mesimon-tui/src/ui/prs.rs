@@ -72,7 +72,18 @@ struct Facts {
     pipeline: Run,
     review: String,
     reached: String,
+    /// `no staging`: its repository has no such environment (T-2052).
+    lacks: String,
     updated: String,
+}
+
+impl Facts {
+    /// The REACHED column: where it is deployed, then what its repository
+    /// has not got.
+    fn reached_cell(&self) -> String {
+        let both = [self.reached.as_str(), self.lacks.as_str()];
+        both.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+    }
 }
 
 fn facts(app: &App, p: &PrItem, now_ms: u64) -> Facts {
@@ -120,6 +131,11 @@ fn facts(app: &App, p: &PrItem, now_ms: u64) -> Facts {
         } else {
             p.deployed.iter().map(|d| one(d)).collect::<Vec<_>>().join(", ")
         },
+        lacks: if p.state == "merged" {
+            p.lacks.iter().map(|e| format!("no {}", one(e))).collect::<Vec<_>>().join(", ")
+        } else {
+            String::new()
+        },
         updated,
     }
 }
@@ -161,7 +177,7 @@ fn table(all: &[Facts], many_repos: bool, room: usize) -> Option<(Run, Vec<Row>,
     cols.push(words("STATE", all.iter().map(|f| f.state.clone()).collect()));
     cols.push(words("PIPELINE", all.iter().map(|f| f.pipeline.clone()).collect()));
     cols.push(words("REVIEW", all.iter().map(|f| text(&f.review, Ink::Base)).collect()));
-    cols.push(words("REACHED", all.iter().map(|f| text(&f.reached, Ink::Base)).collect()));
+    cols.push(words("REACHED", all.iter().map(|f| text(&f.reached_cell(), Ink::Base)).collect()));
     cols.push(col("UPDATED", all.iter().map(|f| text(&f.updated, Ink::Dim2)).collect()));
     cols.retain(|c| matches!(c.head, "PR" | "STATE") || c.cells.iter().any(|r| !r.is_empty()));
 
@@ -304,6 +320,9 @@ fn stacked(all: &[Facts], many_repos: bool, width: usize) -> Vec<Row> {
             }
             if !f.reached.is_empty() {
                 rest.push(label("in", vec![(f.reached.clone(), Ink::Base)]));
+            }
+            if !f.lacks.is_empty() {
+                rest.push(vec![(f.lacks.clone(), Ink::Base)]);
             }
             if !f.updated.is_empty() {
                 rest.push(label("updated", vec![(f.updated.clone(), Ink::Dim2)]));

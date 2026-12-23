@@ -289,6 +289,11 @@ pub struct Pr {
     /// same. Read by ancestry on the daemon's worker (`merged_past`), never
     /// off the forge's list.
     pub landed_tips: Vec<String>,
+    /// The environments this merged PR's repository was proven not to have
+    /// at this merge commit (T-2052): nothing there will ever deploy it, so
+    /// the ticket's arrival does not wait on it. Set by the daemon's proof
+    /// alone (`forge/lacks.rs`), where any doubt sets nothing.
+    pub lacks: Vec<String>,
     /// Someone else's PR the ticket's agent reviewed (T-859): named by a
     /// `gh pr` / `glab mr` act the agent ran or by a note's `Summary`, and
     /// found by no list of the account's own. Shown and followed, never
@@ -395,6 +400,7 @@ pub fn parse_gh(repo: &str, json: &str) -> Vec<Pr> {
                 merged_ms: iso_ms(v.get("mergedAt")),
                 deployed: Vec::new(),
                 landed_tips: Vec::new(),
+                lacks: Vec::new(),
                 reviewed: false,
             })
         })
@@ -587,6 +593,7 @@ fn glab_mr(repo: &str, v: &Value) -> Option<Pr> {
         merged_ms: iso_ms(v.get("merged_at")),
         deployed: Vec::new(),
         landed_tips: Vec::new(),
+        lacks: Vec::new(),
         reviewed: false,
     })
 }
@@ -749,17 +756,54 @@ pub fn job_word(raw: &str) -> String {
 }
 
 /// GitHub's `deployments?environment=` answer, newest first: each
-/// deployment's id, environment and commit (T-801).
-pub fn parse_gh_deployments(json: &str) -> Vec<(u64, String, String)> {
-    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
-    items
+/// deployment's id, environment and commit (T-801). `None` for an answer
+/// that is not a list (T-2052), as `parse_gitlab_env` reads one: an error
+/// page is never "nothing was deployed there".
+pub fn parse_gh_deployments(json: &str) -> Option<Vec<(u64, String, String)>> {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else { return None };
+    let rows = items
         .iter()
         .filter_map(|d| {
             let id = d.get("id")?.as_u64()?;
             let env = d.get("environment").and_then(Value::as_str)?;
             Some((id, job_word(env), str_of(d, "sha")))
         })
-        .collect()
+        .collect();
+    Some(rows)
+}
+
+/// Whether a forge's answer is the empty list itself (T-2052): the only
+/// answer that says no deployment. A list whose rows this build could not
+/// use, and an answer that is no list, are not it.
+pub fn is_empty_list(json: &str) -> bool {
+    matches!(serde_json::from_str::<Value>(json), Ok(Value::Array(items)) if items.is_empty())
+}
+
+/// One page of GitHub's `environments` answer (T-2052): how many the
+/// repository has in all, and this page's names as the forge spells them.
+/// `None` for another shape, a row with no name included: a list not read
+/// whole proves nothing absent.
+pub fn parse_gh_environments(json: &str) -> Option<(u64, Vec<String>)> {
+    let v = serde_json::from_str::<Value>(json).ok()?;
+    Some((v.get("total_count")?.as_u64()?, env_names(v.get("environments")?)?))
+}
+
+/// One page of GitLab's `environments` answer (T-2052), read as
+/// `parse_gh_environments` reads GitHub's.
+pub fn parse_gitlab_environments(json: &str) -> Option<Vec<String>> {
+    env_names(&serde_json::from_str::<Value>(json).ok()?)
+}
+
+fn env_names(v: &Value) -> Option<Vec<String>> {
+    v.as_array()?.iter().map(|e| Some(e.get("name")?.as_str()?.to_string())).collect()
+}
+
+/// Whether the environment a repository calls `name` may be the one a
+/// column calls `env` (T-2052): the same word in any case, or `env` as a
+/// folder or a leaf of it (`staging/eu`, `eu/staging`).
+pub fn near_env(name: &str, env: &str) -> bool {
+    let slashed = |s: &str| format!("/{}/", s.trim().to_lowercase());
+    slashed(name).contains(&slashed(env))
 }
 
 /// GitHub's `deployments/{id}/statuses` answer, newest first: when the
@@ -785,6 +829,10 @@ pub struct EnvRead {
     pub latest: String,
     pub at_ms: u64,
     pub seen: Vec<String>,
+    /// The forge's answer was the empty list (`is_empty_list`, T-2052):
+    /// never inferred from an empty `latest`, which a list of failed
+    /// deployments leaves too.
+    pub empty: bool,
 }
 
 /// GitLab's `deployments?environment=&status=success` answer for `env`
@@ -795,7 +843,7 @@ pub struct EnvRead {
 /// not a list, so an error page is never read as "nothing runs there".
 pub fn parse_gitlab_env(env: &str, json: &str) -> Option<EnvRead> {
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(json) else { return None };
-    let mut read = EnvRead { env: env.to_string(), ..EnvRead::default() };
+    let mut read = EnvRead { env: env.to_string(), empty: items.is_empty(), ..EnvRead::default() };
     let mut best: Option<(u64, usize)> = None;
     for (i, d) in items.iter().enumerate() {
         if d.get("status").and_then(Value::as_str).is_some_and(|s| s != "success") {
@@ -2047,6 +2095,7 @@ mod tests {
             merged_ms: 0,
             deployed: Vec::new(),
             landed_tips: Vec::new(),
+            lacks: Vec::new(),
             reviewed: false,
         }
     }
@@ -3050,7 +3099,9 @@ mod tests {
     fn deployments_read_by_environment_and_names_are_bounded() {
         let ds = parse_gh_deployments(
             r#"[{"id":7,"environment":"staging","sha":"m"},{"id":8,"environment":"production"}]"#,
-        );
+        )
+        .expect("a list");
+        assert_eq!(parse_gh_deployments(r#"{"message":"Not Found"}"#), None, "no list (T-2052)");
         assert_eq!(
             ds,
             [
@@ -3125,6 +3176,7 @@ mod tests {
             latest: latest.into(),
             at_ms: at,
             seen: seen.iter().map(|s| s.to_string()).collect(),
+            empty: false,
         };
         let none = |_: &str| -> Option<bool> { None };
         let yes = |_: &str| Some(true);

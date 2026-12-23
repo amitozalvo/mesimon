@@ -70148,3 +70148,42 @@ The relay's own test runs this flow through the real `mesimon daemon`
   assistant's requests and the replies while it handles them, so the claim is the phone's alone.
 - **Not done here, the owner's:** the relay's production secret (`deploy/README.md` §10 in
   `mesimon-relay`), its merge and ship, publishing the site, and the live Duet run.
+
+## An arrival does not wait for a repository with no such environment (T-2052, 2026-12-23, T-2048 slice S1)
+
+- **Seen.** A ticket over a service, a site and an app shipped through a store never reached
+  STAGING or PRODUCTION: T-801 asks every merged PR to be deployed there, and the app's repository
+  has neither environment.
+- **The rule** (`forge::arrived_envs`). The whole set still counts, reviewed and `Summary`-named
+  PRs included (T-859). An environment is reached with no PR open, one merged PR at least deployed
+  there, and every other merged PR deployed there or of a repository proven to lack it
+  (`Pr::lacks`). Where every repository lacks it, nothing arrives.
+- **The proof** (`forge/lacks.rs`, all four, any doubt waits as before): the forge's deployments
+  answer was `[]` itself (`EnvRead::empty`; `parse_gh_deployments` no longer reads an error body as
+  an empty list) and no merged PR there ever read deployed to it; the repository's own environment
+  list, read whole within five pages of 100, has no such name; nor one near it (`near_env`: any
+  case, a `/` segment); every merged PR there has the forge's own merge time, the newest ten
+  minutes old with a final pipeline. A manual job's wait is final, `Running` and `Unknown` are not.
+- **Kept.** `lacks` is on each PR in `forge.json` (`#[serde(default)]`, no schema bump), carried
+  from the ticket's last reading for the same merge commit where a read says nothing, and dropped
+  by a deployment row or a name in the list. A repository is listed at most every five minutes
+  (`MESIMON_FORGE_ENVS_MS`, a test seam), a failed look included, and at once for a merge commit no
+  look has seen. The looks are memory only.
+- **Said.** The feed's move line (`moved, acme/app has no staging`), the crown's wake with the
+  arrival, once, also where the proof came last and no deployment is news, and REACHED in `^h`
+  (`no staging`; stacked, a fact of its own, never `in no staging`).
+- **Closed legs.** `arrival_stay` lets a leg pass whose PR was closed unmerged at its tip, as DONE
+  does (T-1301). A commit past that head still holds.
+- **GitLab's `search` is not the first question asked**, which departs from the proposal: it
+  matches the start of a name, or of what follows its first folder, and an older GitLab the first
+  alone (read off `Environment.for_name_like`), so `eu/staging` can pass it by. The plain list's
+  first page is read first and decides where it is short of 100; only past that is `search` asked.
+  **Left open:** a project of 100 or more environments whose only staging is `a/b/staging`, or
+  `eu/staging` on an older GitLab.
+- **Refuted:** inferring "none" from an empty `latest`, which a list of failed deployments leaves
+  too.
+- **Tests:** `forge/lacks.rs`; `arrival_tests::a_leg_closed_at_its_tip_…` and
+  `an_arrival_names_the_repository_…`; `forge_e2e::a_{github,gitlab}_repository_without_the_environment_…`
+  (list fails, answers, restart after the card is taken back). Rig F15 is the crown's wake, passed
+  live on Opus 5.5 (mod road): it named the repository and said why the move did not wait. The rig's
+  stub `gh` lists its one PR for every repository asked of, so F15 gives the second its own answers.

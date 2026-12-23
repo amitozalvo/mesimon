@@ -138,7 +138,12 @@ def write_prs_file(d, prs, name="prs.json"):
 GH_STUB = """#!/bin/sh
 case "$1 $2" in
   "auth status") exit 0 ;;
-  "pr list") cat "$MSMN_GH_PRS" 2>/dev/null || echo '[]' ;;
+  "pr list")
+    for a in "$@"; do
+      [ "${was:-}" = "--repo" ] && cat "$(dirname "$MSMN_GH_PRS")/prs.${a##*/}.json" 2>/dev/null && exit 0
+      was=$a
+    done
+    cat "$MSMN_GH_PRS" 2>/dev/null || echo '[]' ;;
   "pr view") cat "$(dirname "$MSMN_GH_PRS")/view.$3.json" 2>/dev/null || { echo "no pull requests found for $3" >&2; exit 1; } ;;
   "pr review"|"pr comment") exit 0 ;;
   "pr merge") cp "$(dirname "$0")/merged.json" "$(dirname "$0")/prs.json" 2>/dev/null; exit 0 ;;
@@ -149,7 +154,9 @@ case "$1 $2" in
       *check-runs*) cat "$MSMN_GH_CHECKS" 2>/dev/null || echo '{"check_runs":[]}' ;;
       */commits/*/status) echo '{"state":"pending","statuses":[]}' ;;
       *deployments/*/statuses*) echo '[{"state":"success"}]' ;;
-      *deployments*) echo '[]' ;;
+      *deployments*) cat "$(dirname "$MSMN_GH_PRS")/deploys.$(echo "$4" | cut -d/ -f3).json" 2>/dev/null ||
+        cat "$(dirname "$MSMN_GH_PRS")/deploys.json" 2>/dev/null || echo '[]' ;;
+      */environments*) cat "$(dirname "$MSMN_GH_PRS")/envs.$(echo "$4" | cut -d/ -f3).json" 2>/dev/null || exit 1 ;;
       *) echo '{}' ;;
     esac ;;
   *) echo "stub gh: $*" >&2; exit 1 ;;
@@ -164,6 +171,9 @@ SWEEP_WAIT = 1.0  # the last frames' feed lines, after the worker's end
 # The column the permission tests' workers start in (T-581): Claude Code in
 # manual mode, so a Bash command asks.
 MANUAL_COLUMN = "RIG MANUAL"
+# The column a deployment to staging takes a ticket to (T-2052), in
+# `forge_lacks` alone: a board that waits for no environment reads none.
+STAGING_COLUMN = "RIG STAGING"
 # The rig stands in for the phone (T-581) at a socket the phone mod's
 # `mesimon approve` dials, in each board's runtime dir (`Rig.phone_sock`, T-831).
 # The phone holds each request this long, so the dialog is up and the card
@@ -2397,6 +2407,7 @@ class Rig:
         # inside H1 left it on, and every later test's turn end would wait
         # on a pipeline its ticket never runs.
         self.gate_pipeline(False)
+        self.await_staging(False)
         # The crown may watch a ticket a person started (T-712, W1); a board
         # from before T-732 wrote it off.
         if not board.get("crown_watches", True):
@@ -2413,6 +2424,19 @@ class Rig:
         settings = {k: v for k, v in col.items() if k not in ("name", "order")}
         settings["requires_pipeline"] = on
         self.wire.request({"cmd": "set_column_settings", "name": "REVIEW", "settings": settings})
+
+    def await_staging(self, on):
+        """The column that arrives on a deployment to staging (T-2052)."""
+        col = next((c for c in self.board()["columns"] if c["name"] == STAGING_COLUMN), None)
+        if col is None:
+            if not on:
+                return
+            self.wire.request({"cmd": "add_column", "name": STAGING_COLUMN, "after": "REVIEW"})
+            col = next(c for c in self.board()["columns"] if c["name"] == STAGING_COLUMN)
+        settings = {k: v for k, v in col.items() if k not in ("name", "order", "arrives_on", "arrives_env")}
+        if on:
+            settings.update(arrives_on="deployed", arrives_env="staging")
+        self.wire.request({"cmd": "set_column_settings", "name": STAGING_COLUMN, "settings": settings})
 
     def clear_previous(self):
         """A run is repeatable. An earlier run's tickets stay where they are
@@ -4896,6 +4920,59 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 if not self.crown_turn_on(wake, record):
                     return False
             return True
+        if what == "forge_lacks":
+            # The merged ticket's second repository has no staging (T-2052):
+            # PR 43 of example/store-app, merged and named under `Summary`.
+            # PR 42 reaches staging while store-app's environments cannot be
+            # read, which moves nothing; the list then answers empty, and
+            # that proof alone is the arrival and the crown's wake.
+            record.setdefault("step_ms", {})["forge_lacks"] = int(time.time() * 1000)
+            d = self.forge_stub()
+
+            def put(name, body):
+                path = os.path.join(d, name)
+                with open(path + ".tmp", "w") as f:
+                    f.write(body)
+                os.replace(path + ".tmp", path)
+            later = json.loads(pr_json(43, "store-build", "c0ffee43" * 5, "MERGED", "[]"))
+            later.update(url="https://github.com/example/store-app/pull/43",
+                         mergedAt="2026-10-13T06:00:00Z")
+            put("view.43.json", json.dumps(later))
+            # The stub lists PR 42 for every repository it is asked of, the
+            # checkout's own origin too; store-app has PR 43 alone.
+            put("prs.store-app.json", "[]")
+            put("deploys.store-app.json", "[]")
+            self.wire.write_note(test["ticket"], "## Summary\n\n" + later["url"])
+            # Bound first: PR 42 alone on staging would be the arrival.
+            if not self.wait_for("PR 43 to bind", lambda: any(
+                    p["ticket"] == test["ticket"] and p["number"] == 43
+                    for p in self.snapshot().get("prs", [])), STEP_TIMEOUT, self.watch):
+                record["failures"].append("the second repository's PR never bound to the ticket")
+                return False
+            put("deploys.json", json.dumps([
+                {"id": 7, "sha": self.tip(self.forge_branch), "environment": "staging"}]))
+            self.await_staging(True)
+            column = lambda: next(t["column"] for t in self.board()["tickets"]  # noqa: E731
+                                  if t["id"] == test["ticket"])
+            mark = len(self.feed_lines)
+            for ready in (lambda: {(p["number"], tuple(p.get("deployed", [])))
+                                   for p in self.snapshot().get("prs", [])
+                                   if p["ticket"] == test["ticket"]} >= {(42, ("staging",)), (43, ())},
+                          lambda: column() == STAGING_COLUMN):
+                if not self.wait_for("the forge's next reading", ready, STEP_TIMEOUT, self.watch):
+                    record["failures"].append("the PRs never read as deployed, or the ticket never arrived")
+                    return False
+                wake = self.forge_wake(test, mark)
+                record["wakes"].append(wake.get("cause") if wake else "none came")
+                if not wake:
+                    record["failures"].append("the board never woke the crown for the deployment or the arrival")
+                    return False
+                if not self.crown_turn_on(wake, record):
+                    return False
+                if column() != STAGING_COLUMN:
+                    mark = len(self.feed_lines)
+                    put("envs.store-app.json", '{"total_count":0,"environments":[]}')
+            return True
         if what == "forge_later_open":
             # A second PR opens on the merged ticket (T-774) and stays open:
             # the ticket reads unmerged again, and DONE refuses it.
@@ -5116,8 +5193,10 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             # The board's own Claude Code and PATH back: the stub is gone,
             # and local merges use this case's target again (T-810).
             self.wire.set_merge_into(test.get("fixture_target", "main"))
+            self.await_staging(False)
             d = self.forge_stub()
-            for name in ("prs.json", "checks.json"):
+            for name in ("prs.json", "checks.json", "view.43.json", "deploys.json",
+                         "prs.store-app.json", "deploys.store-app.json", "envs.store-app.json"):
                 try:
                     os.remove(os.path.join(d, name))
                 except FileNotFoundError:
@@ -5175,6 +5254,7 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             "MSMN_GH_PRS": os.path.join(d, "prs.json"),
             "MSMN_GH_CHECKS": os.path.join(d, "checks.json"),
             "MESIMON_FORGE_EVERY_MS": "2000",
+            "MESIMON_FORGE_ENVS_MS": "2000",
         }
         shell = os.path.join(d, "login-shell")
         with open(shell, "w") as f:

@@ -30,6 +30,7 @@ fn pr(number: u64, state: PrState, head: &str, deployed: &[&str]) -> Pr {
         merged_ms: number,
         deployed: deployed.iter().map(|e| e.to_string()).collect(),
         landed_tips: Vec::new(),
+        lacks: Vec::new(),
         reviewed: false,
     }
 }
@@ -541,6 +542,57 @@ fn a_branch_ahead_of_the_set_holds_the_arrival_until_its_work_lands() {
     quiet(&mut c);
     assert!(arrive(&mut c, &open, deployed));
     assert_eq!(column(&c), "PRODUCTION");
+}
+
+/// A leg whose PR was closed unmerged at its tip is work given up on the
+/// forge (T-1301): it holds no arrival (T-2052), as it holds no DONE. A
+/// commit past the closed head is work no PR names, and holds.
+#[test]
+fn a_leg_closed_at_its_tip_holds_no_arrival_and_a_commit_past_it_does() {
+    let (closed_head, past) = ("a".repeat(40), "b".repeat(40));
+    for (tip, stays) in [(&closed_head, false), (&past, true)] {
+        let mut b = forge_bed("closed-leg", tip);
+        quiet(&mut b);
+        let closed = pr(2, PrState::Closed, &closed_head, &[]);
+        let before = vec![closed.clone(), pr(1, PrState::Merged, "h1", &[])];
+        let after = vec![closed, pr(1, PrState::Merged, "h1", &["production"])];
+        assert_eq!(arrive(&mut b, &before, after), !stays, "at {tip}");
+        assert_eq!(b.d.arrival_stay(b.worker), stays.then_some("branch ahead"));
+        assert_eq!(column(&b), if stays { "IN PROGRESS" } else { "PRODUCTION" });
+    }
+}
+
+/// The feed line of an arrival names each repository it did not wait for
+/// (T-2052), on the environment's own column, held for the agent's turn or
+/// not; a merge's names none.
+#[test]
+fn an_arrival_names_the_repository_it_did_not_wait_for() {
+    for working in [false, true] {
+        let mut b = forge_bed("lacking", "h1");
+        if !working {
+            quiet(&mut b);
+        }
+        let mut app = pr(2, PrState::Merged, "h2", &[]);
+        app.repo = "acme/app".into();
+        let open = vec![pr(1, PrState::Open, "h1", &[]), app.clone()];
+        let merged = vec![pr(1, PrState::Merged, "h1", &[]), app.clone()];
+        app.lacks = vec!["production".into(), "staging".into()];
+        let deployed = vec![pr(1, PrState::Merged, "h1", &["production"]), app];
+        arrive(&mut b, &open, merged.clone());
+        arrive(&mut b, &merged, deployed);
+        quiet(&mut b);
+        b.d.release_arrivals();
+        assert_eq!(column(&b), "PRODUCTION");
+        b.d.feed.flush().unwrap();
+        let feed = std::fs::read_to_string(b.d.paths.state_dir.join("activity.jsonl")).unwrap();
+        let said: Vec<&str> = feed.lines().filter(|l| l.contains("has no")).collect();
+        assert_eq!(said.len(), 1, "{feed}");
+        assert!(
+            said[0].contains("moved, acme/app has no production\"")
+                && said[0].contains("\"destination\":\"PRODUCTION\""),
+            "{said:?}"
+        );
+    }
 }
 
 /// An open PR of the set is a hold already (T-768): the set is not merged

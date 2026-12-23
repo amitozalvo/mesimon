@@ -33,6 +33,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths::{FileStamp, Paths};
 
+mod lacks;
+pub use lacks::{EnvLook, LookKey};
+
 /// How long one CLI call may take before its group is killed.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
 /// A remote-only PR can leave no local trace even after its branch is
@@ -347,6 +350,9 @@ pub struct Query {
     /// Git's answers to "does this deployed commit carry this merge commit"
     /// (T-801), so a pass asks only what moved.
     pub carried: HashMap<CarriedKey, bool>,
+    /// Each repository's last look for an environment in its own list
+    /// (T-2052), so a pass lists again only when one is due.
+    pub env_looks: HashMap<LookKey, EnvLook>,
 }
 
 /// A repository path, a merge commit and a deployed commit: the key a "does
@@ -381,10 +387,15 @@ pub struct Edge {
     /// the crown hears of a merge the worktree flags cannot say, the caller
     /// keeping them only then.
     pub landed: Vec<String>,
-    /// Environments the ticket reached since, as a whole (T-801): no PR
-    /// open, and every merged PR's merge commit deployed there. One PR's
-    /// progress is not the ticket's.
+    /// Environments the ticket reached since, as a whole (T-801,
+    /// `arrived_envs`): no PR open, and every merged PR's merge commit
+    /// deployed there or of a repository with no such environment
+    /// (T-2052). One PR's progress is not the ticket's.
     pub deployed: Vec<String>,
+    /// The repositories `deployed` did not wait for, each with the
+    /// environment it lacks (T-2052): what the move's feed line and the
+    /// crown's wake name, said with the arrival and so once.
+    pub lacking: Vec<(String, String)>,
     /// PRs, by label, whose merge commit reached an environment since, with
     /// the environment: what the crown hears, per PR, before the ticket
     /// has arrived.
@@ -433,7 +444,8 @@ impl Edge {
     /// What the crown hears of the edge (T-744), one phrase per edge, each
     /// naming its PR: `merged !2`, `pipeline passed !1`,
     /// `merged pipeline passed !2` (where no environment is read), `waiting on
-    /// deploy:production !1`, `deployed to staging !1`, `conflict !1`,
+    /// deploy:production !1`, `deployed to staging !1`, `acme/app has no
+    /// staging` (with the arrival it was not waited for, T-2052), `conflict !1`,
     /// `conflict cleared !1`, `review approved !1`, `changes requested !1`,
     /// `pipeline failed !1: test-linux`, in the forge's order: merged, then
     /// the pipelines, then deployed, then waiting (T-769, T-782) — a merge
@@ -479,6 +491,7 @@ impl Edge {
         for (label, env) in &self.reached {
             out.push(format!("deployed to {} {label}", forge::job_word(env)));
         }
+        out.extend(self.lacking.iter().map(|(repo, env)| lacks_words(repo, env)));
         let wait = |job: &str, label: String| match forge::job_word(job) {
             j if j.is_empty() => format!("waiting on a manual job{}", tail(label)),
             j => format!("waiting on {j}{}", tail(label)),
@@ -523,14 +536,42 @@ impl Edge {
 /// (`forge::deployed_after`), so a batched deploy brings every PR it holds;
 /// a closed PR waits for nothing (T-797). This replaced T-768's "each
 /// repository's newest merged PR", which took an older merge being in the
-/// newer one's history on trust.
+/// newer one's history on trust. A merged PR whose repository was proven to
+/// have no such environment (`Pr::lacks`, T-2052) is not waited for, and
+/// brings none either: one merged PR at least is deployed there.
 fn arrived_envs(set: &[Pr]) -> Vec<String> {
     if set.iter().any(|p| p.state.is_open()) {
         return Vec::new();
     }
     let merged: Vec<&Pr> = set.iter().filter(|p| p.state == PrState::Merged).collect();
-    let Some((first, rest)) = merged.split_first() else { return Vec::new() };
-    first.deployed.iter().filter(|e| rest.iter().all(|p| p.deployed.contains(e))).cloned().collect()
+    let mut out: Vec<String> = Vec::new();
+    for e in merged.iter().flat_map(|p| &p.deployed) {
+        if !out.contains(e) && merged.iter().all(|p| p.deployed.contains(e) || p.lacks.contains(e))
+        {
+            out.push(e.clone());
+        }
+    }
+    out
+}
+
+/// The repositories of `set` an arrival in `envs` did not wait for, each
+/// once per environment it lacks (T-2052).
+fn lacking(set: &[Pr], envs: &[String]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for env in envs {
+        for p in set.iter().filter(|p| p.state == PrState::Merged && p.lacks.contains(env)) {
+            let one = (p.repo.clone(), env.clone());
+            if !p.deployed.contains(env) && !out.contains(&one) {
+                out.push(one);
+            }
+        }
+    }
+    out
+}
+
+/// `acme/app has no staging` (T-2052), both the forge's words.
+pub fn lacks_words(repo: &str, env: &str) -> String {
+    format!("{} has no {}", mesimon_core::text::scrub_text(repo), forge::job_word(env))
 }
 
 /// Every PR of the set merged, and one at least (T-768): a closed PR is no
@@ -571,9 +612,12 @@ impl Deferred {
     /// environment (`arrived_envs`).
     pub fn still(&self, set: &[Pr]) -> Edge {
         let reached = arrived_envs(set);
+        let deployed: Vec<String> =
+            self.deployed.iter().filter(|e| reached.contains(e)).cloned().collect();
         Edge {
             merged: self.merged && all_merged(set),
-            deployed: self.deployed.iter().filter(|e| reached.contains(e)).cloned().collect(),
+            lacking: lacking(set, &deployed),
+            deployed,
             ..Edge::default()
         }
     }
@@ -593,6 +637,8 @@ pub fn edge(old: &[Pr], new: &[Pr], held: &[(String, u64)], reads_envs: bool) ->
         .filter(|p| p.state.is_open() && !held.iter().any(|(r, n)| *r == p.repo && *n == p.number))
         .collect();
     let before = arrived_envs(old);
+    let arrived: Vec<String> =
+        arrived_envs(new).into_iter().filter(|e| !before.contains(e)).collect();
     let (then, now) = (forge::pipeline_of(old), forge::pipeline_of(new));
     // The open PRs' own wait; a merged PR's is said per PR (T-782).
     let open_of = |s: &[Pr]| {
@@ -649,7 +695,8 @@ pub fn edge(old: &[Pr], new: &[Pr], held: &[(String, u64)], reads_envs: bool) ->
             .filter(|p| was(p).is_some_and(|o| o.state.is_open()))
             .map(Pr::label)
             .collect(),
-        deployed: arrived_envs(new).into_iter().filter(|e| !before.contains(e)).collect(),
+        lacking: lacking(new, &arrived),
+        deployed: arrived,
         reached: new
             .iter()
             .filter(|p| p.state == PrState::Merged)
@@ -740,6 +787,9 @@ pub struct Sample {
     /// The "does this deployed commit carry this merge" answers this pass
     /// stood on (T-801), kept or new.
     pub carried: HashMap<CarriedKey, bool>,
+    /// The looks for an environment in a repository's own list this pass
+    /// stood on (T-2052), kept or new.
+    pub env_looks: HashMap<LookKey, EnvLook>,
     /// The addresses read by themselves this pass that the forge answered
     /// nothing for (T-859), per ticket: a `pr create`'s URL whose PR is
     /// gone, a number that names no PR. Owed no further read.
@@ -969,6 +1019,8 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
     // on what a deployed commit carries.
     let mut env_reads: HashMap<String, Vec<forge::EnvRead>> = HashMap::new();
     let mut carried: HashMap<CarriedKey, bool> = HashMap::new();
+    out.env_looks = std::mem::take(&mut q.env_looks);
+    let mut env_pages: HashMap<(String, String), Result<String, String>> = HashMap::new();
     let heard: HashSet<&str> =
         out.repos.iter().filter(|r| r.error.is_none()).map(|r| r.key.as_str()).collect();
     for (t, logs) in q.tickets.iter().zip(logs) {
@@ -1142,6 +1194,23 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             },
         );
         keep_waiting_jobs(&t.held, &mut set);
+        lacks::prove(
+            &mut set,
+            &t.held,
+            &q.envs,
+            now_ms,
+            &mut out.env_looks,
+            |repo| env_reads.get(repo).map(Vec::as_slice).unwrap_or_default(),
+            |repo, env| {
+                let r = q.repos.iter().find(|r| r.remote.path == repo)?;
+                lacks::absent(r.cli.forge, &r.remote.path, env, |path| {
+                    env_pages
+                        .entry((repo.to_string(), path.to_string()))
+                        .or_insert_with(|| r.api(path))
+                        .clone()
+                })
+            },
+        );
         let landed = landed_reads(&mut set, t, q.landed.get(&t.ticket), |pr, tip| {
             pr_carries(q.repos.iter().find(|r| r.remote.path == pr.repo)?, pr, tip)
         });
@@ -1833,8 +1902,12 @@ fn gh_environment(r: &RepoQuery, env: &str) -> Option<forge::EnvRead> {
         query_word(env)
     );
     let list = r.api(&path).ok()?;
-    let mut read = forge::EnvRead { env: env.to_string(), ..forge::EnvRead::default() };
-    for (id, named, sha) in forge::parse_gh_deployments(&list) {
+    let mut read = forge::EnvRead {
+        env: env.to_string(),
+        empty: forge::is_empty_list(&list),
+        ..forge::EnvRead::default()
+    };
+    for (id, named, sha) in forge::parse_gh_deployments(&list)? {
         if named != env || sha.is_empty() {
             continue;
         }
@@ -2211,6 +2284,10 @@ pub struct State {
     /// (T-801): the minute's pass's replace them, a burst's add to them.
     /// Memory only: a restart asks git again, which is cheap.
     pub carried: HashMap<CarriedKey, bool>,
+    /// Each repository's last look for an environment in its own list
+    /// (T-2052). Memory only: what a look proved is on its PRs in
+    /// `forge.json`, and a restart looks once more.
+    pub env_looks: HashMap<LookKey, EnvLook>,
     pub last: Option<Instant>,
     pub last_discovery: Option<Instant>,
     /// Unix ms of the last pass that answered, for the snapshot.
@@ -2590,6 +2667,20 @@ impl State {
             .collect();
         self.commit_pipelines.retain(|k, _| named.contains(k));
         self.deployed.retain(|k, _| named.contains(k));
+        self.env_looks.retain(|(repo, _), look| {
+            look.merges.retain(|oid| named.contains(&(repo.clone(), oid.clone())));
+            !look.merges.is_empty()
+        });
+    }
+
+    /// The looks a read made (T-2052), the later one kept of each: a turn's
+    /// end's read and the minute's can be out at once.
+    pub fn take_looks(&mut self, looks: HashMap<LookKey, EnvLook>) {
+        for (key, look) in looks {
+            if self.env_looks.get(&key).is_none_or(|had| had.at_ms <= look.at_ms) {
+                self.env_looks.insert(key, look);
+            }
+        }
     }
 
     /// The PRs of `set` the backfill's URLs name for `t` (T-810), taken as
@@ -2777,6 +2868,11 @@ pub struct PrRecord {
     /// none, and the first pass asks again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub landed_tips: Vec<String>,
+    /// The environments its repository was proven not to have (T-2052),
+    /// kept so a restart takes no arrival back and makes none twice. Absent
+    /// in an older file: nothing was proven.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lacks: Vec<String>,
     /// Someone else's PR the ticket's agent reviewed (T-859). Absent in an
     /// older file, which read every PR as the ticket's own.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -2809,6 +2905,7 @@ impl PrRecord {
             merged_ms: p.merged_ms,
             deployed: p.deployed.clone(),
             landed_tips: p.landed_tips.clone(),
+            lacks: p.lacks.clone(),
             reviewed: p.reviewed,
         }
     }
@@ -2833,6 +2930,7 @@ impl PrRecord {
             merged_ms: self.merged_ms,
             deployed: self.deployed,
             landed_tips: self.landed_tips,
+            lacks: self.lacks,
             reviewed: self.reviewed,
         })
     }
@@ -3142,6 +3240,7 @@ mod tests {
             merged_ms: 0,
             deployed: Vec::new(),
             landed_tips: Vec::new(),
+            lacks: Vec::new(),
             reviewed: false,
         }
     }
@@ -3223,6 +3322,7 @@ mod tests {
             latest: latest.into(),
             at_ms: 0,
             seen: vec![latest.to_string()],
+            empty: false,
         }
     }
 
@@ -4148,6 +4248,7 @@ mod tests {
                 latest: latest.into(),
                 at_ms: 0,
                 seen: if seen { vec![latest.to_string()] } else { Vec::new() },
+                empty: false,
             };
             let mut out = Vec::new();
             for (t, list) in [(a, vec![merged(10, "m10")]), (b, vec![merged(12, "m12")])] {

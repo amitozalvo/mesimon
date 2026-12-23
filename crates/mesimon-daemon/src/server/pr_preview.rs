@@ -83,6 +83,7 @@ pub(super) fn item(ticket: ulid::Ulid, pr: &Pr) -> PrItem {
         review: pr.review.word().into(),
         merged_oid: pr.merge_oid.clone(),
         deployed: pr.deployed.clone(),
+        lacks: pr.lacks.clone(),
         reviewed: pr.reviewed,
         updated_ms: pr.updated_ms,
     }

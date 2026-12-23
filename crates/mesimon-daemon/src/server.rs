@@ -26229,6 +26229,7 @@ impl Daemon {
             deployed: self.forge.deployed.clone(),
             landed: self.forge.landed.clone(),
             carried: self.forge.carried.clone(),
+            env_looks: self.forge.env_looks.clone(),
             ..Default::default()
         })
     }
@@ -26426,6 +26427,7 @@ impl Daemon {
         // The addresses a read answered nothing for (T-859) replace each
         // ticket's, on the minute's pass and a turn's end's read alike.
         self.forge.unfound.extend(std::mem::take(&mut sample.unfound));
+        self.forge.take_looks(std::mem::take(&mut sample.env_looks));
         for (host, probe) in sample.probes {
             self.forge.take_probe(host, probe);
         }
@@ -26782,6 +26784,20 @@ impl Daemon {
             Ok(_) => (true, "moved".to_string()),
             Err(reason) => (false, format!("refused: {reason}")),
         };
+        // The repositories this arrival did not wait for (T-2052), where the
+        // column is the environment's.
+        let env = self
+            .board
+            .column(&dest)
+            .filter(|c| c.settings.arrives_on == Arrival::Deployed)
+            .and_then(|c| c.settings.arrives_env.as_ref());
+        let outcome = edge
+            .lacking
+            .iter()
+            .filter(|(_, e)| moved && Some(e) == env)
+            .fold(outcome, |said, (repo, e)| {
+                format!("{said}, {}", crate::forge::lacks_words(repo, e))
+            });
         self.feed.movement_decision(t, &from, Some(&dest), &outcome);
         moved
     }
@@ -26792,7 +26808,9 @@ impl Daemon {
     /// T-467, its worker asked a second round when the first MR deployed,
     /// the second MR opened two minutes later). Or a leg's branch past the
     /// set: committed work no PR of the set carries, merged as
-    /// `forge_fold_legs` folds the set in or open at the leg's tip. An open PR of the set needs no
+    /// `forge_fold_legs` folds the set in, open at the leg's tip or closed
+    /// there: work given up on the forge, as the DONE gate reads it (T-1301),
+    /// and a commit past that head still holds (T-2052). An open PR of the set needs no
     /// reason here: the set is then not merged and reached nowhere
     /// (`forge::arrived_envs`, T-768).
     fn arrival_stay(&self, t: ulid::Ulid) -> Option<&'static str> {
@@ -26807,7 +26825,12 @@ impl Daemon {
         let opened = |tip: &str| set.iter().any(|p| p.state.is_open() && p.lands(tip));
         legs.iter()
             .any(|l| {
-                l.touched() && !l.merged && !l.unchecked && l.trouble.is_none() && !opened(&l.tip)
+                l.touched()
+                    && !l.merged
+                    && !l.unchecked
+                    && l.trouble.is_none()
+                    && !opened(&l.tip)
+                    && self.forge.closed_at(t, &self.leg_dir(&l.name), &l.tip).is_none()
             })
             .then_some("branch ahead")
     }
@@ -33104,6 +33127,7 @@ mod done_gate_leg_tests {
             merged_ms: 0,
             deployed: Vec::new(),
             landed_tips: Vec::new(),
+            lacks: Vec::new(),
             reviewed: false,
         };
         d.forge.sets.insert(ticket, vec![pr]);

@@ -1487,7 +1487,8 @@ fn a_folder_workspaces_leg_reads_ahead_and_a_gitlab_squash_lands_as_its_merge_co
 /// `GLAB_STUB` with the MR list answered per repository: a project's list
 /// is the file the test writes for its path's last segment (`<mrs
 /// file>.forge-lab-web`), and the account's list across the host (T-1243)
-/// is every such file's MRs in one array.
+/// is every such file's MRs in one array. Deployments and environments
+/// answer per repository too, as `GH_TWO_STUB`'s do (T-2052).
 const GLAB_REPO_STUB: &str = r#"#!/bin/sh
 [ -n "$MSMN_GLAB_LOG" ] && echo "$*" >> "$MSMN_GLAB_LOG"
 case "$1 $2" in
@@ -1510,6 +1511,13 @@ case "$1 $2" in
         sha="${4#*sha=}"; sha="${sha%%&*}"
         if [ -f "$MSMN_GLAB_PIPELINES.$sha" ]; then cat "$MSMN_GLAB_PIPELINES.$sha"; else echo '[]'; fi ;;
       */jobs*) cat "$MSMN_GLAB_PIPELINES.jobs" 2>/dev/null || echo '[]' ;;
+      *deployments[?]environment=*)
+        p="${4%%/deployments*}"
+        cat "$MSMN_GLAB_DEPLOYS.${p##*%2F}" 2>/dev/null || echo '[]' ;;
+      */environments[?]*)
+        p="${4%%/environments*}"; p="${p##*%2F}"
+        [ -n "$MSMN_ENVS" ] && echo "$p" >> "$MSMN_ENVS.asked"
+        cat "$MSMN_ENVS.$p" 2>/dev/null || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;;
       *) echo '[]' ;;
     esac ;;
   *) echo "stub glab: $*" >&2; exit 1 ;;
@@ -1883,7 +1891,9 @@ fn a_pr_conflict_is_asked_about_once_and_again_only_when_it_returns() {
 }
 
 /// The stub `gh` for two repositories (T-768): `pr list` and the
-/// deployments answer per repository, from `<file>.<repo name>`.
+/// deployments answer per repository, from `<file>.<repo name>`. So does a
+/// repository's list of environments (T-2052), whose call fails until the
+/// test wrote `<MSMN_ENVS>.<repo name>`; each is noted in `.asked`.
 const GH_TWO_STUB: &str = r#"#!/bin/sh
 case "$1 $2" in
   "auth status") exit 0 ;;
@@ -1895,6 +1905,9 @@ case "$1 $2" in
       */commits/*/status) echo '{"state":"pending","statuses":[]}' ;;
       *deployments/*/statuses*) echo '[{"state":"success"}]' ;;
       *deployments*) cat "$MSMN_GH_DEPLOYS.$repo" 2>/dev/null || echo '[]' ;;
+      */environments*)
+        [ -n "$MSMN_ENVS" ] && echo "$repo" >> "$MSMN_ENVS.asked"
+        cat "$MSMN_ENVS.$repo" 2>/dev/null || { echo "HTTP 502: Bad Gateway" >&2; exit 1; } ;;
       *) echo '{}' ;;
     esac ;;
   *) echo "stub gh: $*" >&2; exit 1 ;;
@@ -2031,6 +2044,174 @@ fn a_deployed_arrival_waits_for_every_repositorys_pr() {
     });
     assert!(deployed_of(&mut c, 3));
     let _ = std::fs::remove_dir_all(&stub_dir);
+}
+
+/// T-2052: a ticket of two repositories, a site that deploys to staging and
+/// an app that has no such environment. With the site there and the app's
+/// list of environments failing, the card waits as before; the list
+/// answering without a staging moves it, the feed naming the app. The
+/// person takes the card back, and a restart moves it nowhere: what was
+/// proven is in `forge.json`, and the arrival is no second edge.
+fn a_repository_without_the_environment(gitlab: bool) {
+    let name = if gitlab { "forge_lacks_gl" } else { "forge_lacks_gh" };
+    let stub_dir = std::env::temp_dir().join(format!("msmn-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stub_dir);
+    std::fs::create_dir_all(&stub_dir).unwrap();
+    let cli = stub_dir.join(if gitlab { "glab" } else { "gh" });
+    std::fs::write(&cli, if gitlab { GLAB_REPO_STUB } else { GH_TWO_STUB }).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let file = |f: &str| stub_dir.join(f);
+    let at = |f: &str| file(f).display().to_string();
+    let path_var = format!(
+        "{}:{}",
+        stub_dir.display(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
+    );
+    let Some(h) = Harness::boot_with_env(
+        name,
+        Some(SILENT_STUB),
+        &[
+            ("MESIMON_NO_TAG_SEED", "1"),
+            ("MESIMON_WT_REFRESH_TICKS", "4"),
+            ("MESIMON_FORGE_EVERY_MS", "500"),
+            ("MESIMON_FORGE_ENVS_MS", "500"),
+            ("MESIMON_PANE_QUIET_MS", "600000"),
+            ("PATH", &path_var),
+            ("MSMN_GH_PRS", &at("prs")),
+            ("MSMN_GH_DEPLOYS", &at("deploys")),
+            ("MSMN_GLAB_MRS", &at("prs")),
+            ("MSMN_GLAB_PIPELINES", &at("pipelines")),
+            ("MSMN_GLAB_DEPLOYS", &at("deploys")),
+            ("MSMN_ENVS", &at("envs")),
+        ],
+    ) else {
+        return;
+    };
+    let host = if gitlab { "gitlab.example.com/lab" } else { "github.com/example" };
+    let group = host.rsplit('/').next().unwrap();
+    let root = h.repo.clone();
+    for repo in ["app", "site"] {
+        init_repo(&root.join(repo), "a.txt", "one\n");
+        let url = format!("https://{host}/{repo}.git");
+        git(&root.join(repo), &["remote", "add", "origin", &url]);
+    }
+    let mut c = h.client(name);
+    through_prs(&mut c);
+    let (id, sid, branch, container) = cut(&mut c, "two repos");
+    quiet(&mut c, id, sid);
+    let tip = |repo: &str| git(&container.join(repo), &["rev-parse", "HEAD"]).trim().to_string();
+    for repo in ["app", "site"] {
+        let tracking = format!("refs/remotes/origin/{branch}");
+        git(&root.join(repo), &["update-ref", &tracking, &tip(repo)]);
+    }
+    let mut review = c.board().column("REVIEW").unwrap().settings.clone();
+    review.arrives_on = Arrival::Deployed;
+    review.arrives_env = Some("staging".into());
+    assert!(matches!(
+        c.request(Command::SetColumnSettings { name: "REVIEW".into(), settings: review }),
+        Response::Ok
+    ));
+    let row = |repo: &str, number: u64, merge: Option<&str>| {
+        let tip = tip(repo);
+        let body = if gitlab {
+            mr_json(repo, number, &branch, &tip, merge)
+        } else {
+            let (state, merge) = match merge {
+                Some(oid) => ("MERGED", format!(r#"{{"oid":"{oid}"}}"#)),
+                None => ("OPEN", "null".to_string()),
+            };
+            format!(
+                r#"[{{"number":{number},"url":"https://github.com/example/{repo}/pull/{number}",
+                  "state":"{state}","isDraft":false,"headRefName":"{branch}","headRefOid":"{tip}",
+                  "mergeCommit":{merge},"updated_at":"","statusCheckRollup":[]}}]"#
+            )
+        };
+        // Merged long enough ago to have settled.
+        let body = match merge {
+            Some(_) => body.replacen(
+                r#""updated_at""#,
+                r#""merged_at":"2026-10-14T17:00:00Z","mergedAt":"2026-10-14T17:00:00Z","updated_at""#,
+                1,
+            ),
+            None => body,
+        };
+        write(&file("prs").with_extension(repo), &body);
+    };
+    let bound = |c: &mut TestClient, state: &str| {
+        prs_of(c).iter().filter(|p| p.ticket == id && p.state == state).count()
+    };
+    let column = |c: &mut TestClient| c.board().ticket(id).unwrap().column.clone();
+    let asked = || std::fs::read_to_string(file("envs.asked")).unwrap_or_default().lines().count();
+    let said = |what: &str| h.feed().lines().filter(|l| l.contains(what)).count();
+
+    row("app", 1, None);
+    row("site", 2, None);
+    wait_until(Duration::from_secs(20), "both to bind", || bound(&mut c, "open") == 2);
+
+    // ---- the site on staging, the app's environments unreadable: it waits --
+    let merge = "1111111111111111111111111111111111111111";
+    write(
+        &file("deploys").with_extension("site"),
+        &format!(r#"[{{"id":7,"sha":"{merge}","environment":"staging","status":"success"}}]"#),
+    );
+    row("site", 2, Some(merge));
+    row("app", 1, Some("3333333333333333333333333333333333333333"));
+    wait_until(Duration::from_secs(20), "both to merge", || bound(&mut c, "merged") == 2);
+    wait_until(Duration::from_secs(20), "the failing list to be asked again", || asked() >= 3);
+    assert!(prs_of(&mut c).iter().any(|p| p.number == 2 && p.deployed == ["staging"]));
+    assert_ne!(column(&mut c), "REVIEW", "a list that failed proves nothing");
+
+    // ---- the list answers, with another environment alone: it arrives ------
+    let other = r#"[{"name":"internal"}]"#;
+    write(
+        &file("envs").with_extension("app"),
+        &if gitlab {
+            other.to_string()
+        } else {
+            format!(r#"{{"total_count":1,"environments":{other}}}"#)
+        },
+    );
+    wait_until(Duration::from_secs(20), "the ticket to arrive", || column(&mut c) == "REVIEW");
+    let words = format!("moved, {group}/app has no staging");
+    wait_until(Duration::from_secs(5), "the feed to name the app", || said(&words) == 1);
+    assert!(prs_of(&mut c).iter().any(|p| p.number == 1 && p.lacks == ["staging"]));
+    let listed = std::fs::read_to_string(file("envs.asked")).unwrap();
+    assert!(listed.lines().all(|l| l == "app"), "the site is never listed: {listed}");
+
+    // ---- taken back by hand, then a restart: no second move ----------------
+    assert!(matches!(
+        c.request(Command::MoveTicket { id, column: "TODO".into(), before: None }),
+        Response::Ok
+    ));
+    let kept = h.paths.state_dir.join("forge.json");
+    wait_until(Duration::from_secs(10), "forge.json to hold the proof", || {
+        std::fs::read_to_string(&kept).is_ok_and(|t| t.contains("\"lacks\""))
+    });
+    drop(c);
+    let before = std::cell::Cell::new(0);
+    h.restart_after(|| before.set(asked()));
+    let mut c = h.client("forge_lacks_again");
+    wait_until(Duration::from_secs(20), "the passes after the restart", || {
+        asked() >= before.get() + 2
+    });
+    assert_eq!(column(&mut c), "TODO", "no second arrival");
+    assert_eq!(said(&words), 1);
+    let _ = c.request(Command::Shutdown);
+    let _ = std::fs::remove_dir_all(&stub_dir);
+}
+
+#[test]
+fn a_github_repository_without_the_environment_holds_no_arrival() {
+    a_repository_without_the_environment(false);
+}
+
+#[test]
+fn a_gitlab_repository_without_the_environment_holds_no_arrival() {
+    a_repository_without_the_environment(true);
 }
 
 /// An older PR keeps its pipeline and deployments (T-771): PR #42 merges,

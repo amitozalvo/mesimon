@@ -5001,6 +5001,10 @@ pub struct PrItem {
     /// them: where the latest successful deployment is it or carries it (T-801).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deployed: Vec<String>,
+    /// The environments its repository was proven not to have (T-2052), so
+    /// the ticket's arrival there does not wait for this PR.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lacks: Vec<String>,
     /// Someone else's PR the ticket's agent reviewed (T-859): shown and
     /// followed, holding no merge and no gate of the ticket's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

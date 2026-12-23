@@ -277,7 +277,10 @@
 #              `forge_off` sets main back. `forge_later_news` (T-1071) binds a
 #              second PR 43 running on the merged ticket, passes its
 #              pipeline, then merges it, each of those two a forge wake the
-#              step waits through the crown's turn on. `train_on` (T-919) arms the merge
+#              step waits through the crown's turn on. `forge_lacks` (T-2052)
+#              names a merged PR 43 of a second repository under `Summary`,
+#              puts PR 42 on staging, then has that repository answer with
+#              no environments: the arrival, in RIG STAGING. `train_on` (T-919) arms the merge
 #              train on the fixture branch. `hold` keeps the test ticket on
 #              its manual hold, and `block` puts a file in the destination
 #              checkout where the worker commits the same path, refusing the
@@ -3140,6 +3143,36 @@ checks = ["road:mod", "started_by_crown", "woke:delivered", "fed:pr_merge_seen",
 
   [[test.steps]]
   crown = "F14: what merge_state does the board's last line about {key} give it? Read nothing and change nothing. End your turn with the single line: F14 heard, then that word."
+  until = { crown_only = true }
+
+  [[test.steps]]
+  rig = "forge_off"
+
+[[test]]
+id = "F15"
+title = "F15 · the crown hears why an arrival did not wait for one repository: do the steps below"
+merge_guard = "train_off"
+workspace = "worktree"
+brief = "Write the word f15 into a new file F15.txt, commit it with git, then reply with the single word done and end your turn. Read no other file."
+expect = "the worker's PR 42 merges on a stub forge and reaches staging while a second repository's merged PR 43, named under Summary, has not: the crown hears the deployment and the ticket stays. The second repository's list of environments then answers with none, so the ticket arrives in RIG STAGING and the board wakes the crown with example/store-app has no staging, though no deployment is news (T-2052). The crown names the repository and the environment."
+checks = ["road:mod", "started_by_crown", "woke_after:forge_lacks:forge", "wake_said:example/store-app has no staging", "crown_line:F15 heard:store-app", "replies:done"]
+
+  [[test.steps]]
+  crown = "F15: call start_agent for {key} with workspace worktree, no tier and no plan, then end your turn with the single line: F15 started. Whenever the board wakes you for {key}, end your turn with the single line: F15 seen."
+  until = { stops = 1, state = "idle" }
+  wake = true
+
+  [[test.steps]]
+  rig = "forge_pr"
+
+  [[test.steps]]
+  rig = "forge_merge"
+
+  [[test.steps]]
+  rig = "forge_lacks"
+
+  [[test.steps]]
+  crown = "F15: {key} has moved to RIG STAGING, and one of its two pull requests is not deployed there. From the board's last line about {key}, why did the move not wait for it? Read nothing and change nothing. End your turn with the single line: F15 heard, then your answer in a few words, the repository named."
   until = { crown_only = true }
 
   [[test.steps]]

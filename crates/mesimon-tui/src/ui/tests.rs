@@ -6475,6 +6475,28 @@ fn golden_ticket_prs_dialog_80() {
     golden("ticket_prs_dialog_80x30", &lines);
 }
 
+/// T-2052: a merged PR whose repository has no such environment says so
+/// under REACHED, after where it did get; stacked, it is a fact of its own,
+/// never `in no staging`. An open PR says nothing of it.
+#[test]
+fn a_pr_whose_repository_lacks_the_environment_says_so_under_reached() {
+    let mut app = app_prs_titled();
+    app.prs[0].lacks = vec!["staging".into()];
+    app.prs[2].deployed = vec!["production".into()];
+    app.prs[2].lacks = vec!["staging".into()];
+    app.prs[3].lacks = vec!["staging".into()];
+    app.mode = Mode::PullRequests { ticket: ulid_n(5), idx: 0 };
+    let lines = render(&app, 160, 30);
+    let text = lines.join("\n");
+    let row = |n: &str| lines.iter().find(|l| l.contains(n)).expect(&text);
+    assert!(row("!7   infra").contains("production, no staging"), "{text}");
+    assert!(row("#40  amitozalvo").contains("no staging"), "{text}");
+    assert_eq!(text.matches("no staging").count(), 2, "{text}");
+    let text = render(&app, 80, 30).join("\n");
+    assert!(text.contains("in production ∙ no staging"), "{text}");
+    assert!(!text.contains("in no staging"), "{text}");
+}
+
 /// T-805: a title wider than its column wraps inside it, the row as tall as
 /// its title and every other cell on its first line; with every PR in one
 /// repository the REPO column goes and the title edge names it; and a

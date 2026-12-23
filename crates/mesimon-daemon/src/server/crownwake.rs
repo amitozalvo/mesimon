@@ -7572,6 +7572,7 @@ pub(in crate::server) mod tests {
             merged_ms: 2,
             deployed: Vec::new(),
             landed_tips: Vec::new(),
+            lacks: Vec::new(),
             reviewed: false,
         }
     }
@@ -8392,6 +8393,7 @@ pub(in crate::server) mod tests {
             merged_ms: 0,
             deployed: Vec::new(),
             landed_tips: Vec::new(),
+            lacks: Vec::new(),
             reviewed: false,
         };
         d.forge.sets.insert(worker, vec![pr]);
