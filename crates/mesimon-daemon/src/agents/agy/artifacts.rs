@@ -194,7 +194,8 @@ pub(super) fn clear_tray(rec: &mut SessionRecord) -> bool {
 /// seat saw written in the lead since its last prompt from a person asked
 /// for no feedback, at least one did get written, and no sidecar in the
 /// conversation's folder written since that prompt asks for feedback (a
-/// write this daemon did not see). agy's `artifact_count` cannot say it: it
+/// write this daemon did not see). A seat that saw none written is judged by
+/// the folder alone, which must prove it whole ([`unwitnessed`], T-2070). agy's `artifact_count` cannot say it: it
 /// counts every artifact the conversation ever held (measured on 1.5.21).
 pub(super) fn tray_only(rec: &SessionRecord, brain: &Path) -> bool {
     let Some(lead) = rec.agy_conversation_id.as_deref() else { return false };
@@ -206,10 +207,68 @@ pub(super) fn tray_only(rec: &SessionRecord, brain: &Path) -> bool {
         return false;
     }
     let held: Vec<_> = rec.agy_tray.iter().filter(|t| t.lead == lead).collect();
-    if held.is_empty() || held.iter().any(|t| t.feedback) {
+    if held.is_empty() {
+        return unwitnessed(rec, brain) == Unwitnessed::AsksNothing;
+    }
+    if held.iter().any(|t| t.feedback) {
         return false;
     }
     !feedback_since(brain, lead, rec.agy_tray_since)
+}
+
+/// What the lead's folder and transcript prove of a review this seat has no
+/// witness of (T-2070): a seat parked before the board kept its tray or its
+/// request, or whose write no hook reported.
+#[derive(Debug, PartialEq, Eq)]
+enum Unwitnessed {
+    /// One Markdown artifact asks for feedback, and no prompt followed the
+    /// write that asked.
+    Open(String),
+    /// Every artifact there says it asks for nothing.
+    AsksNothing,
+    /// Anything else: the review stays the pane's.
+    Unproven,
+}
+
+/// Read [`Unwitnessed`] off agy's own files. Every sidecar must read whole
+/// and every Markdown artifact must have one: a gap proves nothing.
+fn unwitnessed(rec: &SessionRecord, brain: &Path) -> Unwitnessed {
+    use Unwitnessed::{AsksNothing, Open, Unproven};
+    let Some(lead) = rec.agy_conversation_id.as_deref() else { return Unproven };
+    let Some(dir) = conversation(brain, lead) else { return Unproven };
+    let Ok(entries) = rustix::fs::Dir::read_from(&dir) else { return Unproven };
+    let (mut described, mut asking) = (0usize, Vec::new());
+    for entry in entries {
+        let Ok(entry) = entry else { return Unproven };
+        let Ok(file_name) = entry.file_name().to_str() else { return Unproven };
+        let name = match file_name.strip_suffix(".metadata.json") {
+            Some(name) => name,
+            None if file_name.ends_with(".md") => file_name,
+            None => continue,
+        };
+        let Sidecar::Meta(meta) = sidecar_at(&dir, name, 0) else { return Unproven };
+        described += 1;
+        if metadata_requests_feedback(&meta) && !asking.iter().any(|n| n == name) {
+            asking.push(name.to_owned());
+        }
+    }
+    match asking.as_slice() {
+        [] if described > 0 => AsksNothing,
+        [name] => {
+            let Some(stamp) =
+                regular(&dir, name).filter(|_| name.ends_with(".md")).and_then(|f| revision(&f))
+            else {
+                return Unproven;
+            };
+            // No anchor was kept: the transcript's own last prompt is it.
+            let request = format!("{PLAN_PREFIX}{lead}/unwitnessed:{stamp}/{name}");
+            match still_open(rec, &request, brain) {
+                Some((name, ..)) => Open(name),
+                None => Unproven,
+            }
+        }
+        _ => Unproven,
+    }
 }
 
 /// The live tray line immediately above a survey or composer. A count
@@ -682,6 +741,22 @@ pub(super) fn observe(
     brain: &Path,
     result: &mut HookObservation,
 ) {
+    // The first report of a review nothing witnessed (T-2070): agy's own
+    // files may still name it. A plan note already kept is matched, never
+    // written over, as at a parked review's wake.
+    if count == 1
+        && rec.agy_review_count == 0
+        && rec.agy_artifact == AgyArtifact::Unseen
+        && rec.agy_plan_request.is_none()
+        && rec.agy_parked_review.is_none()
+        && !rec.agy_tray.iter().any(|t| Some(&t.lead) == rec.agy_conversation_id.as_ref())
+    {
+        if let Unwitnessed::Open(name) = unwitnessed(rec, brain) {
+            rec.agy_artifact = AgyArtifact::Named(name);
+            result.agy_candidate_recovered = rec.plan_note.is_some();
+            result.metadata_changed = true;
+        }
+    }
     result.metadata_changed |= rec.agy_review_count != count;
     rec.agy_review_count = count;
     result.signal = Some(Signal::Attention { reason: Reason::Plan });

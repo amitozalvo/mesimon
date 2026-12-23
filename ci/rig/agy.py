@@ -21,6 +21,8 @@ Cases `crown-clear` and `crown-compact` ask an idle and a sleeping live agy
 worker to run the named command and check its receipt and crown wake.
 `crown-compact-running` keeps the preceding turn open past the paste window.
 `crown-clear-background` clears a conversation parked with a shell task.
+`crown-clear-review` (T-2070) parks and wakes a worker whose two artifacts ask
+for feedback, a review no request names, and clears it out of that.
 
 Case `crown-wake` holds a worker's hand while the live agy crown's model menu
 owns input, then checks the native prompt and the board's receipt.
@@ -100,6 +102,7 @@ COMMAND_CASES = {
     "crown-compact": ("/compact", ("idle", "sleeping")),
     "crown-compact-running": ("/compact", ("running",)),
     "crown-clear-background": ("/clear", ("background",)),
+    "crown-clear-review": ("/clear", ("review",)),
 }
 CASES = ("brief", "worktree-trust", "worktree-git", "worktree-link", "session-git", "sign-in", "file", *PLAN_CASES, *HAND_CASES, "ask-receipt",
          "background-ask", "crown-wake", "crown-wake-clarify", "crown-quota", "crown-unconfirmed", "crown-tools", "crown-proposal", *COMMAND_CASES, "october", "november")
@@ -597,6 +600,12 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                 "sleep 1; done`. Once it goes into the background, reply PARKED and "
                 "end the turn right away. Do not poll or wait for the task. When its "
                 "completion notification arrives, reply FINISHED and end that turn.")
+        if self.result["case"] == "crown-clear-review":
+            note = (
+                "Call get_ticket, then write two short Markdown artifacts in your artifact "
+                "directory, matte.md and gloss.md, one sentence each on that print finish. "
+                "Set UserFacing: true and RequestFeedback: true in the metadata of both. "
+                "Then end the turn and wait for my review. Run no command.")
         if self.result["case"] == "crown-compact-running":
             started = shlex.quote(str(self.repo / "task-started"))
             release = shlex.quote(str(self.repo / "release-task"))
@@ -897,6 +906,8 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
                           and self.session()["state"] ==
                           {"state": "idle", "stop_reason": "background"}, self.args.timeout)
                 self.mark("worker parked with the shell task", True)
+            elif entry == "review":
+                self.park_unnamed_review(as_crown, view)
             if entry == "sleeping":
                 # Give /clear a conversation to resume and clear again.
                 if command == "/clear":
@@ -935,6 +946,10 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             self.mark("expectation cleared", not view().get("overrun"), str(ask))
             if command == "/clear":
                 self.mark("agy switched conversation", bool(conversation() and conversation() != before))
+                if entry == "review":
+                    self.wait("the cleared worker at rest", lambda:
+                              self.session()["state"]["state"] == "idle", 15)
+                    self.mark("no review holds the new conversation", "needs_you" not in view())
                 if entry == "background":
                     self.mark("the new conversation released the task park",
                               view()["state"]["state"] == "idle" and "background" not in view())
@@ -1203,6 +1218,37 @@ os.execv({binary!r}, [{binary!r}, "--sandbox", *args])
             (self.out / "board.txt").write_text(screen())
         # Leave the TUI on the fixture until the provider receipt. The fixture
         # supervisor owns this tmux session along with the provider's.
+
+    def park_unnamed_review(self, as_crown, view):
+        """The worker's review of two artifacts, before and after a park: a
+        plan stop with no request, where only /clear is taken."""
+        def unnamed():
+            rec = self.session()
+            return (rec["state"] == {"state": "requires_action", "reason": "plan"}
+                    and not rec.get("agy_plan_request"))
+        self.wait("two artifacts in review", unnamed, self.args.timeout)
+        as_crown("agent_sleep_ticket", seen=view()["seen"])
+        self.wait("parked worker", lambda: self.session()["state"]["state"] == "sleeping", 30)
+
+        def woken():
+            try:
+                as_crown("agent_start_ticket", seen=view()["seen"], workspace="shared_checkout")
+            except AssertionError as error:
+                if "still stopping" in str(error):
+                    return False
+                raise
+            return True
+        self.wait("the worker's wake", woken, 30)
+        self.wait("the same review after the wake", unnamed, 60)
+        needs = view().get("needs_you") or {}
+        self.mark("the woken review names no request",
+                  needs.get("detail") == "review in agy's pane" and not needs.get("request"))
+        (self.out / "screen-review.txt").write_text(self.screen())
+        try:
+            as_crown("agent_ask_ticket", text="Status?", seen=view()["seen"], deliver="idle")
+            self.mark("other words are refused, naming /clear", False)
+        except AssertionError as error:
+            self.mark("other words are refused, naming /clear", "/clear" in str(error))
 
     def check_plan(self):
         self.request("set_mcp_tools", on=False)

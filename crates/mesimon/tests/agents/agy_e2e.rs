@@ -179,6 +179,14 @@ impl Bed {
             .output()
             .unwrap();
     }
+
+    fn screen(&self, rec: &SessionRecord) -> String {
+        let out = tmux(&self.h.paths.tmux_sock())
+            .args(["capture-pane", "-p", "-t", &rec.sid16()])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
 }
 
 fn ticket(c: &mut TestClient, title: &str) -> ulid::Ulid {
@@ -3488,6 +3496,187 @@ fn clear_ask(sleeping: bool) {
     assert_eq!(cleared.pane_key != original.pane_key, sleeping);
     assert!(matches!(cleared.state, SessionState::Idle { .. }));
     assert!(!cleared.pending_submit);
+}
+
+/// A Claude crown and the agy worker it started, on its first turn.
+fn crown_and_agy_worker(name: &str) -> Option<(Bed, TestClient, uuid::Uuid, String, uuid::Uuid)> {
+    let bed = Bed::boot(name, true)?;
+    std::fs::write(bed.h.dir.join("unique-conversations"), "").unwrap();
+    let mut c = bed.h.client(name);
+    assert!(matches!(c.request(Command::SetMcpTools { on: true }), Response::Ok));
+    assert!(matches!(c.request(Command::SetCrownBudget { budget: 2 }), Response::Ok));
+    let crown_t = ticket(&mut c, "Coordinate");
+    assert!(matches!(c.request(Command::CrownTicket { id: crown_t }), Response::Ok));
+    let crown = c.spawn_claude(crown_t);
+    agy_board(&mut c);
+    let worker = ticket(&mut c, "Draft the proposal");
+    let key = c.key_of(worker);
+    let reply = c.crown_start(crown, &key, "shared_checkout");
+    assert!(matches!(reply, Response::AgentStarted { .. }), "{reply:?}");
+    let id = c.board().live_agent(worker).unwrap().id;
+    bed.await_prompt(0, "turn", "Draft the proposal");
+    c.await_state(id, "worker running", |s| *s == SessionState::Running);
+    Some((bed, c, crown, key, id))
+}
+
+fn at_plan(s: &SessionState) -> bool {
+    *s == SessionState::RequiresAction { reason: Reason::Plan }
+}
+
+/// T-2070: a woken agy seat whose review no request names took no word of
+/// its crown's, `/clear` included, and every wake resumed the same
+/// conversation. The crown leaves the review behind with `/clear`; any
+/// other words, and a seat a person started, are refused as before.
+#[test]
+fn a_crown_clears_its_agy_seat_out_of_a_review_no_request_names() {
+    let Some((bed, mut c, crown, key, id)) = crown_and_agy_worker("agy-review-clear") else {
+        return;
+    };
+    bed.cue("auto-pair");
+    c.await_state(id, "two artifacts in review", at_plan);
+    let slept = c.crown_sleep(crown, &key);
+    assert!(matches!(slept, Response::AgentTicketUpdated { .. }), "{slept:?}");
+    c.await_state(id, "worker parked", |s| *s == SessionState::Sleeping);
+    wait_until(Duration::from_secs(15), "the crown wakes it once its old pane is gone", || match c
+        .crown_start(crown, &key, "shared_checkout")
+    {
+        Response::AgentStarted { .. } => true,
+        Response::Err { message } if message.contains("still stopping") => false,
+        other => panic!("{other:?}"),
+    });
+    c.await_state(id, "the same review after the wake", at_plan);
+    let wedged = c.record(id);
+    assert!(wedged.agy_pane_review() && wedged.started_by.is_some());
+    let needs = c.agent_read(crown, &key).unwrap().needs_you.unwrap();
+    assert_eq!(needs.detail.as_deref(), Some("review in agy's pane"));
+    assert!(needs.request.is_none());
+
+    err_containing(c.crown_ask(crown, &key, "status?", Deliver::Idle, None), "/clear");
+    err_containing(c.crown_ask(crown, &key, "/compact", Deliver::Now, None), "/clear");
+
+    // A draft in the box is nobody's to clear: refused, with nothing left
+    // queued to clear the conversation once the review is over.
+    bed.keys(&wedged, &["-l", "half a thought"]);
+    wait_until(Duration::from_secs(5), "the draft is drawn", || {
+        bed.screen(&wedged).contains("half a thought")
+    });
+    let refused = c.crown_ask(crown, &key, "/clear", Deliver::Idle, None);
+    err_containing(refused, "/clear was not sent");
+    assert!(c.agent_read(crown, &key).unwrap().asked.is_none_or(|a| a.status != "queued"));
+    assert!(bed.jsonl::<String>("agy-commands.jsonl").is_empty());
+    bed.keys(&wedged, &["C-u"]);
+    wait_until(Duration::from_secs(5), "the draft is gone", || {
+        !bed.screen(&wedged).contains("half a thought")
+    });
+
+    let sent = c.crown_ask(crown, &key, "/clear", Deliver::Idle, None);
+    let Response::AgentAsked { asked: Some(ask), .. } = sent else { panic!("{sent:?}") };
+    wait_until(Duration::from_secs(20), "agy starts a conversation of its own", || {
+        c.record(id).agy_conversation_id != wedged.agy_conversation_id
+    });
+    c.await_state(id, "idle in it", |s| matches!(s, SessionState::Idle { .. }));
+    assert_eq!(bed.jsonl::<String>("agy-commands.jsonl"), ["/clear"]);
+    let view = c.agent_read(crown, &key).unwrap();
+    let asked = view.asked.unwrap();
+    assert_eq!((asked.ask, asked.status.as_str()), (ask.ask, "taken"));
+    assert!(view.needs_you.is_none());
+    let next = c.crown_ask(crown, &key, "Start over", Deliver::Now, None);
+    assert!(matches!(next, Response::AgentAsked { .. }), "{next:?}");
+    bed.await_prompt(1, "turn", "Start over");
+}
+
+/// The same state on a seat a person started stays theirs, `/clear` too.
+#[test]
+fn a_crown_never_clears_a_person_s_agy_review() {
+    let Some(mut f) = ReviewFixture::start("agy-review-persons") else { return };
+    f.written("one.md");
+    f.written("two.md");
+    f.reviewing();
+    assert_pane_only(&mut f);
+    let crown = ticket(&mut f.client, "Coordinate");
+    assert!(matches!(f.client.request(Command::CrownTicket { id: crown }), Response::Ok));
+    let caller = f.client.spawn_claude(crown);
+    let key = f.client.key_of(f.ticket);
+    for deliver in [Deliver::Idle, Deliver::Now] {
+        match f.client.crown_ask(caller, &key, "/clear", deliver, None) {
+            Response::Err { message } => {
+                assert!(message.contains("only a person can review"), "{message}");
+                assert!(!message.contains("/clear"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(f.bed.jsonl::<String>("agy-commands.jsonl").is_empty());
+    assert!(f.client.record(f.session).agy_pane_review());
+}
+
+/// T-2070: a seat parked before the board kept its review's request (or its
+/// tray) wakes with nothing to bind. agy's own files name the one open
+/// review, so the crown gets a request and `accept_plan` takes it.
+#[test]
+fn a_wake_with_no_kept_request_binds_the_review_agys_files_still_name() {
+    let Some((bed, mut c, crown, key, id)) = crown_and_agy_worker("agy-review-rebind") else {
+        return;
+    };
+    bed.cue_with("auto-proposal", "# Proposal\n\nKeep the parser.");
+    c.await_state(id, "worker's proposal", at_plan);
+    let rec = c.record(id);
+    // What agy leaves beside the file and in its transcript, which the
+    // stand-in's cue does not write.
+    let lead = rec.agy_conversation_id.clone().unwrap();
+    let file = bed.h.dir.join("agy-home/brain").join(&lead).join("proposal.md");
+    std::fs::write(
+        file.with_file_name("proposal.md.metadata.json"),
+        r#"{"userFacing":true,"requestFeedback":true}"#,
+    )
+    .unwrap();
+    let step = serde_json::json!({"source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [
+        {"name": "write_file", "args": {"Path": file,
+            "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}}}]});
+    let transcript = rec.transcript_path.unwrap();
+    let mut log = std::fs::OpenOptions::new().append(true).open(transcript).unwrap();
+    std::io::Write::write_all(&mut log, format!("{step}\n").as_bytes()).unwrap();
+
+    let slept = c.crown_sleep(crown, &key);
+    assert!(matches!(slept, Response::AgentTicketUpdated { .. }), "{slept:?}");
+    c.await_state(id, "worker parked", |s| *s == SessionState::Sleeping);
+    drop(c);
+    // The record as a daemon from before those fields saved it.
+    bed.h.restart_after(|| {
+        let path = bed.h.paths.sessions_file();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        fn forget(v: &mut serde_json::Value) -> usize {
+            match v {
+                serde_json::Value::Object(m) => {
+                    m.remove("agy_tray");
+                    usize::from(m.remove("agy_parked_review").is_some())
+                        + m.values_mut().map(forget).sum::<usize>()
+                }
+                serde_json::Value::Array(a) => a.iter_mut().map(forget).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(forget(&mut doc), 1, "the parked review was kept");
+        std::fs::write(&path, doc.to_string()).unwrap();
+    });
+    let mut c = bed.h.client("agy-review-rebind-after");
+    let woke = c.crown_start(crown, &key, "shared_checkout");
+    assert!(matches!(woke, Response::AgentStarted { .. }), "{woke:?}");
+    c.await_state(id, "the review after the wake", at_plan);
+    let view = c.agent_read(crown, &key).unwrap();
+    let needs = view.needs_you.unwrap();
+    assert_eq!(needs.detail, None);
+    assert!(needs.plan.is_some_and(|p| p.contains("Keep the parser.")));
+    let reply = c.send(
+        Principal::Agent { session: crown },
+        Command::AgentAcceptPlan { key, seen: view.seen, request: needs.request.unwrap() },
+    );
+    assert!(
+        matches!(reply, Response::AgentPlanAccepted { ref outcome, .. } if outcome == "accepted"),
+        "{reply:?}"
+    );
+    bed.await_prompt(1, "turn", "[Approved] proposal.md");
 }
 
 #[test]

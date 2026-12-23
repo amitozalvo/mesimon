@@ -1620,6 +1620,80 @@ mod tests {
             });
         }
 
+        /// A seat woken with no witness of its review (T-2070): agy's own
+        /// files bind it, or show it asks nothing, or leave it the pane's.
+        #[test]
+        fn a_review_nothing_witnessed_is_bound_or_let_go_only_on_proof() {
+            let root = tempfile::tempdir().unwrap();
+            with_test_home(root.path(), || {
+                let mut seat = Seat::new(root.path());
+                let dir = seat.dir.clone();
+                let logs = dir.join(".system_generated/logs");
+                std::fs::create_dir_all(&logs).unwrap();
+                let transcript = logs.join("transcript_full.jsonl");
+                let file = |name: &str, feedback: Option<bool>| {
+                    std::fs::write(dir.join(name), "# The proposal\n").unwrap();
+                    if let Some(ask) = feedback {
+                        let meta = json!({"userFacing": true, "requestFeedback": ask});
+                        std::fs::write(dir.join(format!("{name}.metadata.json")), meta.to_string())
+                            .unwrap();
+                    }
+                };
+                let said = |text: &str| {
+                    json!({"source": "USER_EXPLICIT", "type": "USER_INPUT",
+                        "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")})
+                };
+                let wrote = json!({"source": "MODEL", "type": "PLANNER_RESPONSE",
+                    "tool_calls": [{"name": "write_file", "args": {
+                        "Path": dir.join("proposal.md"),
+                        "ArtifactMetadata": {"UserFacing": true, "RequestFeedback": true}}}]});
+                let log = |steps: &[&Value]| {
+                    let lines: String = steps.iter().map(|s| format!("{s}\n")).collect();
+                    std::fs::write(&transcript, lines).unwrap();
+                };
+                // The wake of a record that kept no request and no tray.
+                let mut wake = |count: u64, note: Option<ulid::Ulid>| {
+                    seat.rec.set_state(SessionState::Exited { reason: ExitReason::Killed });
+                    seat.rec.set_state(SessionState::Spawning);
+                    seat.rec.transcript_path = Some(transcript.to_string_lossy().into_owned());
+                    seat.rec.plan_note = note;
+                    seat.title("reviewing", count)
+                };
+                let pane_only = |obs: &HookObservation, why: &str| {
+                    assert!(plan(obs) && obs.agy_candidate.is_none(), "{why}: {:?}", obs.signal);
+                };
+
+                file("proposal.md", Some(true));
+                log(&[&said("Draft it"), &wrote]);
+                let obs = wake(1, None);
+                assert!(plan(&obs) && !obs.agy_candidate_recovered, "its note is owed");
+                let (request, markdown) = obs.agy_candidate.expect("the open review is bound");
+                assert!(request.ends_with("/proposal.md"), "{request}");
+                assert_eq!(markdown, "# The proposal\n");
+                let obs = wake(1, Some(ulid::Ulid::new()));
+                assert!(obs.agy_candidate.is_some() && obs.agy_candidate_recovered, "a note kept");
+
+                pane_only(&wake(2, None), "two in the tray");
+                log(&[&said("Draft it"), &wrote, &said("[Approved] proposal.md")]);
+                pane_only(&wake(1, None), "decided already");
+                log(&[&said("Draft it"), &wrote]);
+                file("other.md", Some(true));
+                pane_only(&wake(1, None), "two ask");
+                file("other.md", Some(false));
+                assert!(wake(1, None).agy_candidate.is_some(), "one asks beside one that does not");
+                file("bare.md", None);
+                pane_only(&wake(1, None), "a file with no sidecar");
+
+                // Every artifact asks nothing: no plan, whatever the count.
+                file("proposal.md", Some(false));
+                pane_only(&wake(2, None), "still a file with no sidecar");
+                file("bare.md", Some(false));
+                assert!(!plan(&wake(3, None)), "nothing asks");
+                std::fs::write(dir.join("bare.md.metadata.json"), "{\"userFa").unwrap();
+                pane_only(&wake(3, None), "a sidecar half written");
+            });
+        }
+
         #[test]
         fn the_tray_empties_on_a_prompt_an_idle_report_a_switch_and_an_exit() {
             let root = tempfile::tempdir().unwrap();

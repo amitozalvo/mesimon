@@ -71193,3 +71193,44 @@ tests (`a_codex_seat_whose_pane_died_has_no_turn_open_after_a_restart`,
 `a_codex_expectation_outlives_a_restart_by_its_turn_id`) green on hooks. No reruns. Not run: the
 mod road, Clippy on all targets. No agent-facing text changed, so no rig run. `server.rs` changed
 outside its tests, so the suite after merge is owed.
+
+## A crown's agy seat at a review no request names is no longer stuck (T-2070, 2026-12-24)
+
+A worker parked on 2026-11-25 woke at "review in agy's pane" with `agy_plan_request: None`. `accept_plan`
+had no request to take, `ask_agent` refused every word, and each wake resumed the same conversation.
+
+- **Why no request.** `agy_parked_review` (T-1593) and `agy_tray` (T-1640) are kept from the turn that
+  wrote the artifact. A seat parked before them wakes with neither, so its first `reviewing` title
+  proved nothing and the seat stayed pane-only for good. A lost `PostToolUse` ends the same way, and
+  two artifacts asking for feedback are pane-only by design. The reported seat itself was not
+  inspected: which of these it was is inferred from its park date.
+- **The wake reads agy's own files.** `artifacts::unwitnessed` runs on the first `reviewing` of a seat
+  with no witness, request, parked review or tray:
+  - one Markdown artifact asks, its write is the transcript's last word on it, and the tray counts one:
+    bound under a fresh request. A plan note already kept must match, as at T-1593's wake;
+  - every sidecar reads whole, every `.md` has one and none asks: an idle lead (`tray_only`);
+  - anything else stays the pane's. A gap in the files is never read as "asks nothing".
+- **`/clear` from the crown.** On a seat the crown started, at a review no request names, `ask_agent`
+  takes `/clear` and no other words, and the refusal says so. It goes at once whatever `deliver` says,
+  past `paste_at`'s guards (an empty box, nobody at the pane). Refused there, the entry is dropped: left
+  queued, it would outlive the review and clear the work the person's decision started.
+- **Unchanged.** A review with a request is `accept_plan`'s. A seat a person started, watched or not,
+  refuses `/clear` too, and its refusal does not mention it.
+- **Refuted.** Letting any words through: agy takes them as the answer to a review only a person can
+  read. A fresh conversation from `start_agent`: a wake's promise is that the conversation is kept.
+- **Known limit.** An approved plan's sidecar keeps `requestFeedback: true`, so an old seat holding one
+  beside a later report stays pane-only; `/clear` is its way out. With agy's feedback survey over the
+  tray no empty box is drawn, so by `paste_at`'s rule `/clear` waits until it is gone (read, not run).
+
+**Checks.**
+- Unit: `tray::a_review_nothing_witnessed_is_bound_or_let_go_only_on_proof`; `cargo ut` green.
+- E2e, new: `a_crown_clears_its_agy_seat_out_of_a_review_no_request_names` and
+  `a_wake_with_no_kept_request_binds_the_review_agys_files_still_name` (both red with the fix out), and
+  `a_crown_never_clears_a_person_s_agy_review` (a guard, green either way).
+- The crown binary and the agent files that name `ask_agent` or agy, on hooks: 369 of 372. The three
+  reds passed alone: `crown_e2e::a_crown_s_filing_receipt_starts_its_ticket_with_no_read` (fixture
+  cleanup), `agy_e2e::staged_launch::fast_initial_receipt_delivers_the_busy_seats_follow_up_once`,
+  `provider_e2e::queued_start_keeps_first_provider_even_when_its_words_are_replaced`.
+- Live, agy 1.6.3 on Gemini 4 Neon: the new rig case `crown-clear-review` passed on its second run
+  (the first stopped at "agy tools unavailable" beside `cargo ut`, before the worker's first prompt).
+  Its crown is a fixture: that a live crown model acts on the refusal's words is not tested.

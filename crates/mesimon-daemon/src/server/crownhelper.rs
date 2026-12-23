@@ -664,18 +664,34 @@ impl Daemon {
         }
         // A plan stands (T-582): words queued now would wait behind
         // it and the turn it starts. The crown accepts it, or sends it
-        // back with words (T-943). Unwitnessed/multi-artifact agy
-        // reviews (`agy_pane_review`) stay strictly human-owned.
+        // back with words (T-943). An agy review with no request to name
+        // (`agy_pane_review`) stays the person's to decide, but the crown may
+        // leave it behind with the whole conversation, on a seat it started:
+        // `/clear`, and no other words (T-2070).
+        let clears_review = !plan
+            && text.trim() == "/clear"
+            && matches!(seat, QueuedSeat::Pane(_))
+            && self
+                .board
+                .seat(target)
+                .is_some_and(|rec| rec.agy_pane_review() && rec.started_by.is_some());
         if let Some(rec) = self
             .board
             .seat(target)
+            .filter(|_| !clears_review)
             .filter(|rec| rec.state == SessionState::RequiresAction { reason: Reason::Plan })
         {
             if rec.agy_pane_review() {
+                let clear = if rec.started_by.is_some() {
+                    "; /clear from ask_agent is taken there, and ends the conversation with \
+                     its review undecided"
+                } else {
+                    ""
+                };
                 return refuse(format!(
                     "{who} has an unreviewed artifact in its pane that \
                          only a person can review; raise_hand on the crown's own ticket \
-                         reaches the person"
+                         reaches the person{clear}"
                 ));
             }
             return refuse(format!(
@@ -715,6 +731,12 @@ impl Daemon {
         } else {
             deliver
         };
+        // Sent at once or not at all: left queued, it would wait out the
+        // review and clear the work a person's decision started.
+        let deliver = if clears_review { Deliver::Now } else { deliver };
+        if clears_review && self.tree_held(target.ticket) {
+            return refuse(format!("{who}: {WORKTREE_BUSY}"));
+        }
         // `now` and `immediately` (T-600, T-601) are the person's
         // sends, refused where theirs are: at a dialog, whose keys a
         // paste would answer; with plan mode mid-turn, which starts
@@ -722,7 +744,7 @@ impl Daemon {
         // and `immediately` at an agent with no send-now.
         if let (true, QueuedSeat::Pane(id)) = (deliver.at_once(), &seat) {
             let level = deliver.word();
-            if self.pane_waits_on_you(*id) {
+            if !clears_review && self.pane_waits_on_you(*id) {
                 return refuse(format!(
                     "{who} is at a dialog; words sent {level} would land in \
                          it. A person answers it in the pane, and ask_agent with deliver \
@@ -839,6 +861,13 @@ impl Daemon {
             // entry's level).
             AskRoad::SentNow | AskRoad::SentImmediately => {
                 if let Response::Err { message } = self.dispatch_queued_ask(target, None) {
+                    if clears_review {
+                        self.take_queued_where(target, |q| q.by == Some(ticket), "board");
+                        self.persist_queue();
+                        let why = message.split(" ∙ the words stay queued").next();
+                        let why = why.unwrap_or(&message);
+                        return refuse(format!("{who}: {why} ∙ /clear was not sent"));
+                    }
                     return refuse(message);
                 }
                 if deliver == Deliver::Now {
