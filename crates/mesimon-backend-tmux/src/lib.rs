@@ -1109,18 +1109,19 @@ impl TmuxBackend {
     /// joined line back where the pane wrapped it, and size its type so the
     /// whole pane fits. 0 when tmux did not say.
     pub fn capture_tail_sized(&self, sid16: &str, lines: usize) -> Result<(Vec<String>, u16)> {
-        self.capture_tail_cursor(sid16, lines).map(|(tail, cols, _)| (tail, cols))
+        self.capture_tail_cursor(sid16, lines).map(|(tail, cols, _, _)| (tail, cols))
     }
 
-    /// `capture_tail_sized` with the application cursor's column, read in the
-    /// same tmux command queue: `None` when the cursor is hidden (T-1571). A
-    /// Codex dialog walk reads the column against a workspace divider, to
-    /// tell the seat's dialog from a focused sidebar.
+    /// `capture_tail_sized` with the pane's height (T-1924: agy cuts a command
+    /// by it; 0 when tmux did not say) and the application cursor's column,
+    /// read in the same tmux command queue: `None` when the cursor is hidden
+    /// (T-1571). A Codex dialog walk reads the column against a workspace
+    /// divider, to tell the seat's dialog from a focused sidebar.
     pub fn capture_tail_cursor(
         &self,
         sid16: &str,
         lines: usize,
-    ) -> Result<(Vec<String>, u16, Option<usize>)> {
+    ) -> Result<(Vec<String>, u16, u16, Option<usize>)> {
         let out = self.run(&[
             "capture-pane",
             "-p",
@@ -1132,12 +1133,13 @@ impl TmuxBackend {
             "-p",
             "-t",
             sid16,
-            "#{pane_width} #{cursor_flag} #{cursor_x}",
+            "#{pane_width} #{pane_height} #{cursor_flag} #{cursor_x}",
         ])?;
         let mut rows: Vec<&str> = out.lines().collect();
         let metadata = rows.pop().unwrap_or_default();
         let mut fields = metadata.split_whitespace();
-        let cols = fields.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+        let mut cells = || fields.next().and_then(|w| w.parse().ok()).unwrap_or(0);
+        let (cols, height) = (cells(), cells());
         let cursor = match (fields.next(), fields.next()) {
             (Some("1"), Some(x)) => x.parse().ok(),
             _ => None,
@@ -1152,7 +1154,7 @@ impl TmuxBackend {
             .into_iter()
             .rev()
             .collect();
-        Ok((tail, cols, cursor))
+        Ok((tail, cols, height, cursor))
     }
 
     /// Bounded physical scrollback for a shell capture. Blank lines stay.

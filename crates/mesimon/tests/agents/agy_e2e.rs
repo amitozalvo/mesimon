@@ -2684,8 +2684,10 @@ fn intervening_working_titles_preserve_the_command_and_stale_or_refused_calls_ne
     // T-1924, the person's decision over T-1403: a bypass retry and a command
     // agy cuts are answered here too, each by its own request alone.
     let long = "printf 'one\ntwo\nthree\nfour\nfive\nsix'";
+    let cut = format!("echo start{}", " && echo part-of-a-long-command".repeat(60));
     let mut last = "ordinary";
     for (request, command, bypass, decision, row) in [
+        ("cut", cut.as_str(), false, PermissionDecision::Allow, "Yes, run command"),
         ("retry", "printf hello", true, PermissionDecision::Allow, "Yes, run command"),
         ("multiline", long, false, PermissionDecision::Deny, "No, cancel"),
         ("multiline-2", long, false, PermissionDecision::Allow, "Yes, run command"),

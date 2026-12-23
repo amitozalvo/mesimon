@@ -70757,20 +70757,27 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   the card (`label_not_found`). The failing input is an ordinary call: `cd <worktree> && git status
   && git log …`, 190 characters, no `BypassSandbox`. `agy_spells` was Codex's wrap rule with
   another margin. It wanted the first line's indent on every line and no line ending early.
-- **agy's wrap, measured on 1.6.3** (`agents/agy/fixtures/confirmations.json`, thirteen dialogs of
+- **agy's wrap, measured on 1.6.3** (`agents/agy/fixtures/confirmations.json`, seventeen dialogs of
   real calls at 80, 100 and 151 columns): lines fill to `cols - 6`, the next starts at column 0
   whatever the first one's indent, and a word longer than a line is broken there with its tail on a
   line of its own. A capture of 2026-12-09 wraps the same way. `agy_wrap` draws those lines and the
-  screen must equal them. Main's rule answered one of the thirteen.
+  screen must equal them. Main's rule answered one of the first thirteen.
 - **Refuted: the triage's cause**, that `BypassSandbox` and cut commands were the failure. They
   were refused on purpose (T-1403), before any card. **The person lifted both** (2026-12-23), as
   Claude Code's request to leave its sandbox is already answered from the phone. The card says
   "Runs outside agy's sandbox." 1.6.3 asks its ordinary question for such a call, under `--sandbox`
   too; its older bypass question is taken only over a call that asked for a bypass.
-- **A cut command.** Past four of the command's own lines agy counts the rest (`⋯ (8 lines
-  hidden)`), and past a length it ends a line in `...`. The count must be right and every word
-  shown the command's beginning. What agy hides, the board cannot check on the screen; the answer
-  is bound to the pending call's id, and the phone shows the whole command.
+- **A cut command, drawn and not guessed.** Past four of the command's own lines agy counts the rest
+  (`⋯ (8 lines hidden)`), and of the rows that leaves it keeps `height / 3 - 1`, the last one whole
+  with `...` after it: measured on 1.6.3 at eight heights from 24 to 80 rows, two of them for a
+  command of several lines. `agy_command_rows` draws that for the pane's width and height, read in
+  the capture's own tmux call, and the screen must equal it. An unknown height cuts nothing.
+- **Refuted: a `...` at a line's end is agy's cut** (Astra's review, P1). The first rule took any one
+  as a cut and matched what came before it as a beginning, so a pane asking `git diff main...`,
+  real git syntax, answered a pending `git diff main..topic` or `git diff main`. Neither does now,
+  nor `git diff main` with a second line the screen does not show.
+- **What stays unseen.** Two commands alike in every row agy shows look alike on the pane. There the
+  answer rests on the pending call's id, and the phone shows the whole command.
 - **Still Terminal's:** a character outside printable ASCII, a tab, a run of blanks that is not a
   line's indent, and the `⋮` cut of 1.5.13, which 1.6.3 does not draw.
 - **An agy turn's error is named** (T-1961, folded in): `Stop`'s `HTTP N` or `code N` reads as
@@ -70786,3 +70793,8 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   Mesophon: state and assets 516; the full matrix green but WebKit tablet, whose `decision` flow
   stopped on a hand's radio (`Clicking the checkbox did not change its state`, nothing of this
   change's); that cell passed whole on its rerun, 31 cases. The cause was not looked for.
+- **Checks after the review.** `cargo ut` 6,273. The dialog e2es of `agents` (`agy_e2e`,
+  `approve_bridge`, `plan_accept_e2e`, `trust_accept_e2e`, `provider_e2e`) 174 of 180 beside it, and
+  `crown`'s 28. The six reds (two `agy_e2e::staged_launch`, one `plan_accept_e2e`, three
+  `provider_e2e`) each passed alone on one rerun. The browser and live checks above are from before
+  the cut rule changed; the cut rows themselves were captured again from real agy.

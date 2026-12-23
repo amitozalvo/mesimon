@@ -171,6 +171,10 @@ def build_confirm_dialog(spec):
         preview = [row for line in lines[:4] for row in wrapped("   " + line)]
         if len(lines) > 4:
             preview.append(f"   ⋯ ({len(lines) - 4} lines hidden)")
+        # The rows a pane's height keeps, the last one whole and marked (T-1924).
+        kept = shutil.get_terminal_size((80, 24)).lines // 3 - 1
+        if len(preview) > kept:
+            preview = [*preview[:kept - 1], preview[kept - 1] + "..."]
         return {
             "kind": "confirm",
             "id": spec["id"],

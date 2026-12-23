@@ -4071,7 +4071,8 @@ impl Daemon {
             }
             let unseen =
                 capture.is_none() && matches!(pending.answer, DeliveryAnswer::Revise { .. });
-            let (screen, cols, cursor_x) = capture.unwrap_or_default();
+            let (screen, cols, height, cursor_x) = capture.unwrap_or_default();
+            let walk = Walk { height, ..pending.walk.clone() };
             let kind = self.session_kind(id);
             let sid = id.simple().to_string()[..16].to_string();
             // The crown's keys never go under a person's hands (T-958): a
@@ -4103,11 +4104,11 @@ impl Daemon {
                 Some(_) if unseen => Err("pane_unreachable"),
                 Some(_) if crown_keys && self.person_at_pane(&sid) => Err(A_PERSON_ATTACHED),
                 Some(s) if non_agy_plan_accept => self.plan_checkout_free(id).and_then(|()| {
-                    dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
-                        .map_err(Miss::word)
+                    dialog_step_for(kind, s, &screen, cols, cursor_x, &walk).map_err(Miss::word)
                 }),
-                Some(s) => dialog_step_for(kind, s, &screen, cols, cursor_x, &pending.walk)
-                    .map_err(Miss::word),
+                Some(s) => {
+                    dialog_step_for(kind, s, &screen, cols, cursor_x, &walk).map_err(Miss::word)
+                }
             };
             // A plan sent back expects the cursor where its arrow puts it
             // (T-943): a cursor anywhere else on the next screen is a
@@ -4483,7 +4484,7 @@ impl Daemon {
     /// tells a Codex dialog's wrap from a line break of its own.
     fn dialog_capture_sized(&self, id: uuid::Uuid) -> Option<(String, u16)> {
         if self.session_kind(id) == SessionKind::Codex {
-            return self.dialog_capture_cursor(id).map(|(screen, cols, _)| (screen, cols));
+            return self.dialog_capture_cursor(id).map(|(screen, cols, ..)| (screen, cols));
         }
         match self.pane_tail(id, MAX_PANE_TAIL_LINES) {
             Response::PaneTail { lines, cols } => Some((lines.join("\n"), cols)),
@@ -4491,14 +4492,16 @@ impl Daemon {
         }
     }
 
-    /// `dialog_capture_sized` with the cursor's column from the same capture
-    /// (T-1571), for a key a Codex walk may press: a cursor right of a
-    /// workspace divider is a focused sidebar's, and no key goes there.
-    fn dialog_capture_cursor(&self, id: uuid::Uuid) -> Option<(String, u16, Option<usize>)> {
+    /// `dialog_capture_sized` with the pane's height (T-1924) and the cursor's
+    /// column from the same capture (T-1571), for a key a Codex walk may
+    /// press: a cursor right of a workspace divider is a focused sidebar's,
+    /// and no key goes there.
+    fn dialog_capture_cursor(&self, id: uuid::Uuid) -> Option<(String, u16, u16, Option<usize>)> {
+        let tall = |(screen, cols, cursor), height| (screen, cols, height, cursor);
         let rec = self.board.session(id).filter(|rec| rec.state.has_pane())?;
         let n = usize::from(MAX_PANE_TAIL_LINES);
         let sid = rec.sid16();
-        let (lines, cols, cursor) = self.backend.capture_tail_cursor(&sid, n).ok()?;
+        let (lines, cols, height, cursor) = self.backend.capture_tail_cursor(&sid, n).ok()?;
         if rec.kind == SessionKind::Codex && rec.codex_has_side_chats {
             let screen = self.backend.capture_input_screen(&sid).ok()?;
             // Use the one complete capture for recognition and for the key.
@@ -4513,9 +4516,10 @@ impl Daemon {
                 view.lines,
                 width,
                 view.cursor.map(|(x, _)| x),
-            );
+            )
+            .map(|read| tall(read, height));
         }
-        bounded_dialog_capture(rec.kind, lines, cols, cursor)
+        bounded_dialog_capture(rec.kind, lines, cols, cursor).map(|read| tall(read, height))
     }
 
     /// A dialog answer's last word (T-567): its receipt and feed line, and
@@ -11489,6 +11493,9 @@ struct Walk {
     toggled: Option<(usize, usize)>,
     /// The row a plan sent back's last arrow put the cursor on (T-943).
     at: Option<usize>,
+    /// The pane's height in the capture this key is chosen from, 0 unknown:
+    /// agy cuts a command by it (T-1924).
+    height: u16,
 }
 
 /// The keys and the time a walk to one row and its Enter may take (T-567):
@@ -11947,7 +11954,7 @@ fn dialog_step_for(
 ) -> Result<DialogStep, Miss> {
     match standing {
         Standing::Approval(projection, allow) => match kind {
-            SessionKind::Agy => agy_approval_step(screen, cols, allow, projection),
+            SessionKind::Agy => agy_approval_step(screen, (cols, walk.height), allow, projection),
             _ => codex_approval_step_at(screen, cols, cursor_x, allow, projection),
         },
         Standing::Revise(dialog, text) if agy_shapes(kind, dialog) => agy_dialog_step(
@@ -12437,41 +12444,41 @@ fn agy_wrap(lead: &str, text: &str, cols: u16) -> Vec<String> {
         started = true;
     }
     out.push(current);
-    out.retain(|l| !l.trim().is_empty());
     out
+}
+
+/// Whether `drawn` is `rows`, the blank ones aside: `agy_draws` reads none.
+fn agy_same(drawn: &[&str], rows: &[String]) -> bool {
+    let rows = rows.iter().map(String::as_str).filter(|l| !l.trim().is_empty());
+    drawn.iter().map(|l| l.trim_end_matches(' ')).eq(rows)
 }
 
 /// Whether `drawn` is `lead` and `text`, whole, as agy wraps them.
 fn agy_shows(drawn: &[&str], lead: &str, text: &str, cols: u16) -> bool {
-    let drawn = drawn.iter().map(|l| l.trim_end_matches(' '));
-    text.bytes().all(printable_ascii) && drawn.eq(agy_wrap(lead, text, cols))
+    text.bytes().all(printable_ascii) && agy_same(drawn, &agy_wrap(lead, text, cols))
 }
 
-/// Whether `drawn` is `command` as agy's dialog shows it: each of its lines
-/// indented and wrapped, blank ones aside. agy cuts a long one (T-1924): past
-/// four lines it counts the rest (`⋯ (8 lines hidden)`), and past its length
-/// it ends a line in `...`. A cut one is this command when the count is right
-/// and every word shown is its beginning; the phone's card has it whole.
-fn agy_shows_command(drawn: &[&str], command: &str, cols: u16) -> bool {
-    let mut drawn: Vec<&str> = drawn.iter().map(|l| l.trim_end_matches(' ')).collect();
-    let mut lines: Vec<&str> = command.split('\n').collect();
-    let hidden = drawn.last().and_then(|l| {
-        l.trim_start().strip_prefix("⋯ (")?.strip_suffix(" lines hidden)")?.parse::<usize>().ok()
-    });
-    if let Some(hidden) = hidden {
-        drawn.pop();
-        lines.truncate(lines.len().saturating_sub(hidden));
+/// `command` as agy's dialog draws it on a pane `cols` by `height` (T-1924,
+/// measured on 1.6.3 at eight heights): its first four lines, each indented
+/// and wrapped, a count of the rest (`⋯ (8 lines hidden)`), and of those rows
+/// only `height / 3 - 1`, the last one kept whole with `...` after it. So a
+/// `...` is agy's cut on that one row and with more to draw, and anywhere
+/// else it is the command's own (`git diff main...`). An unknown `height` (0)
+/// cuts nothing.
+fn agy_command_rows(command: &str, cols: u16, height: u16) -> Vec<String> {
+    const LINES: usize = 4;
+    let lines = command.split('\n').count();
+    let mut rows: Vec<String> =
+        command.split('\n').take(LINES).flat_map(|l| agy_wrap("   ", l, cols)).collect();
+    if lines > LINES {
+        rows.push(format!("   ⋯ ({} lines hidden)", lines - LINES));
     }
-    let whole: Vec<String> = lines.iter().flat_map(|l| agy_wrap("   ", l, cols)).collect();
-    if drawn.is_empty() || drawn == whole {
-        return !drawn.is_empty();
+    let kept = usize::from(height / 3).saturating_sub(1);
+    if kept > 0 && rows.len() > kept {
+        rows.truncate(kept);
+        rows[kept - 1].push_str("...");
     }
-    let Some((last, before)) = drawn.split_last() else { return false };
-    let Some(shown) = last.strip_suffix("...").filter(|s| !s.trim().is_empty()) else {
-        return false;
-    };
-    whole.get(before.len()).is_some_and(|l| l.starts_with(shown))
-        && before == &whole[..before.len()]
+    rows
 }
 
 /// One numbered row of an agy dialog (`> 1. …` selected, `  2. …` not,
@@ -12618,7 +12625,7 @@ fn agy_file_stats_header(line: &str, path: &str) -> bool {
 /// label.
 fn agy_draws(
     screen: &str,
-    cols: u16,
+    (cols, height): (u16, u16),
     binding: &AgyBinding,
 ) -> Option<(&'static str, &'static str)> {
     if screen.contains("Expanded Tool Permission Editor") || screen.contains("scroll Full Command")
@@ -12669,7 +12676,8 @@ fn agy_draws(
                 return None;
             }
             let cmd = &preview[req + 1..];
-            agy_shows_command(cmd, command, cols).then_some(("Yes, run command", "No, cancel"))
+            agy_same(cmd, &agy_command_rows(command, cols, height))
+                .then_some(("Yes, run command", "No, cancel"))
         }
         AgyBinding::FileCreateOrWrite { path } => {
             let body = after_req(preview);
@@ -12742,7 +12750,7 @@ fn agy_draws(
 /// `Auto mode`.
 fn agy_approval_step(
     screen: &str,
-    cols: u16,
+    size: (u16, u16),
     allow: bool,
     projection: &api::Permission,
 ) -> Result<DialogStep, Miss> {
@@ -12753,7 +12761,7 @@ fn agy_approval_step(
     let Some(binding) = agy_binding(projection) else {
         return Err(Miss::LabelNotFound);
     };
-    let Some((yes_label, no_label)) = agy_draws(screen, cols, &binding) else {
+    let Some((yes_label, no_label)) = agy_draws(screen, size, &binding) else {
         return Err(Miss::LabelNotFound);
     };
     let rows = agy_rows_slice(&lines[..footer]).ok_or(Miss::ShapeUnrecognised)?;
@@ -19517,32 +19525,41 @@ esc to cancel                                                                 Ge
             "run_command",
             serde_json::json!({"CommandLine": "echo AGY_CAPTURE_OK", "WaitMsBeforeAsync": 5000}),
         );
-        assert_eq!(agy_approval_step(cmd_screen, 100, true, &cmd), Ok(DialogStep::Submit));
-        assert_eq!(agy_approval_step(cmd_screen, 100, false, &cmd), Ok(DialogStep::Down));
+        assert_eq!(agy_approval_step(cmd_screen, (100, 40), true, &cmd), Ok(DialogStep::Submit));
+        assert_eq!(agy_approval_step(cmd_screen, (100, 40), false, &cmd), Ok(DialogStep::Down));
         // Walk from row 1 through row 4 for deny: Down, Down, Down, Submit on row 4 (never 2 or 3).
         let at_3 = cmd_screen
             .replace("> 1. Yes, run command", "  1. Yes, run command")
             .replace("  3. Yes, and always", "> 3. Yes, and always");
-        assert_eq!(agy_approval_step(&at_3, 100, true, &cmd), Ok(DialogStep::Up));
-        assert_eq!(agy_approval_step(&at_3, 100, false, &cmd), Ok(DialogStep::Down));
+        assert_eq!(agy_approval_step(&at_3, (100, 40), true, &cmd), Ok(DialogStep::Up));
+        assert_eq!(agy_approval_step(&at_3, (100, 40), false, &cmd), Ok(DialogStep::Down));
         let at_4 = cmd_screen
             .replace("> 1. Yes, run command", "  1. Yes, run command")
             .replace("  4. No, cancel", "> 4. No, cancel");
-        assert_eq!(agy_approval_step(&at_4, 100, false, &cmd), Ok(DialogStep::Submit));
+        assert_eq!(agy_approval_step(&at_4, (100, 40), false, &cmd), Ok(DialogStep::Submit));
 
         // Swapped command, sandbox-bypass upgrade, a cut agy no longer draws (`⋮`), or amend input refused.
         let wrong_cmd = perm("run_command", serde_json::json!({"CommandLine": "echo OTHER"}));
-        assert_eq!(agy_approval_step(cmd_screen, 100, true, &wrong_cmd), Err(Miss::LabelNotFound));
+        assert_eq!(
+            agy_approval_step(cmd_screen, (100, 40), true, &wrong_cmd),
+            Err(Miss::LabelNotFound)
+        );
         let bypass_screen = cmd_screen.replace(
             "Run this command?",
             "🔓 Allow sandbox bypass for command execution?\n⚠️ Confirm the command is safe to run outside of the sandbox with full network and disk access.",
         );
-        assert_eq!(agy_approval_step(&bypass_screen, 100, true, &cmd), Err(Miss::LabelNotFound));
+        assert_eq!(
+            agy_approval_step(&bypass_screen, (100, 40), true, &cmd),
+            Err(Miss::LabelNotFound)
+        );
         let truncated =
             cmd_screen.replace("   echo AGY_CAPTURE_OK", "   echo AGY_CAPTURE_OK\n   ⋮");
-        assert_eq!(agy_approval_step(&truncated, 100, true, &cmd), Err(Miss::LabelNotFound));
+        assert_eq!(agy_approval_step(&truncated, (100, 40), true, &cmd), Err(Miss::LabelNotFound));
         let amending = cmd_screen.replace("  4. No, cancel", "  4. No, cancel\n  > custom note");
-        assert_eq!(agy_approval_step(&amending, 100, true, &cmd), Err(Miss::ShapeUnrecognised));
+        assert_eq!(
+            agy_approval_step(&amending, (100, 40), true, &cmd),
+            Err(Miss::ShapeUnrecognised)
+        );
 
         // 2. File creation (`write_to_file` and `write_file`).
         let create_screen = "\
@@ -19558,11 +19575,17 @@ Allow creation of this file?
 esc to cancel";
         for (tool, key) in [("write_to_file", "TargetFile"), ("write_file", "Path")] {
             let p = perm(tool, serde_json::json!({key: "/tmp/work/hello.txt"}));
-            assert_eq!(agy_approval_step(create_screen, 100, true, &p), Ok(DialogStep::Submit));
-            assert_eq!(agy_approval_step(create_screen, 100, false, &p), Ok(DialogStep::Down));
+            assert_eq!(
+                agy_approval_step(create_screen, (100, 40), true, &p),
+                Ok(DialogStep::Submit)
+            );
+            assert_eq!(
+                agy_approval_step(create_screen, (100, 40), false, &p),
+                Ok(DialogStep::Down)
+            );
             let prefix = perm(tool, serde_json::json!({key: "/tmp/work/hello"}));
             assert_eq!(
-                agy_approval_step(create_screen, 100, true, &prefix),
+                agy_approval_step(create_screen, (100, 40), true, &prefix),
                 Err(Miss::LabelNotFound)
             );
         }
@@ -19589,12 +19612,12 @@ Accept this file edit?
             ("edit_file", "Path"),
         ] {
             let p = perm(tool, serde_json::json!({key: "/tmp/work/existing.txt"}));
-            assert_eq!(agy_approval_step(edit_screen, 100, true, &p), Ok(DialogStep::Submit));
+            assert_eq!(agy_approval_step(edit_screen, (100, 40), true, &p), Ok(DialogStep::Submit));
             let at_2 = edit_screen
                 .replace("> 1. Yes, accept", "  1. Yes, accept")
                 .replace("  2. Yes, and use Auto mode", "> 2. Yes, and use Auto mode");
-            assert_eq!(agy_approval_step(&at_2, 100, true, &p), Ok(DialogStep::Up));
-            assert_eq!(agy_approval_step(&at_2, 100, false, &p), Ok(DialogStep::Down));
+            assert_eq!(agy_approval_step(&at_2, (100, 40), true, &p), Ok(DialogStep::Up));
+            assert_eq!(agy_approval_step(&at_2, (100, 40), false, &p), Ok(DialogStep::Down));
         }
 
         // 4. File access (`view_file` / `read_file` outside workspace).
@@ -19611,8 +19634,8 @@ Allow access to this file?
   ↑/↓ Navigate";
         for (tool, key) in [("view_file", "AbsolutePath"), ("read_file", "Path")] {
             let p = perm(tool, serde_json::json!({key: "/tmp/outside.txt"}));
-            assert_eq!(agy_approval_step(read_screen, 100, true, &p), Ok(DialogStep::Up));
-            assert_eq!(agy_approval_step(read_screen, 100, false, &p), Ok(DialogStep::Down));
+            assert_eq!(agy_approval_step(read_screen, (100, 40), true, &p), Ok(DialogStep::Up));
+            assert_eq!(agy_approval_step(read_screen, (100, 40), false, &p), Ok(DialogStep::Down));
         }
 
         // 5. MCP tool (`call_mcp_tool`), skipping `always` and `Persist to settings.json`.
@@ -19633,8 +19656,8 @@ Allow calling this tool?
             "call_mcp_tool",
             serde_json::json!({"ServerName": "vercel", "ToolName": "deploy_preview", "Arguments": {}}),
         );
-        assert_eq!(agy_approval_step(mcp_screen, 100, true, &mcp), Ok(DialogStep::Up));
-        assert_eq!(agy_approval_step(mcp_screen, 100, false, &mcp), Ok(DialogStep::Down));
+        assert_eq!(agy_approval_step(mcp_screen, (100, 40), true, &mcp), Ok(DialogStep::Up));
+        assert_eq!(agy_approval_step(mcp_screen, (100, 40), false, &mcp), Ok(DialogStep::Down));
     }
 
     /// T-1924: every confirmation agy 1.6.3 drew for a real call (the pane's
@@ -19646,6 +19669,7 @@ Allow calling this tool?
         struct Shot {
             case: String,
             cols: u16,
+            rows: u16,
             tool: String,
             input: serde_json::Value,
             screen: String,
@@ -19653,7 +19677,7 @@ Allow calling this tool?
         let shots: Vec<Shot> =
             serde_json::from_str(include_str!("../agents/agy/fixtures/confirmations.json"))
                 .unwrap();
-        assert_eq!(shots.len(), 13);
+        assert_eq!(shots.len(), 17);
         let step = |s: &Shot, screen: &str, input: &serde_json::Value, allow| {
             let p = api::Permission {
                 request: "call-1".into(),
@@ -19661,7 +19685,7 @@ Allow calling this tool?
                 input: input.clone(),
                 expires_at: 99_999,
             };
-            agy_approval_step(screen, s.cols, allow, &p)
+            agy_approval_step(screen, (s.cols, s.rows), allow, &p)
         };
         for s in &shots {
             assert_eq!(step(s, &s.screen, &s.input, true), Ok(DialogStep::Submit), "{}", s.case);
@@ -19679,10 +19703,11 @@ Allow calling this tool?
                 let miss = step(s, &s.screen, &input, true);
                 assert_eq!(miss, Err(Miss::LabelNotFound), "{} at {at}", s.case);
             }
-            // More of the command than the pane shows or counts.
+            // More of the command than the pane shows or counts: agy's cut
+            // alone leaves some unseen.
             let mut input = s.input.clone();
             input[key] = format!("{text}\nrm -rf build").into();
-            if s.tool == "run_command" && !s.screen.contains("...\n") {
+            if s.tool == "run_command" && !s.case.contains("cut") {
                 let miss = step(s, &s.screen, &input, true);
                 assert_eq!(miss, Err(Miss::LabelNotFound), "{} grown", s.case);
             }
@@ -19698,21 +19723,58 @@ Allow calling this tool?
             expires_at: 99_999,
         };
         for cols in [0, 100] {
-            let miss = agy_approval_step(&wrapped.screen, cols, true, &p(&wrapped.input));
+            let miss = agy_approval_step(&wrapped.screen, (cols, 50), true, &p(&wrapped.input));
             assert_eq!(miss, Err(Miss::LabelNotFound), "{cols}");
+        }
+
+        // agy's cut is a whole row, the last its pane's height keeps, with
+        // `...` after it: not on a pane of another or unknown height, a row
+        // early, or inside the row.
+        let cut = shots.iter().find(|s| s.case == "cut80").unwrap();
+        let read =
+            |screen: &str, height| agy_approval_step(screen, (80, height), true, &p(&cut.input));
+        assert_eq!(read(&cut.screen, 50), Ok(DialogStep::Submit));
+        for height in [0, 24, 44, 54, 80] {
+            assert_eq!(read(&cut.screen, height), Err(Miss::LabelNotFound), "{height}");
+        }
+        let last = "part-21-of-a-long-command && echo part-22-of-a-long-command && echo...";
+        let early = cut.screen.replace(&format!(" && echo\n{last}"), " && echo...");
+        let inside = cut.screen.replace(last, "part-21-of-a-long-command && echo part-22...");
+        for other in [early, inside] {
+            assert_ne!(other, cut.screen);
+            assert_eq!(read(&other, 50), Err(Miss::LabelNotFound));
+        }
+
+        // A command whose own last word ends in `...` is itself alone, never
+        // the beginning of another (Astra's review of the first cut rule).
+        let dots = shots.iter().find(|s| s.case == "dots100x40").unwrap();
+        assert_eq!(dots.input["CommandLine"], "git diff main...");
+        for other in [
+            "git diff main",
+            "git diff main..topic",
+            "git diff main...topic",
+            "git diff main && rm -rf build",
+            "git diff main\nrm -rf build",
+            "git diff main\n\n\n\n\nrm -rf build",
+        ] {
+            let input = serde_json::json!({ "CommandLine": other });
+            for height in [0, 24, 40, 80] {
+                let miss = agy_approval_step(&dots.screen, (100, height), true, &p(&input));
+                assert_eq!(miss, Err(Miss::LabelNotFound), "{other:?} at {height}");
+            }
         }
 
         // A cut that shows nothing of the command, and agy's bypass question
         // over a call that asked for none.
-        let cut = shots.iter().find(|s| s.case == "multi12").unwrap();
-        let blind: String = cut
+        let counted = shots.iter().find(|s| s.case == "multi12").unwrap();
+        let blind: String = counted
             .screen
             .lines()
             .filter(|l| !l.starts_with("   echo"))
             .map(|l| format!("{l}\n"))
             .collect::<String>()
             .replace("(8 lines", "(12 lines");
-        assert_eq!(step(cut, &blind, &cut.input, true), Err(Miss::LabelNotFound));
+        assert_eq!(step(counted, &blind, &counted.input, true), Err(Miss::LabelNotFound));
         let asked = shots.iter().find(|s| s.case == "sandboxed100").unwrap();
         let question = asked.screen.replace(
             "Run this command?",

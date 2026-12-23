@@ -2,6 +2,7 @@
  {
   "case": "wrap80",
   "cols": 80,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1924-phone-can-t-approve-an-agy/target/agy-capture/repo-with-a-long-name-so-that-the-path-is-broken-in-the-middle && git status && git log -n 5 --oneline main..HEAD && git log -n 8 --oneline main",
@@ -12,6 +13,7 @@
  {
   "case": "wrap151",
   "cols": 151,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1924-phone-can-t-approve-an-agy/target/agy-capture/repo-with-a-long-name-so-that-the-path-is-broken-in-the-middle && git status && git log -n 5 --oneline main..HEAD && git log -n 8 --oneline main",
@@ -22,6 +24,7 @@
  {
   "case": "bypass100",
   "cols": 100,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1924-phone-can-t-approve-an-agy/target/agy-capture/repo-with-a-long-name-so-that-the-path-is-broken-in-the-middle && git status && git log -n 5 --oneline main..HEAD && git log -n 8 --oneline main",
@@ -32,6 +35,7 @@
  {
   "case": "sandboxed100",
   "cols": 100,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "BypassSandbox": true,
@@ -43,6 +47,7 @@
  {
   "case": "multi3",
   "cols": 100,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "echo one\necho two\necho three",
@@ -53,6 +58,7 @@
  {
   "case": "blank100",
   "cols": 100,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "echo a\n\necho b\n  echo c",
@@ -63,6 +69,7 @@
  {
   "case": "multiwrap80",
   "cols": 80,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1924-phone-can-t-approve-an-agy/target/agy-capture/repo-with-a-long-name-so-that-the-path-is-broken-in-the-middle\ncd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1924-phone-can-t-approve-an-agy/target/agy-capture/repo-with-a-long-name-so-that-the-path-is-broken-in-the-middle && git status && git log -n 5 --oneline main..HEAD && git log -n 8 --oneline main\necho done",
@@ -73,6 +80,7 @@
  {
   "case": "cut151",
   "cols": 151,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1924-phone-can-t-approve-an-agy/target/agy-capture/repo-with-a-long-name-so-that-the-path-is-broken-in-the-middle && echo part-01-of-a-long-command && echo part-02-of-a-long-command && echo part-03-of-a-long-command && echo part-04-of-a-long-command && echo part-05-of-a-long-command && echo part-06-of-a-long-command && echo part-07-of-a-long-command && echo part-08-of-a-long-command && echo part-09-of-a-long-command && echo part-10-of-a-long-command && echo part-11-of-a-long-command && echo part-12-of-a-long-command && echo part-13-of-a-long-command && echo part-14-of-a-long-command && echo part-15-of-a-long-command && echo part-16-of-a-long-command && echo part-17-of-a-long-command && echo part-18-of-a-long-command && echo part-19-of-a-long-command && echo part-20-of-a-long-command && echo part-21-of-a-long-command && echo part-22-of-a-long-command && echo part-23-of-a-long-command && echo part-24-of-a-long-command && echo part-25-of-a-long-command && echo part-26-of-a-long-command && echo part-27-of-a-long-command && echo part-28-of-a-long-command && echo part-29-of-a-long-command && echo part-30-of-a-long-command && echo part-31-of-a-long-command && echo part-32-of-a-long-command && echo part-33-of-a-long-command && echo part-34-of-a-long-command && echo part-35-of-a-long-command && echo part-36-of-a-long-command && echo part-37-of-a-long-command && echo part-38-of-a-long-command && echo part-39-of-a-long-command && echo part-40-of-a-long-command",
@@ -83,6 +91,7 @@
  {
   "case": "cut80",
   "cols": 80,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "cd /Users/fixtureone/.local/state/mesimon/7b14e87991b6d299/worktrees/T-1924-phone-can-t-approve-an-agy/target/agy-capture/repo-with-a-long-name-so-that-the-path-is-broken-in-the-middle && echo part-01-of-a-long-command && echo part-02-of-a-long-command && echo part-03-of-a-long-command && echo part-04-of-a-long-command && echo part-05-of-a-long-command && echo part-06-of-a-long-command && echo part-07-of-a-long-command && echo part-08-of-a-long-command && echo part-09-of-a-long-command && echo part-10-of-a-long-command && echo part-11-of-a-long-command && echo part-12-of-a-long-command && echo part-13-of-a-long-command && echo part-14-of-a-long-command && echo part-15-of-a-long-command && echo part-16-of-a-long-command && echo part-17-of-a-long-command && echo part-18-of-a-long-command && echo part-19-of-a-long-command && echo part-20-of-a-long-command && echo part-21-of-a-long-command && echo part-22-of-a-long-command && echo part-23-of-a-long-command && echo part-24-of-a-long-command && echo part-25-of-a-long-command && echo part-26-of-a-long-command && echo part-27-of-a-long-command && echo part-28-of-a-long-command && echo part-29-of-a-long-command && echo part-30-of-a-long-command && echo part-31-of-a-long-command && echo part-32-of-a-long-command && echo part-33-of-a-long-command && echo part-34-of-a-long-command && echo part-35-of-a-long-command && echo part-36-of-a-long-command && echo part-37-of-a-long-command && echo part-38-of-a-long-command && echo part-39-of-a-long-command && echo part-40-of-a-long-command",
@@ -93,6 +102,7 @@
  {
   "case": "multi5",
   "cols": 100,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "echo l0\necho l1\necho l2\necho l3\necho l4",
@@ -103,6 +113,7 @@
  {
   "case": "multi12",
   "cols": 151,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "echo line 1\necho line 2\necho line 3\necho line 4\necho line 5\necho line 6\necho line 7\necho line 8\necho line 9\necho line 10\necho line 11\necho line 12",
@@ -113,6 +124,7 @@
  {
   "case": "heredoc80",
   "cols": 80,
+  "rows": 50,
   "tool": "run_command",
   "input": {
    "CommandLine": "cat <<'EOF'\nword word word word word word word word word word word word word word word word word word word word word word word word word word word word word word end\n\n  indented tail\nEOF",
@@ -123,10 +135,55 @@
  {
   "case": "read80",
   "cols": 80,
+  "rows": 50,
   "tool": "read_file",
   "input": {
    "Path": "/private/tmp/claude-501/s/993018360849/scratchpad/cap/outside-folder-with-a-long-name/another-long-folder-name/file.txt"
   },
   "screen": "File access\n────────────────────────────────────────────────────────────────────────────────\n\nRead:\n/private/tmp/claude-501/s/993018360849/scratchpad/cap/outside-folder-with-\na-long-name/another-long-folder-name/file.txt\nReason: outside workspace\n\nAllow access to this file?\n> 1. Yes, allow access\n  2. Yes, and always allow non-workspace access\n  3. No, deny access\n\n  ↑/↓ Navigate"
+ },
+ {
+  "case": "cut80x24",
+  "cols": 80,
+  "rows": 24,
+  "tool": "run_command",
+  "input": {
+   "CommandLine": "echo start && echo part-01-of-a-long-command && echo part-02-of-a-long-command && echo part-03-of-a-long-command && echo part-04-of-a-long-command && echo part-05-of-a-long-command && echo part-06-of-a-long-command && echo part-07-of-a-long-command && echo part-08-of-a-long-command && echo part-09-of-a-long-command && echo part-10-of-a-long-command && echo part-11-of-a-long-command && echo part-12-of-a-long-command && echo part-13-of-a-long-command && echo part-14-of-a-long-command && echo part-15-of-a-long-command && echo part-16-of-a-long-command && echo part-17-of-a-long-command && echo part-18-of-a-long-command && echo part-19-of-a-long-command && echo part-20-of-a-long-command && echo part-21-of-a-long-command && echo part-22-of-a-long-command && echo part-23-of-a-long-command && echo part-24-of-a-long-command && echo part-25-of-a-long-command && echo part-26-of-a-long-command && echo part-27-of-a-long-command && echo part-28-of-a-long-command && echo part-29-of-a-long-command && echo part-30-of-a-long-command && echo part-31-of-a-long-command && echo part-32-of-a-long-command && echo part-33-of-a-long-command && echo part-34-of-a-long-command && echo part-35-of-a-long-command && echo part-36-of-a-long-command && echo part-37-of-a-long-command && echo part-38-of-a-long-command && echo part-39-of-a-long-command && echo part-40-of-a-long-command && echo part-41-of-a-long-command && echo part-42-of-a-long-command && echo part-43-of-a-long-command && echo part-44-of-a-long-command && echo part-45-of-a-long-command && echo part-46-of-a-long-command && echo part-47-of-a-long-command && echo part-48-of-a-long-command && echo part-49-of-a-long-command && echo part-50-of-a-long-command && echo part-51-of-a-long-command && echo part-52-of-a-long-command && echo part-53-of-a-long-command && echo part-54-of-a-long-command && echo part-55-of-a-long-command && echo part-56-of-a-long-command && echo part-57-of-a-long-command && echo part-58-of-a-long-command && echo part-59-of-a-long-command && echo part-60-of-a-long-command && echo part-61-of-a-long-command && echo part-62-of-a-long-command && echo part-63-of-a-long-command && echo part-64-of-a-long-command && echo part-65-of-a-long-command && echo part-66-of-a-long-command && echo part-67-of-a-long-command && echo part-68-of-a-long-command && echo part-69-of-a-long-command && echo part-70-of-a-long-command",
+   "WaitMsBeforeAsync": 5000
+  },
+  "screen": "Command\n────────────────────────────────────────────────────────────────────────────────\n\nRequesting permission for:\n   echo start && echo part-01-of-a-long-command && echo\npart-02-of-a-long-command && echo part-03-of-a-long-command && echo\npart-04-of-a-long-command && echo part-05-of-a-long-command && echo\npart-06-of-a-long-command && echo part-07-of-a-long-command && echo\npart-08-of-a-long-command && echo part-09-of-a-long-command && echo\npart-10-of-a-long-command && echo part-11-of-a-long-command && echo\npart-12-of-a-long-command && echo part-13-of-a-long-command && echo...\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with\n'echo'\n  3. Yes, and always allow for commands that start with 'echo' (Persist to\nsettings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
+ },
+ {
+  "case": "cut151x51",
+  "cols": 151,
+  "rows": 51,
+  "tool": "run_command",
+  "input": {
+   "CommandLine": "echo start && echo part-01-of-a-long-command && echo part-02-of-a-long-command && echo part-03-of-a-long-command && echo part-04-of-a-long-command && echo part-05-of-a-long-command && echo part-06-of-a-long-command && echo part-07-of-a-long-command && echo part-08-of-a-long-command && echo part-09-of-a-long-command && echo part-10-of-a-long-command && echo part-11-of-a-long-command && echo part-12-of-a-long-command && echo part-13-of-a-long-command && echo part-14-of-a-long-command && echo part-15-of-a-long-command && echo part-16-of-a-long-command && echo part-17-of-a-long-command && echo part-18-of-a-long-command && echo part-19-of-a-long-command && echo part-20-of-a-long-command && echo part-21-of-a-long-command && echo part-22-of-a-long-command && echo part-23-of-a-long-command && echo part-24-of-a-long-command && echo part-25-of-a-long-command && echo part-26-of-a-long-command && echo part-27-of-a-long-command && echo part-28-of-a-long-command && echo part-29-of-a-long-command && echo part-30-of-a-long-command && echo part-31-of-a-long-command && echo part-32-of-a-long-command && echo part-33-of-a-long-command && echo part-34-of-a-long-command && echo part-35-of-a-long-command && echo part-36-of-a-long-command && echo part-37-of-a-long-command && echo part-38-of-a-long-command && echo part-39-of-a-long-command && echo part-40-of-a-long-command && echo part-41-of-a-long-command && echo part-42-of-a-long-command && echo part-43-of-a-long-command && echo part-44-of-a-long-command && echo part-45-of-a-long-command && echo part-46-of-a-long-command && echo part-47-of-a-long-command && echo part-48-of-a-long-command && echo part-49-of-a-long-command && echo part-50-of-a-long-command && echo part-51-of-a-long-command && echo part-52-of-a-long-command && echo part-53-of-a-long-command && echo part-54-of-a-long-command && echo part-55-of-a-long-command && echo part-56-of-a-long-command && echo part-57-of-a-long-command && echo part-58-of-a-long-command && echo part-59-of-a-long-command && echo part-60-of-a-long-command && echo part-61-of-a-long-command && echo part-62-of-a-long-command && echo part-63-of-a-long-command && echo part-64-of-a-long-command && echo part-65-of-a-long-command && echo part-66-of-a-long-command && echo part-67-of-a-long-command && echo part-68-of-a-long-command && echo part-69-of-a-long-command && echo part-70-of-a-long-command",
+   "WaitMsBeforeAsync": 5000
+  },
+  "screen": "Command\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n\nRequesting permission for:\n   echo start && echo part-01-of-a-long-command && echo part-02-of-a-long-command && echo part-03-of-a-long-command && echo\npart-04-of-a-long-command && echo part-05-of-a-long-command && echo part-06-of-a-long-command && echo part-07-of-a-long-command && echo\npart-08-of-a-long-command && echo part-09-of-a-long-command && echo part-10-of-a-long-command && echo part-11-of-a-long-command && echo\npart-12-of-a-long-command && echo part-13-of-a-long-command && echo part-14-of-a-long-command && echo part-15-of-a-long-command && echo\npart-16-of-a-long-command && echo part-17-of-a-long-command && echo part-18-of-a-long-command && echo part-19-of-a-long-command && echo\npart-20-of-a-long-command && echo part-21-of-a-long-command && echo part-22-of-a-long-command && echo part-23-of-a-long-command && echo\npart-24-of-a-long-command && echo part-25-of-a-long-command && echo part-26-of-a-long-command && echo part-27-of-a-long-command && echo\npart-28-of-a-long-command && echo part-29-of-a-long-command && echo part-30-of-a-long-command && echo part-31-of-a-long-command && echo\npart-32-of-a-long-command && echo part-33-of-a-long-command && echo part-34-of-a-long-command && echo part-35-of-a-long-command && echo\npart-36-of-a-long-command && echo part-37-of-a-long-command && echo part-38-of-a-long-command && echo part-39-of-a-long-command && echo\npart-40-of-a-long-command && echo part-41-of-a-long-command && echo part-42-of-a-long-command && echo part-43-of-a-long-command && echo\npart-44-of-a-long-command && echo part-45-of-a-long-command && echo part-46-of-a-long-command && echo part-47-of-a-long-command && echo\npart-48-of-a-long-command && echo part-49-of-a-long-command && echo part-50-of-a-long-command && echo part-51-of-a-long-command && echo\npart-52-of-a-long-command && echo part-53-of-a-long-command && echo part-54-of-a-long-command && echo part-55-of-a-long-command && echo\npart-56-of-a-long-command && echo part-57-of-a-long-command && echo part-58-of-a-long-command && echo part-59-of-a-long-command && echo\npart-60-of-a-long-command && echo part-61-of-a-long-command && echo part-62-of-a-long-command && echo part-63-of-a-long-command && echo...\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'echo'\n  3. Yes, and always allow for commands that start with 'echo' (Persist to settings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
+ },
+ {
+  "case": "multicut80x24",
+  "cols": 80,
+  "rows": 24,
+  "tool": "run_command",
+  "input": {
+   "CommandLine": "echo line-1-part-01-of-a-long-command && echo line-1-part-02-of-a-long-command && echo line-1-part-03-of-a-long-command && echo line-1-part-04-of-a-long-command && echo line-1-part-05-of-a-long-command && echo line-1-part-06-of-a-long-command && echo line-1-part-07-of-a-long-command && echo line-1-part-08-of-a-long-command && echo line-1-part-09-of-a-long-command && echo line-1-part-10-of-a-long-command && echo line-1-part-11-of-a-long-command && echo line-1-part-12-of-a-long-command && echo line-1-part-13-of-a-long-command && echo line-1-part-14-of-a-long-command\necho line-2-part-01-of-a-long-command && echo line-2-part-02-of-a-long-command && echo line-2-part-03-of-a-long-command && echo line-2-part-04-of-a-long-command && echo line-2-part-05-of-a-long-command && echo line-2-part-06-of-a-long-command && echo line-2-part-07-of-a-long-command && echo line-2-part-08-of-a-long-command && echo line-2-part-09-of-a-long-command && echo line-2-part-10-of-a-long-command && echo line-2-part-11-of-a-long-command && echo line-2-part-12-of-a-long-command && echo line-2-part-13-of-a-long-command && echo line-2-part-14-of-a-long-command\necho line-3-part-01-of-a-long-command && echo line-3-part-02-of-a-long-command && echo line-3-part-03-of-a-long-command && echo line-3-part-04-of-a-long-command && echo line-3-part-05-of-a-long-command && echo line-3-part-06-of-a-long-command && echo line-3-part-07-of-a-long-command && echo line-3-part-08-of-a-long-command && echo line-3-part-09-of-a-long-command && echo line-3-part-10-of-a-long-command && echo line-3-part-11-of-a-long-command && echo line-3-part-12-of-a-long-command && echo line-3-part-13-of-a-long-command && echo line-3-part-14-of-a-long-command\necho line-4-part-01-of-a-long-command && echo line-4-part-02-of-a-long-command && echo line-4-part-03-of-a-long-command && echo line-4-part-04-of-a-long-command && echo line-4-part-05-of-a-long-command && echo line-4-part-06-of-a-long-command && echo line-4-part-07-of-a-long-command && echo line-4-part-08-of-a-long-command && echo line-4-part-09-of-a-long-command && echo line-4-part-10-of-a-long-command && echo line-4-part-11-of-a-long-command && echo line-4-part-12-of-a-long-command && echo line-4-part-13-of-a-long-command && echo line-4-part-14-of-a-long-command\necho line-5-part-01-of-a-long-command && echo line-5-part-02-of-a-long-command && echo line-5-part-03-of-a-long-command && echo line-5-part-04-of-a-long-command && echo line-5-part-05-of-a-long-command && echo line-5-part-06-of-a-long-command && echo line-5-part-07-of-a-long-command && echo line-5-part-08-of-a-long-command && echo line-5-part-09-of-a-long-command && echo line-5-part-10-of-a-long-command && echo line-5-part-11-of-a-long-command && echo line-5-part-12-of-a-long-command && echo line-5-part-13-of-a-long-command && echo line-5-part-14-of-a-long-command\necho line-6-part-01-of-a-long-command && echo line-6-part-02-of-a-long-command && echo line-6-part-03-of-a-long-command && echo line-6-part-04-of-a-long-command && echo line-6-part-05-of-a-long-command && echo line-6-part-06-of-a-long-command && echo line-6-part-07-of-a-long-command && echo line-6-part-08-of-a-long-command && echo line-6-part-09-of-a-long-command && echo line-6-part-10-of-a-long-command && echo line-6-part-11-of-a-long-command && echo line-6-part-12-of-a-long-command && echo line-6-part-13-of-a-long-command && echo line-6-part-14-of-a-long-command",
+   "WaitMsBeforeAsync": 5000
+  },
+  "screen": "Command\n────────────────────────────────────────────────────────────────────────────────\n\nRequesting permission for:\n   echo line-1-part-01-of-a-long-command && echo\nline-1-part-02-of-a-long-command && echo line-1-part-03-of-a-long-command\n&& echo line-1-part-04-of-a-long-command && echo\nline-1-part-05-of-a-long-command && echo line-1-part-06-of-a-long-command\n&& echo line-1-part-07-of-a-long-command && echo\nline-1-part-08-of-a-long-command && echo line-1-part-09-of-a-long-command\n&& echo line-1-part-10-of-a-long-command && echo...\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with\n'echo'\n  3. Yes, and always allow for commands that start with 'echo' (Persist to\nsettings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
+ },
+ {
+  "case": "dots100x40",
+  "cols": 100,
+  "rows": 40,
+  "tool": "run_command",
+  "input": {
+   "CommandLine": "git diff main...",
+   "WaitMsBeforeAsync": 5000
+  },
+  "screen": "Command\n────────────────────────────────────────────────────────────────────────────────────────────────────\n\nRequesting permission for:\n   git diff main...\n\nRun this command?\n> 1. Yes, run command\n  2. Yes, and always allow in this conversation for commands that start with 'git diff'\n  3. Yes, and always allow for commands that start with 'git diff' (Persist to settings.json)\n  4. No, cancel\n\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command"
  }
 ]
