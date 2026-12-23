@@ -231,6 +231,39 @@ fn a_daemon_killed_inside_a_merge_leaves_it_to_the_next_to_finish_once() {
     let _ = b.c.request(Command::Shutdown);
 }
 
+/// Recovery asks git once whether the merge was made. A git that fails every
+/// time after that takes nothing back: the card moves and the agent hears.
+#[test]
+fn a_recovered_merge_is_not_asked_about_twice() {
+    let Some(mut b) = bed_with("merge-proof", LOGGING_STUB, |f| {
+        let (bin, dir) = (f.dir.join("bin"), f.dir.display().to_string());
+        std::fs::create_dir_all(&bin).unwrap();
+        let out = std::process::Command::new("which").arg("git").output().unwrap();
+        let real = String::from_utf8(out.stdout).unwrap().trim().to_owned();
+        let script = format!(
+            "#!/bin/sh\ncase \"$* \" in *'merge-base --is-ancestor '*' refs/heads/main ')\nif [ -e '{dir}/fail' ] && ! mkdir '{dir}/asked' 2>/dev/null; then exit 128; fi;;\nesac\nexec '{real}' \"$@\"\n"
+        );
+        std::fs::write(bin.join("git"), script).unwrap();
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join("git"), mode).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        f.set_env("PATH", format!("{}:{path}", bin.display()));
+    }) else {
+        return;
+    };
+    b.train();
+    b.hard_kill();
+    b.go();
+    std::fs::write(b.h.dir.join("fail"), "").unwrap();
+    b.h.restart();
+    b.c = b.h.client("after");
+    wait_until(Duration::from_secs(20), "the merged notice", || b.notices() == 1);
+    assert!(b.h.dir.join("asked").exists(), "git was asked under the fault");
+    assert_eq!(b.c.board().ticket(b.ticket).unwrap().column, "DONE");
+    assert_eq!(feed_count(&b.h, "merge_train_merged", b.ticket), 1, "{}", b.h.feed());
+    let _ = b.c.request(Command::Shutdown);
+}
+
 /// Killed with git's own transaction on the base prepared and not made: that
 /// git outlives the daemon, so the next one waits for its answer.
 #[test]

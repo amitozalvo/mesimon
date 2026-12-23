@@ -3417,7 +3417,8 @@ enum PlanStep {
     /// The thread is planning: the words go.
     Taken,
     /// Never seen to take: the words go into the box unsubmitted, for the
-    /// person to send or not in whatever mode the pane shows.
+    /// person to send or not in whatever mode the pane shows. A merged notice
+    /// is sent all the same.
     GaveUp,
 }
 
@@ -7637,6 +7638,9 @@ impl Daemon {
                     match self.drive_codex_plan(id, ticket, &sid, &screen, now) {
                         PlanStep::Wait => continue,
                         PlanStep::Taken => {}
+                        // A merged notice is no launch's words: it needs no
+                        // plan mode, and goes in whole by its worker.
+                        PlanStep::GaveUp if self.owed.get(&id).is_some_and(|o| o.notice) => {}
                         PlanStep::GaveUp => {
                             submit = false;
                             gave_up = true;
@@ -7822,7 +7826,7 @@ impl Daemon {
                 continue;
             }
             // The merged notice's keys, its Enter too, are a worker's.
-            if submit && self.owed.get(&id).is_some_and(|o| o.notice) {
+            if self.owed.get(&id).is_some_and(|o| o.notice) {
                 self.codex_notice_off_writer(id, text);
                 continue;
             }
@@ -8110,8 +8114,13 @@ impl Daemon {
             PlanStep::Taken
         } else {
             self.journal.line(&format!(
-                "codex {sid}: plan mode not seen after {} /plan; the words wait in the box unsubmitted",
-                typed.tries
+                "codex {sid}: plan mode not seen after {} /plan; {}",
+                typed.tries,
+                if self.owed.get(&id).is_some_and(|o| o.notice) {
+                    "the merged notice goes in without it"
+                } else {
+                    "the words wait in the box unsubmitted"
+                }
             ));
             self.feed.board("automation", "codex_plan_unconfirmed", Some(ticket));
             PlanStep::GaveUp

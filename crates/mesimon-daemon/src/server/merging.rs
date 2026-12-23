@@ -163,7 +163,7 @@ impl Merges {
     /// for the disk, or behind the merge in hand, however long. One git
     /// cannot say of, and one whose notice has not left yet, by a restart's
     /// record or on a road that takes it at its next turn, waits a bounded
-    /// while.
+    /// while, once the disk takes the notice's record.
     fn unheard(&self) -> impl Iterator<Item = ulid::Ulid> + '_ {
         let now = now_ms();
         let owed = self.owed.iter().filter(move |(_, d)| now < d.holds_until).map(|(t, _)| *t);
@@ -315,7 +315,11 @@ impl Work {
                     _ => false,
                 };
                 let (reads, samples) = if moved {
-                    (query.read(true), flags.read(base.as_ref()))
+                    let whole = matches!(outcome, worktree::LegMerge::Merged(_));
+                    let sent = |leg: &_, tip: &_| {
+                        whole && record.as_ref().is_some_and(|r| r.sent(leg, tip))
+                    };
+                    (query.read_landed(sent), flags.read(base.as_ref()))
                 } else {
                     Default::default()
                 };
@@ -328,7 +332,9 @@ impl Work {
                 let samples = if made { flags.read(base.as_ref()) } else { Vec::new() };
                 // Judged on the bases it went into, not on today's target.
                 let query = query.filter(|_| made).map(|q| q.against(|leg| record.base_of(leg)));
-                let reads = query.map(|q| q.read(true)).unwrap_or_default();
+                // `settle` has just said those tips are in.
+                let sent = |leg: &_, tip: &_| record.sent(leg, tip);
+                let reads = query.map(|q| q.read_landed(sent)).unwrap_or_default();
                 Step::Recovered { settled, base, reads, samples }
             }
         }

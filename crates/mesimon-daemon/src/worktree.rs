@@ -1401,6 +1401,21 @@ pub fn branch_tip(repo: &Path, branch: &str) -> String {
         .unwrap_or_default()
 }
 
+/// `branch_tip`, or `None` where git could not say: only its exit 1 is a
+/// branch that is gone.
+pub fn read_tip(repo: &Path, branch: &str) -> Option<String> {
+    let refname = format!("refs/heads/{branch}");
+    let out = crate::git::git(repo)
+        .args(["--no-optional-locks", "rev-parse", "--verify", "--quiet", &refname])
+        .output()
+        .ok()?;
+    match out.status.code() {
+        Some(0) => Some(String::from_utf8_lossy(&out.stdout).trim().to_string()),
+        Some(1) => Some(String::new()),
+        _ => None,
+    }
+}
+
 /// Commits on the branch not yet in base — "merge available" when > 0.
 pub fn ahead_count(repo: &Path, branch: &str, base: &str) -> u32 {
     let range = format!("{base}..{branch}");

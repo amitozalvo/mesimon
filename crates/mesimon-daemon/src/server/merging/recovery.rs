@@ -141,12 +141,22 @@ impl Daemon {
     }
 
     /// The card's move after its merge landed, judged on the worker's
-    /// reading; why it could not be saved, where it could not.
+    /// reading; why it could not be made yet, by the disk or by a git that
+    /// failed under that reading. A refusal is an answer, and is not one.
     pub(super) fn move_landed(
         &mut self,
         id: ulid::Ulid,
         reads: Vec<gate_reads::LegRead>,
     ) -> Option<String> {
+        let gated = self
+            .board
+            .ticket(id)
+            .and_then(|t| self.board.column(&t.column)?.settings.on_merged.as_deref())
+            .and_then(|dest| self.board.column(dest))
+            .is_some_and(|c| c.settings.requires_merge);
+        if gated && self.reads_unsure(id, &reads) {
+            return Some("git could not say whether the branch has gone on".into());
+        }
         self.merges.landed = Some((id, reads));
         let unsaved = self.move_on_merged(id);
         self.merges.landed = None;
@@ -217,8 +227,9 @@ impl Daemon {
         let why = format!("could not save the merge's record: {e}");
         if let Some((record, _)) = self.merges.kept.remove(&ticket) {
             let after = now_ms() + RETRY_MS;
-            // The disk may be long: the ticket is not held for it.
-            self.merges.owed.insert(ticket, Due { record, after, holds_until: 0 });
+            // Held however long the disk is, as for a card it refused: a
+            // kill let through here would take the pane the words are for.
+            self.merges.owed.insert(ticket, Due { record, after, holds_until: u64::MAX });
         }
         if self.merges.unwritten.insert(ticket) {
             self.journal.line(&format!("a merged notice waits for the disk: {why}"));
@@ -262,6 +273,18 @@ impl Daemon {
         if self.merges.owed.is_empty() {
             return;
         }
+        // The disk is asked again whatever the agent does.
+        for (id, due) in &mut self.merges.owed {
+            if due.after > now || !self.merges.unwritten.contains(id) {
+                continue;
+            }
+            if due.record.save(&self.paths).is_ok() {
+                self.merges.unwritten.remove(id);
+                due.holds_until = now_ms() + OWED_HOLDS_MS;
+            } else {
+                due.after = now + RETRY_MS;
+            }
+        }
         // An agent found at a turn, or at a question of its own, has the
         // notice after it, and a person's hand on it does not wait for that.
         let busy: Vec<ulid::Ulid> = self
@@ -269,6 +292,7 @@ impl Daemon {
             .owed
             .keys()
             .copied()
+            .filter(|t| !self.merges.unwritten.contains(t))
             .filter(|t| {
                 self.board.pane_target(*t).is_some_and(|s| {
                     !matches!(s.state, SessionState::Idle { .. } | SessionState::Unknown { .. })
@@ -288,13 +312,7 @@ impl Daemon {
             .map(|(t, _)| *t)
             .collect();
         for id in ready {
-            let Some(mut due) = self.merges.owed.remove(&id) else { continue };
-            if self.merges.unwritten.contains(&id) && due.record.save(&self.paths).is_err() {
-                due.after = now + RETRY_MS;
-                self.merges.owed.insert(id, due);
-                continue;
-            }
-            let record = due.record;
+            let Some(Due { record, .. }) = self.merges.owed.remove(&id) else { continue };
             let session = record.notice;
             let (by, train) = (record.by.principal(), record.by == By::Train);
             self.merges.kept.insert(id, (record, now));

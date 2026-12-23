@@ -676,18 +676,28 @@ mod merge_delivery {
         park_sent_notice(Agy);
     }
 
-    /// A Codex pane with no bound sender: the writer's turn that finds its
-    /// box ready asks tmux nothing, and the paste and its Enter are a
-    /// worker's, each let go on a reading of the box.
-    #[test]
-    fn a_codex_notice_is_typed_off_the_writer() {
+    fn drawn(f: &Fixture) -> mesimon_backend_tmux::InputScreen {
+        let sid = f.d.board.session(f.worker).unwrap().sid16();
+        f.d.backend.capture_input_screen(&sid).unwrap()
+    }
+
+    /// The sampler has read the pane as it stands.
+    fn sample(f: &mut Fixture) {
+        let sid = f.d.board.session(f.worker).unwrap().sid16();
+        let (at, screen) = (now_ms(), drawn(f));
+        f.d.screens.insert(sid, (at, screen));
+        f.d.attached_at = at;
+    }
+
+    /// A merged notice parked on a Codex pane with no bound sender, its box
+    /// drawn and empty.
+    fn parked_codex_notice() -> Fixture {
         let mut f = Fixture::new(Codex, false);
         let repo = f.d.paths.repo_root.clone();
         let sid = f.d.board.session(f.worker).unwrap().sid16();
         let script = r"printf '\033[2J\033[H› '; exec cat > received";
         let pane = f.d.backend.spawn(&sid, &repo, &["/bin/sh".into(), "-c".into(), script.into()]);
         f.d.board.sessions[0].pane_key = Some(pane.unwrap());
-        let drawn = |f: &Fixture| f.d.backend.capture_input_screen(&sid).unwrap();
         let until = Instant::now() + Duration::from_secs(10);
         while !crate::agents::codex::input_ready(&drawn(&f)) {
             assert!(Instant::now() < until, "{:?}", drawn(&f));
@@ -695,13 +705,44 @@ mod merge_delivery {
         }
         f.merge(false, false);
         assert!(f.d.owed[&f.worker].parked.is_some() && f.d.merges.take_notices().is_empty());
-        let sample = |f: &mut Fixture| {
-            let (at, screen) = (now_ms(), drawn(f));
-            f.d.screens.insert(sid.clone(), (at, screen));
-            f.d.attached_at = at;
-        };
         f.d.codex_ready.insert(f.worker);
         sample(&mut f);
+        f
+    }
+
+    /// The last `/plan` of a planned launch was never seen to take: the
+    /// notice parked behind it is its worker's all the same, entered, and
+    /// owed until its turn.
+    #[test]
+    fn a_codex_notice_outlives_a_plan_mode_that_never_came() {
+        let mut f = parked_codex_notice();
+        f.d.board.sessions[0].codex_plan_owed = true;
+        let spent = PlanTyped { enter_at: None, due: 0, tries: PLAN_TRIES };
+        f.d.codex_plan_typed.insert(f.worker, spent);
+        f.d.drive_codex_inputs(now_ms());
+        assert_eq!(f.rows("codex_plan_unconfirmed"), 1);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!crate::agents::codex::composer_holds_text(&drawn(&f)), "no key on this turn");
+        assert!(f.d.notice_typing(f.worker) && f.d.owed[&f.worker].parked.is_some());
+        assert!(f.d.board.session(f.worker).unwrap().pending_submit);
+        f.d.type_notices();
+        assert!(!f.d.notice_typing(f.worker));
+        assert!(f.d.owed[&f.worker].notice, "owed until its turn");
+        assert!(f.d.board.session(f.worker).unwrap().codex_submit_sent);
+        std::thread::sleep(Duration::from_millis(200));
+        let received = f.d.paths.repo_root.join("received");
+        assert_eq!(std::fs::read_to_string(received).unwrap(), "M receipt\n");
+        let _ = f.d.backend.kill_server();
+    }
+
+    /// A Codex pane with no bound sender: the writer's turn that finds its
+    /// box ready asks tmux nothing, and the paste and its Enter are a
+    /// worker's, each let go on a reading of the box.
+    #[test]
+    fn a_codex_notice_is_typed_off_the_writer() {
+        let mut f = parked_codex_notice();
+        let repo = f.d.paths.repo_root.clone();
+        let sid = f.d.board.session(f.worker).unwrap().sid16();
 
         f.d.drive_codex_inputs(now_ms());
         assert!(f.d.notice_typing(f.worker) && f.d.owed[&f.worker].parked.is_some());

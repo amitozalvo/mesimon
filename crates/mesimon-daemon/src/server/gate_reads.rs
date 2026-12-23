@@ -11,7 +11,8 @@ pub(super) struct BranchQuery {
 pub(super) struct LegRead {
     pub leg: worktree::Leg,
     pub tip: String,
-    merged: bool,
+    /// `None` where git could not say, which no gate takes for a yes.
+    merged: Option<bool>,
 }
 
 impl BranchQuery {
@@ -27,6 +28,23 @@ impl BranchQuery {
     }
 
     pub(super) fn read(&self, ancestry: bool) -> Vec<LegRead> {
+        self.read_legs(ancestry, |_, _| false)
+    }
+
+    /// The branch after its merge landed. A tip `landed` knows to be in its
+    /// base is not asked about again: a git that fails now takes nothing back.
+    pub(super) fn read_landed(
+        &self,
+        landed: impl Fn(&worktree::Leg, &str) -> bool,
+    ) -> Vec<LegRead> {
+        self.read_legs(true, landed)
+    }
+
+    fn read_legs(
+        &self,
+        ancestry: bool,
+        landed: impl Fn(&worktree::Leg, &str) -> bool,
+    ) -> Vec<LegRead> {
         self.legs
             .iter()
             .cloned()
@@ -34,12 +52,17 @@ impl BranchQuery {
                 if self.resolve_base {
                     leg.base = worktree::default_branch(&leg.repo).unwrap_or_default();
                 }
-                let tip = worktree::branch_tip(&leg.repo, &self.branch);
-                let merged = ancestry
-                    && leg.touched(&tip)
-                    && !tip.is_empty()
-                    && !leg.base.is_empty()
-                    && worktree::is_merged(&leg.repo, &tip, &format!("refs/heads/{}", leg.base));
+                let Some(tip) = worktree::read_tip(&leg.repo, &self.branch) else {
+                    return LegRead { leg, tip: String::new(), merged: None };
+                };
+                let ask = ancestry && leg.touched(&tip) && !tip.is_empty() && !leg.base.is_empty();
+                let merged = if !ask {
+                    Some(false)
+                } else if landed(&leg, &tip) {
+                    Some(true)
+                } else {
+                    worktree::ancestry(&leg.repo, &tip, &format!("refs/heads/{}", leg.base))
+                };
                 LegRead { leg, tip, merged }
             })
             .collect()
@@ -84,7 +107,15 @@ impl Daemon {
         legs: &[LegRead],
         given_up: bool,
     ) -> bool {
-        legs.iter().all(|r| self.leg_lands(ticket, &r.leg, &r.tip, || r.merged, given_up))
+        legs.iter()
+            .all(|r| self.leg_lands(ticket, &r.leg, &r.tip, || r.merged == Some(true), given_up))
+    }
+
+    /// Whether these legs do not read as landed only because git failed.
+    pub(super) fn reads_unsure(&self, ticket: ulid::Ulid, legs: &[LegRead]) -> bool {
+        legs.iter().any(|r| {
+            r.merged.is_none() && !self.reads_landed(ticket, std::slice::from_ref(r), true)
+        })
     }
 
     fn view_plan(&self, view: &AgentTicketView, ticket: ulid::Ulid) -> Option<ViewPlan> {

@@ -840,6 +840,69 @@ fn a_notice_leaves_only_once_its_record_says_so() {
     assert_eq!(told.len(), 1, "{told:?}");
 }
 
+/// The disk refuses the record as the worker is about to type: the ticket is
+/// held until it takes it, so a kill cannot take the pane the words are for.
+#[test]
+fn a_notice_the_disk_holds_up_holds_its_ticket() {
+    let mut b = bed();
+    b.notices();
+    b.d.board.sessions[0].road = Road::Hooks;
+    b.state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+    let landed = b.landing();
+    b.hear(landed);
+    let rule = "─".repeat(40);
+    let read = || PaneRead {
+        clients: PaneClients::Away,
+        screen: Some(mesimon_backend_tmux::InputScreen {
+            lines: vec![rule.clone(), "❯ ".into(), rule.clone()],
+            cursor: Some((2, 1)),
+        }),
+    };
+    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+    let stop = envelope(Principal::Local, Command::Shutdown);
+    let merges = b.d.paths.merges_dir();
+    writable(&merges, false);
+    let (id, receipt) = b.d.merges.take_notices().pop().unwrap().names();
+    assert_eq!(b.d.notice_seen(id, receipt, read()), Permit::Leave);
+    assert!(b.d.owed.is_empty() && b.d.waits_for_merge(&kill));
+    assert!(!b.d.waits_for_merge(&stop), "the next daemon has the record");
+    let now = now_ms();
+    // At a turn or not, for as long as the disk takes nothing.
+    b.state(SessionState::Running);
+    b.d.tick_merge_notices(now + 5_001);
+    assert!(b.d.waits_for_merge(&kill));
+    b.state(SessionState::Idle { stop_reason: StopReason::EndTurn });
+    b.d.tick_merge_notices(now + 2 * 5_001);
+    assert!(b.d.waits_for_merge(&kill) && b.d.merges.take_notices().is_empty());
+
+    writable(&merges, true);
+    b.d.tick_merge_notices(now + 4 * 5_001);
+    let (id, receipt) = b.d.merges.take_notices().pop().expect("the notice").names();
+    assert!(b.d.waits_for_merge(&kill));
+    assert_eq!(b.d.notice_seen(id, receipt, read()), Permit::Type);
+    b.d.notice_pasted(id, receipt, Ok(()));
+    assert!(!b.d.waits_for_merge(&kill));
+    assert_eq!(b.fed("merge_notified"), 1);
+}
+
+/// Git fails as the landed branch is read for the card's move: that is no
+/// refusal, so the card, the record and the notice wait for its answer.
+#[test]
+fn a_git_that_fails_after_the_landing_leaves_the_move_owed() {
+    let mut b = bed();
+    b.notices();
+    let Step::Landed { outcome, samples, took, record, .. } = b.landing() else { panic!() };
+    let (git, gone) = (b.repo.join(".git"), b.repo.join("gone"));
+    std::fs::rename(&git, &gone).unwrap();
+    let reads = b.d.branch_query(b.id).unwrap().read(true);
+    std::fs::rename(&gone, &git).unwrap();
+    b.hear(Step::Landed { outcome, reads, samples, took, record });
+    assert_eq!((b.column(), b.records()), ("REVIEW", 1));
+    assert!(b.d.owed.is_empty());
+    let told = b.told_at(now_ms() + 5_001);
+    assert_eq!((b.column(), told.len()), ("DONE", 1), "{told:?}");
+}
+
 /// Recovery's notice is still owed when git has been asked: what would meet
 /// the merge goes on waiting, and the words name the base it went into.
 #[test]

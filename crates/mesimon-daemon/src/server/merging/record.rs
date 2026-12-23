@@ -116,6 +116,12 @@ impl Record {
         tips
     }
 
+    /// Whether `tip` is what this merge sent into the leg's base: in it, once
+    /// git is known to have made the merge.
+    pub(super) fn sent(&self, leg: &worktree::Leg, tip: &str) -> bool {
+        self.legs.iter().any(|l| l.name == leg.name && l.base == leg.base && l.tip == tip)
+    }
+
     /// The base this leg went into, whatever the board's target is now.
     pub(super) fn base_of(&self, leg: &worktree::Leg) -> Option<String> {
         self.legs.iter().find(|l| l.name == leg.name).map(|l| l.base.clone())

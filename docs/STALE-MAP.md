@@ -69781,4 +69781,16 @@ daemon. The suite after merge is still owed.
   front of every launch; for that moment the tree has a session and no lock.
 - **A Codex pane with no bound sender** has its notice pasted and entered by the notice's worker,
   each on a reading the writer judged. Words in the box before the paste leave the notice parked.
-  One left: a launch whose `/plan` was given up types whatever it owes on the writer, unentered.
+
+**After the fourth review (three edges).**
+- **Recovery asks git once whether the merge was made.** The DONE gate asked `merge-base` again, and
+  a git that failed there read as a no: the move was refused, the record dropped and the card left
+  in REVIEW for good. `BranchQuery::read_landed` takes the tips the merge is known to have landed as
+  read, after a live landing too. A git that fails on anything else there (a branch that has gone on
+  since) is no refusal: the card, the record and the notice wait for its answer.
+- **A merged notice parked behind a `/plan` that never took** goes to the notice's worker, with its
+  Enter, and stays owed until its turn. It was typed on the writer, unentered, and forgotten. A
+  launch's own words still go into the box unsubmitted there, typed on the writer.
+- **A notice the disk holds up holds its ticket** until the disk takes its record, whatever its
+  agent does, as a card it refused does. The third pass let the ticket go at once ("the disk may be
+  long"), and a kill then took the pane the words were for. A stop still does not wait.
