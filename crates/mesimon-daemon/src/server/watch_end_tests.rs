@@ -496,6 +496,7 @@ fn read_by_gh(b: &mut Bed, listed: usize, theirs: &[&str]) -> String {
             theirs: theirs.iter().map(|u| u.to_string()).collect(),
             repos,
             held: b.d.forge.sets[&b.worker].clone(),
+            aside: Vec::new(),
         }],
         others: true,
         ..Default::default()

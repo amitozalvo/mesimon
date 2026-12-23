@@ -13,7 +13,9 @@
 //!    name (`list`);
 //! 3. nor one near it (`forge::near_env`: `Staging`, `staging/eu`);
 //! 4. its newest merge has settled (`merge_settled`): what that merge's
-//!    pipeline was going to create, it has created.
+//!    pipeline was going to create, it has created. One the person set
+//!    aside (T-2055) is not waited for there either: the newest that counts
+//!    settles it, for the PRs that count alone.
 //!
 //! A repository is its host and path: two hosts can serve one path, and
 //! each answers for its own alone (`Readers`).
@@ -157,7 +159,12 @@ pub(super) fn prove<'a>(
     }
     for (repo, prs) in &repos {
         let merged: Vec<&Pr> = prs.iter().map(|i| &set[*i]).collect();
-        let settled = merge_settled(&merged, now_ms).map(|newest| newest.merge_oid.clone());
+        let counted: Vec<&Pr> = merged.iter().copied().filter(|p| !p.aside).collect();
+        let judged = if counted.is_empty() { &merged } else { &counted };
+        let settled = merge_settled(judged, now_ms).map(|newest| newest.merge_oid.clone());
+        // What one set aside is excused of rests on every merge, its own
+        // among them: taken back, it is waited for as ever.
+        let all_settled = merge_settled(&merged, now_ms).is_some();
         // The list is the repository's, whichever environment asked for it:
         // one that cannot say `lacks` takes back a proof whose own
         // deployments read failed. In reading order, the last word wins.
@@ -193,6 +200,9 @@ pub(super) fn prove<'a>(
         }
         for p in prs {
             let p = &mut set[*p];
+            if p.aside && !all_settled {
+                continue;
+            }
             let had = held.iter().find(|h| {
                 h.merge_oid == p.merge_oid && h.repo == p.repo && home(h).as_ref() == Some(repo)
             });
@@ -883,6 +893,7 @@ mod tests {
                 theirs: Vec::new(),
                 repos: self.repos.iter().map(|r| r.remote.clone()).collect(),
                 held: held.clone(),
+                aside: Vec::new(),
             };
             let tickets: Vec<TicketQuery> = held.iter().map(ticket).collect();
             let order: Vec<ulid::Ulid> = tickets.iter().map(|t| t.ticket).collect();

@@ -88,7 +88,7 @@ pub(super) fn read<'a>(
     reads: impl Fn(&Remote) -> Option<&'a EnvReads>,
     here: impl Fn(&Pr, &str) -> Option<bool>,
 ) -> Vec<Wait> {
-    let newest = forge::newest_merged(set);
+    let newest = forge::current_merges(set);
     let mut out = Vec::new();
     for p in set.iter().filter(|p| p.state == PrState::Merged && !p.merge_oid.is_empty()) {
         let Some(repo) = home(p) else { continue };
@@ -122,7 +122,8 @@ fn why(
         return Some(Why::Deployments(error.clone()));
     }
     let read = reads.reads.iter().find(|r| r.env == env)?;
-    // The newest merge's alone, as the proof's settlement (`merge_settled`):
+    // The newest merge's alone, or the newest's that counts beside one set
+    // aside (T-2055), as the proof's settlement (`merge_settled`):
     // an older one's goes unread on purpose (`merged_reads`), so its word is
     // whatever it was last read at.
     match p.pipeline {

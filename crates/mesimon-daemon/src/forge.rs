@@ -337,6 +337,9 @@ pub struct TicketQuery {
     /// The ticket's set as the board holds it: a PR in it a full list did
     /// not name is read by itself (`unlisted`, T-800).
     pub held: Vec<Pr>,
+    /// The addresses the person set aside (`Ticket::prs_aside`, T-2055): a
+    /// newer merge among them supersedes no reading of one that counts.
+    pub aside: Vec<String>,
 }
 
 impl TicketQuery {
@@ -1297,6 +1300,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             // sheds its pipeline, as the list's would.
             set = forge::ticket_set(set);
         }
+        forge::mark_aside(&mut set, &t.aside);
         merged_reads(
             &mut set,
             &q,
@@ -1408,7 +1412,10 @@ pub fn keep_waiting_jobs(held: &[Pr], set: &mut [Pr]) {
 /// retried, and a retried green one must not stay failed. A merge commit a
 /// newer one of the same repository superseded — newer by when it merged —
 /// has its pipeline read only for `SUPERSEDED_READ_MS` after its merge, so
-/// a ticket's old PRs cost nothing once the forge has moved on.
+/// a ticket's old PRs cost nothing once the forge has moved on. One the
+/// person set aside supersedes none that counts, nor a reviewed one the
+/// ticket's own (`forge::read_merges`, T-2055). A merge commit never read is `Unknown`: GitHub's list has its
+/// head's result there, which says nothing of the merge.
 ///
 /// Deployments are every merged PR's, on every pass a column asks for one
 /// (T-801): `environments` names what each wanted environment of the PR's
@@ -1424,10 +1431,8 @@ pub fn merged_reads(
     mut environments: impl FnMut(&Pr) -> Vec<forge::EnvRead>,
     mut carries: impl FnMut(&Pr, &str) -> Option<bool>,
 ) {
-    let newest: Vec<(String, String, u64)> = forge::newest_merged(set)
-        .iter()
-        .map(|p| (p.url.clone(), p.repo.clone(), p.number))
-        .collect();
+    let newest: Vec<(String, String, u64)> =
+        forge::read_merges(set).iter().map(|p| (p.url.clone(), p.repo.clone(), p.number)).collect();
     for pr in set.iter_mut().filter(|p| p.state == PrState::Merged && !p.merge_oid.is_empty()) {
         let superseded =
             !newest.iter().any(|(url, r, n)| *url == pr.url && *r == pr.repo && *n == pr.number);
@@ -1453,7 +1458,7 @@ pub fn merged_reads(
                 read => read,
             },
             Some(p) => (p.clone(), last_run),
-            None => (pr.pipeline.clone(), pr.pipeline_run),
+            None => (Pipeline::Unknown, 0),
         };
         let was = q.deployed.get(&key).cloned().unwrap_or_default();
         if q.envs.is_empty() {
@@ -2594,8 +2599,12 @@ impl State {
     pub fn forget_aside_conflicts(&mut self, t: ulid::Ulid, set: &[Pr]) {
         if let Some(said) = self.conflicted.get_mut(&t) {
             said.retain(|(repo, number)| {
-                !set.iter()
-                    .any(|p| p.aside && !p.conflict && p.repo == *repo && p.number == *number)
+                !set.iter().any(|p| {
+                    p.aside
+                        && !p.conflict
+                        && p.repo.eq_ignore_ascii_case(repo)
+                        && p.number == *number
+                })
             });
         }
     }
@@ -3176,6 +3185,11 @@ pub struct CommitRecord {
     /// older file or where the forge gave none.
     #[serde(skip_serializing_if = "is_zero")]
     pub pipeline_run: u64,
+    /// The pipeline was read on the merge commit itself (T-2055). An older
+    /// build also kept a GitHub PR's head result here, which `restore` lets
+    /// go of.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub on_merge: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deployed: Vec<String>,
 }
@@ -3227,6 +3241,7 @@ impl ForgeFile {
                     pipeline: pipeline.map(|p| p.word().to_string()).unwrap_or_default(),
                     job: pipeline.and_then(Pipeline::job).unwrap_or_default().into(),
                     pipeline_run: run,
+                    on_merge: pipeline.is_some(),
                     deployed: state.deployed.get(key).cloned().unwrap_or_default(),
                 }
             })
@@ -3299,8 +3314,16 @@ impl State {
         }
         for c in file.commits {
             let key = (c.repo, c.oid);
+            // Of a GitHub PR's an older file cannot say whether it is the
+            // merge's or its head's (T-2055): read again where it matters.
+            let unsaid =
+                !c.on_merge
+                    && self.sets.values().flatten().any(|p| {
+                        p.forge == Forge::GitHub && p.repo == key.0 && p.merge_oid == key.1
+                    });
             match Pipeline::from_words(&c.pipeline, &c.job) {
                 Pipeline::Unknown => {}
+                _ if unsaid => {}
                 p => {
                     self.commit_pipelines.insert(key.clone(), (p, c.pipeline_run));
                 }
@@ -5199,6 +5222,7 @@ mod tests {
                 created: vec!["https://github.com/o/named/pull/42".into()],
                 theirs: Vec::new(),
                 held: Vec::new(),
+                aside: Vec::new(),
             }],
             ..Default::default()
         };
@@ -5323,6 +5347,7 @@ mod tests {
             theirs: Vec::new(),
             repos: vec![remote.clone()],
             held: held.to_vec(),
+            aside: Vec::new(),
         };
         let q = Query {
             repos: vec![RepoQuery {
@@ -5521,6 +5546,7 @@ mod tests {
             theirs: Vec::new(),
             repos: Vec::new(),
             held: Vec::new(),
+            aside: Vec::new(),
         };
         let merged = |head: &str| {
             let mut p = pr(42, PrState::Merged, Pipeline::Passed);

@@ -323,7 +323,7 @@ pub fn counted_set(set: &[Pr]) -> std::borrow::Cow<'_, [Pr]> {
 /// Marks in `set` the PRs whose addresses the ticket holds aside.
 pub fn mark_aside(set: &mut [Pr], aside: &[String]) {
     for p in set {
-        p.aside = !p.url.is_empty() && aside.iter().any(|u| same_url(u, &p.url));
+        p.aside = !p.url.is_empty() && aside.iter().any(|u| same_address(u, &p.url));
     }
 }
 
@@ -364,9 +364,37 @@ impl Pr {
 /// A repository is its host and path (T-2052): one host's newer merge
 /// supersedes nothing on another that serves the same path.
 pub fn newest_merged(set: &[Pr]) -> Vec<&Pr> {
+    newest_of(set.iter())
+}
+
+/// The merges an arrival waits on (T-2055): each repository's newest, and
+/// its newest that counts, where the person set the first aside. The proof
+/// and the wait judge the second, which is no older merge to them.
+pub fn current_merges(set: &[Pr]) -> Vec<&Pr> {
+    with_newest(newest_merged(set), counted(set))
+}
+
+/// The merges a pass reads the pipeline of, however old (T-2055): the
+/// current ones, and each repository's newest the pipeline gate judges
+/// (`entry_refusal`), the ticket's own that count: a newer reviewed one
+/// supersedes none of those there.
+pub fn read_merges(set: &[Pr]) -> Vec<&Pr> {
+    with_newest(current_merges(set), own(set).filter(|p| !p.aside))
+}
+
+fn with_newest<'a>(mut out: Vec<&'a Pr>, of: impl Iterator<Item = &'a Pr>) -> Vec<&'a Pr> {
+    for p in newest_of(of) {
+        if !out.iter().any(|n| std::ptr::eq(*n, p)) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn newest_of<'a>(set: impl Iterator<Item = &'a Pr>) -> Vec<&'a Pr> {
     let host = |p: &Pr| repo_of_url(&p.url).map(|r| r.host);
     let mut out: Vec<&Pr> = Vec::new();
-    for p in set.iter().filter(|p| p.state == PrState::Merged) {
+    for p in set.filter(|p| p.state == PrState::Merged) {
         match out.iter_mut().find(|n| n.repo == p.repo && host(n) == host(p)) {
             Some(n) => {
                 if (p.merged_order(), p.number) > (n.merged_order(), n.number) {
@@ -1301,14 +1329,28 @@ pub fn moves_only(step: &str) -> bool {
 
 /// Two URLs naming the same PR, a trailing slash or `.diff` aside.
 pub fn same_url(a: &str, b: &str) -> bool {
-    let norm = |u: &str| {
-        u.trim()
-            .trim_end_matches('/')
-            .trim_end_matches(".diff")
-            .trim_end_matches(".patch")
-            .to_string()
+    bare_url(a) == bare_url(b)
+}
+
+fn bare_url(u: &str) -> &str {
+    u.trim().trim_end_matches('/').trim_end_matches(".diff").trim_end_matches(".patch")
+}
+
+/// Two addresses of one PR as the forges route them (T-2055): the forge's
+/// shape, the host, the repository's path in any case, and the number. What
+/// a person set aside is kept by, since a forge may spell a repository
+/// another way from one read to the next. One that is no PR's address is
+/// held to its letters (`same_url`).
+pub fn same_address(a: &str, b: &str) -> bool {
+    let parts = |u: &str| {
+        let u = bare_url(u);
+        let at = repo_of_url(u)?;
+        Some((pr_number_of(u)?, at.host.to_ascii_lowercase(), at.path.to_ascii_lowercase()))
     };
-    norm(a) == norm(b)
+    match (parts(a), parts(b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => same_url(a, b),
+    }
 }
 
 /// Whether a URL a session printed names this PR (T-797): the same URL, or
@@ -3505,5 +3547,52 @@ mod tests {
         set[0].url.clear();
         mark_aside(&mut set, &[String::new()]);
         assert!(!set[0].aside, "no address names nothing");
+    }
+
+    /// T-2055: one PR's address in any spelling its forge routes, and no
+    /// other PR's.
+    #[test]
+    fn one_address_however_the_forge_spells_it() {
+        let gl = "https://gitlab.com/Group/Sub/web/-/merge_requests/2";
+        for same in [
+            "https://gitlab.com/group/sub/Web/-/merge_requests/2",
+            "https://GitLab.com/Group/Sub/web/-/merge_requests/2/",
+            " https://gitlab.com/group/sub/web/-/merge_requests/2.diff",
+        ] {
+            assert!(same_address(gl, same) && same_address(same, gl), "{same}");
+        }
+        for other in [
+            "https://gitlab.com/Group/Sub/web/-/merge_requests/20",
+            "https://gitlab.com/Group/web/-/merge_requests/2",
+            "https://gitlab.example.com/Group/Sub/web/-/merge_requests/2",
+            "https://gitlab.com/Group/Sub/web/pull/2",
+            "",
+        ] {
+            assert!(!same_address(gl, other), "{other}");
+        }
+        // No PR's address is held to its letters.
+        assert!(same_address("note/A/", "note/A") && !same_address("note/A", "note/a"));
+    }
+
+    /// T-2055: each repository's newest merge, and beside one set aside the
+    /// newest that counts; with none aside, the newest alone.
+    #[test]
+    fn the_current_merges_are_the_newest_and_the_newest_that_counts() {
+        let merged = |repo: &str, number: u64| pr(repo, number, PrState::Merged, "h", number);
+        let mut set = [merged("o/a", 3), merged("o/a", 2), merged("o/a", 1), merged("o/b", 9)];
+        let current =
+            |set: &[Pr]| current_merges(set).iter().map(|p| p.number).collect::<Vec<u64>>();
+        assert_eq!(current(&set), [3, 9]);
+        set[0].aside = true;
+        assert_eq!(current(&set), [3, 9, 2]);
+        set[1].aside = true;
+        assert_eq!(current(&set), [3, 9, 1]);
+        set[3].aside = true;
+        assert_eq!(current(&set), [3, 9, 1], "a repository with none that counts keeps its newest");
+        // The gate judges the ticket's own: a pass reads its newest there.
+        let mut set = [merged("o/a", 2), merged("o/a", 1)];
+        set[0].reviewed = true;
+        assert_eq!(current(&set), [2]);
+        assert_eq!(read_merges(&set).iter().map(|p| p.number).collect::<Vec<u64>>(), [2, 1]);
     }
 }

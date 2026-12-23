@@ -70337,6 +70337,23 @@ The relay's own test runs this flow through the real `mesimon daemon`
   and with it. The old `released` flag said two things at once; they are `holds` (the ticket's own
   work holds a read's and a press's) and `right_only` (a press's and a released one's: the merge is
   old). Taking it back judges nothing, and drops an arrival the press had left held.
+- **The worker is told too** (`TicketQuery::aside`; found by an audit of the first commit, which laid
+  the mark on at the absorb alone). A pass read only a repository's newest merge, so with that one
+  aside the older merge the gate then judged was never read. `forge::current_merges` is the newest
+  and the newest that counts, for the pipeline read, the environment proof (`lacks::prove`) and the
+  wait's words alike: `app !2` running and aside kept `app !1` from its proof, and its reason was
+  filtered out, so the ticket waited in silence. The
+  pipeline read takes the ticket's own newest too (`forge::read_merges`): a newer reviewed merge hid
+  it from the gate the same way. An MR aside is itself excused only once every merge
+  of the repository has settled, since taken back it is waited for again.
+- **A merge commit never read is `Unknown`.** A superseded GitHub merge kept its head's rollup, cached
+  as its merge commit's (`commit_pipelines`), and that green passed the gate over a failed merge.
+  `forge.json` says which were read on the merge (`CommitRecord::on_merge`); a GitHub one an older
+  build wrote is let go at the restore and read again where it matters. So `^h` no longer says
+  `passed` of an old merge nobody read.
+- **Its address is matched as the forge routes it** (`forge::same_address`: shape, host, path in any
+  case, number). By its letters, `/Web/` for `/web/` gave the hold back, and the old spelling's return
+  was a second arrival. `same_url` is unchanged for its other callers.
 - **The person's alone** (`Action::SetPrAside`): it lifts a merge gate, so no agent, crown, phone,
   teammate or rule, and no MCP tool.
 - **A conflict that cleared while aside** makes no edge, so what was said of it is forgotten there
@@ -70346,4 +70363,5 @@ The relay's own test runs this flow through the real `mesimon daemon`
   that its watch ended by it. That is agent-facing text and owes a rig case of its own.
 - **Tests:** `server/pr_aside_tests.rs`, `forge::a_pr_set_aside_holds_nothing_and_stays_a_fact`,
   `authorize::only_the_person_at_the_machine_sets_a_pr_aside`, the two `ticket_prs_set_aside` goldens,
-  `forge_e2e::an_mr_set_aside_lets_the_ticket_go_on_and_stays_so_over_a_restart`.
+  `forge_e2e::an_mr_set_aside_lets_the_ticket_go_on_and_stays_so_over_a_restart`. The audit's three are
+  whole passes in `pr_aside_tests.rs` over a stand-in CLI, on the daemon's own query.

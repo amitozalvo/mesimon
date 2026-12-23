@@ -39,7 +39,7 @@ impl Daemon {
         let refuse = |message: &str| Response::Err { message: message.into() };
         let Some(ticket) = self.board.ticket(t) else { return no_such_ticket() };
         let archived = ticket.is_archived();
-        let same = |u: &str| mesimon_core::forge::same_url(u, url);
+        let same = |u: &str| mesimon_core::forge::same_address(u, url);
         let held = ticket.prs_aside.iter().any(|u| same(u));
         let pr = self
             .forge

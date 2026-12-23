@@ -26256,6 +26256,7 @@ impl Daemon {
                 theirs,
                 repos,
                 held,
+                aside: self.board.ticket(t).map(|t| t.prs_aside.clone()).unwrap_or_default(),
             });
         }
         // The environments some column waits for, so a deployment is read
