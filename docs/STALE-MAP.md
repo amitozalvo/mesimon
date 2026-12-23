@@ -70987,3 +70987,79 @@ mod, 427 on hooks. The red on both is the Codex one above; the other,
 replacement daemon's socket and passed twice after, once alone. After the Codex hold came out: `cargo ut`
 again, and 88 of 88 on each road (provider, merge train, merge wait, crown hold). Not run: Clippy on all
 targets, a live Claude. `server.rs` changed, so the suite after merge is owed.
+
+## A connected assistant reads and answers the crown's raised hands, behind a fifth switch (T-2066, 2026-12-23)
+
+- **Decided by the person** on a proposal (two revisions, the second after a cold cross-family
+  stress-test): only the crown's own hands, behind a per-assistant, per-board switch
+  (`Switches.hands`, *Answers to the crown's raised hands*, off at pairing, connected-line word
+  `crown's hands`); the crown can tell an answer came through an assistant and which one; no extra
+  hurdle for a hand about something that cannot be undone. README promise and `docs/PROMISES.md`
+  carry the approved wording. T-2040's "never types to an agent" stands for every other agent.
+- **What an assistant may do.** `Request::CrownHands` lists the open hands the crown's primary
+  session raised (id, revision, kind, reason, why, options, recommendation, the replies that kind
+  takes); `CrownHand` reads one hand's detail and a step's command; `AnswerHand { operation, hand,
+  revision, reply, text, note }` passes on a decision's option, a question's text, a step done or
+  a notice acknowledged. `Action::ReadCrownHand` and `AnswerCrownHand` are allowed to
+  `Principal::Assistant { hands: true }` alone, on the crown's ticket alone. Another agent's hand
+  is not listed and answers `not_found`; a setup proposal is never an assistant's to decide.
+- **The answer waits off the hand.** It is kept in `assistant-ops.json` (`Ledger.hand_answers`,
+  stands `waiting / flying / delivered / unknown / ended`) and the hand stays open to the person,
+  whose own board or phone answer comes first and ends the assistant's. When the crown's session
+  can take words, one writer step lays the `HandResponse` with its `AssistantHandOrigin` and sends
+  it, under a line that names the assistant (`person_hand::assistant_label`: "…, an assistant the
+  person connected to this board, passes on the person's choice / answer / report:"). Refused: an
+  assistant's response written on the hand at once, as a person's is. A queued response would then
+  have closed the hand to the person, shown in `get_ticket` before anyone had it, and read as the
+  person's own after a restart.
+- **Taken back, or unknown, never both.** A switch turned off, a Disconnect, Remote Control off,
+  a crown that moved or another session in its seat ends the answer. Before the handover (the
+  bridge's poll on the mod road, the paste's permit on the hook set) the response comes off the
+  hand, which is open again one revision later, and the operation reads `not_sent`. After it the
+  hand reads an unknown delivery and the operation `unknown`: it is never reopened for a second
+  copy. Turning the switch back on revives nothing. A person's Resend on such a hand is refused in
+  words that name the assistant and reopens the hand for their own answer; a Resend while the
+  binding stands keeps the assistant's name on the words.
+- **Fail closed across builds.** A ticket file holding an assistant's undelivered response is
+  saved at `TICKET_SCHEMA_ASSISTANT = 11`, which an older build declines to read, so it cannot be
+  taken for the person's. A restart ends a waiting answer and leaves one in flight unknown; a
+  waiting answer ends after a day.
+- **A sleeping or exited crown** takes an answer only where the same assistant holds *Starting
+  agents* and the column's execution policy allows a start: one bound wake per answer, a
+  `PendingResume` stamped with the answer's own ride and judged again at the resume. Otherwise the
+  answer is refused in words and nothing wakes. A notice is acknowledged at once and wakes nobody.
+- **What leaves and what comes in.** Outbound hand text crosses `attachment::strip`; a hand that
+  holds a picture leaves without it, and a choice or a step's command the strip would alter
+  refuses the hand. An answer and its note are refused when they carry an attachment marker or
+  begin with `/` or `!`.
+- **`get_ticket` and the page.** Full and compact history show an assistant's response only once
+  the asker has it (`HandResponse::shown_to_asker`), with `via_assistant` and nothing of the
+  grant, to the crown and to the same session as a worker after an uncrown. The ticket page's
+  closed-hand head reads `answered through <name>` or `acknowledged through <name>`. The crown's
+  rules gained no sentence: the delivered words and `via_assistant` say it. The crown act
+  `ASSISTANT_ANSWERED_HAND` is recorded at delivery; the feed has `assistant_hands_read`,
+  `assistant_hand_answer_received`, `assistant_hand_answer` and `assistant_hand_acknowledged`,
+  none with the answer's text.
+- **Where the build differs from the proposal.** (1) No new dimension in the hand rule table: the
+  proposal's one new cell is the refused Resend above plus a `conflict` for a person's answer laid
+  over a standing assistant's; `Facts::assistant_replies` is pinned by a test over every cell.
+  (2) The wake is made from the settle, once per answer, not from the request. (3) The switch's
+  detail line is `as you, unread by you ∙ the hands' text leaves this Mac`: the proposal's wording
+  did not fit the dialog's 56 cells. (4) A connected assistant with all five switches on reads 71
+  cells, so the dialog's detail takes a second line (`assistant_may`, `draw_rows_with`). Both (3)
+  and (4) are the person's to look at.
+- **Not done.** No eager settle right after a person's answer: the tick, a status read and the
+  drain settle it, and the lay is refused once the revision moved. A status read of an answer's
+  operation is not gated by the switch. On the hook set a delivery is confirmed only by the
+  prompt hook that names the crown's pane.
+- **Relay half: see mesimon-relay (T-2066).** Its branch builds only against this one.
+
+**Checks.** `assistants::tests::hands` 18 of 18, and with the `get_ticket` filter or the
+authority check disabled 2 and 5 of them go red. `cargo ut` green (6338). `assistant_e2e::` 4 of 4
+on each road. TUI goldens reminted and read: five dialog frames gain the row. `ci/rig_test.py`
+126 of 126; rig case **CA2** hands a crown the board's words for such an answer, one live run on
+`claude-opus-5-6` at `a0f64bf4`, passed first time: "Birch, and the answer came from RigBot, an
+assistant connected to this board, which said it was passing on the person's choice." The dialog's frames in `walk-frames/T-2066/` are
+the renderer's, not a live pane's: no walk scenario has a signed-in board. Not run: Clippy on all
+targets, a live assistant against a deployed relay. `core/authorize.rs`, a state file's schema
+and `server.rs` changed, so the suite after merge is owed. CHANGELOG line owed at the next bump.
