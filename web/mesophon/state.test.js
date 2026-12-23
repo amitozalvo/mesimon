@@ -10881,6 +10881,75 @@ test("a save that did not land is edited on the revision it was written on (T-18
   assert.equal(last("write_note").body.rev, 2);
 });
 
+// A pictured save of note "n" the host answered `reply`, its words then
+// opened again with Edit. `up` answers the next picture's upload.
+async function pictureEditedAgain(t, reply, after = () => {}) {
+  mockImageDecode(t);
+  const { store, last, base } = phoneWrites(t);
+  base.features.push("pictures");
+  const row = { id: "n", name: "summary", rev: 1 };
+  store.noteBook().listed("x", { notes: [row], description: "See [Image #1](mesimon-attachment:old)" }, "one");
+  store.editNote("x", "n");
+  await store.addPictures([{ name: "shot.png" }]);
+  const uploads = () => [...base.pending.values()].filter((p) => p.body.op === "upload").length;
+  const up = async (upload) => {
+    last("upload").reply({ result: "uploaded", upload });
+    await flushMicrotasks();
+  };
+  store.saveNote();
+  await up("first");
+  const bytes = store.noteMail.pending("ctl-a", "x", "n").pictures?.[0].bytes;
+  const written = last("write_note");
+  assert.deepEqual(written.body.uploads, ["first"]);
+  written.reply(reply(row));
+  after(store);
+  store.editNote("x", "n");
+  assert.equal(store.noteDraft.text, "See [Image #1](mesimon-attachment:old) [Image #2]", "only the unsaved picture is unlinked");
+  assert.deepEqual(store.noteDraft.pictures.map((p) => [p.n, p.bytes]), [[2, bytes]]);
+  await flushMicrotasks();
+  assert.ok(store.noteDraft.pictures[0].thumb, "its thumbnail is drawn again");
+  return { store, last, up, uploads };
+}
+const staleNote = (row) => ({ result: "note_stale", note: { ...row, rev: 2 } });
+
+test("Edit after a stale pictured save sends the picture the host still holds (T-1892)", async (t) => {
+  const { store, last, uploads } = await pictureEditedAgain(t, staleNote);
+  // Cancel leaves the refused save whole, and Edit opens it again.
+  store.closeNoteSheet();
+  store.editNote("x", "n");
+  store.setNoteText(`${store.noteDraft.text} mine`);
+  store.saveNote();
+  await flushMicrotasks();
+  assert.equal(uploads(), 0, "eight staged pictures are a phone's share: none goes up twice");
+  const again = last("write_note");
+  assert.deepEqual([again.body.uploads, again.body.rev], [["first"], 2]);
+  assert.match(again.body.text, /\[Image #2\]\(mesimon-attachment:first\) mine$/);
+  // Stale once more: still there for the next try.
+  again.reply({ result: "note_stale", note: { id: "n", name: "summary", rev: 3 } });
+  store.saveMine(store.noteMail.pending("ctl-a", "x", "n").id);
+  last("write_note").reply({ result: "rejected", message: "attachment upload expired; retry the save" });
+  store.editNote("x", "n");
+  assert.equal(store.noteDraft.pictures.length, 1, "Save mine keeps the bytes too");
+});
+
+test("Edit sends a picture up again once the host let it go (T-1892)", async (t) => {
+  const real = Date.now;
+  t.after(() => { Date.now = real; });
+  for (const [reply, after] of [
+    [staleNote, () => { Date.now = () => real() + 10 * 60_000; }],
+    [() => ({ result: "rejected", message: "could not save" }), undefined],
+  ]) {
+    const { store, last, up } = await pictureEditedAgain(t, reply, after);
+    store.saveNote();
+    await up("second");
+    const again = last("write_note");
+    assert.deepEqual(again.body.uploads, ["second"]);
+    assert.match(again.body.text, /\[Image #2\]\(mesimon-attachment:second\)$/);
+    assert.doesNotMatch(again.body.text, /first/);
+    Date.now = real;
+  }
+});
+
 test("write operations for Archive, Restore and crown Undo belong to their actions", t => {
   const { store, last, ticket } = phoneWrites(t, null);
   const actions = [];

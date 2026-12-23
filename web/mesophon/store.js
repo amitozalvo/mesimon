@@ -12,7 +12,7 @@ import { Edits } from "./edits.js";
 import { NoteBook, NoteMail, NOTE_MAX_BYTES, firstRegularRow, isCrownId, isCrownRow, nameOf } from "./notes.js";
 import { extract, toggle as toggleBox } from "./summary.js";
 import { showAlert, showHandAlert, clearAlerts } from "./awareness.js";
-import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, unlinked, withoutPicture } from "./pictures.js";
+import { fileLabel, promptFile, promptMarkers, insertToken, linked, nextNumber, picture, pieceOf, relinkable, thumbOf, unlinked, withoutPicture } from "./pictures.js";
 import { handDone, handDraftContent, handSource, land, landTail, mergePage, newestOpen, nextVisit, tailAsk, walkFrom } from "./transcript.js";
 import { ANSWER_MAX_BYTES, answerLines, byteCount, noteLimit, oneLine } from "./fields.js";
 import { Peeks, shelfItem } from "./shelf.js";
@@ -207,6 +207,9 @@ const emptyDraft = (board) => ({
   // live, when the terminal is back, unless the draft changes first.
   waiting: false,
 });
+// How long a picture that went up is counted on to be there still: the host
+// lets one go ten minutes after its last piece.
+const STAGED_MS = 9 * 60_000;
 // A draft's held thumbnails, let go with the draft.
 const dropThumbs = (draft) => {
   for (const p of draft?.pictures || []) p.thumb?.close?.();
@@ -3824,7 +3827,8 @@ export class Store {
     const row = rows.find((r) => r.id === note);
     if (isCrownRow(row)) return;
     let text = "";
-    if (pending) text = pending.text;
+    const kept = pending?.pictures || [];
+    if (pending) text = relinkable(pending.text, new Set(kept.map((p) => p.put.id)));
     else if (note) {
       text = book.body(ticket, note);
       if (text === undefined) return;
@@ -3843,11 +3847,25 @@ export class Store {
       confirmDelete: false,
       description: !!note && firstRegular?.id === note,
       replaces: pending?.id,
-      pictures: [],
+      // Its pictures come back with its words (T-1892). Only a stale answer
+      // leaves them with the host; after any other they go up again.
+      pictures: kept.map((p) => ({ ...p, put: pending.status === "stale" ? p.put : undefined })),
       reading: 0,
       sending: "",
     };
+    this.drawThumbs(this.noteDraft);
     this.emit();
+  }
+  // The thumbnails of a draft's pictures that came back without one.
+  async drawThumbs(draft) {
+    for (const p of draft.pictures.filter((p) => !p.thumb)) {
+      const thumb = await thumbOf(p).catch(() => undefined);
+      if (this.noteDraft !== draft || !draft.pictures.includes(p)) thumb?.close?.();
+      else {
+        p.thumb = thumb;
+        this.emit();
+      }
+    }
   }
   closeNoteSheet() {
     if (!this.noteDraft) return;
@@ -4001,9 +4019,17 @@ export class Store {
   async savePictured(draft, pictures, conn = this.connection) {
     const words = draft.text;
     const current = () => this.noteDraft === draft;
-    // The pieces and the note go to one computer (T-1618).
-    const ids = await this.sendPictures(draft, pictures, draft.ticket, current, conn);
+    // The pieces and the note go to one computer (T-1618). One it holds
+    // from a save that did not land is named again, not sent again: a phone
+    // has a share of eight there.
+    const [host, at] = [this.keyOf(conn), Date.now()];
+    const there = (p) => p.put?.host === host && at - p.put.at < STAGED_MS;
+    const ids = await this.sendPictures(draft, pictures.filter((p) => !there(p)), draft.ticket, current, conn);
     if (!ids || !current()) return;
+    for (const p of pictures) {
+      if (ids.has(p.n)) p.put = { id: ids.get(p.n), host, at };
+      else ids.set(p.n, p.put.id);
+    }
     const text = linked(words, ids);
     if (byteCount(text) > NOTE_MAX_BYTES) {
       draft.error = "Notes must fit in 32 KiB.";
@@ -4054,6 +4080,8 @@ export class Store {
       rev: draft.rev,
       text,
       uploads,
+      // Their bytes stay with the save until it lands, for Edit.
+      pictures: draft.pictures.filter((p) => uploads.includes(p.put?.id)).map(({ thumb, up, ...p }) => p),
       conn,
     });
     if (error) {
@@ -4151,8 +4179,8 @@ export class Store {
   saveMine(id) {
     const item = this.noteMail.get(id);
     if (item?.status !== "stale" || !this.canWriteNotes) return;
-    const { ticket, key, note, name, text, uploads } = item;
-    const error = this.sendNote(item.board, { ticket, key, note, name, text, uploads, rev: item.stale.rev });
+    const { ticket, key, note, name, text, uploads, pictures } = item;
+    const error = this.sendNote(item.board, { ticket, key, note, name, text, uploads, pictures, rev: item.stale.rev });
     if (error) this.say(error);
     else this.noteMail.remove(id);
     this.persistNotes(item.board);

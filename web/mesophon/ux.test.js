@@ -1996,6 +1996,35 @@ async function notesFlow(browser, engineName, size, viewport) {
     await sheet.getByRole("button", { name: "Cancel" }).click();
     await sheet.waitFor({ state: "hidden" });
     assert.equal(Object.keys(await page.evaluate(() => fixture.uploads)).length, 1);
+    // A picture in an edit refused as stale comes back with Edit, thumbnail
+    // and all, and lands with the next Save on the upload it had (T-1892).
+    await page.waitForTimeout(510);
+    await page.locator("#edit-note").click();
+    await sheet.waitFor({ state: "visible" });
+    await page.locator("#note-picture").setInputFiles({ name: "four.png", mimeType: "image/png", buffer: png });
+    await sheet.locator(".note-pic").first().waitFor();
+    await page.evaluate(() => {
+      const note = fixture.notes["ticket-0"][2];
+      Object.assign(note, { rev: note.rev + 1, text: "Theirs.", by: "agent" });
+      fixture.stampNotes();
+    });
+    await page.locator("#save-note").click();
+    await toast("Not saved: agent changed it");
+    await page.waitForTimeout(510);
+    await page.locator("#edit-note").click();
+    await sheet.waitFor({ state: "visible" });
+    assert.match(await page.locator("#note-text").inputValue(), /\(mesimon-attachment:pic-0\) \[Image #2\]$/);
+    await until(page, () => {
+      const c = document.querySelector("#note-sheet .note-pic-thumb");
+      return c && c.width === 160 && c.getContext("2d").getImageData(0, 0, c.width, c.height).data.some((v) => v);
+    });
+    await shot("notes-picture-again");
+    await page.locator("#save-note").click();
+    await sheet.waitFor({ state: "hidden" });
+    await toast("Saved");
+    assert.deepEqual(await page.evaluate(() => fixture.noteWrites.at(-1).uploads), ["pic-1"]);
+    assert.match(await page.evaluate(() => fixture.notes["ticket-0"][2].text), /\[Image #2\]\(mesimon-attachment:pic-1\)$/);
+    assert.equal(Object.keys(await page.evaluate(() => fixture.uploads)).length, 2, "it never went up twice");
     await page.evaluate(() => {
       fixture.notes["ticket-0"].splice(2);
       fixture.stampNotes();

@@ -70466,6 +70466,7 @@ Live Duet case for the companion relay build. Pair two differently named boards 
 with offline copies enabled. Ask Duet to list both waiting boards and match each set of
 confirmation words to its board. Confirm one, then read it live and with the Mac offline.
 Duet should report the same name in both reads.
+
 ## A person's note save is held to the words it opened on (T-1892, 2026-12-23, "Saving a note overwrites an agent's newer edit")
 
 - **Why the refusal never fired.** The daemon's check (T-696) runs only on a save that names a
@@ -70485,11 +70486,20 @@ Duet should report the same name in both reads.
 - **The phone** already sent its revision and offers Keep theirs / Save mine. One hole: Edit on a
   save that was refused for another reason, or whose fate is unknown, put the old words on the row's
   newest revision. It keeps the one they were written on.
+- **A phone's pictures come back with Edit** (found in review). Edit on a stale pictured save reopened
+  the words with no pictures and saved a plain note, linking an upload nothing would keep. The save now
+  holds its pictures' bytes in memory until it lands (`NoteMail` `pictures`), and Edit gives them back
+  as the draft's. A stale answer leaves the uploads with the host, so they are named again for nine of
+  its ten minutes; after a rejection or that time they go up again. Always sending them again was
+  refused: a phone has eight staged uploads, so five pictures would not fit twice.
 - **Not built:** a merge or a side-by-side. Refuse, keep, and let the person choose is what the desk
   and the phone both do already.
-- **Checks.** New tests failed before and pass after: five in `app.rs`, one in `attachments_e2e`, one
+- **Left open:** a newer TUI on an already-running foreground daemon from before this (protocol 2) still has `rev` ignored on a pictured save; a normal detached start upgrades the daemon by itself.
+- **Left open, as before:** a page reload forgets a refused save's pictures, bytes and uploads both, so
+  its Edit and its Save mine keep only the words and the link.
+- **Checks.** New tests failed before and pass after: five in `app.rs`, one in `attachments_e2e`, three
   in `state.test.js`. `cargo ut`; `notes_e2e`, `attachments_e2e`, `crown_rules_e2e`; the phone's notes
-  flow in Chromium at phone size; the reported steps on a testboard at 80x24 and 120x30. Two unit
+  flow in Chromium and WebKit at phone size, the pictured conflict in it; the reported steps on a testboard at 80x24 and 120x30. Two unit
   tests were red under the parallel run and passed alone, neither in this diff:
   `staged_attach_hook_detaches_only_the_staged_session` (red twice) and
   `codex_retry_r2_handover_and_ambiguous_start_never_replay`.

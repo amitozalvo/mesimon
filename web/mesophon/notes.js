@@ -158,9 +158,11 @@ export class NoteMail {
   // `envelope` sealed for the mailbox, or none for the live op. `uploads`
   // are the pictures the host holds for it (T-629), kept in memory only:
   // the host lets them go ten minutes after, so a reload has none to name.
-  add(board, { ticket, key = "", note, name = "", rev, text, uploads = [] }, at = Date.now(), envelope = undefined) {
+  // `pictures` are the same ones' bytes, which an Edit sends again (T-1892).
+  add(board, { ticket, key = "", note, name = "", rev, text, uploads = [], pictures = [] }, at = Date.now(), envelope = undefined) {
     const item = {
       uploads,
+      pictures,
       id: envelope?.id ?? newId(),
       board,
       ticket,

@@ -38,6 +38,12 @@ export function linked(text, ids) {
   return text.replace(TOKEN, (whole, n) => (ids.has(Number(n)) ? `${whole}(mesimon-attachment:${ids.get(Number(n))})` : whole));
 }
 
+// `linked` taken back for the uploads in `ids`: a save that did not land
+// is a draft again, and its pictures are the draft's to send (T-1892).
+export function relinkable(text, ids) {
+  return text.replace(/(\[Image #\d+\])\(mesimon-attachment:([^)]*)\)/g, (whole, token, id) => (ids.has(id) ? token : whole));
+}
+
 // The draft's words without one picture's names.
 export function withoutPicture(text, n) {
   return text.replace(new RegExp(`[ \\t]?\\[Image #${n}\\](?!\\()`, "g"), "");
@@ -70,6 +76,17 @@ async function pngOf(source, width, height) {
   return new Uint8Array(await blob.arrayBuffer());
 }
 
+function small(source, width, height) {
+  const t = Math.min(1, THUMB / Math.max(width, height));
+  return createImageBitmap(source, {
+    resizeWidth: Math.max(1, Math.round(width * t)),
+    resizeHeight: Math.max(1, Math.round(height * t)),
+    resizeQuality: "medium",
+  });
+}
+// The small bitmap of a picture already made, from its own PNG.
+export const thumbOf = ({ bytes, width, height }) => small(new Blob([bytes], { type: "image/png" }), width, height);
+
 // A picked file as the host's PNG, its size, and a small bitmap to show.
 // Anything the browser can decode goes in; what comes out is a PNG within
 // the host's limits, upright, and without the photo's metadata.
@@ -88,13 +105,7 @@ export async function picture(file) {
       const height = Math.max(1, Math.round(bitmap.height * scale));
       const bytes = await pngOf(bitmap, width, height);
       if (bytes.length <= PICTURE_MAX_BYTES) {
-        const t = Math.min(1, THUMB / Math.max(width, height));
-        const thumb = await createImageBitmap(bitmap, {
-          resizeWidth: Math.max(1, Math.round(bitmap.width * scale * t)),
-          resizeHeight: Math.max(1, Math.round(bitmap.height * scale * t)),
-          resizeQuality: "medium",
-        });
-        return { bytes, width, height, thumb };
+        return { bytes, width, height, thumb: await small(bitmap, width, height) };
       }
       scale *= 0.75;
     }
