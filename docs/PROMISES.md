@@ -43,8 +43,9 @@ Every path, and what mesimon keeps there, is in [What mesimon writes](#what-mesi
 mesimon adds, removes and reorders exactly zero tokens of your conversation. It never prepends a
 system prompt, never appends a reminder, never rewrites what you typed. When you ask it to start
 an agent on a ticket and submit (Shift+Enter, or Start agent in Remote Control), what it submits
-is the ticket's title followed by the ticket's description — both your own words, written for
-that ticket, and nothing of mesimon's.
+is the ticket's title followed by its description, exactly as they stand on the ticket, and
+nothing of mesimon's. You usually wrote them; on a ticket an assistant or an agent filed, it did,
+and the ticket says so.
 
 A *helper*, one more agent on a ticket, starts on a prompt you wrote in *Settings › Agents ›
 Helpers*. mesimon ships no helper and no helper prompt. What it submits is the helper's prompt,

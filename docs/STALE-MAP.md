@@ -70135,3 +70135,16 @@ What the relay relies on here, and a change to any of it is a change to the rela
 
 The relay's own test runs this flow through the real `mesimon daemon`
 (`relay/tests/assistant_mac.rs` there).
+
+## Public words for a connected assistant (T-2051, 2026-12-23, T-2040 Revision 2 slice 5)
+
+- **What changed, words only.** `README.md` has a section of its own, *Your board, from your
+  assistant*, which says the connection is not end-to-end encrypted; the phone's promise above it
+  is as it was. `site/relay/index.html` keeps its claim for the board, the computer and the phone in both
+  places (under *What you get* and *Who can read my board?*) and adds the approved paragraph after each.
+  `docs/PROMISES.md` promise 3 no longer says a start submits "both your own words": it is the
+  title and description as they stand on the ticket, which an assistant or an agent may have written.
+- **Refuted:** widening the end-to-end sentence to cover an assistant. The service reads an
+  assistant's requests and the replies while it handles them, so the claim is the phone's alone.
+- **Not done here, the owner's:** the relay's production secret (`deploy/README.md` §10 in
+  `mesimon-relay`), its merge and ship, publishing the site, and the live Duet run.

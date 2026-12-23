@@ -81,6 +81,18 @@ encrypted. [Remote Control](https://mesimon.dev/relay/) is optional.
 <img src="assets/demo/remote-conversation.png" width="300" alt="A ticket's chat on the phone: the agent's conversation, and the hand it raised with two choices to pick from">
 </p>
 
+## Your board, from your assistant
+
+Connect an AI assistant you already chat with, and it can read the board's cards and file
+tickets. Three more things are switches, off until you turn them on: reading descriptions, notes
+and agents' latest lines, keeping an offline copy, and starting agents. A ticket it files carries
+its name. *Remote Control › Connect an assistant* makes the code, and *Disconnect* there
+revokes it.
+
+This connection is separate from the phone's and is not end-to-end encrypted. The Remote Control
+service can read that assistant's requests and the replies while it handles them, and the
+assistant's maker receives them. It stores them only in a form it cannot read.
+
 ## Columns and rules you set
 
 Add, rename and reorder columns from their headings. `enter` on a heading opens the column's
