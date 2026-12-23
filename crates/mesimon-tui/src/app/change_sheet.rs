@@ -54,7 +54,7 @@ pub(crate) struct ChangeSheet {
     pub stamp: String,
     /// Long `CROWN.md` diffs the person opened, by line.
     pub shown: BTreeSet<usize>,
-    /// How far the cursor's open diff is read down, in rows from its top.
+    /// How far the cursor's line is read down, in rows from its top.
     pub diff_scroll: usize,
 }
 
@@ -385,26 +385,27 @@ impl App {
             || (mods == KeyModifiers::CONTROL && matches!(code, KeyCode::Char(']' | '5')));
         let plain = mods.is_empty() || mods == KeyModifiers::SHIFT;
         let n = c.items().len().max(1);
-        // How far the cursor's open diff may still scroll, as the last frame
+        // How far the cursor's line may still scroll, as the last frame
         // drew it.
         let more_down = self.answers.diff_more.get();
         let page = self.answers.diff_page.get().max(1);
         // A scroll asked past where the window could go is taken back to
         // where it went, so the next step up moves at once.
         let reached = self.answers.diff_at.get();
-        let on_doc = matches!(Self::change_item(&s), Some(Item::Line(k))
-            if c.lines[k].diffs() && c.shown.contains(&k));
+        // Any line taller than the window is read down before the cursor
+        // leaves it: a diff, or a long value wrapped (T-1955).
+        let on_line = matches!(Self::change_item(&s), Some(Item::Line(_)));
         let moved = |app: &mut App, down: bool, step: usize| {
             let Some(sh) = app.answers.sheet.as_mut() else { return };
             let Some(ch) = sh.change.as_mut() else { return };
-            if on_doc {
+            if on_line {
                 ch.diff_scroll = ch.diff_scroll.min(reached);
             }
-            if on_doc && down && more_down {
+            if on_line && down && more_down {
                 ch.diff_scroll += step;
                 return;
             }
-            if on_doc && !down && ch.diff_scroll > 0 {
+            if on_line && !down && ch.diff_scroll > 0 {
                 ch.diff_scroll = ch.diff_scroll.saturating_sub(step);
                 return;
             }

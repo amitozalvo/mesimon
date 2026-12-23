@@ -70584,3 +70584,18 @@ Web only (`web/mesophon`). The crown folded in T-2008 for wide pages and T-2002'
   cells whole (67 cases), green. The phone `decision` flow timed out once in `markdownWhyWalk` under
   three other cells, and passed on its rerun and in the matrix; the cause was not found. No cargo:
   no Rust changed.
+
+## A setup proposal's long values wrap, and are read down to their end (T-1955, 2026-12-23)
+
+- **What was wrong.** On the ticket page a proposal line wider than its row ended in `~`
+  (`ui/ticket/change.rs` `line`), so a person could approve a value whose end was never drawn
+  (the fourteenth simplify pass's security read, finding 2).
+- **Now** `line_rows` wraps such a line under itself on the 8-cell hang its state words already used,
+  each span keeping its ink; a word wider than a row breaks at its cells. A line that fits is as before.
+- **The prepared patch was not enough.** A 300-byte description replaced by another is taller than
+  the window at 60x20, and `↓` went from the line to Approve past 17 words never on screen. The scroll
+  an open `CROWN.md` diff had is now any line's: `↓` reads a line taller than the window down
+  before the cursor leaves it (`change_key`, `on_line`). This also covers a new column with many settings.
+- **Not built:** Approve held until the end was seen. The cue row (`↓ 10 more rows`) says there is more.
+- **Checks.** Two new tests failed before and pass after: `a_long_value_is_drawn_whole_never_cut` and
+  `a_value_taller_than_the_window_is_read_down_to_its_end`. One golden moved, `change_w5_120x30`.

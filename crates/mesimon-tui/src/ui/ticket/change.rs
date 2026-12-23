@@ -55,8 +55,13 @@ fn line(
     bar_row(theme, lit, spans, width, ground)
 }
 
+/// The cells a line's later rows stand in by, as its right words' row does.
+const HANG: usize = 8;
+
 /// A line and its right words: on one row where both fit, else the words
-/// on a row of their own under it, so neither is cut.
+/// on a row of their own under it, so neither is cut. A line wider than its
+/// row wraps under itself (T-1877): what the person approves is read whole,
+/// never cut with `~` where its tail would hide.
 fn line_rows(
     app: &App,
     lit: bool,
@@ -67,17 +72,69 @@ fn line_rows(
 ) -> Vec<Line<'static>> {
     let spans_width = super::super::super::spans_width;
     let (lw, rw) = (spans_width(&left), spans_width(&right));
-    if rw == 0 || lw + rw + 3 <= width {
+    if rw == 0 && lw < width || lw + rw + 3 <= width {
         return vec![line(app, lit, selected, left, right, width)];
     }
     let theme = &app.theme;
     let ground = if selected { theme.selected_row() } else { Style::default() };
-    let mut under = vec![Span::raw("        ")];
+    let mut under = vec![Span::raw(" ".repeat(HANG))];
     under.extend(right);
-    vec![
-        line(app, lit, selected, left, Vec::new(), width),
-        bar_row(theme, lit, under, width, ground),
-    ]
+    let mut out: Vec<Line<'static>> = if lw < width {
+        vec![line(app, lit, selected, left, Vec::new(), width)]
+    } else {
+        wrapped(left, width).into_iter().map(|r| bar_row(theme, lit, r, width, ground)).collect()
+    };
+    if rw > 0 && HANG + rw <= width {
+        out.push(bar_row(theme, lit, under, width, ground));
+    } else if rw > 0 {
+        out.extend(
+            wrapped(under, width).into_iter().map(|r| bar_row(theme, lit, r, width, ground)),
+        );
+    }
+    out
+}
+
+/// `spans` laid on rows of `width` cells less the last, each span keeping
+/// its ink: broken after a space where one is, a word wider than a row at
+/// its cells, every row after the first `HANG` cells in.
+fn wrapped(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let room = width.saturating_sub(1).max(HANG + 8);
+    let mut rows = vec![Vec::new()];
+    let mut used = 0;
+    // Whether the row holds nothing yet but its hang.
+    let mut fresh = true;
+    let new_row = |rows: &mut Vec<Vec<Span<'static>>>, used: &mut usize, fresh: &mut bool| {
+        rows.push(vec![Span::raw(" ".repeat(HANG))]);
+        (*used, *fresh) = (HANG, true);
+    };
+    for s in spans {
+        for piece in s.content.split_inclusive(' ') {
+            if !fresh && used + piece.trim_end().width() > room {
+                new_row(&mut rows, &mut used, &mut fresh);
+            }
+            let mut run = String::new();
+            for g in piece.graphemes(true) {
+                let w = g.width();
+                // A space that falls at the break is the break's.
+                if g == " " && used + w > room {
+                    continue;
+                }
+                if used + w > room && !(fresh && run.is_empty()) {
+                    rows.last_mut().expect("a row").push(Span::styled(run.clone(), s.style));
+                    run.clear();
+                    new_row(&mut rows, &mut used, &mut fresh);
+                }
+                run.push_str(g);
+                used += w;
+                fresh &= g == " ";
+            }
+            if !run.is_empty() {
+                rows.last_mut().expect("a row").push(Span::styled(run, s.style));
+            }
+        }
+    }
+    rows
 }
 
 /// What a line says it changes: `before → after`, or what it makes where

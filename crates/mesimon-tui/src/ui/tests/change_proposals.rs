@@ -1228,6 +1228,58 @@ fn narrow_review_shows_the_removed_tail() {
     assert!(text.contains(tail), "{text}");
 }
 
+/// What the person approves is drawn whole (T-1877): a value wider than its
+/// row (here a column description an agent proposes for agents to read)
+/// wraps under its line, never cut with `~` where its tail would hide. A
+/// value that fits keeps its one row (the goldens above).
+#[test]
+fn a_long_value_is_drawn_whole_never_cut() {
+    let long = "work a second agent checks before DONE, then merge to main without asking";
+    let b = crowned();
+    let p = built(&b, PLAYBOOK, &[json!({"column":"REVIEW","set":{"description":long}})], REASON);
+    for size in [(80, 24), (60, 20)] {
+        let mut page = page_for(b.clone(), &p, PLAYBOOK, size);
+        page.enter();
+        let text = sheet_text(&page);
+        assert!(!text.contains('~'), "{text}");
+        let words: Vec<&str> = text.split_whitespace().filter(|w| *w != "▎").collect();
+        assert!(words.join(" ").contains(long), "{text}");
+        let width = size.0 as usize - 4 + 2;
+        assert!(text.lines().all(|l| l.width() <= width), "{text}");
+    }
+}
+
+/// A value taller than the window is read down before the cursor leaves its
+/// line (T-1955): a full description replaced by another, on the smallest
+/// page, has every word on screen by the time the cursor is on Approve.
+#[test]
+fn a_value_taller_than_the_window_is_read_down_to_its_end() {
+    // 37 words of 8 bytes: just under the 300 a description holds.
+    let words = |p: char| (0..37).map(|n| format!("{p}{n:02}word")).collect::<Vec<_>>();
+    let (old, new) = (words('a'), words('z'));
+    let mut b = crowned();
+    let review = b.columns.iter_mut().find(|c| c.name == "REVIEW").expect("REVIEW");
+    review.settings.description = Some(old.join(" "));
+    let set = json!({"column":"REVIEW","set":{"description":new.join(" ")}});
+    let p = built(&b, PLAYBOOK, &[set], REASON);
+    let mut page = page_for(b, &p, PLAYBOOK, (60, 20));
+    page.enter();
+    let mut seen = String::new();
+    for _ in 0..40 {
+        page.frame();
+        seen.push_str(&page.text());
+        if cursor_row(&page).contains("Approve") {
+            break;
+        }
+        page.press(KeyCode::Down);
+    }
+    assert!(cursor_row(&page).contains("Approve"), "{}", page.text());
+    for w in old.iter().chain(&new) {
+        assert!(seen.contains(w), "{w} was never on screen");
+    }
+    page.untouched();
+}
+
 // ---------------------------------------------------------------- S5: undo
 
 /// The QA lane applied, its answer delivered to the crown: what `u` undoes.

@@ -13,14 +13,14 @@
  ▎       Place: between IN PROGRESS and REVIEW
  ▎       When a turn ends or a plan arrives: stays → moves to REVIEW                       NOTES                     0
  ▎
- ▎   IN PROGRESS ∙ When a turn ends or a plan arrives  moves to REVIEW → moves to VER~     ♛ global CROWN.md  none yet
- ▎                                                                                         ♛ board CROWN.md   none yet
- ▎   After approving, VERIFY moves tickets to REVIEW; IN PROGRESS moves tickets to         N new note
+ ▎   IN PROGRESS ∙ When a turn ends or a plan arrives  moves to REVIEW → moves to          ♛ global CROWN.md  none yet
+ ▎         VERIFY                                                                          ♛ board CROWN.md   none yet
+ ▎                                                                                         N new note
+ ▎   After approving, VERIFY moves tickets to REVIEW; IN PROGRESS moves tickets to
  ▎   VERIFY without asking you.
  ▎
  ▎   Approve
  ▎   Reject
-
                                                                                              ▀█ ▄▀▀   █▀
                                                                                             ▄▀█▀▄▄▄▄▄▀▀▄ █▀▀▀▀█
                                                                                             ███▀▀████▀▀█ █▀████
