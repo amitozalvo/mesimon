@@ -70420,3 +70420,11 @@ ci only. The first three are the ones the T-1877 block above left to this ticket
   in `agy_startup.rs`, and its test for the branch that presses no Escape.
 - **Rig defaults are `claude-opus-5-6` and `gpt-6.3-astra`** (T-2031). `story_decision.py` moves
   with them, so it no longer scores T-2017's own samples, taken on the older two.
+- **Checks.** The 15 ci Python suites and the shaper's; the offline agy rig on agy 1.6.3; live, `BT1` on
+  Opus 5.6 and `worker-clock` on Astra 6.3, each on the model asked for. `worker-clock` on Claude was
+  inconclusive (no isolated login here). The five e2e files on `fake_agy.py`: 125 of 128, then
+  `a_stalled_registry_releases_the_seat_with_the_task_unsent` and
+  `crown_accepts_and_requests_changes_on_agy_artifact_plan_with_manual_note` passed alone and six times
+  over. `agy_crown_wakes_with_rules_only_when_history_is_missing` is a flake of main's: `get_ticket`
+  answers `session has exited`, 5 of 16 alone with main's fake, 2 of 6 with this one. Not fixed here.
+  Not run: `live.py` itself against Docker and a real daemon.
