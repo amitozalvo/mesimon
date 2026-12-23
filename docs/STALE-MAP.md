@@ -70798,3 +70798,21 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   `crown`'s 28. The six reds (two `agy_e2e::staged_launch`, one `plan_accept_e2e`, three
   `provider_e2e`) each passed alone on one rerun. The browser and live checks above are from before
   the cut rule changed; the cut rows themselves were captured again from real agy.
+
+## Hebrew on a card stays on its card (T-2058, 2026-12-23)
+
+- **What it was.** iTerm2 (3.7, right-to-left support on by default) reorders a whole screen row. The
+  blanks and bars between two cards have no direction, so a Hebrew prompt and a number or Hebrew in
+  the next card made one right-to-left run and changed places: the prompt was drawn in the other
+  card. Reproduced with iTerm2's own layout call (CoreText, left-to-right base), not on its screen.
+- **What changed.** `bidi::isolate` runs over every finished frame in `quiet::draw`: the first blank
+  after right-to-left words becomes U+2800, a blank cell whose Unicode class is left to right. A
+  field ends at three blanks, or at any blank before a frame glyph. Titles, fields, dialogs and the
+  ticket page all take it. The row's lead takes one too, for iTerm2's "auto-detect paragraph
+  direction" (off by default), which would lay the row from the screen's right edge.
+- **Refuted.** U+200E, the mark made for this: it has no width and iTerm2 drops it
+  (`iTermIsIgnorableCharacter`). `CSI 1 SP k` (left-to-right base): the base already is, and the run
+  forms anyway. `CSI 8 l` (no reordering): mesimon would have to order Hebrew itself.
+- **Limits.** Two blanks inside a person's own text do not end a field, so two fields two blanks
+  apart with no frame glyph between them still join. The terminal's own copy takes the blank as
+  U+2800; mesimon's copy reads the frame before the pass.

@@ -119,7 +119,8 @@ pub(crate) fn draw<W: Write>(
     let drawn = terminal
         .draw(|f| {
             area = f.area();
-            render(f)
+            render(f);
+            crate::bidi::isolate(f.buffer_mut());
         })
         .map(drop);
     let backend = terminal.backend_mut();
@@ -356,6 +357,18 @@ mod tests {
         assert!(changed.starts_with(BEGIN) && changed.ends_with(END), "{changed:?}");
         assert!(changed.contains('D') && !changed.contains("board"), "only the cell: {changed:?}");
         assert!(!changed.contains("\x1b[?25l"), "still hidden: {changed:?}");
+    }
+
+    /// The barrier reaches the terminal, and a row that holds one is as
+    /// silent as any other while nothing changes (T-2058).
+    #[test]
+    fn a_right_to_left_field_is_ended_once_and_then_costs_nothing() {
+        let (mut t, tty) = term();
+        frame(&mut t, " שלום    12m", None);
+        let first = tty.take();
+        assert!(first.contains("שלום\u{2800}"), "{first:?}");
+        frame(&mut t, " שלום    12m", None);
+        assert_eq!(tty.take(), "");
     }
 
     #[test]

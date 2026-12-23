@@ -20,6 +20,7 @@ pub mod test_support;
 // build-skew daemon restart lives in it); the TUI itself uses it internally.
 mod arcade;
 mod arrive;
+mod bidi;
 mod boards;
 mod chime;
 pub mod client;
