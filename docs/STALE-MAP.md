@@ -70735,3 +70735,16 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
 - **Left out.** The board: a card is not a note, and `^g` there stays unbound. A ghost `CROWN.md`
   row, whose Enter adds or edits the starter. A raised hand in the reader, whose words are the
   agent's. A team viewer, who writes nothing.
+
+## `^g` in a hand's text fields (T-2060, 2026-12-23)
+
+- **What changed.** The written answer, the question back (Clarify) and the note, a proposal's note
+  and question included, take the note editor's `^g`. `Verb::EditorExternal` is in `Scope::Clarify`
+  and `Scope::AnswerNote`; the hint is the program's name.
+- **Leaving the editor sends nothing.** A note's `^g` saves on return; here the words come back into
+  the open field and Enter sends or attaches them, as it does typed words. An answer reaches an
+  agent at once and cannot be taken back.
+- **Words past the limit are kept and said so** (`EditBuffer::rewrite`), not cut as a paste is: the
+  person's file is gone by then. The note's Enter and the daemon refuse them until shortened.
+- **A note stays one line**: line breaks written in the editor become spaces, as in a paste.
+- **Left out.** The one-line ask field, which already grows into the ask room, where `^g` is.

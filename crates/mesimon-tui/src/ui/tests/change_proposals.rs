@@ -234,6 +234,29 @@ fn long_answer_note_on_each_proposal_action() {
     }
 }
 
+/// `^g` in a proposal's note and in its question back (T-2060).
+#[test]
+fn ctrl_g_edits_a_proposal_s_note_and_question_outside() {
+    use crate::external::Outcome;
+    for question in [false, true] {
+        let (mut p, _) = qa_page((120, 40));
+        p.app.editors = crate::external::Editors::of("nvim");
+        p.enter();
+        if question {
+            p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        } else {
+            cursor_to(&mut p, "Reject");
+            p.press(KeyCode::Char('n'));
+        }
+        assert!(footer(&p).contains("^g nvim"), "{}", footer(&p));
+        p.key(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert!(p.app.pending_external_edit.take().is_some());
+        p.app.external_edit_done(Ok(Outcome::Changed("Not yet\n".into()))).unwrap();
+        assert!(p.text().contains("Not yet"), "{}", p.text());
+        p.untouched();
+    }
+}
+
 /// Applied, the hand waits on its delivery: faded, the count down, what the
 /// person did under it.
 #[test]

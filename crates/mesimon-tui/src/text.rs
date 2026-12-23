@@ -395,6 +395,19 @@ impl EditBuffer {
         insert_clusters(&mut self.text, &mut self.cursor, self.limit, clean)
     }
 
+    /// The whole text as the person's own editor left it (T-2060), the
+    /// cursor at its end: its lines, or `flat` one line. Words past the limit
+    /// are kept, never cut: `true` says there are some.
+    pub(crate) fn rewrite(&mut self, raw: &str, flat: bool) -> bool {
+        let text = if flat {
+            one_line(raw)
+        } else {
+            clean_lines(raw).trim_matches('\n').trim_end().to_string()
+        };
+        *self = Self::from_text(text, self.limit);
+        self.text.len() > self.limit
+    }
+
     /// `↑` inside a field of rows (T-1191, T-2020): to the displayed row
     /// above, at the nearest column. `false` on the first row, where the key
     /// is the history's.

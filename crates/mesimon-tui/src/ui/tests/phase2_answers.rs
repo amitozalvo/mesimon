@@ -2565,6 +2565,66 @@ fn pictured_hand_fields_keep_their_drafts_and_send_only_the_selected_words() {
     }
 }
 
+/// `^g` in each of a hand's fields (T-2060): the words go out to the person's
+/// editor and come back into the same field, and only Enter sends them.
+#[test]
+fn ctrl_g_edits_a_hand_s_field_outside_and_sends_nothing() {
+    use crate::external::{Editors, ExternalEdit, Outcome, Resolved};
+    for field in ["answer", "question", "note"] {
+        let hand = if field == "answer" { question() } else { paper() };
+        let mut p = Page::new(snapshot(vec![hand]), (120, 30));
+        if field == "question" {
+            p.key(KeyCode::Enter, KeyModifiers::SHIFT);
+        } else {
+            p.enter();
+        }
+        if field == "note" {
+            p.press(KeyCode::Char('n'));
+        }
+        p.typed("first words");
+        let words =
+            |p: &Page| p.app.answers.sheet.clone().unwrap().typing().unwrap().as_str().to_string();
+        p.key(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert_eq!(p.app.pending_external_edit, None, "no editor found: inert");
+        assert_eq!(words(&p), "first words");
+        p.app.editors = Editors::of("nvim");
+        assert!(p.text().contains("^g nvim"), "{field}: {}", p.text());
+        for (outcome, status) in [
+            (Ok(Outcome::Unchanged), "unchanged"),
+            (Err(anyhow::anyhow!("exited with 1")), "nvim: exited with 1"),
+        ] {
+            p.key(KeyCode::Char('g'), KeyModifiers::CONTROL);
+            assert_eq!(
+                p.app.pending_external_edit.take(),
+                Some(ExternalEdit {
+                    text: "first words".into(),
+                    file_name: format!("T-5-{field}.md"),
+                    editor: Resolved::plain("nvim"),
+                })
+            );
+            p.app.external_edit_done(outcome).unwrap();
+            assert_eq!((words(&p).as_str(), p.app.status.as_str()), ("first words", status));
+        }
+        let limit = if field == "note" { 2048 } else { 8192 };
+        p.app.external_edit_done(Ok(Outcome::Changed("a".repeat(limit + 1)))).unwrap();
+        assert_eq!(words(&p).len(), limit + 1, "never cut");
+        assert!(p.app.status.starts_with("too long"), "{}", p.app.status);
+        p.app.external_edit_done(Ok(Outcome::Changed("one\n\ntwo\n".into()))).unwrap();
+        let (kept, does) =
+            if field == "note" { ("one two", "attaches") } else { ("one\n\ntwo", "sends") };
+        assert_eq!(words(&p), kept);
+        assert_eq!(p.app.status, format!("edited in nvim ∙ enter {does}"));
+        p.untouched();
+        p.enter();
+        if field == "note" {
+            p.enter();
+        }
+        let writes = p.writes();
+        let send = writes.iter().find(|w| w["cmd"] == "send_hand_answers").unwrap();
+        assert_eq!(send["answers"][0][if field == "note" { "note" } else { "text" }], kept);
+    }
+}
+
 #[test]
 fn note_attach_checks_the_packed_bytes_and_keeps_an_oversize_edit() {
     use crate::image_paste::{Pasted, TEST_CLIPBOARD};

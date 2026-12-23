@@ -9050,6 +9050,20 @@ const HAND_PASTE: Binding = Binding {
     prio: 0,
 };
 
+/// The note editor's `^g` in a hand's fields (T-2060): the words go to the
+/// person's own editor and come back into the field, unsent.
+const HAND_EXTERNAL: Binding = Binding {
+    keys: &[Key::Ctrl('g')],
+    verb: Verb::EditorExternal,
+    show: "^g",
+    hint: |c| c.editor_word,
+    avail: |c| !c.editor_word.is_empty(),
+    class: Class::Plain,
+    group: Group::Ticket,
+    mutates: false,
+    prio: 22,
+};
+
 /// The open ask's text fields (T-1607, T-1633): the written answer and the
 /// question back. A barrier, as every field is.
 static CLARIFY: &[Binding] = &[
@@ -9080,6 +9094,7 @@ static CLARIFY: &[Binding] = &[
         prio: 0,
     },
     HAND_PASTE,
+    HAND_EXTERNAL,
     Binding {
         keys: &[Key::Enter],
         verb: Verb::Save,
@@ -9155,6 +9170,7 @@ static ANSWER_NOTE: &[Binding] = &[
         prio: 0,
     },
     HAND_PASTE,
+    HAND_EXTERNAL,
     Binding {
         keys: &[Key::Enter],
         verb: Verb::Save,
@@ -12728,6 +12744,13 @@ mod tests {
         assert_eq!(resolve(Scope::Ticket, Key::Ctrl('g'), &session), None);
         let hand = Ctx { reader_hand: true, ..note.clone() };
         assert_eq!(resolve(Scope::Reader, Key::Ctrl('g'), &hand), None, "the agent's words");
+        // A hand's fields (T-2060): the answer, the question back, the note.
+        let answering = Ctx { answer_typing: true, editor_word: "nvim", ..Default::default() };
+        for scope in [Scope::Clarify, Scope::AnswerNote] {
+            assert_eq!(resolve(scope, Key::Ctrl('g'), &answering), Some(Verb::EditorExternal));
+            assert_eq!(hint_for(scope, Verb::EditorExternal, &answering), Some(("^g", "nvim")));
+            assert_eq!(resolve(scope, Key::Ctrl('g'), &Ctx::default()), None);
+        }
         let one_line = Ctx { composing: true, editor_word: "nvim", ..Default::default() };
         assert_eq!(resolve(Scope::Input, Key::Ctrl('g'), &one_line), None);
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('g'), &Ctx::default()), None);

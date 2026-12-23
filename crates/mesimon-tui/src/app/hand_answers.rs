@@ -1261,6 +1261,57 @@ impl App {
         }
     }
 
+    /// `^g` in one of the open hand's fields (T-2060): its words parked for
+    /// the main loop, as the note editor's body is. The field stays open
+    /// underneath and `sheet_edit_done` takes them back.
+    fn hand_field_outside(&mut self, mut s: Sheet) {
+        let Some(editor) = self.editor() else { return };
+        let word = match s.step {
+            _ if s.note_edit.is_some() => "note",
+            Step::Clarify(_) => "question",
+            _ => "answer",
+        };
+        let Some(field) = s.typing() else { return };
+        let text = field.as_str().to_string();
+        let key = self.board.ticket(s.ticket).map_or("ticket", |t| t.short_key.as_str());
+        self.pending_external_edit = Some(crate::external::ExternalEdit {
+            text,
+            file_name: format!("{key}-{word}.md"),
+            editor,
+        });
+    }
+
+    /// Back from the person's editor to the hand's field (T-2060). What it
+    /// wrote is the field's words, sent by Enter as ever: an answer goes to
+    /// an agent at once and is never taken back, so leaving an editor does
+    /// not send one.
+    pub(super) fn sheet_edit_done(&mut self, outcome: Result<crate::external::Outcome>) {
+        use crate::external::Outcome;
+        if !self.sheet_typing() {
+            return;
+        }
+        let editor = self.editor().map_or("the editor", |e| e.word);
+        let Some(sh) = self.answers.sheet.as_mut() else { return };
+        let note = sh.note_edit.is_some();
+        let Some((field, images)) = sh.picture_field() else { return };
+        self.status = match outcome {
+            Err(e) => format!("{editor}: {e}"),
+            Ok(Outcome::Unchanged) => "unchanged".into(),
+            Ok(Outcome::Changed(text)) => {
+                let over = field.rewrite(&text, note);
+                images.retain(|i| field.as_str().contains(&image_paste::marker(i)));
+                let does = if note { "attaches" } else { "sends" };
+                if over {
+                    format!("too long ∙ the limit is {}", super::limit_words(field.limit()))
+                } else {
+                    format!("edited in {editor} ∙ enter {does}")
+                }
+            }
+        };
+        self.answers.error.clear();
+        self.ctx_dirty();
+    }
+
     /// A new board (T-1633): the open hand keeps up with its hand. One that
     /// closed under the person's words keeps them, to copy; one that closed
     /// with none folds away, and so do the drafts of hands gone.
@@ -1520,6 +1571,10 @@ impl App {
                     buffer,
                 });
             }
+            return Ok(());
+        }
+        if typing && crate::keys::to_key_text(code, mods) == Some(Key::Ctrl('g')) {
+            self.hand_field_outside(s);
             return Ok(());
         }
         if self.pending_paste.as_ref().is_some_and(|p| {

@@ -19887,6 +19887,10 @@ impl App {
     /// and `^s` still mints. A failed editor changes nothing but the status.
     pub fn external_edit_done(&mut self, outcome: Result<crate::external::Outcome>) -> Result<()> {
         use crate::external::Outcome;
+        if matches!(self.mode, Mode::Normal) {
+            self.sheet_edit_done(outcome);
+            return Ok(());
+        }
         let Mode::Editor(mut ed) = std::mem::replace(&mut self.mode, Mode::Normal) else {
             return Ok(());
         };
