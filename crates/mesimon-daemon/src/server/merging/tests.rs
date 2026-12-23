@@ -103,6 +103,9 @@ impl Bed {
     /// one has the disk.
     fn killed(&mut self) {
         self.d.merges = Merges::default();
+        if let Some(frame) = self.d.owed.get(&self.worker).and_then(|o| o.frame.clone()) {
+            self.d.mod_unqueue(self.worker, &frame);
+        }
         self.d.owed.clear();
         self.d.steer_effects.clear();
         self.d.wt_agg.clear();
@@ -153,6 +156,17 @@ impl Bed {
         told
     }
 
+    /// The worker that was asked to lock the tree has.
+    fn hear_lock(&mut self) {
+        loop {
+            let msg = self.rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            if let Msg::WorktreeLocked(ticket, taken) = msg {
+                assert!(taken);
+                return self.d.worktree_locked(ticket, taken);
+            }
+        }
+    }
+
     fn column(&self) -> &str {
         &self.d.board.ticket(self.id).unwrap().column
     }
@@ -171,6 +185,28 @@ fn detail(r: Option<Response>) -> String {
         Some(Response::Merge { outcome: MergeOutcome::Refused, detail, .. }) => detail,
         other => panic!("not a refusal: {other:?}"),
     }
+}
+
+/// A kill of the worker, a change of the merge target, and a phone's write.
+fn colliding(b: &Bed) -> (Envelope, Envelope, mesimon_core::mesophon::Command) {
+    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
+    let import = envelope(
+        Principal::Local,
+        Command::ImportBoard {
+            folder: "/elsewhere".into(),
+            parts: Default::default(),
+            digest: String::new(),
+            read: None,
+        },
+    );
+    let ticket = b.id.to_string();
+    let phone = mesimon_core::mesophon::Command {
+        operation: None,
+        incarnation: String::new(),
+        id: 1,
+        request: mesimon_core::mesophon::Request::Archive { ticket, restore: false },
+    };
+    (kill, import, phone)
 }
 
 /// The writer's turn that begins a merge moves nothing, the look only reads,
@@ -575,6 +611,8 @@ fn a_tree_is_unlocked_off_the_writer() {
         crate::testrepo::run(&b.repo, &["worktree", "add", "-q", tree.to_str().unwrap(), "topic"]);
         let locked = |b: &Bed| b.repo.join(".git/worktrees/worker/locked").exists();
         b.d.lock_worktree(b.id, b.worker);
+        assert!(!b.d.worktrees[&b.id].locked && b.d.locking.contains(&b.id), "a worker has it");
+        b.hear_lock();
         assert!(locked(&b) && b.d.worktrees[&b.id].locked);
         b.state(SessionState::Exited { reason: ExitReason::Killed });
         let queries = b.d.wt_queries(false, None);
@@ -586,7 +624,7 @@ fn a_tree_is_unlocked_off_the_writer() {
                 _ => continue,
             }
         };
-        assert!(released && !locked(&b));
+        assert!(released == worktree::Unlocked::Whole && !locked(&b));
         if started {
             b.state(SessionState::Running);
         }
@@ -594,19 +632,55 @@ fn a_tree_is_unlocked_off_the_writer() {
         // A start waits: it would trust the lock that is coming off.
         assert_eq!(b.d.resolve_spawn_cwd(b.id), Ok(None));
         b.d.worktree_unlocked(b.id, released);
+        assert!(!b.d.worktrees[&b.id].locked, "not on this thread");
         if started {
-            assert!(!locked(&b) || b.d.unlocking.contains(&b.id), "not on this thread");
-            let taken = loop {
-                match b.rx.recv_timeout(Duration::from_secs(10)).unwrap() {
-                    Msg::WorktreeRelocked(_, taken) => break taken,
-                    _ => continue,
-                }
-            };
-            b.d.worktree_relocked(b.id, taken);
+            b.hear_lock();
         }
         assert_eq!(b.d.resolve_spawn_cwd(b.id), Ok(Some(tree)));
         assert_eq!((b.d.worktrees[&b.id].locked, locked(&b)), (started, started));
         assert!(b.d.unlocking.is_empty());
+    }
+}
+
+/// A start that waited for the lock to come off goes with the tree recorded
+/// as it is, and its own lock is a worker's: also where git let go of some
+/// repositories only, which is tried again where nothing started.
+#[test]
+fn a_start_after_an_unlock_is_locked_for_off_the_writer() {
+    use worktree::Unlocked::{Torn, Whole};
+    for end in [Whole, Torn] {
+        let mut b = bed();
+        let tree = b.d.worktrees[&b.id].path.clone();
+        crate::testrepo::run(&b.repo, &["worktree", "add", "-q", tree.to_str().unwrap(), "topic"]);
+        let locked = b.repo.join(".git/worktrees/worker/locked");
+        b.state(SessionState::Exited { reason: ExitReason::Killed });
+        b.d.board.ticket_mut(b.id).unwrap().workspace = Some(WorkspaceStrategy::Worktree);
+        b.d.worktrees.get_mut(&b.id).unwrap().locked = true;
+        b.d.unlocking.insert(b.id);
+        b.d.worktree_unlocked(b.id, end);
+        assert!(!b.d.worktrees[&b.id].locked, "{end:?}: what git left is what is recorded");
+        let queries = b.d.wt_queries(false, None);
+        b.d.absorb_worktree_flags(worktree::compute_repo_flags(&queries), u64::MAX / 2, None);
+        assert_eq!(b.d.unlocking.contains(&b.id), end == Torn, "tried again");
+
+        b.d.unlocking.insert(b.id);
+        b.d.pending_spawns.push(PendingSpawn {
+            ticket: b.id,
+            helper: None,
+            kind: SessionKind::Bash,
+            submit_prompt: false,
+            prompt: None,
+            source: SpawnSource::Ordinary,
+            plan: false,
+        });
+        b.d.worktree_unlocked(b.id, end);
+        let started = b.d.board.sessions.last().unwrap();
+        assert!(started.kind == SessionKind::Bash && started.state.is_live());
+        assert!(!b.d.worktrees[&b.id].locked && b.d.locking.contains(&b.id), "a worker's");
+        b.hear_lock();
+        assert!(b.d.worktrees[&b.id].locked && locked.exists());
+        assert!(b.d.locking.is_empty() && b.d.torn_locks.is_empty());
+        let _ = b.d.backend.kill_server();
     }
 }
 
@@ -777,24 +851,7 @@ fn a_recovered_merge_holds_its_ticket_until_its_agent_has_heard() {
     b.killed();
     b.d.merge_to_end(Response::Ok);
     assert_eq!(b.column(), "DONE");
-    let kill = envelope(Principal::Local, Command::KillSession { id: b.worker });
-    let import = envelope(
-        Principal::Local,
-        Command::ImportBoard {
-            folder: "/elsewhere".into(),
-            parts: Default::default(),
-            digest: String::new(),
-            read: None,
-        },
-    );
-    let archive =
-        mesimon_core::mesophon::Request::Archive { ticket: b.id.to_string(), restore: false };
-    let phone = mesimon_core::mesophon::Command {
-        operation: None,
-        incarnation: String::new(),
-        id: 1,
-        request: archive,
-    };
+    let (kill, import, phone) = colliding(&b);
     assert!(!b.d.merges.running());
     assert!(b.d.waits_for_merge(&kill) && b.d.waits_for_merge(&import));
     assert!(b.d.phone_waits_for_merge("p", &phone));
@@ -843,6 +900,15 @@ fn a_card_that_cannot_be_saved_keeps_its_merge_until_it_can() {
         let now = now_ms();
         assert!(b.told_at(now + 5_001).is_empty());
         assert_eq!((b.column(), b.records()), ("REVIEW", 1));
+        // It is a merge in hand all that while, for all but a stop, and the
+        // base it went into is the one on record.
+        let (kill, import, phone) = colliding(&b);
+        assert!(!b.d.merges.running());
+        assert!(b.d.waits_for_merge(&kill) && b.d.waits_for_merge(&import));
+        assert!(b.d.phone_waits_for_merge("p", &phone));
+        assert!(!b.d.waits_for_merge(&envelope(Principal::Local, Command::Shutdown)));
+        crate::testrepo::run(&b.repo, &["branch", "release", &b.base]);
+        b.d.board.merge_into = MergeInto::Branch("release".into());
         writable(&dir, true);
         if killed {
             b.killed();
@@ -850,6 +916,60 @@ fn a_card_that_cannot_be_saved_keeps_its_merge_until_it_can() {
         }
         let told = b.told_at(now + 3 * 5_001);
         assert_eq!((b.column(), told.len()), ("DONE", 1), "{told:?}");
+        assert!(told[0].contains("has been merged into main"), "{told:?}");
+        assert!(!b.d.waits_for_merge(&kill) && !b.d.phone_waits_for_merge("p", &phone));
         assert_eq!(b.fed("merge_ticket"), 1);
+    }
+}
+
+/// A git that fails is not a git that says no: the record stays, and its
+/// merge is finished, or let go, once git answers.
+#[test]
+fn a_merge_git_cannot_be_asked_about_is_asked_again() {
+    for made in [true, false] {
+        let mut b = bed();
+        b.notices();
+        b.landing();
+        if !made {
+            crate::testrepo::run(&b.repo, &["reset", "-q", "--hard", &b.base]);
+        }
+        b.killed();
+        let (git, gone) = (b.repo.join(".git"), b.repo.join("gone"));
+        std::fs::rename(&git, &gone).unwrap();
+        b.d.merge_to_end(Response::Ok);
+        assert_eq!((b.column(), b.records()), ("REVIEW", 1), "kept");
+        let (kill, ..) = colliding(&b);
+        assert!(!b.d.merges.running() && b.d.waits_for_merge(&kill));
+        // It may be long: the ticket is not held for good.
+        *b.d.merges.unread.get_mut(&b.id).unwrap() = 1;
+        assert!(!b.d.waits_for_merge(&kill));
+        std::fs::rename(&gone, &git).unwrap();
+        let told = b.told_at(now_ms() + 5_001);
+        assert_eq!(told.len(), usize::from(made), "{told:?}");
+        assert_eq!(b.column(), if made { "DONE" } else { "REVIEW" });
+        assert_eq!(b.records(), usize::from(made), "until its receipt");
+        assert!(b.d.merges.unread.is_empty());
+    }
+}
+
+/// The notice turned on or off while git was in it: the record and the
+/// delivery go by one answer, so a kill finds a record for every notice due.
+#[test]
+fn a_notice_switched_during_the_landing_is_decided_once() {
+    for on in [true, false] {
+        let mut b = bed();
+        b.notices();
+        let pref = |b: &Bed, on: bool| {
+            let text = format!(r#"{{"merge_train_notice": {on}}}"#);
+            std::fs::write(b.d.paths.prefs_file(), text).unwrap();
+        };
+        pref(&b, !on);
+        let landed = b.landing();
+        pref(&b, on);
+        let r = b.hear(landed);
+        assert!(matches!(&r, Some(Response::Merge { notified, .. }) if *notified == on), "{r:?}");
+        assert_eq!((b.records(), b.d.owed.len()), (usize::from(on), usize::from(on)));
+        b.killed();
+        assert_eq!(b.told_at(now_ms()).len(), usize::from(on));
     }
 }

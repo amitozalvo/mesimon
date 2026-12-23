@@ -1240,7 +1240,12 @@ fn glob_seg(pat: &str, s: &str) -> bool {
 pub fn lock(repo: &Path, wt: &Path, key: &str, session: uuid::Uuid, pid: u32) -> Result<()> {
     let reason = format!("mesimon: ticket {key} session {session} pid {pid}");
     let wt_s = wt.to_string_lossy().into_owned();
-    git(repo, &["worktree", "lock", "--reason", &reason, &wt_s]).map(|_| ())
+    // A lock of this ticket's that stayed on (`Unlocked::Torn`) is its lock.
+    let ours = format!("already locked, reason: mesimon: ticket {key} ");
+    match git(repo, &["worktree", "lock", "--reason", &reason, &wt_s]) {
+        Err(e) if !e.to_string().contains(&ours) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 pub fn unlock(repo: &Path, wt: &Path) -> Result<()> {
@@ -1267,18 +1272,29 @@ pub fn lock_legs(legs: &[Leg], key: &str, session: uuid::Uuid) -> bool {
     true
 }
 
-/// `lock_legs` undone, whole or not at all: a leg git would not unlock has
-/// the ones before it locked again.
-pub fn unlock_legs(legs: &[Leg], key: &str, session: uuid::Uuid) -> bool {
+/// What a tree's lock is once git was asked to let it go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unlocked {
+    Whole,
+    /// Git would not, and every leg is locked as before.
+    Held,
+    /// Git would not, and a leg let go before could not be locked again.
+    Torn,
+}
+
+/// `lock_legs` undone: a leg git would not unlock has the ones before it
+/// locked again, every one of them tried.
+pub fn unlock_legs(legs: &[Leg], key: &str, session: uuid::Uuid) -> Unlocked {
     for (i, leg) in legs.iter().enumerate() {
         if unlock(&leg.repo, &leg.path).is_err() {
+            let mut held = true;
             for done in &legs[..i] {
-                let _ = lock(&done.repo, &done.path, key, session, std::process::id());
+                held &= lock(&done.repo, &done.path, key, session, std::process::id()).is_ok();
             }
-            return false;
+            return if held { Unlocked::Held } else { Unlocked::Torn };
         }
     }
-    true
+    Unlocked::Whole
 }
 
 /// One parsed row of `git worktree list --porcelain -z`.
@@ -1409,11 +1425,20 @@ pub fn own_commits(repo: &Path, branch: &str, base: &str, cut: &str) -> u32 {
 }
 
 pub fn is_merged(repo: &Path, branch: &str, base: &str) -> bool {
-    crate::git::git(repo)
+    ancestry(repo, branch, base).unwrap_or(false)
+}
+
+/// `is_merged`, or `None` where git could not say: only its exit 1 is a no.
+pub fn ancestry(repo: &Path, branch: &str, base: &str) -> Option<bool> {
+    let out = crate::git::git(repo)
         .args(["--no-optional-locks", "merge-base", "--is-ancestor", branch, base])
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .ok()?;
+    match out.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
 }
 
 /// `is_merged` over two local branch names, qualified so a tag or a remote
@@ -2769,31 +2794,45 @@ pub enum LegMerge {
     },
 }
 
-/// Merge the branch leg by leg, ff-only, in leg order: every touched,
+/// The branch's tip in each leg, for `merge_legs`.
+pub fn leg_tips(legs: &[Leg], branch: &str) -> Vec<String> {
+    legs.iter().map(|leg| branch_tip(&leg.repo, branch)).collect()
+}
+
+/// Merge `tips`, one a leg, ff-only, in leg order: every touched,
 /// unmerged leg is judged ff-able first (or the answer is `NeedsRebase` and
 /// nothing moves), then each is fast-forwarded into its own base. Not
 /// atomic across repositories — git has no such thing — so a refusal
 /// midway leaves the ticket half landed, and says so. Each git that can move
-/// a base has `held` (`git_holding`).
-pub fn merge_legs(legs: &[Leg], branch: &str, held: Option<&std::fs::File>) -> LegMerge {
+/// a base has `held` (`git_holding`). The branch is never read here: a base
+/// goes to the tip its caller has on record, whatever was committed since.
+pub fn merge_legs(legs: &[Leg], tips: &[String], held: Option<&std::fs::File>) -> LegMerge {
     let mut any_touched = false;
     let mut moved = Vec::new();
     let mut pending = Vec::new();
-    for leg in legs {
-        let tip = branch_tip(&leg.repo, branch);
-        if tip.is_empty() || !leg.touched(&tip) {
+    for (leg, tip) in legs.iter().zip(tips) {
+        if tip.is_empty() || !leg.touched(tip) {
             continue;
         }
         any_touched = true;
         let before = branch_tip(&leg.repo, &leg.base);
-        if is_merged(&leg.repo, &tip, &before) {
-            continue;
+        // Whether the tip is in, and else whether the base can go to it.
+        let within = ancestry(&leg.repo, tip, &before);
+        let ahead = || ancestry(&leg.repo, &before, tip);
+        match within.and_then(|within| if within { Some(None) } else { ahead().map(Some) }) {
+            Some(None) => {}
+            Some(Some(true)) => pending.push((leg, tip, before)),
+            Some(Some(false)) => moved.push((leg.name.clone(), leg.base.clone())),
+            None => {
+                return LegMerge::Refused {
+                    landed: Vec::new(),
+                    leg: leg.name.clone(),
+                    base: leg.base.clone(),
+                    error: format!("git could not compare the branch with {}", leg.base),
+                    full_disk: None,
+                }
+            }
         }
-        if !ff_possible(&leg.repo, &tip, &before) {
-            moved.push((leg.name.clone(), leg.base.clone()));
-            continue;
-        }
-        pending.push((leg, tip, before));
     }
     if !any_touched {
         return LegMerge::Nothing;
@@ -2810,7 +2849,7 @@ pub fn merge_legs(legs: &[Leg], branch: &str, held: Option<&std::fs::File>) -> L
             if branch_tip(&leg.repo, &leg.base) != before {
                 bail!("{} moved after preflight; retry the fast-forward merge", leg.base);
             }
-            ff_merge_holding(&leg.repo, &tip, &leg.base, held)
+            ff_merge_holding(&leg.repo, tip, &leg.base, held)
         })();
         match advance {
             Ok(()) => landed.push((leg.name.clone(), leg.base.clone())),
@@ -3233,17 +3272,19 @@ mod tests {
             branch_oid: main.clone(),
         }];
         std::fs::write(staging.join("dirty.txt"), "keep\n").unwrap();
-        assert!(matches!(merge_legs(&legs, "topic", None), LegMerge::Refused { landed, error, .. }
-            if landed.is_empty() && error.contains("uncommitted changes")));
+        assert!(
+            matches!(merge_legs(&legs, &leg_tips(&legs, "topic"), None), LegMerge::Refused { landed, error, .. }
+            if landed.is_empty() && error.contains("uncommitted changes"))
+        );
         assert_eq!(branch_tip(&repo, "staging"), main);
         assert_eq!(std::fs::read_to_string(staging.join("dirty.txt")).unwrap(), "keep\n");
         std::fs::remove_file(staging.join("dirty.txt")).unwrap();
-        assert!(matches!(merge_legs(&legs, "topic", None), LegMerge::Merged(_)));
+        assert!(matches!(merge_legs(&legs, &leg_tips(&legs, "topic"), None), LegMerge::Merged(_)));
         assert_eq!(branch_tip(&repo, "staging"), tip);
         assert_eq!(std::fs::read_to_string(staging.join("batch.txt")).unwrap(), "batch\n");
         assert_eq!(branch_tip(&repo, "main"), main, "board checkout stays on main");
         assert!(!repo.join("batch.txt").exists());
-        assert!(matches!(merge_legs(&legs, "topic", None), LegMerge::Already));
+        assert!(matches!(merge_legs(&legs, &leg_tips(&legs, "topic"), None), LegMerge::Already));
         std::fs::remove_dir_all(repo).ok();
     }
 
@@ -5499,6 +5540,41 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// The tip on record is the one that lands, whatever was committed after
+    /// it was read, and only git's own no is a no.
+    #[test]
+    fn a_merge_lands_the_tip_it_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        testrepo::init(&repo, "a", "one");
+        let base = branch_tip(&repo, "main");
+        testrepo::run(&repo, &["checkout", "-qb", "topic"]);
+        testrepo::commit(&repo, "b", "two", "deliver");
+        let legs = [Leg {
+            recut: None,
+            name: String::new(),
+            repo: repo.clone(),
+            path: dir.path().join("topic"),
+            base: "main".into(),
+            base_oid: base.clone(),
+            branch_oid: base.clone(),
+        }];
+        let tips = leg_tips(&legs, "topic");
+        testrepo::run(&repo, &["commit", "-q", "--amend", "-m", "amended"]);
+        testrepo::run(&repo, &["checkout", "-q", "main"]);
+        assert_ne!(leg_tips(&legs, "topic"), tips);
+        assert!(matches!(merge_legs(&legs, &tips, None), LegMerge::Merged(_)));
+        assert_eq!(branch_tip(&repo, "main"), tips[0]);
+
+        assert_eq!(ancestry(&repo, &base, "main"), Some(true));
+        assert_eq!(ancestry(&repo, "topic", "main"), Some(false));
+        let gone = "1".repeat(40);
+        assert_eq!(ancestry(&repo, &gone, "main"), None);
+        assert!(matches!(merge_legs(&legs, &[gone], None), LegMerge::Refused { error, .. }
+            if error.contains("could not compare")));
+        assert_eq!(branch_tip(&repo, "main"), tips[0]);
+    }
+
     #[test]
     fn a_leg_that_stays_locked_keeps_the_ones_before_it_locked() {
         let Some(root) = workspace_scratch("wsunlock") else { return };
@@ -5520,10 +5596,24 @@ mod tests {
         assert!(taken.len() > 1 && taken.iter().all(|n| *n == 1), "{taken:?}");
         let last = legs.len() - 1;
         let path = std::mem::replace(&mut legs[last].path, root.join("nowhere"));
-        assert!(!unlock_legs(&legs, "T-1", me));
+        assert_eq!(unlock_legs(&legs, "T-1", me), Unlocked::Held);
         assert_eq!(locked(&legs), taken);
+        // The first leg's lock cannot be put back: said, and not called held.
+        use std::os::unix::fs::PermissionsExt;
+        unlock(&legs[0].repo, &legs[0].path).unwrap();
+        let admin = git(&legs[0].path, &["rev-parse", "--absolute-git-dir"]).unwrap();
+        let mode = |m| std::fs::set_permissions(admin.trim(), PermissionsExt::from_mode(m));
+        mode(0o555).unwrap();
+        assert_eq!(unlock_legs(&legs, "T-1", me), Unlocked::Torn);
+        mode(0o755).unwrap();
         legs[last].path = path;
-        assert!(unlock_legs(&legs, "T-1", me));
+        assert!(locked(&legs)[0] == 0 && locked(&legs)[last] == 1);
+        // The next lock takes the whole tree, over the leg still locked.
+        assert!(lock_legs(&legs, "T-1", me));
+        assert_eq!(locked(&legs), taken);
+        assert!(!lock_legs(&legs, "T-2", me), "another ticket's lock is not ours");
+        assert!(lock_legs(&legs, "T-1", me));
+        assert_eq!(unlock_legs(&legs, "T-1", me), Unlocked::Whole);
         assert!(locked(&legs).iter().all(|n| *n == 0));
     }
 
@@ -5532,13 +5622,13 @@ mod tests {
         let Some(root) = workspace_scratch("wsmerge") else { return };
         let b = ws_provision(&root, true, &mut |_, _| {}).unwrap();
         let legs = b.legs(&root, "");
-        assert_eq!(merge_legs(&legs, &b.branch, None), LegMerge::Nothing);
+        assert_eq!(merge_legs(&legs, &leg_tips(&legs, &b.branch), None), LegMerge::Nothing);
 
         testrepo::commit(&b.path.join("api"), "new.ts", "x\n", "api work");
         testrepo::commit(&b.path.join("web"), "page.tsx", "branch side\n", "web work");
         // `web`'s checkout is dirty on the very file: git refuses that ff.
         std::fs::write(root.join("web/page.tsx"), "uncommitted\n").unwrap();
-        let got = merge_legs(&legs, &b.branch, None);
+        let got = merge_legs(&legs, &leg_tips(&legs, &b.branch), None);
         match got {
             LegMerge::Refused { landed, leg, base, error, .. } => {
                 assert_eq!(landed, vec![("api".to_string(), "main".to_string())]);
@@ -5552,10 +5642,10 @@ mod tests {
         // Clean the checkout: the next call continues where it stopped.
         testrepo::run(&root.join("web"), &["checkout", "-q", "--", "page.tsx"]);
         assert_eq!(
-            merge_legs(&legs, &b.branch, None),
+            merge_legs(&legs, &leg_tips(&legs, &b.branch), None),
             LegMerge::Merged(vec![("web".to_string(), "main".to_string())])
         );
-        assert_eq!(merge_legs(&legs, &b.branch, None), LegMerge::Already);
+        assert_eq!(merge_legs(&legs, &leg_tips(&legs, &b.branch), None), LegMerge::Already);
         assert_eq!(
             landed_words(&[("".into(), "master".into()), ("api".into(), "main".into())]),
             "master, api/main"
@@ -5566,7 +5656,7 @@ mod tests {
         testrepo::commit(&b.path.join("web"), "more.tsx", "y\n", "more web work");
         testrepo::commit(&b.path.join("api"), "more.ts", "y\n", "more api work");
         assert_eq!(
-            merge_legs(&legs, &b.branch, None),
+            merge_legs(&legs, &leg_tips(&legs, &b.branch), None),
             LegMerge::NeedsRebase(vec![("web".to_string(), "main".to_string())])
         );
         assert!(

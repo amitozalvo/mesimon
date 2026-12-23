@@ -15,6 +15,17 @@ pub(super) struct LegRead {
 }
 
 impl BranchQuery {
+    /// The same branch, asked against the bases `of` names.
+    pub(super) fn against(mut self, of: impl Fn(&worktree::Leg) -> Option<String>) -> Self {
+        for leg in &mut self.legs {
+            if let Some(base) = of(leg) {
+                leg.base = base;
+                self.resolve_base = false;
+            }
+        }
+        self
+    }
+
     pub(super) fn read(&self, ancestry: bool) -> Vec<LegRead> {
         self.legs
             .iter()

@@ -790,7 +790,8 @@ impl TmuxBackend {
         let _ = self.run(&["delete-buffer", "-b", buffer]);
     }
 
-    fn paste_loaded(&self, sid16: &str, prefix: &str, buffer: &str) -> Result<()> {
+    /// `paste_after_literal` for words loaded already: no Enter.
+    pub fn paste_loaded(&self, sid16: &str, prefix: &str, buffer: &str) -> Result<()> {
         let mut keys = Vec::new();
         if !prefix.is_empty() {
             keys.extend(["send-keys", "-t", sid16, "-l", "--", prefix, ";"]);

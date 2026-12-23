@@ -121,10 +121,20 @@ impl Daemon {
         sid: &str,
         screen: &mesimon_backend_tmux::InputScreen,
     ) -> bool {
+        self.codex_local_with(id, || self.clients_at_pane(sid), screen)
+    }
+
+    /// `codex_local_allowed`, the pane's clients read by the caller.
+    pub(super) fn codex_local_with(
+        &self,
+        id: uuid::Uuid,
+        clients: impl FnOnce() -> PaneClients,
+        screen: &mesimon_backend_tmux::InputScreen,
+    ) -> bool {
         let has_side_chats = self.board.session(id).is_some_and(|s| s.codex_has_side_chats);
         self.codex_view(id, screen).is_some()
             && (!has_side_chats
-                || (self.clients_at_pane(sid) != PaneClients::Here
+                || (clients() != PaneClients::Here
                     && (screen.cursor.is_some() || codex::split_column(screen) == Some(None))))
     }
 

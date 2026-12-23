@@ -273,7 +273,8 @@ legs — never `paths.repo_root` alone. **Merges are ff-only.** **The board's ow
 writer** (`server/merging.rs`, T-2045): a worker reads the branch, the writer judges the ticket
 again, a worker fast-forwards, and what would meet that merge waits for it (`tree_held`,
 `waits_for_merge`, and `phone_waits_for_merge`) until its notice is typed, or until its agent is
-found at work after a restart; a stop waits for git and at most 10 s for the keys. A branch reads merged by ancestry *or* by
+found at work after a restart, and while a landed one waits for the disk; a stop waits for git and
+at most 10 s for the keys. Only the tips in the merge's record are ever merged. A branch reads merged by ancestry *or* by
 patch-id against one target ref — and that comparison **writes nothing**, because README promise
 1 does not allow a loose object in the repo. The DONE gate and the delete gate go through
 `ticket_merged`, and **they must answer as the card does**. Teardown waits for the reaper: never

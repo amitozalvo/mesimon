@@ -69761,3 +69761,24 @@ the card. `a_stop_during_a_merge…` failed once by asking a second stop of the 
 leaving; it waits for that one to go. New e2es: a git held at its ref transaction that outlives a
 SIGKILL, and a SIGKILL at `load-buffer`. Not run: the mod road, Clippy on all targets, a live
 daemon. The suite after merge is still owed.
+
+**After the third review (four edges).**
+- **The tip on record is the tip that lands.** `Record::aim` hands the merge the SHAs it wrote and
+  `merge_legs` takes them; the branch is not read again, so one amended after the save is not
+  merged. `merge-base --is-ancestor` has three answers (`worktree::ancestry`): exit 1 is a no,
+  anything else is not an answer. Recovery then keeps the record and asks every 5 s; the ticket
+  is held 60 s of that, since a base that is gone for good never answers.
+- **Whether the agent is told is asked once**, as the landing is heard. The record and the delivery
+  go by that answer, so a pref switched while git was in it neither sends a notice with no record
+  nor leaves a record with no notice.
+- **A merge that waits for the disk is a merge in hand** (`Merges::unheard`), as is one queued
+  behind another, for all but a stop. Its retry is judged on the bases in its record, so a changed
+  `merge_into` no longer drops it. A record no daemon has told of is still dropped where the target
+  changed under it, as a live landing is.
+- **Locks.** `unlock_legs` says `Whole`, `Held` or `Torn`; a torn tree is recorded unlocked and its
+  unlock tried again. `git worktree lock` runs on a worker for every start, and `locked` is
+  recorded once git took it. Refused: starting only after the lock, which would put a slow git in
+  front of every launch; for that moment the tree has a session and no lock.
+- **A Codex pane with no bound sender** has its notice pasted and entered by the notice's worker,
+  each on a reading the writer judged. Words in the box before the paste leave the notice parked.
+  One left: a launch whose `/plan` was given up types whatever it owes on the writer, unentered.

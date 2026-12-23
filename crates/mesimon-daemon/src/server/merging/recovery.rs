@@ -6,7 +6,7 @@ use super::*;
 /// A Claude seat a restart left unread takes the notice after this long.
 const UNREAD_SEAT_MS: u64 = 5_000;
 /// How long the ticket waits for a notice whose agent's state is not known.
-const OWED_HOLDS_MS: u64 = 60_000;
+pub(super) const OWED_HOLDS_MS: u64 = 60_000;
 /// How soon a step the disk refused is tried again.
 const RETRY_MS: u64 = 5_000;
 
@@ -90,8 +90,21 @@ impl Daemon {
             self.merges.unfinished.push_back(record);
             return false;
         }
-        // A target changed by hand since is not the one this merge met.
-        let made = settled == Settled::Made && record.into == self.board.merge_into;
+        // Git was not asked, which is no answer: the record stands.
+        if settled == Settled::Unread {
+            let now = now_ms();
+            if let std::collections::hash_map::Entry::Vacant(first) = self.merges.unread.entry(id) {
+                first.insert(now);
+                self.journal.line("git could not say how a merge ended; it is asked again");
+            }
+            self.merges.later.push((now + RETRY_MS, record));
+            return false;
+        }
+        self.merges.unread.remove(&id);
+        // A target changed by hand since is not the one this merge met. One
+        // the board has told of already landed before that.
+        let made =
+            settled == Settled::Made && (record.told || record.into == self.board.merge_into);
         if !record.told {
             let key = self.board.ticket(id).map(|t| t.short_key.clone()).unwrap_or_default();
             self.journal.line(&format!(

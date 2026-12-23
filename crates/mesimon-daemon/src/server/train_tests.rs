@@ -676,6 +676,66 @@ mod merge_delivery {
         park_sent_notice(Agy);
     }
 
+    /// A Codex pane with no bound sender: the writer's turn that finds its
+    /// box ready asks tmux nothing, and the paste and its Enter are a
+    /// worker's, each let go on a reading of the box.
+    #[test]
+    fn a_codex_notice_is_typed_off_the_writer() {
+        let mut f = Fixture::new(Codex, false);
+        let repo = f.d.paths.repo_root.clone();
+        let sid = f.d.board.session(f.worker).unwrap().sid16();
+        let script = r"printf '\033[2J\033[H› '; exec cat > received";
+        let pane = f.d.backend.spawn(&sid, &repo, &["/bin/sh".into(), "-c".into(), script.into()]);
+        f.d.board.sessions[0].pane_key = Some(pane.unwrap());
+        let drawn = |f: &Fixture| f.d.backend.capture_input_screen(&sid).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while !crate::agents::codex::input_ready(&drawn(&f)) {
+            assert!(Instant::now() < until, "{:?}", drawn(&f));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        f.merge(false, false);
+        assert!(f.d.owed[&f.worker].parked.is_some() && f.d.merges.take_notices().is_empty());
+        let sample = |f: &mut Fixture| {
+            let (at, screen) = (now_ms(), drawn(f));
+            f.d.screens.insert(sid.clone(), (at, screen));
+            f.d.attached_at = at;
+        };
+        f.d.codex_ready.insert(f.worker);
+        sample(&mut f);
+
+        f.d.drive_codex_inputs(now_ms());
+        assert!(f.d.notice_typing(f.worker) && f.d.owed[&f.worker].parked.is_some());
+        assert!(!crate::agents::codex::composer_holds_text(&drawn(&f)), "no key on this turn");
+        let kill = Envelope {
+            principal: Principal::Local,
+            command: Command::KillSession { id: f.worker },
+        };
+        assert!(f.d.waits_for_merge(&kill));
+        // Nor on the next, while the worker has it.
+        f.d.drive_codex_inputs(now_ms());
+        let jobs = f.d.merges.take_notices();
+        assert_eq!(jobs.len(), 1);
+        // A box that filled since the sample takes nothing, and the words wait.
+        f.d.backend.send_text(&sid, "draft").unwrap();
+        for job in jobs {
+            let (id, receipt) = job.names();
+            assert!(job.run(|read| f.d.notice_seen(id, receipt, read)).is_none());
+        }
+        assert!(f.d.owed[&f.worker].parked.is_some() && !f.d.notice_typing(f.worker));
+        f.d.backend.press_key(&sid, "C-u").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        sample(&mut f);
+        f.d.drive_codex_inputs(now_ms());
+        f.d.type_notices();
+        assert!(!f.d.notice_typing(f.worker) && !f.d.waits_for_merge(&kill));
+        let rec = f.d.board.session(f.worker).unwrap();
+        assert!(rec.codex_submit_sent && rec.observation_hold, "its turn is awaited");
+        assert!(!f.d.codex_input_due.contains_key(&f.worker));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(std::fs::read_to_string(repo.join("received")).unwrap(), "M receipt\n");
+        let _ = f.d.backend.kill_server();
+    }
+
     #[test]
     fn notice_release_prevents_column_tier_relaunch() {
         let mut f = Fixture::new(Hooks, false);

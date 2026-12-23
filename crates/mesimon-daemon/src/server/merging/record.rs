@@ -48,6 +48,8 @@ pub(in crate::server) enum Settled {
     Never,
     /// It is alive and may still make it.
     AtWork,
+    /// Git, or the lock on the record, could not be asked.
+    Unread,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -96,19 +98,27 @@ impl Record {
         Record { schema_version, ticket, branch, column, into, by, notice, legs, phase, told }
     }
 
-    /// The branches about to move, read where they are about to be moved.
-    pub(super) fn aim(&mut self, legs: &[worktree::Leg]) {
+    /// The branches about to move, read once: the tips returned are the ones
+    /// on record, and the only ones the merge may move a base to.
+    pub(super) fn aim(&mut self, legs: &[worktree::Leg]) -> Vec<String> {
+        let tips = worktree::leg_tips(legs, &self.branch);
         self.legs = legs
             .iter()
-            .map(|leg| (leg, worktree::branch_tip(&leg.repo, &self.branch)))
+            .zip(&tips)
             .filter(|(leg, tip)| !tip.is_empty() && leg.touched(tip))
             .map(|(leg, tip)| Leg {
                 name: leg.name.clone(),
                 repo: leg.repo.clone(),
                 base: leg.base.clone(),
-                tip,
+                tip: tip.clone(),
             })
             .collect();
+        tips
+    }
+
+    /// The base this leg went into, whatever the board's target is now.
+    pub(super) fn base_of(&self, leg: &worktree::Leg) -> Option<String> {
+        self.legs.iter().find(|l| l.name == leg.name).map(|l| l.base.clone())
     }
 
     /// The base it went into, as its notice names it, whatever the board's
@@ -142,29 +152,45 @@ impl Record {
         }
     }
 
-    /// Every branch it names is in its base.
-    fn made(&self) -> bool {
-        !self.legs.is_empty()
-            && self
-                .legs
-                .iter()
-                .all(|l| worktree::is_merged(&l.repo, &l.tip, &format!("refs/heads/{}", l.base)))
+    /// Whether every branch it names is in its base; `None` where git could
+    /// not say it of one and said no of none.
+    fn made(&self) -> Option<bool> {
+        let mut said = Some(!self.legs.is_empty());
+        for leg in &self.legs {
+            let base = format!("refs/heads/{}", leg.base);
+            match worktree::ancestry(&leg.repo, &leg.tip, &base) {
+                Some(true) => {}
+                Some(false) => return Some(false),
+                None => said = None,
+            }
+        }
+        said
     }
 
     /// Whether git made the merge. A git outlives the daemon that started it,
-    /// so the answer is no only once none holds the record.
+    /// so the answer is no only once none holds the record, and only where
+    /// git gave it.
     pub(super) fn settle(&self, paths: &Paths) -> Settled {
         let began = Instant::now();
         loop {
-            if self.made() {
+            if self.made() == Some(true) {
                 return Settled::Made;
             }
-            let at_work = std::fs::File::open(file(paths, self.ticket))
-                .and_then(|f| lock(&f))
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+            use std::io::ErrorKind::{NotFound, WouldBlock};
+            let at_work = match std::fs::File::open(file(paths, self.ticket)).and_then(|f| lock(&f))
+            {
+                Ok(()) => false,
+                Err(e) if e.kind() == NotFound => false,
+                Err(e) if e.kind() == WouldBlock => true,
+                Err(_) => return Settled::Unread,
+            };
             if !at_work {
                 // One that ended since the look above may have made it.
-                return if self.made() { Settled::Made } else { Settled::Never };
+                return match self.made() {
+                    Some(true) => Settled::Made,
+                    Some(false) => Settled::Never,
+                    None => Settled::Unread,
+                };
             }
             if began.elapsed() >= GIT_LINGERS {
                 return Settled::AtWork;

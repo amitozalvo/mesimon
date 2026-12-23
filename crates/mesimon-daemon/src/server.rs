@@ -734,9 +734,9 @@ enum Msg {
     NoticeSeen(uuid::Uuid, ulid::Ulid, Box<merging::PaneRead>, Sender<merging::Permit>),
     NoticePasted(uuid::Uuid, ulid::Ulid, Result<(), String>),
     /// A tree's lock was let go (or not) after its last session left.
-    WorktreeUnlocked(ulid::Ulid, bool),
-    /// A worker locked the tree again: whether git took it.
-    WorktreeRelocked(ulid::Ulid, bool),
+    WorktreeUnlocked(ulid::Ulid, worktree::Unlocked),
+    /// A worker asked git to lock a session's tree: whether it did.
+    WorktreeLocked(ulid::Ulid, bool),
     /// A forge pass landed (T-739): the generation it was asked under, and
     /// what it found.
     /// Daemon-owned Remote Control keep-awake state changed (T-1527).
@@ -1525,6 +1525,11 @@ pub struct Daemon {
     steer_effects: HashMap<ulid::Ulid, Vec<steer::AfterPaste>>,
     /// Trees whose lock a worker is letting go of (T-2045).
     unlocking: std::collections::HashSet<ulid::Ulid>,
+    /// Trees a worker is locking for a session in them.
+    locking: std::collections::HashSet<ulid::Ulid>,
+    /// Trees with some repositories unlocked and some not: not locked, and
+    /// still to be let go of.
+    torn_locks: std::collections::HashSet<ulid::Ulid>,
     steer_calls: Option<Vec<std::sync::mpsc::Receiver<Result<(), String>>>>,
     /// Samples whose read is on a worker thread, by id, with their parked
     /// replies. Memory only: a restart drops the read and the call with it.
@@ -2304,7 +2309,8 @@ pub fn run(paths: Paths) -> Result<()> {
             Msg::MergeStep(_) => "merge".into(),
             Msg::PhoneHeld(..) => "mesophon".into(),
             Msg::NoticeSeen(..) | Msg::NoticePasted(..) => "merged notice".into(),
-            Msg::WorktreeUnlocked(..) | Msg::WorktreeRelocked(..) => "worktree unlocked".into(),
+            Msg::WorktreeUnlocked(..) => "worktree unlocked".into(),
+            Msg::WorktreeLocked(..) => "worktree locked".into(),
             Msg::WorktreeFlags(..) => "worktree flags".into(),
             Msg::ForgeRemotes(..) => "forge remotes".into(),
             Msg::ForgePrepared(..) => "forge prepared".into(),
@@ -2416,7 +2422,7 @@ pub fn run(paths: Paths) -> Result<()> {
             }
             Msg::NoticePasted(id, receipt, result) => d.notice_pasted(id, receipt, result),
             Msg::WorktreeUnlocked(ticket, released) => d.worktree_unlocked(ticket, released),
-            Msg::WorktreeRelocked(ticket, taken) => d.worktree_relocked(ticket, taken),
+            Msg::WorktreeLocked(ticket, taken) => d.worktree_locked(ticket, taken),
             Msg::WorktreeFlags(sample) => {
                 d.on_worktree_flags(sample);
                 if !d.wt_refresh_pending {
@@ -3015,6 +3021,8 @@ impl Daemon {
             sample_wait: None,
             steer_effects: HashMap::new(),
             unlocking: Default::default(),
+            locking: Default::default(),
+            torn_locks: Default::default(),
             steer_calls: None,
             samples: HashMap::new(),
             sample_seq: 0,
@@ -7536,7 +7544,7 @@ impl Daemon {
             }
             // A phone's words wait while the seat holds Remote Control
             // (T-1669, Carbon R3), parked as they are.
-            if self.owed_held(id) {
+            if self.owed_held(id) || self.notice_typing(id) {
                 continue;
             }
             if !self.owed_allowed(id) {
@@ -7698,31 +7706,13 @@ impl Daemon {
                     }
                 }
                 if submit && self.backend.send_enter(input).is_ok() {
-                    // A local command may produce no model turn at all.
-                    let slash = self
-                        .owed
-                        .get(&id)
-                        .and_then(|o| o.sent.as_ref())
-                        .is_some_and(|w| is_slash(&w.text));
-                    if let Some(owed) = self.owed.get_mut(&id) {
-                        owed.expires = slash.then(|| now + composer_wait_ms());
-                        if slash {
-                            owed.screen_after = now;
-                        }
-                    }
                     if wake {
                         self.wake_entered(id);
                     }
                     if self.control_owns(id) {
                         self.control_submitted(id);
                     }
-                    if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
-                        rec.codex_submit_sent = true;
-                        rec.codex_slash_entered = slash;
-                        rec.codex_board_submit =
-                            self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
-                        rec.observation_hold = true;
-                    }
+                    self.codex_entered(id, now);
                     dirty = true;
                 } else if submit && self.fail_parked_answer(id) {
                     dirty = true;
@@ -7831,6 +7821,11 @@ impl Daemon {
                 self.want_person(&sid);
                 continue;
             }
+            // The merged notice's keys, its Enter too, are a worker's.
+            if submit && self.owed.get(&id).is_some_and(|o| o.notice) {
+                self.codex_notice_off_writer(id, text);
+                continue;
+            }
             if !self.owed_notice_leaves(id) {
                 dirty = true;
                 continue;
@@ -7905,6 +7900,25 @@ impl Daemon {
             dirty = true;
         }
         dirty
+    }
+
+    /// The Enter of the words in a Codex box: a turn is awaited, or of a
+    /// local command, which may produce no model turn at all, its box.
+    fn codex_entered(&mut self, id: uuid::Uuid, now: u64) {
+        let sent = self.owed.get(&id).and_then(|o| o.sent.as_ref());
+        let slash = sent.is_some_and(|w| is_slash(&w.text));
+        if let Some(owed) = self.owed.get_mut(&id) {
+            owed.expires = slash.then(|| now + composer_wait_ms());
+            if slash {
+                owed.screen_after = now;
+            }
+        }
+        if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == id) {
+            rec.codex_submit_sent = true;
+            rec.codex_slash_entered = slash;
+            rec.codex_board_submit = self.owed.get(&id).is_some_and(|o| o.ack.board_authored);
+            rec.observation_hold = true;
+        }
     }
 
     /// An entered `/clear` or `/new` took: the runtime switched to
@@ -15660,8 +15674,8 @@ impl Daemon {
     /// made for a person or the crown (T-613), where the merged-notice pref
     /// is on, as the train's pass does. The word is the receipt's: `sent`,
     /// `off`, `no_pane` or `failed`.
-    fn notice_after_merge(&mut self, id: ulid::Ulid, by: &Principal) -> &'static str {
-        if !self.merged_notice_wanted() {
+    fn notice_after_merge(&mut self, id: ulid::Ulid, by: &Principal, wanted: bool) -> &'static str {
+        if !wanted {
             return "off";
         }
         self.send_merged_notice(id, by, false)
@@ -25504,21 +25518,36 @@ impl Daemon {
         self.persist_and_notify();
     }
 
-    /// Take the worktree lock when a session starts in it (12 §12.3.2).
+    /// Take the worktree lock when a session starts in it (12 §12.3.2), on a
+    /// worker: `locked` says it once git has (`worktree_locked`).
     fn lock_worktree(&mut self, ticket: ulid::Ulid, session: uuid::Uuid) {
-        let Some(b) = self.worktrees.get_mut(&ticket) else { return };
-        if b.status != BindingStatus::Attached || b.locked {
+        let Some(b) = self.worktrees.get(&ticket) else { return };
+        // One coming off is taken once it is (`worktree_unlocked`).
+        if b.status != BindingStatus::Attached
+            || b.locked
+            || self.unlocking.contains(&ticket)
+            || !self.locking.insert(ticket)
+        {
             return;
         }
         let key = self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
         let legs = b.legs(&self.paths.repo_root, "");
-        if !worktree::lock_legs(&legs, &key, session) {
+        self.off_writer(move || {
+            Msg::WorktreeLocked(ticket, worktree::lock_legs(&legs, &key, session))
+        });
+    }
+
+    fn worktree_locked(&mut self, ticket: ulid::Ulid, taken: bool) {
+        self.locking.remove(&ticket);
+        if !taken || self.tearing_down.contains(&ticket) {
             return;
         }
-        if let Some(b) = self.worktrees.get_mut(&ticket) {
+        let Some(b) = self.worktrees.get_mut(&ticket) else { return };
+        if b.status == BindingStatus::Attached {
             b.locked = true;
+            self.torn_locks.remove(&ticket);
+            self.persist_worktrees();
         }
-        self.persist_worktrees();
     }
 
     /// The bindings as `compute_repo_flags` wants them: one query per
@@ -27197,7 +27226,10 @@ impl Daemon {
         for tid in tickets {
             let (locked, attached) = {
                 let b = &self.worktrees[&tid];
-                (b.locked, b.status == BindingStatus::Attached)
+                (
+                    b.locked || self.torn_locks.contains(&tid),
+                    b.status == BindingStatus::Attached && !self.locking.contains(&tid),
+                )
             };
             // Release the lock once the last session on the ticket is gone.
             if locked && attached && self.tree_session(tid).is_none() && self.unlocking.insert(tid)
@@ -27226,37 +27258,29 @@ impl Daemon {
     /// The tree's lock is off, or git would not let it go and the next sample
     /// tries again. A start that came meanwhile waited (`resolve_spawn_cwd`)
     /// and goes now, taking the lock as any does.
-    fn worktree_unlocked(&mut self, ticket: ulid::Ulid, released: bool) {
-        if released {
+    fn worktree_unlocked(&mut self, ticket: ulid::Ulid, end: worktree::Unlocked) {
+        use worktree::Unlocked::{Held, Torn, Whole};
+        self.unlocking.remove(&ticket);
+        if end != Held {
             if let Some(b) = self.worktrees.get_mut(&ticket) {
                 b.locked = false;
             }
             self.persist_worktrees();
-            // A session that came by no start of ours: its lock is a worker's
-            // to take back, and starts wait for that too.
-            if let Some(session) = self.tree_session(ticket) {
-                let legs = self.legs_of(ticket);
-                let key =
-                    self.board.ticket(ticket).map(|t| t.short_key.clone()).unwrap_or_default();
-                self.off_writer(move || {
-                    Msg::WorktreeRelocked(ticket, worktree::lock_legs(&legs, &key, session))
-                });
-                return;
+        }
+        match end {
+            Torn => {
+                self.torn_locks.insert(ticket);
+                self.journal.line("a worktree's lock came off some of its repositories only");
             }
+            Whole => {
+                self.torn_locks.remove(&ticket);
+            }
+            Held => {}
         }
-        self.unlock_over(ticket);
-    }
-
-    fn worktree_relocked(&mut self, ticket: ulid::Ulid, taken: bool) {
-        if let Some(b) = self.worktrees.get_mut(&ticket).filter(|_| taken) {
-            b.locked = true;
+        // A session that came by no start of ours.
+        if let Some(session) = self.tree_session(ticket) {
+            self.lock_worktree(ticket, session);
         }
-        self.persist_worktrees();
-        self.unlock_over(ticket);
-    }
-
-    fn unlock_over(&mut self, ticket: ulid::Ulid) {
-        self.unlocking.remove(&ticket);
         self.replay_worktree_waiters(ticket);
         self.drain_queue();
         self.persist_sessions();

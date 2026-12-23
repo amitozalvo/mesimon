@@ -202,7 +202,7 @@ fn a_merge_is_never_told_to_a_helper() {
     let seat = b.seat;
     b.d.board.sessions.retain(|s| s.id != seat);
     let by = Principal::Automation { rule: "test".into() };
-    let told = b.d.notice_after_merge(b.worker, &by);
+    let told = b.d.notice_after_merge(b.worker, &by, true);
     assert!(matches!(told, "no_pane" | "off"), "{told}");
     assert!(b.d.owed.is_empty() && b.d.queued.is_empty());
 }
