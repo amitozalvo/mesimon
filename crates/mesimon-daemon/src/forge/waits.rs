@@ -54,10 +54,25 @@ pub enum Why {
 pub struct Wait {
     /// The host the PR was read from: two can serve one path.
     pub host: String,
+    /// The host its own URL names, which a forge may spell another way.
+    /// With the path and number, which PR this is (`Wait::of`).
+    pub pr_host: Option<String>,
     pub repo: String,
     pub number: u64,
     pub env: String,
     pub why: Why,
+}
+
+impl Wait {
+    /// Whether this is `p`'s: another host's PR of the same path and number
+    /// is another PR.
+    fn of(&self, p: &Pr) -> bool {
+        self.number == p.number && self.repo == p.repo && self.pr_host == url_host(p)
+    }
+}
+
+fn url_host(p: &Pr) -> Option<String> {
+    forge::repo_of_url(&p.url).map(|r| r.host)
 }
 
 /// What this pass found of `set`: a reason per merged PR and environment it
@@ -83,6 +98,7 @@ pub(super) fn read<'a>(
             let why = why(p, newest, env, reads, carried, looks.get(&repo), &here);
             out.extend(why.map(|why| Wait {
                 host: repo.host.clone(),
+                pr_host: url_host(p),
                 repo: p.repo.clone(),
                 number: p.number,
                 env: env.clone(),
@@ -142,8 +158,7 @@ pub fn absorb(
 ) -> Vec<Wait> {
     let answered = |w: &Wait| answered(&format!("{}/{}", w.host, w.repo));
     let mut out: Vec<Wait> = new.into_iter().filter(|w| answered(w)).collect();
-    let stands =
-        |w: &&Wait| !answered(w) && set.iter().any(|p| p.repo == w.repo && p.number == w.number);
+    let stands = |w: &&Wait| !answered(w) && set.iter().any(|p| w.of(p));
     out.extend(old.iter().filter(stands).cloned());
     out
 }
@@ -184,11 +199,11 @@ pub fn words(
     }
     merged.iter().filter(|p| !there(p) && !lacks(p)).find_map(|p| {
         let repo = repo_word(set, &p.repo);
-        let wait = waits.iter().find(|w| w.repo == p.repo && w.number == p.number && w.env == env);
+        let wait = waits.iter().find(|w| w.of(p) && w.env == env);
         // A repository that did not answer at all: nothing newer is known.
         // Its host is the one it was read from, else its URL's; one nothing
         // names is told no failure, which may be another host's.
-        let host = wait.map(|w| w.host.clone()).or_else(|| Some(forge::repo_of_url(&p.url)?.host));
+        let host = wait.map(|w| w.host.clone()).or_else(|| url_host(p));
         let key = host.map(|host| format!("{host}/{}", p.repo));
         let down = key.and_then(|key| errors.iter().find(|(k, _)| k.eq_ignore_ascii_case(&key)));
         if let Some((_, error)) = down {
@@ -261,8 +276,9 @@ mod tests {
     }
 
     fn wait(why: Why) -> Vec<Wait> {
-        let (host, repo) = ("gitlab.example.com".into(), "lab/app-v2".into());
-        vec![Wait { host, repo, number: 45, env: "staging".into(), why }]
+        let (host, repo) = ("gitlab.example.com".to_string(), "lab/app-v2".into());
+        let pr_host = Some(host.clone());
+        vec![Wait { host, pr_host, repo, number: 45, env: "staging".into(), why }]
     }
 
     fn set() -> Vec<Pr> {
@@ -441,5 +457,61 @@ mod tests {
         // Another host of the same path answering is not this one answering.
         let other = |key: &str| key == "other.example.com/lab/app-v2";
         assert_eq!(absorb(&old, Vec::new(), &set(), other), old);
+    }
+
+    /// A Summary's `B/acme/app#1` replaced by `A/acme/app#1`: one path and
+    /// number, another PR. B's last reason, and its failed call, are not A's.
+    #[test]
+    fn a_pr_replaced_by_another_hosts_takes_none_of_its_reasons() {
+        let (a, b) = ("a.example.com", "b.example.com");
+        let set = |host: &str, pipeline| {
+            let mut app = mr("acme/app", 1, &[]);
+            app.url = app.url.replace("gitlab.example.com", host);
+            app.pipeline = pipeline;
+            [app, mr("acme/site", 9, &["staging"])]
+        };
+        let reads = EnvReads {
+            reads: vec![forge::parse_gitlab_env("staging", "[]").unwrap()],
+            failed: Vec::new(),
+        };
+        let (envs, none, looks) = (["staging".to_string()], HashMap::new(), HashMap::new());
+        // One pass in which `up` alone answered, a PR read through `via`,
+        // else through its URL's host.
+        let pass = |had: &[Wait], set: &[Pr], up: &str, via: Option<&str>| {
+            let home = |p: &Pr| {
+                let mut repo = forge::repo_of_url(&p.url)?;
+                repo.host = via.map_or(repo.host, str::to_string);
+                Some(repo)
+            };
+            let read_of = |r: &Remote| (r.host == up).then_some(&reads);
+            let found = read(set, &envs, &none, &looks, home, read_of, |_, _| None);
+            absorb(had, found, set, |key| key == format!("{up}/acme/app"))
+        };
+        let say = |set: &[Pr], waits: &[Wait], errors: &[(String, String)]| {
+            words(set, waits, errors, "staging", true, false)
+        };
+        let down = |host: &str| [(format!("{host}/acme/app"), "HTTP 403".to_string())];
+        let running = Some("app !1 pipeline running".to_string());
+
+        let old = set(b, Pipeline::Running(String::new()));
+        let first = pass(&[], &old, b, None);
+        let new = set(a, Pipeline::Passed);
+        let second = pass(&first, &new, a, None);
+        let third = pass(&second, &new, a, None);
+        assert_eq!(
+            [say(&old, &first, &[]), say(&new, &second, &down(b)), say(&new, &third, &[])],
+            [running.clone(), None, None],
+        );
+        assert!(second.is_empty(), "not kept: {second:?}");
+        assert_eq!(say(&new, &first, &down(b)), None, "nor looked up");
+
+        // One forge under two names is one PR: read through its remote's
+        // host, it keeps its reason and is told that host's failure.
+        let ssh = "ssh.example.com";
+        let first = pass(&[], &old, ssh, Some(ssh));
+        let second = pass(&first, &old, a, Some(ssh));
+        assert_eq!(say(&old, &second, &[]), running);
+        let failed = Some("app could not be read (HTTP 403)".to_string());
+        assert_eq!(say(&old, &second, &down(ssh)), failed);
     }
 }

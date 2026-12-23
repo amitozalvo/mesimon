@@ -70228,8 +70228,10 @@ The relay's own test runs this flow through the real `mesimon daemon`
   with deployed commit` where git says neither. The pipeline is the repository's newest merge's alone,
   as in `merge_settled`: an older one's is not read again (T-800), so its cached `Running` never ends.
 - **A repository is its host and path.** A failed list call is matched by `Remote::key`: the host the
-  PR was last read from (`Wait::host`), else its URL's. **Left open:** a forge that prints its URLs
-  under another host than the remote's, down before any reason was kept, says nothing.
+  PR was last read from (`Wait::host`), else its URL's. A kept reason is matched to its PR by the
+  URL's own host too (`Wait::pr_host`), path and number: a Summary's `B/acme/app#1` replaced by
+  `A/acme/app#1` was told B's 403, then B's `pipeline running`. **Left open:** a forge that prints
+  its URLs under another host than the remote's, down before any reason was kept, says nothing.
 - **A GitHub status answer that is no list of statuses** (`gh` exits 0) ends the walk as a failed call
   does, its error kept. It read as "never succeeded", and an older deployment's success then moved
   the ticket.

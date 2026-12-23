@@ -789,8 +789,9 @@ fn held(b: &Bed) -> Option<String> {
 }
 
 fn waiting_on(why: crate::forge::waits::Why) -> Vec<crate::forge::waits::Wait> {
-    let (host, repo) = ("github.com".into(), "acme/app".into());
-    vec![crate::forge::waits::Wait { host, repo, number: 2, env: "production".into(), why }]
+    let (host, repo) = ("github.com".to_string(), "acme/app".into());
+    let (pr_host, env) = (Some(host.clone()), "production".into());
+    vec![crate::forge::waits::Wait { host, pr_host, repo, number: 2, env, why }]
 }
 
 /// Two merged PRs, the first in production, the second, of another
