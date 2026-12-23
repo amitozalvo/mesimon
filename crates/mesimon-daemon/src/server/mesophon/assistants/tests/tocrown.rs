@@ -185,6 +185,21 @@ impl Bed {
         let resumes = std::mem::take(&mut self.d.pending_resumes);
         self.d.replay_resumes(resumes);
     }
+    /// A board this one reaches, for a linked board's ask: its root.
+    fn linked(&mut self, name: &str) -> String {
+        let dir = self.d.paths.state_dir.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+        let me = self.d.my_root();
+        let mut links = self.d.links.value.clone();
+        links.link(&me, &other);
+        self.d.links.save(links).unwrap();
+        other
+    }
+    /// The crown's seat as its own key reads it: what a resend would send.
+    fn unsent_on(&self, sid: uuid::Uuid) -> Option<String> {
+        self.d.board.session(sid).unwrap().unsent.as_ref().map(|u| u.text.clone())
+    }
     fn card(&self) -> Vec<&str> {
         self.d
             .queued
@@ -1209,4 +1224,153 @@ fn words_parked_for_a_woken_crown_are_taken_back_when_their_ask_ends() {
         let ended = b.d.assistant_ask_ended(id).unwrap_or_default();
         assert!(ended.contains("turned off"), "by_tick {by_tick}: {ended:?}");
     }
+}
+
+/// The board gives up on a delivery the crown's mod never took. An
+/// assistant's words are not kept on the seat for a resend, which carries
+/// no binding: the ask reads `unknown`, and after the crown moves the old
+/// seat's resend has nothing of them to send.
+#[test]
+fn words_the_mod_never_took_are_not_kept_for_the_seats_resend() {
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "for the crown alone");
+    b.d.owed.get_mut(&sid).unwrap().expires = Some(1);
+    b.d.settle_owed(mesimon_core::clock::now_ms());
+    assert!(!b.d.owed.contains_key(&sid), "the board gave up on the delivery");
+    assert_eq!(b.unsent_on(sid), None, "nothing is kept on the seat");
+    assert_eq!(b.d.modroad.unhanded(sid), 0);
+    let read = b.stands(&mut seat, id);
+    assert_eq!(read.status, OpStatus::Unknown, "{read:?}");
+    assert!(read.message.contains("not sent again"), "{read:?}");
+
+    let next = b.ticket("Next crown", "");
+    b.d.crown_leaves();
+    b.d.board.crown = Some(next);
+    let refused = err_of(b.d.resend_unsent(crown));
+    assert!(refused.contains("nothing unsent"), "{refused}");
+    assert!(b.polled(sid).is_empty() && b.sent_to(sid).is_empty(), "the old crown gets nothing");
+    assert!(b.d.assistant_ask_ended(id).unwrap().contains("crown moved"));
+}
+
+/// A shutdown hands owed words over to the next daemon as `unsent`. An
+/// assistant's are not among them, as an unhanded frame or parked for a
+/// pane coming up: the next daemon reads the ask `unknown` and resends
+/// nothing.
+#[test]
+fn a_shutdown_hands_over_none_of_an_assistants_words() {
+    // A frame the bridge was never handed.
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    let id = b.unpolled(&mut seat, sid, "one");
+    assert!(!b.d.hand_over_owed(), "nothing was handed over");
+    assert_eq!(b.unsent_on(sid), None);
+    b.reboot();
+    b.d.modroad.outbox_cleared(sid);
+    assert_eq!(b.stands(&mut seat, id).status, OpStatus::Unknown);
+    assert!(!b.d.resend_after_restart(sid), "the next daemon resends nothing");
+    assert!(err_of(b.d.resend_unsent(crown)).contains("nothing unsent"));
+
+    // Words parked for the pane a wake brought up.
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    b.asleep(crown, sid, &seat);
+    b.reaping(sid);
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut seat, id, "two").status, OpStatus::Queued);
+    b.replay();
+    assert!(b.d.owed[&sid].parked.is_some());
+    assert!(!b.d.hand_over_owed(), "nothing was handed over");
+    assert_eq!(b.unsent_on(sid), None);
+    b.reboot();
+    assert_eq!(b.stands(&mut seat, id).status, OpStatus::Unknown);
+}
+
+/// A bridge that polls again without acking is handed the same frame once
+/// more. Not an assistant's whose ask ended in between, or whose binding no
+/// longer stands: the frame leaves the queue handed or not, and the second
+/// poll is handed nothing.
+#[test]
+fn a_frame_handed_once_and_not_acked_is_not_handed_again_after_its_ask_ends() {
+    type Ending = (&'static str, fn(&mut Bed, &Seat));
+    let endings: [Ending; 4] = [
+        ("the switch went off", |b, seat| b.flip(seat, Switch::Crown, false)),
+        ("the crown moved", |b, _| {
+            let next = b.ticket("Next crown", "");
+            b.d.crown_leaves();
+            b.d.board.crown = Some(next);
+        }),
+        ("the assistant was revoked", |b, seat| {
+            b.local(LocalAction::AssistantRevoke { grant: seat.grant.to_hex() }).unwrap();
+        }),
+        // Nothing said so: the poll's own read of the binding finds it.
+        ("the switch is off in the grant", |b, seat| {
+            let grants = &mut b.d.control.assistants.stored.grants;
+            grants.iter_mut().find(|g| g.id == seat.grant).unwrap().switches.crown = false;
+        }),
+    ];
+    for (what, end) in endings {
+        let mut b = bed();
+        let (_, sid) = b.crowned();
+        let mut seat = b.connect_assistant("Claude", crown_on());
+        let id = b.unpolled(&mut seat, sid, "for the crown alone");
+        let first = b.polled(sid);
+        assert!(first.len() == 1 && first[0].contains("for the crown alone"), "{what}");
+        end(&mut b, &seat);
+        let again = b.polled(sid);
+        assert!(again.is_empty(), "{what}: the second poll was handed {again:?}");
+        assert!(b.sent_to(sid).is_empty(), "{what}");
+        assert!(b.d.assistant_ask_ended(id).is_some(), "{what}");
+    }
+    // While everything stands, the unacked frame is handed again.
+    let mut b = bed();
+    let (_, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    b.unpolled(&mut seat, sid, "still wanted");
+    assert_eq!(b.polled(sid).len(), 1);
+    let again = b.polled(sid);
+    assert!(again.len() == 1 && again[0].contains("still wanted"), "{again:?}");
+}
+
+/// A linked board's ask that comes while a wake waits with words, an
+/// assistant's or the person's, waits on the card behind them and replaces
+/// neither.
+#[test]
+fn a_linked_boards_ask_never_replaces_the_words_waiting_with_a_wake() {
+    // An assistant's ask woke the sleeping crown, and the wake waits.
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let mut seat = b.connect_assistant("Claude", crown_on());
+    b.asleep(crown, sid, &seat);
+    b.reaping(sid);
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(b.asked(&mut seat, id, "from the assistant").status, OpStatus::Queued);
+    let waiting = b.d.pending_resumes[0].prompt.clone().unwrap();
+    let spoke = b.linked("spoke");
+    let taken = b.d.peer_ask(spoke, "T-1".into(), "Spoke".into(), "from the spoke".into());
+    assert!(matches!(taken, Response::PeerAsked(_)), "{taken:?}");
+    b.d.drain_queue();
+    assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some(waiting.as_str()));
+    assert!(b.d.pending_resumes[0].assistant.is_some(), "the wake is the assistant's still");
+    assert_eq!(b.card(), ["from the spoke"], "the later ask waits on the card");
+    let refused = err_of(b.d.send_queued_ask(crown));
+    assert!(refused.contains("being woken"), "{refused}");
+    assert_eq!(b.stands(&mut seat, id).status, OpStatus::Queued, "the first ask stands");
+    assert!(b.d.assistant_ask_ended(id).is_none());
+
+    // The person's own words wait with the wake.
+    let mut b = bed();
+    let (crown, sid) = b.crowned();
+    let seat = b.connect_assistant("Claude", crown_on());
+    b.asleep(crown, sid, &seat);
+    b.waking(crown, sid, "the person's own words");
+    let spoke = b.linked("spoke");
+    let taken = b.d.peer_ask(spoke, "T-1".into(), "Spoke".into(), "from the spoke".into());
+    assert!(matches!(taken, Response::PeerAsked(_)), "{taken:?}");
+    b.d.drain_queue();
+    assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("the person's own words"));
+    assert_eq!(b.card(), ["from the spoke"]);
 }

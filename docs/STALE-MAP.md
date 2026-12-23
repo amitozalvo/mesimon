@@ -70848,9 +70848,15 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   follows, the fill's key edge, and the submit or paste that stands in for a refusal
   (`assistant_owed_allowed`, `assistant_flight_allowed`). Every way an ask ends goes through
   `assistant_ask_expire`, which takes back what has not gone (`assistant_flight_retract`: the
-  unhanded frame, the parked words, the ask's own waiting wake; feed
-  `assistant_ask_retracted`). A frame already handed to the mod is past taking back: the ask
-  ends and the board owes the words nothing more.
+  frame still in the bridge's queue, never handed or handed and not acked, since an unacked
+  poll is handed the same frame again; the parked words; the ask's own waiting wake; feed
+  `assistant_ask_retracted`). Words the mod already ran are past taking back: the ask ends and
+  the board owes them nothing more. **Never kept as `unsent`**: a seat's resend carries no
+  binding, so `Owed::unsent_source` reads a stamped entry as `UnsentSource::Assistant` and
+  `mark_unsent` keeps nothing for it on any road that gives up on a delivery, the in-flight
+  timeout, a refusal, a pane that cannot be pressed and a shutdown's `hand_over_owed` alike;
+  the ask reads `unknown` (`assistant_ask_lost`) until the session reports the words, the
+  crown changes or its day ends.
 - **A sleeping or exited crown** is woken only where that assistant's *Starting agents* is on and
   `authorize_execution` passes for the crown's ticket, judged at the ask and again at the wake.
   An empty seat is refused; nothing is started. A crown at a question or a plan, or with the
@@ -70858,7 +70864,9 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   worktree** keeps the words waiting with it: an assistant's entry stays on the card while one
   is pending for its seat (`assistant_ask_waits`, in the drain and in a person's send, which is
   told `the crown's agent is being woken`), so it replaces neither a person's words nor an
-  earlier ask's, and later asks keep their order. A wake an ask made carries that ask:
+  earlier ask's, and later asks keep their order. A linked board's entry waits the same way
+  behind a pending wake that carries words (T-733's road, changed here: it replaced a person's
+  waiting prompt too); one with no words still takes it, as before. A wake an ask made carries that ask:
   `replay_resumes` reads the grant, both switches, the crown, the session and the ticket's
   policy again (`assistant_ride_refused`) before it launches or queues the wake once more, and
   queues it as the assistant's (`Asker::Board`), never the person's. Refused, the wake is not
@@ -70906,22 +70914,31 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   last*: an ask replaced a person's waiting prompt, a second ask the first, and a wake replayed
   or was queued again as the person's after its assistant lost the switch. *A board-wide cap*:
   one assistant's three asks held every other out. *The day's end left to the tick*: a status
-  or a replay between ticks read an aged ask or answer as live.
+  or a replay between ticks read an aged ask or answer as live. **Second round.** *A delivery
+  the board gives up on is the seat's to resend*: a timed-out or shut-down ask's words landed
+  in `unsent` with no binding, and the old crown's Resend sent them after the crown moved.
+  *A handed frame is gone from the queue*: it stays until acked, so a poll with no ack was
+  handed an ended ask's frame again. *The wake gate is the assistant's alone*: a linked
+  board's later ask replaced the assistant's waiting words and expired its ask. The day is
+  `>=`, not `>`.
 - **Public words**, approved with the proposal: README's assistant section (four switches) and
   one paragraph in promise 3. The phone names such an entry `Claude (assistant)`
   (`Waiting.assistant`, `Queue.assistant`), which had read `Claude's crown`.
 - **Not in this repository.** The service's `ask_crown(board, operation_id, text)` tool and its
   `operation_status` extension are the relay's own change; until it ships no assistant can send
   this request. A CHANGELOG line is owed at the next bump.
-- **Tests.** `assistants::tests::tocrown` (twenty-four: the switch, the template and a person's
+- **Tests.** `assistants::tests::tocrown` (twenty-eight: the switch, the template and a person's
   own, one answer read again, switch-off and Disconnect gating every read, the crown moved on
   each road, another session in the seat, the wake's two gates, each assistant's cap, two
   grants on one id, 8 KiB and markers, the day's end by the tick and on a read, a restart, a
   letter and the feed; and from the review: an unhanded frame taken back on each of the five
   endings, the bridge's own read of the binding, no handle and no answer before the session's
   report, a textless receipt, a waiting wake's words kept from an assistant's and from a second
-  one, a waiting wake judged again on four changes, parked words taken back; seven of them were
-  run red with their fix disabled); core `authorize`, `assistant`,
+  one, a waiting wake judged again on four changes, parked words taken back; and from its
+  second round: a timed-out delivery with the crown moved and the old seat's resend, a
+  shutdown's handover, a frame handed once and not acked on four endings, a linked board's ask
+  behind an assistant's and a person's waiting words; eleven of them were run red with their
+  fix disabled); core `authorize`, `assistant`,
   `mcp`, `prompts`, `keymap`; `assistant_e2e::an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e`
   through a real daemon, relay and pane, on both roads. Changed by the decision: the tool
   counts (`mcp_e2e`, `crown_e2e`), the template count, the dialog and Agent prompts goldens.

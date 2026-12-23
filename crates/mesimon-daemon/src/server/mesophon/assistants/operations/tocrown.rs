@@ -92,6 +92,8 @@ const ANSWER_AGED: &str = "the crown answered; the answer was kept for a day and
                            held";
 const ANSWER_DROPPED: &str = "the crown answered; the answer was dropped when the switch was \
                               turned off or the assistant disconnected";
+const HANDED_UNTAKEN: &str = "the crown's session did not take the words in time; it may have \
+                              them, and they are not sent again";
 const WAKE_OVERTAKEN: &str = "other words took the crown's wake before these were sent, and \
                               these were not sent";
 const WAKE_FAILED: &str = "the crown's agent could not be woken, and the words were not sent";
@@ -477,9 +479,10 @@ impl Daemon {
     }
 
     /// Take back what of ask `a` has not reached the crown's agent: a frame
-    /// its bridge was never handed, words parked for a pane, a wake of its
-    /// own that waits for its worktree. Words already in the pane stay
-    /// there; the board owes them nothing more, so no key of its follows.
+    /// still in its bridge's queue, never handed or handed and not acked,
+    /// words parked for a pane, a wake of its own that waits for its
+    /// worktree. Words already in the pane stay there; the board owes them
+    /// nothing more, so no key of its follows.
     fn assistant_flight_retract(&mut self, a: &Ask) {
         let key = (a.grant, a.op);
         let rides = |r: &PendingResume| r.assistant.as_ref().is_some_and(|x| x.key() == Some(key));
@@ -495,8 +498,11 @@ impl Daemon {
             unsent = true;
         }
         if let Some(o) = self.owed.get(&a.session).filter(|o| o.assistant == Some(key)) {
-            let frame = o.frame.clone().filter(|f| !self.mod_frame_handed(a.session, f));
-            unsent |= frame.is_some() || o.parked.is_some();
+            let frame = o.frame.clone();
+            let unhanded = frame.as_ref().is_some_and(|f| !self.mod_frame_handed(a.session, f));
+            unsent |= unhanded || o.parked.is_some();
+            // Handed once or never, the frame leaves the bridge's queue: a
+            // poll that does not ack it is handed the same frame again.
             if let Some(frame) = &frame {
                 self.mod_unqueue(a.session, frame);
             }
@@ -571,17 +577,21 @@ impl Daemon {
         false
     }
 
-    /// A card entry of an assistant's waits where a wake is already being
-    /// prepared for its seat: the words waiting with that wake, a person's
-    /// or an earlier ask's, are never replaced by an assistant's, and the
-    /// asks behind keep their order on the card.
+    /// A card entry of words from outside the board waits where a wake is
+    /// already being prepared for its seat. An assistant's waits behind any
+    /// such wake; a linked board's behind one that carries words. So the
+    /// words waiting with a wake, a person's or an assistant's, are never
+    /// replaced by words that go by themselves, and the entries behind keep
+    /// their order on the card.
     pub(in crate::server) fn assistant_ask_waits(&self, q: &QueuedAsk) -> bool {
+        let Some(from) = &q.from_board else { return false };
         let session = match q.seat {
             QueuedSeat::Pane(id) | QueuedSeat::Wake(id) => id,
             QueuedSeat::Start(..) => return false,
         };
-        q.from_board.as_ref().is_some_and(|fb| fb.assistant.is_some())
-            && self.pending_resumes.iter().any(|r| r.session == session)
+        self.pending_resumes
+            .iter()
+            .any(|r| r.session == session && (from.assistant.is_some() || r.prompt.is_some()))
     }
 
     /// A wake that waited for its worktree is about to be made, or queued
@@ -843,6 +853,19 @@ impl Daemon {
         self.assistant_ops_save();
     }
 
+    /// The board gave up on the delivery stamped `key`: its mod never took
+    /// the frame in time, its pane never took the paste, or this Mac is
+    /// stopping. The words are kept nowhere for a resend, and whether the
+    /// crown's session has them is not known: the ask reads `unknown` until
+    /// that session reports them, its crown changes or its day ends.
+    pub(in crate::server) fn assistant_ask_lost(&mut self, key: AskKey) {
+        let handed = |a: &&mut Ask| (a.grant, a.op) == key && a.stand == AskStand::Handed;
+        if let Some(ask) = self.asks_mut().iter_mut().find(handed) {
+            (ask.stand, ask.message) = (AskStand::Unsure, HANDED_UNTAKEN.into());
+            self.assistant_ops_save();
+        }
+    }
+
     /// The delivery stamped `key` was acked by the crown's session on a
     /// road whose report carries no text: the handover is confirmed.
     pub(in crate::server) fn assistant_ask_confirmed(&mut self, key: AskKey) {
@@ -1038,7 +1061,10 @@ impl Daemon {
                     None => (OpStatus::Answered, a.message.clone(), None),
                 },
                 AskStand::Expired => (OpStatus::Expired, a.message.clone(), None),
-                AskStand::Unsure => (OpStatus::Unknown, HANDED_UNSEEN.into(), None),
+                AskStand::Unsure if a.message.is_empty() => {
+                    (OpStatus::Unknown, HANDED_UNSEEN.into(), None)
+                }
+                AskStand::Unsure => (OpStatus::Unknown, a.message.clone(), None),
             },
         };
         Operation {
@@ -1087,10 +1113,10 @@ impl Daemon {
 
 /// An ask that left the card a day ago and is still unanswered.
 fn asked_out(a: &Ask, now: u64) -> bool {
-    now.saturating_sub(a.handed_ms) > CROWN_ANSWER_KEPT_MS
+    now.saturating_sub(a.handed_ms) >= CROWN_ANSWER_KEPT_MS
 }
 
 /// An answer kept its day.
 fn answer_aged(a: &Ask, now: u64) -> bool {
-    a.answer.is_some() && now.saturating_sub(a.answered_ms) > CROWN_ANSWER_KEPT_MS
+    a.answer.is_some() && now.saturating_sub(a.answered_ms) >= CROWN_ANSWER_KEPT_MS
 }

@@ -146,6 +146,12 @@ impl ModRoad {
         self.bridges.insert(session, Bridge { pane: None, speaks, since: now_ms() });
     }
 
+    /// A new daemon's outbox holds nothing for `session`.
+    #[cfg(test)]
+    pub(super) fn outbox_cleared(&mut self, session: uuid::Uuid) {
+        self.outbox.remove(&session);
+    }
+
     /// The frames queued for `session` that no bridge was handed yet.
     #[cfg(test)]
     pub(super) fn unhanded(&self, session: uuid::Uuid) -> usize {

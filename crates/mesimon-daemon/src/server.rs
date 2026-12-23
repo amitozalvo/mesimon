@@ -3823,6 +3823,10 @@ fn sent_word(text: &str) -> &'static str {
 enum UnsentSource {
     Person,
     CrownAsk,
+    /// A connected assistant's ask of the crown (T-2062), by its grant and
+    /// operation: never kept on the seat. `unsent` carries no binding, so a
+    /// resend would send the words under none.
+    Assistant((mesimon_team::crypto::BoardId, uuid::Uuid)),
     Other,
 }
 
@@ -3839,7 +3843,9 @@ impl Owed {
     }
 
     fn unsent_source(&self) -> UnsentSource {
-        if self.ask.is_some() {
+        if let Some(ask) = self.assistant {
+            UnsentSource::Assistant(ask)
+        } else if self.ask.is_some() {
             UnsentSource::CrownAsk
         } else if !self.ack.board_authored && self.resend_words.is_none() {
             UnsentSource::Person
@@ -8951,6 +8957,14 @@ impl Daemon {
         source: UnsentSource,
         words: Option<Parked>,
     ) -> Option<&mut SessionRecord> {
+        // An assistant's words (T-2062) are the ask's to settle, on every
+        // road that gives up on a delivery, a timeout and a shutdown's
+        // handover included: kept here they would outlive their binding
+        // and go, by the seat's resend, to whoever sits in it.
+        if let UnsentSource::Assistant(ask) = source {
+            self.assistant_ask_lost(ask);
+            return None;
+        }
         let Parked { text, brief, .. } = words?;
         let rec = self.board.sessions.iter_mut().find(|s| s.id == id)?;
         if let Some(saved) = &rec.unsent {
@@ -23297,7 +23311,8 @@ impl Daemon {
             }
         }
         // A wake already waits for this seat (T-2062): an assistant's words
-        // never take the place of the words waiting with it.
+        // or a linked board's never take the place of the words waiting
+        // with it.
         if self.assistant_ask_waits(&self.queued[i]) {
             return Response::Err {
                 message: "the crown's agent is being woken ∙ the words stay queued".into(),
