@@ -321,7 +321,7 @@ fn words_sent_during_a_merge_wait_in_the_queue() {
     let mut b = bed();
     b.d.hand_merge(b.id);
     let looked = b.trip();
-    b.d.prompt_session(b.id, "go on".into(), false, false, false, false, None);
+    b.d.prompt_session(SeatKey::primary(b.id), "go on".into(), false, false, false, false, None);
     b.d.drain_queue();
     assert!(b.d.owed.is_empty(), "nothing typed");
     assert_eq!(b.d.queued.len(), 1);
@@ -419,7 +419,11 @@ fn a_ticket_changed_under_the_merge_gives_the_crown_no_fresh_stamp() {
         let r = b.hear(landed);
         let Some(Response::AgentMerged { seen: fresh, .. }) = r else { panic!("{r:?}") };
         assert_eq!(fresh.is_none(), changed);
-        assert_eq!(b.d.check_seen(b.id, Some(&seen)).is_err(), changed, "the old one too");
+        assert_eq!(
+            b.d.check_seen(SeatKey::primary(b.id), Some(&seen)).is_err(),
+            changed,
+            "the old one too"
+        );
     }
 }
 
@@ -455,7 +459,7 @@ fn a_crown_that_moved_during_the_landing_has_not_heard_of_the_merge() {
     let r = b.hear(landed);
     assert!(matches!(r, Some(Response::AgentMerged { seen: None, .. })), "{r:?}");
     assert_eq!(b.main(), b.tip);
-    let heard = serde_json::to_value(b.d.crown_heard.get(b.id)).unwrap();
+    let heard = serde_json::to_value(b.d.crown_heard.get(SeatKey::primary(b.id))).unwrap();
     assert!(heard["told"].is_null(), "{heard}");
 }
 

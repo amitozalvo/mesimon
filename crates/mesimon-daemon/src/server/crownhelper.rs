@@ -320,7 +320,7 @@ impl Daemon {
             };
             // Nothing of a helper was there to be read; the ticket was.
             if target != own {
-                self.check_seen(target, seen.as_deref())?;
+                self.check_seen(SeatKey::primary(target), seen.as_deref())?;
             }
             let start = FreshStart { target, key, name: helper, seen, text, expect_secs };
             return self.start_fresh_helper(own, tier, start);

@@ -64,10 +64,8 @@ fn current_raise_on_a_watched_ticket_wakes_the_crown() {
         assert_eq!(t.open_hands.len(), 1);
         assert_eq!(t.open_hands[0].reason, "Pick a date");
         assert_eq!(t.raised.as_ref().unwrap().reason, "Review?");
-        assert!(d
-            .crown_wakes
-            .iter()
-            .any(|w| w.worker == ticket && serde_json::to_value(w).unwrap()["hand"] == "Review?"));
+        assert!(d.crown_wakes.iter().any(|w| w.worker == SeatKey::primary(ticket)
+            && serde_json::to_value(w).unwrap()["hand"] == "Review?"));
     });
 }
 

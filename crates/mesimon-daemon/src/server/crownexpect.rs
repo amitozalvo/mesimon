@@ -212,7 +212,7 @@ pub(super) fn restore(
 ) -> SeatMap<Expect> {
     expects
         .into_iter()
-        .filter(|(w, _)| *w != crown && on_board(w))
+        .filter(|(w, _)| *w != SeatKey::primary(crown) && on_board(w))
         .filter_map(|(w, mut e)| {
             if e.began_ms.is_none() {
                 return (e.ask.is_some() && e.frame.is_some()).then_some((w, e));
@@ -633,7 +633,7 @@ impl Daemon {
         let due: Vec<(SeatKey, Overrun, bool)> = self
             .crown_expects
             .iter()
-            .filter(|(t, _)| **t != crown)
+            .filter(|(t, _)| **t != SeatKey::primary(crown))
             .filter_map(|(t, e)| overrun_due(e, now, running(e)).map(|o| (*t, o, e.restored)))
             .collect();
         for (worker, overrun, late) in &due {
@@ -670,8 +670,8 @@ mod tests {
             assert_eq!((ticket.turn_secs, ticket.expected_secs), (None, None));
         };
         let began = now_ms() - 60_000;
-        b.d.arm_expect(b.worker.into(), None, 15);
-        b.d.expect_began(b.worker.into(), None, Some(seat), began);
+        b.d.arm_expect(SeatKey::primary(b.worker), None, 15);
+        b.d.expect_began(SeatKey::primary(b.worker), None, Some(seat), began);
         b.d.turn_since.insert(seat, began);
         b.d.park_record(seat, now_ms(), Park::Deliberate);
         assert!(!b.d.turn_since.contains_key(&seat));
@@ -705,24 +705,24 @@ mod tests {
             (ticket.turn_secs, ticket.expected_secs)
         };
         b.d.turn_since.insert(b.seat, now_ms() - 400_000);
-        b.d.arm_expect(b.worker.into(), None, 15);
+        b.d.arm_expect(SeatKey::primary(b.worker), None, 15);
         let (elapsed, expected) = read(&mut b.d);
         assert!(elapsed.unwrap() >= 400);
         assert_eq!(expected, None, "a queued estimate has not begun");
         let at = now_ms() - 35_000;
-        b.d.expect_began(b.worker.into(), None, Some(b.seat), at);
+        b.d.expect_began(SeatKey::primary(b.worker), None, Some(b.seat), at);
         let (elapsed, expected) = read(&mut b.d);
         assert!((35..400).contains(&elapsed.unwrap()), "a steer is timed from its own begin");
         assert_eq!(expected, Some(15));
         b.d.turn_since.clear();
         assert_eq!(read(&mut b.d).1, Some(15), "verified restore");
-        b.d.crown_expects.get_mut(b.worker).unwrap().unverified = true;
+        b.d.crown_expects.get_mut(SeatKey::primary(b.worker)).unwrap().unverified = true;
         assert_eq!(read(&mut b.d), (None, None));
-        let e = b.d.crown_expects.get_mut(b.worker).unwrap();
+        let e = b.d.crown_expects.get_mut(SeatKey::primary(b.worker)).unwrap();
         e.unverified = false;
         e.session = Some(uuid::Uuid::nil());
         assert_eq!(read(&mut b.d), (None, None));
-        let e = b.d.crown_expects.get_mut(b.worker).unwrap();
+        let e = b.d.crown_expects.get_mut(SeatKey::primary(b.worker)).unwrap();
         e.session = Some(b.seat);
         e.pane = Some("other pane".into());
         assert_eq!(read(&mut b.d), (None, None));
@@ -791,33 +791,46 @@ mod tests {
             session: Some(uuid::Uuid::nil()),
             ..Expect::armed(Some(t(9)), 60)
         };
-        let ledger = SeatMap::from_iter([
-            (t(2), Expect { told: true, ..bound(Engine::Prompt, "open") }),
-            (t(3), bound(Engine::Prompt, "open")),
-            (t(4), bound(Engine::Prompt, "closed")),
-            (t(5), begun(60, 1_000)),
-            (t(6), bound(Engine::Codex, "turn-1")),
-            (t(7), Expect::armed(Some(t(9)), 60)),
-            (t(8), waiting.clone()),
-            (t(10), bound(Engine::Prompt, "open")),
-            (crown, bound(Engine::Prompt, "open")),
-        ]);
+        let ledger = SeatMap::from_iter(
+            [
+                (t(2), Expect { told: true, ..bound(Engine::Prompt, "open") }),
+                (t(3), bound(Engine::Prompt, "open")),
+                (t(4), bound(Engine::Prompt, "closed")),
+                (t(5), begun(60, 1_000)),
+                (t(6), bound(Engine::Codex, "turn-1")),
+                (t(7), Expect::armed(Some(t(9)), 60)),
+                (t(8), waiting.clone()),
+                (t(10), bound(Engine::Prompt, "open")),
+                (crown, bound(Engine::Prompt, "open")),
+            ]
+            .map(|(t, e)| (SeatKey::primary(t), e)),
+        );
         let found = |e: &Expect| match e.turn.as_ref().map(|k| (k.by, k.id.as_str())) {
             Some((Engine::Prompt, "open")) => Found::Open,
             Some((Engine::Codex, _)) => Found::Unverified,
             None => Found::Open,
             _ => Found::Gone,
         };
-        let back = restore(ledger, crown, |w| *w != t(10), found);
-        assert_eq!(back.keys().copied().collect::<Vec<_>>(), [t(2), t(3), t(6), t(8)]);
+        let back = restore(ledger, crown, |w| *w != SeatKey::primary(t(10)), found);
+        assert_eq!(
+            back.keys().copied().collect::<Vec<_>>(),
+            [t(2), t(3), t(6), t(8)].map(SeatKey::primary)
+        );
         let now = 3_600_000;
-        assert_eq!(overrun_due(&back[&t(2)], now, true), None, "told before: never again");
-        assert!(back[&t(3)].restored, "its wake says after a restart");
-        assert_eq!(back[&t(3)].began_ms, Some(1_000), "the count is kept");
-        assert!(overrun_due(&back[&t(3)], now, true).is_some());
-        assert!(back[&t(6)].unverified && overrun_due(&back[&t(6)], now, true).is_none());
-        assert_eq!(back[&t(8)], waiting, "its entered can still come");
-        let start = SeatMap::from_iter([(t(3), Expect::armed(None, 60))]);
+        assert_eq!(
+            overrun_due(&back[SeatKey::primary(t(2))], now, true),
+            None,
+            "told before: never again"
+        );
+        assert!(back[SeatKey::primary(t(3))].restored, "its wake says after a restart");
+        assert_eq!(back[SeatKey::primary(t(3))].began_ms, Some(1_000), "the count is kept");
+        assert!(overrun_due(&back[SeatKey::primary(t(3))], now, true).is_some());
+        assert!(
+            back[SeatKey::primary(t(6))].unverified
+                && overrun_due(&back[SeatKey::primary(t(6))], now, true).is_none()
+        );
+        assert_eq!(back[SeatKey::primary(t(8))], waiting, "its entered can still come");
+        let start = SeatMap::from_iter([(SeatKey::primary(t(3)), Expect::armed(None, 60))]);
         assert!(
             restore(start, crown, |_| true, |_| Found::Open).is_empty(),
             "a start's launch is memory"

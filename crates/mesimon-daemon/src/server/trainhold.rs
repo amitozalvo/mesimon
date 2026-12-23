@@ -105,7 +105,7 @@ impl Daemon {
             })
             || !self.session_takes_words(park.0)
             || self.owed.contains_key(&park.0)
-            || self.queued.iter().any(|q| q.key() == ticket)
+            || self.queued.iter().any(|q| q.key() == SeatKey::primary(ticket))
         {
             return false;
         }
@@ -319,7 +319,7 @@ impl Daemon {
                 if self.awaiting_looks.contains_key(t) {
                     return true;
                 }
-                let pending = self.pending_on(t.into(), self.sampled(*t).as_ref());
+                let pending = self.pending_on(SeatKey::primary(*t), self.sampled(*t).as_ref());
                 pending.train || pending.merge_step
             })
             .collect();
@@ -389,7 +389,7 @@ mod task_tests {
         d.board.crown = Some(b.crown);
         assert!(d.route_lingering(due, crownwake::LINGER_MS));
         assert!(!d.board.needs_you_tickets().contains(&b.worker));
-        assert!(d.crown_wakes.iter().any(|w| w.worker == b.worker));
+        assert!(d.crown_wakes.iter().any(|w| w.worker == SeatKey::primary(b.worker)));
         assert!(!d.route_lingering(due + 1, crownwake::LINGER_MS));
         assert_eq!(seat(&d.board, b.worker, false), Seat::Busy);
     }

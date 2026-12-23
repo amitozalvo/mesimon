@@ -286,7 +286,15 @@ mod merge_delivery {
                     },
                 )
             } else {
-                self.d.prompt_session(self.id, "P receipt".into(), false, false, false, false, None)
+                self.d.prompt_session(
+                    SeatKey::primary(self.id),
+                    "P receipt".into(),
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                )
             }
         }
 
@@ -444,7 +452,7 @@ mod merge_delivery {
             f.receipt(words);
             assert_eq!((f.rows(landed), f.rows(direct)), (0, 1));
             if ask {
-                assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "handed");
+                assert_eq!(f.d.crown_asks[SeatKey::primary(f.id)][0].stage.word(), "handed");
             }
             assert!(!f.d.notice_turns.contains(&f.worker));
             f.merge(ask, false);
@@ -454,10 +462,10 @@ mod merge_delivery {
         assert_eq!((f.rows(landed), f.rows(direct)), (1, 1));
         assert_eq!(f.rows("crown_wake_unconfirmed"), 0);
         if ask {
-            assert_eq!(f.d.crown_asks[&f.id].len(), 1);
-            assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "handed");
-            f.d.turn_ended(f.id.into(), true);
-            assert_eq!(f.d.crown_asks[&f.id][0].stage.word(), "taken");
+            assert_eq!(f.d.crown_asks[SeatKey::primary(f.id)].len(), 1);
+            assert_eq!(f.d.crown_asks[SeatKey::primary(f.id)][0].stage.word(), "handed");
+            f.d.turn_ended(SeatKey::primary(f.id), true);
+            assert_eq!(f.d.crown_asks[SeatKey::primary(f.id)][0].stage.word(), "taken");
         }
         if input == Mod {
             let expected = if notice_first { ["M receipt", words] } else { [words, "M receipt"] };
@@ -518,7 +526,10 @@ mod merge_delivery {
             let sent = f.d.prompt_asking_session(f.id, &to, "that one");
             assert!(matches!(sent, Response::Ok), "{sent:?}");
             let receipt = f.d.owed[&id].receipt_id;
-            assert!(f.d.owed_on(helper) && !f.d.owed_on(f.id), "the helper's words alone");
+            assert!(
+                f.d.owed_on(helper) && !f.d.owed_on(SeatKey::primary(f.id)),
+                "the helper's words alone"
+            );
             assert_eq!(f.d.train_seat(f.id), Seat::Busy);
             f.merge(ask, true);
 
@@ -637,7 +648,7 @@ mod merge_delivery {
         f.d.on_mod_fill(f.worker, &report);
         assert_eq!(f.rows("prompt_enter_failed"), 1);
         assert_eq!(f.rows("prompt_sent_by_mod_fill"), 0);
-        assert!(!f.d.owed_on(f.id), "a withheld Enter must release the input");
+        assert!(!f.d.owed_on(SeatKey::primary(f.id)), "a withheld Enter must release the input");
         f.d.on_mod_fill(f.worker, &report);
         assert_eq!(f.rows("prompt_sent_by_mod_fill"), 0);
         assert!(!f.d.notice_turns.contains(&f.worker));
@@ -651,7 +662,7 @@ mod merge_delivery {
         f.d.settle_owed(sent + INFLIGHT_MS + 1);
         let deadline = f.d.board.sessions[0].board_prompts.last().unwrap().expires;
         f.d.settle_owed(deadline);
-        assert!(!f.d.owed_on(f.id));
+        assert!(!f.d.owed_on(SeatKey::primary(f.id)));
         assert_eq!(f.rows("merge_notice_landed"), 0);
     }
 
@@ -661,7 +672,7 @@ mod merge_delivery {
         assert!(f.d.owed[&f.worker].sent_at.is_some());
         f.d.sleep_one(f.worker, false, Park::Deliberate).unwrap();
         assert_eq!(f.d.board.sessions[0].state, SessionState::Sleeping);
-        assert!(!f.d.owed_on(f.id), "the old pane still reserves the ticket");
+        assert!(!f.d.owed_on(SeatKey::primary(f.id)), "the old pane still reserves the ticket");
         assert!(!f.d.board.sessions[0].pending_submit);
         assert_eq!(f.rows("merge_notice_landed"), 0);
     }
@@ -800,7 +811,7 @@ mod merge_delivery {
         o.sent = o.parked.take();
         f.d.settle_prompt_attributed(f.worker, None, false, true);
         assert_eq!(f.rows("prompt_not_sent"), 1);
-        assert!(!f.d.owed_on(f.id));
+        assert!(!f.d.owed_on(SeatKey::primary(f.id)));
         assert_eq!(f.rows("merge_notice_landed"), 0);
     }
 
@@ -825,8 +836,8 @@ mod merge_delivery {
             )
         };
         assert!(matches!(queue(&mut f.d, Deliver::Idle), Response::AgentAsked { .. }));
-        let original = f.d.crown_asks[&f.id][0].id;
-        let r = f.d.dispatch_queued_ask(f.id, None);
+        let original = f.d.crown_asks[SeatKey::primary(f.id)][0].id;
+        let r = f.d.dispatch_queued_ask(SeatKey::primary(f.id), None);
         assert!(
             matches!(&r, Response::Err { message } if message.ends_with(" ∙ the words stay queued")),
             "{r:?}"
@@ -835,8 +846,8 @@ mod merge_delivery {
         assert!(matches!(f.direct(true), Response::Err { .. }));
         assert!(matches!(f.direct(false), Response::Err { .. }));
         assert_eq!(f.d.queued[0].text, "queued first");
-        assert_eq!(f.d.crown_asks[&f.id].len(), 1);
-        assert_eq!(f.d.crown_asks[&f.id][0].id, original);
+        assert_eq!(f.d.crown_asks[SeatKey::primary(f.id)].len(), 1);
+        assert_eq!(f.d.crown_asks[SeatKey::primary(f.id)][0].id, original);
         assert!(f.d.crown_expects.is_empty());
         for req in [MergeRequest::MergedNotice, MergeRequest::Rebase] {
             assert!(matches!(

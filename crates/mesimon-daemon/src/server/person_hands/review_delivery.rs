@@ -54,7 +54,7 @@ fn parked_answer_is_invalidated_before_paste_or_enter_and_never_retried_on_expir
             Response::HandReceipt { .. }
         ));
         assert!(!d.board.ticket(ticket).unwrap().hand_raised());
-        assert!(d.pending_on(ticket.into(), None).words);
+        assert!(d.pending_on(SeatKey::primary(ticket), None).words);
         assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
         let batch = d.batch(ticket, op).unwrap();
         d.answer_probed(batch, Some("%1".into()), Probe::Pane("%1".into()));
@@ -1222,7 +1222,7 @@ fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
         let first = &batches[0];
         let second = &batches[1];
         d.park_ask(
-            ticket,
+            SeatKey::primary(ticket),
             QueuedSeat::Pane(sid),
             "check the proof".into(),
             Asker::Agent(Ulid::new()),
@@ -1248,7 +1248,7 @@ fn a_hand_reserves_its_seat_against_every_board_sender_from_probe_to_receipt() {
         ));
         d.queued.push(queued.clone());
         assert!(!d.queued_target_ready(&queued));
-        assert!(matches!(d.send_queued_ask(ticket), Response::Err { .. }));
+        assert!(matches!(d.send_queued_ask(SeatKey::primary(ticket)), Response::Err { .. }));
         assert_eq!(d.queued.pop().unwrap().queued_order, queued.queued_order);
         // Complete the probe with a physical target without relying on a race
         // between two tmux clients. Its worker completion stays in the mailbox.
@@ -1357,7 +1357,14 @@ fn a_crown_wake_uses_the_landing_sample_and_excludes_the_hand_until_its_own_rece
         open_ask(&mut d, sid, crown, "Which stock?", json!({"kind":"question","why":"Quote."}));
     let op = Uuid::new_v4();
     d.send_hand_answers(crown, op, vec![answer(&id, "clarify", "Which printer?", None)]);
-    d.owe_wake(crown, worker.into(), WakeCause::Finished, None, None, Default::default());
+    d.owe_wake(
+        crown,
+        SeatKey::primary(worker),
+        WakeCause::Finished,
+        None,
+        None,
+        Default::default(),
+    );
     assert_eq!(d.wake_sample, Some(sid));
     d.drain_hand_answers();
     assert!(d.hand_workers.is_empty());
@@ -1627,15 +1634,22 @@ fn held_crown_head_allows_a_hand_until_confirmed_for_idle() {
     let (mut d, b, _rx) = mod_clarify(dir.path(), false);
     let sid = b.dest.session;
     let crown = Ulid::new();
-    d.park_ask(b.ticket, QueuedSeat::Pane(sid), "/clear".into(), Asker::Agent(crown), false, false)
-        .unwrap();
+    d.park_ask(
+        SeatKey::primary(b.ticket),
+        QueuedSeat::Pane(sid),
+        "/clear".into(),
+        Asker::Agent(crown),
+        false,
+        false,
+    )
+    .unwrap();
     assert!(d.ready_for_answer(&b), "a held crown ask cannot reserve the composer");
     d.queued[0].sends = true;
     d.queued[0].held = Some("agent asked");
     assert!(d.ready_for_answer(&b), "the question holds even a sendable ask");
     d.hand_workers.insert(sid, HandWorker::Probe(b.operation));
     assert!(matches!(
-        d.confirm_queued_ask(b.ticket, "/clear", false, false, Deliver::Idle),
+        d.confirm_queued_ask(SeatKey::primary(b.ticket), "/clear", false, false, Deliver::Idle),
         Response::Queued { .. }
     ));
     d.finish_answer_probe(b.clone(), d.pane_of(sid), Probe::Native);
@@ -1698,7 +1712,7 @@ fn held_crown_words_survive_only_the_hand_answers_own_prompt() {
             Some(take_hand_submit(&mut d, &b))
         };
         d.park_ask(
-            b.ticket,
+            SeatKey::primary(b.ticket),
             QueuedSeat::Pane(sid),
             "review the proof".into(),
             Asker::Agent(Ulid::new()),

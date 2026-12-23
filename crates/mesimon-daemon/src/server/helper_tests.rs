@@ -133,12 +133,12 @@ fn a_helpers_turn_end_settles_only_the_helper() {
     let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
     let asked = |ask, crown| TurnAsk::Asked { crown, ask: ulid::Ulid(ask), said: Said::Handed };
     let (mine, theirs) = (asked(71, b.crown), asked(72, b.crown));
-    b.d.turn_asks.insert(b.worker, mine);
+    b.d.turn_asks.insert(SeatKey::primary(b.worker), mine);
     b.d.turn_asks.insert(helper, theirs);
-    b.d.turns_open.insert(b.worker);
+    b.d.turns_open.insert(SeatKey::primary(b.worker));
     b.d.turns_open.insert(helper);
     let told = ToldHand { id: None, reason: "which key?".into(), told_ms: 7 };
-    b.d.crown_hands.insert(b.worker, told);
+    b.d.crown_hands.insert(SeatKey::primary(b.worker), told);
     b.d.open_work_round(b.worker, b.seat);
     let round = b.d.board.ticket(b.worker).unwrap().work_counts.clone();
     b.d.train.record_ask(b.worker, "base".into(), false, 1, true, Instant::now());
@@ -147,15 +147,21 @@ fn a_helpers_turn_end_settles_only_the_helper() {
 
     assert!(b.d.turn_asks.get(helper).is_none() && !b.d.turns_open.contains(helper));
     assert_eq!(causes(&b, helper), [WakeCause::Answered], "its answer is told");
-    assert_eq!(b.d.turn_asks.get(b.worker), Some(&mine));
-    assert!(b.d.turns_open.contains(b.worker) && b.d.crown_hands.contains_key(b.worker));
-    assert!(causes(&b, b.worker).is_empty());
+    assert_eq!(b.d.turn_asks.get(SeatKey::primary(b.worker)), Some(&mine));
+    assert!(
+        b.d.turns_open.contains(SeatKey::primary(b.worker))
+            && b.d.crown_hands.contains_key(SeatKey::primary(b.worker))
+    );
+    assert!(causes(&b, SeatKey::primary(b.worker)).is_empty());
     let ticket = b.d.board.ticket(b.worker).unwrap();
     assert_eq!((ticket.column.as_str(), &ticket.work_counts), ("TODO", &round));
     assert!(!b.d.train.asked()[&b.worker].turn_over, "the train still waits for the primary");
 
     b.d.apply_change(b.seat, &edge(SessionState::Running, end_turn()), None, None);
-    assert!(b.d.turn_asks.get(b.worker).is_none() && !b.d.turns_open.contains(b.worker));
+    assert!(
+        b.d.turn_asks.get(SeatKey::primary(b.worker)).is_none()
+            && !b.d.turns_open.contains(SeatKey::primary(b.worker))
+    );
     assert!(b.d.train.asked()[&b.worker].turn_over);
     assert_eq!(b.d.board.ticket(b.worker).unwrap().column, "REVIEW", "the primary's end moves it");
 }
@@ -182,9 +188,9 @@ fn the_primarys_turn_end_leaves_a_helpers_turn_open() {
     let ask = TurnAsk::Crown(b.crown);
     b.d.turn_asks.insert(helper, ask);
     b.d.turns_open.insert(helper);
-    b.d.turns_open.insert(b.worker);
+    b.d.turns_open.insert(SeatKey::primary(b.worker));
     b.d.apply_change(b.seat, &edge(SessionState::Running, end_turn()), None, None);
-    assert!(!b.d.turns_open.contains(b.worker));
+    assert!(!b.d.turns_open.contains(SeatKey::primary(b.worker)));
     assert!(b.d.turns_open.contains(helper));
     assert_eq!(b.d.turn_asks.get(helper), Some(&ask));
     assert!(causes(&b, helper).is_empty());
@@ -206,7 +212,7 @@ fn parking_a_helper_clears_nothing_of_the_primarys() {
         for_crown: true,
     };
     let t = b.d.board.ticket_mut(b.worker).unwrap();
-    t.set_mark(b.worker, Some(mark(b.seat)));
+    t.set_mark(SeatKey::primary(b.worker), Some(mark(b.seat)));
     t.set_mark(helper, Some(mark(REVIEW)));
     queue_for_both(&mut b);
 
@@ -215,8 +221,10 @@ fn parking_a_helper_clears_nothing_of_the_primarys() {
 
     let t = b.d.board.ticket(b.worker).unwrap();
     assert!(t.mark_of(helper).is_none(), "its own hand came down");
-    assert!(t.mark_of(b.worker).is_some(), "the primary's stands");
-    assert!(!b.d.turns_open.contains(helper) && b.d.turns_open.contains(b.worker));
+    assert!(t.mark_of(SeatKey::primary(b.worker)).is_some(), "the primary's stands");
+    assert!(
+        !b.d.turns_open.contains(helper) && b.d.turns_open.contains(SeatKey::primary(b.worker))
+    );
     let left: Vec<_> = b.d.queued.iter().map(QueuedAsk::key).collect();
     assert_eq!(left, [SeatKey::primary(b.worker)]);
 }
@@ -233,13 +241,13 @@ fn a_helpers_hand_stands_beside_the_primarys() {
     let reason = |b: &Bed, seat: SeatKey| {
         b.d.board.ticket(b.worker).unwrap().mark_of(seat).map(|r| r.reason.clone())
     };
-    assert_eq!(reason(&b, b.worker.into()).as_deref(), Some("which key?"));
+    assert_eq!(reason(&b, SeatKey::primary(b.worker)).as_deref(), Some("which key?"));
     assert_eq!(reason(&b, helper).as_deref(), Some("which file?"));
     assert_eq!(causes(&b, helper), [WakeCause::Raised]);
-    assert_eq!(causes(&b, b.worker), [WakeCause::Raised]);
+    assert_eq!(causes(&b, SeatKey::primary(b.worker)), [WakeCause::Raised]);
     b.d.lower_hand_of(REVIEW);
     assert_eq!(reason(&b, helper), None);
-    assert_eq!(reason(&b, b.worker.into()).as_deref(), Some("which key?"));
+    assert_eq!(reason(&b, SeatKey::primary(b.worker)).as_deref(), Some("which key?"));
 }
 
 /// Row 2. The budget counts seats, not tickets, and spares only the seat
@@ -251,7 +259,11 @@ fn a_helper_takes_its_own_place_in_the_crowns_budget() {
     let helper = SeatKey::helper(b.worker, REVIEW);
     let refused = b.d.crown_budget_refusal(helper).unwrap();
     assert!(refused.contains("(T-2)"), "the primary holds the one seat: {refused}");
-    assert_eq!(b.d.crown_budget_refusal(b.worker), None, "waking the primary itself");
+    assert_eq!(
+        b.d.crown_budget_refusal(SeatKey::primary(b.worker)),
+        None,
+        "waking the primary itself"
+    );
 
     // The primary asleep, a helper's start reserved behind the worktree.
     b.d.board.sessions[0].set_state(SessionState::Sleeping);
@@ -265,7 +277,7 @@ fn a_helper_takes_its_own_place_in_the_crowns_budget() {
         source: SpawnSource::Crown(b.crown),
         plan: false,
     });
-    let refused = b.d.crown_budget_refusal(b.worker).unwrap();
+    let refused = b.d.crown_budget_refusal(SeatKey::primary(b.worker)).unwrap();
     assert!(refused.contains("(T-2 Review ∙ fable)"), "{refused}");
     assert_eq!(b.d.crown_budget_refusal(helper), None, "the reservation's own start");
     assert!(b.d.crown_budget_refusal(SeatKey::helper(b.worker, AUDIT)).is_some());
@@ -275,7 +287,7 @@ fn a_helper_takes_its_own_place_in_the_crowns_budget() {
     b.d.board.sessions[0].set_state(SessionState::Running);
     seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
     b.d.board.crown_budget = 2;
-    assert!(b.d.crown_budget_refusal(ulid::Ulid(3)).is_some());
+    assert!(b.d.crown_budget_refusal(SeatKey::primary(ulid::Ulid(3))).is_some());
 }
 
 /// Row 3. A helper launches on its own record's tier, a removed one as it
@@ -331,7 +343,7 @@ fn a_helpers_tier_switch_refuses_a_taken_slot() {
     let rec = b.d.board.session(REVIEW).unwrap();
     assert!(rec.tier == "opus" && rec.tier_owed, "its pane still runs fable");
     assert!(b.d.tier_set_at.contains_key(rec.seat_key()));
-    assert!(!b.d.tier_set_at.contains_key(b.worker));
+    assert!(!b.d.tier_set_at.contains_key(SeatKey::primary(b.worker)));
     assert_eq!(b.d.board.ticket(b.worker).unwrap().tier.as_deref(), Some("opus"));
     b.d.apply_helper_tier(REVIEW, "fable").unwrap();
     assert!(!b.d.board.session(REVIEW).unwrap().tier_owed, "back on what it runs");
@@ -381,7 +393,11 @@ fn starts_on_one_ticket_never_stand_in_for_each_other() {
         assert!(matches!(answer, Response::Provisioning), "{answer:?}");
     }
     let waiting: Vec<_> = b.d.pending_spawns.iter().map(PendingSpawn::key).collect();
-    assert_eq!(waiting, [SeatKey::helper(b.worker, REVIEW), b.worker.into()], "one each");
+    assert_eq!(
+        waiting,
+        [SeatKey::helper(b.worker, REVIEW), SeatKey::primary(b.worker)],
+        "one each"
+    );
 
     let again = slot(uuid::Uuid::new_v4(), "Review", "fable");
     assert!(message(start(&mut b, Some(again))).contains("already starting"));
@@ -432,12 +448,12 @@ fn queued_words_belong_to_one_seat() {
 
     let words = Parked { text: "go".into(), brief: false, title: false };
     b.d.owed.insert(REVIEW, Owed::launch(helper, words, Ack::PROMPT));
-    assert!(b.d.owed_on(helper) && !b.d.owed_on(b.worker));
+    assert!(b.d.owed_on(helper) && !b.d.owed_on(SeatKey::primary(b.worker)));
 
     let empty = QueuedSeat::Start(AgentProvider::ClaudeCode, None);
-    assert!(!b.d.seat_stands(b.worker, &empty), "the primary is there");
+    assert!(!b.d.seat_stands(SeatKey::primary(b.worker), &empty), "the primary is there");
     b.d.board.sessions.retain(|s| s.id == REVIEW);
-    assert!(b.d.seat_stands(b.worker, &empty), "a helper does not fill its seat");
+    assert!(b.d.seat_stands(SeatKey::primary(b.worker), &empty), "a helper does not fill its seat");
     let reserved =
         QueuedSeat::Start(AgentProvider::ClaudeCode, Some(slot(AUDIT, "Audit", "fable")));
     assert!(b.d.seat_stands(SeatKey::helper(b.worker, AUDIT), &reserved));
@@ -581,9 +597,9 @@ fn a_ticket_keyed_crown_ledger_loads_and_a_helpers_round_trips() {
     let ask = TurnAsk::Crown(b.crown);
     let told = |reason: &str| ToldHand { id: None, reason: reason.into(), told_ms: 7 };
     b.d.board.sessions[0].transcript_path = None;
-    b.d.turn_asks.insert(b.worker, ask);
-    b.d.turns_open.insert(b.worker);
-    b.d.crown_hands.insert(b.worker, told("which key?"));
+    b.d.turn_asks.insert(SeatKey::primary(b.worker), ask);
+    b.d.turns_open.insert(SeatKey::primary(b.worker));
+    b.d.crown_hands.insert(SeatKey::primary(b.worker), told("which key?"));
     b.d.persist_crown();
     let file = b.d.paths.crown_file();
     let legacy = std::fs::read_to_string(&file).unwrap();
@@ -601,9 +617,9 @@ fn a_ticket_keyed_crown_ledger_loads_and_a_helpers_round_trips() {
         b.d.restore_crown(ledger);
     };
     reopen(&mut b);
-    assert_eq!(b.d.turn_asks.get(b.worker), Some(&ask));
-    assert!(b.d.turns_open.contains(b.worker));
-    assert_eq!(b.d.crown_hands.get(b.worker).unwrap().reason, "which key?");
+    assert_eq!(b.d.turn_asks.get(SeatKey::primary(b.worker)), Some(&ask));
+    assert!(b.d.turns_open.contains(SeatKey::primary(b.worker)));
+    assert_eq!(b.d.crown_hands.get(SeatKey::primary(b.worker)).unwrap().reason, "which key?");
 
     let helper = seat_helper(&mut b, REVIEW, "Review", SessionState::Running);
     b.d.turn_asks.insert(helper, ask);
@@ -624,14 +640,20 @@ fn a_ticket_keyed_crown_ledger_loads_and_a_helpers_round_trips() {
         assert!(b.d.turns_open.contains(seat), "{seat}");
     }
     assert_eq!(b.d.crown_hands.get(helper).unwrap().reason, "which file?");
-    assert_eq!(b.d.crown_hands.get(b.worker).unwrap().reason, "which key?");
+    assert_eq!(b.d.crown_hands.get(SeatKey::primary(b.worker)).unwrap().reason, "which key?");
 
     // The helper gone from the board takes its part with it.
     b.d.board.sessions.retain(|s| s.id != REVIEW);
     reopen(&mut b);
-    assert!(b.d.turn_asks.get(helper).is_none() && b.d.turn_asks.get(b.worker).is_some());
+    assert!(
+        b.d.turn_asks.get(helper).is_none()
+            && b.d.turn_asks.get(SeatKey::primary(b.worker)).is_some()
+    );
     assert!(b.d.crown_hands.get(helper).is_none() && b.d.open_crown_hands.get(helper).is_none());
-    assert!(b.d.crown_hands.get(b.worker).is_some() && b.d.open_crown_hands.contains_key(b.worker));
+    assert!(
+        b.d.crown_hands.get(SeatKey::primary(b.worker)).is_some()
+            && b.d.open_crown_hands.contains_key(SeatKey::primary(b.worker))
+    );
     // One removed while the daemon runs is not written either.
     b.d.crown_hands.insert(helper, told("which file?"));
     b.d.persist_crown();
@@ -788,7 +810,7 @@ fn a_helpers_staged_words_are_its_own() {
     let sent = b.d.dispatch_staged_queue(0, REVIEW);
     assert!(matches!(sent, Response::Ok), "{sent:?}");
     assert_eq!(b.d.owed.get(&REVIEW).unwrap().seat, helper);
-    assert!(b.d.owed_on(helper) && !b.d.owed_on(b.worker));
+    assert!(b.d.owed_on(helper) && !b.d.owed_on(SeatKey::primary(b.worker)));
 
     b.d.owed.clear();
     let token = uuid::Uuid::new_v4();
@@ -1105,22 +1127,22 @@ fn a_removed_helpers_answer_silences_nobody() {
         b.d.board.ticket_mut(b.worker).unwrap().open_hands = vec![hand];
         b.d.board.sessions.retain(|s| s.id != REVIEW);
 
-        let pending = b.d.pending_on(b.worker.into(), None);
+        let pending = b.d.pending_on(SeatKey::primary(b.worker), None);
         assert!(!pending.words && !pending.hand, "{status:?}");
-        assert!(!b.d.seat_hand_raised(b.worker.into()), "{status:?}");
+        assert!(!b.d.seat_hand_raised(SeatKey::primary(b.worker)), "{status:?}");
         assert!(b.d.board.ticket(b.worker).unwrap().answer_pending(), "the merge still waits");
 
         // The primary's turn ends: the look at its work lands, and is told.
         let (tx, looked) = channel();
         b.d.tx = tx;
         b.d.board.sessions[0].set_state(end_turn());
-        b.d.turns_open.insert(b.worker);
+        b.d.turns_open.insert(SeatKey::primary(b.worker));
         b.d.apply_change(b.seat, &edge(SessionState::Running, end_turn()), None, None);
         let probe = std::iter::from_fn(|| looked.recv_timeout(Duration::from_secs(10)).ok())
             .find_map(|m| if let Msg::TurnProbed(p) = m { Some(p) } else { None })
             .expect("the look at the primary's turn");
         b.d.on_turn_probed(probe);
-        assert_eq!(causes(&b, b.worker), [WakeCause::Finished], "{status:?}");
+        assert_eq!(causes(&b, SeatKey::primary(b.worker)), [WakeCause::Finished], "{status:?}");
     }
 }
 
@@ -1135,7 +1157,7 @@ fn a_prepared_raise_of_a_removed_helper_is_not_finished() {
         let audit = seat_helper(&mut b, AUDIT, "Audit", SessionState::Running);
         let raised = mark(REVIEW, "which file?");
         let t = b.d.board.ticket_mut(b.worker).unwrap();
-        t.set_mark(b.worker, Some(mark(b.seat, "which key?")));
+        t.set_mark(SeatKey::primary(b.worker), Some(mark(b.seat, "which key?")));
         t.set_mark(audit, Some(mark(AUDIT, "which test?")));
         t.set_mark(helper, Some(raised.clone()));
         store::save_ticket(&b.d.paths, t).unwrap();
@@ -1150,11 +1172,11 @@ fn a_prepared_raise_of_a_removed_helper_is_not_finished() {
         b.d.restore_crown(ledger);
         assert_eq!(b.d.open_crown_hands.contains_key(helper), stands);
         assert_eq!(causes(&b, helper).contains(&WakeCause::Raised), stands);
-        assert!(!b.d.open_crown_hands.contains_key(b.worker));
+        assert!(!b.d.open_crown_hands.contains_key(SeatKey::primary(b.worker)));
         let reloaded = store::load(&b.d.paths).unwrap().board;
         let t = reloaded.ticket(b.worker).unwrap();
         assert_eq!(t.mark_of(helper).is_some(), stands);
-        assert!(t.mark_of(b.worker).is_some() && t.mark_of(audit).is_some());
+        assert!(t.mark_of(SeatKey::primary(b.worker)).is_some() && t.mark_of(audit).is_some());
         b.d.persist_crown();
         let (ledger, ..) = crownledger::load_or_recover(&b.d.paths);
         assert!(!serde_json::to_string(&ledger).unwrap().contains("preparing_hand"));
@@ -1270,7 +1292,7 @@ fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
 
         let primary = b.seat;
         raise(&mut b, primary, "which key?");
-        assert!(b.d.open_crown_hands.contains_key(b.worker), "{case}");
+        assert!(b.d.open_crown_hands.contains_key(SeatKey::primary(b.worker)), "{case}");
         if uncrowned {
             assert!(matches!(b.d.uncrown(), Response::Ok));
             b.d.persist_crown();
@@ -1282,7 +1304,11 @@ fn a_removed_helpers_mark_is_retried_until_its_ticket_saves() {
 
         restart_ledger(&mut b);
         assert_eq!(saved_mark(&b, helper), None, "the missing helper's is gone: {case}");
-        assert_eq!(saved_mark(&b, b.worker).as_deref(), Some("which key?"), "{case}");
+        assert_eq!(
+            saved_mark(&b, SeatKey::primary(b.worker)).as_deref(),
+            Some("which key?"),
+            "{case}"
+        );
         assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
         assert!(causes(&b, helper).is_empty(), "{case}");
         assert!(b.d.orphan_raises.is_empty(), "{case}");
@@ -1389,7 +1415,11 @@ fn a_removed_helpers_mark_waits_for_a_ticket_off_the_board() {
         }
         assert!(b.d.board.ticket(b.worker).is_some(), "{case}");
         assert_eq!(saved_mark(&b, helper), None, "{case}");
-        assert_eq!(saved_mark(&b, b.worker).as_deref(), Some("which key?"), "{case}");
+        assert_eq!(
+            saved_mark(&b, SeatKey::primary(b.worker)).as_deref(),
+            Some("which key?"),
+            "{case}"
+        );
         assert_eq!(saved_mark(&b, audit).as_deref(), Some("which test?"), "{case}");
         assert!(causes(&b, helper).is_empty() && b.d.orphan_raises.is_empty(), "{case}");
         if uncrowned {
@@ -1405,7 +1435,11 @@ fn a_removed_helpers_mark_waits_for_a_ticket_off_the_board() {
         save_board(&mut b);
         restart_board(&mut b);
         assert_eq!(saved_mark(&b, audit), None, "{case}");
-        assert_eq!(saved_mark(&b, b.worker).as_deref(), Some("which key?"), "{case}");
+        assert_eq!(
+            saved_mark(&b, SeatKey::primary(b.worker)).as_deref(),
+            Some("which key?"),
+            "{case}"
+        );
         assert!(causes(&b, audit).is_empty() && b.d.orphan_raises.is_empty(), "{case}");
         assert!(!b.d.open_crown_hands.contains_key(audit), "{case}");
     }
@@ -2224,13 +2258,13 @@ fn a_prepared_raise_outlives_unread_sessions_and_the_primarys_next() {
         unread(&mut b);
         let raised = mark(b.seat, "which key?");
         let hand = crownwake::HandOccurrence::new(&raised, "which key?");
-        *b.d.preparing_hand = Some((b.worker.into(), hand));
+        *b.d.preparing_hand = Some((SeatKey::primary(b.worker), hand));
         b.d.persist_crown();
         let t = b.d.board.ticket_mut(b.worker).unwrap();
-        t.set_mark(b.worker, Some(raised));
+        t.set_mark(SeatKey::primary(b.worker), Some(raised));
         store::save_ticket(&b.d.paths, t).unwrap();
         unread(&mut b);
-        assert!(b.d.open_crown_hands.contains_key(b.worker), "{stands}");
+        assert!(b.d.open_crown_hands.contains_key(SeatKey::primary(b.worker)), "{stands}");
         assert!(causes(&b, helper).is_empty(), "{stands}");
         assert_eq!(saved_mark(&b, helper).as_deref(), Some("which file?"), "{stands}");
 
@@ -2307,7 +2341,7 @@ fn a_raise_outlives_a_record_removed_while_the_daemon_runs() {
         if uncrowned {
             assert!(matches!(b.d.uncrown(), Response::Ok));
         } else {
-            b.d.turns_open.insert(b.worker);
+            b.d.turns_open.insert(SeatKey::primary(b.worker));
         }
         assert!(!b.d.crown_saved(), "{case}");
         b.d.persist_crown();
@@ -2345,9 +2379,17 @@ fn a_helpers_staged_words_stay_its_own_without_its_record() {
         entries.into_iter().filter_map(|e| QueuedAsk::restore(e, &b.d.board, &root)).collect();
     b.d.sweep_queue();
     let seat = QueuedSeat::Pane(b.seat);
-    b.d.park_ask(b.worker, seat, "for the primary".into(), Asker::Person, false, false).unwrap();
+    b.d.park_ask(
+        SeatKey::primary(b.worker),
+        seat,
+        "for the primary".into(),
+        Asker::Person,
+        false,
+        false,
+    )
+    .unwrap();
     let left: Vec<_> = b.d.queued.iter().map(|q| (q.key(), q.text.as_str())).collect();
-    assert_eq!(left, [(helper, "look again"), (b.worker.into(), "for the primary")]);
+    assert_eq!(left, [(helper, "look again"), (SeatKey::primary(b.worker), "for the primary")]);
 }
 
 /// A start announces the queued entries that stand. The primary's start, its

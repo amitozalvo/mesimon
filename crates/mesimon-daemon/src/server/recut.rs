@@ -206,7 +206,7 @@ impl Daemon {
             && self.worktrees.get(&id).is_some_and(|b| b.status == BindingStatus::Attached)
             && !matches!(self.train_seat(id), mesimon_core::train::Seat::Busy)
             && !self.ticket_asking(id)
-            && (recovering || !self.pending_on(id.into(), None).words)
+            && (recovering || !self.pending_on(SeatKey::primary(id), None).words)
             && !self.terminal_opening(id)
             && !self.pending_teardown.iter().any(|t| t.ticket == id)
             && (recovering || !self.pending_spawns.iter().any(|s| s.ticket == id))

@@ -654,7 +654,8 @@ fn draw_page(f: &mut Frame, app: &App, ticket_id: ulid::Ulid, rail_idx: usize) {
     // field is bound to, else the selected row's helper, else the ticket's
     // own agent.
     let ask_target = app.ask_target(ticket_id);
-    let page_seat = ask_target.seat().unwrap_or_else(|| ticket_id.into());
+    let page_seat =
+        ask_target.seat().unwrap_or_else(|| mesimon_core::seat::SeatKey::primary(ticket_id));
     let placement = queued_ask_placement(app, page_seat, two_zone, row);
     let ask_boxed = match &placement {
         QueuedAskPlacement::Box(ask) => Some(ask),
@@ -3493,7 +3494,10 @@ fn closed_cap(app: &App, width: usize, ink: Color) -> (Vec<Span<'static>>, usize
     // Held (T-1156): words in the box that are not mesimon's. The key is
     // shown out, and why, where it would be.
     let (cap, said, cap_style, said_style) = if ctx.ticket_box_held && ctx.shift_enter() {
-        let why = if app.ticket_page().is_some_and(|t| app.agy_menu_held(t)) {
+        let why = if app
+            .ticket_page()
+            .is_some_and(|t| app.agy_menu_held(mesimon_core::seat::SeatKey::primary(t)))
+        {
             launch::HELD_MENU
         } else {
             HELD_WORDS

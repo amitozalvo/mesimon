@@ -103,7 +103,7 @@ impl Daemon {
             }
             _ => {
                 let (target, write) = self.other_target(own, session, key, seen, tail)?;
-                (target.into(), write)
+                (SeatKey::primary(target), write)
             }
         };
         let key = self.board.ticket(target).map_or(key.into(), |t| t.short_key.clone());

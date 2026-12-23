@@ -216,8 +216,11 @@ impl Daemon {
             let active_start = self
                 .pending_spawns
                 .iter()
-                .any(|p| p.key() == id && p.kind.is_agent())
-                || self.pending_resumes.iter().any(|p| self.seat_key_of(p.session, p.ticket) == id)
+                .any(|p| p.key() == SeatKey::primary(id) && p.kind.is_agent())
+                || self
+                    .pending_resumes
+                    .iter()
+                    .any(|p| self.seat_key_of(p.session, p.ticket) == SeatKey::primary(id))
                 || self.worktrees.get(&id).is_some_and(|w| {
                     matches!(
                         w.status,
@@ -285,7 +288,7 @@ impl Daemon {
             if let Some(rec) = self.board.sessions.iter_mut().find(|s| s.id == sid) {
                 rec.tier_owed = Self::launched_tier(rec) != want.id;
             }
-            self.tier_set_at.insert(id, now_ms());
+            self.tier_set_at.insert(SeatKey::primary(id), now_ms());
         }
         Ok(())
     }

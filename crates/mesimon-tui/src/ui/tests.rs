@@ -7030,7 +7030,10 @@ fn golden_train_manual_120() {
     }
     // Rebase asks still reach the ticket and the hold stops them.
     app.board_mut().column_mut("review").unwrap().settings.train = TrainReach::Rebase;
-    assert_eq!(app.pending_row(ticket).as_deref(), Some("auto-merge ∙ off"));
+    assert_eq!(
+        app.pending_row(mesimon_core::seat::SeatKey::primary(ticket)).as_deref(),
+        Some("auto-merge ∙ off")
+    );
 }
 
 #[test]

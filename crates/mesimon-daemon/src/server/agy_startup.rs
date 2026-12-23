@@ -879,7 +879,7 @@ mod tests {
             conversation: None,
             dispatch: None,
         });
-        let mut owed = Owed::pasted(ticket, Ack::QUEUED, now_ms());
+        let mut owed = Owed::pasted(SeatKey::primary(ticket), Ack::QUEUED, now_ms());
         owed.staged_queue = Some(q.queued_at);
         let op = owed.receipt_id;
         d.owed.insert(id, owed);
@@ -963,10 +963,10 @@ mod tests {
         let words = q.text.clone();
         let stamp = q.queued_at;
         d.save_queue().unwrap();
-        assert!(matches!(d.send_queued_ask(ticket), Response::Err { .. }));
+        assert!(matches!(d.send_queued_ask(SeatKey::primary(ticket)), Response::Err { .. }));
         assert_eq!(d.queued[0].text, words);
         d.board.sessions[0].agy_conversation_id = Some("a111".into());
-        let mut owed = Owed::pasted(ticket, Ack::QUEUED, now_ms());
+        let mut owed = Owed::pasted(SeatKey::primary(ticket), Ack::QUEUED, now_ms());
         owed.staged_queue = Some(stamp);
         d.owed.insert(id, owed);
         let mut frame =
@@ -975,19 +975,19 @@ mod tests {
         frame.payload =
             serde_json::json!({"conversationId":"a111", "invocationNum":0, "lastUserInput":words});
         frame.pane = Some("123:%3".into());
-        d.ack_prompt_hook(ticket.into(), id, &frame);
+        d.ack_prompt_hook(SeatKey::primary(ticket), id, &frame);
         assert_eq!(d.queued.len(), 1);
         frame.pane = Some("123:%2".into());
         frame.payload["conversationId"] = "b222".into();
-        d.ack_prompt_hook(ticket.into(), id, &frame);
+        d.ack_prompt_hook(SeatKey::primary(ticket), id, &frame);
         assert_eq!(d.queued.len(), 1);
         frame.payload["conversationId"] = "a111".into();
         frame.payload["invocationNum"] = 1.into();
-        d.ack_prompt_hook(ticket.into(), id, &frame);
+        d.ack_prompt_hook(SeatKey::primary(ticket), id, &frame);
         assert_eq!(d.queued.len(), 1);
         frame.payload["invocationNum"] = 0.into();
         frame.payload["lastUserInput"] = "other words".into();
-        d.ack_prompt_hook(ticket.into(), id, &frame);
+        d.ack_prompt_hook(SeatKey::primary(ticket), id, &frame);
         assert!(!d.owed.contains_key(&id));
         let (entries, _, _) = crate::askqueue::load_or_recover(&d.paths);
         assert_eq!(entries[0].text, words);

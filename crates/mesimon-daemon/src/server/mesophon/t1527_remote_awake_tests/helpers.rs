@@ -88,7 +88,7 @@ fn a_mailed_prompt_never_reaches_a_helper() {
     let taken = mail(Some(&primary));
     assert!(!matches!(taken, Reply::Rejected { .. }), "{taken:?}");
     let seats: Vec<_> = d.queued.iter().map(|q| q.key()).collect();
-    assert_eq!(seats, [SeatKey::from(ulid::Ulid::from_string(&ticket).unwrap())]);
+    assert_eq!(seats, [SeatKey::primary(ulid::Ulid::from_string(&ticket).unwrap())]);
 }
 
 /// A phone's alert is about the primary's state, and a ticket with only a

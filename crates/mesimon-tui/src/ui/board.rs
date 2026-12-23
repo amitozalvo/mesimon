@@ -387,8 +387,8 @@ fn column_groups(app: &App, ci: usize, name: &str, width: u16, row: bool) -> (Ve
         let keys_ctx = app.frame_ctx();
         let owed_keys = if selected
             && !app.repository_trust(t.id)
-            && (app.ticket_held(t.id)
-                || app.unsent_of(t.id).is_some()
+            && (app.ticket_held(mesimon_core::seat::SeatKey::primary(t.id))
+                || app.unsent_of(mesimon_core::seat::SeatKey::primary(t.id)).is_some()
                 || app.ticket_trust_ready(t.id))
         {
             super::ask_keys(app, &keys_ctx)

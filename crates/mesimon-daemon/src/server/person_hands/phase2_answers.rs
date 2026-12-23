@@ -208,7 +208,8 @@ fn a_claim_routes_only_new_typed_questions_the_existing_person_decision_stays_wi
             assert_eq!(
                 d.crown_wakes
                     .iter()
-                    .any(|w| w.worker == t && w.cause == crownwake::WakeCause::Raised),
+                    .any(|w| w.worker == SeatKey::primary(t)
+                        && w.cause == crownwake::WakeCause::Raised),
                 claimed
             );
             let a = send(t, json!([words(&before, 1, "private")]));

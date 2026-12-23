@@ -283,7 +283,10 @@ impl Daemon {
             assistant: Some(bind),
         };
         // Why the card refused stays on the Mac.
-        if self.park_ask(crown, seat, words, Asker::Board(from), false, false).is_err() {
+        if self
+            .park_ask(SeatKey::primary(crown), seat, words, Asker::Board(from), false, false)
+            .is_err()
+        {
             self.asks_mut().retain(|a| !(a.grant == g.id && a.op == id));
             return self.assistant_op_refuse(g.id, id, Refusal::Failed, NOT_TAKEN);
         }
@@ -296,7 +299,7 @@ impl Daemon {
         if !held {
             self.drain_queue();
             if self.crown_mid_turn(crown) {
-                let _ = self.send_queued_ask(crown);
+                let _ = self.send_queued_ask(SeatKey::primary(crown));
             }
         }
         self.assistant_asks_settle();
@@ -330,7 +333,7 @@ impl Daemon {
         }) {
             return Err((Refusal::Busy, AT_DIALOG));
         }
-        if self.queued.iter().any(|q| q.key() == crown && q.persons()) {
+        if self.queued.iter().any(|q| q.key() == SeatKey::primary(crown) && q.persons()) {
             return Err((Refusal::Busy, PERSON_FIRST));
         }
         // Waking is starting: the same switch, and the ticket's own policy.

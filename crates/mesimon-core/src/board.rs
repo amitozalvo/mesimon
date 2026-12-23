@@ -6427,23 +6427,35 @@ mod tests {
             |sessions: Vec<SessionRecord>| Board { sessions: sessions.into(), ..Board::default() };
         let paned = with(vec![rec(SessionKind::Claude, SessionState::Running)]);
         assert_eq!(
-            paned.send_now_seat(ticket).map(|s| s.id),
+            paned.send_now_seat(crate::seat::SeatKey::primary(ticket)).map(|s| s.id),
             paned.pane_target(ticket).map(|s| s.id)
         );
-        assert!(paned.send_now_seat(ticket).is_some(), "a paned claude");
+        assert!(
+            paned.send_now_seat(crate::seat::SeatKey::primary(ticket)).is_some(),
+            "a paned claude"
+        );
         let parked = with(vec![rec(SessionKind::Claude, SessionState::Sleeping)]);
         assert!(parked.live_agent(ticket).is_some(), "the seat is held");
-        assert!(parked.send_now_seat(ticket).is_none(), "a parked claude: a wake takes the words");
-        assert!(with(vec![]).send_now_seat(ticket).is_none(), "an empty seat: a start takes them");
+        assert!(
+            parked.send_now_seat(crate::seat::SeatKey::primary(ticket)).is_none(),
+            "a parked claude: a wake takes the words"
+        );
+        assert!(
+            with(vec![]).send_now_seat(crate::seat::SeatKey::primary(ticket)).is_none(),
+            "an empty seat: a start takes them"
+        );
         let codex = with(vec![rec(SessionKind::Codex, SessionState::Running)]);
         assert!(codex.pane_target(ticket).is_some());
-        assert!(codex.send_now_seat(ticket).is_none(), "a codex pane has no key");
+        assert!(
+            codex.send_now_seat(crate::seat::SeatKey::primary(ticket)).is_none(),
+            "a codex pane has no key"
+        );
         // A shell beside a parked claude is a pane and not a seat.
         let shell = with(vec![
             rec(SessionKind::Bash, SessionState::Running),
             rec(SessionKind::Claude, SessionState::Sleeping),
         ]);
-        assert!(shell.send_now_seat(ticket).is_none());
+        assert!(shell.send_now_seat(crate::seat::SeatKey::primary(ticket)).is_none());
         assert!(AgentProvider::ClaudeCode.has_send_now());
         assert!(!AgentProvider::Codex.has_send_now());
     }
@@ -8433,8 +8445,8 @@ mod helper_tests {
         for (name, found) in [
             ("live_agent", b.live_agent(t)),
             ("pane_target", b.pane_target(t)),
-            ("plan_seat", b.plan_seat(t)),
-            ("send_now_seat", b.send_now_seat(t)),
+            ("plan_seat", b.plan_seat(SeatKey::primary(t))),
+            ("send_now_seat", b.send_now_seat(SeatKey::primary(t))),
             ("agent_or_corpse", b.agent_or_corpse(t)),
         ] {
             assert!(found.is_none(), "{name} answered with the helper");
@@ -8445,9 +8457,9 @@ mod helper_tests {
         let primary = seat(&mut b, t, None, ENDED);
         assert_eq!(b.live_agent(t).unwrap().id, primary);
         assert_eq!(b.pane_target(t).unwrap().id, primary);
-        assert_eq!(b.send_now_seat(t).unwrap().id, primary);
+        assert_eq!(b.send_now_seat(SeatKey::primary(t)).unwrap().id, primary);
         assert_eq!(b.live_helpers(t).map(|s| s.id).collect::<Vec<_>>(), [helper]);
-        assert_eq!(b.seat(t).unwrap().id, primary);
+        assert_eq!(b.seat(SeatKey::primary(t)).unwrap().id, primary);
         assert_eq!(b.seat(SeatKey::helper(t, helper)).unwrap().id, helper);
     }
 
@@ -8500,14 +8512,14 @@ mod helper_tests {
         assert!(!toml::to_string(&*ticket).unwrap().contains("helper_hands"));
         ticket.set_mark(SeatKey::helper(t, one), Some(mark(one, "first")));
         ticket.set_mark(SeatKey::helper(t, two), Some(mark(two, "second")));
-        ticket.set_mark(t, Some(mark(uuid::Uuid::new_v4(), "primary")));
+        ticket.set_mark(SeatKey::primary(t), Some(mark(uuid::Uuid::new_v4(), "primary")));
         assert_eq!(ticket.hand_reason(), Some("primary"));
         ticket.set_mark(SeatKey::helper(t, one), Some(mark(one, "again")));
         assert_eq!(ticket.helper_hands.len(), 2, "one mark per session");
         assert_eq!(ticket.set_mark(SeatKey::helper(t, two), None).unwrap().reason, "second");
         assert_eq!(ticket.mark_of(SeatKey::helper(t, one)).unwrap().reason, "again");
-        assert_eq!(ticket.mark_of(t).unwrap().reason, "primary");
-        ticket.set_mark(t, None);
+        assert_eq!(ticket.mark_of(SeatKey::primary(t)).unwrap().reason, "primary");
+        ticket.set_mark(SeatKey::primary(t), None);
         assert!(ticket.hand_raised(), "the helper still asks");
         assert_eq!(ticket.hand_reason(), Some("again"));
         let back: Ticket = toml::from_str(&toml::to_string(&*ticket).unwrap()).unwrap();

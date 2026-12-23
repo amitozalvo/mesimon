@@ -613,7 +613,7 @@ mod tests {
                     alter(&mut b);
                     b.d.sessions_saved(Ok(()));
                 }
-                let view = b.d.crown_asked_view(b.worker.into()).unwrap();
+                let view = b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap();
                 assert_eq!(view.ask, ask.to_string());
                 assert_eq!(
                     (&*view.status, &*view.by),
@@ -655,7 +655,7 @@ mod tests {
             while !b.d.session_saves.idle() {
                 b.d.sessions_saved(Ok(()));
             }
-            let view = b.d.crown_asked_view(b.worker.into()).unwrap();
+            let view = b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap();
             assert_eq!(view.ask, ask.to_string());
             assert_eq!(view.status, expected);
             assert!(b.d.owed.is_empty() && b.d.queued.is_empty() && !mailbox(&b).exists());
@@ -700,7 +700,7 @@ mod tests {
                 }
                 b.d.drain_queue();
                 assert!(!mailbox(&b).exists(), "{hold} {during_save}");
-                let v = b.d.crown_asked_view(b.worker.into()).unwrap();
+                let v = b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap();
                 assert_eq!(v.status, "queued", "{hold} {during_save} {v:?}");
                 assert!(v.why.contains(word), "{hold} {during_save} {v:?}");
                 b.d.active_clients.remove(&sid);
@@ -756,7 +756,7 @@ mod tests {
                 sample(&mut b, "› ");
                 b.d.drain_queue();
                 assert!(!mailbox(&b).exists(), "{case}");
-                let v = b.d.crown_asked_view(b.worker.into()).unwrap();
+                let v = b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap();
                 assert_eq!(v.status, "queued", "{case} {v:?}");
                 assert!(v.why.contains("checkout is busy"), "{case} {v:?}");
 
@@ -795,7 +795,7 @@ mod tests {
                     Outcome::Started { turn: "next".into(), client_message: id }
                 ));
             }
-            let before = b.d.seat_before(b.worker.into()).unwrap();
+            let before = b.d.seat_before(SeatKey::primary(b.worker)).unwrap();
             assert_eq!(
                 (before.queued, before.in_flight),
                 if phase == "waiting" { (1, 0) } else { (0, 1) }
@@ -810,7 +810,10 @@ mod tests {
             b.d.restore_crown_asks(kept);
             match phase {
                 "waiting" => {
-                    assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "dropped");
+                    assert_eq!(
+                        b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap().status,
+                        "dropped"
+                    );
                     let text = b.d.crown_wake_text();
                     assert!(
                         text.contains(&format!(
@@ -828,25 +831,34 @@ mod tests {
                         Outcome::Started { turn: "next".into(), client_message: id }
                     ));
                     assert!(b.d.settle_prompt(b.seat, None, true));
-                    assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "handed");
+                    assert_eq!(
+                        b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap().status,
+                        "handed"
+                    );
                 }
                 "ambiguous" => {
                     assert!(refused(&mut b, delivery.unwrap(), None, false));
                     assert!(!refused(&mut b, delivery.unwrap(), None, false));
-                    assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "unknown");
+                    assert_eq!(
+                        b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap().status,
+                        "unknown"
+                    );
                 }
-                _ => assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "unknown"),
+                _ => assert_eq!(
+                    b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap().status,
+                    "unknown"
+                ),
             }
-            let restored = b.d.seat_before(b.worker.into()).unwrap();
+            let restored = b.d.seat_before(SeatKey::primary(b.worker)).unwrap();
             assert_eq!(restored.queued, 0);
             assert_eq!(restored.in_flight, usize::from(matches!(phase, "started" | "accepted")));
             if !matches!(phase, "started" | "accepted") {
-                let before = b.d.crown_asked_view(b.worker.into()).unwrap();
+                let before = b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap();
                 b.d.crown_wakes.clear();
                 let kept = b.d.kept_crown_asks();
                 b.d.crown_asks.clear();
                 b.d.restore_crown_asks(kept);
-                let after = b.d.crown_asked_view(b.worker.into()).unwrap();
+                let after = b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap();
                 assert_eq!(
                     (before.ask, before.status, before.why),
                     (after.ask, after.status, after.why)
@@ -882,7 +894,11 @@ mod tests {
                     assert_eq!(b.d.queued.len(), 1);
                     b.d.board.sessions[0].observation_hold = false;
                 }
-                assert!(b.d.drain_queue(), "{:?}", b.d.crown_asked_view(b.worker.into()));
+                assert!(
+                    b.d.drain_queue(),
+                    "{:?}",
+                    b.d.crown_asked_view(SeatKey::primary(b.worker))
+                );
                 let req = frame(&mut b);
                 assert!(matches!(req.action,Input::Start {ref text,..} if text==WORDS));
                 assert_eq!(req.thread, "thread");
@@ -890,7 +906,10 @@ mod tests {
                 assert_eq!(b.d.board.ticket(b.worker).unwrap().asks_sent, 1);
                 assert!(!refused(&mut b, steer, Some(RefusalCause::TurnEndedBeforeWrite), false));
                 assert!(refused(&mut b, req.id, Some(RefusalCause::RejectedBeforeWrite), false));
-                assert_eq!(b.d.crown_asked_view(b.worker.into()).unwrap().status, "dropped");
+                assert_eq!(
+                    b.d.crown_asked_view(SeatKey::primary(b.worker)).unwrap().status,
+                    "dropped"
+                );
                 assert!(!b.d.drain_queue());
                 assert!(!mailbox(&b).exists());
                 assert!(b.d.board.sessions[0].unsent.is_none());
@@ -908,7 +927,7 @@ mod tests {
                 frame(&mut b);
                 idle(&mut b);
                 if kind == "newer" {
-                    b.d.crown_ask_queued(b.worker.into(), b.crown);
+                    b.d.crown_ask_queued(SeatKey::primary(b.worker), b.crown);
                 }
                 let (outcome, cause, local) = match kind {
                     "auth" => (Outcome::Refused, None, Some("authorization changed")),
@@ -921,8 +940,12 @@ mod tests {
                     assert!(b.d.finish_codex_dispatch(b.seat, delivery, outcome));
                 }
             }
-            let stage =
-                b.d.crown_asks[&b.worker].iter().find(|a| a.id == ask).unwrap().stage.word();
+            let stage = b.d.crown_asks[SeatKey::primary(b.worker)]
+                .iter()
+                .find(|a| a.id == ask)
+                .unwrap()
+                .stage
+                .word();
             assert_eq!(
                 stage,
                 match kind {

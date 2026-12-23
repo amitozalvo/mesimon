@@ -381,7 +381,7 @@ fn cancelling_the_unattempted_batch_keeps_its_destination_and_releases_the_ticke
         d.board.sessions[0].claude_session_id = Some(uuid::Uuid::new_v4());
         d.drain_hand_answers();
         assert!(d.board.ticket(ticket).unwrap().hand_raised());
-        assert!(d.pending_on(ticket.into(), None).words);
+        assert!(d.pending_on(SeatKey::primary(ticket), None).words);
         assert_eq!(lane(d.board.ticket(ticket).unwrap(), &reading), None);
         d.board.sessions[0].claude_session_id = Some(original);
         assert!(matches!(d.handle_agent(sid, cmd.clone()), Response::Err { .. }));
@@ -390,7 +390,7 @@ fn cancelling_the_unattempted_batch_keeps_its_destination_and_releases_the_ticke
         d.drain_hand_answers();
         let t = d.board.ticket(ticket).unwrap();
         assert!(!t.answer_pending() && !t.hand_raised());
-        assert!(!d.pending_on(ticket.into(), None).words);
+        assert!(!d.pending_on(SeatKey::primary(ticket), None).words);
         assert!(d.owed.get(&sid).is_none());
         assert_eq!(lane(t, &reading), Some(Lane::Merge));
         let saved = store::load(&d.paths).unwrap();

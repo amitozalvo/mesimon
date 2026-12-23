@@ -52,20 +52,25 @@ fn hand_up(d: &Daemon, ticket: ulid::Ulid) -> bool {
 #[test]
 fn a_notification_inside_a_turn_is_nobody_s_prompt() {
     with_seat("mid", SessionState::Running, |d, ticket, sid| {
-        d.crown_hands
-            .insert(ticket, ToldHand { id: None, reason: "Ship is yours".into(), told_ms: 1 });
+        d.crown_hands.insert(
+            SeatKey::primary(ticket),
+            ToldHand { id: None, reason: "Ship is yours".into(), told_ms: 1 },
+        );
         d.notice_turns.insert(sid);
         d.on_hook(prompt_frame(sid, Road::Hooks, NOTIFICATION));
         assert_eq!(d.board.session(sid).unwrap().state, SessionState::Running);
         assert_eq!(d.queued.len(), 1, "the queued ask waits for the turn's end");
         assert!(hand_up(d, ticket), "the hand stays up");
-        assert!(d.crown_hands.contains_key(ticket), "the crown's told hand stands");
+        assert!(
+            d.crown_hands.contains_key(SeatKey::primary(ticket)),
+            "the crown's told hand stands"
+        );
         assert!(d.notice_turns.contains(&sid), "the notice turn is still the notice's");
         assert_eq!(mesophon::prompts_now(&d.prompts_heard, sid), 0, "no dialog spoken past");
         d.on_hook(prompt_frame(sid, Road::Hooks, "a person's words"));
         assert!(d.queued.is_empty(), "a person talking ahead of the ask drops it");
         assert!(hand_up(d, ticket), "a person's prompt keeps the hand for the person");
-        assert!(!d.crown_hands.contains_key(ticket));
+        assert!(!d.crown_hands.contains_key(SeatKey::primary(ticket)));
         assert!(!d.notice_turns.contains(&sid), "a person's prompt begins a turn of its own");
         assert_eq!(mesophon::prompts_now(&d.prompts_heard, sid), 1);
     });
@@ -137,11 +142,13 @@ fn a_notification_on_the_crown_s_seat_is_no_cause() {
 fn a_person_s_shell_line_from_the_board_answers_the_hand() {
     let idle = SessionState::Idle { stop_reason: StopReason::EndTurn };
     with_seat("shell", idle, |d, ticket, sid| {
-        d.crown_hands
-            .insert(ticket, ToldHand { id: None, reason: "Ship is yours".into(), told_ms: 1 });
+        d.crown_hands.insert(
+            SeatKey::primary(ticket),
+            ToldHand { id: None, reason: "Ship is yours".into(), told_ms: 1 },
+        );
         let sid16 = d.board.sessions[0].sid16();
         let t0 = now_ms();
-        let mut owed = Owed::pasted(ticket, Ack::PROMPT, t0);
+        let mut owed = Owed::pasted(SeatKey::primary(ticket), Ack::PROMPT, t0);
         owed.screen_acked = true;
         d.owed.insert(sid, owed);
         let empty = mesimon_backend_tmux::InputScreen {
@@ -152,7 +159,7 @@ fn a_person_s_shell_line_from_the_board_answers_the_hand() {
         d.settle_owed(t0 + SHELL_RENDER_MS + 2);
         assert!(!d.owed.contains_key(&sid), "the box read empty: the line went in");
         assert!(hand_up(d, ticket), "acknowledging the person's line keeps the ask");
-        assert!(!d.crown_hands.contains_key(ticket));
+        assert!(!d.crown_hands.contains_key(SeatKey::primary(ticket)));
     });
 }
 
@@ -209,12 +216,12 @@ fn each_template_follows_its_authors_hand_rule() {
                         assistant: None,
                     });
                     d.queued[0].text = text.into();
-                    d.send_queued_ask(ticket)
+                    d.send_queued_ask(SeatKey::primary(ticket))
                 }
                 AgentPrompt::CrownWake => {
                     d.board.crown = Some(ticket);
                     d.deliver(
-                        ticket,
+                        SeatKey::primary(ticket),
                         QueuedSeat::Pane(sid),
                         text.into(),
                         Ack::CROWN_WAKE,
@@ -319,7 +326,7 @@ fn a_crowns_released_ask_answers_the_workers_hand() {
         d.modroad.seat_bridge(sid, &["submit"]);
         d.queued[0].by = Some(ulid::Ulid::new());
         let text = d.queued[0].text.clone();
-        assert!(matches!(d.send_queued_ask(ticket), Response::Ok));
+        assert!(matches!(d.send_queued_ask(SeatKey::primary(ticket)), Response::Ok));
         d.on_hook(prompt_frame(sid, Road::Mod, &text));
         assert!(hand_up(d, ticket), "words alone cannot close the person's hand");
     });

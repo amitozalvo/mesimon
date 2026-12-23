@@ -20,7 +20,7 @@ fn acknowledge(b: &mut Bed) {
 }
 
 fn told(b: &Bed) -> Option<String> {
-    b.d.told_hand_view(b.crown, b.worker.into()).map(|h| h.reason)
+    b.d.told_hand_view(b.crown, SeatKey::primary(b.worker)).map(|h| h.reason)
 }
 
 fn reload(b: &mut Bed) {
@@ -226,7 +226,7 @@ fn each_delayed_provider_receipt_restores_the_raise_it_delivered() {
                 text: text.into(),
                 wakes,
                 telling,
-                hands: vec![(b.worker.into(), projection)],
+                hands: vec![(SeatKey::primary(b.worker), projection)],
                 expires_ms: None,
                 look: false,
                 seen: AgyBox::Unread,
@@ -285,8 +285,8 @@ fn a_failed_private_write_neither_dispatches_a_raise_nor_clears_a_delivered_mark
     assert!(matches!(raise(&mut b, "replacement"), Response::Err { .. }));
     assert_eq!(b.d.seen_token(b.worker), prior);
     // A worker turn runs both operations even if the private clear fails.
-    assert!(!b.d.lower_hand_on(b.worker));
-    b.d.forget_told_hand(b.worker.into());
+    assert!(!b.d.lower_hand_on(SeatKey::primary(b.worker)));
+    b.d.forget_told_hand(SeatKey::primary(b.worker));
     assert_eq!(b.d.seen_token(b.worker), prior);
     acknowledge(&mut b);
     assert!(b.d.board.ticket(b.worker).unwrap().hand_raised());

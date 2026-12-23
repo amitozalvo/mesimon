@@ -331,7 +331,7 @@ retains!(codex_reports_a_new_person_turn, |d, t, s| {
 });
 retains!(a_persons_shell_line_was_delivered, |d, t, s| {
     let now = now_ms();
-    let mut owed = Owed::pasted(t, Ack::PROMPT, now);
+    let mut owed = Owed::pasted(SeatKey::primary(t), Ack::PROMPT, now);
     owed.screen_acked = true;
     d.owed.insert(s, owed);
     let empty = mesimon_backend_tmux::InputScreen {
@@ -369,12 +369,15 @@ fn acknowledging_a_watched_worker_leaves_its_earlier_person_hand_open() {
         let by = Principal::Agent { session: sid };
         let result = d.agent_raise_hand(&by, t, "Something for the crown");
         assert!(!matches!(result, Response::Err { .. }), "{result:?}");
-        assert!(d.crown_wakes.iter().any(|w| w.worker == t
+        assert!(d.crown_wakes.iter().any(|w| w.worker == SeatKey::primary(t)
             && serde_json::to_value(w).unwrap()["hand"] == "Something for the crown"));
         let telling = d.telling();
         let wakes = std::mem::take(&mut *d.crown_wakes);
         d.told(crown, telling, &wakes);
-        assert_eq!(d.crown_hands.get(t).unwrap().reason, "Something for the crown");
+        assert_eq!(
+            d.crown_hands.get(SeatKey::primary(t)).unwrap().reason,
+            "Something for the crown"
+        );
         stayed(d, t);
         assert_eq!(d.agent_state_view(t).unwrap().raised.as_deref(), Some("Pick a date"));
     });
@@ -414,10 +417,10 @@ fn a_keyed_receipt_sees_an_edit_even_when_the_cards_reason_is_the_same() {
             {"id":"h2","by":format!("agent:{sid}"),"at_ms":2000,"reason":"Date?"}
         ]);
         *d.board.ticket_mut(t).unwrap() = serde_json::from_value(wire.clone()).unwrap();
-        let before = d.word_parts(t.into());
+        let before = d.word_parts(SeatKey::primary(t));
         wire["open_hands"][1]["reason"] = json!("Monday?");
         *d.board.ticket_mut(t).unwrap() = serde_json::from_value(wire).unwrap();
-        let after = d.word_parts(t.into());
+        let after = d.word_parts(SeatKey::primary(t));
         let changed: Vec<_> =
             before.iter().zip(after).filter(|(a, b)| **a != *b).map(|(a, _)| a.0).collect();
         assert_eq!(changed, ["its raised hand"]);
@@ -498,7 +501,7 @@ retains!(codex_accepts_a_persons_midturn_steer, |d, t, s| {
     rec.state = SessionState::Running;
     rec.codex_generation = Some(1);
     rec.codex_turn_id = Some("continuous".into());
-    let mut owed = Owed::pasted(t, Ack::PROMPT, now);
+    let mut owed = Owed::pasted(SeatKey::primary(t), Ack::PROMPT, now);
     owed.steer = Some(0);
     owed.mark_sent(now);
     d.owed.insert(s, owed);

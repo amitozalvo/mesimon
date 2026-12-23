@@ -449,10 +449,10 @@ mod tests {
     }
 
     fn rename(d: &mut Daemon, id: ulid::Ulid, seen: &str, title: &str) -> String {
-        d.check_seen(id, Some(seen)).unwrap();
-        let write = d.receipt_write(id, Some(seen));
+        d.check_seen(SeatKey::primary(id), Some(seen)).unwrap();
+        let write = d.receipt_write(SeatKey::primary(id), Some(seen));
         d.board.ticket_mut(id).unwrap().title = title.into();
-        d.receipt_seen(id, Some(write))
+        d.receipt_seen(SeatKey::primary(id), Some(write))
     }
 
     #[test]
@@ -465,15 +465,15 @@ mod tests {
                 seat.kind = SessionKind::Codex;
                 seat.started_by = Some(crown);
                 let sid = seat.id;
-                let receipt = d.receipt_seen(id, None);
-                d.allow_receipt_prompt(id, Prompt::Launch { crown });
-                let mut owed = Owed::pasted(id, Ack::PROMPT, now_ms());
+                let receipt = d.receipt_seen(SeatKey::primary(id), None);
+                d.allow_receipt_prompt(SeatKey::primary(id), Prompt::Launch { crown });
+                let mut owed = Owed::pasted(SeatKey::primary(id), Ack::PROMPT, now_ms());
                 owed.sent = Some(Parked { text: String::new(), brief: true, title: true });
                 d.owed.insert(sid, owed);
 
-                assert!(d.receipt_holds(id, &receipt));
+                assert!(d.receipt_holds(SeatKey::primary(id), &receipt));
                 d.settle_prompt_attributed(sid, None, false, !submitted);
-                assert_eq!(d.receipt_holds(id, &receipt), submitted);
+                assert_eq!(d.receipt_holds(SeatKey::primary(id), &receipt), submitted);
             });
         }
     }
@@ -484,11 +484,18 @@ mod tests {
             let seen = d.seen_token(id);
             rename(d, id, &seen, "first");
             let second = rename(d, id, &seen, "second");
-            assert!(d.receipt_holds(id, &seen));
+            assert!(d.receipt_holds(SeatKey::primary(id), &seen));
             rename(d, id, &second, "third");
             rename(d, id, &second, "fourth");
-            assert!(d.receipt_holds(id, &seen), "the whole own-write chain survives");
-            assert_eq!(d.receipts[&id].superseded.len(), 2, "shared inputs are deduplicated");
+            assert!(
+                d.receipt_holds(SeatKey::primary(id), &seen),
+                "the whole own-write chain survives"
+            );
+            assert_eq!(
+                d.receipts[SeatKey::primary(id)].superseded.len(),
+                2,
+                "shared inputs are deduplicated"
+            );
         });
     }
 
@@ -499,22 +506,28 @@ mod tests {
                 let seen = d.seen_token(id);
                 if prior {
                     rename(d, id, &seen, "own write");
-                    d.allow_receipt_prompt(id, Prompt::Ask(ulid::Ulid::new()));
+                    d.allow_receipt_prompt(SeatKey::primary(id), Prompt::Ask(ulid::Ulid::new()));
                 }
                 let input = d.seen_token(id);
-                let write = d.receipt_write(id, Some(&input));
+                let write = d.receipt_write(SeatKey::primary(id), Some(&input));
                 let sid = d.board.live_agent(id).unwrap().id;
                 d.park_record(sid, 123, Park::Crown);
-                d.receipt_seen(id, Some(write));
-                assert!(d.receipt_holds(id, &input), "the park keeps its input read");
-                assert!(d.receipt_holds(id, &seen), "the earlier chain survives");
-                assert!(!d.receipts[&id].active);
-                assert!(d.receipts[&id].next.is_empty());
-                assert!(!d.receipts[&id].beginning);
+                d.receipt_seen(SeatKey::primary(id), Some(write));
+                assert!(
+                    d.receipt_holds(SeatKey::primary(id), &input),
+                    "the park keeps its input read"
+                );
+                assert!(d.receipt_holds(SeatKey::primary(id), &seen), "the earlier chain survives");
+                assert!(!d.receipts[SeatKey::primary(id)].active);
+                assert!(d.receipts[SeatKey::primary(id)].next.is_empty());
+                assert!(!d.receipts[SeatKey::primary(id)].beginning);
                 rename(d, id, &input, "parallel sibling");
                 let seat = d.board.live_agent(id).unwrap().clone();
                 d.receipt_state(&seat, &edge(SessionState::Sleeping, SessionState::Running));
-                assert!(!d.receipt_holds(id, &input), "a foreign turn still revokes");
+                assert!(
+                    !d.receipt_holds(SeatKey::primary(id), &input),
+                    "a foreign turn still revokes"
+                );
             });
         }
         for park in [Park::Deliberate, Park::Automatic] {
@@ -523,7 +536,10 @@ mod tests {
                 rename(d, id, &seen, "own write");
                 let sid = d.board.live_agent(id).unwrap().id;
                 d.park_record(sid, 123, park);
-                assert!(!d.receipt_holds(id, &seen), "a foreign park still revokes");
+                assert!(
+                    !d.receipt_holds(SeatKey::primary(id), &seen),
+                    "a foreign park still revokes"
+                );
             });
         }
     }
@@ -536,9 +552,9 @@ mod tests {
         for edit in [false, true] {
             with_ticket(|d, id| {
                 d.board.sessions.clear();
-                let filed = d.receipt_seen(id, None);
+                let filed = d.receipt_seen(SeatKey::primary(id), None);
                 assert_ne!(filed, d.seen_token(id));
-                assert!(d.check_seen(id, Some(&filed)).is_ok());
+                assert!(d.check_seen(SeatKey::primary(id), Some(&filed)).is_ok());
                 if edit {
                     d.board.ticket_mut(id).unwrap().title = "a person's edit".into();
                 } else {
@@ -548,7 +564,7 @@ mod tests {
                     d.board.ticket_mut(id).unwrap().column = "REVIEW".into();
                     d.note_hand_move(id, &Principal::Local);
                 }
-                assert!(d.check_seen(id, Some(&filed)).is_err());
+                assert!(d.check_seen(SeatKey::primary(id), Some(&filed)).is_err());
             });
         }
         // The receipt is the crown session's that filed, and it saw no seat.
@@ -563,14 +579,17 @@ mod tests {
                 d.board.crown = Some(crown.id);
                 d.board.tickets.push(crown);
                 d.board.sessions.push(seat);
-                let filed = d.receipt_seen(id, None);
-                assert!(d.check_seen(id, Some(&filed)).is_ok());
+                let filed = d.receipt_seen(SeatKey::primary(id), None);
+                assert!(d.check_seen(SeatKey::primary(id), Some(&filed)).is_ok());
                 if replaced {
                     d.board.sessions[0].id = uuid::Uuid::new_v4();
                 } else {
                     d.board.sessions.push(worker);
                 }
-                assert!(d.check_seen(id, Some(&filed)).is_err(), "replaced: {replaced}");
+                assert!(
+                    d.check_seen(SeatKey::primary(id), Some(&filed)).is_err(),
+                    "replaced: {replaced}"
+                );
             });
         }
         // A seen-less own write (a note, a tag) supersedes the read token, not
@@ -578,12 +597,12 @@ mod tests {
         // the filing's stamp is refused, and the write's own stamp serves.
         with_ticket(|d, id| {
             d.board.sessions.clear();
-            let filed = d.receipt_seen(id, None);
-            let write = d.receipt_write(id, None);
+            let filed = d.receipt_seen(SeatKey::primary(id), None);
+            let write = d.receipt_write(SeatKey::primary(id), None);
             d.board.ticket_mut(id).unwrap().title = "the crown's own note".into();
-            let noted = d.receipt_seen(id, Some(write));
-            assert!(d.check_seen(id, Some(&filed)).is_err());
-            assert!(d.check_seen(id, Some(&noted)).is_ok());
+            let noted = d.receipt_seen(SeatKey::primary(id), Some(write));
+            assert!(d.check_seen(SeatKey::primary(id), Some(&filed)).is_err());
+            assert!(d.check_seen(SeatKey::primary(id), Some(&noted)).is_ok());
         });
     }
 
@@ -593,10 +612,10 @@ mod tests {
             let old = d.seen_token(id);
             d.board.ticket_mut(id).unwrap().title = "a person's edit".into();
             let current = d.seen_token(id);
-            let write = d.receipt_write(id, None);
+            let write = d.receipt_write(SeatKey::primary(id), None);
             d.board.ticket_mut(id).unwrap().title = "the crown's edit".into();
-            d.receipt_seen(id, Some(write));
-            assert!(d.check_seen(id, Some(&old)).is_err());
+            d.receipt_seen(SeatKey::primary(id), Some(write));
+            assert!(d.check_seen(SeatKey::primary(id), Some(&old)).is_err());
             rename(d, id, &current, "parallel sibling");
         });
     }
@@ -607,7 +626,7 @@ mod tests {
             with_ticket(|d, id| {
                 let seen = d.seen_token(id);
                 let receipt = rename(d, id, &seen, "own write");
-                d.allow_receipt_prompt(id, Prompt::Ask(ulid::Ulid::new()));
+                d.allow_receipt_prompt(SeatKey::primary(id), Prompt::Ask(ulid::Ulid::new()));
                 let t = d.board.ticket_mut(id).unwrap();
                 if sort {
                     t.order = "b".into();
@@ -615,11 +634,14 @@ mod tests {
                     t.column = "REVIEW".into();
                 }
                 *d.moved_by_hand.entry(id).or_default() += 1;
-                assert!(d.check_seen(id, Some(&seen)).is_err());
-                assert!(d.check_seen(id, Some(&receipt)).is_err());
+                assert!(d.check_seen(SeatKey::primary(id), Some(&seen)).is_err());
+                assert!(d.check_seen(SeatKey::primary(id), Some(&receipt)).is_err());
                 let fresh = d.seen_token(id);
                 rename(d, id, &fresh, "after a fresh read");
-                assert!(!d.receipt_holds(id, &seen), "a fresh chain cannot revive the old one");
+                assert!(
+                    !d.receipt_holds(SeatKey::primary(id), &seen),
+                    "a fresh chain cannot revive the old one"
+                );
             });
         }
     }
@@ -633,7 +655,7 @@ mod tests {
                     d.board.sessions.push(seat.clone());
                 }
                 let seen = d.seen_token(id);
-                let write = d.receipt_write(id, Some(&seen));
+                let write = d.receipt_write(SeatKey::primary(id), Some(&seen));
                 seat.started_by = Some(ulid::Ulid::new());
                 seat.state = SessionState::Running;
                 if had_seat {
@@ -641,22 +663,31 @@ mod tests {
                 } else {
                     d.board.sessions.push(seat.clone());
                 }
-                d.receipt_seen(id, Some(write));
-                d.allow_receipt_prompt(id, Prompt::Launch { crown: seat.started_by.unwrap() });
+                d.receipt_seen(SeatKey::primary(id), Some(write));
+                d.allow_receipt_prompt(
+                    SeatKey::primary(id),
+                    Prompt::Launch { crown: seat.started_by.unwrap() },
+                );
                 d.board.sessions[0].state_changed_at = Some(123);
-                assert!(d.receipt_holds(id, &seen));
+                assert!(d.receipt_holds(SeatKey::primary(id), &seen));
                 d.board.sessions[0].id = uuid::Uuid::new_v4();
-                assert!(!d.receipt_holds(id, &seen), "even another crown-started seat is foreign");
+                assert!(
+                    !d.receipt_holds(SeatKey::primary(id), &seen),
+                    "even another crown-started seat is foreign"
+                );
             });
         }
         with_ticket(|d, id| {
             let seat = d.board.sessions.remove(0);
             let seen = d.seen_token(id);
-            let write = d.receipt_write(id, Some(&seen));
+            let write = d.receipt_write(SeatKey::primary(id), Some(&seen));
             d.board.sessions.push(seat);
-            d.receipt_seen(id, Some(write));
-            d.allow_receipt_prompt(id, Prompt::Ask(ulid::Ulid::new()));
-            assert!(!d.receipt_holds(id, &seen), "a person's launch cannot inherit the read");
+            d.receipt_seen(SeatKey::primary(id), Some(write));
+            d.allow_receipt_prompt(SeatKey::primary(id), Prompt::Ask(ulid::Ulid::new()));
+            assert!(
+                !d.receipt_holds(SeatKey::primary(id), &seen),
+                "a person's launch cannot inherit the read"
+            );
         });
     }
 
@@ -666,14 +697,15 @@ mod tests {
             with_ticket(|d, id| {
                 let seen = d.seen_token(id);
                 let receipt = rename(d, id, &seen, "own write");
-                let write = during_write.then(|| d.receipt_write(id, Some(&receipt)));
+                let write =
+                    during_write.then(|| d.receipt_write(SeatKey::primary(id), Some(&receipt)));
                 let seat = d.board.sessions[0].clone();
                 d.receipt_state(&seat, &edge(seat.state.clone(), SessionState::Running));
-                assert!(!d.receipts.contains_key(id));
-                d.receipt_seen(id, write);
-                assert!(!d.receipt_holds(id, &seen));
-                assert!(!d.receipt_holds(id, &receipt));
-                assert!(d.receipts[&id].superseded.is_empty());
+                assert!(!d.receipts.contains_key(SeatKey::primary(id)));
+                d.receipt_seen(SeatKey::primary(id), write);
+                assert!(!d.receipt_holds(SeatKey::primary(id), &seen));
+                assert!(!d.receipt_holds(SeatKey::primary(id), &receipt));
+                assert!(d.receipts[SeatKey::primary(id)].superseded.is_empty());
             });
         }
     }
@@ -686,7 +718,7 @@ mod tests {
         with_ticket(|d, id| {
             let seen = d.seen_token(id);
             rename(d, id, &seen, "own write");
-            assert!(!d.receipts[&id].active);
+            assert!(!d.receipts[SeatKey::primary(id)].active);
             for (to, at) in [
                 (SessionState::Running, 100),
                 (SessionState::Idle { stop_reason: StopReason::EndTurn }, 200),
@@ -704,15 +736,24 @@ mod tests {
                 }
                 d.receipt_state(&rec, &edge(from, to));
             }
-            let receipt = d.receipts[&id].stamp.clone();
-            assert!(d.check_seen(id, Some(&receipt)).is_ok(), "the turn's own end");
-            assert!(d.check_seen(id, Some(&seen)).is_ok(), "the chain's first input too");
+            let receipt = d.receipts[SeatKey::primary(id)].stamp.clone();
+            assert!(
+                d.check_seen(SeatKey::primary(id), Some(&receipt)).is_ok(),
+                "the turn's own end"
+            );
+            assert!(
+                d.check_seen(SeatKey::primary(id), Some(&seen)).is_ok(),
+                "the chain's first input too"
+            );
             // The board's `on_done` after it, a rule's move, is not news.
             d.board.ticket_mut(id).unwrap().column = "REVIEW".into();
             d.note_hand_move(id, &Principal::Automation { rule: "automove".into() });
-            assert!(d.check_seen(id, Some(&receipt)).is_ok(), "the board's own move");
+            assert!(
+                d.check_seen(SeatKey::primary(id), Some(&receipt)).is_ok(),
+                "the board's own move"
+            );
             d.board.ticket_mut(id).unwrap().title = "a person's edit".into();
-            let refused = d.check_seen(id, Some(&receipt)).unwrap_err();
+            let refused = d.check_seen(SeatKey::primary(id), Some(&receipt)).unwrap_err();
             assert!(refused.contains("its title"), "{refused}");
         });
     }
@@ -726,15 +767,18 @@ mod tests {
             let seen = d.seen_token(id);
             rename(d, id, &seen, "own write");
             d.board.sessions[0].state_changed_at = Some(123);
-            assert!(d.receipt_holds(id, &seen), "the seat's own motion");
+            assert!(d.receipt_holds(SeatKey::primary(id), &seen), "the seat's own motion");
             let was = d.board.sessions[0].state.clone();
             d.board.sessions[0].set_state(SessionState::Sleeping);
-            assert!(!d.receipt_holds(id, &seen), "an ordinary chain stays strict");
-            let refused = d.check_seen(id, Some(&seen)).unwrap_err();
+            assert!(
+                !d.receipt_holds(SeatKey::primary(id), &seen),
+                "an ordinary chain stays strict"
+            );
+            let refused = d.check_seen(SeatKey::primary(id), Some(&seen)).unwrap_err();
             assert!(refused.contains("its agent parked or exited"), "{refused}");
-            d.receipt_seen(id, None);
+            d.receipt_seen(SeatKey::primary(id), None);
             d.board.sessions[0].set_state(was);
-            assert!(!d.receipt_holds(id, &seen));
+            assert!(!d.receipt_holds(SeatKey::primary(id), &seen));
         });
     }
 
@@ -747,7 +791,7 @@ mod tests {
             let t = d.board.ticket_mut(id).unwrap();
             t.column = "REVIEW".into();
             d.note_hand_move(id, &Principal::Local);
-            let refused = d.check_seen(id, Some(&receipt)).unwrap_err();
+            let refused = d.check_seen(SeatKey::primary(id), Some(&receipt)).unwrap_err();
             assert!(refused.contains(": moved to REVIEW by a person (now in REVIEW"), "{refused}");
         });
         with_ticket(|d, id| {
@@ -762,14 +806,14 @@ mod tests {
                 ),
             );
             for stamp in [&receipt, &seen] {
-                let refused = d.check_seen(id, Some(stamp)).unwrap_err();
+                let refused = d.check_seen(SeatKey::primary(id), Some(stamp)).unwrap_err();
                 assert!(refused.contains(": a turn the crown did not start ("), "{refused}");
             }
         });
         with_ticket(|d, id| {
             let read = d.seen_token(id);
             d.board.ticket_mut(id).unwrap().title = "a person's edit".into();
-            let refused = d.check_seen(id, Some(&read)).unwrap_err();
+            let refused = d.check_seen(SeatKey::primary(id), Some(&read)).unwrap_err();
             assert!(refused.contains("changed since it was read (now in"), "a read names no part");
         });
     }
@@ -797,9 +841,9 @@ mod tests {
             let mut worker = d.board.sessions.remove(0);
             d.board.sessions.push(crown_seat);
             let seen = d.seen_token(id);
-            let write = d.receipt_write(id, Some(&seen));
-            let started = d.receipt_seen(id, Some(write));
-            d.allow_receipt_prompt(id, Prompt::Launch { crown: crown.id });
+            let write = d.receipt_write(SeatKey::primary(id), Some(&seen));
+            let started = d.receipt_seen(SeatKey::primary(id), Some(write));
+            d.allow_receipt_prompt(SeatKey::primary(id), Prompt::Launch { crown: crown.id });
             // The worktree is cut and the crown's seat comes up.
             let sid = worker.id;
             let start = SessionState::Idle { stop_reason: StopReason::Unknown };
@@ -808,7 +852,10 @@ mod tests {
             worker.pane_key = Some("1:%1".into());
             d.board.sessions.push(worker);
             d.machines.insert(sid, Machine::new(start, 1_000));
-            assert!(d.check_seen(id, Some(&started)).is_ok(), "the seat is the start's");
+            assert!(
+                d.check_seen(SeatKey::primary(id), Some(&started)).is_ok(),
+                "the seat is the start's"
+            );
             let prompt = |text: &str| HookFrame {
                 session: sid.to_string(),
                 event: "UserPromptSubmit".into(),
@@ -818,21 +865,27 @@ mod tests {
                 payload: serde_json::json!({ "prompt": text }),
             };
             let brief = Parked { text: String::new(), brief: true, title: true };
-            d.owed.insert(sid, Owed::submitted(id, brief, "f1".into(), Ack::PROMPT, now_ms()));
+            d.owed.insert(
+                sid,
+                Owed::submitted(SeatKey::primary(id), brief, "f1".into(), Ack::PROMPT, now_ms()),
+            );
             d.on_hook(prompt("worker"));
             assert_eq!(d.board.session(sid).unwrap().state, SessionState::Running);
-            assert!(d.check_seen(id, Some(&started)).is_ok(), "the brief is the start's own");
+            assert!(
+                d.check_seen(SeatKey::primary(id), Some(&started)).is_ok(),
+                "the brief is the start's own"
+            );
             for task in ["b67k5e8hn", "b15tfxlui"] {
                 d.on_hook(prompt(&format!(
                     "<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n\
                      <summary>Background command \"cargo ut\" completed (exit code 0)</summary>\n\
                      </task-notification>"
                 )));
-                let held = d.check_seen(id, Some(&started));
+                let held = d.check_seen(SeatKey::primary(id), Some(&started));
                 assert!(held.is_ok(), "a task notification is the agent's own: {held:?}");
             }
             d.on_hook(prompt("a person's words"));
-            let refused = d.check_seen(id, Some(&started)).unwrap_err();
+            let refused = d.check_seen(SeatKey::primary(id), Some(&started)).unwrap_err();
             assert!(refused.contains(": a prompt the crown did not send ("), "{refused}");
         });
         // A notification that wakes an idle seat begins a turn the crown did
@@ -855,7 +908,7 @@ mod tests {
                     "prompt": "<task-notification><task-id>x</task-id></task-notification>"
                 }),
             });
-            let refused = d.check_seen(id, Some(&receipt)).unwrap_err();
+            let refused = d.check_seen(SeatKey::primary(id), Some(&receipt)).unwrap_err();
             assert!(refused.contains(": a turn the crown did not start ("), "{refused}");
         });
     }
@@ -874,11 +927,11 @@ mod tests {
             let seen = d.seen_token(id);
             let receipt = rename(d, id, &seen, "first crown session");
             d.board.sessions[1].id = uuid::Uuid::new_v4();
-            assert!(!d.receipt_holds(id, &seen));
-            assert!(!d.receipt_holds(id, &receipt));
+            assert!(!d.receipt_holds(SeatKey::primary(id), &seen));
+            assert!(!d.receipt_holds(SeatKey::primary(id), &receipt));
             let fresh = d.seen_token(id);
             rename(d, id, &fresh, "second crown session");
-            assert!(!d.receipt_holds(id, &seen));
+            assert!(!d.receipt_holds(SeatKey::primary(id), &seen));
         });
     }
 
@@ -894,7 +947,7 @@ mod tests {
         let id = rec.id;
         d.machines.insert(id, Machine::new(SessionState::Running, 1_000));
         d.receipts.insert(
-            rec.ticket,
+            SeatKey::primary(rec.ticket),
             Receipt {
                 stamp: "own-write".into(),
                 superseded: vec![],
@@ -907,7 +960,7 @@ mod tests {
             },
         );
         d.receipt_state(&rec, &edge(SessionState::Spawning, SessionState::Running));
-        assert!(!d.receipts[&rec.ticket].beginning, "own prompt consumed once");
+        assert!(!d.receipts[SeatKey::primary(rec.ticket)].beginning, "own prompt consumed once");
         let frame = HookFrame {
             session: id.to_string(),
             event: "Stop".into(),
@@ -930,15 +983,21 @@ mod tests {
         let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
         assert!(crownexpect::turn_begins(&idle, &SessionState::Running));
         d.receipt_state(&rec, &edge(idle, SessionState::Running));
-        assert!(d.receipts.contains_key(rec.ticket));
-        assert!(!d.receipts[&rec.ticket].beginning, "no new prompt allowance");
+        assert!(d.receipts.contains_key(SeatKey::primary(rec.ticket)));
+        assert!(!d.receipts[SeatKey::primary(rec.ticket)].beginning, "no new prompt allowance");
         d.sample_async_stops(Some(&[]), Ok(&[]), 3_000);
         assert!(!d.async_stop_pending(id));
         let ended = d.machines.get_mut(&id).unwrap().tick(3_000).unwrap();
         d.receipt_state(&rec, &ended);
-        assert!(d.receipts.contains_key(rec.ticket), "release is its own turn ending");
+        assert!(
+            d.receipts.contains_key(SeatKey::primary(rec.ticket)),
+            "release is its own turn ending"
+        );
         d.receipt_state(&rec, &edge(ended.to, SessionState::Running));
-        assert!(!d.receipts.contains_key(rec.ticket), "a real foreign turn still revokes");
+        assert!(
+            !d.receipts.contains_key(SeatKey::primary(rec.ticket)),
+            "a real foreign turn still revokes"
+        );
         drop(d);
         std::fs::remove_dir_all(dir).unwrap();
     }

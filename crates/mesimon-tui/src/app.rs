@@ -10745,7 +10745,7 @@ impl App {
     /// checkout, whose start is what a queue holds back (T-294, T-405).
     /// One ticket's answer is `ask_queueable`; the column's is any of them.
     pub(crate) fn column_ask_queueable(&self, column: &str) -> bool {
-        self.board.column_tickets(column).iter().any(|t| self.ask_queueable(t.id))
+        self.board.column_tickets(column).iter().any(|t| self.ask_queueable(SeatKey::primary(t.id)))
     }
 
     /// Would the column ask start or wake a seat on the SHARED checkout?
@@ -10917,7 +10917,7 @@ impl App {
         // and key, a pane is rare, and each seat looked up walks the sessions.
         let panes = self.board.sessions.iter().filter(|s| s.state.has_pane());
         panes
-            .filter(|s| self.ticket_plan_able(s.ticket))
+            .filter(|s| self.ticket_plan_able(SeatKey::primary(s.ticket)))
             .filter_map(|s| self.board.ticket(s.ticket))
             .any(|t| t.column == column && !t.is_archived())
     }
@@ -11235,7 +11235,7 @@ impl App {
 
     /// Does the card wear the owed mark?
     pub(crate) fn owed(&self, ticket: ulid::Ulid) -> bool {
-        self.pending_of(ticket).is_some()
+        self.pending_of(SeatKey::primary(ticket)).is_some()
     }
 
     /// The owed row split by where the open card says it (T-829): what
@@ -11258,11 +11258,11 @@ impl App {
         ticket: ulid::Ulid,
         skip: bool,
     ) -> (Option<String>, Option<String>) {
-        let row = self.owed_words(ticket, true, skip, true);
-        let ships = self.trust_row(ticket).is_none()
-            && self.unsent_of(ticket).is_none()
-            && self.tier_owed_row(ticket).is_none()
-            && match self.owed_pending(ticket, skip) {
+        let row = self.owed_words(SeatKey::primary(ticket), true, skip, true);
+        let ships = self.trust_row(SeatKey::primary(ticket)).is_none()
+            && self.unsent_of(SeatKey::primary(ticket)).is_none()
+            && self.tier_owed_row(SeatKey::primary(ticket)).is_none()
+            && match self.owed_pending(SeatKey::primary(ticket), skip) {
                 Some(p) => {
                     use mesimon_core::command::PendingAction as A;
                     matches!(p.action, A::Merge | A::Rebase)
@@ -11341,7 +11341,7 @@ impl App {
     /// (`strike::waiting_label`): a crown's words, a linked board's, the
     /// news the crown's wake carries.
     pub(crate) fn wake_mark(&self, ticket: ulid::Ulid) -> bool {
-        self.pending_rows(ticket).any(corner_counts)
+        self.pending_rows(SeatKey::primary(ticket)).any(corner_counts)
     }
 
     /// Whose kept words a field on `target` opens on: that session's own, or
@@ -13838,7 +13838,7 @@ impl App {
                 // status line carries the same reason.
                 self.box_refused = Some(Instant::now());
                 if self.subject().is_some_and(|t| {
-                    self.agy_menu_held(t)
+                    self.agy_menu_held(SeatKey::primary(t))
                         && self
                             .board
                             .live_agent(t)
@@ -15325,7 +15325,7 @@ impl App {
                                 review: None,
                                 images: Vec::new(),
                                 target: AskTarget::Column(name.clone(), self.board.column_tickets(&name).iter()
-                                    .filter_map(|t| self.board.plan_seat(t.id))
+                                    .filter_map(|t| self.board.plan_seat(SeatKey::primary(t.id)))
                                     .filter_map(|s| Some((s.id, s.agy_plan_request.clone()?))).collect()),
                                 walk: None,
                                 queued,
@@ -36382,7 +36382,10 @@ mod tests {
         assert!(sent_contains(&sent, "accept_plan: true"), "{:?}", sent.borrow());
         assert!(sent_contains(&sent, "text: \"\""), "{:?}", sent.borrow());
         assert_eq!(app.status, "accepting plan");
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("accepting plan"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("accepting plan")
+        );
         // Reopened, the field carries the flag back.
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert!(app.ctx().ask_accepts_plan);
@@ -36479,7 +36482,7 @@ mod tests {
                 helper: None,
                 boards: false,
             }];
-            app.pending_row(ulid::Ulid(1))
+            app.pending_row(SeatKey::primary(ulid::Ulid(1)))
         };
         assert_eq!(row(&mut app, vec![]).as_deref(), Some("accepting plan"));
         // Its own press in flight lists itself, and that is `accepting`.
@@ -36530,7 +36533,7 @@ mod tests {
         // as planning (T-420) and the next field opens at `accept plan`,
         // with no `^p` — the flag is about the NEXT launch, and there is
         // none to make.
-        assert!(app.ticket_planning(ulid::Ulid(1)));
+        assert!(app.ticket_planning(SeatKey::primary(ulid::Ulid(1))));
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert!(app.ctx().ask_accepts_plan && !app.ctx().plan_able);
         assert_eq!(mesimon_core::keymap::hint_for(Scope::Input, Verb::PlanMode, &app.ctx()), None);
@@ -36578,7 +36581,10 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "plan: true"), "{:?}", sent.borrow());
         assert!(app.status.starts_with("agent restarts in plan mode"), "{}", app.status);
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("queued ∙ plan mode"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("queued ∙ plan mode")
+        );
         // Reopened on the waiting words, the flag comes back with them.
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert!(app.ctx().plan_armed && app.ctx().ask_queued);
@@ -37213,7 +37219,10 @@ mod tests {
             false,
         );
         assert!(app.ctx().ticket_trust_ready);
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("trust folder?"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("trust folder?")
+        );
         assert_eq!(app.card_owed(ulid::Ulid(1), false).0.as_deref(), Some("trust folder?"));
         assert_eq!(
             mesimon_core::keymap::hint_for(Scope::Board, Verb::AcceptTrust, &app.ctx()),
@@ -37224,7 +37233,7 @@ mod tests {
         assert!(app.status.starts_with("trusting the workspace"), "{}", app.status);
         app.board_mut().sessions[0].state = SessionState::Running;
         assert!(!app.ctx().ticket_trust_ready);
-        assert_eq!(app.pending_row(ulid::Ulid(1)), None);
+        assert_eq!(app.pending_row(SeatKey::primary(ulid::Ulid(1))), None);
         assert_eq!(
             mesimon_core::keymap::hint_for(Scope::Board, Verb::AcceptTrust, &app.ctx()),
             None
@@ -37245,7 +37254,10 @@ mod tests {
         app.board_mut().sessions[0].unsent =
             Some(mesimon_core::board::Unsent { brief: true, ..Default::default() });
         assert!(app.ctx().ticket_unsent);
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("brief not sent"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("brief not sent")
+        );
         assert_eq!(
             mesimon_core::keymap::hint_for(Scope::Board, Verb::Prompt, &app.ctx()),
             Some(("shift+enter", "resend"))
@@ -37299,7 +37311,10 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "accept_plan: true"), "{:?}", sent.borrow());
         assert!(app.status.starts_with("accepts plan ∙ "), "{}", app.status);
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("queued ∙ accepts plan"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("queued ∙ accepts plan")
+        );
 
         app.pending = vec![mesimon_core::command::Pending {
             ticket: ulid::Ulid(1),
@@ -37321,7 +37336,10 @@ mod tests {
             helper: None,
             boards: false,
         }];
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("agent asked ∙ you send"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("agent asked ∙ you send")
+        );
         assert!(app.ctx().ticket_queued, "a held ask is still edited and sent from the board");
         assert!(app.ctx().ticket_held, "and its ^y says send (T-551)");
     }
@@ -37504,7 +37522,10 @@ mod tests {
             Some(("shift+enter", "edit the queued ask"))
         );
         assert!(app.owed(ulid::Ulid(1)), "the card wears the owed mark");
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("queued ∙ after T-3"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("queued ∙ after T-3")
+        );
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert_eq!(field_text(&app), "commit it");
         assert!(app.ctx().ask_queued);
@@ -37565,7 +37586,10 @@ mod tests {
         app.handle_key(KeyCode::Enter, KeyModifiers::NONE).unwrap();
         assert!(sent_contains(&sent, "queued: true"), "{:?}", sent.borrow());
         assert_eq!(app.status, "queued ∙ held ∙ agent asked ∙ answer it, then you send");
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("agent asked ∙ you send"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("agent asked ∙ you send")
+        );
         assert!(app.ctx().ticket_held, "its ^y is the person's send");
 
         let own = "T-1";
@@ -37665,7 +37689,7 @@ mod tests {
             // The card's mark is the corner's own rule, whatever the rows.
             let corner = crate::strike::page_label(app, t, 0).is_some();
             assert_eq!(app.wake_mark(t), corner, "{:?}", app.pending);
-            app.page_owed_row(t)
+            app.page_owed_row(SeatKey::primary(t))
         };
         let words = |app: &mut App, rows: Vec<Pending>| page(app, rows).map(|(w, _)| w);
 
@@ -37675,7 +37699,10 @@ mod tests {
         assert!(app.wake_mark(t));
         assert_eq!(app.card_owed(t, true), (None, None));
         assert_eq!(app.card_owed(t, false).0.as_deref(), Some("crown wakes ∙ after its turn"));
-        assert_eq!(app.pending_row(t).as_deref(), Some("crown wakes ∙ after its turn"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(t)).as_deref(),
+            Some("crown wakes ∙ after its turn")
+        );
         // Held for a person at the crown's pane, or in a Codex box: the same.
         assert_eq!(words(&mut app, vec![news(Some("leave or 10m idle"))]), None);
         assert_eq!(words(&mut app, vec![news(Some("sending"))]), None);
@@ -37771,7 +37798,10 @@ mod tests {
         assert_eq!(words(&mut app, vec![news(None)]), None);
         let card = app.card_owed(t, true).0.unwrap_or_default();
         assert!(card.starts_with("idle ∙ 2 tasks"), "{card:?}");
-        assert!(app.pending_row(t).is_some_and(|w| w.starts_with("crown wakes")), "today's words");
+        assert!(
+            app.pending_row(SeatKey::primary(t)).is_some_and(|w| w.starts_with("crown wakes")),
+            "today's words"
+        );
     }
 
     /// The owed row's words, and the in-flight form.
@@ -37800,7 +37830,7 @@ mod tests {
                 helper: None,
                 boards: false,
             }];
-            app.pending_row(ulid::Ulid(1)).unwrap()
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
         let own = app.board.tickets[0].short_key.clone();
         assert_eq!(row(&mut app, vec![], false, Ask), "queued ∙ sends next");
@@ -37831,7 +37861,7 @@ mod tests {
                 helper: None,
                 boards: false,
             }];
-            app.pending_row(ulid::Ulid(1)).unwrap()
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
         assert_eq!(asked(&mut app, vec![&own], vec![&own]), "queued ∙ after your answer");
         assert_eq!(asked(&mut app, vec!["T-3", &own], vec!["T-3"]), "queued ∙ after T-3's answer");
@@ -37863,48 +37893,63 @@ mod tests {
             helper: None,
             boards: false,
         }];
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("T-411 asks ∙ you send"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("T-411 asks ∙ you send")
+        );
         // `^y` and `^u` apply to it, held; the field is the person's alone
         // and never opens on the crown's words (T-1872).
-        assert!(!app.ticket_queued(ulid::Ulid(1)), "not the person's own words");
-        assert!(app.ticket_held(ulid::Ulid(1)));
+        assert!(!app.ticket_queued(SeatKey::primary(ulid::Ulid(1))), "not the person's own words");
+        assert!(app.ticket_held(SeatKey::primary(ulid::Ulid(1))));
         // Sent and waiting on its ack, it is the queue's again.
         app.pending[0].in_flight = true;
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("queued ∙ sending"));
-        assert!(!app.ticket_held(ulid::Ulid(1)));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("queued ∙ sending")
+        );
+        assert!(!app.ticket_held(SeatKey::primary(ulid::Ulid(1))));
         // A four-digit key still fits the card's 22 cells.
         app.pending[0].in_flight = false;
         app.pending[0].by = Some("T-1544".into());
-        let words = app.pending_row(ulid::Ulid(1)).unwrap();
+        let words = app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap();
         assert_eq!(words.chars().count(), 22, "{words}");
         // A person's own ask is not held: the queue delivers it.
         app.pending[0].by = None;
-        assert!(!app.ticket_held(ulid::Ulid(1)));
+        assert!(!app.ticket_held(SeatKey::primary(ulid::Ulid(1))));
         // One the board lets the crown send (T-550) is the queue's, and
         // reads as the queue's; it goes by itself, so no key of the
         // person's reaches it (T-1872): the page's corner counts it.
         app.pending[0].by = Some("T-411".into());
         app.pending[0].sends = true;
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("queued ∙ after T-3"));
-        assert!(!app.ticket_queued(ulid::Ulid(1)));
-        assert!(!app.ticket_held(ulid::Ulid(1)));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("queued ∙ after T-3")
+        );
+        assert!(!app.ticket_queued(SeatKey::primary(ulid::Ulid(1))));
+        assert!(!app.ticket_held(SeatKey::primary(ulid::Ulid(1))));
         // Parked while its agent was on a question (T-565), the same ask
         // is held: the person answers before anything is sent, and the row
         // says so while the question is up — then that the send is theirs.
         app.pending[0].held = Some("agent asked".into());
         app.pending[0].waits_on = Vec::new();
         app.pending[0].asking = vec![own.clone()];
-        assert!(app.ticket_held(ulid::Ulid(1)));
+        assert!(app.ticket_held(SeatKey::primary(ulid::Ulid(1))));
         assert_eq!(
-            app.pending_row(ulid::Ulid(1)).as_deref(),
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
             Some("T-411 asks ∙ you answer first")
         );
         app.pending[0].asking = Vec::new();
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("T-411 asks ∙ you send"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("T-411 asks ∙ you send")
+        );
         // A person's own held ask leads with the stop already.
         app.pending[0].by = None;
         app.pending[0].asking = vec![own.clone()];
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("agent asked ∙ you send"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("agent asked ∙ you send")
+        );
         assert_eq!(row(&mut app, vec![], false, Merge), "auto-merge ∙ next");
         assert_eq!(row(&mut app, vec!["T-3"], false, Merge), "auto-merge ∙ after T-3");
         assert_eq!(row(&mut app, vec![], false, Rebase), "rebase ask ∙ next");
@@ -37919,7 +37964,7 @@ mod tests {
         assert_eq!(row(&mut app, vec![&own], false, CrownWake), "crown wakes ∙ after its turn");
         app.pending[0].held = Some("leave or 10m idle".into());
         assert_eq!(
-            app.pending_row(ulid::Ulid(1)).as_deref(),
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
             Some("crown wakes ∙ leave or 10m idle"),
             "the ticket page's row, whole"
         );
@@ -37930,10 +37975,13 @@ mod tests {
         );
         // A Codex box holding the wake for its Enter.
         app.pending[0].held = Some("sending".into());
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("crown wakes ∙ sending"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("crown wakes ∙ sending")
+        );
         app.pending[0].held = Some("unconfirmed".into());
         assert_eq!(app.card_owed(ulid::Ulid(1), false).0.as_deref(), Some("wake unconfirmed"));
-        assert!(!app.ticket_held(ulid::Ulid(1)), "no ask to send or take back");
+        assert!(!app.ticket_held(SeatKey::primary(ulid::Ulid(1))), "no ask to send or take back");
         // A queued ask a person at its pane holds (T-966): the daemon's word
         // for why, whole on the page and its subject over it on the card. It
         // is the queue's ask still: `^y` hurries it, nothing asks a send.
@@ -37945,14 +37993,24 @@ mod tests {
         {
             app.pending[0].person = Some(why.into());
             let whole = format!("queued ∙ {why}");
-            assert_eq!(app.pending_row(ulid::Ulid(1)), Some(whole), "the ticket page's row");
+            assert_eq!(
+                app.pending_row(SeatKey::primary(ulid::Ulid(1))),
+                Some(whole),
+                "the ticket page's row"
+            );
             assert_eq!(app.card_owed(ulid::Ulid(1), false).0, Some(format!("queued\n{why}")));
-            assert!(app.ticket_queued(ulid::Ulid(1)));
-            assert!(!app.ticket_held(ulid::Ulid(1)), "no send asked of the person");
+            assert!(app.ticket_queued(SeatKey::primary(ulid::Ulid(1))));
+            assert!(
+                !app.ticket_held(SeatKey::primary(ulid::Ulid(1))),
+                "no send asked of the person"
+            );
         }
         // Pasted and waiting on its ack, the hold is behind it.
         app.pending[0].in_flight = true;
-        assert_eq!(app.pending_row(ulid::Ulid(1)).as_deref(), Some("queued ∙ sending"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).as_deref(),
+            Some("queued ∙ sending")
+        );
         app.pending[0].in_flight = false;
         app.pending[0].person = None;
         // A merge the checkout refused (T-289): the reason travels on `text`
@@ -37979,13 +38037,13 @@ mod tests {
                 helper: None,
                 boards: false,
             }];
-            app.pending_row(ulid::Ulid(1)).unwrap()
+            app.pending_row(SeatKey::primary(ulid::Ulid(1))).unwrap()
         };
         assert_eq!(blocked(&mut app, vec![], Merge), "auto-merge ∙ blocked");
         assert_eq!(blocked(&mut app, vec!["T-3", "T-4"], Merge), "auto-merge ∙ blocked");
         assert_eq!(blocked(&mut app, vec!["T-3"], Ask), "queued ∙ after T-3");
         app.pending.clear();
-        assert!(app.pending_row(ulid::Ulid(1)).is_none());
+        assert!(app.pending_row(SeatKey::primary(ulid::Ulid(1))).is_none());
         assert!(!app.owed(ulid::Ulid(1)));
     }
 
@@ -38386,7 +38444,10 @@ mod tests {
         assert!(!sent_contains(&sent, "SpawnSession"), "{:?}", sent.borrow());
         assert_eq!(app.status, "agent starts ∙ after T-9");
         assert!(app.ctx().ticket_queued, "the card carries it now");
-        assert_eq!(app.pending_row(ulid::Ulid(2)).as_deref(), Some("starts ∙ after T-9"));
+        assert_eq!(
+            app.pending_row(SeatKey::primary(ulid::Ulid(2))).as_deref(),
+            Some("starts ∙ after T-9")
+        );
 
         // Shift+Tab is how the start jumps the queue.
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
@@ -38465,7 +38526,7 @@ mod tests {
         b.sessions.push(rec);
         let (mut app, sent) = App::for_test_logged(b, theme(), false);
         app.rich_keys = true;
-        assert!(app.ticket_unprompted(ulid::Ulid(1)));
+        assert!(app.ticket_unprompted(SeatKey::primary(ulid::Ulid(1))));
         app.handle_key(KeyCode::Enter, KeyModifiers::SHIFT).unwrap();
         assert!(
             matches!(app.mode, Mode::Input { purpose: InputPurpose::Prompt { .. }, .. }),

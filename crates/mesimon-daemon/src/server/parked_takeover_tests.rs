@@ -148,9 +148,9 @@ fn a_person_superseding_an_unwatched_takeover_tells_the_crown_once_and_retires_i
         start(&mut b, "T-2"),
         Response::AgentStarted { session_started: false, woken: true, .. }
     ));
-    assert!(b.d.crown_expects.contains_key(b.worker));
+    assert!(b.d.crown_expects.contains_key(SeatKey::primary(b.worker)));
     assert!(matches!(local(&mut b, Command::WakeSession { id }), Response::Provisioning));
-    assert!(!b.d.crown_expects.contains_key(b.worker));
+    assert!(!b.d.crown_expects.contains_key(SeatKey::primary(b.worker)));
     assert_eq!(b.d.crown_wakes.len(), 1);
     assert_eq!(b.d.crown_wake_text(), "T-2 \"T-2\" could not start (the person took over the pending wake and keeps the seat) ∙ get_ticket key=T-2 for state and notes");
     // Once delivered, a repeated gesture cannot owe the line again.
@@ -184,7 +184,8 @@ fn reaper_then_worktree_keeps_the_claim_until_failure_and_notifies_once() {
     assert_eq!(
         b.d.crown_wakes
             .iter()
-            .filter(|w| w.worker == b.worker && w.cause == crownwake::WakeCause::Unstarted)
+            .filter(|w| w.worker == SeatKey::primary(b.worker)
+                && w.cause == crownwake::WakeCause::Unstarted)
             .count(),
         1
     );

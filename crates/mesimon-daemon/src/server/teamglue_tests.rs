@@ -3426,7 +3426,8 @@ fn a_remote_claim_refuses_a_parked_takeover_at_admission_and_replay() {
         .d
         .crown_wakes
         .iter()
-        .any(|w| w.worker == worker && w.cause == crownwake::WakeCause::Unstarted));
+        .any(|w| w.worker == mesimon_core::seat::SeatKey::primary(worker)
+            && w.cause == crownwake::WakeCause::Unstarted));
 }
 
 /// S3: a seat-plane record opens only from this computer's own seat and
@@ -4890,8 +4891,14 @@ fn a_rename_left_aside_before_a_restart_is_stranded_and_lands_onto_the_board() {
         &Principal::Local,
     );
     assert!(matches!(with, Response::Err { ref message } if message == STRANDED), "{with:?}");
-    let pictures =
-        b.d.with_pictures(&owner, t, "see".into(), &[ulid::Ulid::new()], |_, _| (), |_| false);
+    let pictures = b.d.with_pictures(
+        &owner,
+        mesimon_core::seat::SeatKey::primary(t),
+        "see".into(),
+        &[ulid::Ulid::new()],
+        |_, _| (),
+        |_| false,
+    );
     assert_eq!(pictures.err().as_deref(), Some(STRANDED));
     assert!(matches!(b.d.archive_ticket(t, &Principal::Local), Response::Err { .. }));
     assert!(matches!(b.d.snooze_ticket(t, u64::MAX, false), Response::Err { .. }));
@@ -5990,7 +5997,10 @@ fn whole_hand_tests_sibling_sync_preserves_the_private_tail() {
     let telling = b.d.telling();
     let wakes = std::mem::take(&mut *b.d.crown_wakes);
     b.d.told(crown, telling, &wakes);
-    assert_eq!(b.d.told_hand_view(crown, t.into()).unwrap().reason, reason);
+    assert_eq!(
+        b.d.told_hand_view(crown, mesimon_core::seat::SeatKey::primary(t)).unwrap().reason,
+        reason
+    );
     b.d.feed.flush().unwrap();
     assert!(!std::fs::read_to_string(b.d.paths.daemon_log())
         .unwrap()

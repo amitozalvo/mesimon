@@ -36,28 +36,9 @@ impl SeatKey {
     }
 }
 
-impl From<ulid::Ulid> for SeatKey {
-    fn from(ticket: ulid::Ulid) -> Self {
-        Self::primary(ticket)
-    }
-}
-
-impl From<&ulid::Ulid> for SeatKey {
-    fn from(ticket: &ulid::Ulid) -> Self {
-        Self::primary(*ticket)
-    }
-}
-
 impl From<&SeatKey> for SeatKey {
     fn from(key: &SeatKey) -> Self {
         *key
-    }
-}
-
-/// A ticket is its primary's seat, and no helper's.
-impl PartialEq<ulid::Ulid> for SeatKey {
-    fn eq(&self, ticket: &ulid::Ulid) -> bool {
-        *self == SeatKey::primary(*ticket)
     }
 }
 
@@ -96,8 +77,9 @@ impl<'de> Deserialize<'de> for SeatKey {
     }
 }
 
-/// State kept per seat. A bare ticket names its primary, so a caller that
-/// knows only the ticket never reaches a helper's entry.
+/// State kept per seat. A caller names the seat: a ticket converts to none
+/// by itself (T-2059), so `SeatKey::primary` is written where the primary is
+/// meant and a caller that forgets helpers does not compile.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent, bound(deserialize = "T: Deserialize<'de>"))]
 pub struct SeatMap<T>(BTreeMap<SeatKey, T>);
@@ -253,15 +235,15 @@ mod tests {
         let legacy = std::collections::BTreeMap::from([(ticket, 7)]);
         let text = serde_json::to_string(&legacy).unwrap();
         let mut map: SeatMap<i32> = serde_json::from_str(&text).unwrap();
-        assert_eq!(map.get(ticket), Some(&7));
+        assert_eq!(map.get(SeatKey::primary(ticket)), Some(&7));
         assert_eq!(serde_json::to_string(&map).unwrap(), text, "byte for byte");
 
         map.insert(SeatKey::helper(ticket, session), 9);
-        assert_eq!(map.get(ticket), Some(&7), "the helper's entry is its own");
+        assert_eq!(map.get(SeatKey::primary(ticket)), Some(&7), "the helper's entry is its own");
         let back: SeatMap<i32> =
             serde_json::from_str(&serde_json::to_string(&map).unwrap()).unwrap();
         assert_eq!(back, map);
-        assert_eq!(map.remove(ticket), Some(7));
+        assert_eq!(map.remove(SeatKey::primary(ticket)), Some(7));
         assert_eq!(map.get(SeatKey::helper(ticket, session)), Some(&9), "nor taken with it");
         assert!(format!("{ticket}/not-a-session").parse::<SeatKey>().is_err());
     }

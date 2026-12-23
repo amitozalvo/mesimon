@@ -43,7 +43,7 @@ fn at_start(road: Road, f: impl FnOnce(&mut Daemon, ulid::Ulid, uuid::Uuid)) {
     rec.pending_submit = true;
     d.machines.insert(sid, Machine::new(state, 1_000));
     let brief = Parked { text: String::new(), brief: true, title: road == Road::Mod };
-    let mut owed = Owed::launch(ticket, brief, Ack::PROMPT);
+    let mut owed = Owed::launch(SeatKey::primary(ticket), brief, Ack::PROMPT);
     owed.mod_road = road == Road::Mod;
     owed.next_press = Some(now_ms() + 60_000);
     d.owed.insert(sid, owed);
@@ -72,7 +72,7 @@ fn brief_goes_in(d: &mut Daemon, sid: uuid::Uuid) {
 fn an_ask_at_a_start_waits_for_the_brief_and_survives_its_prompt() {
     for road in [Road::Mod, Road::Hooks] {
         at_start(road, |d, ticket, sid| {
-            let Response::Err { message } = d.send_queued_ask(ticket) else {
+            let Response::Err { message } = d.send_queued_ask(SeatKey::primary(ticket)) else {
                 panic!("{road:?}: the brief is owed, so nothing is sent ahead of it");
             };
             assert!(message.contains("brief has not gone in yet"), "{road:?}: {message}");

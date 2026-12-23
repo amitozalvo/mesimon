@@ -557,7 +557,10 @@ impl Daemon {
         if mesimon_core::road::is_shell(&text) {
             return Response::Err { message: mesimon_core::road::SHELL_LINE_REFUSED.into() };
         }
-        if self.queued.iter().any(|q| q.key() == crown && q.by.is_none() && q.from_board.is_none())
+        if self
+            .queued
+            .iter()
+            .any(|q| q.key() == SeatKey::primary(crown) && q.by.is_none() && q.from_board.is_none())
         {
             return Response::Err {
                 message: format!(
@@ -602,11 +605,12 @@ impl Daemon {
             // as `^y` there would, when no earlier peer ask or unacked paste
             // stands ahead of them.
             if self.crown_mid_turn(crown) {
-                match self.send_queued_ask(crown) {
+                match self.send_queued_ask(SeatKey::primary(crown)) {
                     // No key went in (a person at the pane, a dialog, words
                     // of the board's still going in): the entry stands, and
                     // the queue sends it when that clears.
-                    Response::Err { .. } if self.queued.iter().any(|q| q.key() == crown) => {}
+                    Response::Err { .. }
+                        if self.queued.iter().any(|q| q.key() == SeatKey::primary(crown)) => {}
                     // The send took the entry and the words went nowhere:
                     // the asking crown is told, and nothing reads as taken.
                     Response::Err { message } => {
@@ -651,7 +655,7 @@ impl Daemon {
         words: String,
         from: FromBoard,
     ) -> std::result::Result<(), String> {
-        self.park_ask(crown, seat, words, super::Asker::Board(from), false, false)
+        self.park_ask(SeatKey::primary(crown), seat, words, super::Asker::Board(from), false, false)
     }
 
     /// A linked board's words still queued for a crown whose pane is in a
@@ -661,10 +665,10 @@ impl Daemon {
     /// busy checkout and a state the board has not resolved keep the queue's
     /// own gates.
     pub(super) fn crown_mid_turn(&self, crown: ulid::Ulid) -> bool {
-        !self.owed_on(crown)
-            && self.queued.iter().filter(|q| q.key() == crown).count() == 1
+        !self.owed_on(SeatKey::primary(crown))
+            && self.queued.iter().filter(|q| q.key() == SeatKey::primary(crown)).count() == 1
             && self.queued.iter().any(|q| {
-                q.key() == crown
+                q.key() == SeatKey::primary(crown)
                     && q.from_board.is_some()
                     && !q.held_for_person()
                     && matches!(q.seat, QueuedSeat::Pane(id)
@@ -751,7 +755,11 @@ mod tests {
 
         d.owed.insert(
             sid,
-            super::super::Owed::pasted(d.board.crown.unwrap(), super::super::Ack::CROWN_WAKE, 1),
+            super::super::Owed::pasted(
+                SeatKey::primary(d.board.crown.unwrap()),
+                super::super::Ack::CROWN_WAKE,
+                1,
+            ),
         );
         let Response::PeerAsked(r1) =
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "first ask".into())
@@ -774,7 +782,7 @@ mod tests {
 
         // Sending the head delivers "first ask"; "second ask" stays queued even
         // after the first prompt's UserPromptSubmit hook acks it.
-        assert!(matches!(d.send_queued_ask(crown), Response::Ok));
+        assert!(matches!(d.send_queued_ask(SeatKey::primary(crown)), Response::Ok));
         assert_eq!(d.queued.len(), 1, "head left queue, second remains");
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "second ask");
         assert_eq!(
@@ -789,7 +797,7 @@ mod tests {
         assert_eq!(d.queued[0].from_board.as_ref().unwrap().words, "second ask");
 
         // Second send delivers "second ask".
-        assert!(matches!(d.send_queued_ask(crown), Response::Ok));
+        assert!(matches!(d.send_queued_ask(SeatKey::primary(crown)), Response::Ok));
         assert!(d.queued.is_empty());
         assert_eq!(
             d.owed[&sid].sent.as_ref().map(|p| p.text.contains("second ask")),
@@ -807,7 +815,7 @@ mod tests {
         let r1 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "alpha".into());
         assert!(matches!(r1, Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })));
         assert!(d.queued.is_empty());
-        assert!(d.owed_on(crown), "alpha is in flight");
+        assert!(d.owed_on(SeatKey::primary(crown)), "alpha is in flight");
 
         // Second and third asks arrive before UserPromptSubmit: both queue in FIFO order.
         let r2 = d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "beta".into());
@@ -1089,7 +1097,11 @@ mod tests {
         let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
         d.owed.insert(
             sid,
-            super::super::Owed::pasted(d.board.crown.unwrap(), super::super::Ack::CROWN_WAKE, 1),
+            super::super::Owed::pasted(
+                SeatKey::primary(d.board.crown.unwrap()),
+                super::super::Ack::CROWN_WAKE,
+                1,
+            ),
         );
         assert!(matches!(
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "peer one".into()),
@@ -1117,7 +1129,7 @@ mod tests {
         assert!(d.queued.iter().all(|q| q.held_for_person()));
         let err = d
             .park_ask(
-                old_crown,
+                SeatKey::primary(old_crown),
                 QueuedSeat::Pane(sid),
                 "overwrite attempt".into(),
                 super::super::Asker::Agent(new_crown),
@@ -1246,7 +1258,10 @@ mod tests {
         let peer_a = link_with(&mut d, &dir.path().join("spoke-a"));
 
         // Stand a held head beside an automatic entry to exercise the drain directly.
-        d.owed.insert(_sid, super::super::Owed::pasted(crown, super::super::Ack::CROWN_WAKE, 1));
+        d.owed.insert(
+            _sid,
+            super::super::Owed::pasted(SeatKey::primary(crown), super::super::Ack::CROWN_WAKE, 1),
+        );
         assert!(matches!(
             d.peer_ask(peer_a.clone(), "T-1".into(), "Spoke A".into(), "held first".into()),
             Response::PeerAsked(PeerAnswer { road: AskRoad::Queued, .. })
@@ -1267,7 +1282,7 @@ mod tests {
         //    `send_queued_ask` refuses before keys and restores `held first` at index 0.
         d.board.sessions[0].kind = SessionKind::Codex;
         d.board.sessions[0].pending_submit = true;
-        match d.send_queued_ask(crown) {
+        match d.send_queued_ask(SeatKey::primary(crown)) {
             Response::Err { message } => {
                 assert!(message.contains("the words stay queued"), "{message}");
             }
@@ -1289,7 +1304,7 @@ mod tests {
             let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), w.into());
             assert!(matches!(r, Response::PeerAsked(_)), "{r:?}");
         }
-        assert!(d.owed_on(crown), "alpha is in flight");
+        assert!(d.owed_on(SeatKey::primary(crown)), "alpha is in flight");
         (dir, d, crown, sid)
     }
 
@@ -1308,7 +1323,15 @@ mod tests {
     }
 
     fn person_queues(d: &mut Daemon, t: ulid::Ulid, sid: uuid::Uuid, words: &str) -> u64 {
-        d.park_ask(t, QueuedSeat::Pane(sid), words.into(), Asker::Person, false, false).unwrap();
+        d.park_ask(
+            SeatKey::primary(t),
+            QueuedSeat::Pane(sid),
+            words.into(),
+            Asker::Person,
+            false,
+            false,
+        )
+        .unwrap();
         d.queued.iter().find(|q| q.ticket == t && q.persons()).unwrap().queued_order
     }
 
@@ -1338,15 +1361,18 @@ mod tests {
         assert_eq!(survivors(&d, crown), ["you:mine, edited", "board:beta", "board:gamma"]);
         // A direct send refused before any key: the person's words come
         // back where they stood, ahead of the boards'.
-        let refused = d.ahead_of_queue(crown, "queued_ask_dropped", "local", |d| {
-            d.refused_for_person = Some(sid);
-            Response::Err { message: "a person has its pane open".into() }
-        });
+        let refused =
+            d.ahead_of_queue(SeatKey::primary(crown), "queued_ask_dropped", "local", |d| {
+                d.refused_for_person = Some(sid);
+                Response::Err { message: "a person has its pane open".into() }
+            });
         assert!(matches!(refused, Response::Err { .. }));
         assert_eq!(survivors(&d, crown), ["you:mine, edited", "board:beta", "board:gamma"]);
         // A direct send that went: the person's words retire, the boards'
         // stay in order.
-        let went = d.ahead_of_queue(crown, "queued_ask_dropped", "local", |_| Response::Ok);
+        let went = d.ahead_of_queue(SeatKey::primary(crown), "queued_ask_dropped", "local", |_| {
+            Response::Ok
+        });
         assert!(matches!(went, Response::Ok));
         assert_eq!(survivors(&d, crown), ["board:beta", "board:gamma"]);
     }
@@ -1402,7 +1428,10 @@ mod tests {
     fn hold_peer_words(d: &mut Daemon, peer: String, words: &[&str]) {
         let crown = d.board.crown.unwrap();
         let sid = d.board.live_agent(crown).unwrap().id;
-        d.owed.insert(sid, super::super::Owed::pasted(crown, super::super::Ack::CROWN_WAKE, 1));
+        d.owed.insert(
+            sid,
+            super::super::Owed::pasted(SeatKey::primary(crown), super::super::Ack::CROWN_WAKE, 1),
+        );
         for word in words {
             let r = d.peer_ask(peer.clone(), "T-1".into(), "Spoke A".into(), (*word).into());
             assert!(
@@ -1450,8 +1479,15 @@ mod tests {
         let plan = SessionState::RequiresAction { reason: mesimon_core::board::Reason::Plan };
         d.board.sessions[0].state = plan.clone();
         d.machines.insert(sid, Machine::new(plan, 1_000));
-        d.park_ask(crown, QueuedSeat::Pane(sid), String::new(), Asker::Person, true, false)
-            .unwrap();
+        d.park_ask(
+            SeatKey::primary(crown),
+            QueuedSeat::Pane(sid),
+            String::new(),
+            Asker::Person,
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(survivors(&d, crown), ["you:", "board:beta"]);
         for _ in 0..=PLAN_ACCEPT_TRIES {
             d.service_plan_accepts(0);

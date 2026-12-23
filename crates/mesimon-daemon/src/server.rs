@@ -4890,7 +4890,7 @@ impl Daemon {
             Command::PromptSessionBound { session, .. } | Command::SetSessionTier { session, .. } => {
                 Resource::Session { id: *session }
             }
-            Command::PromptSession { ticket, .. } => match self.prompt_target(*ticket) {
+            Command::PromptSession { ticket, .. } => match self.prompt_target(SeatKey::primary(*ticket)) {
                 Some(id) => Resource::Session { id },
                 None => Resource::Board,
             },
@@ -5098,7 +5098,7 @@ impl Daemon {
                 self.merge_to_agent(id, request, &Principal::Local, Ack::PROMPT)
             }
             Command::PromptSession { ticket, recipient: None, resend: true, .. } => {
-                self.resend_unsent(ticket)
+                self.resend_unsent(SeatKey::primary(ticket))
             }
             Command::PromptSessionBound {
                 ticket,
@@ -5154,7 +5154,7 @@ impl Daemon {
                 let seat = recipient
                     .as_ref()
                     .and_then(|dest| self.seat_on(ticket, dest.session))
-                    .unwrap_or(ticket.into());
+                    .unwrap_or(SeatKey::primary(ticket));
                 let send = |d: &mut Self, text: String| {
                     if let Some(dest) = recipient {
                         if queued || immediately || accept_plan || plan || tier.is_some() || resend {
@@ -5162,11 +5162,11 @@ impl Daemon {
                         }
                         return d.prompt_asking_session(ticket, &dest, &text);
                     }
-                    d.prompt_session(ticket, text, queued, immediately, accept_plan, plan, tier)
+                    d.prompt_session(SeatKey::primary(ticket), text, queued, immediately, accept_plan, plan, tier)
                 };
                 // A send that wakes a parked seat now is the person's wake
                 // (T-1091); a queued one wakes it later, on the drain's road.
-                let parked = (ordinary && !queued).then(|| self.parked_agent(ticket)).flatten();
+                let parked = (ordinary && !queued).then(|| self.parked_agent(SeatKey::primary(ticket))).flatten();
                 let resp = match self.with_pictures(&owner, seat, text, &uploads, send, |r| {
                     matches!(r, Response::Err { .. })
                 }) {
@@ -5175,7 +5175,7 @@ impl Daemon {
                 };
                 self.person_woke(parked, &resp);
                 if ordinary && !queued && matches!(resp, Response::Provisioning) {
-                    self.person_takes_wake(ticket);
+                    self.person_takes_wake(SeatKey::primary(ticket));
                 }
                 resp
             }
@@ -5184,7 +5184,7 @@ impl Daemon {
             }
             Command::DropQueuedAsk { ticket, entry } => self.drop_queued_ask(ticket, entry),
             Command::ConfirmQueuedAsk { ticket, text, accept_plan, plan, deliver } => {
-                self.confirm_queued_ask(ticket, &text, accept_plan, plan, deliver)
+                self.confirm_queued_ask(SeatKey::primary(ticket), &text, accept_plan, plan, deliver)
             }
             Command::SendQueuedAsk { ticket, entry } => self.person_send_queued(ticket, entry),
             Command::TakeQueuedAsk { ticket } => self.take_queued_ask(ticket),
@@ -7139,10 +7139,10 @@ impl Daemon {
             if new_turn {
                 // A turn can both start and finish during the restart gap.
                 // Its new runtime id proves it ran even if we missed Running.
-                if self.crown_recheck.contains_key(ticket)
+                if self.crown_recheck.contains_key(SeatKey::primary(ticket))
                     && observed == (SessionState::Idle { stop_reason: StopReason::EndTurn })
                 {
-                    self.turns_open.insert(ticket);
+                    self.turns_open.insert(SeatKey::primary(ticket));
                 }
                 // A turn began before `/plan` took: someone typed in the
                 // pane, and the words owed went with it (`ack_owed`).
@@ -12295,11 +12295,13 @@ impl Daemon {
                         }
                         if let Some((plan, _)) = keyed_self {
                             if is_crown {
-                                view.asked = self.crown_asked_view(ticket.into());
-                                view.told_hand = self.told_hand_view(ticket, ticket.into());
+                                view.asked = self.crown_asked_view(SeatKey::primary(ticket));
+                                view.told_hand =
+                                    self.told_hand_view(ticket, SeatKey::primary(ticket));
                             }
                             if plan {
-                                view.needs_you = self.agent_needs_you(ticket, true);
+                                view.needs_you =
+                                    self.agent_needs_you(SeatKey::primary(ticket), true);
                             }
                         }
                         view.crowned = Some(is_crown);
@@ -12389,12 +12391,12 @@ impl Daemon {
                         // The crown's asks and watches are its own (T-1089):
                         // a worker reading another ticket reads the ticket.
                         if is_crown {
-                            view.asked = self.crown_asked_view(target.into());
-                            view.told_hand = self.told_hand_view(ticket, target.into());
+                            view.asked = self.crown_asked_view(SeatKey::primary(target));
+                            view.told_hand = self.told_hand_view(ticket, SeatKey::primary(target));
                             view.watched = self.crown_watched.contains(&target);
                         }
                         if plan {
-                            view.needs_you = self.agent_needs_you(target, true);
+                            view.needs_you = self.agent_needs_you(SeatKey::primary(target), true);
                         }
                         // The crown's reads are the crown's (T-969, round
                         // 1): a worker naming its own key reads its ticket
@@ -12674,7 +12676,7 @@ impl Daemon {
                     Err(message) => return Response::Err { message },
                 };
                 let ask = crownhelper::Ask { text, plan, deliver, expect_secs };
-                self.send_crown_ask(ticket, target.into(), &key, write, ask)
+                self.send_crown_ask(ticket, SeatKey::primary(target), &key, write, ask)
             }
             // The crown's answer (T-569): a question an agent the crown
             // started stopped on, answered by Remote Control's own
@@ -12848,13 +12850,13 @@ impl Daemon {
                     && self
                         .pending_resumes
                         .iter()
-                        .any(|r| self.seat_key_of(r.session, r.ticket) == target)
+                        .any(|r| self.seat_key_of(r.session, r.ticket) == SeatKey::primary(target))
                 {
                     return Response::Err {
                         message: format!("{key}'s agent already has a wake pending"),
                     };
                 }
-                if let Some(message) = self.crown_budget_refusal(target) {
+                if let Some(message) = self.crown_budget_refusal(SeatKey::primary(target)) {
                     return Response::Err { message };
                 }
                 // Another of the person's computers holds it (T-1612 D2): a
@@ -12895,7 +12897,7 @@ impl Daemon {
                             d.resume_session_for(id, false, plan, cause)
                         });
                         self.persist_and_notify();
-                        let prompt = self.words_waiting_for(target, id);
+                        let prompt = self.words_waiting_for(SeatKey::primary(target), id);
                         match resp {
                             Response::Spawned { .. } => (true, true, kind, prompt),
                             Response::Provisioning => (false, true, kind, prompt),
@@ -12940,7 +12942,7 @@ impl Daemon {
                 };
                 // The turn the start's words begin (T-973): its seat's first.
                 if let Some(secs) = expect_secs {
-                    self.arm_expect(target.into(), None, secs);
+                    self.arm_expect(SeatKey::primary(target), None, secs);
                 }
                 self.feed.board(by.actor(), "start_agent", Some(target));
                 let seen = self.crown_touched(
@@ -12951,13 +12953,13 @@ impl Daemon {
                 );
                 if prompt == StartPrompt::Brief {
                     self.allow_receipt_prompt(
-                        target,
+                        SeatKey::primary(target),
                         crownreceipt::Prompt::Launch { crown: ticket },
                     );
                 }
                 // A checkout worker's first delivery is a HEAD past this one;
                 // a woken one's next is a HEAD past the wake.
-                self.probe_turn(target.into(), ProbeWhy::Baseline);
+                self.probe_turn(SeatKey::primary(target), ProbeWhy::Baseline);
                 let (budget_left, budget_about) = self.crown_budget_left();
                 Response::AgentStarted {
                     key: self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key),
@@ -13193,7 +13195,7 @@ impl Daemon {
                     },
                 };
                 let by = Principal::Agent { session };
-                let write = self.receipt_write(target, None);
+                let write = self.receipt_write(SeatKey::primary(target), None);
                 match self.agent_tag_ticket(&by, target, &name, group, remove) {
                     Response::AgentTagged { tags, replaced, board_version, .. } => {
                         let extra = ActExtra {
@@ -13634,13 +13636,15 @@ impl Daemon {
         seen: Option<&str>,
         archived_ok: bool,
     ) -> std::result::Result<(ulid::Ulid, crownreceipt::Write), String> {
-        let Some(key) = key else { return Ok((own, self.receipt_write(own, None))) };
+        let Some(key) = key else {
+            return Ok((own, self.receipt_write(SeatKey::primary(own), None)));
+        };
         let target = self.crown_target(own, key, archived_ok)?;
         if target == own {
-            return Ok((own, self.receipt_write(own, None)));
+            return Ok((own, self.receipt_write(SeatKey::primary(own), None)));
         }
-        self.check_seen(target, seen)?;
-        Ok((target, self.receipt_write(target, seen)))
+        self.check_seen(SeatKey::primary(target), seen)?;
+        Ok((target, self.receipt_write(SeatKey::primary(target), seen)))
     }
 
     /// `keyed_target` for a crown tool that acts on ANOTHER ticket's agent:
@@ -13678,7 +13682,8 @@ impl Daemon {
     fn crown_refusal(&self, own: ulid::Ulid, what: &str) -> String {
         let key = self.board.ticket(own).map(|t| t.short_key.clone()).unwrap_or_default();
         let holder = self.board.crown_holder();
-        let hears = holder.is_some_and(|h| self.crown_claims(own, h.id, WakeCause::Raised));
+        let hears = holder
+            .is_some_and(|h| self.crown_claims(SeatKey::primary(own), h.id, WakeCause::Raised));
         crown_refused(what, &key, holder.map(|h| h.short_key.as_str()), hears)
     }
 
@@ -13687,7 +13692,7 @@ impl Daemon {
     /// agent is doing. Recomputed on every read and every check, never
     /// stored, so a daemon restart simply asks for a fresh read.
     fn seen_token(&self, id: ulid::Ulid) -> String {
-        self.seat_token(id.into())
+        self.seat_token(SeatKey::primary(id))
     }
 
     /// The stamp `get_ticket` hands the crown: `seen_token`, and one part for
@@ -13758,7 +13763,11 @@ impl Daemon {
                         hand.id.hash(h);
                     }
                     for hand in &t.open_hands {
-                        if self.hand_seat(id.ticket, &hand.by).unwrap_or(id.ticket.into()) == id {
+                        if self
+                            .hand_seat(id.ticket, &hand.by)
+                            .unwrap_or(SeatKey::primary(id.ticket))
+                            == id
+                        {
                             (hand.id.as_str(), hand.reason.as_str()).hash(h);
                         }
                     }
@@ -13939,9 +13948,9 @@ impl Daemon {
             self.crown_observed_merge(target);
         }
         if action == "parked" {
-            self.crown_parked(target.into());
+            self.crown_parked(SeatKey::primary(target));
         }
-        Some(self.receipt_seen(target, Some(write)))
+        Some(self.receipt_seen(SeatKey::primary(target), Some(write)))
     }
 
     /// `crown_touched`'s stamp, or the target's own on an own-ticket call:
@@ -14279,7 +14288,7 @@ impl Daemon {
         if self.board.live_agent(ticket).is_some_and(|rec| rec.started_by.is_some()) {
             return;
         }
-        for q in self.queued.iter_mut().filter(|q| q.key() == ticket && q.sends) {
+        for q in self.queued.iter_mut().filter(|q| q.key() == SeatKey::primary(ticket) && q.sends) {
             q.sends = false;
         }
     }
@@ -14299,10 +14308,10 @@ impl Daemon {
         if self.tree_held(crown) {
             return Some(WakeHold::Busy);
         }
-        if self.queued.iter().any(|q| q.key() == crown && q.by.is_none()) {
+        if self.queued.iter().any(|q| q.key() == SeatKey::primary(crown) && q.by.is_none()) {
             return Some(WakeHold::PersonAsk);
         }
-        if self.owed_on(crown) {
+        if self.owed_on(SeatKey::primary(crown)) {
             return Some(WakeHold::Ack);
         }
         if self.crown_agy_wakes.iter().any(|w| w.expires_ms.is_some()) {
@@ -14747,7 +14756,14 @@ impl Daemon {
         }
         // What the entering wake waits on: its frame, its pane, when it
         // lapses, and whether it rides a launch.
-        let waits = match self.deliver(crown, seat, text.clone(), Ack::CROWN_WAKE, false, false) {
+        let waits = match self.deliver(
+            SeatKey::primary(crown),
+            seat,
+            text.clone(),
+            Ack::CROWN_WAKE,
+            false,
+            false,
+        ) {
             // Kept owed (T-936): a failed delivery tells nothing, and goes
             // again once the seat moves.
             Response::Err { message } => {
@@ -14902,7 +14918,7 @@ impl Daemon {
             .is_some_and(|u| u.text == text);
         let now = now_ms();
         let words = Parked { text, brief: false, title: false };
-        let mut owed = Owed::launch(crown, words.clone(), Ack::CROWN_WAKE);
+        let mut owed = Owed::launch(SeatKey::primary(crown), words.clone(), Ack::CROWN_WAKE);
         if !handed {
             owed.parked = None;
             owed.sent = Some(words);
@@ -15143,7 +15159,7 @@ impl Daemon {
         // and a receipt minted for it would be the crown's (`receipt_owner`).
         let seen = self.board.is_crowned(from).then(|| {
             self.crown_mark(from, id, "created");
-            self.receipt_seen(id, None)
+            self.receipt_seen(SeatKey::primary(id), None)
         });
         let t = self.board.ticket(id);
         let key = t.map(|t| t.short_key.clone()).unwrap_or_default();
@@ -16151,7 +16167,7 @@ impl Daemon {
             crown: None,
             crown_docs: Vec::new(),
             under_crown: None,
-            background: self.agent_background(id),
+            background: self.agent_background(SeatKey::primary(id)),
             state: self.agent_state_view(id),
             open_hands: None,
             ask_route: None,
@@ -16161,7 +16177,7 @@ impl Daemon {
             context_about: None,
             cost: None,
             cost_about: None,
-            needs_you: self.agent_needs_you(id, false),
+            needs_you: self.agent_needs_you(SeatKey::primary(id), false),
             // Whoever reads the ticket reads who else is on it; the crown
             // reads the rest of each (`crown_reads`).
             helpers: self.helper_rows(id).into_iter().map(Into::into).collect(),
@@ -16191,8 +16207,9 @@ impl Daemon {
         let rec = self.board.agent_or_corpse(ticket);
         view.provider = rec.map(|s| s.kind.word().into());
         view.tier = rec.and_then(Self::seat_tier);
-        view.queued = Some(self.queued.iter().filter(|q| q.key() == ticket).count());
-        view.in_flight = Some(self.blocking_asks(ticket));
+        view.queued =
+            Some(self.queued.iter().filter(|q| q.key() == SeatKey::primary(ticket)).count());
+        view.in_flight = Some(self.blocking_asks(SeatKey::primary(ticket)));
         view.work_notice = self.untold_work_notice(ticket);
         if let Some(t) = self.board.ticket(ticket).filter(|_| view.work_notice.is_some()) {
             self.work_notice_told(ticket, t.work_counts.reasons());
@@ -16204,7 +16221,7 @@ impl Daemon {
             state.exit_rows = rows;
         }
         // Unswitched (T-973): the crown armed it.
-        view.overrun = self.overrun_view(ticket.into());
+        view.overrun = self.overrun_view(SeatKey::primary(ticket));
         if self.board.crown_context {
             view.context = self.agent_context_view(ticket);
             view.context_about =
@@ -16381,7 +16398,9 @@ impl Daemon {
                         provider: seat.map(|s| s.kind.word().into()),
                         tier: seat.and_then(Self::seat_tier).map(|tier| tier.name),
                         queued: waiting.get(&t.id).copied(),
-                        in_flight: crowned.then(|| self.blocking_asks(t.id)).filter(|&n| n > 0),
+                        in_flight: crowned
+                            .then(|| self.blocking_asks(SeatKey::primary(t.id)))
+                            .filter(|&n| n > 0),
                         shells: (t.id == own || crowned)
                             .then(|| self.agent_shell_count(t.id))
                             .filter(|count| *count > 0),
@@ -19317,7 +19336,7 @@ impl Daemon {
             let conflict = self.forge.pr_conflict(id);
             let base = self.base_tip_of(id).to_string();
             let human = by.is_human();
-            self.after_paste(id, move |d, pasted| {
+            self.after_paste(SeatKey::primary(id), move |d, pasted| {
                 if pasted {
                     d.train.record_ask(id, base, conflict, now_ms(), human, Instant::now());
                     d.persist_train();
@@ -19345,7 +19364,7 @@ impl Daemon {
     /// Codex pane's is parked for `drive_codex_inputs`, which pastes on its
     /// own clock, and the record's hold is its clock.
     fn paste_to_ticket(&mut self, ticket: ulid::Ulid, text: &str, ack: Ack) -> Result<(), String> {
-        self.paste_at(ticket, text, ack, false)
+        self.paste_at(SeatKey::primary(ticket), text, ack, false)
     }
 
     /// `paste_at` refused before any key reached the pane: a queue road
@@ -20214,7 +20233,9 @@ impl Daemon {
         let primary_owed = flags
             .keys()
             .copied()
-            .filter(|&t| self.owed_on(t) || (notice && self.hand_reserves_merge_pane(t)))
+            .filter(|&t| {
+                self.owed_on(SeatKey::primary(t)) || (notice && self.hand_reserves_merge_pane(t))
+            })
             .collect();
         let mut plan = mesimon_core::train::plan(&mesimon_core::train::Input {
             board: &self.board,
@@ -20668,7 +20689,7 @@ impl Daemon {
                 };
             }
         }
-        let write = self.receipt_write(target, None);
+        let write = self.receipt_write(SeatKey::primary(target), None);
         let saved = sanitize_note(&text);
         let resp = self.write_note(target, note, text, expected, &by);
         let Response::NoteWritten { note } = resp else { return resp };
@@ -21085,7 +21106,12 @@ impl Daemon {
                 if self.hand_input_reserved(*id) {
                     return Response::Err { message: PROMPT_WAITING.into() };
                 }
-                self.forget_queued(ticket, "queued_ask_dropped", "local", "person");
+                self.forget_queued(
+                    SeatKey::primary(ticket),
+                    "queued_ask_dropped",
+                    "local",
+                    "person",
+                );
                 return self.send_brief(ticket, seat, plan);
             }
             (None, _) => return Response::Err { message: "nothing to send".into() },
@@ -21235,7 +21261,14 @@ impl Daemon {
                 }
             }
             if accept {
-                match self.park_ask(ticket, seat, text, Asker::Person, true, false) {
+                match self.park_ask(
+                    SeatKey::primary(ticket),
+                    seat,
+                    text,
+                    Asker::Person,
+                    true,
+                    false,
+                ) {
                     Ok(()) => accepting += 1,
                     Err(message) => {
                         eprintln!("mesimon: column accept could not park: {message}");
@@ -21250,7 +21283,14 @@ impl Daemon {
             // since T-294, which never offers the toggle on that seat.
             let now_anyway = starts && !self.shared_checkout(ticket);
             if queued && !now_anyway {
-                match self.park_ask(ticket, seat, text, Asker::Person, false, false) {
+                match self.park_ask(
+                    SeatKey::primary(ticket),
+                    seat,
+                    text,
+                    Asker::Person,
+                    false,
+                    false,
+                ) {
                     Ok(()) => parked.push((ticket, word)),
                     Err(message) => {
                         eprintln!("mesimon: column ask could not park: {message}");
@@ -21259,9 +21299,10 @@ impl Daemon {
                 }
                 continue;
             }
-            let resp = self.ahead_of_queue(ticket, "queued_ask_dropped", "local", |d| {
-                d.deliver(ticket, seat, text, Ack::PROMPT, false, false)
-            });
+            let resp =
+                self.ahead_of_queue(SeatKey::primary(ticket), "queued_ask_dropped", "local", |d| {
+                    d.deliver(SeatKey::primary(ticket), seat, text, Ack::PROMPT, false, false)
+                });
             match resp {
                 Response::Err { message } => {
                     eprintln!("mesimon: column ask failed: {message}");
@@ -21271,7 +21312,7 @@ impl Daemon {
                 // `Provisioning` counts with the starts and the wakes: the
                 // session is owed, parked behind its worktree, not refused.
                 _ if word == "wake" => {
-                    self.person_takes_wake(ticket);
+                    self.person_takes_wake(SeatKey::primary(ticket));
                     self.feed.board("local", "prompt_column_woke", Some(ticket));
                     woke += 1;
                 }
@@ -21304,9 +21345,9 @@ impl Daemon {
             // marker for a paste, the record for a wake or a start.
             for (ticket, word) in parked {
                 // The person's words, not a linked board's behind them (T-1872).
-                if self.queued.iter().any(|q| q.key() == ticket && q.persons()) {
+                if self.queued.iter().any(|q| q.key() == SeatKey::primary(ticket) && q.persons()) {
                     still_queued += 1;
-                } else if self.ask_in_flight(ticket) {
+                } else if self.ask_in_flight(SeatKey::primary(ticket)) {
                     sent += 1;
                 } else if word != "ask" && self.board.live_agent(ticket).is_some() {
                     if word == "wake" {
@@ -21337,7 +21378,7 @@ impl Daemon {
     /// means. `has_pane` before `is_live`: a parked session is live and has
     /// no process to type at.
     fn seat_of(&self, ticket: ulid::Ulid) -> QueuedSeat {
-        if let Some(id) = self.prompt_target(ticket) {
+        if let Some(id) = self.prompt_target(SeatKey::primary(ticket)) {
             return QueuedSeat::Pane(id);
         }
         // Live and paneless is exactly Sleeping (`has_pane` excludes only
@@ -21586,7 +21627,7 @@ impl Daemon {
     }
 
     fn plan_able_seat(&self, ticket: ulid::Ulid) -> Option<uuid::Uuid> {
-        self.board.plan_seat(ticket).map(|s| s.id)
+        self.board.plan_seat(SeatKey::primary(ticket)).map(|s| s.id)
     }
 
     fn keys_of(&self, ids: &[ulid::Ulid]) -> Vec<String> {
@@ -23478,7 +23519,7 @@ impl Daemon {
     /// Nothing the person's key can reach: the old words when nothing at all
     /// waits, and whose they are not when someone else's do (T-1872).
     fn nothing_of_yours(&self, ticket: ulid::Ulid) -> Response {
-        Response::Err { message: self.nothing_of_yours_words(ticket).into() }
+        Response::Err { message: self.nothing_of_yours_words(SeatKey::primary(ticket)).into() }
     }
 
     fn nothing_of_yours_words(&self, key: impl Into<SeatKey>) -> &'static str {
@@ -24034,7 +24075,7 @@ impl Daemon {
         if self.ticket_stranded(id) {
             return Response::Err { message: teamglue::STRANDED.into() };
         }
-        if !self.lower_hand_on(id) {
+        if !self.lower_hand_on(SeatKey::primary(id)) {
             return Response::Err { message: "the raised hand could not be saved".into() };
         }
         self.broadcast();
@@ -26056,7 +26097,7 @@ impl Daemon {
                         .iter()
                         .filter(|s| s.ticket == ticket && s.source.started_by().is_some())
                         .map(PendingSpawn::key)
-                        .filter(|seat| *seat != c);
+                        .filter(|seat| *seat != SeatKey::primary(c));
                     let resumes = self.pending_resumes.iter().filter(|r| r.ticket == ticket);
                     let theirs = spawns.chain(resumes.filter_map(|r| {
                         let seat = self.seat_key_of(r.session, ticket);
@@ -27493,7 +27534,7 @@ impl Daemon {
             // A watch a merge came to is owed the landing a restart dropped
             // from the queue (T-2054); one told already is silent.
             let watched = self.crown_watched.contains(&t);
-            let owed = self.crown_heard.get(t).is_some_and(|h| h.awaits_merge())
+            let owed = self.crown_heard.get(SeatKey::primary(t)).is_some_and(|h| h.awaits_merge())
                 || (watched
                     && (self.crown_watch_merged.contains_key(&t)
                         || self.crown_watch_queued.contains_key(&t)));
@@ -28171,11 +28212,10 @@ impl Daemon {
             if self
                 .pending_spawns
                 .iter()
-                .any(|pending| pending.key() == t && pending.kind.is_agent())
-                || self
-                    .pending_resumes
-                    .iter()
-                    .any(|pending| self.seat_key_of(pending.session, pending.ticket) == t)
+                .any(|pending| pending.key() == SeatKey::primary(t) && pending.kind.is_agent())
+                || self.pending_resumes.iter().any(|pending| {
+                    self.seat_key_of(pending.session, pending.ticket) == SeatKey::primary(t)
+                })
             {
                 return Err(
                     "an agent start or resume is already provisioning on this ticket".into()
@@ -30277,7 +30317,7 @@ mod agy_ready_tests {
     /// paste road's call and the wake's own cannot stretch it past 30 s.
     #[test]
     fn the_agy_receipt_window_is_thirty_seconds_however_often_it_is_set() {
-        let mut owed = Owed::pasted(ulid::Ulid(1), Ack::CROWN_WAKE, 1_000);
+        let mut owed = Owed::pasted(SeatKey::primary(ulid::Ulid(1)), Ack::CROWN_WAKE, 1_000);
         crownwake::agy_wake_window(&mut owed);
         crownwake::agy_wake_window(&mut owed);
         assert_eq!(owed.expires, Some(1_000 + crownwake::AGY_WAKE_MS));
@@ -30792,21 +30832,21 @@ mod queued_person_push_tests {
         let (id, ticket) = (d.board.sessions[0].id, d.board.sessions[0].ticket);
 
         d.board.tickets.push(worker_ticket(ticket, "TODO", "a"));
-        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::None);
+        assert_eq!(d.words_waiting_for(SeatKey::primary(ticket), id), StartPrompt::None);
         d.responsive.reaping.insert(sid, Instant::now());
         assert!(matches!(d.resume_session_in(id, false, false), Response::Provisioning));
         assert_eq!(d.board.ticket(ticket).unwrap().last_agent_wake_at, None, "wake still queued");
-        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Brief);
+        assert_eq!(d.words_waiting_for(SeatKey::primary(ticket), id), StartPrompt::Brief);
         d.pending_resumes[0].prompt = Some("An ask that will replay with the wake.".into());
         d.pending_resumes[0].prompt_receipt = Some(ulid::Ulid::new());
-        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Queued);
+        assert_eq!(d.words_waiting_for(SeatKey::primary(ticket), id), StartPrompt::Queued);
 
         d.pending_resumes.clear();
         let brief = Parked { text: String::new(), brief: true, title: true };
-        d.owed.insert(id, Owed::launch(ticket, brief, Ack::PROMPT));
-        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Brief);
+        d.owed.insert(id, Owed::launch(SeatKey::primary(ticket), brief, Ack::PROMPT));
+        assert_eq!(d.words_waiting_for(SeatKey::primary(ticket), id), StartPrompt::Brief);
         d.queued = queued;
-        assert_eq!(d.words_waiting_for(ticket, id), StartPrompt::Queued);
+        assert_eq!(d.words_waiting_for(SeatKey::primary(ticket), id), StartPrompt::Queued);
     }
 
     /// The pane's facts: one client attached, idle past the bound by an hour.
@@ -31150,14 +31190,14 @@ mod queued_person_push_tests {
         d.machines.insert(session, Machine::new(idle.clone(), now_ms()));
         d.board.tickets.push(worker_ticket(ticket, "IN PROGRESS", "worker"));
         let crown = ulid::Ulid::new();
-        d.crown_ask_queued(ticket.into(), crown);
+        d.crown_ask_queued(SeatKey::primary(ticket), crown);
         d.park(
             session,
             ticket,
             Parked { text: "/compact".into(), brief: false, title: false },
             Ack::PROMPT,
         );
-        d.crown_ask_sent(ticket.into(), session, false, Some("/compact".into()));
+        d.crown_ask_sent(SeatKey::primary(ticket), session, false, Some("/compact".into()));
         d.owed.get_mut(&session).unwrap().parked = None;
         d.board.sessions[0].codex_submit_sent = true;
 
@@ -31171,7 +31211,7 @@ mod queued_person_push_tests {
             .unwrap();
             vec![(session, Some(snap))]
         };
-        let status = |d: &Daemon| d.crown_asked_view(ticket.into()).unwrap().status;
+        let status = |d: &Daemon| d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status;
         d.on_codex_snapshots(snapshot(1, &SessionState::Running, false, false));
         assert_eq!(status(&d), "handed");
         d.on_codex_snapshots(snapshot(2, &idle, false, false));
@@ -31370,15 +31410,15 @@ mod queued_person_push_tests {
         rec.pending_submit = true;
         rec.codex_submit_sent = true;
         rec.observation_hold = true;
-        let mut owed = Owed::pasted(ticket, Ack::QUEUED, now_ms());
+        let mut owed = Owed::pasted(SeatKey::primary(ticket), Ack::QUEUED, now_ms());
         owed.sent = Some(Parked { text: command.into(), brief: false, title: false });
         rec.codex_slash_entered = true;
         d.codex_ready.insert(id);
         owed.expires = Some(now_ms() + 30_000);
         d.owed.insert(id, owed);
-        d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
-        d.crown_ask_sent(ticket.into(), id, false, Some(command.into()));
-        let ask = d.crown_ask_sent_id(ticket.into()).unwrap();
+        d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
+        d.crown_ask_sent(SeatKey::primary(ticket), id, false, Some(command.into()));
+        let ask = d.crown_ask_sent_id(SeatKey::primary(ticket)).unwrap();
         assert_eq!(d.owed[&id].ask, Some(ask));
         ask
     }
@@ -31393,7 +31433,7 @@ mod queued_person_push_tests {
             // An idle redraw on the old thread cannot confirm either command.
             d.on_codex_snapshots(codex_snap(id, 2, &idle, serde_json::json!({"thread_id":"main"})));
             assert!(d.owed.contains_key(&id));
-            assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "sent");
+            assert_eq!(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status, "sent");
             d.on_codex_snapshots(codex_snap(
                 id,
                 3,
@@ -31401,7 +31441,11 @@ mod queued_person_push_tests {
                 serde_json::json!({"thread_id":"next","turn_id":null,"turn_number":0}),
             ));
             assert!(!d.owed.contains_key(&id), "the switch confirms {command}");
-            assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "taken", "never handed");
+            assert_eq!(
+                d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status,
+                "taken",
+                "never handed"
+            );
             let rec = d.board.session(id).unwrap();
             assert!(!rec.pending_submit && !rec.codex_submit_sent && !rec.observation_hold);
             assert_eq!(rec.codex_thread_id.as_deref(), Some("next"));
@@ -31426,7 +31470,7 @@ mod queued_person_push_tests {
             assert!(!d.codex_input_due.contains_key(&id));
             let rec = d.board.session(id).unwrap();
             assert!(!rec.pending_submit && !rec.codex_submit_sent && !rec.observation_hold);
-            let view = d.crown_asked_view(ticket.into()).unwrap();
+            let view = d.crown_asked_view(SeatKey::primary(ticket)).unwrap();
             assert_eq!(view.status, "unknown", "entered={entered}: never `sent` for good");
             d.feed.flush().unwrap();
             let log = std::fs::read_to_string(d.paths.activity_log()).unwrap_or_default();
@@ -31579,7 +31623,7 @@ mod queued_person_push_tests {
         d.owed.insert(
             session,
             Owed::launch(
-                ticket,
+                SeatKey::primary(ticket),
                 Parked { text: "!pwd".into(), brief: false, title: false },
                 Ack::PROMPT,
             ),
@@ -31598,7 +31642,7 @@ mod queued_person_push_tests {
         assert!(!d.owed.contains_key(&session));
         assert_eq!(rec.codex_turn_id.as_deref(), Some("turn"));
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(ticket));
+        assert!(!d.turns_open.contains(SeatKey::primary(ticket)));
     }
 
     #[test]
@@ -31623,7 +31667,7 @@ mod queued_person_push_tests {
         assert!(!d.board.sessions[0].compacting, "older sequence cannot reopen it");
         assert_eq!(d.board.sessions[0].state, end);
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(ticket));
+        assert!(!d.turns_open.contains(SeatKey::primary(ticket)));
     }
 
     #[test]
@@ -31769,7 +31813,7 @@ mod queued_person_push_tests {
         assert!(mesimon_core::quiet::is_working(rec), "the checkout is held");
         assert_eq!(rec.state, end);
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(ticket), "no crown turn opens");
+        assert!(!d.turns_open.contains(SeatKey::primary(ticket)), "no crown turn opens");
         // A handover's first read of the same snapshot restores the hold.
         d.board.sessions[0].codex_side_work = false;
         d.on_codex_snapshots(codex_snap(session, 2, &end, side));
@@ -31781,7 +31825,7 @@ mod queued_person_push_tests {
         assert!(!mesimon_core::quiet::is_working(rec));
         assert_eq!(rec.state, end);
         assert_eq!(d.board.ticket(ticket).unwrap().column, "REVIEW");
-        assert!(!d.turns_open.contains(ticket));
+        assert!(!d.turns_open.contains(SeatKey::primary(ticket)));
     }
 
     /// T-1571: two tickets share a checkout. While the Codex seat's side chat
@@ -32255,7 +32299,8 @@ mod mod_fill_dialog_tests {
             reason: mesimon_core::board::Reason::Permission,
         });
         let words = Parked { text: "words".into(), brief: false, title: false };
-        let mut owed = Owed::submitted(ticket, words, "f1".into(), Ack::PROMPT, now_ms());
+        let mut owed =
+            Owed::submitted(SeatKey::primary(ticket), words, "f1".into(), Ack::PROMPT, now_ms());
         owed.fill = Some(FillKey::Enter);
         d.owed.insert(id, owed);
         d.on_mod_fill(
@@ -32822,7 +32867,11 @@ mod ack_cutoff_tests {
     #[test]
     fn the_cutoff_is_stamped_when_the_words_go_in() {
         let words = Parked { text: "go".into(), brief: false, title: false };
-        let mut launch = Owed::launch(ulid::Ulid::nil(), words, Ack::PROMPT);
+        let mut launch = Owed::launch(
+            mesimon_core::seat::SeatKey::primary(ulid::Ulid::nil()),
+            words,
+            Ack::PROMPT,
+        );
         assert_eq!(launch.sent_at, None, "parked words have not gone in");
         // An ask queued between the entry's birth and the paste.
         let between = super::next_delivery_order();
@@ -32830,7 +32879,11 @@ mod ack_cutoff_tests {
         assert!(forgotten_by_ack(between, Some(launch.sent_order)));
         let follow_up = super::next_delivery_order();
         assert!(!forgotten_by_ack(follow_up, Some(launch.sent_order)));
-        let pasted = Owed::pasted(ulid::Ulid::nil(), Ack::PROMPT, 5_000);
+        let pasted = Owed::pasted(
+            mesimon_core::seat::SeatKey::primary(ulid::Ulid::nil()),
+            Ack::PROMPT,
+            5_000,
+        );
         assert_eq!(pasted.sent_at, launch.sent_at, "same millisecond");
         assert!(forgotten_by_ack(follow_up, Some(pasted.sent_order)));
         assert!(forgotten_by_ack(u64::MAX, None), "a person's own prompt talks past any");
@@ -34198,10 +34251,10 @@ mod landing_tests {
         );
         d.set_ticket_agg(id, std::slice::from_ref(&flags));
         d.wt_repos.insert(id, vec![flags.clone()]);
-        d.turn_asks.insert(id, crownwake::TurnAsk::Merge);
+        d.turn_asks.insert(SeatKey::primary(id), crownwake::TurnAsk::Merge);
         d.open_work_round(id, session);
         assert!(d.board.ticket(id).unwrap().work_counts.turn.is_none(), "train rebase");
-        d.turn_asks.remove(id);
+        d.turn_asks.remove(SeatKey::primary(id));
         d.open_work_round(id, session);
         d.close_work_round(id, session, true);
         d.open_work_round(id, session);
@@ -34493,7 +34546,7 @@ mod crown_checkout_tests {
         d.reaping.insert(sid.clone(), Instant::now() + REAP_GRACE);
         assert!(!d.queued_target_ready(&d.queued[0]), "its own reaper blocks a wake");
         assert!(
-            d.crown_ask_hold(crown, ticket, &QueuedSeat::Wake(session)).is_none(),
+            d.crown_ask_hold(crown, SeatKey::primary(ticket), &QueuedSeat::Wake(session)).is_none(),
             "temporary cleanup does not require a person's resend"
         );
         d.reaping.remove(&sid);
@@ -34759,7 +34812,7 @@ mod crown_checkout_tests {
                 let seat = &d.board.sessions[0];
                 assert_eq!(seat.state, SessionState::Idle { stop_reason: StopReason::Background });
                 assert_eq!(seat.agy_stop, stop);
-                assert_eq!(d.agent_background(ticket).unwrap().tasks, 2);
+                assert_eq!(d.agent_background(SeatKey::primary(ticket)).unwrap().tasks, 2);
                 let since = d.stretch_since(seat);
                 assert_eq!(since, Some(parked_at));
                 assert!(crownwake::linger_due(seat, since, parked_at + after - 1, after).is_none());
@@ -34788,7 +34841,7 @@ mod crown_checkout_tests {
                 assert_eq!(seat.agy_stop, AgyStop::Completed);
                 assert_eq!(seat.background_task_count(), 0);
                 assert!(!d.tasks_since.contains_key(&id));
-                assert!(d.agent_background(ticket).is_none());
+                assert!(d.agent_background(SeatKey::primary(ticket)).is_none());
             }
         }
     }
@@ -34810,11 +34863,11 @@ mod crown_checkout_tests {
         d.machines.insert(id, Machine::new(idle, now_ms()));
         d.board.tickets.push(queued_person_push_tests::worker_ticket(ticket, "REVIEW", "worker"));
 
-        d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
+        d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
         d.paste_entered(id, ticket, "/compact", Ack::PROMPT, None, true);
-        d.crown_ask_sent(ticket.into(), id, false, Some("/compact".into()));
-        let ask = d.crown_ask_sent_id(ticket.into()).unwrap();
-        d.arm_expect(ticket.into(), Some(ask), 1);
+        d.crown_ask_sent(SeatKey::primary(ticket), id, false, Some("/compact".into()));
+        let ask = d.crown_ask_sent_id(SeatKey::primary(ticket)).unwrap();
+        d.arm_expect(SeatKey::primary(ticket), Some(ask), 1);
         let sample_at = d.owed[&id].screen_after + SHELL_RENDER_MS;
         let rule = "────────────────────────────────";
         let s = mesimon_backend_tmux::InputScreen {
@@ -34824,8 +34877,8 @@ mod crown_checkout_tests {
         d.screens.insert(d.board.sessions[0].sid16(), (sample_at, s));
         d.settle_owed(sample_at);
         assert!(d.owed.contains_key(&id), "the empty box cannot acknowledge the compact");
-        assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "sent");
-        assert_eq!(d.crown_expects[&ticket].began_ms, None);
+        assert_eq!(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status, "sent");
+        assert_eq!(d.crown_expects[SeatKey::primary(ticket)].began_ms, None);
 
         d.on_hook(HookFrame {
             session: id.to_string(),
@@ -34838,7 +34891,7 @@ mod crown_checkout_tests {
             }),
         });
         assert!(!d.owed.contains_key(&id));
-        assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "handed");
+        assert_eq!(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status, "handed");
     }
 
     #[test]
@@ -34880,20 +34933,20 @@ mod crown_checkout_tests {
                     }),
                 )
             };
-            let status = |d: &Daemon| d.crown_asked_view(ticket.into()).unwrap().status;
+            let status = |d: &Daemon| d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status;
             let finish_turn = |d: &mut Daemon| {
                 d.on_hook(stop());
                 let change = d.machines.get_mut(&id).unwrap().flush(now_ms()).unwrap();
                 d.apply_change(id, &change, None, Some(agy::STOP));
             };
 
-            d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
+            d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
             d.paste_entered(id, ticket, command, Ack::PROMPT, None, true);
             d.owed.get_mut(&id).unwrap().agy_entered_during_turn(false);
-            d.crown_ask_sent(ticket.into(), id, true, Some(command.into()));
-            let ask = d.crown_ask_sent_id(ticket.into()).unwrap();
-            d.arm_expect(ticket.into(), Some(ask), 1);
-            assert!(d.crown_asks[&ticket][0].agy_queued);
+            d.crown_ask_sent(SeatKey::primary(ticket), id, true, Some(command.into()));
+            let ask = d.crown_ask_sent_id(SeatKey::primary(ticket)).unwrap();
+            d.arm_expect(SeatKey::primary(ticket), Some(ask), 1);
+            assert!(d.crown_asks[SeatKey::primary(ticket)][0].agy_queued);
 
             let expiry = d.owed[&id].expires.unwrap();
             d.settle_owed(expiry + 1);
@@ -34901,10 +34954,10 @@ mod crown_checkout_tests {
             finish_turn(&mut d);
             d.settle_crown_asks();
             assert_eq!(status(&d), "sent", "{command} still waits on agy's queue");
-            assert_eq!(d.crown_expects[&ticket].began_ms, None);
+            assert_eq!(d.crown_expects[SeatKey::primary(ticket)].began_ms, None);
             let seat = d.board.session(id).unwrap();
             let idle_at = seat.state_changed_at.unwrap();
-            let receipt = &d.crown_asks[&ticket][0];
+            let receipt = &d.crown_asks[SeatKey::primary(ticket)][0];
             assert!(crownask::settle_why(
                 receipt,
                 Some(seat),
@@ -34943,8 +34996,8 @@ mod crown_checkout_tests {
                 ));
             }
             assert_eq!(status(&d), "taken");
-            assert!(!d.crown_expects.contains_key(ticket));
-            assert!(d.overrun_view(ticket.into()).is_none());
+            assert!(!d.crown_expects.contains_key(SeatKey::primary(ticket)));
+            assert!(d.overrun_view(SeatKey::primary(ticket)).is_none());
         }
     }
 
@@ -34966,9 +35019,9 @@ mod crown_checkout_tests {
                     "worker",
                 ));
                 d.queued.clear();
-                d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
+                d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
                 d.paste_entered(id, ticket, command, Ack::PROMPT, None, true);
-                d.crown_ask_sent(ticket.into(), id, false, Some(command.into()));
+                d.crown_ask_sent(SeatKey::primary(ticket), id, false, Some(command.into()));
                 d.settle_prompt(id, None, false); // first empty composer sample
                 d.settle_crown_asks();
                 let frame = |event: &str, reason: &str| HookFrame {
@@ -34990,11 +35043,17 @@ mod crown_checkout_tests {
                     let mut unbound = frame("SessionStart", "clear");
                     unbound.pane = None;
                     deliver(&mut d, unbound);
-                    assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "sent");
+                    assert_eq!(
+                        d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status,
+                        "sent"
+                    );
                     let mut child = frame("SessionEnd", "clear");
                     child.payload["agent_id"] = "child".into();
                     deliver(&mut d, child);
-                    assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "sent");
+                    assert_eq!(
+                        d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status,
+                        "sent"
+                    );
                     if road == Road::Hooks {
                         deliver(&mut d, frame("SessionStart", "clear"));
                     }
@@ -35005,13 +35064,16 @@ mod crown_checkout_tests {
                 } else if !native {
                     deliver(&mut d, frame("PostCompact", "auto"));
                     deliver(&mut d, frame("PostCompact", "manual"));
-                    assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "sent");
+                    assert_eq!(
+                        d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status,
+                        "sent"
+                    );
                     deliver(&mut d, frame("PreCompact", "manual"));
                     deliver(&mut d, frame("SessionStart", "compact"));
                     deliver(&mut d, frame("PostCompact", "manual"));
                 }
                 d.settle_crown_asks_at(now_ms() + INFLIGHT_MS + 1);
-                outcomes.push(d.crown_asked_view(ticket.into()).unwrap().status);
+                outcomes.push(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status);
             }
         }
         assert_eq!(outcomes, ["taken", "taken", "taken", "taken", "taken", "unknown"]);
@@ -35027,9 +35089,9 @@ mod crown_checkout_tests {
             "worker",
         ));
         d.queued.clear();
-        d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
+        d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
         d.paste_entered(id, ticket, command, Ack::PROMPT, None, true);
-        d.crown_ask_sent(ticket.into(), id, false, Some(command.into()));
+        d.crown_ask_sent(SeatKey::primary(ticket), id, false, Some(command.into()));
         d.settle_prompt(id, None, false);
         (id, ticket)
     }
@@ -35057,8 +35119,15 @@ mod crown_checkout_tests {
             match delivery {
                 "paste" => {
                     d.backend.spawn(&sid, dir.path(), &["/bin/cat".into()]).unwrap();
-                    let response =
-                        d.prompt_session(ticket, command.into(), false, false, false, false, None);
+                    let response = d.prompt_session(
+                        SeatKey::primary(ticket),
+                        command.into(),
+                        false,
+                        false,
+                        false,
+                        false,
+                        None,
+                    );
                     assert!(matches!(response, Response::Ok), "{response:?}");
                 }
                 "submit" => assert!(d.mod_submit(id, ticket, words, Ack::PROMPT)),
@@ -35071,7 +35140,11 @@ mod crown_checkout_tests {
                 d.on_hook(maintenance_frame(id, "PostCompact", "manual"));
             }
             d.settle_crown_asks();
-            assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "unknown", "{delivery}");
+            assert_eq!(
+                d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status,
+                "unknown",
+                "{delivery}"
+            );
         }
     }
 
@@ -35090,10 +35163,14 @@ mod crown_checkout_tests {
             assert!(d.board.sessions[0].compacting);
             d.on_hook(maintenance_frame(id, event, reason));
             assert!(!d.board.sessions[0].compacting);
-            assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "unknown", "{event}");
+            assert_eq!(
+                d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status,
+                "unknown",
+                "{event}"
+            );
             d.on_hook(maintenance_frame(id, "PreCompact", "manual"));
             d.on_hook(maintenance_frame(id, "PostCompact", "manual"));
-            assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "unknown");
+            assert_eq!(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status, "unknown");
         }
     }
 
@@ -35109,9 +35186,9 @@ mod crown_checkout_tests {
             "IN PROGRESS",
             "worker",
         ));
-        d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
+        d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
         d.paste_entered(id, ticket, "/compact", Ack::PROMPT, None, true);
-        d.crown_ask_sent(ticket.into(), id, false, Some("/compact".into()));
+        d.crown_ask_sent(SeatKey::primary(ticket), id, false, Some("/compact".into()));
         let hook = |event: &str| HookFrame {
             session: id.to_string(),
             event: event.into(),
@@ -35123,7 +35200,7 @@ mod crown_checkout_tests {
         d.on_hook(hook("PreCompact"));
         d.settle_prompt(id, None, false);
         d.settle_crown_asks_at(now_ms() + INFLIGHT_MS + 1);
-        assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "sent");
+        assert_eq!(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status, "sent");
         let first = d.machines[&id].compacting_since().unwrap() + COMPACT_SCREEN_GRACE_MS;
         for at in [first, first + COMPACT_CLEAR_MS] {
             d.screens.insert(
@@ -35146,7 +35223,7 @@ mod crown_checkout_tests {
         d.on_hook(hook("PreCompact"));
         d.on_hook(hook("PostCompact"));
         d.settle_crown_asks();
-        assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "unknown");
+        assert_eq!(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status, "unknown");
     }
 
     #[test]
@@ -35186,7 +35263,15 @@ mod crown_checkout_tests {
             SessionState::Idle { stop_reason: StopReason::Unknown }
         );
         d.queued.push(queued.clone());
-        let response = d.prompt_session(ticket, String::new(), true, false, false, false, None);
+        let response = d.prompt_session(
+            SeatKey::primary(ticket),
+            String::new(),
+            true,
+            false,
+            false,
+            false,
+            None,
+        );
         assert!(
             matches!(response, Response::Err { ref message } if message == "nothing to send"),
             "{response:?}; queued={}",
@@ -35236,11 +35321,11 @@ mod crown_checkout_tests {
                 }),
             };
             assert_eq!(d.board.sessions[0].state, SessionState::Idle { stop_reason: reason });
-            assert_eq!(d.agent_background(ticket).unwrap().tasks, 1);
+            assert_eq!(d.agent_background(SeatKey::primary(ticket)).unwrap().tasks, 1);
 
-            d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
+            d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
             d.paste_entered(id, ticket, "/clear", Ack::PROMPT, None, true);
-            d.crown_ask_sent(ticket.into(), id, false, Some("/clear".into()));
+            d.crown_ask_sent(SeatKey::primary(ticket), id, false, Some("/clear".into()));
             d.on_hook(title(cleared, 0));
 
             let idle = SessionState::Idle { stop_reason: StopReason::Unknown };
@@ -35249,8 +35334,8 @@ mod crown_checkout_tests {
             assert_eq!(d.board.sessions[0].background_task_count(), 0);
             assert!(!mesimon_core::quiet::is_working(&d.board.sessions[0]));
             assert!(!d.tasks_since.contains_key(&id));
-            assert!(d.agent_background(ticket).is_none());
-            assert_eq!(d.crown_asked_view(ticket.into()).unwrap().status, "taken");
+            assert!(d.agent_background(SeatKey::primary(ticket)).is_none());
+            assert_eq!(d.crown_asked_view(SeatKey::primary(ticket)).unwrap().status, "taken");
         }
     }
 
@@ -35301,7 +35386,7 @@ mod crown_checkout_tests {
 
         park(&mut d, StopReason::EndTurn);
         d.queued.clear();
-        let owed = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        let owed = Owed::pasted(SeatKey::primary(ticket), Ack::PROMPT, now_ms());
         d.owed.insert(id, owed);
         invocation.payload["lastUserInput"] = "Words from prompt_session".into();
         d.on_hook(invocation);
@@ -35331,7 +35416,7 @@ mod crown_checkout_tests {
             for_crown: true,
         });
 
-        let mut steer = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        let mut steer = Owed::pasted(SeatKey::primary(ticket), Ack::PROMPT, now_ms());
         steer.screen_acked = true;
         steer.agy_queued = false;
         d.owed.insert(session, steer);
@@ -35369,7 +35454,7 @@ mod crown_checkout_tests {
         assert!(d.board.tickets[0].raised.is_none(), "completed stop lowers hand");
 
         // `AgyPreInvocation` (invocationNum: 1) also settles a mid-turn steer.
-        let mut steer2 = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        let mut steer2 = Owed::pasted(SeatKey::primary(ticket), Ack::PROMPT, now_ms());
         steer2.screen_acked = true;
         steer2.agy_queued = false;
         d.owed.insert(session, steer2);
@@ -35389,14 +35474,14 @@ mod crown_checkout_tests {
 
         // An Enter-queued mid-turn prompt (`agy_queued: true`) stays owed across Stop.
         d.queued.clear(); // Remove the fixture's separate, waiting personal ask.
-        let mut queued_mid = Owed::pasted(ticket, Ack::PROMPT, now_ms());
+        let mut queued_mid = Owed::pasted(SeatKey::primary(ticket), Ack::PROMPT, now_ms());
         queued_mid.screen_acked = true;
         queued_mid.agy_queued = true;
         d.owed.insert(session, queued_mid);
-        d.crown_ask_queued(ticket.into(), ulid::Ulid::new());
-        d.crown_ask_sent(ticket.into(), session, true, Some("next review".into()));
+        d.crown_ask_queued(SeatKey::primary(ticket), ulid::Ulid::new());
+        d.crown_ask_sent(SeatKey::primary(ticket), session, true, Some("next review".into()));
         let counts = |d: &Daemon| {
-            let seat = d.seat_before(ticket.into()).unwrap();
+            let seat = d.seat_before(SeatKey::primary(ticket)).unwrap();
             (seat.queued, seat.in_flight)
         };
         assert_eq!(counts(&d), (0, 1));

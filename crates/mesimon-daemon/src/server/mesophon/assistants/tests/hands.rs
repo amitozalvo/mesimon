@@ -179,7 +179,7 @@ impl Bed {
     /// Words of the board's own are going into the crown, so an answer
     /// waits for its session.
     fn busy(&mut self, crown: ulid::Ulid, sid: uuid::Uuid) {
-        self.d.owed.insert(sid, Owed::pasted(crown, Ack::CROWN_WAKE, 1));
+        self.d.owed.insert(sid, Owed::pasted(SeatKey::primary(crown), Ack::CROWN_WAKE, 1));
     }
     fn free(&mut self, sid: uuid::Uuid) {
         self.d.owed.remove(&sid);

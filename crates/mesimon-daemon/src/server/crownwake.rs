@@ -2472,15 +2472,15 @@ impl Daemon {
     pub(super) fn hear_work_count(&mut self, worker: ulid::Ulid, legs: &[worktree::RepoFlags]) {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
         if worker == crown
-            || !self.crown_hears(worker, crown)
-            || self.crown_wakes.iter().any(|w| w.worker == worker)
+            || !self.crown_hears(SeatKey::primary(worker), crown)
+            || self.crown_wakes.iter().any(|w| w.worker == SeatKey::primary(worker))
         {
             return;
         }
         let look = BranchLook::of(legs);
         let now = look.told(self.board.ticket(worker).expect("sampled ticket").column.clone());
         let cause = if look.merged { WakeCause::Merged } else { WakeCause::Delivered };
-        let heard = self.crown_heard.entry(worker).or_default();
+        let heard = self.crown_heard.entry(SeatKey::primary(worker)).or_default();
         if heard.deferred.is_some() || heard.forging.is_some() || heard.stepped.is_some() {
             return;
         }
@@ -2491,19 +2491,27 @@ impl Daemon {
             self.persist_crown();
             return;
         }
-        match due(Some(cause), None, &self.pending_on(worker.into(), Some(&look))) {
+        match due(Some(cause), None, &self.pending_on(SeatKey::primary(worker), Some(&look))) {
             Due::Hold(cause) => {
-                self.crown_heard.entry(worker).or_default().deferred = Some(Held { cause, look });
+                self.crown_heard.entry(SeatKey::primary(worker)).or_default().deferred =
+                    Some(Held { cause, look });
                 self.persist_crown();
             }
             Due::Step(cause) => {
-                self.wake_during_step(crown, worker.into(), cause, now, false);
+                self.wake_during_step(crown, SeatKey::primary(worker), cause, now, false);
             }
             Due::Wake(cause) => {
-                let heard = self.crown_heard.entry(worker).or_default();
+                let heard = self.crown_heard.entry(SeatKey::primary(worker)).or_default();
                 heard.judged = Some(now.clone());
                 let from = heard.told.replace(now.clone());
-                self.enter_wake(crown, worker.into(), cause, from, Some(now), Owed::default());
+                self.enter_wake(
+                    crown,
+                    SeatKey::primary(worker),
+                    cause,
+                    from,
+                    Some(now),
+                    Owed::default(),
+                );
                 self.persist_crown();
             }
             Due::Silent => {}
@@ -2851,7 +2859,7 @@ impl Daemon {
 
     fn probe_with_hand(&mut self, worker: SeatKey, why: ProbeWhy, hand_tip: Option<String>) {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
-        if worker == crown {
+        if worker == SeatKey::primary(crown) {
             return;
         }
         let answered = match why {
@@ -3206,11 +3214,12 @@ impl Daemon {
     pub(super) fn hear_forged(&mut self, openings: HashMap<ulid::Ulid, String>) -> bool {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return false };
         for (worker, words) in openings {
-            let running = self.turns_open.contains(worker) && self.crown_hears_turn(worker);
+            let running =
+                self.turns_open.contains(SeatKey::primary(worker)) && self.crown_hears_turn(worker);
             if running {
-                self.crown_heard.entry(worker).or_default();
+                self.crown_heard.entry(SeatKey::primary(worker)).or_default();
             }
-            let Some(h) = self.crown_heard.get_mut(worker) else { continue };
+            let Some(h) = self.crown_heard.get_mut(SeatKey::primary(worker)) else { continue };
             if let Some(f) = h.forging.as_mut() {
                 say_first(&mut f.wake.to, words);
             } else if h.looks > 0 || running {
@@ -3518,7 +3527,7 @@ impl Daemon {
     /// hear, as the delivery it closes out (merged, told, its turn ended).
     /// A landing already held for the step says that end itself.
     pub(super) fn await_notice_turn(&mut self, worker: ulid::Ulid) {
-        let Some(h) = self.crown_heard.get_mut(worker) else { return };
+        let Some(h) = self.crown_heard.get_mut(SeatKey::primary(worker)) else { return };
         if h.stepped.is_some() || !h.told.as_ref().is_some_and(Told::merged) {
             return;
         }
@@ -3570,35 +3579,36 @@ impl Daemon {
                 continue;
             };
             let now = self.sampled_told(worker, column, None);
-            let heard = self.crown_heard.get(worker).cloned().unwrap_or_default();
+            let heard = self.crown_heard.get(SeatKey::primary(worker)).cloned().unwrap_or_default();
             // A delivery held for the train is this crown's to hear (T-554),
             // whatever became of the seat since.
-            let started =
-                worker != crown && (heard.deferred.is_some() || self.crown_hears(worker, crown));
+            let started = worker != crown
+                && (heard.deferred.is_some() || self.crown_hears(SeatKey::primary(worker), crown));
             // A merge read while this crown does not hear the worker (T-936)
             // still moves the baselines it has: they would read it as news
             // once the crown hears the worker again (a watch, a new hold, a
             // restart's look). Only the baselines: nothing is told, no hand
             // comes down, and no entry is made for a worker never heard.
             if !started {
-                if let Some(h) = self.crown_heard.get_mut(worker) {
+                if let Some(h) = self.crown_heard.get_mut(SeatKey::primary(worker)) {
                     h.judged = Some(now.clone());
                     h.told = Some(now);
                 }
                 continue;
             }
             let cause = merge_verdict(started, &heard, &now);
-            match due(cause, None, &self.pending_on(worker.into(), None)) {
+            match due(cause, None, &self.pending_on(SeatKey::primary(worker), None)) {
                 Due::Step(cause) => {
-                    woke |= self.wake_during_step(crown, worker.into(), cause, now, false)
+                    woke |=
+                        self.wake_during_step(crown, SeatKey::primary(worker), cause, now, false)
                 }
                 Due::Wake(cause) => {
-                    let heard = self.crown_heard.entry(worker).or_default();
+                    let heard = self.crown_heard.entry(SeatKey::primary(worker)).or_default();
                     heard.judged = Some(now.clone());
                     heard.deferred = None;
                     let from = heard.told.replace(now.clone());
                     let owed = Owed { merge: true, ..Owed::default() };
-                    self.owe_wake(crown, worker.into(), cause, from, Some(now), owed);
+                    self.owe_wake(crown, SeatKey::primary(worker), cause, from, Some(now), owed);
                     woke = true;
                 }
                 // Told already at this tip, by a turn's look: a watch that
@@ -3609,7 +3619,7 @@ impl Daemon {
                     }
                 }
             }
-            if let Some(h) = self.crown_heard.get_mut(worker) {
+            if let Some(h) = self.crown_heard.get_mut(SeatKey::primary(worker)) {
                 h.restored = false;
             }
             if before {
@@ -3708,8 +3718,11 @@ impl Daemon {
 
     /// The restart's look at `worker` is still to come, or out.
     fn restart_looks(&self, worker: ulid::Ulid) -> bool {
-        self.crown_recheck.contains_key(worker)
-            || self.crown_heard.get(worker).is_some_and(|h| h.restored && h.looks > 0)
+        self.crown_recheck.contains_key(SeatKey::primary(worker))
+            || self
+                .crown_heard
+                .get(SeatKey::primary(worker))
+                .is_some_and(|h| h.restored && h.looks > 0)
     }
 
     /// The crown was told `worker`'s branch merged where it reads now.
@@ -3718,7 +3731,7 @@ impl Daemon {
     }
 
     pub(super) fn merge_told_at(&self, worker: ulid::Ulid, tip: &str) -> bool {
-        let told = self.crown_heard.get(worker).and_then(|h| h.told.as_ref());
+        let told = self.crown_heard.get(SeatKey::primary(worker)).and_then(|h| h.told.as_ref());
         told.is_some_and(|t| t.merged_at(tip))
     }
 
@@ -3983,7 +3996,9 @@ impl Daemon {
     pub(super) fn note_promotion_wake(&mut self, target: &str, legs: &[String]) {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return };
         let detail = format!("{target} → main ({})", legs.join(", "));
-        self.owe_said(crown, crown.into(), WakeCause::Promotion, |w| w.promotion = Some(detail));
+        self.owe_said(crown, SeatKey::primary(crown), WakeCause::Promotion, |w| {
+            w.promotion = Some(detail)
+        });
     }
 
     /// `note_crown_wake`'s guards: never the crown itself, and, an
@@ -3997,7 +4012,7 @@ impl Daemon {
     ) -> bool {
         let worker = worker.into();
         // A helper beside the crown answers to its own starter (T-2033).
-        if worker == crown {
+        if worker == SeatKey::primary(crown) {
             return false;
         }
         // The crown's own ask (T-1609) is its news on any ticket.
@@ -4022,10 +4037,9 @@ impl Daemon {
     /// A turn ended on `ticket`'s agent that the crown hears (T-773): its
     /// look is taken, train or not, for the forge read the wake waits on.
     pub(super) fn crown_hears_turn(&self, ticket: ulid::Ulid) -> bool {
-        self.board
-            .crown_holder()
-            .map(|t| t.id)
-            .is_some_and(|crown| ticket != crown && self.crown_hears(ticket, crown))
+        self.board.crown_holder().map(|t| t.id).is_some_and(|crown| {
+            ticket != crown && self.crown_hears(SeatKey::primary(ticket), crown)
+        })
     }
 
     /// `note_crown_wake` past its guards: for a caller that judged the
@@ -4153,7 +4167,7 @@ impl Daemon {
         helper: &str,
         why: String,
     ) {
-        if worker == crown {
+        if worker == SeatKey::primary(crown) {
             return;
         }
         let why = mesimon_core::text::scrub_text(&why);
@@ -4203,7 +4217,7 @@ impl Daemon {
         let claimed = rec.started_by.is_some()
             || self.watched_by_crown(rec.seat_key(), crown)
             || self.held_by_crown(rec.seat_key(), crown);
-        (rec.kind.is_agent() && rec.seat_key() != crown && on_board && claimed)
+        (rec.kind.is_agent() && rec.seat_key() != SeatKey::primary(crown) && on_board && claimed)
             .then_some((crown, rec.seat_key()))
     }
 
@@ -4459,7 +4473,7 @@ impl Daemon {
                 lights.push((s.id, light));
             }
             if let (Some(crown), Some(linger)) = (crown, linger) {
-                if s.seat_key() != crown
+                if s.seat_key() != SeatKey::primary(crown)
                     && (s.started_by.is_some() || committed)
                     && !self.lingered.contains(&s.id)
                 {
@@ -4500,7 +4514,7 @@ impl Daemon {
         let Some(crown) = self.board.crown_holder().map(|t| t.id) else { return false };
         let mut woke = false;
         for ForgeNews { worker, words, late, merged, followed } in news {
-            if worker == crown || !(followed || self.crown_hears(worker, crown)) {
+            if worker == crown || !(followed || self.crown_hears(SeatKey::primary(worker), crown)) {
                 continue;
             }
             let Some(column) = self.board.ticket(worker).map(|t| t.column.clone()) else {
@@ -4513,7 +4527,7 @@ impl Daemon {
             // News of a watch's merges after its end (T-1995) says nothing of
             // the branch, which is the person's: it stands as last told, and
             // a landing it queued since is no news here.
-            let last = self.crown_heard.get(worker).and_then(|h| h.told.clone());
+            let last = self.crown_heard.get(SeatKey::primary(worker)).and_then(|h| h.told.clone());
             let now = match last.filter(|_| followed) {
                 Some(told) => Told { column, forge: Some(words), ..told },
                 None => self.sampled_told(worker, column, Some(words)),
@@ -4523,23 +4537,23 @@ impl Daemon {
                 && now.merged()
                 && !self
                     .crown_heard
-                    .get(worker)
+                    .get(SeatKey::primary(worker))
                     .and_then(|h| h.told.as_ref())
                     .is_some_and(|t| t.merged_at(&now.tip));
             let cause = if landing { WakeCause::Merged } else { WakeCause::Forge };
-            match due(Some(cause), None, &self.pending_on(worker.into(), None)) {
+            match due(Some(cause), None, &self.pending_on(SeatKey::primary(worker), None)) {
                 Due::Step(cause) => {
-                    woke |= self.wake_during_step(crown, worker.into(), cause, now, late)
+                    woke |= self.wake_during_step(crown, SeatKey::primary(worker), cause, now, late)
                 }
                 Due::Wake(cause) => {
-                    let heard = self.crown_heard.entry(worker).or_default();
+                    let heard = self.crown_heard.entry(SeatKey::primary(worker)).or_default();
                     if landing {
                         heard.judged = Some(now.clone());
                         heard.deferred = None;
                     }
                     let from = heard.told.replace(now.clone());
                     let owed = Owed { late, merge: landing || merged, ..Owed::default() };
-                    self.owe_wake(crown, worker.into(), cause, from, Some(now), owed);
+                    self.owe_wake(crown, SeatKey::primary(worker), cause, from, Some(now), owed);
                     woke = true;
                 }
                 Due::Hold(_) | Due::Silent => {}
@@ -4674,7 +4688,8 @@ impl Daemon {
         telling: Telling,
     ) -> bool {
         let Some(pane) = self.pane_of(id) else { return false };
-        if let Err(message) = self.paste_at(crown, &text, Ack::CROWN_WAKE, false) {
+        if let Err(message) = self.paste_at(SeatKey::primary(crown), &text, Ack::CROWN_WAKE, false)
+        {
             eprintln!("mesimon: crown wake failed: {message}");
             self.crown_wake_failed(crown, id);
             return true;
@@ -4973,7 +4988,7 @@ impl Daemon {
                 .board
                 .crown_holder()
                 .map(|t| t.id)
-                .is_some_and(|crown| !self.crown_hears(worker, crown))
+                .is_some_and(|crown| !self.crown_hears(SeatKey::primary(worker), crown))
             && self.board.ticket(worker).is_some_and(|t| !t.is_archived())
     }
 
@@ -5145,10 +5160,10 @@ impl Daemon {
     /// the ticket itself, so its watch ends whatever PR is open (T-2054).
     pub(super) fn crown_observed_merge(&mut self, worker: ulid::Ulid) {
         let Some(now) = self.sampled_merged_told(worker) else { return };
-        self.consume_merge_news(worker.into(), &now.tip);
+        self.consume_merge_news(SeatKey::primary(worker), &now.tip);
         self.crown_landed.retain(|w| *w != worker);
         self.end_watch(worker);
-        self.crown_heard.entry(worker).or_default().told = Some(now);
+        self.crown_heard.entry(SeatKey::primary(worker)).or_default().told = Some(now);
         self.persist_crown();
     }
 
@@ -5164,16 +5179,17 @@ impl Daemon {
         // the turn ended, a post-merge suite's result among them. Either a
         // landing held for that turn is the read's to take, or the read
         // came before the tick held it and is where the crown hears it.
-        let stepping = self.pending_on(worker.into(), None).merge_step;
-        let h = self.crown_heard.get(worker);
+        let stepping = self.pending_on(SeatKey::primary(worker), None).merge_step;
+        let h = self.crown_heard.get(SeatKey::primary(worker));
         let held = h.and_then(|h| h.stepped.as_ref());
         let told = h.and_then(|h| h.told.as_ref());
         let took_held = stepping && held.is_some_and(|w| w.finished && w.says_merge());
         let first_heard = stepping
             && held.is_none()
             && now.as_ref().is_some_and(|n| !told.is_some_and(|t| t.merged_at(&n.tip)))
-            && (h.is_some_and(|h| h.deferred.is_some()) || self.crown_hears(worker, crown));
-        self.consume_crown_news(worker.into(), |w| {
+            && (h.is_some_and(|h| h.deferred.is_some())
+                || self.crown_hears(SeatKey::primary(worker), crown));
+        self.consume_crown_news(SeatKey::primary(worker), |w| {
             w.turn_news() && (merge == Some("merged") || !w.to_merged())
         });
         if now.is_some() && self.crown_landed.contains(&worker) {
@@ -5184,14 +5200,16 @@ impl Daemon {
                 self.end_merge_watch(worker);
             }
         }
-        if now.is_some() || self.crown_heard.contains_key(worker) {
-            let h = self.crown_heard.entry(worker).or_default();
+        if now.is_some() || self.crown_heard.contains_key(SeatKey::primary(worker)) {
+            let h = self.crown_heard.entry(SeatKey::primary(worker)).or_default();
             h.deferred = None;
             if let Some(now) = now {
                 h.told = Some(now);
             }
         }
-        if let Some(h) = self.crown_heard.get_mut(worker).filter(|_| took_held || first_heard) {
+        if let Some(h) =
+            self.crown_heard.get_mut(SeatKey::primary(worker)).filter(|_| took_held || first_heard)
+        {
             // `notice_over` says it only while the crown was told merged.
             h.notice |= h.stepped.is_none();
         }
@@ -5284,7 +5302,7 @@ impl Daemon {
         crown: ulid::Ulid,
         worker: SeatKey,
     ) -> Option<mesimon_core::command::AgentToldHandView> {
-        if self.board.crown != Some(crown) || worker == crown {
+        if self.board.crown != Some(crown) || worker == SeatKey::primary(crown) {
             return None;
         }
         let hand = self.crown_hands.get(worker)?;
@@ -5652,7 +5670,7 @@ pub(in crate::server) mod tests {
         seat.kind = SessionKind::Agy;
         let pane = seat.pane_key.clone().unwrap();
         let words = "Wake from the board";
-        let owed = crate::server::Owed::pasted(b.crown, Ack::CROWN_WAKE, 0);
+        let owed = crate::server::Owed::pasted(SeatKey::primary(b.crown), Ack::CROWN_WAKE, 0);
         let expires_ms = owed.expires;
         let causes = [WakeCause::Delivered, WakeCause::Answered, WakeCause::Raised];
         let old_hand = mesimon_core::board::Raised {
@@ -5664,7 +5682,9 @@ pub(in crate::server) mod tests {
         b.d.board.ticket_mut(b.worker).unwrap().raised = Some(old_hand.clone());
         let wakes = causes
             .into_iter()
-            .map(|cause| CrownWake::new(b.worker.into(), cause, None, None, Default::default()))
+            .map(|cause| {
+                CrownWake::new(SeatKey::primary(b.worker), cause, None, None, Default::default())
+            })
             .collect();
         b.d.crown_agy_wakes.push(AgyWake {
             delivery: owed.receipt_id,
@@ -5672,8 +5692,8 @@ pub(in crate::server) mod tests {
             pane: pane.clone(),
             text: words.into(),
             wakes,
-            telling: Telling { raised: vec![b.worker.into()], ..Telling::default() },
-            hands: vec![(b.worker.into(), old_hand.clone())],
+            telling: Telling { raised: vec![SeatKey::primary(b.worker)], ..Telling::default() },
+            hands: vec![(SeatKey::primary(b.worker), old_hand.clone())],
             expires_ms,
             look: false,
             seen: AgyBox::Unread,
@@ -5688,7 +5708,7 @@ pub(in crate::server) mod tests {
             payload: serde_json::json!({"invocationNum": 0, "lastUserInput": "another prompt"}),
         };
         assert!(b.d.ack_agy_crown_wake(b.seat, &frame).is_none());
-        assert!(!b.d.ack_prompt_hook(b.crown.into(), b.seat, &frame));
+        assert!(!b.d.ack_prompt_hook(SeatKey::primary(b.crown), b.seat, &frame));
         frame.payload["lastUserInput"] = words.into();
         b.d.on_observed_hook(frame.clone(), true);
         assert_eq!(b.d.crown_agy_wakes.len(), 1, "a task wake repeats the previous input");
@@ -5763,10 +5783,15 @@ pub(in crate::server) mod tests {
     }
 
     fn push_agy_wake(b: &mut crate::server::crownask::ledger_tests::Bed, words: &str, at: u64) {
-        let mut owed = crate::server::Owed::pasted(b.crown, Ack::CROWN_WAKE, at);
+        let mut owed = crate::server::Owed::pasted(SeatKey::primary(b.crown), Ack::CROWN_WAKE, at);
         agy_wake_window(&mut owed);
-        let wake =
-            CrownWake::new(b.worker.into(), WakeCause::Delivered, None, None, Default::default());
+        let wake = CrownWake::new(
+            SeatKey::primary(b.worker),
+            WakeCause::Delivered,
+            None,
+            None,
+            Default::default(),
+        );
         b.d.crown_agy_wakes.push(AgyWake {
             delivery: owed.receipt_id,
             session: b.seat,
@@ -5794,10 +5819,16 @@ pub(in crate::server) mod tests {
         };
         b.d.board.ticket_mut(b.worker).unwrap().raised = Some(hand.clone());
         let wake = b.d.crown_agy_wakes.last_mut().unwrap();
-        let told = CrownWake::new(b.worker.into(), WakeCause::Raised, None, None, Owed::default());
+        let told = CrownWake::new(
+            SeatKey::primary(b.worker),
+            WakeCause::Raised,
+            None,
+            None,
+            Owed::default(),
+        );
         wake.wakes = vec![told];
-        wake.telling.raised = vec![b.worker.into()];
-        wake.hands = vec![(b.worker.into(), hand.clone())];
+        wake.telling.raised = vec![SeatKey::primary(b.worker)];
+        wake.hands = vec![(SeatKey::primary(b.worker), hand.clone())];
         hand
     }
 
@@ -6093,18 +6124,18 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("stale-target-probe", None);
         b.d.board.sessions.clear(); // No live seat to reprobe in this fixture.
         b.d.board.merge_into = MergeInto::Branch("target-b".into());
-        b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(SeatKey::primary(b.worker)).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
             cut_gen: 0,
             hand_tip: None,
-            worker: b.worker.into(),
+            worker: SeatKey::primary(b.worker),
             crown: b.crown,
             why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
             gen: b.d.merge_target_gen.wrapping_sub(1),
             found: Found::Branch(BranchLook::default(), Vec::new()),
         });
         assert!(b.d.crown_wakes.is_empty());
-        let heard = &b.d.crown_heard[&b.worker];
+        let heard = &b.d.crown_heard[SeatKey::primary(b.worker)];
         assert_eq!(heard.looks, 0);
         assert!(heard.told.is_none());
     }
@@ -6114,9 +6145,9 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("stale-cut-probe", None);
         b.d.board.sessions.clear();
         b.d.standing.generation.insert(b.worker, 2);
-        b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(SeatKey::primary(b.worker)).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
-            worker: b.worker.into(),
+            worker: SeatKey::primary(b.worker),
             crown: b.crown,
             why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
             gen: b.d.merge_target_gen,
@@ -6128,20 +6159,20 @@ pub(in crate::server) mod tests {
             ),
         });
         assert!(b.d.crown_wakes.is_empty());
-        assert_eq!(b.d.crown_heard[&b.worker].looks, 0);
+        assert_eq!(b.d.crown_heard[SeatKey::primary(b.worker)].looks, 0);
     }
 
     #[test]
     fn a_turn_probe_keeps_its_delivery_across_an_ordinary_flag_refresh() {
         let mut b = watched_bed("same-target-probe", None);
         b.d.board.sessions.clear();
-        b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(SeatKey::primary(b.worker)).unwrap().looks = 1;
         let gen = b.d.merge_target_gen;
         b.d.wt_gen = b.d.wt_gen.wrapping_add(1); // A merge refreshed flags meanwhile.
         b.d.on_turn_probed(TurnProbe {
             cut_gen: 0,
             hand_tip: None,
-            worker: b.worker.into(),
+            worker: SeatKey::primary(b.worker),
             crown: b.crown,
             why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
             gen,
@@ -6157,7 +6188,7 @@ pub(in crate::server) mod tests {
         let wake = owed_for(&b.d, b.worker).expect("the captured delivery is still news");
         assert_eq!(wake.cause, WakeCause::Delivered);
         assert_eq!(wake.to.as_ref().unwrap().tip, "captured-worker-commit");
-        assert_eq!(b.d.crown_heard[&b.worker].looks, 0);
+        assert_eq!(b.d.crown_heard[SeatKey::primary(b.worker)].looks, 0);
     }
 
     /// A Codex box gives back X's wake after newer news for X was owed.
@@ -6167,7 +6198,7 @@ pub(in crate::server) mod tests {
         let worker = ulid::Ulid(1);
         let first_linger = Linger { tasks: 2, minutes: 30 };
         let mut first = CrownWake::new(
-            worker.into(),
+            SeatKey::primary(worker),
             WakeCause::Lingering,
             Some(branch("old", "clean", 0, "TODO")),
             Some(branch("first", "ahead", 1, "REVIEW")),
@@ -6183,7 +6214,7 @@ pub(in crate::server) mod tests {
         let overrun = Overrun { expected_secs: 30, running_secs: 60 };
         let latest = branch("latest", "ahead", 2, "REVIEW");
         let mut newer = CrownWake::new(
-            worker.into(),
+            SeatKey::primary(worker),
             WakeCause::Answered,
             first.to.clone(),
             Some(latest.clone()),
@@ -6208,12 +6239,20 @@ pub(in crate::server) mod tests {
         // A helper's answer is in its notes (T-2036): the ones each turn wrote.
         first.notes = vec!["Findings".into()];
         newer.notes = vec!["Findings".into(), "Verdict".into()];
-        let other =
-            CrownWake::new(ulid::Ulid(3).into(), WakeCause::Raised, None, None, Owed::default());
+        let other = CrownWake::new(
+            SeatKey::primary(ulid::Ulid(3)),
+            WakeCause::Raised,
+            None,
+            None,
+            Owed::default(),
+        );
         let mut owed = vec![other, newer];
         restore_wakes(&mut owed, vec![first]);
 
-        assert_eq!(owed.iter().map(|w| w.worker).collect::<Vec<_>>(), vec![worker, ulid::Ulid(3)]);
+        assert_eq!(
+            owed.iter().map(|w| w.worker).collect::<Vec<_>>(),
+            [worker, ulid::Ulid(3)].map(SeatKey::primary)
+        );
         let w = &owed[0];
         assert_eq!(w.ask, Some(ask), "the later ask survives the box's return");
         assert_eq!(w.overrun, Some(overrun), "the later overrun survives the box's return");
@@ -6229,8 +6268,13 @@ pub(in crate::server) mod tests {
 
         // Empty newer fields cannot erase facts from the returned wake.
         // Nonempty ask/overrun fields replace the previous snapshots.
-        let mut newer =
-            CrownWake::new(worker.into(), WakeCause::Finished, None, None, Owed::default());
+        let mut newer = CrownWake::new(
+            SeatKey::primary(worker),
+            WakeCause::Finished,
+            None,
+            None,
+            Owed::default(),
+        );
         let returned = std::mem::replace(&mut owed, vec![newer.clone()]);
         restore_wakes(&mut owed, returned);
         assert_eq!(owed[0].ask, Some(ask));
@@ -6254,7 +6298,7 @@ pub(in crate::server) mod tests {
     fn a_turn_end_wake_names_its_own_ask_and_says_no_more_than_the_end() {
         let old = ulid::Ulid::from_parts(1, 1);
         let mut w = CrownWake::new(
-            ulid::Ulid::from_parts(1, 7).into(),
+            SeatKey::primary(ulid::Ulid::from_parts(1, 7)),
             WakeCause::Answered,
             None,
             None,
@@ -6448,7 +6492,7 @@ pub(in crate::server) mod tests {
         assert_eq!(lingering_clause(l(0, 600)), "has been idle with background tasks for 10 h");
         assert!(WakeCause::Lingering < WakeCause::Finished, "below a finished turn");
         let mut w = CrownWake::new(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Lingering,
             None,
             None,
@@ -6698,7 +6742,13 @@ pub(in crate::server) mod tests {
     #[test]
     fn a_finished_line_says_nothing_new_to_merge() {
         let wake = |from: Option<Told>, to: Option<Told>| {
-            CrownWake::new(ulid::Ulid::nil().into(), WakeCause::Finished, from, to, Owed::default())
+            CrownWake::new(
+                SeatKey::primary(ulid::Ulid::nil()),
+                WakeCause::Finished,
+                from,
+                to,
+                Owed::default(),
+            )
         };
         let head = checkout("1234567890abcdef", "REVIEW");
         assert_eq!(
@@ -6906,7 +6956,7 @@ pub(in crate::server) mod tests {
         let busy = Pending { turn: true, words: true, ..Pending::default() };
         assert_eq!(due(Some(WakeCause::Failed), None, &busy), Due::Wake(WakeCause::Failed));
         let mut wake = CrownWake::new(
-            ulid::Ulid::new().into(),
+            SeatKey::primary(ulid::Ulid::new()),
             WakeCause::Failed,
             None,
             None,
@@ -7090,7 +7140,7 @@ pub(in crate::server) mod tests {
         let mut owed = branch("aaa", "merged", 0, "PROD");
         owed.forge = Some("deployed to production !11".into());
         let wake = CrownWake::new(
-            ulid::Ulid::new().into(),
+            SeatKey::primary(ulid::Ulid::new()),
             WakeCause::Forge,
             Some(before.clone()),
             Some(owed),
@@ -7163,7 +7213,7 @@ pub(in crate::server) mod tests {
         // one line, the delivery's, its delta running to the merge.
         let delivered = branch("aaa", "ahead", 1, "REVIEW");
         let mut w = CrownWake::new(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Delivered,
             None,
             Some(delivered.clone()),
@@ -7267,9 +7317,9 @@ pub(in crate::server) mod tests {
             h.told = None;
             h.deferred = Some(Held { cause: WakeCause::Delivered, look: BranchLook::default() });
         }
-        b.d.crown_heard.insert(w, h);
+        b.d.crown_heard.insert(SeatKey::primary(w), h);
         sampled_branch(&mut b, "aaa", true);
-        b.d.turn_asks.insert(w, TurnAsk::Merge);
+        b.d.turn_asks.insert(SeatKey::primary(w), TurnAsk::Merge);
         b.d.crown_landed.push(w);
         assert!(b.d.hear_merges());
         let wake = owed_for(&b.d, w).unwrap();
@@ -7279,7 +7329,7 @@ pub(in crate::server) mod tests {
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges(), "a second sample is the same merge");
         assert!(!b.d.hear_stepped(), "notice still running");
-        b.d.turn_asks.remove(w);
+        b.d.turn_asks.remove(SeatKey::primary(w));
         assert!(b.d.hear_stepped());
         let end = owed_for(&b.d, w).unwrap();
         assert_eq!(end.clause(), "finished its turn");
@@ -7293,13 +7343,13 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         b.d.board.crown = None;
         sampled_branch(&mut b, "aaa", true);
-        b.d.turn_asks.insert(w, TurnAsk::Merge);
+        b.d.turn_asks.insert(SeatKey::primary(w), TurnAsk::Merge);
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges());
-        assert_eq!(b.d.turn_asks.get(w), Some(&TurnAsk::Merge));
-        b.d.turn_asks.remove(w);
+        assert_eq!(b.d.turn_asks.get(SeatKey::primary(w)), Some(&TurnAsk::Merge));
+        b.d.turn_asks.remove(SeatKey::primary(w));
         assert!(!b.d.hear_stepped());
-        assert!(!b.d.crown_heard.contains_key(w));
+        assert!(!b.d.crown_heard.contains_key(SeatKey::primary(w)));
         assert!(b.d.crown_wakes.is_empty());
     }
 
@@ -7312,33 +7362,39 @@ pub(in crate::server) mod tests {
     fn the_crowns_own_merge_still_hears_its_notice_turn_end() {
         let merged = branch("aaa", "merged", 0, "REVIEW");
         let mut h = Heard { notice: true, ..heard(Some(merged.clone()), Some(merged.clone())) };
-        let wake = h.notice_over(ulid::Ulid::nil().into(), Some("DONE".into())).expect("the end");
+        let wake = h
+            .notice_over(SeatKey::primary(ulid::Ulid::nil()), Some("DONE".into()))
+            .expect("the end");
         assert_eq!(wake.clause(), "finished its turn");
         assert_eq!(wake.changed(), ["nothing new to merge", "column DONE"]);
         assert!(!h.notice);
-        assert!(h.notice_over(ulid::Ulid::nil().into(), Some("DONE".into())).is_none(), "once");
+        assert!(
+            h.notice_over(SeatKey::primary(ulid::Ulid::nil()), Some("DONE".into())).is_none(),
+            "once"
+        );
         assert!(delta(h.told.as_ref(), &branch("aaa", "merged", 0, "DONE")).is_empty());
 
         // A landing held for the same step says the end, and the flag goes.
         let mut h = Heard { notice: true, ..heard(None, None) };
         assert!(h.hold_for_step(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Merged,
             merged.clone(),
             false
         ));
-        let wake = h.notice_over(ulid::Ulid::nil().into(), Some("DONE".into())).expect("held");
+        let wake =
+            h.notice_over(SeatKey::primary(ulid::Ulid::nil()), Some("DONE".into())).expect("held");
         assert_eq!(wake.clause(), "merged and finished its turn");
         assert!(!h.notice && h.stepped.is_none());
 
         // The branch moved on (a fix forward was delivered): nothing here.
         let ahead = branch("bbb", "ahead", 1, "REVIEW");
         let mut h = Heard { notice: true, ..heard(Some(ahead.clone()), Some(ahead)) };
-        assert!(h.notice_over(ulid::Ulid::nil().into(), Some("DONE".into())).is_none());
+        assert!(h.notice_over(SeatKey::primary(ulid::Ulid::nil()), Some("DONE".into())).is_none());
         assert!(!h.notice);
         // The ticket is gone: what was owed goes with it.
         let mut h = Heard { notice: true, ..heard(Some(merged.clone()), Some(merged)) };
-        assert!(h.notice_over(ulid::Ulid::nil().into(), None).is_none());
+        assert!(h.notice_over(SeatKey::primary(ulid::Ulid::nil()), None).is_none());
         assert!(!h.notice);
     }
 
@@ -7372,7 +7428,12 @@ pub(in crate::server) mod tests {
     fn a_forge_read_s_late_rides_a_landing_held_for_its_step() {
         let landed = branch("bbb", "merged", 0, "REVIEW");
         let mut h = heard(None, None);
-        assert!(h.hold_for_step(ulid::Ulid::nil().into(), WakeCause::Merged, landed.clone(), true));
+        assert!(h.hold_for_step(
+            SeatKey::primary(ulid::Ulid::nil()),
+            WakeCause::Merged,
+            landed.clone(),
+            true
+        ));
         let wake = h.step_over(Some("DONE".into())).expect("held");
         assert!(wake.late);
         assert_eq!(wake.changed().last().map(String::as_str), Some("after a restart"));
@@ -7380,14 +7441,14 @@ pub(in crate::server) mod tests {
         // in: the fold keeps the mark.
         let mut h = heard(None, None);
         assert!(h.hold_for_step(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Delivered,
             landed.clone(),
             false
         ));
         assert!(!h.stepped.as_ref().unwrap().late);
         assert!(!h.hold_for_step(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Merged,
             landed.clone(),
             true
@@ -7397,7 +7458,12 @@ pub(in crate::server) mod tests {
         assert_eq!(wake.changed().last().map(String::as_str), Some("after a restart"));
         // Neither the read nor the ledger says restart: nothing does.
         let mut h = heard(None, None);
-        assert!(h.hold_for_step(ulid::Ulid::nil().into(), WakeCause::Merged, landed, false));
+        assert!(h.hold_for_step(
+            SeatKey::primary(ulid::Ulid::nil()),
+            WakeCause::Merged,
+            landed,
+            false
+        ));
         let wake = h.step_over(Some("DONE".into())).expect("held");
         assert!(!wake.changed().iter().any(|w| w == "after a restart"));
     }
@@ -7411,7 +7477,7 @@ pub(in crate::server) mod tests {
         let mut b = crate::server::crownask::ledger_tests::bed(name);
         b.d.board.sessions[0].started_by = None;
         b.d.crown_watched.insert(b.worker);
-        b.d.crown_heard.insert(b.worker, heard(told.clone(), told));
+        b.d.crown_heard.insert(SeatKey::primary(b.worker), heard(told.clone(), told));
         b
     }
 
@@ -7423,7 +7489,14 @@ pub(in crate::server) mod tests {
         b.d.board.ticket_mut(w).unwrap().work_counts.turn =
             Some(mesimon_core::board::RoundStart { closed: true, ..Default::default() });
         b.d.ticket_looks.insert(w, false);
-        b.d.enter_wake(b.crown, w.into(), WakeCause::Answered, None, None, Owed::default());
+        b.d.enter_wake(
+            b.crown,
+            SeatKey::primary(w),
+            WakeCause::Answered,
+            None,
+            None,
+            Owed::default(),
+        );
         assert!(b.d.wake_waits_for_work_count());
         b.d.board.ticket_mut(w).unwrap().work_counts.rounds = 3;
         assert!(!b.d.wake_waits_for_work_count());
@@ -7438,7 +7511,14 @@ pub(in crate::server) mod tests {
         let wakes = std::mem::take(&mut *b.d.crown_wakes);
         b.d.apply_telling(original, &wakes);
         assert_eq!(b.d.untold_work_notice(w).as_deref(), Some("2 reopens"));
-        b.d.enter_wake(b.crown, w.into(), WakeCause::Delivered, None, None, Owed::default());
+        b.d.enter_wake(
+            b.crown,
+            SeatKey::primary(w),
+            WakeCause::Delivered,
+            None,
+            None,
+            Owed::default(),
+        );
         let news = b.d.crown_wake_news();
         assert!(news.contains("2 reopens") && !news.contains("3 rounds"));
         let mut view = b.d.agent_ticket_view(w).unwrap();
@@ -7474,7 +7554,7 @@ pub(in crate::server) mod tests {
         assert_eq!(wakes[0].cause, WakeCause::Delivered);
         b.d.apply_telling(telling, &wakes);
         b.d.on_turn_probed(TurnProbe {
-            worker: w.into(),
+            worker: SeatKey::primary(w),
             crown: b.crown,
             cut_gen: 0,
             gen: b.d.merge_target_gen,
@@ -7483,12 +7563,12 @@ pub(in crate::server) mod tests {
             found: Found::Branch(look, legs),
         });
         assert_ne!(owed_for(&b.d, w).map(|w| w.cause), Some(WakeCause::Delivered));
-        assert_eq!(b.d.crown_heard[&w].told.as_ref().unwrap().tip, "C3");
+        assert_eq!(b.d.crown_heard[SeatKey::primary(w)].told.as_ref().unwrap().tip, "C3");
     }
 
     /// The wake owed for the bed's worker, if any.
     fn owed_for(d: &crate::server::Daemon, worker: ulid::Ulid) -> Option<&CrownWake> {
-        d.crown_wakes.iter().find(|w| w.worker == worker)
+        d.crown_wakes.iter().find(|w| w.worker == SeatKey::primary(worker))
     }
 
     fn worker_frame(seat: uuid::Uuid, event: &str, payload: serde_json::Value) -> HookFrame {
@@ -7516,7 +7596,11 @@ pub(in crate::server) mod tests {
         {
             b.d.apply_change(b.seat, &end, None, None);
         }
-        assert!(!b.d.turns_open.contains(b.worker), "{:?}", b.d.board.sessions[0].state);
+        assert!(
+            !b.d.turns_open.contains(SeatKey::primary(b.worker)),
+            "{:?}",
+            b.d.board.sessions[0].state
+        );
         let mut probe = loop {
             if let Msg::TurnProbed(p) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
             {
@@ -7574,10 +7658,10 @@ pub(in crate::server) mod tests {
                     | "hand still in flight"
                     | "unreadable tip at stop"
             ) {
-                b.d.mark_turn(w.into(), old);
+                b.d.mark_turn(SeatKey::primary(w), old);
             }
             at(&mut b, seat, SessionState::Running);
-            b.d.turns_open.insert(w);
+            b.d.turns_open.insert(SeatKey::primary(w));
             b.d.prompt_ids.insert(seat, "turn-1".into());
             let branch = matches!(case, "branch already ahead at raise" | "new branch commit");
             let tip = if branch { "ahead" } else { "base" };
@@ -7596,10 +7680,10 @@ pub(in crate::server) mod tests {
                         Response::NoteWritten { .. }
                     ));
                 }
-                "new ask" => b.d.mark_turn(w.into(), new),
-                "new steer beside the old ask" => b.d.hand_new_ask(w.into(), new),
+                "new ask" => b.d.mark_turn(SeatKey::primary(w), new),
+                "new steer beside the old ask" => b.d.hand_new_ask(SeatKey::primary(w), new),
                 "same ask acknowledged again" => b.d.mark_turn(
-                    w.into(),
+                    SeatKey::primary(w),
                     TurnAsk::Asked { crown, ask: ulid::Ulid(10), said: Said::Handed },
                 ),
                 "replacement turn" => {
@@ -7636,7 +7720,7 @@ pub(in crate::server) mod tests {
     }
 
     fn raise_for_turn(b: &mut crate::server::crownask::ledger_tests::Bed, tip: &str) {
-        b.d.turns_open.insert(b.worker);
+        b.d.turns_open.insert(SeatKey::primary(b.worker));
         let by = Principal::Agent { session: b.seat };
         assert!(matches!(
             b.d.agent_raise_hand(&by, b.worker, "Mid-turn"),
@@ -7644,7 +7728,11 @@ pub(in crate::server) mod tests {
         ));
         assert!(b.d.board.ticket(b.worker).unwrap().raised.as_ref().unwrap().for_crown);
         let read = b.d.hand_read.take().unwrap();
-        b.d.hand_tip_read(HandTip { worker: b.worker.into(), id: read.id, tip: Some(tip.into()) });
+        b.d.hand_tip_read(HandTip {
+            worker: SeatKey::primary(b.worker),
+            id: read.id,
+            tip: Some(tip.into()),
+        });
     }
 
     fn tell_turn_hand(b: &mut crate::server::crownask::ledger_tests::Bed) {
@@ -7682,9 +7770,9 @@ pub(in crate::server) mod tests {
                         rec.agy_conversation_id = Some(lead.clone());
                     }
                     if cause == Answered {
-                        b.d.arm_expect(w.into(), Some(ulid::Ulid(10)), 300);
+                        b.d.arm_expect(SeatKey::primary(w), Some(ulid::Ulid(10)), 300);
                         b.d.mark_turn(
-                            w.into(),
+                            SeatKey::primary(w),
                             TurnAsk::Asked {
                                 crown: b.crown,
                                 ask: ulid::Ulid(10),
@@ -7758,8 +7846,8 @@ pub(in crate::server) mod tests {
                         work.then_some(cause),
                         "{kind:?} {road:?} {cause:?} work={work}"
                     );
-                    assert!(!b.d.turn_asks.contains_key(w));
-                    assert!(!b.d.crown_expects.contains_key(w));
+                    assert!(!b.d.turn_asks.contains_key(SeatKey::primary(w)));
+                    assert!(!b.d.crown_expects.contains_key(SeatKey::primary(w)));
                     assert!(b.d.hand_turns.is_empty());
                 }
             }
@@ -7777,7 +7865,7 @@ pub(in crate::server) mod tests {
             rec.codex_generation = Some(1);
             rec.codex_thread_id = Some("main".into());
             rec.codex_turn_id = Some("turn-1".into());
-            b.d.turns_open.insert(w);
+            b.d.turns_open.insert(SeatKey::primary(w));
             assert!(matches!(
                 b.d.agent_raise_hand(&Principal::Agent { session: seat }, w, "Report"),
                 Response::AgentRaised { .. }
@@ -7785,9 +7873,13 @@ pub(in crate::server) mod tests {
             let read = b.d.hand_read.take().unwrap();
             // The request arrives on one socket. The runtime observes its
             // still-streaming wrapper on another while Git is reading.
-            assert!(b.d.hand_turns[&w].codex_fence_ns.is_none());
-            b.d.hand_tip_read(HandTip { worker: w.into(), id: read.id, tip: Some("base".into()) });
-            let wrapper = b.d.hand_turns[&w].codex_fence_ns.unwrap() - 1;
+            assert!(b.d.hand_turns[SeatKey::primary(w)].codex_fence_ns.is_none());
+            b.d.hand_tip_read(HandTip {
+                worker: SeatKey::primary(w),
+                id: read.id,
+                tip: Some("base".into()),
+            });
+            let wrapper = b.d.hand_turns[SeatKey::primary(w)].codex_fence_ns.unwrap() - 1;
             tell_turn_hand(&mut b);
             let mut end = serde_json::json!({
                 "session":seat,"generation":1,"heartbeat_ms":now_ms(),"sequence":2,
@@ -7825,12 +7917,12 @@ pub(in crate::server) mod tests {
             "PostToolUse",
             json!({"tool_name":"Bash","agent_id":"child"}),
         ));
-        assert!(!b.d.hand_turns[&w].worked);
+        assert!(!b.d.hand_turns[SeatKey::primary(w)].worked);
         b.d.board.sessions[0].road = Road::Mod;
         b.d.on_hook(read("Read"));
-        assert!(!b.d.hand_turns[&w].worked);
+        assert!(!b.d.hand_turns[SeatKey::primary(w)].worked);
         b.d.handle_agent(seat, Command::AgentGetTicket { full: false });
-        assert!(b.d.hand_turns[&w].worked, "a registered call with no hook");
+        assert!(b.d.hand_turns[SeatKey::primary(w)].worked, "a registered call with no hook");
         for event in ["PermissionDenied", "PermissionRequest", "GateDenied", "Elicitation"] {
             assert!(work_hook(&b.d.board.sessions[0], &worker_frame(seat, event, json!({}))));
         }
@@ -7901,16 +7993,20 @@ pub(in crate::server) mod tests {
         for cause in [WakeCause::Failed, WakeCause::Limited, WakeCause::Exited] {
             let mut b = watched_bed(cause.word(), None);
             let (w, crown, seat) = (b.worker, b.crown, b.seat);
-            b.d.turns_open.insert(w);
-            b.d.hear_hand(w.into(), seat, "Review this", None);
+            b.d.turns_open.insert(SeatKey::primary(w));
+            b.d.hear_hand(SeatKey::primary(w), seat, "Review this", None);
             let read = b.d.hand_read.take().unwrap();
-            b.d.hand_tip_read(HandTip { worker: w.into(), id: read.id, tip: Some("base".into()) });
+            b.d.hand_tip_read(HandTip {
+                worker: SeatKey::primary(w),
+                id: read.id,
+                tip: Some("base".into()),
+            });
             let telling = b.d.telling();
             let wakes = std::mem::take(&mut *b.d.crown_wakes);
             b.d.told(crown, telling, &wakes);
             match cause {
                 WakeCause::Failed => b.d.hear_failure(
-                    w.into(),
+                    SeatKey::primary(w),
                     seat,
                     "turn".into(),
                     Failure { reason: mesimon_core::board::FailReason::Server, new: true },
@@ -7948,7 +8044,7 @@ pub(in crate::server) mod tests {
         let wake = |cause, said, tasks| {
             let owed = Owed { ask: Some(ask(said)), tasks, turn_end: true, ..Owed::default() };
             CrownWake::new(
-                w.into(),
+                SeatKey::primary(w),
                 cause,
                 None,
                 Some(branch("aaa", "clean", 0, "IN PROGRESS")),
@@ -8001,11 +8097,11 @@ pub(in crate::server) mod tests {
         b.d.board.sessions.clear();
         let w = b.worker;
         let probe = |b: &mut crate::server::crownask::ledger_tests::Bed, tip: &str, ahead| {
-            b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
+            b.d.crown_heard.get_mut(SeatKey::primary(b.worker)).unwrap().looks = 1;
             b.d.on_turn_probed(TurnProbe {
                 cut_gen: 0,
                 hand_tip: None,
-                worker: b.worker.into(),
+                worker: SeatKey::primary(b.worker),
                 crown: b.crown,
                 why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
                 gen: b.d.merge_target_gen,
@@ -8018,13 +8114,13 @@ pub(in crate::server) mod tests {
         // Queued before the park: it goes at the park.
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Finished,
             None,
             Some(ahead.clone()),
             Owed::default(),
         );
-        b.d.crown_parked(w.into());
+        b.d.crown_parked(SeatKey::primary(w));
         assert!(owed_for(&b.d, w).is_none(), "the park took the queued finish");
         // On its way when the park landed: dropped as it lands.
         probe(&mut b, "aaa", 1);
@@ -8032,11 +8128,11 @@ pub(in crate::server) mod tests {
         // A delivery is news the park did not answer.
         probe(&mut b, "bbb", 2);
         assert_eq!(owed_for(&b.d, w).map(|o| o.cause), Some(WakeCause::Delivered));
-        b.d.crown_parked(w.into());
+        b.d.crown_parked(SeatKey::primary(w));
         assert_eq!(owed_for(&b.d, w).map(|o| o.cause), Some(WakeCause::Delivered), "kept");
         // A turn begun after the park: its finish is told.
         b.d.crown_wakes.clear();
-        b.d.crown_turn_began(w.into());
+        b.d.crown_turn_began(SeatKey::primary(w));
         probe(&mut b, "bbb", 2);
         assert_eq!(owed_for(&b.d, w).map(|o| o.cause), Some(WakeCause::Finished));
     }
@@ -8089,11 +8185,11 @@ pub(in crate::server) mod tests {
             ahead: 1,
             ..Default::default()
         };
-        b.d.crown_heard.get_mut(w).unwrap().looks = 1;
+        b.d.crown_heard.get_mut(SeatKey::primary(w)).unwrap().looks = 1;
         b.d.on_turn_probed(TurnProbe {
             cut_gen: 0,
             hand_tip: None,
-            worker: w.into(),
+            worker: SeatKey::primary(w),
             crown: b.crown,
             why: ProbeWhy::Turn { asked: None, fresh: true, tasks: None },
             gen: b.d.merge_target_gen,
@@ -8273,21 +8369,22 @@ pub(in crate::server) mod tests {
             },
         );
         let wake = CrownWake::new(
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Finished,
             Some(ahead.clone()),
             Some(ahead),
             Owed { turn_end: true, ..Owed::default() },
         );
-        b.d.crown_heard.get_mut(w).unwrap().forging = Some(Forging { wake, since_ms: 0 });
+        b.d.crown_heard.get_mut(SeatKey::primary(w)).unwrap().forging =
+            Some(Forging { wake, since_ms: 0 });
         assert!(b.d.hear_forged(HashMap::new()));
         let wake = owed_for(&b.d, w).expect("let go");
         assert_eq!(wake.cause, WakeCause::Merged);
         assert_eq!(wake.clause(), "merged and finished its turn");
         assert_eq!(wake.changed()[0], "merge_state ahead → merged");
-        let told = b.d.crown_heard[&w].told.clone().unwrap();
+        let told = b.d.crown_heard[SeatKey::primary(w)].told.clone().unwrap();
         assert_eq!(told.merge, Some("merged"), "the flags' merge is heard already");
-        assert_eq!(merge_verdict(true, &b.d.crown_heard[&w], &told), None);
+        assert_eq!(merge_verdict(true, &b.d.crown_heard[SeatKey::primary(w)], &told), None);
     }
 
     #[test]
@@ -8295,8 +8392,15 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("answered-merge", Some(branch("aaa", "ahead", 1, "REVIEW")));
         let w = b.worker;
         let merged = branch("aaa", "merged", 1, "DONE");
-        b.d.hold_for_step(w.into(), WakeCause::Merged, merged.clone(), false);
-        b.d.enter_wake(b.crown, w.into(), WakeCause::Answered, None, Some(merged), Owed::default());
+        b.d.hold_for_step(SeatKey::primary(w), WakeCause::Merged, merged.clone(), false);
+        b.d.enter_wake(
+            b.crown,
+            SeatKey::primary(w),
+            WakeCause::Answered,
+            None,
+            Some(merged),
+            Owed::default(),
+        );
         let telling = b.d.telling();
         let wakes = std::mem::take(&mut *b.d.crown_wakes);
         let seat = uuid::Uuid::from_u128(1036);
@@ -8327,7 +8431,14 @@ pub(in crate::server) mod tests {
                 by: "agent".into(),
                 reason: reason.into(),
             });
-        b.d.enter_wake(b.crown, w.into(), WakeCause::Raised, None, None, Owed::default());
+        b.d.enter_wake(
+            b.crown,
+            SeatKey::primary(w),
+            WakeCause::Raised,
+            None,
+            None,
+            Owed::default(),
+        );
         b.d.crown_wakes[0].hand = Some(reason.into());
         let said =
             r#"T-2 "T-2" raised its hand: "I need \"emulator yours\" at C:\\tmp" ∙ get_ticket"#;
@@ -8351,7 +8462,8 @@ pub(in crate::server) mod tests {
         restore_wakes(&mut owed, vec![hand]);
         assert_eq!(owed[0].hand.as_deref(), Some("the second ask"));
         // A wake owed by a build before the field reads as it did.
-        let old = CrownWake::new(w.into(), WakeCause::Raised, None, None, Owed::default());
+        let old =
+            CrownWake::new(SeatKey::primary(w), WakeCause::Raised, None, None, Owed::default());
         let old = serde_json::to_string(&old).unwrap();
         assert!(!old.contains("hand"), "{old}");
         b.d.crown_wakes[0] = serde_json::from_str(&old).unwrap();
@@ -8369,7 +8481,7 @@ pub(in crate::server) mod tests {
         let (from, to) = (branch("aaa", "merged", 0, "DONE"), branch("bbb", "ahead", 1, "DONE"));
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Answered,
             Some(from),
             Some(to),
@@ -8385,7 +8497,7 @@ pub(in crate::server) mod tests {
         let (from, to) = (branch("aaa", "clean", 0, "REVIEW"), branch("aaa", "clean", 0, "REVIEW"));
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Answered,
             Some(from),
             Some(to),
@@ -8408,22 +8520,23 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         b.d.board.sessions[0].started_by = Some(b.crown);
         let clean = branch("aaa", "clean", 0, "IN PROGRESS");
-        b.d.crown_heard.insert(w, heard(Some(clean.clone()), Some(clean.clone())));
+        b.d.crown_heard
+            .insert(SeatKey::primary(w), heard(Some(clean.clone()), Some(clean.clone())));
         sampled_branch(&mut b, "bbb", false);
         // The ask's turn ends ahead; the train merges at once, its notice
         // taken by a turn that runs on.
         let ahead = branch("bbb", "ahead", 1, "REVIEW");
-        b.d.crown_heard.get_mut(w).unwrap().told = Some(ahead.clone());
+        b.d.crown_heard.get_mut(SeatKey::primary(w)).unwrap().told = Some(ahead.clone());
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Answered,
             Some(clean),
             Some(ahead),
             Owed::default(),
         );
         sampled_branch(&mut b, "bbb", true);
-        b.d.turn_asks.insert(w, TurnAsk::Merge);
+        b.d.turn_asks.insert(SeatKey::primary(w), TurnAsk::Merge);
         b.d.crown_landed.push(w);
         assert!(b.d.hear_merges(), "the landing is heard during the notice turn");
         let news = b.d.crown_wake_news();
@@ -8437,7 +8550,7 @@ pub(in crate::server) mod tests {
         assert!(!b.d.hear_stepped(), "the notice turn still runs");
         assert!(owed_for(&b.d, w).is_none());
         // Its end, a suite's result, is the crown's to hear, once.
-        b.d.turn_asks.remove(w);
+        b.d.turn_asks.remove(SeatKey::primary(w));
         assert!(b.d.hear_stepped());
         let wake = owed_for(&b.d, w).expect("the notice turn's end");
         assert_eq!(wake.clause(), "finished its turn");
@@ -8451,15 +8564,15 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         b.d.board.sessions[0].started_by = Some(b.crown);
         let ahead = branch("bbb", "ahead", 1, "REVIEW");
-        b.d.crown_heard.insert(w, heard(Some(ahead.clone()), Some(ahead)));
+        b.d.crown_heard.insert(SeatKey::primary(w), heard(Some(ahead.clone()), Some(ahead)));
         sampled_branch(&mut b, "bbb", true);
-        b.d.turn_asks.insert(w, TurnAsk::Merge);
+        b.d.turn_asks.insert(SeatKey::primary(w), TurnAsk::Merge);
         let mut view = b.d.agent_ticket_view(w).unwrap();
         b.d.crown_reads(&mut view, w, false);
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges(), "the read heard the merge");
         assert!(!b.d.hear_stepped(), "the notice turn still runs");
-        b.d.turn_asks.remove(w);
+        b.d.turn_asks.remove(SeatKey::primary(w));
         assert!(b.d.hear_stepped());
         let wake = owed_for(&b.d, w).expect("the notice turn's end");
         assert_eq!(wake.clause(), "finished its turn");
@@ -8468,7 +8581,7 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         b.d.board.sessions[0].started_by = Some(b.crown);
         let ahead = branch("bbb", "ahead", 1, "REVIEW");
-        b.d.crown_heard.insert(w, heard(Some(ahead.clone()), Some(ahead)));
+        b.d.crown_heard.insert(SeatKey::primary(w), heard(Some(ahead.clone()), Some(ahead)));
         sampled_branch(&mut b, "bbb", true);
         let mut view = b.d.agent_ticket_view(w).unwrap();
         b.d.crown_reads(&mut view, w, false);
@@ -8482,9 +8595,28 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         sampled_branch(&mut b, "aaa", true);
         let other = ulid::Ulid(3);
-        b.d.enter_wake(b.crown, w.into(), WakeCause::Answered, None, None, Owed::default());
-        b.d.enter_wake(b.crown, other.into(), WakeCause::Finished, None, None, Owed::default());
-        b.d.hold_for_step(w.into(), WakeCause::Merged, branch("aaa", "merged", 1, "DONE"), false);
+        b.d.enter_wake(
+            b.crown,
+            SeatKey::primary(w),
+            WakeCause::Answered,
+            None,
+            None,
+            Owed::default(),
+        );
+        b.d.enter_wake(
+            b.crown,
+            SeatKey::primary(other),
+            WakeCause::Finished,
+            None,
+            None,
+            Owed::default(),
+        );
+        b.d.hold_for_step(
+            SeatKey::primary(w),
+            WakeCause::Merged,
+            branch("aaa", "merged", 1, "DONE"),
+            false,
+        );
         // Constructing a board view alone observes no ticket's news.
         let mut view = b.d.agent_ticket_view(w).unwrap();
         assert!(owed_for(&b.d, w).is_some());
@@ -8496,13 +8628,18 @@ pub(in crate::server) mod tests {
         // A later answer, even at the same tip, and a later merge are new.
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Answered,
             None,
             Some(branch("aaa", "merged", 1, "DONE")),
             Owed::default(),
         );
-        b.d.hold_for_step(w.into(), WakeCause::Merged, branch("bbb", "merged", 1, "DONE"), false);
+        b.d.hold_for_step(
+            SeatKey::primary(w),
+            WakeCause::Merged,
+            branch("bbb", "merged", 1, "DONE"),
+            false,
+        );
         assert!(b.d.hear_stepped());
         let wake = owed_for(&b.d, w).unwrap();
         assert_eq!(wake.cause, WakeCause::Answered);
@@ -8522,14 +8659,14 @@ pub(in crate::server) mod tests {
             ] {
                 let mut b = watched_bed(&format!("wr-{i}-{cause:?}"), None);
                 let w = b.worker;
-                b.d.enter_wake(b.crown, w.into(), cause, None, None, Owed::default());
+                b.d.enter_wake(b.crown, SeatKey::primary(w), cause, None, None, Owed::default());
                 b.d.hold_for_step(
-                    w.into(),
+                    SeatKey::primary(w),
                     WakeCause::Merged,
                     branch("aaa", "merged", 1, "DONE"),
                     false,
                 );
-                let write = b.d.receipt_write(w, None);
+                let write = b.d.receipt_write(SeatKey::primary(w), None);
                 b.d.crown_touched(b.crown, w, action, write);
                 assert_eq!(owed_for(&b.d, w).unwrap().cause, cause, "{action}");
                 assert!(b.d.hear_stepped(), "a narrow receipt did not say the merge either");
@@ -8544,7 +8681,7 @@ pub(in crate::server) mod tests {
             let w = b.worker;
             sampled_branch(&mut b, "aaa", true);
             let old = CrownWake::new(
-                w.into(),
+                SeatKey::primary(w),
                 WakeCause::Answered,
                 None,
                 Some(branch("aaa", "merged", 1, "DONE")),
@@ -8559,7 +8696,14 @@ pub(in crate::server) mod tests {
             if cause == WakeCause::Forge {
                 newer.forge = Some("pipeline failed #43".into());
             }
-            b.d.enter_wake(b.crown, w.into(), cause, None, Some(newer.clone()), Owed::default());
+            b.d.enter_wake(
+                b.crown,
+                SeatKey::primary(w),
+                cause,
+                None,
+                Some(newer.clone()),
+                Owed::default(),
+            );
             b.d.wake_entered(seat);
             let wake = owed_for(&b.d, w).unwrap();
             assert_eq!(wake.cause, cause);
@@ -8573,13 +8717,14 @@ pub(in crate::server) mod tests {
             let mut b = watched_bed(&format!("observed-forge-{opening}"), None);
             let w = b.worker;
             let wake = CrownWake::new(
-                w.into(),
+                SeatKey::primary(w),
                 WakeCause::Answered,
                 None,
                 Some(branch("aaa", "ahead", 1, "REVIEW")),
                 Owed::default(),
             );
-            b.d.crown_heard.get_mut(w).unwrap().forging = Some(Forging { wake, since_ms: 0 });
+            b.d.crown_heard.get_mut(SeatKey::primary(w)).unwrap().forging =
+                Some(Forging { wake, since_ms: 0 });
             let mut view = b.d.agent_ticket_view(w).unwrap();
             b.d.crown_reads(&mut view, w, false);
             let openings =
@@ -8607,7 +8752,7 @@ pub(in crate::server) mod tests {
         let state = branch("aaa", "ahead", 1, "REVIEW");
         b.d.owe_turn_end(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Finished,
             None,
             Some(state.clone()),
@@ -8617,7 +8762,7 @@ pub(in crate::server) mod tests {
         b.d.crown_reads(&mut view, w, false);
         b.d.owe_turn_end(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Finished,
             Some(state.clone()),
             Some(state),
@@ -8634,7 +8779,7 @@ pub(in crate::server) mod tests {
         let w = b.worker;
         let merged = branch("aaa", "merged", 1, "DONE");
         let old = CrownWake::new(
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Answered,
             None,
             Some(merged.clone()),
@@ -8644,7 +8789,7 @@ pub(in crate::server) mod tests {
         *b.d.crown_wake_entering = Some(in_box(b.crown, seat, "100:%9", vec![old]));
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Merged,
             None,
             Some(merged.clone()),
@@ -8652,7 +8797,7 @@ pub(in crate::server) mod tests {
         );
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Finished,
             Some(merged.clone()),
             Some(merged),
@@ -8672,9 +8817,9 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("merge-unsaid", None);
         let w = b.worker;
         let merged = branch("aaa", "merged", 1, "DONE");
-        b.d.hold_for_step(w.into(), WakeCause::Merged, merged.clone(), false);
+        b.d.hold_for_step(SeatKey::primary(w), WakeCause::Merged, merged.clone(), false);
         let answer = CrownWake::new(
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Answered,
             Some(merged.clone()),
             Some(merged),
@@ -8690,7 +8835,12 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("merge-unread", None);
         let w = b.worker;
         sampled_branch(&mut b, "aaa", true);
-        b.d.hold_for_step(w.into(), WakeCause::Merged, branch("aaa", "merged", 1, "DONE"), false);
+        b.d.hold_for_step(
+            SeatKey::primary(w),
+            WakeCause::Merged,
+            branch("aaa", "merged", 1, "DONE"),
+            false,
+        );
         // A later open PR can replace merge_state's standing merged word.
         let mut view = b.d.agent_ticket_view(w).unwrap();
         view.merge_state = Some("open PR #43".into());
@@ -8770,14 +8920,14 @@ pub(in crate::server) mod tests {
             if cause == WakeCause::Forge {
                 to.forge = Some("pipeline failed #43".into());
             }
-            b.d.enter_wake(b.crown, w.into(), cause, None, Some(to), Owed::default());
+            b.d.enter_wake(b.crown, SeatKey::primary(w), cause, None, Some(to), Owed::default());
             b.d.hold_for_step(
-                w.into(),
+                SeatKey::primary(w),
                 WakeCause::Merged,
                 branch("aaa", "merged", 1, "DONE"),
                 false,
             );
-            let write = b.d.receipt_write(w, None);
+            let write = b.d.receipt_write(SeatKey::primary(w), None);
             b.d.crown_touched(b.crown, w, "merged", write);
             assert!(!b.d.hear_stepped());
             assert_eq!(
@@ -8794,7 +8944,7 @@ pub(in crate::server) mod tests {
         sampled_branch(&mut b, "aaa", true);
         b.d.enter_wake(
             b.crown,
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Merged,
             None,
             Some(branch("aaa", "merged", 1, "DONE")),
@@ -8819,11 +8969,11 @@ pub(in crate::server) mod tests {
             let mut view = d.agent_ticket_view(w).unwrap();
             d.crown_reads(&mut view, w, false);
         };
-        let held: Road = |d, w| d.consume_crown_news(w.into(), |_| true);
+        let held: Road = |d, w| d.consume_crown_news(SeatKey::primary(w), |_| true);
         let stepped: Road = |d, w| {
             // `finished` is what `consume_crown_news` leaves to its caller.
-            assert!(d.crown_heard[&w].stepped.as_ref().unwrap().finished);
-            d.consume_merge_news(w.into(), "aaa");
+            assert!(d.crown_heard[SeatKey::primary(w)].stepped.as_ref().unwrap().finished);
+            d.consume_merge_news(SeatKey::primary(w), "aaa");
         };
         let own: Road = |d, w| d.crown_observed_merge(w);
         for open in [false, true] {
@@ -8837,7 +8987,7 @@ pub(in crate::server) mod tests {
                 let w = b.worker;
                 sampled_branch(&mut b, "aaa", true);
                 if step {
-                    b.d.hold_for_step(w.into(), WakeCause::Merged, landed(), false);
+                    b.d.hold_for_step(SeatKey::primary(w), WakeCause::Merged, landed(), false);
                 } else {
                     b.d.crown_landed.push(w);
                 }
@@ -8866,13 +9016,13 @@ pub(in crate::server) mod tests {
             let mut b = watched_bed(&format!("read-train-{i}"), None);
             let w = b.worker;
             sampled_branch(&mut b, "aaa", true);
-            b.d.crown_heard.get_mut(w).unwrap().deferred = Some(Held {
+            b.d.crown_heard.get_mut(SeatKey::primary(w)).unwrap().deferred = Some(Held {
                 cause,
                 look: BranchLook { tip: tip.into(), ahead: 1, ..Default::default() },
             });
             b.d.crown_observed_merge(w);
             assert_eq!(
-                b.d.crown_heard[&w].deferred.is_none(),
+                b.d.crown_heard[SeatKey::primary(w)].deferred.is_none(),
                 cause == WakeCause::Delivered && tip == "aaa"
             );
             assert!(!b.d.crown_watched.contains(&w), "the successful merge ends its watch");
@@ -8884,7 +9034,7 @@ pub(in crate::server) mod tests {
         for cause in [WakeCause::Failed, WakeCause::Asked, WakeCause::Limited, WakeCause::Forge] {
             let mut b = watched_bed(&format!("alert-{cause:?}"), None);
             let w = b.worker;
-            b.d.enter_wake(b.crown, w.into(), cause, None, None, Owed::default());
+            b.d.enter_wake(b.crown, SeatKey::primary(w), cause, None, None, Owed::default());
             let mut view = b.d.agent_ticket_view(w).unwrap();
             b.d.crown_reads(&mut view, w, false);
             assert_eq!(owed_for(&b.d, w).unwrap().cause, cause);
@@ -8995,7 +9145,7 @@ pub(in crate::server) mod tests {
         b.d.crown_landed.push(w);
         assert!(!b.d.hear_merges());
         assert!(owed_for(&b.d, w).is_none());
-        let told = b.d.crown_heard.get(w).and_then(|h| h.told.as_ref());
+        let told = b.d.crown_heard.get(SeatKey::primary(w)).and_then(|h| h.told.as_ref());
         assert_eq!(told.and_then(|t| t.merge), Some("merged"), "the baseline moved");
     }
 
@@ -9017,12 +9167,14 @@ pub(in crate::server) mod tests {
         assert!(owed_for(&b.d, other).is_some(), "on the board");
         assert!(!b.d.drain_crown_wakes(None), "nothing more to drop");
         // Given back by a Codex box, or restored from `crown.json`.
-        let back = CrownWake::new(w.into(), WakeCause::Forge, None, None, Owed::default());
+        let back =
+            CrownWake::new(SeatKey::primary(w), WakeCause::Forge, None, None, Owed::default());
         b.d.owe_again(vec![back]);
         b.d.drain_crown_wakes(None);
         assert!(owed_for(&b.d, w).is_none(), "given back");
         // A turn's wake is not the forge's.
-        let turn = CrownWake::new(w.into(), WakeCause::Delivered, None, None, Owed::default());
+        let turn =
+            CrownWake::new(SeatKey::primary(w), WakeCause::Delivered, None, None, Owed::default());
         b.d.owe_again(vec![turn]);
         b.d.drain_crown_wakes(None);
         assert_eq!(owed_for(&b.d, w).map(|o| o.cause), Some(WakeCause::Delivered));
@@ -9073,7 +9225,7 @@ pub(in crate::server) mod tests {
     }
 
     fn wake(worker: ulid::Ulid, cause: WakeCause) -> CrownWake {
-        CrownWake::new(worker.into(), cause, None, None, Owed::default())
+        CrownWake::new(SeatKey::primary(worker), cause, None, None, Owed::default())
     }
 
     // Assert both the value a snapshot sees and whether this observation
@@ -9105,8 +9257,15 @@ pub(in crate::server) mod tests {
         observe_notice(&mut b.d, at(600_000), Some(at(599_999)), None);
         observe_notice(&mut b.d, at(600_000), Some(at(600_000)), Some(Turn));
         // A queued ask or state change broadcasts before the next pane sample.
-        b.d.park_ask(b.crown, QueuedSeat::Pane(b.seat), "mine".into(), Asker::Person, false, false)
-            .unwrap();
+        b.d.park_ask(
+            SeatKey::primary(b.crown),
+            QueuedSeat::Pane(b.seat),
+            "mine".into(),
+            Asker::Person,
+            false,
+            false,
+        )
+        .unwrap();
         observe_notice(&mut b.d, at(600_001), None, Some(PersonAsk));
         b.d.queued.clear();
         observe_notice(&mut b.d, at(600_001), None, Some(Turn));
@@ -9127,10 +9286,20 @@ pub(in crate::server) mod tests {
         observe_notice(&mut b.d, at(600_002), Some(at(600_002)), Some(Draft));
         b.d.screens.remove(&sid);
         b.d.board.sessions[0].state = SessionState::RequiresAction { reason: Reason::Permission };
-        b.d.owed.insert(b.seat, crate::server::Owed::pasted(b.crown, Ack::QUEUED, now_ms()));
+        b.d.owed.insert(
+            b.seat,
+            crate::server::Owed::pasted(SeatKey::primary(b.crown), Ack::QUEUED, now_ms()),
+        );
         observe_notice(&mut b.d, at(600_002), Some(at(600_002)), Some(Unavailable));
-        b.d.park_ask(b.crown, QueuedSeat::Pane(b.seat), "mine".into(), Asker::Person, false, false)
-            .unwrap();
+        b.d.park_ask(
+            SeatKey::primary(b.crown),
+            QueuedSeat::Pane(b.seat),
+            "mine".into(),
+            Asker::Person,
+            false,
+            false,
+        )
+        .unwrap();
         observe_notice(&mut b.d, at(600_003), Some(at(600_003)), Some(PersonAsk));
         b.d.queued.clear();
         b.d.owed.clear();
@@ -9162,11 +9331,15 @@ pub(in crate::server) mod tests {
                 if gate == "ack" {
                     b.d.owed.insert(
                         b.seat,
-                        crate::server::Owed::pasted(b.crown, Ack::QUEUED, now_ms()),
+                        crate::server::Owed::pasted(
+                            SeatKey::primary(b.crown),
+                            Ack::QUEUED,
+                            now_ms(),
+                        ),
                     );
                 } else if gate == "ask" {
                     b.d.park_ask(
-                        b.crown,
+                        SeatKey::primary(b.crown),
                         QueuedSeat::Pane(b.seat),
                         "mine".into(),
                         Asker::Person,
@@ -9407,7 +9580,12 @@ pub(in crate::server) mod tests {
     fn a_watched_landing_held_for_its_step_ends_the_watch_at_its_release() {
         let mut b = watched_bed("step-merge", Some(branch("aaa", "ahead", 1, "REVIEW")));
         let w = b.worker;
-        b.d.hold_for_step(w.into(), WakeCause::Merged, branch("aaa", "merged", 1, "REVIEW"), false);
+        b.d.hold_for_step(
+            SeatKey::primary(w),
+            WakeCause::Merged,
+            branch("aaa", "merged", 1, "REVIEW"),
+            false,
+        );
         assert!(b.d.crown_watched.contains(&w), "held: nothing said yet");
         assert!(owed_for(&b.d, w).is_none());
         assert!(b.d.hear_stepped());
@@ -9419,7 +9597,7 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("step-merge-fresh", None);
         let w = b.worker;
         b.d.hold_for_step(
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Delivered,
             branch("bbb", "merged", 1, "REVIEW"),
             false,
@@ -9437,7 +9615,7 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("step-ahead", Some(branch("aaa", "ahead", 1, "REVIEW")));
         let w = b.worker;
         b.d.hold_for_step(
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Delivered,
             branch("bbb", "ahead", 2, "REVIEW"),
             false,
@@ -9450,7 +9628,7 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("step-ahead-fresh", None);
         let w = b.worker;
         b.d.hold_for_step(
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Delivered,
             branch("bbb", "ahead", 2, "REVIEW"),
             false,
@@ -9461,7 +9639,7 @@ pub(in crate::server) mod tests {
         let merged = branch("aaa", "merged", 1, "REVIEW");
         let mut b = watched_bed("step-same", Some(merged.clone()));
         let w = b.worker;
-        b.d.hold_for_step(w.into(), WakeCause::Delivered, merged, false);
+        b.d.hold_for_step(SeatKey::primary(w), WakeCause::Delivered, merged, false);
         assert!(b.d.hear_stepped());
         assert!(b.d.crown_watched.contains(&w), "merged before, at this tip");
     }
@@ -9474,14 +9652,19 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("step-fold", Some(branch("aaa", "ahead", 1, "REVIEW")));
         let w = b.worker;
         b.d.hold_for_step(
-            w.into(),
+            SeatKey::primary(w),
             WakeCause::Delivered,
             branch("bbb", "ahead", 2, "REVIEW"),
             false,
         );
-        b.d.hold_for_step(w.into(), WakeCause::Merged, branch("bbb", "merged", 2, "REVIEW"), false);
         b.d.hold_for_step(
-            w.into(),
+            SeatKey::primary(w),
+            WakeCause::Merged,
+            branch("bbb", "merged", 2, "REVIEW"),
+            false,
+        );
+        b.d.hold_for_step(
+            SeatKey::primary(w),
             WakeCause::Delivered,
             branch("ccc", "ahead", 1, "REVIEW"),
             false,
@@ -9499,7 +9682,7 @@ pub(in crate::server) mod tests {
     fn a_held_landing_keeps_its_merge_across_a_restart() {
         let mut h = heard(None, Some(branch("aaa", "ahead", 1, "REVIEW")));
         assert!(h.hold_for_step(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Merged,
             branch("aaa", "merged", 1, "REVIEW"),
             false
@@ -9510,13 +9693,13 @@ pub(in crate::server) mod tests {
         assert!(back.stepped.as_ref().is_some_and(|w| w.merge));
         let mut b = watched_bed("step-restart", None);
         let w = b.worker;
-        b.d.crown_heard.insert(w, back);
+        b.d.crown_heard.insert(SeatKey::primary(w), back);
         assert!(b.d.hear_stepped());
         assert!(!b.d.crown_watched.contains(&w), "the restored merge ends it");
         // An unmerged delivery: nothing written, nothing read back.
         let mut h = heard(None, Some(branch("aaa", "ahead", 1, "REVIEW")));
         assert!(h.hold_for_step(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Delivered,
             branch("bbb", "ahead", 2, "REVIEW"),
             false
@@ -9525,7 +9708,7 @@ pub(in crate::server) mod tests {
         assert!(!text.contains("\"merge\":true") && !text.contains("\"merge\":false"), "{text}");
         let mut b = watched_bed("step-restart-ahead", None);
         let w = b.worker;
-        b.d.crown_heard.insert(w, restarted(&h));
+        b.d.crown_heard.insert(SeatKey::primary(w), restarted(&h));
         assert!(b.d.hear_stepped());
         assert!(b.d.crown_watched.contains(&w), "the restored delivery keeps it");
     }
@@ -9549,7 +9732,7 @@ pub(in crate::server) mod tests {
         h.deferred = Some(Held { cause: WakeCause::Finished, look: BranchLook::default() });
         h.unjudged = Some(Unjudged { asked: Some(TurnAsk::Merge), fresh: true });
         assert!(h.hold_for_step(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Merged,
             delivered.clone(),
             false
@@ -9588,7 +9771,7 @@ pub(in crate::server) mod tests {
             .max(merge_verdict(true, &h, &landed));
         assert_eq!(due(cause, None, &IDLE), Due::Wake(WakeCause::Merged));
         let wake = CrownWake::new(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Merged,
             h.told.replace(landed.clone()),
             Some(landed.clone()),
@@ -9635,19 +9818,20 @@ pub(in crate::server) mod tests {
         let said = |name: &str, told: Told, found: BranchLook, fresh: bool| {
             let mut b = watched_bed(name, Some(told));
             b.d.board.sessions.clear();
-            b.d.crown_heard.get_mut(b.worker).unwrap().restored = true;
-            b.d.crown_heard.get_mut(b.worker).unwrap().looks = 1;
+            b.d.crown_heard.get_mut(SeatKey::primary(b.worker)).unwrap().restored = true;
+            b.d.crown_heard.get_mut(SeatKey::primary(b.worker)).unwrap().looks = 1;
             let gen = b.d.merge_target_gen;
             b.d.on_turn_probed(TurnProbe {
                 cut_gen: 0,
                 hand_tip: None,
-                worker: b.worker.into(),
+                worker: SeatKey::primary(b.worker),
                 crown: b.crown,
                 why: ProbeWhy::Restart { asked: None, fresh, turn_open: false },
                 gen,
                 found: Found::Branch(found.clone(), Vec::new()),
             });
-            let judged = b.d.crown_heard[&b.worker].judged.as_ref().map(|j| j.tip.clone());
+            let judged =
+                b.d.crown_heard[SeatKey::primary(b.worker)].judged.as_ref().map(|j| j.tip.clone());
             assert_eq!(judged.as_deref(), Some(found.tip.as_str()), "{name}: the baseline moves");
             owed_for(&b.d, b.worker).map(|w| (w.cause, w.changed()))
         };
@@ -9686,7 +9870,7 @@ pub(in crate::server) mod tests {
         assert_eq!(cause, DELIVERED);
         assert_eq!(due(cause, None, &IDLE), Due::Wake(WakeCause::Delivered));
         let mut wake = CrownWake::new(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Delivered,
             h.told.clone(),
             Some(landed),
@@ -9718,7 +9902,7 @@ pub(in crate::server) mod tests {
         let approved = news("review approved !1");
         assert_eq!(delta(Some(&approved), &approved), ["review approved !1"]);
         let mut wake = CrownWake::new(
-            ulid::Ulid::nil().into(),
+            SeatKey::primary(ulid::Ulid::nil()),
             WakeCause::Forge,
             Some(before.clone()),
             Some(news("pipeline passed !1")),
@@ -9775,7 +9959,7 @@ pub(in crate::server) mod tests {
         let mut to = Some(branch("aaa", "ahead", 1, "REVIEW"));
         say_first(&mut to, "opened !2".into());
         let mut wake = CrownWake::new(
-            t.into(),
+            SeatKey::primary(t),
             WakeCause::Delivered,
             Some(branch("000", "clean", 0, "IN PROGRESS")),
             to,
@@ -9807,8 +9991,14 @@ pub(in crate::server) mod tests {
         rec.started_by = Some(b.crown);
         b.d.machines.insert(seat, Machine::new(SessionState::Spawning, 1_000));
         let words = crate::server::Parked { text: "the brief".into(), brief: true, title: false };
-        b.d.owed
-            .insert(seat, crate::server::Owed::launch(b.worker, words, crate::server::Ack::PROMPT));
+        b.d.owed.insert(
+            seat,
+            crate::server::Owed::launch(
+                SeatKey::primary(b.worker),
+                words,
+                crate::server::Ack::PROMPT,
+            ),
+        );
         seat
     }
 
@@ -9842,7 +10032,7 @@ pub(in crate::server) mod tests {
         let (ledger, _, barred) = crate::server::crownledger::load_or_recover(&b.d.paths);
         assert!(!barred);
         b.d.restore_crown(ledger);
-        assert!(b.d.crown_recheck.contains_key(b.worker));
+        assert!(b.d.crown_recheck.contains_key(SeatKey::primary(b.worker)));
     }
 
     // Keep the probe's reason from the daemon and supply the Git reading.
@@ -9877,7 +10067,7 @@ pub(in crate::server) mod tests {
             let (worker, seat) = (b.worker, b.seat);
             b.d.board.sessions[0].kind = kind;
             at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
-            b.d.turns_open.insert(worker);
+            b.d.turns_open.insert(SeatKey::primary(worker));
             let (tx, rx) = std::sync::mpsc::channel();
             b.d.tx = tx;
 
@@ -9888,9 +10078,12 @@ pub(in crate::server) mod tests {
                 }
                 land_restart_look(&mut b.d, &rx, look.clone());
                 assert!(owed_for(&b.d, worker).is_none(), "{kind:?}, expired={expired}");
-                assert!(b.d.turns_open.contains(worker));
-                assert!(!b.d.crown_recheck.contains_key(worker));
-                assert!(!b.d.crown_heard[&worker].restored, "the restart look completed");
+                assert!(b.d.turns_open.contains(SeatKey::primary(worker)));
+                assert!(!b.d.crown_recheck.contains_key(SeatKey::primary(worker)));
+                assert!(
+                    !b.d.crown_heard[SeatKey::primary(worker)].restored,
+                    "the restart look completed"
+                );
             }
 
             // The restored record now shows a committed end. It consumes
@@ -9900,7 +10093,7 @@ pub(in crate::server) mod tests {
             land_restart_look(&mut b.d, &rx, look);
             let wake = owed_for(&b.d, worker).expect("the real end owes a wake");
             assert_eq!((wake.cause, wake.late), (WakeCause::Finished, true));
-            assert!(!b.d.turns_open.contains(worker));
+            assert!(!b.d.turns_open.contains(SeatKey::primary(worker)));
         }
     }
 
@@ -9916,7 +10109,7 @@ pub(in crate::server) mod tests {
             sampled_branch(&mut b, "bbb", false);
             let look = BranchLook { tip: "bbb".into(), ahead: 1, ..Default::default() };
             at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
-            b.d.turns_open.insert(worker);
+            b.d.turns_open.insert(SeatKey::primary(worker));
             restore_crown_ledger(&mut b);
             let (tx, rx) = std::sync::mpsc::channel();
             b.d.tx = tx;
@@ -9931,7 +10124,7 @@ pub(in crate::server) mod tests {
             assert!(owed_for(&b.d, worker).is_none(), "{name}: silent while monitoring");
             if queued {
                 b.d.park_ask(
-                    worker,
+                    SeatKey::primary(worker),
                     QueuedSeat::Pane(seat),
                     "follow-up".into(),
                     Asker::Person,
@@ -9939,11 +10132,11 @@ pub(in crate::server) mod tests {
                     false,
                 )
                 .unwrap();
-                assert!(b.d.pending_on(worker.into(), Some(&look)).busy());
+                assert!(b.d.pending_on(SeatKey::primary(worker), Some(&look)).busy());
             }
             at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
-            b.d.turn_ended(worker.into(), true);
-            assert!(!b.d.turns_open.contains(worker));
+            b.d.turn_ended(SeatKey::primary(worker), true);
+            assert!(!b.d.turns_open.contains(SeatKey::primary(worker)));
             if let Some(probe) = outstanding {
                 b.d.on_turn_probed(probe);
                 assert!(owed_for(&b.d, worker).is_none(), "{name}: the restart look is silent");
@@ -9966,7 +10159,7 @@ pub(in crate::server) mod tests {
         let (worker, seat) = (b.worker, b.seat);
         assert!(b.d.shared_checkout(worker));
         at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
-        b.d.turns_open.insert(worker);
+        b.d.turns_open.insert(SeatKey::primary(worker));
         restore_crown_ledger(&mut b);
         let (tx, rx) = std::sync::mpsc::channel();
         b.d.tx = tx;
@@ -9977,7 +10170,7 @@ pub(in crate::server) mod tests {
         assert!(owed_for(&b.d, worker).is_none());
 
         b.d.park_ask(
-            worker,
+            SeatKey::primary(worker),
             QueuedSeat::Pane(seat),
             "follow-up".into(),
             Asker::Person,
@@ -9985,9 +10178,9 @@ pub(in crate::server) mod tests {
             false,
         )
         .unwrap();
-        assert!(b.d.pending_on(worker.into(), None).words);
+        assert!(b.d.pending_on(SeatKey::primary(worker), None).words);
         at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
-        b.d.turn_ended(worker.into(), true);
+        b.d.turn_ended(SeatKey::primary(worker), true);
         b.d.on_turn_probed(git_probe(&rx, commit));
 
         let wake = owed_for(&b.d, worker).expect("the queued words must not lose the delivery");
@@ -10000,14 +10193,14 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("monitor-deferred", Some(branch("base", "clean", 0, "TODO")));
         let (worker, seat) = (b.worker, b.seat);
         sampled_branch(&mut b, "bbb", false);
-        let heard = b.d.crown_heard.get_mut(worker).unwrap();
+        let heard = b.d.crown_heard.get_mut(SeatKey::primary(worker)).unwrap();
         heard.judged = Some(branch("aaa", "ahead", 1, "TODO"));
         heard.deferred = Some(Held {
             cause: WakeCause::Delivered,
             look: BranchLook { tip: "aaa".into(), ahead: 1, ..Default::default() },
         });
         at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
-        b.d.turns_open.insert(worker);
+        b.d.turns_open.insert(SeatKey::primary(worker));
         restore_crown_ledger(&mut b);
         let (tx, rx) = std::sync::mpsc::channel();
         b.d.tx = tx;
@@ -10020,7 +10213,7 @@ pub(in crate::server) mod tests {
         b.d.crown_wakes.clear();
 
         at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::EndTurn });
-        b.d.turn_ended(worker.into(), true);
+        b.d.turn_ended(SeatKey::primary(worker), true);
         b.d.on_turn_probed(git_probe(&rx, Found::Branch(look, vec![])));
         assert_eq!(owed_for(&b.d, worker).map(|w| w.cause), Some(WakeCause::Finished));
     }
@@ -10030,9 +10223,9 @@ pub(in crate::server) mod tests {
         let mut b = watched_bed("monitor-merge-in-gap", Some(branch("aaa", "ahead", 1, "TODO")));
         let (worker, seat) = (b.worker, b.seat);
         at(&mut b, seat, SessionState::Idle { stop_reason: StopReason::Monitoring });
-        b.d.turns_open.insert(worker);
+        b.d.turns_open.insert(SeatKey::primary(worker));
         let asked = TurnAsk::Asked { crown: b.crown, ask: ulid::Ulid(10), said: Said::Handed };
-        b.d.turn_asks.insert(worker, asked);
+        b.d.turn_asks.insert(SeatKey::primary(worker), asked);
         restore_crown_ledger(&mut b);
         let (tx, rx) = std::sync::mpsc::channel();
         b.d.tx = tx;
@@ -10045,9 +10238,9 @@ pub(in crate::server) mod tests {
         assert_eq!(wake.cause, WakeCause::Merged);
         assert_eq!(wake.clause(), "merged");
         assert_eq!(wake.changed(), ["merge_state ahead → merged", "after a restart"]);
-        assert!(b.d.turns_open.contains(worker));
-        assert_eq!(b.d.turn_asks.get(worker), Some(&asked));
-        assert!(!b.d.crown_heard[&worker].restored);
+        assert!(b.d.turns_open.contains(SeatKey::primary(worker)));
+        assert_eq!(b.d.turn_asks.get(SeatKey::primary(worker)), Some(&asked));
+        assert!(!b.d.crown_heard[SeatKey::primary(worker)].restored);
     }
 
     #[test]
@@ -10057,7 +10250,7 @@ pub(in crate::server) mod tests {
             let (worker, seat) = (b.worker, b.seat);
             sampled_branch(&mut b, "aaa", false);
             at(&mut b, seat, state);
-            b.d.turns_open.insert(worker);
+            b.d.turns_open.insert(SeatKey::primary(worker));
             restore_crown_ledger(&mut b);
 
             let (tx, rx) = std::sync::mpsc::channel();
@@ -10068,7 +10261,7 @@ pub(in crate::server) mod tests {
                 BranchLook { tip: "aaa".into(), ..Default::default() },
             );
             assert!(matches!(why, ProbeWhy::Restart { fresh: false, .. }), "{name}: {why:?}");
-            assert!(!b.d.turns_open.contains(worker), "{name}");
+            assert!(!b.d.turns_open.contains(SeatKey::primary(worker)), "{name}");
             assert!(owed_for(&b.d, worker).is_none(), "{name}");
         }
     }
@@ -10130,7 +10323,7 @@ pub(in crate::server) mod tests {
                 (running || returned_turn == "new").then_some((WakeCause::Finished, true)),
                 "running={running}, returned turn={returned_turn}, sequence={sequence}"
             );
-            assert!(!b.d.crown_recheck.contains_key(b.worker));
+            assert!(!b.d.crown_recheck.contains_key(SeatKey::primary(b.worker)));
         }
     }
 
@@ -10331,7 +10524,14 @@ pub(in crate::server) mod tests {
         let seat = b.d.board.sessions[0].id;
         at(&mut b, seat, idle.clone());
         let to = Some(branch("aaa", "ahead", 1, "DONE"));
-        b.d.enter_wake(b.crown, b.worker.into(), WakeCause::Delivered, None, to, Owed::default());
+        b.d.enter_wake(
+            b.crown,
+            SeatKey::primary(b.worker),
+            WakeCause::Delivered,
+            None,
+            to,
+            Owed::default(),
+        );
         pane_died(&mut b, seat);
         let text = b.d.crown_wake_text();
         assert!(text.contains("exited between turns (crashed, status 1, "), "{text}");
@@ -10437,13 +10637,16 @@ pub(in crate::server) mod tests {
             let mut b = crate::server::crownask::ledger_tests::bed(name);
             let seat = launching(&mut b);
             at(&mut b, seat, state);
-            b.d.arm_expect(b.worker.into(), None, 1_800);
+            b.d.arm_expect(SeatKey::primary(b.worker), None, 1_800);
             pane_died(&mut b, seat);
             assert_eq!(b.d.board.session(seat).unwrap().state, crashed(), "{name}");
             let wake = owed_for(&b.d, b.worker).expect("the crown is told the start failed");
             assert_eq!(wake.cause, WakeCause::Unstarted, "{name}");
             assert_eq!(wake.changed(), ["its agent exited: crashed, status 1"], "{name}");
-            assert!(!b.d.crown_expects.contains_key(b.worker), "{name}: nothing left to time");
+            assert!(
+                !b.d.crown_expects.contains_key(SeatKey::primary(b.worker)),
+                "{name}: nothing left to time"
+            );
             b.d.crown_wakes.clear();
             pane_died(&mut b, seat);
             assert!(owed_for(&b.d, b.worker).is_none(), "{name}: a second death is no news");
@@ -10609,7 +10812,7 @@ pub(in crate::server) mod tests {
                 from_crown_ask,
                 ..Default::default()
             });
-            let pending = b.d.pending_on(b.worker.into(), None);
+            let pending = b.d.pending_on(SeatKey::primary(b.worker), None);
             assert_eq!(due(Some(WakeCause::Finished), None, &pending), expected);
             assert_eq!(pending.words, !from_crown_ask);
         }
@@ -10623,7 +10826,10 @@ pub(in crate::server) mod tests {
     fn words_owed_to_a_dead_seat_do_not_mute_its_ticket() {
         let mut b = crate::server::crownask::ledger_tests::bed("dead-words");
         let seat = launching(&mut b);
-        assert!(b.d.pending_on(b.worker.into(), None).words, "the launch's words are owed");
+        assert!(
+            b.d.pending_on(SeatKey::primary(b.worker), None).words,
+            "the launch's words are owed"
+        );
         pane_died(&mut b, seat);
         assert!(!b.d.owed.contains_key(&seat), "dropped at the death");
         // The crown starts it again: a fresh seat, idle at its turn's end.
@@ -10631,7 +10837,7 @@ pub(in crate::server) mod tests {
         next.id = uuid::Uuid::from_u128(1220);
         next.state = SessionState::Idle { stop_reason: StopReason::EndTurn };
         b.d.board.sessions.push(next);
-        let pending = b.d.pending_on(b.worker.into(), None);
+        let pending = b.d.pending_on(SeatKey::primary(b.worker), None);
         assert!(!pending.words, "nothing waits for the new seat");
         assert_eq!(
             due(Some(WakeCause::Finished), None, &pending),
@@ -10675,11 +10881,11 @@ pub(in crate::server) mod tests {
         let crown_key = b.d.board.ticket(b.crown).unwrap().short_key.clone();
         let ask = ulid::Ulid(77);
         let why = "delivery is no longer tracked; the agent's receipt was not confirmed";
-        assert!(!b.d.enter_unconfirmed(ulid::Ulid(3), b.worker.into(), ask, why));
+        assert!(!b.d.enter_unconfirmed(ulid::Ulid(3), SeatKey::primary(b.worker), ask, why));
         assert!(owed_for(&b.d, b.worker).is_none(), "an ask another crown sent");
-        assert!(!b.d.enter_unconfirmed(b.crown, b.crown.into(), ask, why));
+        assert!(!b.d.enter_unconfirmed(b.crown, SeatKey::primary(b.crown), ask, why));
         assert!(owed_for(&b.d, b.crown).is_none(), "never the crown's own ticket");
-        assert!(b.d.enter_unconfirmed(b.crown, b.worker.into(), ask, why));
+        assert!(b.d.enter_unconfirmed(b.crown, SeatKey::primary(b.worker), ask, why));
         let w = owed_for(&b.d, b.worker).expect("the lost ask is owed").clone();
         assert_eq!(
             (w.cause, w.clause().as_str()),
@@ -10775,7 +10981,7 @@ pub(in crate::server) mod tests {
         let all_causes: Vec<(CrownWake, &str)> = vec![
             (
                 CrownWake::new(
-                    b.worker.into(),
+                    SeatKey::primary(b.worker),
                     WakeCause::Lingering,
                     None,
                     None,
@@ -10785,7 +10991,7 @@ pub(in crate::server) mod tests {
             ),
             (
                 CrownWake::new(
-                    b.worker.into(),
+                    SeatKey::primary(b.worker),
                     WakeCause::Overrun,
                     None,
                     None,
@@ -10798,7 +11004,7 @@ pub(in crate::server) mod tests {
             ),
             (
                 CrownWake::new(
-                    b.worker.into(),
+                    SeatKey::primary(b.worker),
                     WakeCause::Finished,
                     Some(from.clone()),
                     Some(from.clone()),
@@ -10808,7 +11014,7 @@ pub(in crate::server) mod tests {
             ),
             (
                 CrownWake::new(
-                    b.worker.into(),
+                    SeatKey::primary(b.worker),
                     WakeCause::Forge,
                     Some(from.clone()),
                     Some(Told {
@@ -10821,7 +11027,7 @@ pub(in crate::server) mod tests {
             ),
             (
                 CrownWake::new(
-                    b.worker.into(),
+                    SeatKey::primary(b.worker),
                     WakeCause::Merged,
                     Some(from.clone()),
                     Some(Told { merge: Some("merged"), column: "DONE".into(), ..from.clone() }),
@@ -10831,7 +11037,7 @@ pub(in crate::server) mod tests {
             ),
             (
                 CrownWake::new(
-                    b.worker.into(),
+                    SeatKey::primary(b.worker),
                     WakeCause::Delivered,
                     Some(from.clone()),
                     Some(to_rebase.clone()),
@@ -10841,7 +11047,7 @@ pub(in crate::server) mod tests {
             ),
             (
                 CrownWake::new(
-                    b.worker.into(),
+                    SeatKey::primary(b.worker),
                     WakeCause::Answered,
                     Some(from.clone()),
                     Some(to_rebase),
@@ -10856,7 +11062,7 @@ pub(in crate::server) mod tests {
             (
                 {
                     let mut w = CrownWake::new(
-                        b.worker.into(),
+                        SeatKey::primary(b.worker),
                         WakeCause::Failed,
                         None,
                         None,
@@ -10872,13 +11078,19 @@ pub(in crate::server) mod tests {
                 "turn failed",
             ),
             (
-                CrownWake::new(b.worker.into(), WakeCause::Limited, None, None, Owed::default()),
+                CrownWake::new(
+                    SeatKey::primary(b.worker),
+                    WakeCause::Limited,
+                    None,
+                    None,
+                    Owed::default(),
+                ),
                 "hit a usage limit",
             ),
             (
                 {
                     let mut w = CrownWake::new(
-                        b.worker.into(),
+                        SeatKey::primary(b.worker),
                         WakeCause::Raised,
                         None,
                         None,
@@ -10890,17 +11102,29 @@ pub(in crate::server) mod tests {
                 "raised its hand",
             ),
             (
-                CrownWake::new(b.worker.into(), WakeCause::Planned, None, None, Owed::default()),
+                CrownWake::new(
+                    SeatKey::primary(b.worker),
+                    WakeCause::Planned,
+                    None,
+                    None,
+                    Owed::default(),
+                ),
                 "stops on a plan",
             ),
             (
-                CrownWake::new(b.worker.into(), WakeCause::Asked, None, None, Owed::default()),
+                CrownWake::new(
+                    SeatKey::primary(b.worker),
+                    WakeCause::Asked,
+                    None,
+                    None,
+                    Owed::default(),
+                ),
                 "asks a question",
             ),
             (
                 {
                     let mut w = CrownWake::new(
-                        b.worker.into(),
+                        SeatKey::primary(b.worker),
                         WakeCause::Exited,
                         None,
                         None,
@@ -10914,7 +11138,7 @@ pub(in crate::server) mod tests {
             (
                 {
                     let mut w = CrownWake::new(
-                        b.worker.into(),
+                        SeatKey::primary(b.worker),
                         WakeCause::Unstarted,
                         None,
                         None,
@@ -10930,7 +11154,7 @@ pub(in crate::server) mod tests {
             (
                 {
                     let mut w = CrownWake::new(
-                        b.worker.into(),
+                        SeatKey::primary(b.worker),
                         WakeCause::Unconfirmed,
                         None,
                         None,
@@ -10949,7 +11173,7 @@ pub(in crate::server) mod tests {
             (
                 {
                     let mut w = CrownWake::new(
-                        b.crown.into(),
+                        SeatKey::primary(b.crown),
                         WakeCause::Promotion,
                         None,
                         None,
@@ -10963,8 +11187,13 @@ pub(in crate::server) mod tests {
         ];
         assert_eq!(all_causes.len(), 16, "all 16 WakeCause variants covered");
 
-        let second =
-            CrownWake::new(ulid::Ulid(900).into(), WakeCause::Merged, None, None, Owed::default());
+        let second = CrownWake::new(
+            SeatKey::primary(ulid::Ulid(900)),
+            WakeCause::Merged,
+            None,
+            None,
+            Owed::default(),
+        );
         for (w, want_summary) in all_causes {
             let is_promo = w.cause == WakeCause::Promotion;
             *b.d.crown_wakes = vec![w.clone(), second.clone()];
@@ -11010,7 +11239,7 @@ pub(in crate::server) mod tests {
         };
         b.d.board.ticket_mut(b.worker).unwrap().column = "REVIEW".into();
         let restart_ans = CrownWake::new(
-            b.worker.into(),
+            SeatKey::primary(b.worker),
             WakeCause::Answered,
             Some(from_legs),
             Some(to_legs.clone()),
@@ -11022,7 +11251,7 @@ pub(in crate::server) mod tests {
             },
         );
         let matrix_forge = CrownWake::new(
-            ulid::Ulid(900).into(),
+            SeatKey::primary(ulid::Ulid(900)),
             WakeCause::Forge,
             Some(from.clone()),
             Some(Told {
@@ -11053,7 +11282,7 @@ pub(in crate::server) mod tests {
         // and landed before the wake went out (`sampled_branch(..., true)`).
         sampled_branch(&mut b, "3333333", true);
         let deliv_merged_since = CrownWake::new(
-            b.worker.into(),
+            SeatKey::primary(b.worker),
             WakeCause::Delivered,
             Some(from.clone()),
             Some(Told {
@@ -11080,7 +11309,7 @@ pub(in crate::server) mod tests {
         assert!(ms_detail[0].qualifiers.is_empty(), "{ms_detail:?}");
 
         let ans_merged_since = CrownWake::new(
-            b.worker.into(),
+            SeatKey::primary(b.worker),
             WakeCause::Answered,
             Some(from.clone()),
             Some(to_legs),
@@ -11104,9 +11333,15 @@ pub(in crate::server) mod tests {
         b.d.board.ticket_mut(b.worker).unwrap().title = format!(r#"a" merged; {worker_key} "b"#);
         b.d.board.ticket_mut(ulid::Ulid(900)).unwrap().title = "x".into();
         *b.d.crown_wakes = vec![
-            CrownWake::new(b.worker.into(), WakeCause::Delivered, None, None, Owed::default()),
             CrownWake::new(
-                ulid::Ulid(900).into(),
+                SeatKey::primary(b.worker),
+                WakeCause::Delivered,
+                None,
+                None,
+                Owed::default(),
+            ),
+            CrownWake::new(
+                SeatKey::primary(ulid::Ulid(900)),
                 WakeCause::Finished,
                 None,
                 None,
@@ -11139,8 +11374,8 @@ pub(in crate::server) mod tests {
         b.d.board.sessions[0].kind = kind;
         b.d.board.sessions[0].started_by = Some(b.crown);
         at(&mut b, seat, SessionState::Running);
-        b.d.arm_expect(b.worker.into(), None, 60);
-        let e = b.d.crown_expects.get_mut(b.worker).unwrap();
+        b.d.arm_expect(SeatKey::primary(b.worker), None, 60);
+        let e = b.d.crown_expects.get_mut(SeatKey::primary(b.worker)).unwrap();
         e.began_ms = Some(now_ms() - 120_000);
         e.session = Some(seat);
         e.pane = Some("100:%1".into());
@@ -11242,7 +11477,7 @@ pub(in crate::server) mod tests {
     }
 
     fn says_overrun(d: &crate::server::Daemon, worker: ulid::Ulid) -> bool {
-        d.crown_wakes.iter().any(|w| w.worker == worker && w.has_overrun())
+        d.crown_wakes.iter().any(|w| w.worker == SeatKey::primary(worker) && w.has_overrun())
     }
 
     /// T-1639, T-1543's first cause: an agy turn that ends on an error
@@ -11263,7 +11498,10 @@ pub(in crate::server) mod tests {
             wake.changed().first().map(String::as_str),
             Some(mesimon_core::board::agent_fail_word(FailReason::Unknown))
         );
-        assert!(!b.d.crown_expects.contains_key(b.worker), "nothing left to time");
+        assert!(
+            !b.d.crown_expects.contains_key(SeatKey::primary(b.worker)),
+            "nothing left to time"
+        );
         let seat = b.seat;
         b.d.apply_change(seat, &edge(failed.clone(), failed), None, None);
         assert_eq!(b.d.crown_wakes.len(), 1, "a repeated stop is no second failure");
@@ -11290,7 +11528,7 @@ pub(in crate::server) mod tests {
 
         // Another prompt on the seat is another turn (T-983's retire).
         let mut b = overrun_bed("t1639-retired", SessionKind::Claude);
-        b.d.crown_expects.get_mut(b.worker).unwrap().turn =
+        b.d.crown_expects.get_mut(SeatKey::primary(b.worker)).unwrap().turn =
             Some(crate::server::crownexpect::TurnKey {
                 by: crate::server::crownexpect::Engine::Prompt,
                 id: "A".into(),
@@ -11303,7 +11541,7 @@ pub(in crate::server) mod tests {
 
         // The crown arms its next ask: no drain runs before the new turn.
         let mut b = overrun_bed("t1639-rearmed", SessionKind::Agy);
-        b.d.arm_expect(b.worker.into(), Some(ulid::Ulid(77)), 480);
+        b.d.arm_expect(SeatKey::primary(b.worker), Some(ulid::Ulid(77)), 480);
         assert!(owed_for(&b.d, b.worker).is_none(), "the new ask's turn never says it");
 
         // A dialog keeps the turn open; back to work, it still stands.
@@ -11325,7 +11563,7 @@ pub(in crate::server) mod tests {
         restart(&mut b);
         assert!(owed_for(&b.d, b.worker).is_none(), "its turn did not come back");
         let mut b = overrun_bed("t1639-restart-open", SessionKind::Codex);
-        b.d.crown_expects.get_mut(b.worker).unwrap().turn =
+        b.d.crown_expects.get_mut(SeatKey::primary(b.worker)).unwrap().turn =
             Some(crate::server::crownexpect::TurnKey {
                 by: crate::server::crownexpect::Engine::Codex,
                 id: "turn-1".into(),
@@ -11341,13 +11579,13 @@ pub(in crate::server) mod tests {
         let other = ulid::Ulid(3);
         archive(&mut b.d, other, false);
         b.d.crown_wakes.push(CrownWake::new(
-            other.into(),
+            SeatKey::primary(other),
             WakeCause::Forge,
             None,
             None,
             Owed::default(),
         ));
-        b.d.crown_expects.remove(b.worker);
+        b.d.crown_expects.remove(SeatKey::primary(b.worker));
         b.d.drain_crown_wakes(None);
         assert!(b.d.crown_wakes.is_empty(), "{:?}", b.d.crown_wakes.iter().map(|w| w.cause));
     }
@@ -11373,10 +11611,10 @@ pub(in crate::server) mod tests {
     fn a_failure_never_takes_a_stale_overrun_s_restart_flag() {
         let mut b = overrun_bed("t1639-late", SessionKind::Claude);
         b.d.crown_wakes[0].late = true;
-        b.d.crown_expects.remove(b.worker);
+        b.d.crown_expects.remove(SeatKey::primary(b.worker));
         let (w, seat) = (b.worker, b.seat);
         let failure = Failure { reason: mesimon_core::board::FailReason::Server, new: true };
-        b.d.hear_failure(w.into(), seat, "turn".into(), failure);
+        b.d.hear_failure(SeatKey::primary(w), seat, "turn".into(), failure);
         let wake = owed_for(&b.d, w).unwrap();
         assert_eq!(wake.cause, WakeCause::Failed);
         assert!(!wake.late);
@@ -11389,10 +11627,10 @@ pub(in crate::server) mod tests {
     fn a_returned_box_drops_its_stale_overrun() {
         let mut b = overrun_bed("t1639-owe-again", SessionKind::Claude);
         let boxed = std::mem::take(&mut *b.d.crown_wakes);
-        b.d.crown_expects.remove(b.worker);
+        b.d.crown_expects.remove(SeatKey::primary(b.worker));
         let (w, seat) = (b.worker, b.seat);
         let failure = Failure { reason: mesimon_core::board::FailReason::Server, new: true };
-        b.d.hear_failure(w.into(), seat, "turn".into(), failure);
+        b.d.hear_failure(SeatKey::primary(w), seat, "turn".into(), failure);
         b.d.owe_again(boxed);
         assert_eq!(b.d.crown_wakes.len(), 1);
         let wake = owed_for(&b.d, w).unwrap();
@@ -11410,12 +11648,14 @@ pub(in crate::server) mod tests {
             overrun: Some(Overrun { expected_secs: 60, running_secs: 120 }),
             ..Owed::default()
         };
-        let mut alone = CrownWake::new(w.into(), WakeCause::Overrun, None, None, overrun);
+        let mut alone =
+            CrownWake::new(SeatKey::primary(w), WakeCause::Overrun, None, None, overrun);
         assert!(!alone.forget_overrun());
 
         let linger = Linger { tasks: 3, minutes: 30 };
         let lingering = Owed { linger: Some(linger), ..Owed::default() };
-        let mut under = CrownWake::new(w.into(), WakeCause::Lingering, None, None, lingering);
+        let mut under =
+            CrownWake::new(SeatKey::primary(w), WakeCause::Lingering, None, None, lingering);
         under.absorb(WakeCause::Overrun, None, None, overrun);
         assert_eq!(under.cause, WakeCause::Overrun);
         assert!(under.forget_overrun());
@@ -11425,7 +11665,7 @@ pub(in crate::server) mod tests {
         );
         assert_eq!(under.clause(), "has been idle with 3 background tasks for 30 min");
 
-        let mut over = CrownWake::new(w.into(), WakeCause::Overrun, None, None, overrun);
+        let mut over = CrownWake::new(SeatKey::primary(w), WakeCause::Overrun, None, None, overrun);
         over.absorb(WakeCause::Raised, None, None, Owed::default());
         assert!(over.forget_overrun());
         assert_eq!((over.cause, over.overrun), (WakeCause::Raised, None));

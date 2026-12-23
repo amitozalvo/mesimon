@@ -402,7 +402,7 @@ fn a_helper_beside_the_crown_answers_to_its_own_starter() {
         }
         // Its death is the crown's news by the same rule; the crown is not
         // its own worker, whoever started it.
-        assert!(!b.d.hand_is_the_crowns(b.worker));
+        assert!(!b.d.hand_is_the_crowns(SeatKey::primary(b.worker)));
         for id in [REVIEW, AUDIT, SEAT] {
             set_state(&mut b, id, SessionState::Exited { reason: ExitReason::Crashed });
             b.d.hear_turn_exit(id, false);

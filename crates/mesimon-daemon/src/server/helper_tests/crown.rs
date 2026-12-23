@@ -248,7 +248,7 @@ fn an_ask_is_the_helpers_alone() {
     };
     assert_eq!((named.as_deref(), held_for_person), (Some("Review ∙ fable"), false));
     assert!(c.b.d.crown_asks.get(helper).is_some());
-    assert!(c.b.d.crown_asks.get(c.b.worker).is_none());
+    assert!(c.b.d.crown_asks.get(SeatKey::primary(c.b.worker)).is_none());
     let view = c.read(c.b.worker);
     assert_eq!(view.queued, Some(0), "the ticket's counts are its primary's");
     assert_eq!(view.helpers[0].queued, Some(1));
@@ -273,18 +273,22 @@ fn a_helpers_news_stales_only_the_helpers_stamp() {
     let seen = c.seen();
     c.b.d.board.sessions[0].set_state(end_turn());
     let worker = c.b.worker;
-    assert_eq!(c.b.d.check_seen(worker, Some(&seen)), Ok(()), "the primary did not move");
+    assert_eq!(
+        c.b.d.check_seen(SeatKey::primary(worker), Some(&seen)),
+        Ok(()),
+        "the primary did not move"
+    );
     let stale = c.b.d.check_seen(helper, Some(&seen)).unwrap_err();
     assert!(stale.contains("T-2's Review ∙ fable changed since it was read"), "{stale}");
 
     let seen = c.seen();
     let id = c.b.seat;
     c.b.d.board.sessions.iter_mut().find(|s| s.id == id).unwrap().set_state(end_turn());
-    assert!(c.b.d.check_seen(worker, Some(&seen)).is_err());
+    assert!(c.b.d.check_seen(SeatKey::primary(worker), Some(&seen)).is_err());
     assert_eq!(c.b.d.check_seen(helper, Some(&seen)), Ok(()));
 
     // A stamp from before the helper was there says nothing of it.
-    let bare = c.b.d.seat_token(worker.into());
+    let bare = c.b.d.seat_token(SeatKey::primary(worker));
     let absent = c.b.d.check_seen(helper, Some(&bare)).unwrap_err();
     assert!(absent.contains("was read before T-2's Review ∙ fable was there"), "{absent}");
 }
@@ -321,7 +325,7 @@ fn a_dialog_handle_names_one_session() {
     let found = target(&c.b.d, &theirs).unwrap();
     assert_eq!((found.seat, found.request.as_deref()), (helper, Some("9")));
     assert_eq!(found.who, "T-2's Review ∙ fable");
-    assert_eq!(target(&c.b.d, &mine).unwrap().seat, worker);
+    assert_eq!(target(&c.b.d, &mine).unwrap().seat, SeatKey::primary(worker));
     assert_eq!(target(&c.b.d, "9").unwrap().request, None, "a provider's id is no handle");
 
     let answer = |c: &mut Crowned, request: &str| {
@@ -730,7 +734,7 @@ fn a_helpers_note_stales_only_that_helpers_stamp() {
     let mut c = Crowned::new("crown-note-seen");
     let review = seat_helper(&mut c.b, REVIEW, "Review", SessionState::Running);
     let audit = seat_helper(&mut c.b, AUDIT, "Audit", SessionState::Running);
-    let worker = SeatKey::from(c.b.worker);
+    let worker = SeatKey::primary(c.b.worker);
     let good = |c: &Crowned, seen: &str| {
         [worker, review, audit].map(|seat| c.b.d.check_seen(seat, Some(seen)).is_ok())
     };
@@ -820,7 +824,7 @@ fn an_agy_helpers_plan_feedback_reaches_the_helper() {
     assert_eq!(c.b.d.owed.get(&review).map(|o| o.seat), Some(helper));
     assert!(!c.b.d.owed.contains_key(&c.b.seat));
     assert_eq!(c.b.d.turn_asks.get(helper), Some(&TurnAsk::Crown(c.b.crown)));
-    assert!(c.b.d.turn_asks.get(c.b.worker).is_none());
+    assert!(c.b.d.turn_asks.get(SeatKey::primary(c.b.worker)).is_none());
     wait(&c, 0, "Split it");
     assert!(!screen(&c, 1).contains("Split it"));
 }

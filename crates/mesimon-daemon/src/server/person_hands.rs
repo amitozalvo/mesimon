@@ -314,7 +314,7 @@ impl Daemon {
             .tickets
             .iter()
             .filter(|t| t.raised.as_ref().is_some_and(|r| !r.for_crown))
-            .map(|t| (t.id, self.hand_is_the_crowns(t.id)))
+            .map(|t| (t.id, self.hand_is_the_crowns(SeatKey::primary(t.id))))
             .collect();
         for (id, claimed) in unflagged {
             if let Some(t) = self.board.ticket_mut(id) {

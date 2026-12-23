@@ -77,7 +77,7 @@ impl Bed {
     /// Words of the board's own are going into the crown, so whatever is
     /// asked next waits on its card.
     fn hold_flight(&mut self, crown: ulid::Ulid, sid: uuid::Uuid) {
-        self.d.owed.insert(sid, Owed::pasted(crown, Ack::CROWN_WAKE, 1));
+        self.d.owed.insert(sid, Owed::pasted(SeatKey::primary(crown), Ack::CROWN_WAKE, 1));
     }
     fn crown_answers(&mut self, sid: uuid::Uuid, handle: &str, text: &str) -> Response {
         self.d.handle_agent(
@@ -486,7 +486,7 @@ fn a_crown_that_moved_takes_no_assistants_words_on_any_road() {
         b.d.owed.clear();
         if by_hand {
             b.d.hold_crown_sends();
-            let refused = err_of(b.d.send_queued_ask(crown));
+            let refused = err_of(b.d.send_queued_ask(SeatKey::primary(crown)));
             assert!(refused.contains("crown moved"), "{refused}");
         } else {
             b.d.drain_queue();
@@ -532,7 +532,7 @@ fn another_session_in_the_crowns_seat_is_handed_and_answers_nothing() {
     b.d.modroad.seat_bridge(other, &["submit"]);
     b.d.machines.insert(other, Machine::new(state, 1_000));
     b.d.hold_crown_sends();
-    let refused = err_of(b.d.send_queued_ask(crown));
+    let refused = err_of(b.d.send_queued_ask(SeatKey::primary(crown)));
     assert!(refused.contains("another session"), "{refused}");
     assert!(b.sent_to(other).is_empty() && b.sent_to(sid).is_empty());
     assert_eq!(b.stands(&mut seat, id).status, OpStatus::Expired);
@@ -632,7 +632,15 @@ fn the_person_goes_first_and_a_crown_at_a_dialog_takes_nothing() {
 
     // The person's own words are queued for the crown.
     b.hold_flight(crown, sid);
-    b.d.park_ask(crown, QueuedSeat::Pane(sid), "mine".into(), Asker::Person, false, false).unwrap();
+    b.d.park_ask(
+        SeatKey::primary(crown),
+        QueuedSeat::Pane(sid),
+        "mine".into(),
+        Asker::Person,
+        false,
+        false,
+    )
+    .unwrap();
     let busy = b.asked(&mut seat, uuid::Uuid::new_v4(), "hello");
     assert!(turned_away(&busy, Refusal::Busy) && busy.message.contains("go first"), "{busy:?}");
     assert_eq!(b.d.queued.len(), 1, "only the person's words wait");
@@ -1026,7 +1034,7 @@ fn words_waiting_with_a_wake_are_never_replaced_by_an_assistants() {
     assert_eq!(waiting(&b), "the person's own words");
     assert_eq!(b.card(), ["from the first", "from the second"]);
     b.d.drain_queue();
-    let refused = err_of(b.d.send_queued_ask(crown));
+    let refused = err_of(b.d.send_queued_ask(SeatKey::primary(crown)));
     assert!(refused.contains("being woken") && refused.contains("stay queued"), "{refused}");
     assert_eq!(waiting(&b), "the person's own words");
     assert!(b.d.pending_resumes[0].assistant.is_none());
@@ -1068,7 +1076,8 @@ fn an_assistants_waiting_wake_keeps_its_words_until_the_persons_take_it() {
     assert_eq!(b.stands(&mut other, second).status, OpStatus::Queued);
 
     // The person's own words for the sleeping crown take the wake.
-    let resp = b.d.prompt_sleeping(crown, "mine, first".into(), false, Ack::PROMPT);
+    let resp =
+        b.d.prompt_sleeping(SeatKey::primary(crown), "mine, first".into(), false, Ack::PROMPT);
     assert!(matches!(resp, Response::Provisioning), "{resp:?}");
     assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some("mine, first"));
     assert!(b.d.pending_resumes[0].assistant.is_none());
@@ -1248,7 +1257,7 @@ fn words_the_mod_never_took_are_not_kept_for_the_seats_resend() {
     let next = b.ticket("Next crown", "");
     b.d.crown_leaves();
     b.d.board.crown = Some(next);
-    let refused = err_of(b.d.resend_unsent(crown));
+    let refused = err_of(b.d.resend_unsent(SeatKey::primary(crown)));
     assert!(refused.contains("nothing unsent"), "{refused}");
     assert!(b.polled(sid).is_empty() && b.sent_to(sid).is_empty(), "the old crown gets nothing");
     assert!(b.d.assistant_ask_ended(id).unwrap().contains("crown moved"));
@@ -1271,7 +1280,7 @@ fn a_shutdown_hands_over_none_of_an_assistants_words() {
     b.d.modroad.outbox_cleared(sid);
     assert_eq!(b.stands(&mut seat, id).status, OpStatus::Unknown);
     assert!(!b.d.resend_after_restart(sid), "the next daemon resends nothing");
-    assert!(err_of(b.d.resend_unsent(crown)).contains("nothing unsent"));
+    assert!(err_of(b.d.resend_unsent(SeatKey::primary(crown))).contains("nothing unsent"));
 
     // Words parked for the pane a wake brought up.
     let mut b = bed();
@@ -1356,7 +1365,7 @@ fn a_linked_boards_ask_never_replaces_the_words_waiting_with_a_wake() {
     assert_eq!(b.d.pending_resumes[0].prompt.as_deref(), Some(waiting.as_str()));
     assert!(b.d.pending_resumes[0].assistant.is_some(), "the wake is the assistant's still");
     assert_eq!(b.card(), ["from the spoke"], "the later ask waits on the card");
-    let refused = err_of(b.d.send_queued_ask(crown));
+    let refused = err_of(b.d.send_queued_ask(SeatKey::primary(crown)));
     assert!(refused.contains("being woken"), "{refused}");
     assert_eq!(b.stands(&mut seat, id).status, OpStatus::Queued, "the first ask stands");
     assert!(b.d.assistant_ask_ended(id).is_none());

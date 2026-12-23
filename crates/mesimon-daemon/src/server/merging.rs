@@ -1137,19 +1137,19 @@ impl Daemon {
             }
         };
         if notice == "sent" {
-            self.after_paste(target, move |d, pasted| {
+            self.after_paste(SeatKey::primary(target), move |d, pasted| {
                 if pasted {
                     d.await_notice_turn(target);
                 }
             });
         }
-        if let Some(o) = self
-            .owed
-            .values()
-            .find(|o| notice == "sent" && o.seat == target && o.asked == Some(TurnAsk::Merge))
-        {
+        if let Some(o) = self.owed.values().find(|o| {
+            notice == "sent"
+                && o.seat == SeatKey::primary(target)
+                && o.asked == Some(TurnAsk::Merge)
+        }) {
             let next = crownreceipt::Prompt::Delivery(o.receipt_id);
-            self.allow_receipt_prompt(target, next);
+            self.allow_receipt_prompt(SeatKey::primary(target), next);
         }
         Response::AgentMerged {
             key: self.board.ticket(target).map(|t| t.short_key.clone()).unwrap_or(key),

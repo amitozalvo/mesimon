@@ -818,7 +818,7 @@ fn hand_v2_original_conversation_receives_each_reply_once() {
             assert_eq!(d.paired_hand_actions(t, h), &["done", "answer", "clarify"]);
         }
         d.park_ask(
-            t,
+            SeatKey::primary(t),
             QueuedSeat::Pane(sid),
             "check the proof".into(),
             Asker::Agent(ulid::Ulid::new()),

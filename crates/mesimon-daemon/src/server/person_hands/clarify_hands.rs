@@ -147,7 +147,10 @@ fn a_crown_watching_since_the_raise_never_takes_its_renewal() {
         let Response::AgentHandReceipt { id: again, status, .. } = r else { panic!("{r:?}") };
         assert_eq!((again.as_str(), status.as_str()), (id.as_str(), "renewed"));
         assert!(hand(d, t, &id).needs_person());
-        assert!(!d.crown_wakes.iter().any(|w| w.worker == t), "no crown wake for it");
+        assert!(
+            !d.crown_wakes.iter().any(|w| w.worker == SeatKey::primary(t)),
+            "no crown wake for it"
+        );
     });
 }
 

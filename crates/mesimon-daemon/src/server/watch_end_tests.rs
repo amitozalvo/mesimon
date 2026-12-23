@@ -193,10 +193,10 @@ fn a_watch_goes_on_from_the_first_merge_to_the_last() {
 fn the_end_waits_as_long_as_the_landing_does() {
     let mut b = first_merged("looking");
     pass(&mut b, &[api(Merged), web(Merged)]);
-    b.d.crown_recheck.insert(b.worker, Default::default());
+    b.d.crown_recheck.insert(mesimon_core::seat::SeatKey::primary(b.worker), Default::default());
     assert_eq!(tick(&mut b), "");
     assert!(stands(&b), "still to be heard");
-    b.d.crown_recheck.remove(b.worker);
+    b.d.crown_recheck.remove(mesimon_core::seat::SeatKey::primary(b.worker));
     assert!(tick(&mut b).contains("merged"));
     assert!(!stands(&b));
 
@@ -399,10 +399,10 @@ fn a_watch_over_at_a_restart_ends_after_it() {
 
     let mut b = restarted(&b, &crown, &forge);
     legs(&mut b, &[("api", "h1"), ("web", "h2")]);
-    assert!(b.d.crown_recheck.contains_key(b.worker));
+    assert!(b.d.crown_recheck.contains_key(mesimon_core::seat::SeatKey::primary(b.worker)));
     tick(&mut b);
     assert!(stands(&b), "the restart's look is owed");
-    b.d.crown_recheck.remove(b.worker);
+    b.d.crown_recheck.remove(mesimon_core::seat::SeatKey::primary(b.worker));
     tick(&mut b);
     assert!(!stands(&b));
 }
@@ -670,10 +670,10 @@ fn a_merge_is_said_though_the_branch_moved_on_before_it_was() {
             assert!(stands(&b), "{case}");
         }
         sampled(&mut b, "h9", false);
-        if b.d.crown_recheck.contains_key(b.worker) {
+        if b.d.crown_recheck.contains_key(mesimon_core::seat::SeatKey::primary(b.worker)) {
             assert_eq!(tick(&mut b), "", "{case}: the restart's look is owed");
             assert!(stands(&b), "{case}");
-            b.d.crown_recheck.remove(b.worker);
+            b.d.crown_recheck.remove(mesimon_core::seat::SeatKey::primary(b.worker));
         }
         let said = tick(&mut b);
         assert!(said.contains(if two { "merged #2" } else { "merged #1" }), "{case}: {said}");

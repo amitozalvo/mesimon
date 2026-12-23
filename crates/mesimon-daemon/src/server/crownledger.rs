@@ -741,7 +741,7 @@ impl Daemon {
         *self.crown_agy_wakes = agy_wakes;
         *self.crown_wakes_taken = taken;
         for (worker, mut heard) in ledger.heard {
-            if worker == crown || !on_board(&worker) {
+            if worker == SeatKey::primary(crown) || !on_board(&worker) {
                 continue;
             }
             heard.restored = true;
@@ -750,8 +750,11 @@ impl Daemon {
             self.crown_recheck.insert(worker, owed);
             self.crown_heard.insert(worker, heard);
         }
-        let out_asks: SeatMap<Vec<KeptAsk>> =
-            ledger.out_asks.into_iter().filter(|(w, _)| *w != crown && on_board(w)).collect();
+        let out_asks: SeatMap<Vec<KeptAsk>> = ledger
+            .out_asks
+            .into_iter()
+            .filter(|(w, _)| *w != SeatKey::primary(crown) && on_board(w))
+            .collect();
         let open: Vec<SeatKey> = self
             .turns_open
             .iter()
@@ -762,7 +765,7 @@ impl Daemon {
             }))
             .copied()
             .collect();
-        for worker in open.into_iter().filter(|w| *w != crown) {
+        for worker in open.into_iter().filter(|w| *w != SeatKey::primary(crown)) {
             self.crown_recheck.entry(worker).or_default();
             self.crown_heard.entry(worker).or_default().restored = true;
         }
@@ -1083,14 +1086,19 @@ mod tests {
             r#"[{{"worker":"{w}","cause":"answered","finished":false,"late":false}}]"#
         ))
         .unwrap();
-        ledger.heard.insert(w, Heard::default());
+        ledger.heard.insert(SeatKey::primary(w), Heard::default());
         ledger.lingered.insert(uuid::Uuid::from_u128(5));
-        ledger.expects.insert(w, serde_json::from_str(r#"{"expect_secs":60}"#).unwrap());
-        ledger.turns_open.insert(w);
-        ledger.asks.insert(w, TurnAsk::Crown(ulid::Ulid::from_parts(1, 1)));
+        ledger
+            .expects
+            .insert(SeatKey::primary(w), serde_json::from_str(r#"{"expect_secs":60}"#).unwrap());
+        ledger.turns_open.insert(SeatKey::primary(w));
+        ledger.asks.insert(SeatKey::primary(w), TurnAsk::Crown(ulid::Ulid::from_parts(1, 1)));
         ledger.watched.insert(ulid::Ulid::from_parts(1, 9));
         ledger.held.insert(ulid::Ulid::from_parts(1, 11));
-        ledger.hands.insert(w, ToldHand { id: None, reason: "which key?".into(), told_ms: 7 });
+        ledger.hands.insert(
+            SeatKey::primary(w),
+            ToldHand { id: None, reason: "which key?".into(), told_ms: 7 },
+        );
         ledger.entering = Some(Entering {
             crown: ulid::Ulid::from_parts(1, 1),
             session: uuid::Uuid::from_u128(5),
@@ -1117,7 +1125,7 @@ mod tests {
             parked: false,
         }];
         ledger.out_asks.insert(
-            w,
+            SeatKey::primary(w),
             vec![KeptAsk {
                 queued: None,
                 id: ulid::Ulid::from_parts(1, 12),
@@ -1237,15 +1245,18 @@ mod tests {
                "wakes": [{{"worker": "{w}", "cause": "answered", "finished": false, "late": false}}]}}"#
         );
         let old = parse(&v1).unwrap();
-        assert_eq!(old.asks.get(w), Some(&TurnAsk::Crown(c)));
+        assert_eq!(old.asks.get(SeatKey::primary(w)), Some(&TurnAsk::Crown(c)));
         assert_eq!(old.wakes.len(), 1);
         let ask = ulid::Ulid::from_parts(1, 9);
         let mut ledger = Ledger { schema_version: CROWN_SCHEMA, ..Ledger::default() };
-        ledger.asks.insert(w, TurnAsk::Asked { crown: c, ask, said: crownwake::Said::Taken });
+        ledger.asks.insert(
+            SeatKey::primary(w),
+            TurnAsk::Asked { crown: c, ask, said: crownwake::Said::Taken },
+        );
         let text = serde_json::to_string(&ledger).unwrap();
         assert!(text.contains(r#""said":"taken""#), "{text}");
         assert_eq!(
-            parse(&text).unwrap().asks.get(w),
+            parse(&text).unwrap().asks.get(SeatKey::primary(w)),
             Some(&TurnAsk::Asked { crown: c, ask, said: crownwake::Said::Taken })
         );
     }
@@ -1268,7 +1279,7 @@ mod tests {
         );
         let ledger = parse(&v2).unwrap();
         assert_eq!(ledger.wakes.len(), 1);
-        let e = ledger.expects.get(w).unwrap();
+        let e = ledger.expects.get(SeatKey::primary(w)).unwrap();
         assert!(e.told && e.began_ms == Some(5) && e.ask == Some(ulid::Ulid::from_parts(1, 9)));
         let text = serde_json::to_string_pretty(&ledger).unwrap();
         assert!(text.contains(r#""cause": "overrun""#) && text.contains(r#""running_secs": 75"#));

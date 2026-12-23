@@ -129,7 +129,7 @@ impl Daemon {
         sent: &'static str,
         failed: &'static str,
     ) {
-        self.after_paste(ticket, move |d, pasted| {
+        self.after_paste(SeatKey::primary(ticket), move |d, pasted| {
             d.feed.board(by, if pasted { sent } else { failed }, Some(ticket));
         });
     }
@@ -628,7 +628,7 @@ mod tests {
         rec.pane_key = Some(key.clone());
         let owed = Owed {
             reply_to: Some((dest.clone(), key.clone())),
-            ..Owed::pasted(ticket, Ack::PROMPT, now_ms())
+            ..Owed::pasted(SeatKey::primary(ticket), Ack::PROMPT, now_ms())
         };
         let receipt = owed.receipt_id;
         d.owed.insert(id, owed);
@@ -655,19 +655,22 @@ mod tests {
         let rec = &mut b.d.board.sessions[0];
         rec.kind = SessionKind::Codex;
         let id = rec.id;
-        let owed =
-            Owed { steer: Some(1), sent_at: None, ..Owed::pasted(b.worker, Ack::PROMPT, now_ms()) };
+        let owed = Owed {
+            steer: Some(1),
+            sent_at: None,
+            ..Owed::pasted(SeatKey::primary(b.worker), Ack::PROMPT, now_ms())
+        };
         let receipt = owed.receipt_id;
         b.d.owed.insert(id, owed);
-        b.d.crown_ask_queued(b.worker.into(), b.crown);
-        b.d.crown_ask_sent(b.worker.into(), id, true, Some("review it".into()));
+        b.d.crown_ask_queued(SeatKey::primary(b.worker), b.crown);
+        b.d.crown_ask_sent(SeatKey::primary(b.worker), id, true, Some("review it".into()));
         let ask = b.d.owed[&id].ask.unwrap();
         let (effect, applied) = channel();
-        b.d.after_paste(b.worker, move |_, pasted| effect.send(pasted).unwrap());
+        b.d.after_paste(SeatKey::primary(b.worker), move |_, pasted| effect.send(pasted).unwrap());
 
         assert!(b.d.ack_owed(id, None));
         assert!(!b.d.owed.contains_key(&id));
-        let recorded = b.d.crown_ask_latest_clone(b.worker.into()).unwrap();
+        let recorded = b.d.crown_ask_latest_clone(SeatKey::primary(b.worker)).unwrap();
         assert_eq!(recorded.id, ask);
         assert_eq!(
             recorded.stage,
@@ -681,7 +684,7 @@ mod tests {
         assert!(feed.contains("prompt_not_sent"));
         assert!(!feed.contains(Ack::PROMPT.word));
 
-        let next = Owed::pasted(b.worker, Ack::PROMPT, now_ms());
+        let next = Owed::pasted(SeatKey::primary(b.worker), Ack::PROMPT, now_ms());
         let next_receipt = next.receipt_id;
         b.d.owed.insert(id, next);
         let (result, reported) = channel();

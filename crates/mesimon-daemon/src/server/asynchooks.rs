@@ -656,12 +656,12 @@ mod tests {
         d.on_hook(frame("Stop"));
         assert!(d.async_stop_pending(id), "the bare Stop is held");
         assert_eq!(state(&d), SessionState::Running, "and lifts the seat");
-        assert!(!d.turns_open.contains(ticket), "a held Stop opens no turn");
+        assert!(!d.turns_open.contains(SeatKey::primary(ticket)), "a held Stop opens no turn");
 
         d.on_hook(frame("UserPromptSubmit"));
         assert!(!d.async_stop_pending(id), "the prompt is a turn after the hold");
         assert_eq!(state(&d), SessionState::Running);
-        assert!(d.turns_open.contains(ticket), "the prompt opened its turn");
+        assert!(d.turns_open.contains(SeatKey::primary(ticket)), "the prompt opened its turn");
         assert!(d.turn_since.contains_key(&id), "and dated it");
 
         // A prompt over a hold that kept a running turn open replays nothing.

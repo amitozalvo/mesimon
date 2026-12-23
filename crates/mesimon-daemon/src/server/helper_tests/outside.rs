@@ -162,7 +162,7 @@ fn the_crown_starts_and_wakes_nobody_on_a_ticket_from_outside() {
             assert_eq!(waiting(&b), 0, "{road:?}");
             let t = b.d.board.ticket(b.worker).unwrap();
             assert_eq!(t.tier.as_deref(), Some("opus"), "{road:?}: the tier did not move");
-            assert!(!b.d.crown_expects.contains_key(b.worker), "{road:?}");
+            assert!(!b.d.crown_expects.contains_key(SeatKey::primary(b.worker)), "{road:?}");
         }
         let (mut b, me) = laid(road);
         let answer = call(&mut b, me, road);

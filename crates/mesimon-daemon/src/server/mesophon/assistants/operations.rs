@@ -924,7 +924,7 @@ impl Daemon {
             );
         }
         if self.control_starting(ticket, false)
-            || self.queued.iter().any(|q| q.key() == ticket)
+            || self.queued.iter().any(|q| q.key() == SeatKey::primary(ticket))
             || self.control.assistants.ops.stored.slots.iter().any(|s| s.ticket == ticket)
         {
             return Some("an agent is already starting on this ticket");
