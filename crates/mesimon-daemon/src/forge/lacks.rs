@@ -10,15 +10,18 @@
 //!    (`EnvRead::empty`), and no merged PR of the repository ever read
 //!    deployed there;
 //! 2. the repository's own list of environments, read whole, has no such
-//!    name (`absent`);
+//!    name (`list`);
 //! 3. nor one near it (`forge::near_env`: `Staging`, `staging/eu`);
 //! 4. its newest merge has settled (`merge_settled`): what that merge's
 //!    pipeline was going to create, it has created.
+//!
+//! A repository is its host and path: two hosts can serve one path, and
+//! each answers for its own alone (`Readers`).
 
 use std::collections::HashMap;
 use std::time::Duration;
 
-use mesimon_core::forge::{self, EnvRead, Forge, Pipeline, Pr, PrState};
+use mesimon_core::forge::{self, EnvRead, Forge, Pipeline, Pr, PrState, Remote};
 
 /// How long after a merge its pipeline may still be about to start.
 const SETTLE_MS: u64 = 10 * 60 * 1000;
@@ -27,8 +30,6 @@ const LOOK_EVERY: Duration = Duration::from_secs(300);
 const PAGE: usize = 100;
 /// A longer list is not read whole, and proves nothing.
 const PAGES: usize = 5;
-/// The shortest `search` GitLab's environments answer.
-const SEARCH_MIN: usize = 3;
 
 /// `MESIMON_FORGE_ENVS_MS`: how often a repository's environments are
 /// listed, a test seam.
@@ -36,10 +37,30 @@ fn look_every_ms() -> u64 {
     super::seam_ms("MESIMON_FORGE_ENVS_MS", LOOK_EVERY).as_millis() as u64
 }
 
-/// A repository path and an environment.
-pub type LookKey = (String, String);
+/// A repository's own list of environments, as far as one look read it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvList {
+    names: Vec<String>,
+    /// Every environment is in `names`.
+    whole: bool,
+    /// The list goes on past `PAGES`: no look will ever read it whole.
+    cut: bool,
+}
 
-/// The last look for one environment in a repository's own list.
+impl EnvList {
+    /// Whether the repository has neither `env` nor a name near it. A list
+    /// past the cap is no proof, and takes back an earlier one; `None`
+    /// where a failed call left the look unable to say.
+    fn lacks(&self, env: &str) -> Option<bool> {
+        if self.cut || self.names.iter().any(|n| forge::near_env(n, env)) {
+            return Some(false);
+        }
+        self.whole.then_some(true)
+    }
+}
+
+/// The last look at one repository's environments, whichever environment
+/// asked for it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvLook {
     pub at_ms: u64,
@@ -47,67 +68,106 @@ pub struct EnvLook {
     /// for a new look at once, since its pipeline may have made the
     /// environment after the last.
     pub merges: Vec<String>,
-    /// Whether the list has no such name, `None` where that look could not
-    /// say.
-    pub absent: Option<bool>,
+    list: EnvList,
+    /// The environments whose last answer held a deployment.
+    rows: Vec<String>,
+}
+
+impl EnvLook {
+    /// An answer for `env`, holding a deployment or not. A deployment where
+    /// the list has no such environment, and an emptied answer after a
+    /// deployment, each say the list is out of date: the next proof here
+    /// reads it again. A repository that goes on deploying to one
+    /// environment keeps its list for the others.
+    fn answered(&mut self, env: &str, row: bool, now_ms: u64) {
+        let had = self.rows.iter().position(|e| e == env);
+        let stale = match (row, had) {
+            (true, None) => {
+                self.rows.push(env.to_string());
+                self.list.lacks(env) == Some(true)
+            }
+            (false, Some(at)) => {
+                self.rows.remove(at);
+                true
+            }
+            _ => false,
+        };
+        if stale {
+            self.merges.clear();
+            self.list = EnvList::default();
+            // The later look wins in `State::take_looks`.
+            self.at_ms = now_ms;
+        }
+    }
 }
 
 /// Puts on each merged PR of `set` the environments its repository lacks
 /// (`Pr::lacks`). What `held`, the ticket's last reading, had proven for the
-/// same merge commit stands until a read says otherwise: a call that failed
-/// says nothing. `reads` is what this pass read of a repository's
-/// deployments, `absent` lists its environments, asked only once everything
-/// else holds and a look is due.
+/// same merge commit stands through a call that failed, which says nothing,
+/// and only while the repository's merges are settled. `home` names a PR's
+/// repository, host and path, `None` where nothing says the host: such a PR
+/// is never excused. `reads` is what this pass read of a repository's
+/// deployments, `list` its environments, asked only once everything else
+/// holds and a look is due.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prove<'a>(
     set: &mut [Pr],
     held: &[Pr],
     envs: &[String],
     now_ms: u64,
-    looks: &mut HashMap<LookKey, EnvLook>,
-    reads: impl Fn(&str) -> &'a [EnvRead],
-    mut absent: impl FnMut(&str, &str) -> Option<bool>,
+    looks: &mut HashMap<Remote, EnvLook>,
+    home: impl Fn(&Pr) -> Option<Remote>,
+    reads: impl Fn(&Remote) -> &'a [EnvRead],
+    mut list: impl FnMut(&Remote) -> EnvList,
 ) {
-    let mut repos: Vec<String> = Vec::new();
-    for p in set.iter_mut() {
+    let mut repos: Vec<(Remote, Vec<usize>)> = Vec::new();
+    for (i, p) in set.iter_mut().enumerate() {
         p.lacks.clear();
-        if p.state != PrState::Merged || p.merge_oid.is_empty() {
+        if p.state != PrState::Merged {
             continue;
         }
-        if let Some(h) = held.iter().find(|h| h.repo == p.repo && h.merge_oid == p.merge_oid) {
-            p.lacks = h.lacks.clone();
-        }
-        if !repos.contains(&p.repo) {
-            repos.push(p.repo.clone());
+        let Some(at) = home(p) else { continue };
+        match repos.iter_mut().find(|(r, _)| *r == at) {
+            Some((_, prs)) => prs.push(i),
+            None => repos.push((at, vec![i])),
         }
     }
-    for repo in &repos {
+    for (repo, prs) in &repos {
+        let merged: Vec<&Pr> = prs.iter().map(|i| &set[*i]).collect();
+        let settled = merge_settled(&merged, now_ms).map(|newest| newest.merge_oid.clone());
+        let mut lacks: Vec<(&String, bool)> = Vec::new();
         for env in envs {
-            let merged: Vec<&Pr> =
-                set.iter().filter(|p| p.state == PrState::Merged && p.repo == *repo).collect();
             let Some(read) = reads(repo).iter().find(|r| r.env == *env) else { continue };
-            let lacks = if !read.empty || merged.iter().any(|p| p.deployed.contains(env)) {
-                Some(false)
-            } else {
-                merge_settled(&merged, now_ms).and_then(|newest| {
-                    let look = looks.entry((repo.clone(), env.clone())).or_default();
-                    let seen = look.merges.contains(&newest.merge_oid);
-                    if !seen || now_ms.saturating_sub(look.at_ms) >= look_every_ms() {
-                        look.absent = absent(repo, env);
-                        look.at_ms = now_ms;
-                        if !seen {
-                            look.merges.push(newest.merge_oid.clone());
-                        }
-                    }
-                    look.absent
-                })
-            };
-            let Some(lacks) = lacks else { continue };
-            for p in set.iter_mut().filter(|p| {
-                p.state == PrState::Merged && p.repo == *repo && !p.merge_oid.is_empty()
-            }) {
-                p.lacks.retain(|e| e != env);
-                if lacks {
-                    p.lacks.push(env.clone());
+            let look = looks.entry(repo.clone()).or_default();
+            look.answered(env, !read.empty, now_ms);
+            if !read.empty || merged.iter().any(|p| p.deployed.contains(env)) {
+                lacks.push((env, false));
+                continue;
+            }
+            let Some(newest) = &settled else { continue };
+            let seen = look.merges.contains(newest);
+            if !seen || now_ms.saturating_sub(look.at_ms) >= look_every_ms() {
+                look.list = list(repo);
+                look.at_ms = now_ms;
+                if !seen {
+                    look.merges.push(newest.clone());
+                }
+            }
+            lacks.extend(look.list.lacks(env).map(|absent| (env, absent)));
+        }
+        if settled.is_none() {
+            continue;
+        }
+        for p in prs {
+            let p = &mut set[*p];
+            let had = held.iter().find(|h| {
+                h.merge_oid == p.merge_oid && h.repo == p.repo && home(h).as_ref() == Some(repo)
+            });
+            p.lacks = had.map(|h| h.lacks.clone()).unwrap_or_default();
+            for (env, absent) in &lacks {
+                p.lacks.retain(|e| e != *env);
+                if *absent {
+                    p.lacks.push(env.to_string());
                 }
             }
         }
@@ -135,83 +195,65 @@ fn merge_settled<'a>(merged: &[&'a Pr], now_ms: u64) -> Option<&'a Pr> {
     (finished && now_ms.saturating_sub(newest.merged_ms) >= SETTLE_MS).then_some(newest)
 }
 
-/// Whether the repository's own list of environments, read whole through
-/// `api`, has neither `env` nor a name near it. `None` where a call failed,
-/// answered another shape, or left the list cut.
-///
-/// GitLab's `search` keeps a project's review apps from filling the pages,
-/// but matches only the start of a name or of what follows its first folder
-/// (an older GitLab the first alone), so it would pass over `eu/staging`.
-/// It is asked only where the plain list does not end on its first page.
-pub(super) fn absent(
+/// The repository's own list of environments, read through `api`, five
+/// pages at most. GitHub's is whole once the names read are its
+/// `total_count`; GitLab's at a page that is not full. A name read twice
+/// says the list moved between two pages and may hide one, so that look
+/// proves nothing. GitLab's `search` is never asked: it matches the start
+/// of a name, or of what follows its first folder, and passes over
+/// `a/b/staging`.
+pub(super) fn list(
     forge: Forge,
     path: &str,
-    env: &str,
     mut api: impl FnMut(&str) -> Result<String, String>,
-) -> Option<bool> {
-    let near = |names: &[String]| names.iter().any(|n| forge::near_env(n, env));
-    match forge {
-        Forge::GitHub => {
-            let mut names: Vec<String> = Vec::new();
-            for page in 1..=PAGES {
+) -> EnvList {
+    let mut out = EnvList::default();
+    let mut moved = false;
+    for page in 1..=PAGES {
+        let (total, names) = match forge {
+            Forge::GitHub => {
                 let url = format!("repos/{path}/environments?per_page={PAGE}&page={page}");
-                let (total, read) = forge::parse_gh_environments(&api(&url).ok()?)?;
-                if near(&read) {
-                    return Some(false);
-                }
-                let last = read.len() < PAGE;
-                // A name read twice, the list moving between two pages,
-                // stands for one not read.
-                for name in read {
-                    if !names.contains(&name) {
-                        names.push(name);
-                    }
-                }
-                if names.len() as u64 == total {
-                    return Some(true);
-                }
-                if last || total > (PAGE * PAGES) as u64 {
-                    return None;
+                match api(&url).ok().and_then(|body| forge::parse_gh_environments(&body)) {
+                    Some((total, names)) => (Some(total), names),
+                    None => return out,
                 }
             }
-            None
-        }
-        Forge::GitLab => {
-            let project = super::query_word(path);
-            let list = |search: &str, page: usize| {
-                format!("projects/{project}/environments?per_page={PAGE}&page={page}{search}")
-            };
-            let mut read = |url: String| forge::parse_gitlab_environments(&api(&url).ok()?);
-            let first = read(list("", 1))?;
-            if near(&first) {
-                return Some(false);
+            Forge::GitLab => {
+                let project = super::query_word(path);
+                let url = format!("projects/{project}/environments?per_page={PAGE}&page={page}");
+                match api(&url).ok().and_then(|body| forge::parse_gitlab_environments(&body)) {
+                    Some(names) => (None, names),
+                    None => return out,
+                }
             }
-            if first.len() < PAGE {
-                return Some(true);
-            }
-            let (search, from) = if env.chars().count() >= SEARCH_MIN {
-                (format!("&search={}", super::query_word(env)), 1)
+        };
+        let last = names.len() < PAGE;
+        for name in names {
+            if out.names.contains(&name) {
+                moved = true;
             } else {
-                (String::new(), 2)
-            };
-            for page in from..=PAGES {
-                let names = read(list(&search, page))?;
-                if near(&names) {
-                    return Some(false);
-                }
-                if names.len() < PAGE {
-                    return Some(true);
-                }
+                out.names.push(name);
             }
-            None
+        }
+        if total.is_some_and(|t| t > (PAGE * PAGES) as u64) {
+            out.cut = true;
+            return out;
+        }
+        let whole = total.map_or(last, |t| out.names.len() as u64 == t);
+        if whole || last {
+            out.whole = whole && !moved;
+            return out;
         }
     }
+    out.cut = !moved;
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{
-        arrived_envs, edge, gh_environment, lacking, Cli, ForgeFile, RepoQuery, State, FORGE_SCHEMA,
+        arrived_envs, edge, gh_environment, lacking, prepare, sample, Cli, ForgeFile, Query,
+        RepoQuery, State, TicketQuery, FORGE_SCHEMA,
     };
     use super::*;
 
@@ -238,6 +280,16 @@ mod tests {
         forge::parse_gitlab_env(env, "[]").unwrap()
     }
 
+    fn at(p: &Pr) -> Option<Remote> {
+        forge::repo_of_url(&p.url)
+    }
+
+    /// A look that found no `staging`, found it, or could not say.
+    fn answer(absent: Option<bool>) -> EnvList {
+        let names = if absent == Some(false) { envs(&["staging"]) } else { Vec::new() };
+        EnvList { names, whole: absent.is_some(), cut: false }
+    }
+
     /// One pass for `staging` over a set whose repositories all read `read`,
     /// the environment list answering `absent`: the set, and how often the
     /// list was asked.
@@ -245,10 +297,11 @@ mod tests {
         set: &[Pr],
         held: &[Pr],
         now: u64,
-        looks: &mut HashMap<LookKey, EnvLook>,
+        looks: &mut HashMap<Remote, EnvLook>,
         read: &[EnvRead],
         absent: Option<bool>,
     ) -> (Vec<Pr>, usize) {
+        let list = answer(absent);
         let mut set = set.to_vec();
         let mut asked = 0;
         prove(
@@ -257,10 +310,11 @@ mod tests {
             &envs(&["staging"]),
             now,
             looks,
+            at,
             |_| read,
-            |_, _| {
+            |_| {
                 asked += 1;
-                absent
+                list.clone()
             },
         );
         (set, asked)
@@ -297,8 +351,9 @@ mod tests {
                 &all,
                 NOW,
                 &mut looks,
-                |repo| if repo == "acme/app" { &none[..] } else { &[] },
-                |_, _| Some(true),
+                at,
+                |repo| if repo.path == "acme/app" { &none[..] } else { &[] },
+                |_| answer(Some(true)),
             );
             set
         };
@@ -407,11 +462,11 @@ mod tests {
     /// The environment list, page by page, as `pages` answers it.
     fn listed(forge: Forge, env: &str, pages: &[String]) -> (Option<bool>, Vec<String>) {
         let mut asked: Vec<String> = Vec::new();
-        let got = absent(forge, "acme/app", env, |url| {
+        let got = list(forge, "acme/app", |url| {
             asked.push(url.to_string());
             pages.get(asked.len() - 1).cloned().ok_or_else(|| "HTTP 502".to_string())
         });
-        (got, asked)
+        (got.lacks(env), asked)
     }
 
     fn names(range: std::ops::Range<usize>) -> Vec<String> {
@@ -441,7 +496,7 @@ mod tests {
             "a name read twice hides one"
         );
         let (got, asked) = listed(Forge::GitHub, "staging", &[github(501, &names(0..100))]);
-        assert_eq!((got, asked.len()), (None, 1), "past the cap, no more is asked");
+        assert_eq!((got, asked.len()), (Some(false), 1), "past the cap, no more is asked");
         assert_eq!(gh(&[r#"{"message":"Not Found"}"#.into()]), None);
         assert_eq!(gh(&[r#"{"total_count":1,"environments":[{"id":1}]}"#.into()]), None);
         for near in ["staging", "Staging", "staging/eu", "eu/staging"] {
@@ -454,27 +509,26 @@ mod tests {
     }
 
     #[test]
-    fn a_gitlab_list_is_searched_only_past_its_first_page() {
-        let (got, asked) = listed(Forge::GitLab, "staging", &[gitlab(&names(0..99))]);
-        assert_eq!((got, asked.len()), (Some(true), 1));
-        assert!(!asked[0].contains("search"), "{asked:?}");
+    fn a_gitlab_list_proves_an_absence_only_read_to_its_end() {
+        let gl = |pages: &[String]| listed(Forge::GitLab, "staging", pages).0;
+        assert_eq!(gl(&[gitlab(&names(0..99))]), Some(true));
         let near = [gitlab(&envs(&["eu/staging"]))];
-        assert_eq!(listed(Forge::GitLab, "staging", &near).0, Some(false), "no search finds it");
+        assert_eq!(gl(&near), Some(false));
 
-        let full = gitlab(&names(0..100));
-        let (got, asked) = listed(Forge::GitLab, "staging", &[full.clone(), gitlab(&[])]);
-        assert_eq!(got, Some(true));
-        assert!(asked[1].contains("page=1&search=staging"), "{asked:?}");
-        let pages = [full.clone(), full.clone(), gitlab(&envs(&["Staging"]))];
-        assert_eq!(listed(Forge::GitLab, "staging", &pages).0, Some(false));
-
-        // Two letters are no search: the pages themselves, up to the cap.
-        let (got, asked) = listed(Forge::GitLab, "qa", &vec![full.clone(); 9]);
-        assert_eq!((got, asked.len()), (None, PAGES), "past the cap");
+        let page = |n: usize| gitlab(&names(n * 100..n * 100 + 100));
+        let (got, asked) = listed(Forge::GitLab, "staging", &[page(0), page(1), gitlab(&[])]);
+        assert_eq!((got, asked.len()), (Some(true), 3));
+        assert!(asked[2].ends_with("&page=3"), "{asked:?}");
         assert!(asked.iter().all(|u| !u.contains("search")), "{asked:?}");
-        assert_eq!(listed(Forge::GitLab, "staging", &vec![full.clone(); 9]).0, None);
-        assert_eq!(listed(Forge::GitLab, "staging", &[full]).0, None, "the search failed");
-        assert_eq!(listed(Forge::GitLab, "staging", &[r#"{"message":"403"}"#.into()]).0, None);
+        assert_eq!(gl(&[page(0), page(1), gitlab(&envs(&["a/b/Staging"]))]), Some(false));
+        assert_eq!(gl(&[page(0), gitlab(&names(99..150))]), None, "the list moved");
+        assert_eq!(gl(&[page(0)]), None, "the second page failed");
+        assert_eq!(gl(&[r#"{"message":"403"}"#.into()]), None);
+
+        // Past the cap no proof is left standing, an earlier one's included.
+        let pages: Vec<String> = (0..9).map(page).collect();
+        let (got, asked) = listed(Forge::GitLab, "staging", &pages);
+        assert_eq!((got, asked.len()), (Some(false), PAGES));
     }
 
     #[test]
@@ -589,8 +643,9 @@ mod tests {
                 &envs(&["staging"]),
                 NOW,
                 &mut looks,
-                |repo| if repo == "acme/app" { read } else { &[] },
-                |_, _| Some(true),
+                at,
+                |repo| if repo.path == "acme/app" { read } else { &[] },
+                |_| answer(Some(true)),
             );
             assert!(!edge(&back, &now, &[], true).any());
         }
@@ -602,5 +657,326 @@ mod tests {
         let set = vec![site, app];
         let back = restart(set.clone(), true);
         assert!(!edge(&back, &set, &[], true).any());
+    }
+
+    /// What a call whose words hold the first answers: the second, or a
+    /// failure. The first rule that fits wins, and a call none fits fails.
+    type Rule<'a> = (&'a str, Option<&'a str>);
+
+    const APP: &str = r#"{"iid":1,"state":"merged","sha":"h1","merge_commit_sha":"m1",
+        "target_branch":"main","merged_at":"2026-10-14T17:00:00Z",
+        "web_url":"https://HOST/acme/app/-/merge_requests/1"}"#;
+    const GH_APP: &str = r#"[{"number":1,"url":"https://github.com/acme/app/pull/1",
+        "state":"MERGED","headRefOid":"h1","headRefName":"b","baseRefName":"main",
+        "mergeCommit":{"oid":"m1"},"mergedAt":"2026-10-14T17:00:00Z"}]"#;
+    const PASSED: Rule = ("/pipelines?", Some(r#"[{"id":9,"status":"success","ref":"main"}]"#));
+    const GH_PASSED: Rule = (
+        "/check-runs",
+        Some(r#"{"check_runs":[{"name":"b","status":"completed","conclusion":"success"}]}"#),
+    );
+    const GH_STATUS: Rule = ("/status", Some(r#"{"state":"pending","statuses":[]}"#));
+
+    fn on(host: &str) -> String {
+        APP.replace("HOST", host)
+    }
+
+    /// One ticket's whole passes over a stand-in CLI, each pass told what
+    /// the last one held.
+    #[cfg(unix)]
+    struct Bed {
+        dir: tempfile::TempDir,
+        ticket: ulid::Ulid,
+        repos: Vec<RepoQuery>,
+        envs: Vec<String>,
+        held: Vec<Pr>,
+        state: State,
+    }
+
+    #[cfg(unix)]
+    impl Bed {
+        fn new(forge: Forge, hosts: &[&str], envs: &[&str], held: Vec<Pr>) -> Bed {
+            let dir = tempfile::tempdir().unwrap();
+            let repo = |host: &&str| RepoQuery {
+                remote: forge::Remote { host: host.to_string(), path: "acme/app".into() },
+                cli: Cli { forge, bin: dir.path().join("cli") },
+                viewer: Some("me".into()),
+                dir: dir.path().to_path_buf(),
+            };
+            Bed {
+                repos: hosts.iter().map(repo).collect(),
+                ticket: ulid::Ulid::new(),
+                envs: envs.iter().map(|e| e.to_string()).collect(),
+                state: State::default(),
+                held,
+                dir,
+            }
+        }
+
+        fn gitlab(envs: &[&str]) -> Bed {
+            let held = forge::parse_glab("acme/app", &format!("[{}]", on("gitlab.com")));
+            Bed::new(Forge::GitLab, &["gitlab.com"], envs, held)
+        }
+
+        fn github(envs: &[&str]) -> Bed {
+            let held = forge::parse_gh("acme/app", GH_APP);
+            Bed::new(Forge::GitHub, &["github.com"], envs, held)
+        }
+
+        /// The ticket's set after a pass at `now`, and the calls it made.
+        fn pass(&mut self, now: u64, rules: &[Rule]) -> (Vec<Pr>, Vec<String>) {
+            use std::os::unix::fs::PermissionsExt;
+            let at = |f: String| self.dir.path().join(f).display().to_string();
+            let log = at("log".into());
+            let mut script = format!("#!/bin/sh\necho \"$*\" >> '{log}'\ncase \"$*\" in\n");
+            for (n, (words, answer)) in rules.iter().enumerate() {
+                let body = at(format!("body{n}"));
+                std::fs::write(&body, answer.unwrap_or_default()).unwrap();
+                let act = if answer.is_some() { format!("cat '{body}'") } else { "exit 1".into() };
+                script.push_str(&format!("  *'{words}'*) {act} ;;\n"));
+            }
+            script.push_str("  *) exit 1 ;;\nesac\n");
+            let bin = self.dir.path().join("cli");
+            std::fs::write(&bin, script).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(&log, "").unwrap();
+            let merged = |p: &&Pr| p.pipeline != Pipeline::Unknown;
+            let key = |p: &Pr| (p.repo.clone(), p.merge_oid.clone());
+            let q = Query {
+                repos: self.repos.clone(),
+                envs: self.envs.clone(),
+                tickets: vec![TicketQuery {
+                    ticket: self.ticket,
+                    branch: String::new(),
+                    multi_repo: false,
+                    legs: Vec::new(),
+                    created: Vec::new(),
+                    theirs: Vec::new(),
+                    repos: self.repos.iter().map(|r| r.remote.clone()).collect(),
+                    held: self.held.clone(),
+                }],
+                commit_pipelines: self
+                    .held
+                    .iter()
+                    .filter(merged)
+                    .map(|p| (key(p), (p.pipeline.clone(), p.pipeline_run)))
+                    .collect(),
+                deployed: self.held.iter().map(|p| (key(p), p.deployed.clone())).collect(),
+                env_looks: self.state.env_looks.clone(),
+                ..Default::default()
+            };
+            let mut out = sample(prepare(q, now), now);
+            self.held = out.sets.remove(&self.ticket).unwrap();
+            self.state.take_looks(std::mem::take(&mut out.env_looks));
+            let calls = std::fs::read_to_string(&log).unwrap();
+            (self.held.clone(), calls.lines().map(str::to_string).collect())
+        }
+    }
+
+    /// How many of `calls` asked for an environment list.
+    fn lists(calls: &[String]) -> usize {
+        calls.iter().filter(|c| c.contains("/environments?")).count()
+    }
+
+    /// GitLab's `search` matches the start of a name alone, so a name deep
+    /// in folders on a later page is found by reading that page.
+    #[cfg(unix)]
+    #[test]
+    fn a_gitlab_name_deep_in_folders_on_a_later_page_refutes_the_absence() {
+        let mrs = format!("[{}]", on("gitlab.com"));
+        let full = gitlab(&names(0..100));
+        let deep = gitlab(&envs(&["a/b/Staging"]));
+        let (set, calls) = Bed::gitlab(&["staging"]).pass(
+            NOW,
+            &[
+                ("search=", Some("[]")),
+                ("/environments?per_page=100&page=2", Some(&deep)),
+                ("/environments?", Some(&full)),
+                ("/deployments?", Some("[]")),
+                ("merge_requests?", Some(&mrs)),
+                PASSED,
+            ],
+        );
+        assert_eq!(set[0].pipeline, Pipeline::Passed, "{calls:?}");
+        assert!(set[0].lacks.is_empty(), "{calls:?}");
+        assert_eq!(lists(&calls), 2);
+
+        // Past five pages it holds, having asked five in all.
+        let (set, calls) = Bed::gitlab(&["staging"]).pass(
+            NOW,
+            &[
+                ("/environments?", Some(&full)),
+                ("/deployments?", Some("[]")),
+                ("merge_requests?", Some(&mrs)),
+                PASSED,
+            ],
+        );
+        assert!(set[0].lacks.is_empty());
+        assert_eq!(lists(&calls), PAGES, "{calls:?}");
+    }
+
+    /// The proof is of a settled merge: a manual job someone starts, or a
+    /// merge time the forge no longer gives, takes back what was proven.
+    #[cfg(unix)]
+    #[test]
+    fn a_proof_does_not_outlive_the_settled_merge_it_stood_on() {
+        let mrs = format!("[{}]", on("gitlab.com"));
+        let undated = mrs.replace("merged_at", "was_merged_at");
+        let waiting = r#"[{"id":9,"status":"manual","ref":"main"}]"#;
+        let running = r#"[{"id":9,"status":"running","ref":"main"}]"#;
+        for (why, mrs2, pipelines, deployments) in [
+            ("the job runs", &mrs, running, Some("[]")),
+            ("the job runs and the read fails", &mrs, running, None),
+            ("no merge time", &undated, waiting, Some("[]")),
+        ] {
+            let mut bed = Bed::gitlab(&["staging"]);
+            let mut pass = |now: u64, mrs: &str, pipelines: &str, deployments: Option<&str>| {
+                bed.pass(
+                    now,
+                    &[
+                        ("/jobs?", Some("[]")),
+                        ("/pipelines?", Some(pipelines)),
+                        ("/environments?", Some("[]")),
+                        ("/deployments?", deployments),
+                        ("merge_requests?", Some(mrs)),
+                    ],
+                )
+                .0
+            };
+            assert_eq!(pass(NOW, &mrs, waiting, Some("[]"))[0].lacks, ["staging"], "{why}");
+            assert_eq!(pass(NOW + MIN, &mrs, waiting, None)[0].lacks, ["staging"], "{why}");
+            let set = pass(NOW + 2 * MIN, mrs2, pipelines, deployments);
+            assert!(set[0].lacks.is_empty(), "{why}: {:?}", set[0]);
+        }
+    }
+
+    /// A GitHub deployment whose status cannot be read is a deployment all
+    /// the same: it takes back the proof, and moves no `deployed`.
+    #[cfg(unix)]
+    #[test]
+    fn a_github_deployment_with_an_unread_status_is_no_empty_list() {
+        let mut bed = Bed::github(&["staging"]);
+        let mut pass = |now: u64, deployments: Option<&str>| {
+            bed.pass(
+                now,
+                &[
+                    ("/statuses?", None),
+                    ("/deployments?", deployments),
+                    ("/environments?", Some(r#"{"total_count":0,"environments":[]}"#)),
+                    ("pr list", Some(GH_APP)),
+                    GH_PASSED,
+                    GH_STATUS,
+                ],
+            )
+            .0
+        };
+        assert_eq!(pass(NOW, Some("[]"))[0].lacks, ["staging"]);
+        assert_eq!(pass(NOW + MIN, None)[0].lacks, ["staging"], "a failed list says nothing");
+        let row = r#"[{"id":7,"environment":"staging","sha":"x"}]"#;
+        let set = pass(NOW + 2 * MIN, Some(row));
+        assert!(set[0].lacks.is_empty(), "{:?}", set[0]);
+        assert!(set[0].deployed.is_empty());
+    }
+
+    /// A deployment there shows the list the absence was read from is out
+    /// of date, so an empty answer after it asks for the list again.
+    #[cfg(unix)]
+    #[test]
+    fn a_deployment_makes_the_next_proof_read_the_list_again() {
+        let mrs = format!("[{}]", on("gitlab.com"));
+        let mut bed = Bed::gitlab(&["staging"]);
+        let mut pass = |now: u64, deployments: &str, environments: Option<&str>| {
+            let (set, calls) = bed.pass(
+                now,
+                &[
+                    ("/environments?", environments),
+                    ("/deployments?", Some(deployments)),
+                    ("merge_requests?", Some(&mrs)),
+                    PASSED,
+                ],
+            );
+            (set[0].lacks.clone(), lists(&calls))
+        };
+        let proven = (envs(&["staging"]), 1);
+        assert_eq!(pass(NOW, "[]", Some("[]")), proven);
+        let row = r#"[{"status":"success","sha":"x"}]"#;
+        assert_eq!(pass(NOW + MIN, row, Some("[]")), (vec![], 0));
+        assert_eq!(pass(NOW + 2 * MIN, "[]", None), (vec![], 1), "the list is asked, and fails");
+        assert_eq!(pass(NOW + 3 * MIN, "[]", Some("[]")), (vec![], 0), "once in five minutes");
+        assert_eq!(pass(NOW + 7 * MIN, "[]", Some("[]")), proven);
+    }
+
+    /// Two hosts serving one path: each answers for its own alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_public_hosts_list_excuses_no_pr_of_an_internal_host() {
+        let (public, internal) = ("public.example.com", "internal.example.com");
+        let inside = format!("[{}]", on(internal));
+        let outside = format!("[{}]", on(public).replace("/1\"", "/2\"").replace(":1,", ":2,"));
+        let outside = outside.replace("m1", "m2");
+        let held: Vec<Pr> = [&inside, &outside]
+            .iter()
+            .flat_map(|list| forge::parse_glab("acme/app", list))
+            .collect();
+        let named = gitlab(&envs(&["staging"]));
+        let rules = [
+            ("internal.example.com projects/acme%2Fapp/environments?", Some(named.as_str())),
+            ("/environments?", Some("[]")),
+            ("/deployments?", Some("[]")),
+            ("internal.example.com projects/acme%2Fapp/merge_requests?", Some(&inside)),
+            ("merge_requests?", Some(&outside)),
+            PASSED,
+        ];
+        for hosts in [[public, internal], [internal, public]] {
+            let mut bed = Bed::new(Forge::GitLab, &hosts, &["staging"], held.clone());
+            for now in [NOW, NOW + MIN] {
+                let (set, calls) = bed.pass(now, &rules);
+                assert_eq!(set.len(), 2);
+                let lacks = |n: u64| set.iter().find(|p| p.number == n).unwrap().lacks.len();
+                assert_eq!((lacks(1), lacks(2)), (0, 1), "{hosts:?} {calls:?}");
+                let own = format!("{internal} projects/acme%2Fapp/pipelines?sha=m1");
+                assert!(now > NOW || calls.iter().any(|c| c.contains(&own)), "{calls:?}");
+            }
+        }
+        // With the internal host's reader gone, the public one stands in
+        // for nothing.
+        let held = held[..1].to_vec();
+        let mut bed = Bed::new(Forge::GitLab, &[public], &["staging"], held.clone());
+        bed.held[0].pipeline = Pipeline::Passed;
+        let rules: Vec<Rule> = rules.iter().filter(|r| !r.0.contains("merge")).copied().collect();
+        let full: Vec<String> = (100..200)
+            .map(|n| {
+                on(public).replace("/1\"", &format!("/{n}\"")).replace(":1,", &format!(":{n},"))
+            })
+            .collect();
+        let full = format!("[{}]", full.join(","));
+        let rules = [&[("merge_requests?", Some(full.as_str()))][..], &rules].concat();
+        let (set, calls) = bed.pass(NOW, &rules);
+        assert_eq!(set.len(), 1, "a full list cut it, and it keeps its reading");
+        assert!(set[0].lacks.is_empty(), "{calls:?}");
+    }
+
+    /// The list is the repository's, whichever environment asked for it.
+    #[cfg(unix)]
+    #[test]
+    fn two_environments_share_one_reading_of_the_list() {
+        let mut bed = Bed::github(&["staging", "production"]);
+        let mut pass = |now: u64, production: Option<&str>| {
+            let (set, calls) = bed.pass(
+                now,
+                &[
+                    ("environment=production", production),
+                    ("/deployments?", Some("[]")),
+                    ("/environments?", Some(r#"{"total_count":0,"environments":[]}"#)),
+                    ("pr list", Some(GH_APP)),
+                    GH_PASSED,
+                    GH_STATUS,
+                ],
+            );
+            (set[0].lacks.clone(), lists(&calls))
+        };
+        assert_eq!(pass(NOW, None), (envs(&["staging"]), 1));
+        let both = envs(&["staging", "production"]);
+        assert_eq!(pass(NOW + MIN, Some("[]")), (both.clone(), 0));
+        assert_eq!(pass(NOW + 5 * MIN, Some("[]")), (both, 1));
     }
 }

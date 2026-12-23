@@ -70164,25 +70164,37 @@ The relay's own test runs this flow through the real `mesimon daemon`
   list, read whole within five pages of 100, has no such name; nor one near it (`near_env`: any
   case, a `/` segment); every merged PR there has the forge's own merge time, the newest ten
   minutes old with a final pipeline. A manual job's wait is final, `Running` and `Unknown` are not.
-- **Kept.** `lacks` is on each PR in `forge.json` (`#[serde(default)]`, no schema bump), carried
-  from the ticket's last reading for the same merge commit where a read says nothing, and dropped
-  by a deployment row or a name in the list. A repository is listed at most every five minutes
-  (`MESIMON_FORGE_ENVS_MS`, a test seam), a failed look included, and at once for a merge commit no
-  look has seen. The looks are memory only.
+- **Kept.** `lacks` is on each PR in `forge.json` (`#[serde(default)]`, no schema bump). A call that
+  failed says nothing, and the ticket's last reading for the same merge commit stands, but only
+  while the merge is settled: a manual job someone starts (`Waiting` to `Running`) takes the proof
+  back. A deployment row takes it back too, one whose GitHub status could not be read included
+  (such a read has no `latest`, so `deployed` stands and `empty` is false), as does a name in the
+  list or a list past the cap.
+- **One list per repository** (`EnvLook`, memory only), whichever environment asked: read at most
+  every five minutes (`MESIMON_FORGE_ENVS_MS`, a test seam), a failed look included, and at once
+  for a merge commit no look has seen. A deployment to an environment the list does not name, or an
+  empty answer after a deployment, puts the list out of date, and the next proof reads it again. A
+  repository that goes on deploying to staging keeps its list for production.
+- **A repository is its host and path** (`forge::Readers`): two hosts can serve one `org/repo`, and
+  every read of a PR goes through its own host's reader, the one whose list named it, else its
+  URL's. A PR whose host nothing names is never excused. `newest_merged` compares hosts too, or
+  another host's newer merge stopped the reads of this one's pipeline.
+  **Left open:** a ticket holding the same path and the same number on two hosts keeps one of the
+  two (`ticket_set`, T-838), and `edge` matches PRs by path and number.
 - **Said.** The feed's move line (`moved, acme/app has no staging`), the crown's wake with the
   arrival, once, also where the proof came last and no deployment is news, and REACHED in `^h`
   (`no staging`; stacked, a fact of its own, never `in no staging`).
 - **Closed legs.** `arrival_stay` lets a leg pass whose PR was closed unmerged at its tip, as DONE
   does (T-1301). A commit past that head still holds.
-- **GitLab's `search` is not the first question asked**, which departs from the proposal: it
-  matches the start of a name, or of what follows its first folder, and an older GitLab the first
-  alone (read off `Environment.for_name_like`), so `eu/staging` can pass it by. The plain list's
-  first page is read first and decides where it is short of 100; only past that is `search` asked.
-  **Left open:** a project of 100 or more environments whose only staging is `a/b/staging`, or
-  `eu/staging` on an older GitLab.
+- **GitLab's `search` is never asked**, which departs from the proposal: it matches the start of a
+  name, or of what follows its first folder, and an older GitLab the first alone (read off
+  `Environment.for_name_like`), so `a/b/staging` passes it by. The plain list is read, five pages in
+  all; a project of 500 environments or more proves nothing, and its ticket waits. The first commit
+  searched once the first page was full, and the audit found the hole.
 - **Refuted:** inferring "none" from an empty `latest`, which a list of failed deployments leaves
   too.
-- **Tests:** `forge/lacks.rs`; `arrival_tests::a_leg_closed_at_its_tip_…` and
+- **Tests:** `forge/lacks.rs`, whose `Bed` runs whole passes over a stand-in CLI: its six tests each
+  failed on the first commit (`3c9f2f9b`); `arrival_tests::a_leg_closed_at_its_tip_…` and
   `an_arrival_names_the_repository_…`; `forge_e2e::a_{github,gitlab}_repository_without_the_environment_…`
   (list fails, answers, restart after the card is taken back). Rig F15 is the crown's wake, passed
   live on Opus 5.5 (mod road): it named the repository and said why the move did not wait. The rig's

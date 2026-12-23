@@ -334,10 +334,14 @@ impl Pr {
 /// Each repository's newest merged PR in a set, by when it merged (T-800),
 /// never by `updated_ms`, which a comment on an older PR moves. In the
 /// order the set first names each repository.
+///
+/// A repository is its host and path (T-2052): one host's newer merge
+/// supersedes nothing on another that serves the same path.
 pub fn newest_merged(set: &[Pr]) -> Vec<&Pr> {
+    let host = |p: &Pr| repo_of_url(&p.url).map(|r| r.host);
     let mut out: Vec<&Pr> = Vec::new();
     for p in set.iter().filter(|p| p.state == PrState::Merged) {
-        match out.iter_mut().find(|n| n.repo == p.repo) {
+        match out.iter_mut().find(|n| n.repo == p.repo && host(n) == host(p)) {
             Some(n) => {
                 if (p.merged_order(), p.number) > (n.merged_order(), n.number) {
                     *n = p;
@@ -831,7 +835,7 @@ pub struct EnvRead {
     pub seen: Vec<String>,
     /// The forge's answer was the empty list (`is_empty_list`, T-2052):
     /// never inferred from an empty `latest`, which a list of failed
-    /// deployments leaves too.
+    /// deployments leaves too, and one whose statuses could not be read.
     pub empty: bool,
 }
 
@@ -1073,7 +1077,7 @@ pub(crate) fn valid_preview_path(path: &str) -> bool {
 
 /// A git remote, parsed: the host and the repository path the forge CLI
 /// names it by.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Remote {
     pub host: String,
     /// `owner/repo`, or `group/sub/project`; never a leading slash or a

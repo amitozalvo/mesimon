@@ -34,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths::{FileStamp, Paths};
 
 mod lacks;
-pub use lacks::{EnvLook, LookKey};
+pub use lacks::EnvLook;
 
 /// How long one CLI call may take before its group is killed.
 const CALL_TIMEOUT: Duration = Duration::from_secs(20);
@@ -247,6 +247,48 @@ impl RepoQuery {
     }
 }
 
+/// Which of a pass's repositories a PR is read through (T-2052): its own
+/// host's, never another host's that serves the same path.
+struct Readers<'a> {
+    repos: &'a [RepoQuery],
+    /// The repository whose list named each PR this pass, by the PR's URL:
+    /// a forge can print its URLs under another host name than its remote's.
+    homes: HashMap<String, Remote>,
+}
+
+impl<'a> Readers<'a> {
+    fn listed(&mut self, r: &RepoQuery, found: &[Pr]) {
+        for p in found.iter().filter(|p| !p.url.is_empty()) {
+            self.homes.insert(p.url.clone(), r.remote.clone());
+        }
+    }
+
+    /// The PR's repository: the one whose list named it, else its URL's
+    /// host. `None` where its URL names none, as an old file's row may.
+    fn home(&self, pr: &Pr) -> Option<Remote> {
+        self.homes.get(&pr.url).cloned().or_else(|| {
+            let host = forge::repo_of_url(&pr.url)?.host;
+            Some(Remote { host, path: pr.repo.clone() })
+        })
+    }
+
+    fn at(&self, repo: &Remote) -> Option<&'a RepoQuery> {
+        self.repos.iter().find(|r| r.remote == *repo)
+    }
+
+    /// The reader of a PR. One with no home is read through the only
+    /// repository of its path, where there is one alone.
+    fn of(&self, pr: &Pr) -> Option<&'a RepoQuery> {
+        match self.home(pr) {
+            Some(repo) => self.at(&repo),
+            None => {
+                let mut same = self.repos.iter().filter(|r| r.remote.path == pr.repo);
+                same.next().filter(|_| same.next().is_none())
+            }
+        }
+    }
+}
+
 /// One leg of a ticket's worktree: the repository it is a checkout of, by
 /// the remote's path, and where it stands.
 #[derive(Debug, Clone)]
@@ -350,9 +392,9 @@ pub struct Query {
     /// Git's answers to "does this deployed commit carry this merge commit"
     /// (T-801), so a pass asks only what moved.
     pub carried: HashMap<CarriedKey, bool>,
-    /// Each repository's last look for an environment in its own list
+    /// The last look at each repository's own list of environments
     /// (T-2052), so a pass lists again only when one is due.
-    pub env_looks: HashMap<LookKey, EnvLook>,
+    pub env_looks: HashMap<Remote, EnvLook>,
 }
 
 /// A repository path, a merge commit and a deployed commit: the key a "does
@@ -787,9 +829,9 @@ pub struct Sample {
     /// The "does this deployed commit carry this merge" answers this pass
     /// stood on (T-801), kept or new.
     pub carried: HashMap<CarriedKey, bool>,
-    /// The looks for an environment in a repository's own list this pass
-    /// stood on (T-2052), kept or new.
-    pub env_looks: HashMap<LookKey, EnvLook>,
+    /// The looks at repositories' own lists of environments this pass stood
+    /// on (T-2052), kept or new.
+    pub env_looks: HashMap<Remote, EnvLook>,
     /// The addresses read by themselves this pass that the forge answered
     /// nothing for (T-859), per ticket: a `pr create`'s URL whose PR is
     /// gone, a number that names no PR. Owed no further read.
@@ -981,6 +1023,8 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
     let account =
         |r: &RepoQuery| -> Account { (r.remote.host.clone(), r.cli.bin.clone(), r.viewer.clone()) };
     let mut gitlab: HashMap<Account, Result<(Vec<Pr>, bool), String>> = HashMap::new();
+    out.env_looks = std::mem::take(&mut q.env_looks);
+    let mut readers = Readers { repos: &q.repos, homes: HashMap::new() };
     for r in &q.repos {
         let listed = match r.cli.forge {
             Forge::GitHub => list(r).map(|found| {
@@ -1007,6 +1051,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
                 if cut {
                     full.insert(r.remote.path.clone());
                 }
+                readers.listed(r, &found);
                 prs.append(&mut found);
                 None
             }
@@ -1017,10 +1062,9 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
     // What each repository's wanted environments run, read once a pass and
     // only where a set holds a merged PR there (T-801), and git's answers
     // on what a deployed commit carries.
-    let mut env_reads: HashMap<String, Vec<forge::EnvRead>> = HashMap::new();
+    let mut env_reads: HashMap<Remote, Vec<forge::EnvRead>> = HashMap::new();
     let mut carried: HashMap<CarriedKey, bool> = HashMap::new();
-    out.env_looks = std::mem::take(&mut q.env_looks);
-    let mut env_pages: HashMap<(String, String), Result<String, String>> = HashMap::new();
+    let mut env_lists: HashMap<Remote, lacks::EnvList> = HashMap::new();
     let heard: HashSet<&str> =
         out.repos.iter().filter(|r| r.error.is_none()).map(|r| r.key.as_str()).collect();
     for (t, logs) in q.tickets.iter().zip(logs) {
@@ -1079,15 +1123,10 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             // Whose it is stays what the last read said (T-859): a fresh
             // read says nothing of it, and a reviewed PR read as the
             // ticket's own would hold its merge.
-            let read = q
-                .repos
-                .iter()
-                .find(|r| r.remote.path == old.repo)
-                .and_then(|r| one.pr(r, old.number).ok())
-                .map(|mut p| {
-                    p.reviewed = old.reviewed;
-                    p
-                });
+            let read = readers.of(&old).and_then(|r| one.pr(r, old.number).ok()).map(|mut p| {
+                p.reviewed = old.reviewed;
+                p
+            });
             bound.push(read.unwrap_or(old));
         }
         // An address the ticket named that no list holds is read by itself
@@ -1147,7 +1186,7 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
         // The rest are asked by sha, one call each.
         let mut read = false;
         for pr in set.iter_mut().filter(|p| p.forge == Forge::GitLab && p.state.is_open()) {
-            let Some(r) = q.repos.iter().find(|r| r.remote.path == pr.repo) else { continue };
+            let Some(r) = readers.of(pr) else { continue };
             let head = one.mr(r, pr.number).ok().and_then(|mr| {
                 read = true;
                 pr.take_read(&mr.pr);
@@ -1170,23 +1209,21 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             &mut set,
             &q,
             now_ms,
-            |pr| match q.repos.iter().find(|r| r.remote.path == pr.repo) {
+            |pr| match readers.of(pr) {
                 Some(r) => commit_pipeline(r, &pr.merge_oid, &pr.target_ref),
                 None => (Pipeline::Unknown, 0),
             },
             |pr| {
+                let Some(r) = readers.of(pr) else { return Vec::new() };
                 env_reads
-                    .entry(pr.repo.clone())
-                    .or_insert_with(|| match q.repos.iter().find(|r| r.remote.path == pr.repo) {
-                        Some(r) => environments(r, &q.envs),
-                        None => Vec::new(),
-                    })
+                    .entry(r.remote.clone())
+                    .or_insert_with(|| environments(r, &q.envs))
                     .clone()
             },
             |pr, latest| {
                 let key = (pr.repo.clone(), pr.merge_oid.clone(), latest.to_string());
                 let answer = q.carried.get(&key).copied().or_else(|| {
-                    let r = q.repos.iter().find(|r| r.remote.path == pr.repo)?;
+                    let r = readers.of(pr)?;
                     carries_here(&r.dir, latest, &pr.merge_oid)
                 })?;
                 carried.insert(key, answer);
@@ -1200,19 +1237,18 @@ pub fn sample(prepared: Prepared, now_ms: u64) -> Sample {
             &q.envs,
             now_ms,
             &mut out.env_looks,
+            |pr| readers.home(pr),
             |repo| env_reads.get(repo).map(Vec::as_slice).unwrap_or_default(),
-            |repo, env| {
-                let r = q.repos.iter().find(|r| r.remote.path == repo)?;
-                lacks::absent(r.cli.forge, &r.remote.path, env, |path| {
-                    env_pages
-                        .entry((repo.to_string(), path.to_string()))
-                        .or_insert_with(|| r.api(path))
-                        .clone()
-                })
+            |repo| {
+                let Some(r) = readers.at(repo) else { return lacks::EnvList::default() };
+                env_lists
+                    .entry(repo.clone())
+                    .or_insert_with(|| lacks::list(r.cli.forge, &r.remote.path, |path| r.api(path)))
+                    .clone()
             },
         );
         let landed = landed_reads(&mut set, t, q.landed.get(&t.ticket), |pr, tip| {
-            pr_carries(q.repos.iter().find(|r| r.remote.path == pr.repo)?, pr, tip)
+            pr_carries(readers.of(pr)?, pr, tip)
         });
         out.landed.insert(t.ticket, landed);
         out.sets.insert(t.ticket, set);
@@ -1281,10 +1317,13 @@ pub fn merged_reads(
     mut environments: impl FnMut(&Pr) -> Vec<forge::EnvRead>,
     mut carries: impl FnMut(&Pr, &str) -> Option<bool>,
 ) {
-    let newest: Vec<(String, u64)> =
-        forge::newest_merged(set).iter().map(|p| (p.repo.clone(), p.number)).collect();
+    let newest: Vec<(String, String, u64)> = forge::newest_merged(set)
+        .iter()
+        .map(|p| (p.url.clone(), p.repo.clone(), p.number))
+        .collect();
     for pr in set.iter_mut().filter(|p| p.state == PrState::Merged && !p.merge_oid.is_empty()) {
-        let superseded = !newest.iter().any(|(r, n)| *r == pr.repo && *n == pr.number);
+        let superseded =
+            !newest.iter().any(|(url, r, n)| *url == pr.url && *r == pr.repo && *n == pr.number);
         let young = now_ms.saturating_sub(pr.merged_order()) < SUPERSEDED_READ_MS;
         let live = !superseded || young;
         let key = (pr.repo.clone(), pr.merge_oid.clone());
@@ -1612,20 +1651,20 @@ fn list_gitlab(group: &[&RepoQuery]) -> Result<(Vec<Pr>, bool), String> {
 }
 
 /// One pass's reads of a PR by itself (T-800, T-859, T-784), by
-/// repository path and number (T-1317): two tickets holding one MR, or an
+/// repository and number (T-1317): two tickets holding one MR, or an
 /// MR a full list cut that is open and so read again for its head, cost
 /// one call a pass.
 #[derive(Default)]
 struct OneReads {
-    gitlab: HashMap<(String, u64), Result<forge::MrRead, Missing>>,
-    github: HashMap<(String, u64), Result<Pr, Missing>>,
-    /// An open MR's head pipeline, by path, number and head.
-    heads: HashMap<(String, u64, String), (Pipeline, u64)>,
+    gitlab: HashMap<(Remote, u64), Result<forge::MrRead, Missing>>,
+    github: HashMap<(Remote, u64), Result<Pr, Missing>>,
+    /// An open MR's head pipeline, by repository, number and head.
+    heads: HashMap<(Remote, u64, String), (Pipeline, u64)>,
 }
 
 impl OneReads {
     fn mr(&mut self, r: &RepoQuery, iid: u64) -> Result<forge::MrRead, Missing> {
-        self.gitlab.entry((r.remote.path.clone(), iid)).or_insert_with(|| gitlab_mr(r, iid)).clone()
+        self.gitlab.entry((r.remote.clone(), iid)).or_insert_with(|| gitlab_mr(r, iid)).clone()
     }
 
     /// An open MR's pipeline at `head`: the run its read named, by its
@@ -1638,7 +1677,7 @@ impl OneReads {
         read: Option<(Pipeline, u64)>,
     ) -> (Pipeline, u64) {
         self.heads
-            .entry((r.remote.path.clone(), iid, head.to_string()))
+            .entry((r.remote.clone(), iid, head.to_string()))
             .or_insert_with(|| match read {
                 Some((pipeline, id)) => (named_job(r, pipeline, id), id),
                 None => gitlab_pipeline(r, head, ""),
@@ -1651,7 +1690,7 @@ impl OneReads {
             Forge::GitLab => self.mr(r, number).map(|m| m.pr),
             Forge::GitHub => self
                 .github
-                .entry((r.remote.path.clone(), number))
+                .entry((r.remote.clone(), number))
                 .or_insert_with(|| read_one(r, number))
                 .clone(),
         }
@@ -1869,8 +1908,8 @@ const GH_DEPLOYS_WALK: usize = 10;
 
 /// What each wanted environment of a repository runs (T-801), one read per
 /// environment for the whole pass rather than one per merge commit. An
-/// environment whose read failed is left out: this pass knows nothing of
-/// it, and what its PRs held stands.
+/// environment whose list of deployments failed is left out: this pass
+/// knows nothing of it, and what its PRs held stands.
 fn environments(r: &RepoQuery, envs: &[String]) -> Vec<forge::EnvRead> {
     envs.iter()
         .filter_map(|env| match r.cli.forge {
@@ -1892,9 +1931,11 @@ fn environments(r: &RepoQuery, envs: &[String]) -> Vec<forge::EnvRead> {
 /// A GitHub environment's latest successful deployment: its deployments
 /// newest first, and the first whose statuses hold a success. Any success
 /// counts, not the newest status alone (T-800): GitHub marks a deployment
-/// `inactive` once a newer one succeeds. A status read that fails leaves
-/// the environment unread, never an older deployment read as the latest,
-/// which would read a merge it lacks as a rollback.
+/// `inactive` once a newer one succeeds. A status read that fails ends the
+/// walk with no latest, never an older deployment read as the latest, which
+/// would read a merge it lacks as a rollback: what the PRs held stands
+/// (`forge::deployed_after`), but the environment has a deployment, so it is
+/// not `empty` (T-2052).
 fn gh_environment(r: &RepoQuery, env: &str) -> Option<forge::EnvRead> {
     let path = format!(
         "repos/{}/deployments?environment={}&per_page={GH_DEPLOYS_WALK}",
@@ -1911,9 +1952,8 @@ fn gh_environment(r: &RepoQuery, env: &str) -> Option<forge::EnvRead> {
         if named != env || sha.is_empty() {
             continue;
         }
-        let status = r
-            .api(&format!("repos/{}/deployments/{id}/statuses?per_page=100", r.remote.path))
-            .ok()?;
+        let statuses = format!("repos/{}/deployments/{id}/statuses?per_page=100", r.remote.path);
+        let Ok(status) = r.api(&statuses) else { return Some(read) };
         if let Some(at) = forge::parse_gh_deployment_success(&status) {
             read.latest = sha.clone();
             read.at_ms = at;
@@ -2284,10 +2324,10 @@ pub struct State {
     /// (T-801): the minute's pass's replace them, a burst's add to them.
     /// Memory only: a restart asks git again, which is cheap.
     pub carried: HashMap<CarriedKey, bool>,
-    /// Each repository's last look for an environment in its own list
+    /// The last look at each repository's own list of environments
     /// (T-2052). Memory only: what a look proved is on its PRs in
     /// `forge.json`, and a restart looks once more.
-    pub env_looks: HashMap<LookKey, EnvLook>,
+    pub env_looks: HashMap<Remote, EnvLook>,
     pub last: Option<Instant>,
     pub last_discovery: Option<Instant>,
     /// Unix ms of the last pass that answered, for the snapshot.
@@ -2667,15 +2707,18 @@ impl State {
             .collect();
         self.commit_pipelines.retain(|k, _| named.contains(k));
         self.deployed.retain(|k, _| named.contains(k));
-        self.env_looks.retain(|(repo, _), look| {
-            look.merges.retain(|oid| named.contains(&(repo.clone(), oid.clone())));
-            !look.merges.is_empty()
+        // A look with no merges left stays while its repository is named: it
+        // is one a deployment put out of date, and an older read still out
+        // must not bring the old list back (`take_looks`).
+        self.env_looks.retain(|repo, look| {
+            look.merges.retain(|oid| named.contains(&(repo.path.clone(), oid.clone())));
+            named.iter().any(|(path, _)| *path == repo.path)
         });
     }
 
     /// The looks a read made (T-2052), the later one kept of each: a turn's
     /// end's read and the minute's can be out at once.
-    pub fn take_looks(&mut self, looks: HashMap<LookKey, EnvLook>) {
+    pub fn take_looks(&mut self, looks: HashMap<Remote, EnvLook>) {
         for (key, look) in looks {
             if self.env_looks.get(&key).is_none_or(|had| had.at_ms <= look.at_ms) {
                 self.env_looks.insert(key, look);
