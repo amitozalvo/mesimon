@@ -71093,6 +71093,12 @@ targets, a live Claude. `server.rs` changed, so the suite after merge is owed.
   same; its next press is a new operation. The board's sheet keeps one operation for every Enter
   on a hand, so there the second Enter is the answer. Refused: the ledger learning `delivered`
   while the hand stayed open and took a contradicting answer in silence.
+- **A grant is honoured only on the host its files name** (third review). Signed in again under
+  another device key, a Mac had an identity and both saved files still named the old host, so
+  `assistants_served` kept that host's grant: its unknown answer's hand stayed closed to the
+  person and a board Resend sent its words. `assistants_served` now compares this Mac's own
+  device key with the saved host, apart from the connection, which `control_tick` never makes
+  there. The bed's device key is the host's, as on a real board; before, it was a stranger's.
 - **Relay half: see mesimon-relay (T-2066).** Its branch builds only against this one.
 
 **Checks.** `assistants::tests::hands` 24 of 24, and with the `get_ticket` filter or the
@@ -71109,4 +71115,6 @@ and `server.rs` changed, so the suite after merge is owed. CHANGELOG line owed a
 After the second review's two fixes: `assistants::tests::hands` 28 of 28, the five new or
 rewritten ones red before the fix and the settle's gate red when switched off alone; core
 `person_hand` 43 of 43; `cargo ut` green (6349); `assistant_e2e::` 4 of 4 on each road. No
-reruns. No agent-facing text changed, so no rig run.
+reruns. No agent-facing text changed, so no rig run. After the third review's fix:
+`another_device_key_under_the_old_hosts_files_honours_no_grant` red before it, hands 29 of 29,
+`cargo ut` green (6350), `assistant_e2e::` 4 of 4 on each road, no reruns.

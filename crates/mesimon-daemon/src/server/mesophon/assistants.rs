@@ -390,13 +390,21 @@ impl Daemon {
     /// Whether assistants are served at all right now: Remote Control on
     /// under the identity it was enabled with, this board on one Mac, and
     /// the grants this board's.
+    ///
+    /// The host the saved files name is this Mac's own device key, read
+    /// here and not off the connection: signed in again under another key,
+    /// this Mac has an identity and is not that host, the relay connection
+    /// is never made (`control_tick`), and no grant of the old host's is
+    /// honoured for anything, a Resend of its answers included.
     fn assistants_served(&self) -> bool {
         let a = &self.control.assistants;
         let bound = self.control.stored.as_ref().map(|s| (s.board, s.host));
+        let here = self.team.device().and_then(|d| d.keys()).map(|k| k.id());
         self.assistants_hold().is_none()
             && bound.is_some()
             && a.stored.board.zip(a.stored.host) == bound
             && self.control.identity.is_some()
+            && bound.map(|(_, host)| host) == here
             && !self.control.barred
             && self.control_serving()
     }

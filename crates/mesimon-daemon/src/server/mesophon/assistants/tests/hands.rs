@@ -1099,6 +1099,53 @@ fn a_restart_gives_the_hand_back_once_remote_control_is_known_to_be_gone() {
     }
 }
 
+/// Signed out and back in under another device key, this Mac is not the
+/// host its saved files name. Remote Control connects nothing there, and
+/// the old host's grant is honoured by nothing either, whatever identity
+/// the new sign-in carries: at the first tick the hand an unknown answer
+/// was left on is the person's again, and a Resend sends none of its words.
+#[test]
+fn another_device_key_under_the_old_hosts_files_honours_no_grant() {
+    use crate::team::device::DeviceFile;
+    let mut b = bed();
+    let (crown, sid) = b.throne();
+    let mut seat = b.connect_assistant("Claude", hands_on());
+    let (id, hand, inner, _) = b.unknown(&mut seat, crown, sid);
+    b.hand_stop();
+    // Device B, signed in with a key and a credential of its own. Both
+    // saved files are host A's still.
+    let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
+    b.d.team.set_device(Some(DeviceFile {
+        credential: Some(mesimon_team::wire::Credential::generate()),
+        ..DeviceFile::fresh("other".into(), relay)
+    }));
+    b.hand_start();
+    assert_eq!(b.info().assistants.len(), 1, "host A's grant is still in the file");
+    // The first tick as it runs: the host check is met before a connection.
+    b.d.control_tick();
+    assert!(b.d.control.identity.is_some(), "device B is signed in");
+    let error = b.d.control.error.clone().unwrap_or_default();
+    assert!(error.contains("different identity"), "{error}");
+    assert!(b.d.control.jobs.is_none(), "no connection was opened");
+
+    let h = b.open_hand(crown, &hand);
+    assert_eq!((h.status.clone(), h.revision), (HandStatus::Open, 3));
+    assert!(h.responses.is_empty(), "nothing of the old host's assistant stays on the hand");
+    assert_eq!(b.d.assistant_hand_stand(id).as_deref(), Some("unknown"));
+    assert_eq!(b.ticket_saved(crown).1, false);
+    // No Resend sends the assistant's words from here.
+    let refused = b.d.resend_answers(crown, inner, uuid::Uuid::new_v4(), true);
+    assert!(matches!(refused, Response::Err { .. }), "{refused:?}");
+    b.d.drain_hand_answers();
+    assert!(!b.takeoff(), "nothing goes in");
+    assert!(b.open_hand(crown, &hand).responses.is_empty());
+    // The hand takes the person's own answer, told once what may be held.
+    let told = b.mine(crown, &hand, 3, "Hold");
+    assert!(matches!(told, Response::Err { .. }), "{told:?}");
+    let sent = b.mine(crown, &hand, 3, "Hold");
+    assert!(matches!(sent, Response::HandReceipt { .. }), "{sent:?}");
+}
+
 /// A hand of unknown delivery whose answer was an assistant's: the person's
 /// Resend sends it again as the assistant's while everything it was taken
 /// under stands. Where that ends, every attempt comes off the hand, nothing

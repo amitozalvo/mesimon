@@ -45,11 +45,14 @@ fn bed() -> Bed {
     let credential = mesimon_team::wire::Credential::generate();
     d.control.identity = Some(hex::encode(&credential.hash()));
     let relay = mesimon_team::relay::RelayEndpoint::parse("relay.example:9000").unwrap();
+    // This Mac's own key is the host the saved files name, as on a board
+    // that enabled Remote Control itself.
+    let host = DeviceKeys::generate();
     d.team.set_device(Some(crate::team::device::DeviceFile {
         credential: Some(credential),
+        seed: hex::encode(host.seed()),
         ..crate::team::device::DeviceFile::fresh("host".into(), relay)
     }));
-    let host = DeviceKeys::generate();
     d.control.stored = Some(super::super::Stored {
         schema: 1,
         board: BoardId::random(),
