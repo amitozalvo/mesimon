@@ -50,13 +50,20 @@ pub enum AgentPrompt {
     /// Another board's crown answered an ask this board's crown made
     /// (T-733): the same road, said as a reply.
     BoardReply,
+    /// A connected assistant asked this board's crown (T-2062): the words
+    /// that land on the crown's card and go in as its next prompt.
+    /// `{assistant}` is the name the person's dialog shows it under,
+    /// `{reply}` the handle the board made for this one ask, which
+    /// `answer_assistant` takes, and `{text}` the assistant's own words.
+    AssistantAsk,
 }
 
 impl AgentPrompt {
     /// The ring, in the order the Settings list shows them: the two halves of
     /// the merge flow in the order they happen, then the note nudge, then
-    /// the crown's wake, then the two sentences between boards.
-    pub const ALL: [AgentPrompt; 7] = [
+    /// the crown's wake, then the two sentences between boards, then a
+    /// connected assistant's.
+    pub const ALL: [AgentPrompt; 8] = [
         AgentPrompt::Rebase,
         AgentPrompt::Merged,
         AgentPrompt::BackgroundTaskNotice,
@@ -64,6 +71,7 @@ impl AgentPrompt {
         AgentPrompt::CrownWake,
         AgentPrompt::BoardAsk,
         AgentPrompt::BoardReply,
+        AgentPrompt::AssistantAsk,
     ];
 
     /// The row's name — what the setting IS, in the user's words.
@@ -76,6 +84,7 @@ impl AgentPrompt {
             AgentPrompt::CrownWake => "Crown wake",
             AgentPrompt::BoardAsk => "Board ask",
             AgentPrompt::BoardReply => "Board reply",
+            AgentPrompt::AssistantAsk => "Assistant ask",
         }
     }
 
@@ -93,6 +102,7 @@ impl AgentPrompt {
             }
             AgentPrompt::BoardAsk => "when a linked board's crown asks this board's crown",
             AgentPrompt::BoardReply => "when a linked board's crown answers this crown's ask",
+            AgentPrompt::AssistantAsk => "when a connected assistant asks this board's crown",
         }
     }
 
@@ -114,6 +124,10 @@ impl AgentPrompt {
                  board={board} replies to it"
             }
             AgentPrompt::BoardReply => "The crown of the {board} board replied: {text}",
+            AgentPrompt::AssistantAsk => {
+                "{assistant}, an assistant the person connected to this board, asks: {text} ∙ \
+                 answer_assistant reply={reply} replies to it"
+            }
         }
     }
 
@@ -127,6 +141,9 @@ impl AgentPrompt {
             AgentPrompt::CrownWake => &["events", "keys"],
             AgentPrompt::BoardAsk => &["board", "key", "title", "text"],
             AgentPrompt::BoardReply => &["board", "text"],
+            // The assistant's own words last: nothing in them is a
+            // placeholder for a later value to fill.
+            AgentPrompt::AssistantAsk => &["assistant", "reply", "text"],
         }
     }
 
@@ -145,6 +162,7 @@ impl AgentPrompt {
             AgentPrompt::CrownWake => "crown_wake",
             AgentPrompt::BoardAsk => "board_ask",
             AgentPrompt::BoardReply => "board_reply",
+            AgentPrompt::AssistantAsk => "assistant_ask",
         }
     }
 }
@@ -173,6 +191,8 @@ pub struct PromptSet {
     pub board_ask: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_reply: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant_ask: Option<String>,
 }
 
 impl PromptSet {
@@ -186,6 +206,7 @@ impl PromptSet {
             AgentPrompt::CrownWake => self.crown_wake.as_deref(),
             AgentPrompt::BoardAsk => self.board_ask.as_deref(),
             AgentPrompt::BoardReply => self.board_reply.as_deref(),
+            AgentPrompt::AssistantAsk => self.assistant_ask.as_deref(),
         }
     }
 
@@ -225,6 +246,7 @@ impl PromptSet {
             AgentPrompt::CrownWake => &mut self.crown_wake,
             AgentPrompt::BoardAsk => &mut self.board_ask,
             AgentPrompt::BoardReply => &mut self.board_reply,
+            AgentPrompt::AssistantAsk => &mut self.assistant_ask,
         };
         *slot = text;
     }

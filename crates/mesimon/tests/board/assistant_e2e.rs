@@ -5,13 +5,16 @@
 //! connection is refused; a phone paired beside it is in no way it; and a
 //! revoke refuses it at once and takes it off the relay's list. And what it
 //! files and starts (T-2050) happens once across a daemon restart, under its
-//! name, with the owner's two holds in the ticket's file.
+//! name, with the owner's two holds in the ticket's file. And its words to
+//! the crown (T-2062): refused until the Mac's switch is on, then in the
+//! crown's pane under its name, and the crown's one answer read back.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::mesophon_multihost_e2e::{control, enable, Phone};
 use super::team_rig::*;
 use crate::common::*;
 use mesimon_core::assistant::{self as wire, Refusal, Stage, Switches};
+use mesimon_core::board::SessionState;
 use mesimon_core::command::{Command, Response};
 use mesimon_core::mesophon::{self as api, Info, LocalAction};
 use mesimon_core::principal::Principal;
@@ -192,6 +195,7 @@ fn an_assistant_pairs_in_two_halves_reads_and_is_revoked_e2e() {
         name: "Claude".into(),
         notes: true,
         starts: true,
+        crown: true,
     };
     for command in [
         Command::Snapshot,
@@ -454,4 +458,190 @@ fn a_filing_and_a_start_happen_once_across_a_daemon_restart_e2e() {
     assert_eq!(kept.assistant.filed_name, "Claude");
     assert_eq!(kept.assistant.started_name, "Claude");
     assert!(!kept.manual_merge);
+}
+
+/// An agent that keeps every line typed to it, beside itself.
+const RECORDING: &str = "#!/bin/sh\nstty -icanon 2>/dev/null\ncat | while IFS= read -r line; do \
+                         printf '%s\\n' \"$line\" >> \"$(dirname \"$0\")/got.txt\"; done\n";
+
+#[test]
+fn an_assistants_words_reach_the_crown_and_its_answer_comes_back_e2e() {
+    if !require_tmux() {
+        return;
+    }
+    let rig = Rig::new("assistant-crown");
+    let http_port = rig.relay.http_port;
+    let stub = rig.dir().join("crown-agent.sh");
+    std::fs::write(&stub, RECORDING).unwrap();
+    std::fs::set_permissions(&stub, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    rig.fixture.set_env("MESIMON_CLAUDE_BIN", &stub);
+    let got = stub.with_file_name("got.txt");
+    let repo = repository(&rig.dir().join("studio"), "first");
+    let mut mac = rig.mac("Studio", repo);
+    enable(&mut mac);
+    let hooks = rig.paths(&mac.home, &mac.repo).hook_sock();
+
+    // The board's crown: an agent on a crowned ticket, one turn behind it.
+    let crown = mac.client.create_ticket("Coordinate");
+    let agent = mac.client.spawn_claude(crown);
+    assert!(matches!(mac.client.request(Command::CrownTicket { id: crown }), Response::Ok));
+    hook_send(&hooks, &agent.to_string(), "UserPromptSubmit", r#"{"prompt":"go"}"#);
+    mac.client.await_state(agent, "running", |s| *s == SessionState::Running);
+    hook_send(&hooks, &agent.to_string(), "Stop", r#"{"stop_hook_active":false}"#);
+    mac.client.await_state(agent, "idle", |s| matches!(s, SessionState::Idle { .. }));
+
+    // Connected with every switch the pairing dialog starts on: no crown.
+    let code = local(&mut mac, LocalAction::AssistantPair { switches: Switches::default() })
+        .assistant_code
+        .unwrap();
+    let mut claude = Assistant::pair(&code, http_port);
+    let wire::Reply::Confirm { words, .. } = claude.ask(wire::Request::Confirm {}) else {
+        panic!("its words")
+    };
+    local(
+        &mut mac,
+        LocalAction::AssistantConfirm { grant: claude.grant.clone(), words: words.join(" ") },
+    );
+    assert_eq!(claude.heard()["reply"]["kind"], "connected");
+    let probe = "mesimon-probe-2062 what is blocked";
+    let asking = uuid::Uuid::new_v4();
+    let ask = |operation| wire::Request::AskCrown { operation, text: probe.into() };
+    let refused = claude.ask(ask(asking));
+    assert!(
+        matches!(refused, wire::Reply::Refused { reason: Refusal::SwitchOff, .. }),
+        "off until the person turns it on: {refused:?}"
+    );
+    assert!(!std::fs::read_to_string(&got).unwrap_or_default().contains("mesimon-probe-2062"));
+
+    // The person turns it on at the Mac: the words go into the crown's
+    // pane through the board's template, under the assistant's name.
+    let on = local(
+        &mut mac,
+        LocalAction::AssistantSwitch {
+            grant: claude.grant.clone(),
+            switch: wire::Switch::Crown,
+            on: true,
+        },
+    );
+    assert!(on.assistants.iter().any(|a| a.grant == claude.grant && a.switches.crown), "{on:?}");
+    let taken = claude.op(ask(asking));
+    assert_eq!(
+        (taken.status, taken.asked),
+        (wire::OpStatus::Queued, Some(wire::Asked::AskCrown)),
+        "{taken:?}"
+    );
+    wait_until(LONG, "the words to land in the crown's pane", || {
+        std::fs::read_to_string(&got).unwrap_or_default().contains(probe)
+    });
+    let text = std::fs::read_to_string(&got).unwrap();
+    let line = text.lines().find(|l| l.contains(probe)).unwrap().to_string();
+    assert!(
+        line.contains("Claude, an assistant the person connected to this board, asks:"),
+        "the template names the assistant: {line}"
+    );
+    let handle = line
+        .split("answer_assistant reply=")
+        .nth(1)
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the handle: {line}"))
+        .to_string();
+
+    // Handed over is not delivered: the crown's own report of the words is.
+    let body = serde_json::json!({ "prompt": line }).to_string();
+    hook_send(&hooks, &agent.to_string(), "UserPromptSubmit", &body);
+    wait_until(LONG, "the crown's report of the words", || {
+        claude.op(wire::Request::Status { operation: asking }).status == wire::OpStatus::Delivered
+    });
+    // The crown reads the handle on its own ticket, and no words.
+    match mac
+        .client
+        .send(Principal::Agent { session: agent }, Command::AgentGetTicket { full: true })
+    {
+        Response::CrownRules { inner, .. } => match *inner {
+            Response::AgentTicket { ticket } => {
+                assert_eq!(ticket.assistant_asks.len(), 1, "{:?}", ticket.assistant_asks);
+                assert_eq!(ticket.assistant_asks[0].reply, handle);
+                assert_eq!(ticket.assistant_asks[0].assistant, "Claude");
+            }
+            other => panic!("the crown's read: {other:?}"),
+        },
+        Response::AgentTicket { ticket } => {
+            assert_eq!(ticket.assistant_asks.len(), 1, "{:?}", ticket.assistant_asks);
+            assert_eq!(ticket.assistant_asks[0].reply, handle);
+        }
+        other => panic!("the crown's read: {other:?}"),
+    }
+
+    // Only the crown answers, once, and the assistant reads it as often
+    // as it asks.
+    let answer = |mac: &mut Mac, session: uuid::Uuid, text: &str| {
+        mac.client.send(
+            Principal::Agent { session },
+            Command::AgentAnswerAssistant { reply: handle.clone(), text: text.into() },
+        )
+    };
+    let worker = mac.client.create_ticket("A worker");
+    let other = mac.client.spawn_claude(worker);
+    let stranger = answer(&mut mac, other, "not the crown");
+    assert!(matches!(stranger, Response::Err { .. }), "a worker answers nothing: {stranger:?}");
+    let said = answer(&mut mac, agent, "T-4 waits on a review.");
+    let said = match said {
+        Response::CrownRules { inner, .. } => *inner,
+        other => other,
+    };
+    assert!(
+        matches!(&said, Response::AgentAnsweredAssistant { assistant, .. } if assistant == "Claude"),
+        "{said:?}"
+    );
+    for _ in 0..2 {
+        let read = claude.op(wire::Request::Status { operation: asking });
+        assert_eq!(read.status, wire::OpStatus::Answered, "{read:?}");
+        assert_eq!(read.answer.as_deref(), Some("T-4 waits on a review."));
+    }
+    let twice = answer(&mut mac, agent, "changed");
+    let twice = match twice {
+        Response::CrownRules { inner, .. } => *inner,
+        other => other,
+    };
+    assert!(matches!(twice, Response::Err { .. }), "one answer: {twice:?}");
+    // The same request again is that request: nothing more is typed.
+    let again = claude.op(ask(asking));
+    assert_eq!(again.status, wire::OpStatus::Answered);
+    assert_eq!(
+        std::fs::read_to_string(&got).unwrap().matches(probe).count(),
+        1,
+        "the words went in once"
+    );
+
+    // The feed names the road and holds none of the words.
+    let feed_file = rig.paths(&mac.home, &mac.repo).state_dir.join("activity.jsonl");
+    let feed = || std::fs::read_to_string(&feed_file).unwrap_or_default();
+    wait_until(LONG, "the feed to name the ask and its answer", || {
+        let feed = feed();
+        feed.contains("\"assistant_ask_sent\"") && feed.contains("\"answer_assistant\"")
+    });
+    let feed = feed();
+    assert!(!feed.contains("mesimon-probe-2062") && !feed.contains("waits on a review"), "{feed}");
+
+    // Off again: the answer is gone from the Mac, and no read says more.
+    local(
+        &mut mac,
+        LocalAction::AssistantSwitch {
+            grant: claude.grant.clone(),
+            switch: wire::Switch::Crown,
+            on: false,
+        },
+    );
+    for request in [wire::Request::Status { operation: asking }, ask(asking)] {
+        let gated = claude.ask(request);
+        assert!(
+            matches!(gated, wire::Reply::Refused { reason: Refusal::SwitchOff, .. }),
+            "{gated:?}"
+        );
+    }
+    let ledger = std::fs::read_to_string(
+        rig.paths(&mac.home, &mac.repo).state_dir.join("assistant-ops.json"),
+    )
+    .unwrap_or_default();
+    assert!(!ledger.contains("waits on a review"), "the answer left the file: {ledger}");
 }

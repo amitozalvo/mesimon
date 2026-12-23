@@ -51,8 +51,10 @@ export function afterWords(waits = [], asking = [], own = "") {
   return others.length === 1 ? `after ${name(others[0])}` : `after ${name(others[0])} +${others.length - 1}`;
 }
 
-// Whose words: a linked board's crown, or this board's crown by its ticket.
-function author(from, board) {
+// Whose words: a connected assistant by its name (T-2062), a linked
+// board's crown, or this board's crown by its ticket.
+function author(from, board, assistant) {
+  if (assistant) return `${from} (assistant)`;
   return board ? `${from}'s crown` : `${from}'s agent`;
 }
 
@@ -63,7 +65,8 @@ function author(from, board) {
 export function queueWords(ticket) {
   const queue = ticket?.queue;
   if (!queue) return "Queued · waits for idle";
-  const from = queue.board != null ? author(queue.board, true) : queue.by != null ? author(queue.by) : undefined;
+  const from =
+    queue.board != null ? author(queue.board, true, queue.assistant) : queue.by != null ? author(queue.by) : undefined;
   if (queue.held != null || (from && !queue.sends)) {
     const lead = from ?? `held · ${queue.held}`;
     return `${lead} · ${sendRefused(ticket) ? "you answer first" : "you send"}`;
@@ -75,7 +78,7 @@ export function queueWords(ticket) {
 // Words someone other than the person queued that go by themselves
 // (T-1872): who, never the words, as the board's corner counts them.
 export function waitingWords(waiting) {
-  return `${author(waiting.from, waiting.board)} · queued`;
+  return `${author(waiting.from, waiting.board, waiting.assistant)} · queued`;
 }
 
 // Whose queued words a prompt took the place of, from its receipt.

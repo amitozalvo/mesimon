@@ -30,11 +30,16 @@
 //! carries its operation, and one that never launched is not tried again.
 //! Revoking cancels what has not launched; a running agent keeps going and
 //! keeps its slot.
+//!
+//! **Words to the crown** (T-2062) are a third operation, behind a switch
+//! of their own: `tocrown`.
 use super::*;
 use mesimon_core::assistant::{Asked, OpStatus, Operation};
 use mesimon_core::board::{AssistantMark, AssistantStart};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+
+mod tocrown;
 
 const FILE: &str = "assistant-ops.json";
 const SCHEMA: u32 = 1;
@@ -55,6 +60,9 @@ const INTERRUPTED_START: &str = "this Mac stopped or restarted before the agent 
 /// A start that waited at the relay: the Mac was away, and it is not made.
 pub(super) const START_WAITED: &str =
     "a start is asked while this Mac is connected and never waits; this one was not made";
+/// Words to the crown that waited at the relay (T-2062): never sent.
+pub(super) const CROWN_WAITED: &str =
+    "words for the crown are sent while this Mac is connected and never wait; these were not sent";
 /// A launch the Mac refused for a reason of its own, which stays on the Mac.
 const NOT_LAUNCHED: &str = "the agent did not launch: this Mac could not start it";
 /// A pane was asked for and this Mac stopped before it wrote which session
@@ -168,6 +176,10 @@ struct Ledger {
     ops: Vec<Op>,
     #[serde(default)]
     slots: Vec<Slot>,
+    /// The asks assistants made of the crown (T-2062), each beside its
+    /// operation's record. Absent in every file before them.
+    #[serde(default)]
+    asks: Vec<tocrown::Ask>,
 }
 
 #[derive(Default)]
@@ -281,7 +293,8 @@ impl Daemon {
         }
         let ops = &mut self.control.assistants.ops;
         ops.carried = ops.stored.slots.iter().map(|s| (s.grant, s.op)).collect();
-        if self.assistant_ops_repair() {
+        let repaired = self.assistant_ops_repair();
+        if self.assistant_asks_restart() || repaired {
             self.assistant_ops_save();
         }
         self.assistant_slots_settle(true);
@@ -334,6 +347,7 @@ impl Daemon {
             return;
         }
         self.assistant_slots_settle(false);
+        self.assistant_asks_settle();
         if self.control.assistants.ops.unsaved {
             self.assistant_ops_save();
         }
@@ -402,6 +416,9 @@ impl Daemon {
 
     /// Where an operation stands, in the assistant's words.
     fn assistant_op_report(&self, op: &Op) -> Operation {
+        if op.asked == Asked::AskCrown && op.stand != Stand::Refused {
+            return self.assistant_crown_report(op);
+        }
         let slot = self
             .control
             .assistants
@@ -430,6 +447,8 @@ impl Daemon {
             (Stand::Expired, Asked::Start) => (OpStatus::Expired, INTERRUPTED_START),
             (Stand::Unsure, _) => (OpStatus::Unknown, LAUNCH_UNSEEN),
             (Stand::Refused, _) => (OpStatus::Refused, ""),
+            // Answered above, from the ask's own record.
+            (_, Asked::AskCrown) => (OpStatus::Unknown, NO_RECORD),
         };
         let key = op
             .ticket
@@ -445,6 +464,7 @@ impl Daemon {
             existing: op.existing,
             reason: op.reason.filter(|_| status == OpStatus::Refused),
             message: if status == OpStatus::Refused { op.message.clone() } else { message.into() },
+            answer: None,
         }
     }
 
@@ -460,6 +480,7 @@ impl Daemon {
                 existing: false,
                 reason: None,
                 message: NO_RECORD.into(),
+                answer: None,
             }),
         }
     }
@@ -503,6 +524,7 @@ impl Daemon {
                 message: "this operation id was already used for a different request; that \
                           request stands as it was, and a new request takes a new id"
                     .into(),
+                answer: None,
             }));
         }
         if op.stand == Stand::Pending && asked == Asked::File {
@@ -534,6 +556,10 @@ impl Daemon {
         if self.assistant_ops_repair() {
             self.assistant_ops_save();
         }
+        self.assistant_asks_settle();
+        if let Some(refused) = self.assistant_crown_gate(g, id) {
+            return refused;
+        }
         if self.assistant_op(g.id, id).is_none() {
             if let Some(t) = self.assistant_filed_ticket(&g.assistant, id) {
                 return wire::Reply::Operation(Operation {
@@ -545,6 +571,7 @@ impl Daemon {
                     existing: false,
                     reason: None,
                     message: "the ticket is on the board".into(),
+                    answer: None,
                 });
             }
         }

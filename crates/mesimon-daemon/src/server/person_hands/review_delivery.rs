@@ -1648,6 +1648,7 @@ fn held_crown_head_allows_a_hand_until_confirmed_for_idle() {
         path: "/peer".into(),
         words: "hello".into(),
         reply: false,
+        assistant: None,
     });
     assert!(!d.ready_for_answer(&b), "deliverable peer head");
     let tail = d.queued[0].clone();

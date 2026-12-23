@@ -517,7 +517,7 @@ fn write_private(path: &Path, value: &Value) -> Result<(), String> {
 
 /// Core MCP tools marked `eager: true` when an agy seat is crowned (T-1511),
 /// narrowed to what the column's `AgentTools` tier admits. Situational tools
-/// (`set_workspace`, `ask_board`, `read_attachment`,
+/// (`set_workspace`, `ask_board`, `answer_assistant`, `read_attachment`,
 /// `propose_change`, `help`) stay lazy via `call_mcp_tool`.
 ///
 /// Compaction limit (measured on agy 1.5.18): `hooks.json` exposes only

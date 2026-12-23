@@ -4,23 +4,23 @@
 
    Decay treatments       >1y    ⠋ Fix OSC-11 detection >1y    ✓ Grapheme truncation  >1y
 
-   Keymap validator       >1y    ⠋ Adopt drawer import  >1y    x Flaky e2e on runner  >1y
-                           ╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮
+   Keymap validator       >╭─ CONNECT AN ASSISTANT ─────────────────────────────────────────╮
                            │ NEW ASSISTANT                                                  │
                            │   Notes, descriptions and latest lines: on                     │
                            │   Offline copy while this Mac is away: off                     │
                            │   Starting agents: off                                         │
+                           │   Words to the crown: off                                      │
                            │   Make a pairing code                                          │
                            │ CONNECTED                                                      │
                            │   Claude ∙ board, filing, notes ∙ last asked 12 min ago        │
                            │     Notes, descriptions and latest lines: on                   │
                            │     Offline copy while this Mac is away: off                   │
                            │     Starting agents: off                                       │
+                           │     Words to the crown: off                                    │
                            │     Disconnect Claude?                                         │
                            │                                                                │
                            │     it is refused from this moment ∙ enter again confirms      │
                            ╰───────────────────── jk select ∙ enter disconnect ∙ esc close ─╯
-
 
 
 

@@ -54,6 +54,10 @@ pub enum Principal {
         notes: bool,
         /// May start agents: a ticket's empty seat, in its own worktree.
         starts: bool,
+        /// May send words to the board's crown and read its answers
+        /// (T-2062).
+        #[serde(default)]
+        crown: bool,
     },
 }
 
@@ -117,6 +121,7 @@ mod tests {
             name: "Claude".into(),
             notes: true,
             starts: true,
+            crown: true,
         };
         assert!(!a.is_human());
         assert_eq!(a.actor(), "assistant");

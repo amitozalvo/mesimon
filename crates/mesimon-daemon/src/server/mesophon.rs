@@ -7936,11 +7936,15 @@ impl Daemon {
             .filter(|q| q.key() == t.id && !q.persons())
             .filter(|q| head.is_none_or(|h| h.queued_order != q.queued_order))
             .filter_map(|q| match (&q.from_board, q.by) {
-                (Some(fb), _) => Some(api::Waiting { from: fb.name.clone(), board: true }),
+                (Some(fb), _) => Some(api::Waiting {
+                    from: fb.name.clone(),
+                    board: true,
+                    assistant: fb.assistant.is_some(),
+                }),
                 (None, Some(c)) => self
                     .board
                     .ticket(c)
-                    .map(|c| api::Waiting { from: c.short_key.clone(), board: false }),
+                    .map(|c| api::Waiting { from: c.short_key.clone(), ..Default::default() }),
                 (None, None) => None,
             })
             .collect();
@@ -8336,6 +8340,7 @@ impl Daemon {
             waits: self.ask_waits_on(q.ticket, order),
             asking: self.ask_asking(q.ticket, order),
             board: q.from_board.as_ref().map(|f| f.name.clone()),
+            assistant: q.from_board.as_ref().is_some_and(|f| f.assistant.is_some()),
             entry: Some(q.queued_order),
         }
     }
@@ -27922,6 +27927,7 @@ exit 1
                 path: "/x/simbly".into(),
                 words: words.into(),
                 reply: false,
+                assistant: None,
             });
             b.d.queued.push(q);
         }

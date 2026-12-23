@@ -324,6 +324,9 @@ struct ColumnsFile {
     prompt_board_ask: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt_board_reply: Option<String>,
+    /// A connected assistant's ask as the crown reads it (T-2062).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt_assistant_ask: Option<String>,
     /// The crowned ticket (`Board::crown`, T-411), a ULID. A scalar, so it
     /// sits here before the tables; absent — every file before the field —
     /// means no crown, and a plain default with no bump: a build that drops
@@ -1163,6 +1166,7 @@ fn board_of(cf: ColumnsFile) -> Board {
             crown_wake: cf.prompt_crown_wake,
             board_ask: cf.prompt_board_ask,
             board_reply: cf.prompt_board_reply,
+            assistant_ask: cf.prompt_assistant_ask,
         },
         crown: cf.crown,
         tiers: cf.tiers,
@@ -1288,6 +1292,7 @@ pub fn read_columns_scalars(paths: &Paths) -> ColumnsScalars {
         crown_wake: cf.prompt_crown_wake,
         board_ask: cf.prompt_board_ask,
         board_reply: cf.prompt_board_reply,
+        assistant_ask: cf.prompt_assistant_ask,
     };
     let mut b = Board { columns: cf.columns, ..Default::default() };
     if cf.schema_version < 4 {
@@ -1430,6 +1435,7 @@ fn columns_text(board: &Board) -> Result<String> {
         prompt_crown_wake: board.prompts.crown_wake.clone(),
         prompt_board_ask: board.prompts.board_ask.clone(),
         prompt_board_reply: board.prompts.board_reply.clone(),
+        prompt_assistant_ask: board.prompts.assistant_ask.clone(),
         crown: board.crown,
         default_tier: board.default_tier.clone(),
         columns: board.columns.clone(),
@@ -4363,6 +4369,7 @@ order = "a0"
             prompt_crown_wake: None,
             prompt_board_ask: None,
             prompt_board_reply: None,
+            prompt_assistant_ask: None,
             crown: Some(ulid::Ulid(7)),
             default_tier: Some("01TIER".into()),
             columns: vec![Column {

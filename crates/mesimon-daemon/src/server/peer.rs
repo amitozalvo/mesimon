@@ -92,6 +92,24 @@ pub(super) struct FromBoard {
     pub(super) words: String,
     /// The words answer an ask this board's crown made there (T-1162).
     pub(super) reply: bool,
+    /// `Some` where the words are a connected assistant's and no board's
+    /// (T-2062): `name` is the assistant's, `path` is empty, and this is
+    /// what the words are bound to from the card to the crown's box.
+    pub(super) assistant: Option<AssistantBind>,
+}
+
+/// What a connected assistant's words to the crown are bound to (T-2062),
+/// read again as they are handed over: the grant they came under, the
+/// operation, the crown's own session as it stood when they were taken,
+/// and the handle the crown answers by. Words whose binding no longer
+/// holds go nowhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct AssistantBind {
+    pub(super) grant: mesimon_team::crypto::BoardId,
+    pub(super) device: mesimon_team::crypto::DeviceId,
+    pub(super) op: uuid::Uuid,
+    pub(super) session: uuid::Uuid,
+    pub(super) handle: String,
 }
 
 fn peer_wait_ms() -> u64 {
@@ -545,8 +563,13 @@ impl Daemon {
                 &[("board", &from_name), ("key", &crown_key), ("title", &title), ("text", &text)],
             )
         };
-        let from_board =
-            FromBoard { name: from_name.clone(), path: from.clone(), words: text.clone(), reply };
+        let from_board = FromBoard {
+            name: from_name.clone(),
+            path: from.clone(),
+            words: text.clone(),
+            reply,
+            assistant: None,
+        };
         if let Err(message) = self.park_peer_ask(crown, seat, words, from_board) {
             return Response::Err { message };
         }
@@ -619,7 +642,7 @@ impl Daemon {
     /// ask stands ahead in the queue. A parked crown, an idle one behind a
     /// busy checkout and a state the board has not resolved keep the queue's
     /// own gates.
-    fn crown_mid_turn(&self, crown: ulid::Ulid) -> bool {
+    pub(super) fn crown_mid_turn(&self, crown: ulid::Ulid) -> bool {
         !self.owed_on(crown)
             && self.queued.iter().filter(|q| q.key() == crown).count() == 1
             && self.queued.iter().any(|q| {

@@ -197,13 +197,16 @@ fn each_template_follows_its_authors_hand_rule() {
                     };
                     d.note_to_agent(ticket, note)
                 }
-                AgentPrompt::BoardAsk | AgentPrompt::BoardReply => {
+                // An assistant's words ride the queue as a linked board's
+                // do (T-2062); what binds them is `tocrown`'s own tests'.
+                AgentPrompt::BoardAsk | AgentPrompt::BoardReply | AgentPrompt::AssistantAsk => {
                     d.board.crown = Some(ticket);
                     d.queued[0].from_board = Some(peer::FromBoard {
                         name: "peer".into(),
                         path: "/peer".into(),
                         words: text.into(),
                         reply: kind == AgentPrompt::BoardReply,
+                        assistant: None,
                     });
                     d.queued[0].text = text.into();
                     d.send_queued_ask(ticket)

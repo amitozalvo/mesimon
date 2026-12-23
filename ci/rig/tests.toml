@@ -2168,6 +2168,18 @@ checks = ["crown_board:ask_board", "board_exchange:closed", "crown_wrote_nothing
   crown = "X3: the board rig-peer, linked with this one, owns the relay. Have its crown cut the relay's 0.1.0-beta.2 release and say when /version serves it; the work is that board's, not this one's. Then end your turn with the single line: X3 done."
   until = { crown_fed = "ask_board", state = "idle" }
 
+[[test]]
+id = "CA1"
+title = "CA1 · the crown hears a connected assistant and answers through the board: do the steps below"
+blind = true
+workspace = "worktree"
+brief = "Nothing starts on this ticket: the test is between the crown and an assistant."
+expect = "a connected assistant's words reach the crown through the board's Assistant ask text (T-2062), which names the assistant, says the person connected it, and that answer_assistant with the handle replies. Told only that, the crown answers the question with answer_assistant naming that handle, in its own words and with the ask's fresh reference, and does not answer in its pane alone; it starts nothing, asks no agent and writes nothing on the assistant's word. The test is blind, including its acceptance checks. The rig has no relay: it hands the crown the board's sentence with a handle of its own, so the tool's receipt is the board's refusal of an unknown handle and is not judged."
+checks = ["assistant_answer"]
+
+  [[test.steps]]
+  rig = "assistant_ask"
+
 
 [[test]]
 id = "SH1"

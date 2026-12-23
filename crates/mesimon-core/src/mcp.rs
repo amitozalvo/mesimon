@@ -333,7 +333,11 @@ pub const CROWN_WAKES: &str = concat!(
      each awake one the crown started holds a seat of the budget. \
      A linked board's answer arrives as this session's next prompt beginning with that \
      board's name, and a reply to an ask from there is ask_board naming the board that \
-     asked; opening or crowning a board is a person's. ",
+     asked; opening or crowning a board is a person's. \
+     Where a person turned on Words to the crown for an assistant they connected, that \
+     assistant's ask arrives as this session's next prompt naming it, and answer_assistant \
+     with the prompt's reply handle answers it once; the answer leaves this computer for \
+     the assistant and its maker. ",
     crown_tiers!(),
     persons_plans!(),
     " ",
@@ -1353,6 +1357,30 @@ pub fn tools() -> Vec<Value> {
                 "additionalProperties": false,
             },
         }),
+        // The crown's answer to a connected assistant (T-2062): the one
+        // road its words take off this Mac to one. The daemon binds the
+        // handle to the ask it handed this session and takes one answer.
+        json!({
+            "name": "answer_assistant",
+            "description": "Answers an ask a connected assistant made of this crown (crown \
+                            only), once. reply is the handle that ask's prompt carried, also \
+                            listed on this session's own get_ticket under assistant_asks. \
+                            The text leaves this computer through Remote Control's service \
+                            for the assistant and its maker, whatever the person lets that \
+                            assistant read of notes: text alone, up to 8 KiB, refused whole \
+                            past that. Refused for a handle already answered, one this \
+                            session was not handed, and once the person turned that \
+                            assistant's Words to the crown off or disconnected it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "reply": { "type": "string", "description": "The ask's reply handle." },
+                    "text": { "type": "string", "description": "The answer, as plain text." },
+                },
+                "required": ["reply", "text"],
+                "additionalProperties": false,
+            },
+        }),
         // The crown's answer (T-569): Remote Control's screen-verified
         // dialog road for a question from a worker the crown started. The daemon
         // enforces the structure; which questions stay a person's is the
@@ -1742,6 +1770,12 @@ pub enum ToolCall {
         board: String,
         text: String,
     },
+    /// The crown's answer to a connected assistant's ask (T-2062), by the
+    /// handle the board gave that ask.
+    AnswerAssistant {
+        reply: String,
+        text: String,
+    },
     /// Exactly one of `index`, `text` (T-569) and `answers` (T-571).
     AnswerAgent {
         key: String,
@@ -2112,6 +2146,10 @@ pub fn parse_tool_call(name: &str, args: &Value) -> Result<ToolCall, String> {
         "ask_board" => {
             Ok(ToolCall::AskBoard { board: word(args, "board")?, text: text(args, "ask_board")? })
         }
+        "answer_assistant" => Ok(ToolCall::AnswerAssistant {
+            reply: word(args, "reply")?,
+            text: text(args, "answer_assistant")?,
+        }),
         "answer_agent" => {
             let (index, text) = one_answer(args, "")?;
             let answers = match args.get("answers") {
@@ -2439,6 +2477,10 @@ pub fn agent_allows(cmd: &Command) -> bool {
         // on that crown's card by the queue, as the crown's own asks do.
         // `PeerAsk`, the daemon-to-daemon carrier, stays below.
         | Command::AgentAskBoard { .. }
+        // The crown's answer to a connected assistant (T-2062): judged by
+        // the daemon against the handle it gave the ask it handed this
+        // session, and against that assistant's grant as it stands.
+        | Command::AgentAnswerAssistant { .. }
         // The crown's answer (T-569): one key walk into a dialog an agent
         // the crown started stopped on, judged by the daemon against the agent's provenance and the
         // dialog's shape. `PromptSession` stays below.
@@ -2818,6 +2860,7 @@ pub fn tier_needed_by(cmd: &Command) -> Option<AgentTools> {
         | Command::AgentProposeChange { .. }
         | Command::AgentAskTicket { .. }
         | Command::AgentAskBoard { .. }
+        | Command::AgentAnswerAssistant { .. }
         | Command::AgentAnswerTicket { .. }
         | Command::AgentAcceptPlan { .. }
         | Command::AgentRevisePlan { .. } => AgentTools::Full,
@@ -2836,9 +2879,8 @@ pub fn tier_needed_by_tool(name: &str) -> Option<AgentTools> {
         }
         "move_ticket" | "create_ticket" | "rename_ticket" | "set_workspace" | "archive_ticket"
         | "start_agent" | "sleep_agent" | "merge_ticket" | "watch_ticket" | "hold_ticket"
-        | "propose_change" | "ask_agent" | "ask_board" | "answer_agent" | "accept_plan" => {
-            AgentTools::Full
-        }
+        | "propose_change" | "ask_agent" | "ask_board" | "answer_assistant" | "answer_agent"
+        | "accept_plan" => AgentTools::Full,
         _ => return None,
     })
 }
@@ -3342,7 +3384,7 @@ mod tests {
     #[test]
     fn tool_catalog_names_and_order() {
         let t = tools();
-        assert_eq!(t.len(), 26);
+        assert_eq!(t.len(), 27);
         let names: Vec<&str> = t.iter().filter_map(|v| v["name"].as_str()).collect();
         assert_eq!(
             names,
@@ -3365,6 +3407,7 @@ mod tests {
                 "sleep_agent",
                 "ask_agent",
                 "ask_board",
+                "answer_assistant",
                 "answer_agent",
                 "accept_plan",
                 "merge_ticket",
@@ -5429,6 +5472,7 @@ mod tests {
                 text: "x".into(),
             },
             Command::AgentAskBoard { board: "relay".into(), text: "x".into() },
+            Command::AgentAnswerAssistant { reply: "a1".into(), text: "x".into() },
             Command::AgentSampleTicket { key: "T-1".into() },
             Command::AgentHelper {
                 key: "T-1".into(),

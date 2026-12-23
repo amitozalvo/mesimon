@@ -13790,7 +13790,7 @@ fn a_connected_assistants_line_is_never_cut() {
         last_asked_ms: Some(now - 12 * 60_000),
         waits_secs: None,
     };
-    let all = Switches { notes: true, offline: true, starts: true };
+    let all = Switches { notes: true, offline: true, starts: true, crown: true };
     for (switches, label, detail) in [
         (Switches::default(), "ChatGPT ∙ board, filing ∙ last asked 12 min ago", ""),
         (
@@ -13801,7 +13801,7 @@ fn a_connected_assistants_line_is_never_cut() {
         (
             all,
             "ChatGPT ∙ last asked 12 min ago",
-            "board, filing, notes, offline copy, starting agents",
+            "board, filing, notes, offline copy, starting agents, crown",
         ),
     ] {
         app.control = mesimon_core::mesophon::Info {
@@ -13838,7 +13838,7 @@ fn a_long_assistant_name_is_cut_before_when_it_last_asked() {
     let now = mesimon_core::clock::now_ms();
     let name = mesimon_core::assistant::display_name(&"Quartermaster".repeat(4));
     assert_eq!(name.chars().count(), 40, "the longest name a grant keeps");
-    let all = Switches { notes: true, offline: true, starts: true };
+    let all = Switches { notes: true, offline: true, starts: true, crown: true };
     for (stage, switches, tail) in [
         (Stage::Active, Switches::default(), "last asked 12 min ago"),
         (Stage::Active, all, "last asked 12 min ago"),

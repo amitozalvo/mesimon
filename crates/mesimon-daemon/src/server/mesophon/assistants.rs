@@ -353,6 +353,7 @@ impl Daemon {
         (a.stored.board, a.stored.host) = (now.map(|n| n.0), now.map(|n| n.1));
         self.assistants_drop_connections(None);
         self.assistant_cancel_starts(None);
+        self.assistant_asks_close(None, false);
         if had {
             self.assistants_save();
         }
@@ -421,6 +422,7 @@ impl Daemon {
             name: g.name.clone(),
             notes: g.switches.notes,
             starts: g.switches.starts,
+            crown: g.switches.crown,
         })
     }
 
@@ -596,8 +598,10 @@ impl Daemon {
             a.stored.owed.push(g.device);
         }
         // Its starts that have not launched go with it (T-2050); an agent
-        // already running keeps going.
+        // already running keeps going. Its words to the crown still unsent
+        // go too, and every answer kept for it (T-2062).
         self.assistant_cancel_starts(Some(grant));
+        self.assistant_asks_close(Some(grant), false);
         true
     }
 
@@ -674,6 +678,7 @@ impl Daemon {
         a.code = None;
         a.copies.clear();
         self.assistant_cancel_starts(None);
+        self.assistant_asks_close(None, false);
         self.assistants_save();
     }
 
@@ -792,6 +797,11 @@ impl Daemon {
                 }
                 if switch == Switch::Notes {
                     self.assistant_recopy(id, device);
+                }
+                // Off from this moment (T-2062): its words still on the
+                // crown's card come off, and no answer is kept for it.
+                if switch == Switch::Crown && !on {
+                    self.assistant_asks_close(Some(id), true);
                 }
             }
             LocalAction::AssistantRevoke { grant } => {
@@ -1107,6 +1117,9 @@ impl Daemon {
                 self.assistant_start(&g, &by, *operation, ticket)
             }
             wire::Request::Status { operation } => self.assistant_status(&g, *operation),
+            wire::Request::AskCrown { operation, text } => {
+                self.assistant_ask_crown(&g, &by, *operation, text)
+            }
             _ => self.assistant_read(&by, g.switches, ask),
         }
     }
@@ -1165,6 +1178,7 @@ impl Daemon {
             // Answered by `assistant_ask`, which holds the grant.
             wire::Request::File { .. }
             | wire::Request::Start { .. }
+            | wire::Request::AskCrown { .. }
             | wire::Request::Status { .. } => {
                 wire::Reply::refused(Refusal::Invalid, format!("{} is not a read", ask.word()))
             }
@@ -1323,6 +1337,12 @@ impl Daemon {
             }
             Ok(wire::Letter { ask: wire::Request::Start { .. }, .. }) => {
                 wire::Reply::Unavailable { message: operations::START_WAITED.into() }
+            }
+            // Words for the crown are sent while the Mac is connected and
+            // never wait (T-2062): the crown they were meant for may be
+            // another by the time a letter is read.
+            Ok(wire::Letter { ask: wire::Request::AskCrown { .. }, .. }) => {
+                wire::Reply::Unavailable { message: operations::CROWN_WAITED.into() }
             }
             Ok(_) => wire::Reply::refused(Refusal::Invalid, "only a ticket to file waits here"),
             Err(_) => wire::Reply::refused(Refusal::Invalid, "that is not an assistant's letter"),

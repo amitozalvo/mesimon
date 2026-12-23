@@ -873,6 +873,8 @@ pub enum Verb {
     /// ask as this crown reads it, and its reply.
     PromptBoardAsk,
     PromptBoardReply,
+    /// A connected assistant's ask as the crown reads it (T-2062).
+    PromptAssistantAsk,
     /// The Settings row that holds this machine awake while an agent is
     /// mid-turn (T-288); remembered in `prefs.json`, held by the BOARD, so
     /// the daemon is never told and a closed board sleeps.
@@ -7252,6 +7254,13 @@ pub static PROMPT_ITEMS: &[MenuItem] = &[
         avail: always,
         key: "",
     },
+    MenuItem {
+        verb: Verb::PromptAssistantAsk,
+        label: |c| prompt_label(c, crate::prompts::AgentPrompt::AssistantAsk),
+        detail: |c| prompt_detail(c, crate::prompts::AgentPrompt::AssistantAsk),
+        avail: always,
+        key: "",
+    },
 ];
 
 /// `Rebase ask: mesimon's words` — the name, then whose text stands there;
@@ -7995,6 +8004,7 @@ pub fn prompt_of(verb: Verb) -> Option<crate::prompts::AgentPrompt> {
         Verb::PromptCrownWake => Some(AgentPrompt::CrownWake),
         Verb::PromptBoardAsk => Some(AgentPrompt::BoardAsk),
         Verb::PromptBoardReply => Some(AgentPrompt::BoardReply),
+        Verb::PromptAssistantAsk => Some(AgentPrompt::AssistantAsk),
         _ => None,
     }
 }
@@ -11053,7 +11063,7 @@ mod tests {
         // One rewritten: that row and the door both say so, and the other
         // two still stand on mesimon's words.
         ctx.prompts.set(AgentPrompt::Merged, Some("done, {branch} is in".into()));
-        assert_eq!(value(door.verb, &ctx), Some(Value::Door("1 of 7 yours".into())));
+        assert_eq!(value(door.verb, &ctx), Some(Value::Door("1 of 8 yours".into())));
         let rows = prompt_items(&ctx);
         assert_eq!((rows[1].label)(&ctx), "Merged notice: your words");
         assert!((rows[1].detail)(&ctx).ends_with("done, {branch} is in"));

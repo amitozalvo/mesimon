@@ -1829,6 +1829,15 @@ pub enum Command {
         board: String,
         text: String,
     },
+    /// The crown's answer to a connected assistant's ask (T-2062):
+    /// `answer_assistant`. Crown only. `reply` is the handle the daemon made
+    /// for the ask it handed this crown's session, and the one thing that
+    /// names the ask: no assistant, grant or operation id is the crown's to
+    /// spell. One answer per handle; the text is what leaves this Mac.
+    AgentAnswerAssistant {
+        reply: String,
+        text: String,
+    },
     /// Answer the question another ticket's agent stopped on, by key
     /// (T-569): Remote Control's screen-verified dialog road, driven for the
     /// crown. Crown only, for an agent
@@ -2391,6 +2400,7 @@ impl Command {
             | AgentMergeTicket { .. }
             | AgentAskTicket { .. }
             | AgentAskBoard { .. }
+            | AgentAnswerAssistant { .. }
             | AgentAnswerTicket { .. }
             | AgentAcceptPlan { .. }
             | AgentRevisePlan { .. }
@@ -3349,6 +3359,13 @@ pub enum Response {
         #[serde(flatten)]
         asked: PeerAnswer,
     },
+    /// AgentAnswerAssistant's receipt (T-2062): whose ask was answered, by
+    /// the name its dialog row wears, and how long the answer is kept for
+    /// that assistant to read.
+    AgentAnsweredAssistant {
+        assistant: String,
+        kept_secs: u64,
+    },
     /// AgentAskBoard's receipt when transport failed after bytes were written
     /// to the peer's socket (T-1513): the peer may have accepted the ask
     /// already, so delivery is unknown rather than cleanly refused.
@@ -3734,6 +3751,11 @@ pub struct AgentTicketView {
     /// each with the prompt it starts on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub board_helpers: Vec<AgentHelperDefView>,
+    /// On the crown's read of its own ticket (T-2062): the asks connected
+    /// assistants made that this session was handed and has not answered,
+    /// each by the handle `answer_assistant` takes. Never the words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assistant_asks: Vec<AgentAssistantAsk>,
     /// The crown's last ask to this ticket's agent (T-568, T-938): the same
     /// record the ask's receipt read, as it stands now. The crown's
     /// `get_ticket` with `key` only; its next ask to the ticket replaces it.
@@ -4282,6 +4304,16 @@ pub struct AgentNoteView {
     pub edited_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_secs: Option<u64>,
+}
+
+/// One ask a connected assistant made of the crown, unanswered (T-2062):
+/// the handle, the assistant's name as its dialog row wears it, and how
+/// long ago the crown's session was handed the words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAssistantAsk {
+    pub reply: String,
+    pub assistant: String,
+    pub age_secs: u64,
 }
 
 /// Occupancy observed by the daemon before an authorized ask changes the queue.
@@ -6089,6 +6121,7 @@ mod tests {
             needs_you: None,
             helpers: Vec::new(),
             board_helpers: Vec::new(),
+            assistant_asks: Vec::new(),
             asked: None,
             asks_sent: None,
             provider: None,

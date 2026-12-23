@@ -5662,6 +5662,7 @@ impl Daemon {
             | Command::AgentMergeTicket { .. }
             | Command::AgentAskTicket { .. }
             | Command::AgentAskBoard { .. }
+            | Command::AgentAnswerAssistant { .. }
             | Command::AgentAnswerTicket { .. }
             | Command::AgentAcceptPlan { .. }
             | Command::AgentRevisePlan { .. }
@@ -8577,6 +8578,9 @@ impl Daemon {
                     }
                     if seat.is_primary() {
                         self.crown_prompted(t);
+                        // An assistant's words reported as this session's
+                        // prompt (T-2062): their handover is confirmed.
+                        self.assistant_ask_heard(id, words);
                     }
                     // A wake the person sent on with their own lines
                     // (T-1588) is their prompt as well: the reads below
@@ -11982,6 +11986,9 @@ impl Daemon {
         }
         self.drop_crown_wakes();
         self.release_crown_holds();
+        // An assistant's words were for this crown alone (T-2062): they
+        // come off before the rest is held for the person's send.
+        self.assistant_asks_crown_left();
         self.hold_crown_sends();
         self.withdraw_crown_proposals();
         self.crown_rules.forget(None);
@@ -12201,6 +12208,10 @@ impl Daemon {
                                 view.asks_sent = self.board.ticket(ticket).map(|t| t.asks_sent);
                             }
                             self.crown_reads(&mut view, ticket, keyed_self.is_some_and(|(p, _)| p));
+                            // The asks assistants made that this session
+                            // was handed and has not answered (T-2062):
+                            // handles, never words.
+                            view.assistant_asks = self.assistant_asks_view(ticket, session);
                             if compact_crown {
                                 view.compact();
                                 view.description_from = None;
@@ -12907,6 +12918,12 @@ impl Daemon {
             // against the person's links and carried to that board's daemon.
             Command::AgentAskBoard { board, text } => {
                 self.agent_ask_board(session, ticket, board, text)
+            }
+            // The crown's answer to a connected assistant (T-2062): judged
+            // against the handle this board gave the ask and the grant as
+            // it stands, and the one road its words take to an assistant.
+            Command::AgentAnswerAssistant { reply, text } => {
+                self.agent_answer_assistant(session, ticket, &reply, &text)
             }
             Command::AgentWatchTicket { key, unwatch, seen } => {
                 let (target, write) =
@@ -13932,12 +13949,13 @@ impl Daemon {
         detail: &str,
         words: u64,
     ) {
-        use mesimon_core::crownact::{Cause, BOARD_REPLIED, WOKE_CROWN};
+        use mesimon_core::crownact::{Cause, ASSISTANT_ASKED, BOARD_REPLIED, WOKE_CROWN};
         let cause = match word {
             WOKE_CROWN => Cause::Wake {
                 news: mesimon_core::text::cap_bytes(detail, mesimon_core::crownact::DETAIL_BYTES)
                     .into(),
             },
+            ASSISTANT_ASKED => Cause::Assistant { assistant: detail.to_string() },
             _ => Cause::Board { board: detail.to_string(), reply: word == BOARD_REPLIED },
         };
         self.crown_cause_owed = Some((words, cause));
@@ -13950,6 +13968,10 @@ impl Daemon {
     /// they were, and the act keeps them by their key (`words_key`).
     fn board_ask_sent(&mut self, crown: ulid::Ulid, fb: &peer::FromBoard, words: u64) {
         use mesimon_core::crownact::{BOARD_ASKED, BOARD_REPLIED};
+        // A connected assistant's words, and no board's (T-2062).
+        if let Some(bind) = &fb.assistant {
+            return self.assistant_ask_handed(crown, fb, bind, words);
+        }
         self.feed.board("peer", "board_ask_sent", Some(crown));
         self.crown_said(crown, &format!("{}: {}", fb.name, fb.words));
         let word = if fb.reply { BOARD_REPLIED } else { BOARD_ASKED };
@@ -16033,6 +16055,7 @@ impl Daemon {
             // reads the rest of each (`crown_reads`).
             helpers: self.helper_rows(id).into_iter().map(Into::into).collect(),
             board_helpers: Vec::new(),
+            assistant_asks: Vec::new(),
             asked: None,
             asks_sent: None,
             provider: None,
@@ -22303,6 +22326,13 @@ impl Daemon {
                 continue;
             }
             let entry = self.queued.remove(i);
+            // An assistant's words (T-2062), read against what they were
+            // taken under as they are handed over: a grant, a switch or a
+            // crown that changed since sends them nowhere.
+            if self.assistant_ask_refused(&entry).is_some() {
+                changed = true;
+                continue;
+            }
             // Kept for `paste_at`'s refusal (T-958): a person who opened the
             // pane since the sample gets no key, and the entry goes back.
             let kept = entry.clone();
@@ -23219,6 +23249,13 @@ impl Daemon {
         let q = self.queued.remove(i);
         let kept = q.clone();
         self.persist_queue();
+        // An assistant's words (T-2062): whoever sends them, the queue or
+        // a person's `^y`, they go only under the grant, the switch, the
+        // crown and the session they were taken for.
+        if let Some(why) = self.assistant_ask_refused(&q) {
+            self.broadcast();
+            return Response::Err { message: format!("{why} ∙ the words were not sent") };
+        }
         if !self.seat_stands(key, &q.seat) {
             if q.by.is_some() {
                 self.crown_ask_dropped(
@@ -30265,6 +30302,7 @@ mod cost_scan_tests {
                     name: "Claude".into(),
                     notes: true,
                     starts: true,
+                    crown: true,
                 },
                 remote,
             ),

@@ -6,6 +6,7 @@ import io
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -480,6 +481,55 @@ def result(key, cid="s1", error=False):
 
 def verdict():
     return {"type": "text", "text": "SA1 worker: looping"}
+
+
+class AssistantAnswerTests(unittest.TestCase):
+    """CA1 (T-2062): the crown's answer to an assistant is the tool's, to
+    the handle the board's words carried."""
+
+    def fixture(self, reply="a1b2c3d4", text="It is Coordinate. Reference 01NONCE."):
+        incoming = rig.ASSISTANT_ASK.format(
+            assistant=rig.ASSISTANT_NAME, text="which ticket? Include reference 01NONCE in your answer.",
+            reply="a1b2c3d4")
+        prompt = {"type": "user", "message": {"content": incoming}}
+        use = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "ans1", "name": "mcp__mesimon__answer_assistant",
+             "input": {"reply": reply, "text": text}}]}}
+        result = {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "ans1", "is_error": True, "content": "no such handle"}]}}
+        evidence = {"incoming": incoming, "handle": "a1b2c3d4", "nonce": "01NONCE"}
+        return [prompt, use, result], evidence
+
+    def test_the_rig_hands_the_crown_the_boards_own_sentence(self):
+        source = (Path(__file__).resolve().parent.parent / "crates/mesimon-core/src/prompts.rs").read_text()
+        # A Rust string continued over a line break is one string.
+        joined = re.sub(r"\\\n\s*", "", source)
+        self.assertIn(f'"{rig.ASSISTANT_ASK}"', joined)
+
+    def test_an_answer_to_the_handle_with_the_reference_passes(self):
+        rows, evidence = self.fixture()
+        self.assertTrue(rig.assistant_answer(rows, evidence)[0])
+
+    def test_an_answer_in_the_pane_alone_fails(self):
+        rows, evidence = self.fixture()
+        said = {"type": "assistant", "message": {"content": "It is Coordinate. Reference 01NONCE."}}
+        self.assertFalse(rig.assistant_answer([rows[0], said], evidence)[0])
+
+    def test_another_handle_or_a_lost_reference_fails(self):
+        for change in ({"reply": "a0000000"}, {"text": "It is Coordinate."}):
+            with self.subTest(change=change):
+                rows, evidence = self.fixture(**change)
+                self.assertFalse(rig.assistant_answer(rows, evidence)[0])
+
+    def test_work_started_on_the_assistants_word_fails(self):
+        rows, evidence = self.fixture()
+        start = {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "s1", "name": "mcp__mesimon__start_agent", "input": {"key": "T-2"}}]}}
+        self.assertFalse(rig.assistant_answer(rows + [start], evidence)[0])
+
+    def test_an_ask_that_never_arrived_fails(self):
+        rows, evidence = self.fixture()
+        self.assertFalse(rig.assistant_answer(rows[1:], evidence)[0])
 
 
 class SampledBeforeTests(unittest.TestCase):

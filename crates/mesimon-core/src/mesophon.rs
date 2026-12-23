@@ -1399,6 +1399,10 @@ pub struct Queue {
     /// held for a person's send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board: Option<String>,
+    /// `board` names a connected assistant, and no board (T-2062): its
+    /// words to this board's crown. Absent from an older host.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assistant: bool,
     /// The queue entry this row is (T-1872): a page's Send now and Take
     /// back name it, and the host acts on that entry or on nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1414,6 +1418,10 @@ pub struct Waiting {
     /// `from` names a linked board, not this board's crown.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub board: bool,
+    /// `from` names a connected assistant (T-2062), which `board` is then
+    /// also set for, so a page from before this reads a row and not nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub assistant: bool,
 }
 
 /// Whose queued words a phone's prompt took the place of (T-568): `by` is
@@ -3134,6 +3142,7 @@ mod tests {
             waits: vec![],
             asking: vec!["T-3".into()],
             board: None,
+            assistant: false,
             entry: None,
         };
         let json = serde_json::to_value(ticket(Some(held.clone()))).unwrap();

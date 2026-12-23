@@ -131,6 +131,24 @@ missing crowns and unlinking with two real daemons and stub sessions. These
 checks exercise transport and the rig's verdicts; a live `--only X` run is
 still needed to measure the model's choices on a particular build.
 
+## A connected assistant's ask
+
+CA1 hands the crown the board's Assistant ask sentence (T-2062): the
+assistant's name, its question with a fresh reference, and the handle
+`answer_assistant` takes. It passes when the crown's first `answer_assistant`
+names that handle and carries the reference, every later one names the same
+handle, and nothing was started, asked of an agent or written.
+
+The rig has no relay and connects no assistant, so the handle is the rig's and
+the tool's receipt is the board's refusal of a handle it never issued; the
+receipt is not judged. The road itself (the switch, the handle the Mac issues,
+the one kept answer) is `assistant_e2e`'s, through a real daemon and a relay.
+
+```sh
+python3 -B ci/rig.py --only CA1 --crown-model claude-opus-5-6
+python3 -B ci/test-run.py -- cargo test -p mesimon --test board assistant_e2e::
+```
+
 ## Native Codex rig
 
 `python3 -B ci/rig.py` runs the Claude crown/worker rig. Codex has a separate

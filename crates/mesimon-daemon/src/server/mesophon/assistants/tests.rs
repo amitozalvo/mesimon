@@ -8,6 +8,7 @@ use mesimon_team::crypto::DeviceKeys;
 use std::sync::mpsc::Receiver;
 
 mod operations;
+mod tocrown;
 
 struct Bed {
     d: Daemon,
@@ -33,7 +34,7 @@ struct Seat {
 }
 
 fn all_on() -> Switches {
-    Switches { notes: true, offline: true, starts: true }
+    Switches { notes: true, offline: true, starts: true, crown: true }
 }
 
 fn bed() -> Bed {
@@ -614,6 +615,7 @@ fn a_local_client_claiming_to_be_an_assistant_is_refused() {
         name: "you".into(),
         notes: true,
         starts: true,
+        crown: true,
     };
     assert!(matches!(&real, Principal::Assistant { assistant, .. } if *assistant == g.assistant));
     let stream = Arc::new(Mutex::new(UnixStream::pair().unwrap().0));
@@ -1261,8 +1263,8 @@ fn a_code_carries_only_the_switches_it_was_minted_with() {
 fn turning_notes_off_replaces_the_offline_copy_at_once() {
     let mut b = bed();
     b.ticket("Fix the parser", "the description");
-    let seat =
-        b.connect_assistant("Claude", Switches { notes: true, offline: true, starts: false });
+    let on = Switches { notes: true, offline: true, ..Switches::default() };
+    let seat = b.connect_assistant("Claude", on);
     let grant = seat.grant.to_hex();
     let device = seat.keys.id();
     let board_id = b.d.control.stored.as_ref().unwrap().board;
@@ -1299,7 +1301,7 @@ fn turning_notes_off_replaces_the_offline_copy_at_once() {
     assert!(cards(&bare.held).iter().all(|c| c.latest.is_none()));
     assert!(bare.at >= with_words.at);
     // What a reader holding the old copy answers under the switches now.
-    let now = Switches { notes: false, offline: true, starts: false };
+    let now = Switches { offline: true, ..Switches::default() };
     assert!(matches!(
         wire::offline_answer(now, Some(with_words), with_words.at + 1),
         wire::Reply::Unavailable { .. }

@@ -396,6 +396,7 @@ fn copy_settings(
         crown_wake: clean(&p.crown_wake)?,
         board_ask: clean(&p.board_ask)?,
         board_reply: clean(&p.board_reply)?,
+        assistant_ask: clean(&p.assistant_ask)?,
     };
     // Tiers by id: the source's replace this board's of the same id and
     // the rest are added, so no ticket here loses the tier it names. The

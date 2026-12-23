@@ -232,6 +232,7 @@ fn tool_result(params: &Value, sock: &std::path::Path, session: uuid::Uuid) -> V
         }
         ToolCall::SampleAgent { key } => Command::AgentSampleTicket { key },
         ToolCall::AskBoard { board, text } => Command::AgentAskBoard { board, text },
+        ToolCall::AnswerAssistant { reply, text } => Command::AgentAnswerAssistant { reply, text },
         ToolCall::AnswerAgent { key, seen, request, index, text, answers } => {
             Command::AgentAnswerTicket { key, seen: Some(seen), request, index, text, answers }
         }
@@ -558,6 +559,17 @@ fn render(resp: Response) -> Value {
                 ),
             }))
         }
+        // The crown's answer to a connected assistant (T-2062): whose ask
+        // it answered and how long the board keeps it for that assistant.
+        Response::AgentAnsweredAssistant { assistant, kept_secs } => text(&json!({
+            "assistant": assistant,
+            "answered": true,
+            "kept_secs": kept_secs,
+            "answer": format!(
+                "kept on this computer for {assistant} to read, and dropped after that time or \
+                 when the person turns the switch off"
+            ),
+        })),
         Response::AgentBoardAskUnknown { board, reply, reason, detail } => text(&json!({
             "board": board,
             "outcome": "unknown",

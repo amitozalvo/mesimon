@@ -7,6 +7,8 @@
 //! - **the board**: a ticket's key, title, column and tags, its agent's
 //!   state and since when, and one fixed word for why it needs the person;
 //! - **behind the notes switch**: descriptions, notes and latest lines;
+//! - **behind the crown switch** (T-2062): what the crown's agent wrote in
+//!   answer to this assistant's own ask, text alone;
 //! - **never**: uploads and attachment data, prompts, queued words,
 //!   dialogs, permission inputs, hand text, crown documents, transcripts,
 //!   screens.
@@ -38,6 +40,15 @@ pub const STARTS_MAX: usize = 3;
 /// How long a ticket an assistant filed answers an identical filing under a
 /// new operation: a model that timed out may ask again with a new id.
 pub const SAME_TICKET_MS: u64 = 24 * 60 * 60 * 1000;
+/// The most asks one assistant holds with the crown at a time (T-2062):
+/// queued for it, or handed to it and not yet answered.
+pub const CROWN_ASKS_MAX: usize = 3;
+/// The longest answer the crown gives an assistant. One past it is refused
+/// to the crown in words, never cut.
+pub const CROWN_ANSWER_MAX_BYTES: usize = 8 * 1024;
+/// How long the crown's answer is kept to be read again, and how long an
+/// ask the crown was handed waits for one.
+pub const CROWN_ANSWER_KEPT_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// What the person allowed one assistant, beyond reading the board's cards
 /// and filing tickets, which connecting gives. All off at connect.
@@ -50,6 +61,9 @@ pub struct Switches {
     pub offline: bool,
     /// Starting agents without asking each time.
     pub starts: bool,
+    /// Sending words to the board's crown, and reading what it answers
+    /// (T-2062). The answer is the crown's free text, whatever `notes` says.
+    pub crown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,10 +72,11 @@ pub enum Switch {
     Notes,
     Offline,
     Starts,
+    Crown,
 }
 
 impl Switch {
-    pub const ALL: [Switch; 3] = [Switch::Notes, Switch::Offline, Switch::Starts];
+    pub const ALL: [Switch; 4] = [Switch::Notes, Switch::Offline, Switch::Starts, Switch::Crown];
 
     /// The row's words in the Mac's dialog.
     pub fn label(self) -> &'static str {
@@ -69,6 +84,7 @@ impl Switch {
             Switch::Notes => "Notes, descriptions and latest lines",
             Switch::Offline => "Offline copy while this Mac is away",
             Switch::Starts => "Starting agents",
+            Switch::Crown => "Words to the crown",
         }
     }
 
@@ -78,6 +94,7 @@ impl Switch {
             Switch::Notes => "notes",
             Switch::Offline => "offline copy",
             Switch::Starts => "starting agents",
+            Switch::Crown => "crown",
         }
     }
 }
@@ -88,6 +105,7 @@ impl Switches {
             Switch::Notes => self.notes,
             Switch::Offline => self.offline,
             Switch::Starts => self.starts,
+            Switch::Crown => self.crown,
         }
     }
 
@@ -96,6 +114,7 @@ impl Switches {
             Switch::Notes => self.notes = on,
             Switch::Offline => self.offline = on,
             Switch::Starts => self.starts = on,
+            Switch::Crown => self.crown = on,
         }
     }
 
@@ -164,7 +183,9 @@ pub fn age(ms: u64) -> String {
 /// id the assistant mints (T-2050): the Mac keeps it with the request's
 /// fingerprint before acting, so the same id with the same content is
 /// answered with the first result and never acts twice, and the same id
-/// with other content is refused. `status` asks where one stands.
+/// with other content is refused. `status` asks where one stands. An
+/// `ask_crown` (T-2062) carries one too: its words go to the board's crown
+/// and to no other agent, and `status` under the same id reads the answer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -196,6 +217,12 @@ pub enum Request {
     Status {
         operation: uuid::Uuid,
     },
+    /// Words for the board's crown. The Mac picks the seat: the request
+    /// names no ticket, no session and no agent.
+    AskCrown {
+        operation: uuid::Uuid,
+        text: String,
+    },
 }
 
 impl Request {
@@ -209,6 +236,7 @@ impl Request {
             Request::File { .. } => "file",
             Request::Start { .. } => "start",
             Request::Status { .. } => "status",
+            Request::AskCrown { .. } => "ask_crown",
         }
     }
 }
@@ -376,13 +404,16 @@ pub enum Asked {
     #[default]
     File,
     Start,
+    AskCrown,
 }
 
-/// Where an operation stands on the Mac, in one of five fixed words.
+/// Where an operation stands on the Mac, in one of seven fixed words. The
+/// last two are an `ask_crown`'s alone (T-2062).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OpStatus {
-    /// Taken and not finished: a start whose worktree is being cut.
+    /// Taken and not finished: a start whose worktree is being cut, or
+    /// words for the crown not yet confirmed in its session.
     Queued,
     /// Done: the ticket is on the board, or the agent launched.
     Applied,
@@ -394,6 +425,10 @@ pub enum OpStatus {
     Unknown,
     /// Refused, with `reason`. Nothing happened.
     Refused,
+    /// The crown's session confirmed it took the words. Never said before.
+    Delivered,
+    /// The crown answered: `answer` holds its words while they are kept.
+    Answered,
 }
 
 /// One operation's standing. Every field is listed here; there is no other.
@@ -419,6 +454,10 @@ pub struct Operation {
     /// What the status means here, in a sentence.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub message: String,
+    /// The crown's answer to an `ask_crown`: text alone, and only while the
+    /// crown switch is on and the Mac still keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -450,6 +489,9 @@ pub enum Refusal {
     Failed,
     /// The grant was revoked before the start launched.
     Revoked,
+    /// The crown cannot take the words now: the person's own words go
+    /// first, or it waits on the person. The ask can be made again.
+    Busy,
 }
 
 impl Reply {
@@ -952,6 +994,7 @@ mod tests {
             existing: false,
             reason: None,
             message: String::new(),
+            answer: None,
         };
         let wire = serde_json::to_value(Reply::Operation(bare.clone())).unwrap();
         let mut keys: Vec<&str> = wire.as_object().unwrap().keys().map(String::as_str).collect();
@@ -994,6 +1037,8 @@ mod tests {
             (OpStatus::Expired, "expired"),
             (OpStatus::Unknown, "unknown"),
             (OpStatus::Refused, "refused"),
+            (OpStatus::Delivered, "delivered"),
+            (OpStatus::Answered, "answered"),
         ] {
             assert_eq!(serde_json::to_value(status).unwrap(), word);
         }

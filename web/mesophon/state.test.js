@@ -1111,6 +1111,13 @@ test("someone else's queued words say who, never the words; Send now and Take ba
   // Words that go by themselves are a line of who alone.
   assert.equal(waitingWords({ from: "simbly", board: true }), "simbly's crown · queued");
   assert.equal(waitingWords({ from: "T-1" }), "T-1's agent · queued");
+  // A connected assistant's words to the crown (T-2062) name it as one.
+  assert.equal(waitingWords({ from: "Claude", board: true, assistant: true }), "Claude (assistant) · queued");
+  assert.equal(row({ board: "Claude", assistant: true, entry: 5 }), "Claude (assistant) · you send");
+  assert.equal(
+    row({ board: "Claude", assistant: true, sends: true, waits: ["T-1"] }),
+    "Claude (assistant) · queued · after its turn",
+  );
 
   const send = (ticket) => {
     const store = new Store(null);

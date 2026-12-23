@@ -15,10 +15,10 @@
                            │   Crown wake: mesimon's words                                  │
                            │   Board ask: mesimon's words                                   │
                            │   Board reply: mesimon's words                                 │
+                           │   Assistant ask: mesimon's words                               │
                            │                                                                │
                            │     {branch} {base} get filled in ∙ empty it for mesimon's wo~ │
                            ╰────────────────────────────────────── enter save ∙ esc cancel ─╯
-
 
 
 

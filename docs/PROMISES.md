@@ -106,6 +106,10 @@ still waits for you. Only you can
 crown a ticket; an agent that asks for it is told to ask you.
 `mesimon doctor --mcp` prints the current tool registry verbatim.
 
+Where you turn on *Words to the crown* for a connected assistant, its words reach the crown's
+agent through the board's *Assistant ask* text, and the crown's reply goes back to it. An
+assistant reaches no other agent.
+
 And there is one paragraph mesimon adds. The *agent brief* is a seven-line paragraph in the
 system prompt of the agent sessions mesimon starts in this repo — only those, never a session
 you started yourself — telling the agent to read its ticket before it starts work. It is on

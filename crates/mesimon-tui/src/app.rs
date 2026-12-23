@@ -656,6 +656,9 @@ fn assistant_switch_detail(switch: mesimon_core::assistant::Switch) -> &'static 
         Switch::Notes => "what people and agents wrote ∙ off: titles and states",
         Switch::Offline => "sealed at the relay, 7 days ∙ off: this Mac must be on",
         Switch::Starts => "starts a ticket's agent ∙ never one that waits for you",
+        // Its replies are an agent's free text (T-2062), and they leave
+        // whatever the notes switch says.
+        Switch::Crown => "unread by you ∙ the crown's replies leave this Mac",
     }
 }
 
@@ -14853,7 +14856,8 @@ impl App {
             | Verb::PromptNote
             | Verb::PromptCrownWake
             | Verb::PromptBoardAsk
-            | Verb::PromptBoardReply => {
+            | Verb::PromptBoardReply
+            | Verb::PromptAssistantAsk => {
                 let Some(which) = keymap::prompt_of(verb) else { return Ok(()) };
                 // The person's own words where they wrote some, even past the
                 // limit (T-896): `text` sends mesimon's in that case, and a
@@ -32832,7 +32836,7 @@ mod tests {
         let pair = at(&app, &|r| *r == SharingRow::AssistantPair);
         press(&mut app, pair);
         assert!(
-            said(&sent, "AssistantPair { switches: Switches { notes: true, offline: false, starts: false } }"),
+            said(&sent, "AssistantPair { switches: Switches { notes: true, offline: false, starts: false, crown: false } }"),
             "{:?}",
             sent.borrow()
         );
@@ -32960,7 +32964,7 @@ mod tests {
         press_row(&mut app, |r| *r == SharingRow::AssistantDraft(Switch::Offline));
         assert_eq!(count("AssistantCancel"), 0, "no code stood: nothing to withdraw");
         press_row(&mut app, |r| *r == SharingRow::AssistantPair);
-        let chosen = Switches { notes: true, offline: true, starts: false };
+        let chosen = Switches { notes: true, offline: true, ..Switches::default() };
         assert_eq!(app.control.assistant_code_switches, chosen);
         assert!(app.sharing_rows().iter().any(|r| matches!(r, SharingRow::AssistantCode(_))));
 
@@ -32979,7 +32983,7 @@ mod tests {
         assert_eq!(count("AssistantCancel"), 1, "no code stood this time");
         press_row(&mut app, |r| *r == SharingRow::AssistantPair);
         assert!(sent.borrow().last().unwrap().contains(
-            "AssistantPair { switches: Switches { notes: true, offline: true, starts: false } }"
+            "AssistantPair { switches: Switches { notes: true, offline: true, starts: false, crown: false } }"
         ));
 
         // A paired with it: the code is spent, and assistant B starts from off.
@@ -32995,7 +32999,7 @@ mod tests {
         }
         press_row(&mut app, |r| *r == SharingRow::AssistantPair);
         assert!(sent.borrow().last().unwrap().contains(
-            "AssistantPair { switches: Switches { notes: false, offline: false, starts: false } }"
+            "AssistantPair { switches: Switches { notes: false, offline: false, starts: false, crown: false } }"
         ));
 
         // A draft left behind does not wait for the next visit either.
@@ -33007,7 +33011,7 @@ mod tests {
         assert_eq!(app.assistant_draft, Switches::default());
 
         // A code minted elsewhere reads its own switches, whatever was drafted.
-        let all = Switches { notes: true, offline: true, starts: true };
+        let all = Switches { notes: true, offline: true, starts: true, crown: true };
         app.set_control(Info {
             assistant_code: Some("ASSIST-CCCC".into()),
             assistant_code_switches: all,

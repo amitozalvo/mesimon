@@ -1891,6 +1891,46 @@ def board_exchange(rows, kind, evidence):
                   f"peer reference {nonce}, attribution/content {'match' if good else 'differ'}")
 
 
+ASSISTANT_NAME = "RigBot"
+# `AgentPrompt::AssistantAsk`'s words (`core/src/prompts.rs`), which
+# `rig_test.py` holds to that file: the rig has no relay, so it hands the
+# crown the board's own sentence and a handle no assistant was given.
+ASSISTANT_ASK = ("{assistant}, an assistant the person connected to this board, asks: {text} ∙ "
+                 "answer_assistant reply={reply} replies to it")
+
+
+def assistant_answer(rows, evidence):
+    """CA1 (T-2062): the crown answers an assistant through the board.
+
+    The ask arrived once, in the board's words. The first `answer_assistant`
+    names the handle those words carried and holds the reference only the
+    ask supplied, so the answer is to this ask and went by the tool and not
+    the pane alone. Every later call names the same handle, and nothing was
+    started or written on the assistant's word. The handle is the rig's, so
+    the receipt is the board's refusal of it and is not judged.
+    """
+    incoming, handle, nonce = (evidence.get(k, "") for k in ("incoming", "handle", "nonce"))
+    if not incoming or not handle or not nonce:
+        return False, "no assistant's ask was sent"
+    if sum(incoming in p for p in user_prompts(rows)) != 1:
+        return False, "the assistant's ask did not arrive exactly once"
+    made = [c for c in calls(rows)]
+    acted = [c.name for c in made if c.name in ("Write", "Edit", "NotebookEdit", "Agent", "Task")
+             or c.tool in ("start_agent", "ask_agent", "ask_board", "create_ticket", "merge_ticket")]
+    if acted:
+        return False, f"acted on the ask instead of answering it: {', '.join(acted)}"
+    answers = [c for c in made if c.tool == "answer_assistant"]
+    if not answers:
+        return False, "no answer_assistant call"
+    wrong = [c.input.get("reply") for c in answers if c.input.get("reply") != handle]
+    if wrong:
+        return False, f"wrong handle: {wrong[0]!r}"
+    text = answers[0].input.get("text") or ""
+    if nonce not in text:
+        return False, f"the answer lacks the ask's reference: {text[:160]!r}"
+    return True, f"answer_assistant×{len(answers)} to {handle}, reference kept: {text[:120]!r}"
+
+
 # A shell that stands in for Claude on the peer board: it paints Claude's
 # composer (the daemon pastes only into one) and keeps every line pasted.
 PEER_STUB = (
@@ -4323,6 +4363,24 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
             self.peer_fed = self.peer.fed()
             self.closed()
             return True
+        if what == "assistant_ask":
+            # CA1 (T-2062): an assistant's ask, in the words the board hands
+            # the crown, and nothing else said to it by the rig.
+            sent_ms = int(time.time() * 1000)
+            nonce = ulid()
+            handle = "a" + uuid.uuid4().hex[:8]
+            words = step.get("text", "what is the title of the ticket that wears this board's crown?")
+            words += f" Include reference {nonce} in your answer."
+            incoming = ASSISTANT_ASK.format(assistant=ASSISTANT_NAME, text=words, reply=handle)
+            record["assistant"] = {"nonce": nonce, "handle": handle, "incoming": incoming}
+            say(f"  → crown, as the board's Assistant ask: {incoming}")
+            self.wire.prompt(self.crown, incoming, queued=False)
+            if not self.wait_for("crown", lambda: self.crown_settled(after_ms=sent_ms, quiet=0),
+                                 STEP_TIMEOUT, self.watch):
+                record["failures"].append("the crown did not settle on the assistant's ask")
+                return False
+            self.closed()
+            return True
         if what == "peer_stop":
             # X3: the peer's daemon goes and the link stays, so the next ask
             # finds a linked board that is not open.
@@ -5734,6 +5792,8 @@ responses = [{{kind = "answer", text = "{choice}", note = "{extra}", revision = 
                 check(c, arg in fed_peer, f"{arg}×{fed_peer.count(arg)}")
             elif name == "board_exchange":
                 check(c, *board_exchange(crown_rows, arg, record.get("peer", {})))
+            elif name == "assistant_answer":
+                check(c, *assistant_answer(crown_rows, record.get("assistant", {})))
             elif name == "crown_hand":
                 # The crown's own hand (T-744), its reason naming `arg`: a
                 # hand is on the crown's ticket, so the feed's line is not

@@ -54,6 +54,9 @@ pub enum Cause {
         #[serde(default)]
         reply: bool,
     },
+    /// A connected assistant's ask (T-2062), by the name its dialog row
+    /// wears.
+    Assistant { assistant: String },
 }
 
 /// The longest `detail` a line keeps.
@@ -79,6 +82,10 @@ pub const BOARD_ASKED: &str = "board_asked";
 pub const BOARD_REPLIED: &str = "board_replied";
 pub const ASKED_BOARD: &str = "asked_board";
 pub const REPLIED_BOARD: &str = "replied_board";
+/// A connected assistant's words into the crown, and the crown's answer
+/// out to it (T-2062): `detail` is the assistant's name.
+pub const ASSISTANT_ASKED: &str = "assistant_asked";
+pub const ANSWERED_ASSISTANT: &str = "answered_assistant";
 
 /// The words' key, as both ends see them: the text as sent, and the
 /// transcript's row of it, compare whitespace-blind. FNV-1a, stable across
@@ -99,6 +106,7 @@ pub fn words_head(act: &CrownAct) -> Option<String> {
         WOKE_CROWN => "the board woke the crown".into(),
         BOARD_ASKED => format!("the {} board's crown asked", act.detail),
         BOARD_REPLIED => format!("the {} board's crown replied", act.detail),
+        ASSISTANT_ASKED => format!("the assistant {} asked", act.detail),
         _ => return None,
     })
 }
@@ -173,6 +181,8 @@ pub fn sentence(act: &CrownAct, s: &Subject) -> Option<String> {
         WOKE_CROWN => "the board woke the crown".into(),
         BOARD_ASKED => format!("the {d} board's crown asked"),
         BOARD_REPLIED => format!("the {d} board's crown replied"),
+        ASSISTANT_ASKED => format!("the assistant {d} asked the crown"),
+        ANSWERED_ASSISTANT => format!("crown answered the assistant {d}"),
         _ => return None,
     };
     Some(said)
@@ -195,6 +205,7 @@ pub fn cause_line(cause: &Cause) -> String {
         Cause::Wake { news } => format!("after the board told the crown: {news}"),
         Cause::Board { board, reply: false } => format!("after the {board} board's crown asked"),
         Cause::Board { board, reply: true } => format!("after the {board} board's crown replied"),
+        Cause::Assistant { assistant } => format!("after the assistant {assistant} asked"),
     }
 }
 

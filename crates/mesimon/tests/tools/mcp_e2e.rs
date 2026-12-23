@@ -494,6 +494,8 @@ fn agent_board_tools_tier_and_collisions() {
             "sleep_agent",
             "ask_agent",
             "ask_board",
+            // Its answer to a connected assistant's ask (T-2062).
+            "answer_assistant",
             "answer_agent",
             "accept_plan",
             "merge_ticket",

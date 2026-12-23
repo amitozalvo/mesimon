@@ -15,10 +15,10 @@
                            │   Crown wake: mesimon's words                                  │
                            │   Board ask: mesimon's words                                   │
                            │   Board reply: mesimon's words                                 │
+                           │   Assistant ask: mesimon's words                               │
                            │                                                                │
                            │     when the base branch moved past this one ∙ Rebase your cu~ │
                            ╰────────────────────────── jk select ∙ enter choose ∙ esc back ─╯
-
 
 
 
