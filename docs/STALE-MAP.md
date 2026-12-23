@@ -70117,3 +70117,21 @@ answer again after the restart.
   `a_carried_start_is_one_grants_and_not_anothers_under_the_same_operation_id`. The quiet-board
   test calls the two polls; that a failed sample (`facts: None`) leaves `panes_unproven`
   standing, and what `pane_facts` answers with no tmux server, have no test here.
+## An assistant's sign-in and MCP address at the relay (T-2049, 2026-12-23, T-2040 Revision 2 slice 3)
+
+Relay half: see mesimon-relay (T-2049). Nothing in this repository changed: to a Mac an
+assistant is one more Remote Control device (T-2047), so the relay pairs, connects and asks
+with the frames a phone sends, and the Mac decides every answer as before.
+
+What the relay relies on here, and a change to any of it is a change to the relay too:
+- `mesimon_core::assistant`: `Request`, `Command`, `Answer`, `Reply`, `Letter`,
+  `OfflineCopy`, `offline_answer`, `CODE_PREFIX`, `PAIRING_SECS`.
+- The Mac lists an assistant's device in its `Host` frame and offers the code's hash there;
+  its hello on each connection is `Answer { id: 0, reply: Ready { .. } }`.
+- The offline copy sits in the shelf slot `control::shelf_slot(grant, "assistant:board")`
+  (`OFFLINE_SLOT` in `mesophon/assistants.rs`), and a letter's receipt body is a `Reply`.
+- `File`, `Start` and `Status` are answered `refused: not_yet` until slice 4; the relay
+  passes that on.
+
+The relay's own test runs this flow through the real `mesimon daemon`
+(`relay/tests/assistant_mac.rs` there).
