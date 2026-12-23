@@ -1166,6 +1166,10 @@ pub struct Editor {
     pub reader: Option<Reader>,
     /// Whether the reader is on screen, rather than the editor it holds.
     pub reading: bool,
+    /// Opened by `^g` on the ticket page's selected note (T-2057), only to
+    /// carry its words to the person's own editor: it closes on the return,
+    /// unless they could not be saved.
+    pub passing: bool,
 }
 
 /// The note reader's place (T-1139): the rows scrolled past, as the ticket
@@ -1836,6 +1840,7 @@ impl Editor {
             reader: None,
             reading: false,
             shell_capture: false,
+            passing: false,
             seeded: false,
         }
     }
@@ -14190,6 +14195,21 @@ impl App {
                     }
                 }
             }
+            // `^g` on the selected note (T-2057): through the note's editor,
+            // which reads it fresh and saves what comes back.
+            Verb::EditorExternal => {
+                let Some(ticket) = self.subject() else { return Ok(()) };
+                if let Some(scope) = self.selected_crown_doc() {
+                    self.open_crown_doc_editor(ticket, scope, false)?;
+                } else if let Some(note) = self.selected_note() {
+                    self.open_note_editor(ticket, Some(note))?;
+                }
+                if let Mode::Editor(mut ed) = std::mem::replace(&mut self.mode, Mode::Normal) {
+                    ed.passing = true;
+                    self.hand_outside(&ed);
+                    self.mode = Mode::Editor(ed);
+                }
+            }
             Verb::NoteNew => {
                 if let Some(ticket) = self.subject() {
                     self.open_note_editor(ticket, None)?;
@@ -15859,7 +15879,6 @@ impl App {
             | Verb::EditorNewline
             | Verb::EditorUp
             | Verb::EditorDown
-            | Verb::EditorExternal
             | Verb::AttachFile
             | Verb::EditorPaste
             | Verb::NextNote
@@ -19592,8 +19611,9 @@ impl App {
                 None => {}
             },
             // The editor grows out of the card, on the note the reader
-            // was on, cursor at its top.
-            Verb::NoteEdit => {
+            // was on, cursor at its top. `^g` hands the note to the
+            // person's own editor instead, and the reader stays (T-2057).
+            Verb::NoteEdit | Verb::EditorExternal => {
                 if let EditorPurpose::CrownDoc { ticket, scope, .. } = ed.purpose {
                     if ticket.is_some_and(|t| !self.board.is_crowned(t)) {
                         self.status = "ticket is no longer crowned".into();
@@ -19613,9 +19633,13 @@ impl App {
                         return Ok(());
                     }
                 }
-                ed.reading = false;
-                ed.focus = Field::Body;
-                ed.grow = self.card_grow();
+                if verb == Verb::EditorExternal {
+                    self.hand_outside(&ed);
+                } else {
+                    ed.reading = false;
+                    ed.focus = Field::Body;
+                    ed.grow = self.card_grow();
+                }
             }
             // Esc lets a selected link go before it closes the reader.
             Verb::Back if r.link.is_some() => r.link = None,
@@ -19724,19 +19748,7 @@ impl App {
             }
             Some(Verb::EditorPaste) => self.read_clipboard_into(&ed),
             Some(Verb::EditorExternal) => {
-                // Parked for the main loop, which owns the terminal; the
-                // editor stays open underneath and `external_edit_done`
-                // takes the text back. The keymap offers the key only
-                // where an editor was found.
-                let Some(editor) = self.editor() else {
-                    self.mode = Mode::Editor(ed);
-                    return Ok(());
-                };
-                self.pending_external_edit = Some(crate::external::ExternalEdit {
-                    text: ed.body.as_str().to_string(),
-                    file_name: self.edit_file_name(&ed),
-                    editor,
-                });
+                self.hand_outside(&ed);
                 self.mode = Mode::Editor(ed);
                 return Ok(());
             }
@@ -19823,6 +19835,18 @@ impl App {
         }
         self.mode = Mode::Editor(ed);
         Ok(())
+    }
+
+    /// Park `ed`'s body for the main loop, which owns the terminal; the
+    /// editor stays open underneath and `external_edit_done` takes the text
+    /// back. The keymap offers the key only where an editor was found.
+    fn hand_outside(&mut self, ed: &Editor) {
+        let Some(editor) = self.editor() else { return };
+        self.pending_external_edit = Some(crate::external::ExternalEdit {
+            text: ed.body.as_str().to_string(),
+            file_name: self.edit_file_name(ed),
+            editor,
+        });
     }
 
     /// The name the external editor sees: the ticket's key for its
@@ -19918,6 +19942,17 @@ impl App {
                     }
                 }
             }
+        }
+        // From a selected note or the reader (T-2057) the return is to where
+        // `^g` was pressed. Words that did not save keep the editor open on
+        // them: `^s` there saves, or deletes an emptied note.
+        let unsaved = ed.dirty();
+        if std::mem::take(&mut ed.passing) && !unsaved {
+            return Ok(());
+        }
+        if ed.reading && unsaved {
+            ed.reading = false;
+            ed.focus = Field::Body;
         }
         self.mode = Mode::Editor(ed);
         Ok(())
@@ -30366,6 +30401,102 @@ mod tests {
         assert_eq!(app.status, "nvim: exited with 1");
         assert_eq!(sent.borrow().len(), before);
         assert_eq!(editor(&app).body.as_str(), "# Why\n\nbecause not");
+    }
+
+    /// On the ticket page `^g` takes the SELECTED note out with no editor
+    /// opened first, and the return is to the page (T-2057). Only words that
+    /// did not save hold the editor open.
+    #[test]
+    fn ctrl_g_on_a_selected_note_goes_out_and_comes_back_to_the_page() {
+        use crate::external::{ExternalEdit, Outcome, Resolved};
+        let (mut app, sent) = app_with_three_notes();
+        app.editors = crate::external::Editors::of("nvim");
+        app.open_page(ulid::Ulid(1));
+        for _ in 0..20 {
+            if app.selected_note() == Some(ulid::Ulid(91)) {
+                break;
+            }
+            press(&mut app, 'j');
+        }
+        assert_eq!(app.selected_note(), Some(ulid::Ulid(91)));
+        let out = ExternalEdit {
+            text: "second".into(),
+            file_name: format!("T-1-{}.md", ulid::Ulid(91)),
+            editor: Resolved::plain("nvim"),
+        };
+        for (outcome, status) in [
+            (Ok(Outcome::Unchanged), "unchanged"),
+            (Err(anyhow::anyhow!("exited with 1")), "nvim: exited with 1"),
+        ] {
+            ctrl(&mut app, 'g');
+            assert_eq!(app.pending_external_edit.take(), Some(out.clone()));
+            app.external_edit_done(outcome).unwrap();
+            assert_eq!((&app.mode, app.status.as_str()), (&Mode::Normal, status));
+        }
+        assert!(!sent_contains(&sent, "WriteNote"), "{:?}", sent.borrow());
+        // Emptied is a delete, which stays the editor's two presses.
+        ctrl(&mut app, 'g');
+        app.external_edit_done(Ok(Outcome::Changed(String::new()))).unwrap();
+        assert!(editor(&app).dirty());
+        assert_eq!(app.status, "emptied ∙ ^s deletes the note");
+        assert!(!sent_contains(&sent, "WriteNote"), "{:?}", sent.borrow());
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.mode, Mode::Normal);
+        ctrl(&mut app, 'g');
+        app.external_edit_done(Ok(Outcome::Changed("second, longer".into()))).unwrap();
+        assert_eq!((&app.mode, app.status.as_str()), (&Mode::Normal, "saved"));
+        assert!(sent_contains(&sent, "WriteNote"), "{:?}", sent.borrow());
+        assert_eq!(app.selected_note(), Some(ulid::Ulid(91)), "the cursor stays");
+    }
+
+    /// A save the daemon refuses keeps the words, in the editor.
+    #[test]
+    fn ctrl_g_on_a_selected_note_keeps_words_that_did_not_save() {
+        use crate::external::Outcome;
+        struct Gone;
+        impl Transport for Gone {
+            fn request(&mut self, _: Command) -> Result<Response> {
+                anyhow::bail!("the daemon is gone")
+            }
+            fn poll_event(&mut self) -> bool {
+                false
+            }
+        }
+        let (mut app, _) = app_with_note();
+        app.editors = crate::external::Editors::of("nvim");
+        app.open_page(ulid::Ulid(1));
+        for _ in 0..20 {
+            if app.selected_note().is_some() {
+                break;
+            }
+            press(&mut app, 'j');
+        }
+        ctrl(&mut app, 'g');
+        app.client = Box::new(Gone);
+        let _ = app.external_edit_done(Ok(Outcome::Changed("kept".into())));
+        assert_eq!(editor(&app).body.as_str(), "kept");
+        assert!(editor(&app).dirty());
+    }
+
+    /// From the note reader the same key, and the reader again after it,
+    /// showing what was written (T-2057).
+    #[test]
+    fn ctrl_g_in_the_reader_comes_back_to_the_reader() {
+        use crate::external::Outcome;
+        let (mut app, sent) = app_with_note();
+        app.editors = crate::external::Editors::of("nvim");
+        app.handle_key(KeyCode::Tab, KeyModifiers::NONE).unwrap();
+        assert!(editor(&app).reading);
+        ctrl(&mut app, 'g');
+        assert_eq!(app.pending_external_edit.take().unwrap().text, "# Why\n\nbecause");
+        app.external_edit_done(Ok(Outcome::Changed("# Why\n\nbecause not".into()))).unwrap();
+        assert!(editor(&app).reading);
+        assert_eq!(editor(&app).body.as_str(), "# Why\n\nbecause not");
+        assert!(sent_contains(&sent, "WriteNote"), "{:?}", sent.borrow());
+        ctrl(&mut app, 'g');
+        app.external_edit_done(Ok(Outcome::Changed(String::new()))).unwrap();
+        assert!(!editor(&app).reading, "the unsaved words are the editor's");
     }
 
     /// Composing, the text comes back into the draft and nothing is minted:

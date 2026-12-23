@@ -70722,3 +70722,16 @@ crown. T-2012's "live idle deaths remain quiet" is reversed here, by the person'
   and `the_crown_answers_a_batch` passed alone. `agy_crown_wakes_with_rules_only_when_history_is_missing`
   is flaky before this change too: 4 of 18 with it, 2 of 18 without, the same `session has exited` after
   a restart. Rig EX1, EX3 (new) and WD1 live on Opus 5.6, hooks road: all pass.
+
+## `^g` on a selected note opens the person's editor directly (T-2057, 2026-12-23)
+
+- **What changed.** T-181 left this unbuilt ("`n` then `^g` is two keys"); the author asked for it.
+  `Verb::EditorExternal` is now also in `Scope::Ticket`, on a selected note or `CROWN.md` row, and
+  in `Scope::Reader`. The hint is the program's name, as in the editor.
+- **The return is to where the key was pressed**: the ticket page (`Editor::passing`) or the
+  reader. What was written is saved at once, by the same `external_edit_done`.
+- **Words that did not save keep mesimon's editor open on them**: an emptied note (deleting is
+  still `^s` twice) and a save the daemon refused.
+- **Left out.** The board: a card is not a note, and `^g` there stays unbound. A ghost `CROWN.md`
+  row, whose Enter adds or edits the starter. A raised hand in the reader, whose words are the
+  agent's. A team viewer, who writes nothing.

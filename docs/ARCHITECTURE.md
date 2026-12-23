@@ -290,7 +290,8 @@ mesimon's own sentence, human gesture only; `Ctx::editor_claude_paned`), a ticke
 gets one started on the title like a new ticket (`Ctx::editor_seat_empty`), a Sleeping claude
 leaves it inert (`c` wakes it). The editor's own Shift+Enter is a newline. `Key::Ctrl('S')` is off
 the legacy floor on Shift+Enter's clause — a legacy terminal sends the bare `^s` — so it is gated
-on `rich_keys`. `^g`'s return is the one road that writes and STAYS (`App::write_note`).
+on `rich_keys`. `^g`'s return is the one road that writes and STAYS (`App::write_note`); pressed on the ticket
+page's selected note or in the reader (T-2057) it stays THERE, no editor opened on the way.
 (STALE-MAP "The grown composer: `^s` keeps the draft, `^S` mints and asks".) **`^g`
 hands the body to the user's own editor** (T-181, 2026-09-03): `$VISUAL`, else `$EDITOR`, else
 git's `core.editor`, else the editor whose terminal the board is in, else `vi` (T-864), or the

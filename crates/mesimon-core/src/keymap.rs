@@ -4304,6 +4304,20 @@ static TICKET: &[Binding] = &[
         prio: 95,
     },
     Binding {
+        // The editor's `^g` without the editor first (T-2057): the selected note
+        // opens in the person's own editor, and leaving it saves and lands
+        // back here.
+        keys: &[Key::Ctrl('g')],
+        verb: Verb::EditorExternal,
+        show: "^g",
+        hint: |c| c.editor_word,
+        avail: |c| (c.sel_note || c.sel_crown_doc) && !c.editor_word.is_empty(),
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 22,
+    },
+    Binding {
         // Shift on the note axis: the same target, harder — always a NEW
         // note, never the one under the cursor. Overlay-only; `n` teaches
         // the axis.
@@ -9356,6 +9370,20 @@ static READER: &[Binding] = &[
         prio: 5,
     },
     Binding {
+        // The editor's `^g` without the editor first (T-2057): the note being read
+        // opens in the person's own editor, and leaving it saves and lands
+        // back here.
+        keys: &[Key::Ctrl('g')],
+        verb: Verb::EditorExternal,
+        show: "^g",
+        hint: |c| c.editor_word,
+        avail: |c| !c.reader_hand && !c.editor_word.is_empty(),
+        class: Class::Plain,
+        group: Group::Ticket,
+        mutates: true,
+        prio: 22,
+    },
+    Binding {
         keys: &[Key::Char('j'), Key::Down, Key::Char('k'), Key::Up],
         verb: Verb::ScrollDown,
         show: "jk",
@@ -10726,7 +10754,7 @@ pub fn footer_items(scope: Scope, ctx: &Ctx) -> Vec<&'static Binding> {
                 match b.verb {
                     Verb::CursorDown => 7,
                     Verb::Act | Verb::DeletePrefix => 8,
-                    Verb::NoteEdit => 9,
+                    Verb::NoteEdit | Verb::EditorExternal => 9,
                     _ => b.prio,
                 }
             } else {
@@ -12681,6 +12709,25 @@ mod tests {
         let unwired = Ctx { editing: true, ..Default::default() };
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('g'), &unwired), None);
         assert_eq!(hint_for(Scope::Editor, Verb::EditorExternal, &unwired), None);
+        // A selected note or `CROWN.md` on the ticket page, and the note
+        // reader, take the key too (T-2057); a viewer writes nothing.
+        let note = Ctx { sel_note: true, editor_word: "nvim", ..Default::default() };
+        let doc = Ctx { sel_crown_doc: true, editor_word: "nvim", ..Default::default() };
+        for (scope, ctx) in [(Scope::Ticket, &note), (Scope::Ticket, &doc), (Scope::Reader, &note)]
+        {
+            assert_eq!(resolve(scope, Key::Ctrl('g'), ctx), Some(Verb::EditorExternal));
+            assert_eq!(hint_for(scope, Verb::EditorExternal, ctx), Some(("^g", "nvim")));
+            let view = Ctx { team_viewer: true, ..ctx.clone() };
+            assert_eq!(resolve(scope, Key::Ctrl('g'), &view), None);
+            let unwired = Ctx { editor_word: "", ..ctx.clone() };
+            assert_eq!(resolve(scope, Key::Ctrl('g'), &unwired), None);
+        }
+        let line = footer(Scope::Ticket, &note, 80);
+        assert!(line.contains("enter edit note ∙ d delete note ∙ ^g nvim"), "{line}");
+        let session = Ctx { sel_session: true, editor_word: "nvim", ..Default::default() };
+        assert_eq!(resolve(Scope::Ticket, Key::Ctrl('g'), &session), None);
+        let hand = Ctx { reader_hand: true, ..note.clone() };
+        assert_eq!(resolve(Scope::Reader, Key::Ctrl('g'), &hand), None, "the agent's words");
         let one_line = Ctx { composing: true, editor_word: "nvim", ..Default::default() };
         assert_eq!(resolve(Scope::Input, Key::Ctrl('g'), &one_line), None);
         assert_eq!(resolve(Scope::Editor, Key::Ctrl('g'), &Ctx::default()), None);

@@ -439,11 +439,12 @@ the card: `j` and `k` scroll, `{` and `}` walk to the ticket's other notes, `tab
 note's links and on into the next note (`shift-tab` back), `enter` opens the selected link (`c`
 copies it), and `w` turns the wrap off so `h` and `l`
 scroll a long line sideways. With no link selected, `enter` edits the note on screen; `ctrl-s`
-saves it and `esc` leaves the editor, both back to the note, and `ctrl-g` opens the text in your
-own editor instead. A card with no description opens the editor straight away. In the new-ticket
+saves it and `esc` leaves the editor, both back to the note, and `ctrl-g`, there or on the note
+itself, opens the text in your own editor instead. A card with no description opens the editor straight away. In the new-ticket
 composer, `tab` opens the same editor for the new ticket's description, and `ctrl-s` files the
 ticket. On the ticket page, the description is the first note under NOTES. Select it with
-`j` and `k` to read it beside the rail, or press Enter on a narrow screen. Notes you write
+`j` and `k` to read it beside the rail, or press Enter on a narrow screen. `ctrl-g` on a selected
+note opens it in your own editor, and leaving that saves it. Notes you write
 with `N` and notes the agent writes follow it. Notes are markdown.
 
 To delete a note, select it under NOTES and press `d`. Check its name in the popup.
